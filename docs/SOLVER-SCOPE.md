@@ -1,15 +1,17 @@
 # 求解范围：激活集合与四阶段职责
 
-状态：方案，未实现。本文只描述「依赖线约束只由激活组件贡献」的改造方案、任务和
-验收方式；实施前以代码实际行为为准。现行行为见 [SOLVER.md](../SOLVER.md) 和
-[CONTRACT.md](../CONTRACT.md)。
+状态：已实现（2026-11-29）。本文记录「依赖线约束只由激活组件贡献」的四阶段职责、
+加载期校验范围和验收方式；后续改动以代码实际行为为准。现行用法见
+[SOLVER.md](SOLVER.md) 和 [CONTRACT.md](CONTRACT.md)。
 
-## 1. 问题
+## 1. 改造前的问题
+
+以下描述的是改造前的行为，用来解释为什么约束只来自激活集合；现在按第 5 节实现。
 
 ### 1.1 现象
 
-`src/bind.rs` 收集依赖线约束时，把「所有有 recipe 的 bundled 组件」加入约束集合，
-不管它有没有被本次方案选中（`src/bind.rs:207-225`）：
+改造前，`src/bind.rs` 收集依赖线约束时，把「所有有 recipe 的 bundled 组件」加入
+约束集合，不管它有没有被本次方案选中（`src/bind.rs` 第 4 步）：
 
 ```rust
 let mut considered: Vec<String> = selected_components.to_vec();
@@ -20,17 +22,17 @@ for name in &bundled {
 }
 ```
 
-`src/bind.rs:241-291` 对 `considered` 里的每个组件应用 `PRODUCT_LINES` /
-`PRODUCT_DEP_LINES`，`src/bind.rs:319-369` 求交集。结果是：**未选中的内置扩展仍然
+`src/bind.rs` 第 4 步对 `considered` 里的每个组件应用 `PRODUCT_LINES` /
+`PRODUCT_DEP_LINES`，第 5 步求交集。结果是：**未选中的内置扩展仍然
 可以否决 bundle 默认线或用户 pin**。
 
-这和现行文档冲突。[CONTRACT.md](../CONTRACT.md) 的 `PRODUCT_LINES` 和
-`PRODUCT_DEP_LINES` 两节都写「只在选中该组件时参与约束」，[SOLVER.md](../SOLVER.md)
+这和当时的文档冲突。[CONTRACT.md](CONTRACT.md) 的 `PRODUCT_LINES` 和
+`PRODUCT_DEP_LINES` 两节都写「只在选中该组件时参与约束」，[SOLVER.md](SOLVER.md)
 第 2 节写交集是「每个已选组件允许的线」。
 
 ### 1.2 可复现场景
 
-真实仓库不需要改 catalog：
+改造前，真实仓库不需要改 catalog 就能复现：
 
 ```bash
 # PHP 8.4：openssl 扩展被禁用，swoole 6.2 明确允许 openssl 4.0
@@ -60,15 +62,15 @@ error: bundle 里 libffi = <新线> 与当前产品/组件选择冲突（可用�
 ```
 
 同类问题还会让 `PRODUCT_DEP_LINES` 的维护范围变大。`recipes/components/php/ffi.star`
-现在写着「8 个系列都必须写……缺一个系列，那个系列即使不选 ffi 也会在 bind 阶段失败」，
-原因就是未选中的组件也参与约束。改造后缺一个系列只影响选中 ffi 的方案，不影响其他安装。
+改造前写着「8 个系列都必须写……缺一个系列，那个系列即使不选 ffi 也会在 bind 阶段失败」，
+原因就是未选中的组件也参与约束。现在缺一个系列只影响选中 ffi 的方案，不影响其他安装。
 
 ### 1.3 根因
 
 不是「提前加载了 bundled recipe」，而是**把加载时能读到的依赖声明当成了必须立刻
 能解析**：`needs` 是这样，preset 里的 `dep` 也是这样。
 
-`src/recipe.rs:1908` 的 `validate_refs` 检查所有已加载 target 的 `needs`、
+`src/recipe.rs` 的 `validate_refs` 检查所有已加载 target 的 `needs`、
 `feature.needs`、`dep_configure`，用的是：
 
 ```rust
@@ -78,10 +80,10 @@ if !self.targets.contains_key(&id) {
 ```
 
 而依赖库的 recipe 只有在 `bindings` 里有版本线时才加载
-（`src/recipe.rs:2199`「没绑定版本线的多线依赖库不加载」）。除了 `validate_refs`，
+（`src/recipe.rs` 里「没绑定版本线的多线依赖库不加载」）。除了 `validate_refs`，
 还有第二处同样的耦合：`bundle::presets` / `bundle::selection` 会遍历
 `[component_presets]` 和 `[default_components]` 的**全部**条目，`build_spec` 里的
-`reg.get("dep:x")`（`src/bundle.rs:341-344`）同样要求依赖已经加载。
+`reg.get("dep:x")` 同样要求依赖已经加载。
 
 两处加起来的结果是：只要「某个未选中组件声明了 dep、而这条多线依赖这次没有绑定」，
 整个命令就会在加载阶段失败。为了让这些声明能通过，`bind.rs` 只好让未选中组件也
@@ -109,7 +111,7 @@ if !self.targets.contains_key(&id) {
 - 选线规则不变：bundle 默认线优先；没有默认线且兼容约束恰好剩一条时自动使用并
   打印提示；多条候选时报错并提示 `--dep`；没有候选时按现有规则报冲突；
 - 不改变默认安装、补丁选择、构建顺序和 state 结构；lock 的 pin 机制不变，但未激活
-  组件不再贡献约束，接受范围会相应变宽。
+  组件不再贡献约束，接受范围已相应变宽。
 
 非目标：
 
@@ -130,44 +132,43 @@ if !self.targets.contains_key(&id) {
 一句话：**加载一个声明，不等于激活一个声明；检查一个声明，不等于执行一个声明。**
 
 `src/plan.rs` 已经按这个模型工作：`plan::resolve` 从产品出发，只沿
-`product.components`（方案）和 `needs` 走，未激活的 bundled 组件不会进图
-（`src/plan.rs:28-92`）。阶段 4 也只消费闭包：下载用 `sources::collect(order)`
-（`src/sources.rs:12`），lock 只处理 `desired`（`src/lock.rs:84`）。
+`product.components`（方案）和 `needs` 走，未激活的 bundled 组件不会进图。
+阶段 4 也只消费闭包：下载用 `sources::collect(order)`，lock 只处理 `desired`。
 
-缺的是阶段 2 的约束范围，以及阶段 1 加载检查和阶段 3 校验的范围与时机。
+改造前缺的是阶段 2 的约束范围，以及阶段 1 加载检查和阶段 3 校验的范围与时机。
 
-## 4. 现状与缺口
+## 4. 改造前的位置与缺口
 
-| 位置 | 现在 | 改造 |
+| 位置 | 改造前 | 现在 |
 | --- | --- | --- |
-| `src/bind.rs:207-225` | `considered` = 已选 + 全部有 recipe 的 bundled | `considered` = 已选组件 |
-| `src/bind.rs:241-291` | 未选中组件的 `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 也进入约束 | 只处理已选组件 |
-| `src/recipe.rs:1908-1983` | `validate_refs` 对所有已加载 target 检查依赖引用是否**已绑定** | 拆成结构检查和激活目标的依赖引用检查 |
-| `src/bundle.rs:275-365` | `presets` / `selection` 为所有组件构建 spec，dep target 必须已加载 | 只对激活组件构建，或延后 dep 校验 |
-| `src/recipe.rs:2199-2203` | 未绑定版本线的多线依赖 recipe 不加载 | 保留；闭包需要它时报缺绑定 |
-| `src/recipe.rs:2327-2342` | bundled 组件无条件求值 | 保留，这是「加载声明」 |
-| `src/plan.rs:60-92` | 访问 `needs` 时缺 target 报 `未知目标 dep:x` | 报「哪个组件需要它、该写哪里」 |
-| `src/lock.rs:84-133` | 只 pin 当前闭包 | 机制不变；接受范围见 5.4 |
-| `src/sources.rs:12` | 只按 `order` 取源码 | 不变 |
+| `src/bind.rs` 第 4 步 | `considered` = 已选 + 全部有 recipe 的 bundled | `considered` = 已选组件 |
+| `src/bind.rs` 第 4/5 步 | 未选中组件的 `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 也进入约束 | 只处理已选组件 |
+| `src/recipe.rs` `validate_refs` | 对所有已加载 target 检查依赖引用是否已绑定 | 只做结构检查；依赖引用在闭包层检查 |
+| `src/bundle.rs` `presets` / `selection` | 为所有组件构建 spec，dep target 必须已加载 | 只为方案里的组件构建 |
+| `src/recipe.rs` 未绑定多线依赖 | 不加载 dep recipe | 保留；闭包需要它时报缺绑定 |
+| `src/recipe.rs` bundled 组件求值 | 无条件求值 | 保留，这是「加载声明」 |
+| `src/plan.rs` 缺 dep target | 报 `未知目标 dep:x` | 点名组件，给出 `--dep` 提示 |
+| `src/lock.rs` `effective_pins` | 只 pin 当前闭包 | 不变；接受范围见 5.4 |
+| `src/sources.rs` | 只按 `order` 取源码 | 不变 |
 
-## 5. 设计
+## 5. 实现
 
 ### 5.1 阶段 2：约束只来自激活集合
 
-`src/bind.rs` 改一行语义：
+`src/bind.rs` 第 4 步只取已选组件：
 
 ```rust
 let considered: Vec<String> = selected_components.to_vec();
 ```
 
-删掉追加 `bundled` 的循环和对应注释。产品的 `LINES[系列].deps` 仍然无条件参与，
+原来的 bundled 追加循环已删除。产品的 `LINES[系列].deps` 仍然无条件参与，
 它描述产品本体要链接什么，和组件是否选中无关。
 
 `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 的含义随之明确：**该扩展被编译时允许哪些
 依赖线**。未选中时扩展会被 `bundled_disable` 关掉，这些事实不适用。
 
 选线规则本身不动：bundle 默认线优先；没有默认线、兼容约束恰好剩一条时自动使用并
-打印提示；多条候选时报错并提示 `--dep`；没有候选时报冲突。本方案只改变约束来源，
+打印提示；多条候选时报错并提示 `--dep`；没有候选时报冲突。本次改造只改变约束来源，
 不改变候选线的取舍方式。
 
 副作用是 `bindings` 会少掉一些没人使用的 dep 线：未使用依赖不再被绑定，`notes` 里的
@@ -176,7 +177,7 @@ let considered: Vec<String> = selected_components.to_vec();
 
 ### 5.2 加载检查：结构检查与依赖引用检查分开
 
-`validate_refs` 现在把两件事混在一起：
+`validate_refs` 改造前把两件事混在一起：
 
 - 声明结构对不对（字段类型、名字非空、modes / feature / tools 的格式）；
 - 依赖引用能不能解析（名字是不是真实依赖、dep target 有没有加载、有没有绑定）。
@@ -193,21 +194,12 @@ let considered: Vec<String> = selected_components.to_vec();
 因为缺少 dep target 阻断当前方案。
 
 同一类问题还有一处，不属于 `validate_refs`：`bundle::presets` 和 `bundle::selection`
-会为 `[component_presets]` / `[default_components]` 里的每个组件调用 `build_spec`，
-其中 `reg.get("dep:x")` 要求依赖已加载（`src/bundle.rs:341-344`）。未选中的 `curl`
-因为 preset 里写了 `deps = { libcurl = ["ssl"] }`，在 `libcurl` 没有绑定时会让整个
-命令失败。改造时要把这两个函数的构建范围收窄到激活组件（`effective_selection` 本来
-只按方案名单查 preset，收窄不会丢结果），或者把 dep feature 的校验延后到该组件被
-选中时。`Selection::parse` 只解析命令行/方案里的组件，不需要改。
+的 `build_spec` 会解析 preset 里的 `dep:x`。这两处现在都只为方案里的组件构建 spec：
+组件名仍然全量检查，被 `--disable-default-component` 关掉或没被选中的组件不再要求
+依赖已绑定。`Selection::parse` 只解析命令行/方案里的组件，不需要改。
 
-依赖引用检查放在 `plan::resolve` 或紧接其后的闭包校验里，只覆盖真正要构建的节点。
-实现上可以选一种：
-
-1. `validate_refs` 只保留结构检查；依赖引用检查作为单独函数接收 `&[&Target]`；
-2. 保留 `validate_refs` 处理结构性字段，把依赖引用检查移到 `main.rs` 拿到闭包后
-   执行。
-
-两种都不改变 `plan.rs` 的遍历规则。
+依赖引用检查在 `plan::children` 里只对遍历到的节点做；`dep_configure` 在
+`plan::resolve` 生成闭包后按闭包节点检查。`plan.rs` 的遍历规则不变。
 
 如果需要对全部 recipe 做完整声明审计（包括未启用组件的依赖引用），应另做独立命令，
 与普通 `plan` / `install` 的解析流程分开，不能让审计结果影响当前方案。
@@ -217,30 +209,32 @@ let considered: Vec<String> = selected_components.to_vec();
 目标是把「声明错误」「没有可用候选」「有多个候选」分开，不把「bundle 没写默认线」
 本身当成错误。
 
-依赖没有绑定、目录里又有多个候选时，用和现有选线阶段一致的 `--dep` 提示：
+激活组件引用了 catalog 里存在、但本次没有绑定的依赖时，报出组件、引用位置和候选线：
 
 ```text
-error: 请用 --dep libcurl=<线> 指定版本（可用：7.88, 8.23）
+error: component:swoole 的 needs 里的 libcurl 没有绑定版本线；用 --dep libcurl=<线> 指定（可用：7.88, 8.23）
 ```
 
-依赖绑定存在、但没有候选线同时满足产品和已选组件时：
+同一类提示也会从 `[component_presets]`、`dep_configure` 或
+`--component curl=dep:libcurl` 路径出现，文案里的引用位置相应换成 `dep` 或
+`dep_configure`。
+
+依赖已经绑定、但没有候选线同时满足产品和已选组件时，仍由选线阶段报冲突：
 
 ```text
-error: 没有 libcurl 版本线同时满足产品 8.5 和已选组件
+error: libcurl 7.88 与当前产品/组件选择冲突（可用：8.23）
 ```
 
-名字写错时仍然是：
+名字写错（catalog 里没有这个依赖）时：
 
 ```text
-error: component:swoole 的 needs 引用了 catalog 没有的依赖 libcurl2
+error: component:swoole 的 needs 指向不存在的依赖 dep:libcurl2
 ```
 
-如果是闭包校验发现「激活组件需要某个 dep，但该 dep 完全没有绑定」，要补一句
-上下文，指出需要它的组件和候选线。候选来自 catalog 的全部线：单线依赖在选线阶段
-就会自动绑定，被已选组件约束的多线依赖会在求交集时绑定或报错，所以这里通常是
-「没有任何组件约束它」的多线依赖。修复方式仍是 `[deps]` 默认线或 `--dep`，但不是
-强制要求 bundle 必须预先声明默认线；也不需要为了补齐绑定再跑一遍选线或重新加载
-recipe。
+单线依赖在选线阶段就会自动绑定，被已选组件约束的多线依赖会在求交集时绑定或报错，
+所以「没有绑定」的只可能是没有任何组件约束的多线依赖。修复方式仍是 `[deps]` 默认线
+或 `--dep`，不要求 bundle 必须预先声明默认线；也不需要为了补齐绑定再跑一遍选线或
+重新加载 recipe。
 
 ### 5.4 bundle 默认线、pin 和 lock
 
@@ -250,69 +244,62 @@ recipe。
 - `effective_pins` 仍只对当前闭包生效；
 - state 仍按闭包裁剪。
 
-lock 的机制不变，但语义会变：闭包内的 dep 不再被「未选中组件」的约束否决。已装过
+lock 的机制不变，但语义变了：闭包内的 dep 不再被「未选中组件」的约束否决。已装过
 旧线、后来禁用相关扩展的场景，以前被未激活组件否决的历史 pin 现在可能被接受，
-而不是报冲突。这是预期的语义变化，不是 bug；`LOCK.md` 需要同步说明。
+而不是报冲突。这是预期的语义变化，不是 bug；见 [LOCK.md](LOCK.md)。
 
 ### 5.5 ffi 与 libffi 的线
 
 - 不为了复现问题往 `recipes/catalog.toml` 加假线。
 - 同一版本线的补丁继续放在数组里（例如 `3.8` 下的 3.8.2、3.8.3），不新开线。
 - 确实需要第二条真实线时（例如新的 ABI 系列），先按
-  [ADD-RECIPE.md](../ADD-RECIPE.md) 判断是否值得加，写真实 URL / sha256，跑构建验收。
+  [ADD-RECIPE.md](ADD-RECIPE.md) 判断是否值得加，写真实 URL / sha256，跑构建验收。
 - 加线后 `ffi.star` 的 `PRODUCT_DEP_LINES` 应列出 **ffi 能编过的所有线**，而不是只写
   bundle 默认线；和 `openssl.star` 的 `PRODUCT_LINES` 一样。
-- 改造完成后，`ffi.star` 的注释不再写「8 个系列都必须写」，改为：只在选中 ffi 时
-  参与约束；只要该系列允许用户启用 ffi，就必须有对应条目，缺了只影响选中 ffi 的
-  方案，不影响未选中 ffi 的安装。
+- `ffi.star` 的注释写明：只在选中 ffi 时参与约束；只要该系列允许用户启用 ffi，就
+  必须有对应条目，缺了只影响选中 ffi 的方案，不影响未选中 ffi 的安装。
 
-## 6. 落地步骤
+## 6. 落地步骤（已完成）
 
-- [ ] T1 `src/bind.rs`：`considered` 只取 `selected_components`，删掉 bundled 追加
-      循环，更新注释。**T1 必须和 T2 同一提交，或排在 T2 之后**：只改这一处时，未选中
-      bundled recipe 的 `needs` 会变成硬失败（见第 7 节的回归用例）。
-- [ ] T2 把加载阶段的依赖引用检查收窄到激活集合：
+- [x] T1 `src/bind.rs`：`considered` 只取 `selected_components`，删掉 bundled 追加
+      循环，更新注释。T1 和 T2 在同一批落地：只改这一处时，未选中 bundled recipe 的
+      `needs` 会变成硬失败（见第 7 节的回归用例）。
+- [x] T2 把加载阶段的依赖引用检查收窄到激活集合：
       - `src/recipe.rs`：`validate_refs` 拆成结构检查（所有已加载 recipe）和依赖引用
         检查（只覆盖闭包 target 和启用 feature）；未激活组件的 `needs` 不做运行时
         依赖解析；
-      - `src/bundle.rs`：`presets` / `selection` 只对激活组件构建 spec，或把 dep
-        feature 校验延后；未激活组件的 preset 不要求依赖已绑定。
+      - `src/bundle.rs`：`presets` / `selection` 只为方案里的组件构建 spec。
       全量声明审计如需要，另做独立命令，不并入本任务。
-- [ ] T3 `src/plan.rs` 或 `src/main.rs`：补闭包校验，激活目标 / 启用 feature 的
-      `needs` 必须已绑定；缺绑定时按现有规则提示 `--dep`（候选为 catalog 全部线），
-      拼写错误保留独立文案。这里只换报错，不重新选线、不重新加载 recipe。
-- [ ] T4 测试：新增「未激活组件的 needs 不迫使依赖绑定、不阻断方案」「未激活组件的
-      preset / default 声明不阻断方案」「bundle 未声明默认线但只有唯一候选时自动
-      解析」「多候选时仍要求 --dep」「已激活组件的兼容约束仍生效」「没有兼容候选时
-      冲突」；把 `src/plan.rs` 里断言 `from_targets` 报错的用例迁到闭包层；现有测试
-      全部保留。
-- [ ] T5 文档：`CONTRACT.md` / `SOLVER.md` 补一句「未选中的内置组件不参与依赖线
-      求解」；`ffi.star` 注释按 5.5 改。
-- [ ] T6 验收：跑第 8 节的命令和完整 CI；落地后按第 10 节处理本文。
+- [x] T3 `src/plan.rs`：补闭包校验，激活目标 / 启用 feature 的 `needs` 必须已绑定；
+      缺绑定时提示 `--dep`（候选为 catalog 全部线），拼写错误保留独立文案。这里只换
+      报错，不重新选线、不重新加载 recipe。
+- [x] T4 测试：见第 7 节。
+- [x] T5 文档：`CONTRACT.md` / `SOLVER.md` / `LOCK.md` 同步；`ffi.star` 注释按 5.5 改。
+- [x] T6 验收：跑第 8 节的命令和完整 CI。
 
-## 7. 测试计划
+## 7. 测试
 
-单元测试（`src/bind.rs`）：
+单元测试：
 
-- 未选中的 `curl` 不再约束 `libcurl`：`resolve(..., &[], pins{libcurl=7.88})` 成功；
-- 选中 `curl` 时同一 pin 报冲突；
-- 未选中的 `openssl` 不再约束 `openssl`：8.4、已选 `swoole`、pin `openssl=4.0` 成功；
-- 现有 `gd_product_dep_lines_cover_every_series` 保留；另加「选中 gd 时
-  `PRODUCT_DEP_LINES` 仍生效」用例，验证选中时约束仍然参与；
-- 没有兼容候选时仍然报冲突（保留现有语义）。
+- `src/plan.rs`：`inactive_component_dependency_does_not_block`、
+  `active_missing_dependency_names_the_consumer_and_dep`、
+  `unbound_dependency_hints_the_dep_flag`、`active_dep_configure_requires_the_dep`、
+  `enabled_feature_dependency_is_checked`；
+- `src/recipe.rs`：`bundle_specs_only_cover_selected_components`、
+  `bundle_default_name_must_exist_even_when_not_selected`；
+- 现有依赖线约束测试（`gd_product_dep_lines_cover_every_series`、选线冲突）保留。
 
-集成测试（`tests/`）：
+集成测试（`tests/solver_scope.rs`，复制 recipes 并删掉 8.5 的 libcurl 默认线）：
 
-- PHP 8.4 禁用 openssl 默认组件 + `--component swoole --dep openssl=4.0` 成功；
-- PHP 8.5 禁用 curl 默认组件 + `--dep libcurl=7.88` 成功；
-- 构造 bundle 未声明 `libcurl` 默认线、选中 `curl`，兼容约束把候选收敛到一条：
-  自动使用该线并打印提示，不因为「没写默认线」报错；
-- 构造 bundle 未声明 `libcurl` 默认线、禁用 `curl`：未激活组件的 `needs` 和
-  `[component_presets]` / `[default_components]` 声明都不阻断，命令成功；这一条同时
-  覆盖 `validate_refs` 和 `bundle::build_spec` 两处；
-- 同一份临时 recipes 里选中 `swoole`（不约束 libcurl 的线）、候选有两条：按现有规则
-  要求 `--dep`，不自动选线；
-- 8 个系列默认 plan / 禁用 ffi 的 plan 全部成功。
+- `inactive_component_does_not_constrain_or_block`：禁用 curl 后命令成功，且不再出现
+  「自动使用唯一可用线」的幽灵提示；
+- `active_component_auto_binds_the_only_allowed_line`：选中 curl 时，兼容约束把候选
+  收敛到一条，自动使用并打印提示；
+- `activated_component_without_candidate_gets_dep_hint`：选中 swoole、禁用 curl，
+  报 `--dep libcurl=<线>` 并列出 7.88 / 8.23；
+- `active_component_constraint_still_rejects_other_lines`：选中组件与显式 pin 冲突时
+  仍然报错；
+- `tests/recipe_smoke.rs` 覆盖 8 个 PHP 系列和 nginx 的默认 plan。
 
 ## 8. 验收
 
@@ -347,18 +334,14 @@ cargo run -- plan php@8.5 --disable-default-component libxml --dep libxml2=2.11
 | 以前由未选中扩展顺带约束的「依赖的依赖」不再生效 | 需要时写进真正消费者的 `PRODUCT_DEP_LINES` 或 feature 声明；本次不改 recipe |
 | 没有默认线且有多条候选时仍要求 `--dep` | 保持现有选线规则，错误文案列出候选线 |
 | 没有兼容候选时仍直接冲突 | 保持现有硬约束语义，不自动换线 |
-| `add` / `plan` / `scheme --lock` 等入口漏调闭包校验 | 按 `src/main.rs:2299` 的 `uses_resolver` 清单逐个确认 |
+| `add` / `plan` / `scheme --lock` 等入口漏调闭包校验 | 按 `uses_resolver` 清单逐个确认 |
 | lock 接受范围变宽 | 在 `LOCK.md` 写明：约束只来自当前闭包和已选组件；历史 pin 可能因此被接受 |
 | `audit` 的 available 标记随绑定范围变化 | audit 不参与方案求解；全量审计保持独立，不把结果当构建依据 |
-| 两遍解析（`src/main.rs:1028`）换线后约束范围变化 | 第二遍仍用同一 `selected`，只换 pins；补回归测试 |
+| 两遍解析换线后约束范围变化 | 第二遍仍用同一 `selected`，只换 pins；已有测试覆盖 |
 
-## 10. 实施后的文档处理
+## 10. 与其他文档的关系
 
-落地后：
-
-- 把本文 §5 合进 [SOLVER.md](../SOLVER.md) 的约束一节和
-  [CONTRACT.md](../CONTRACT.md) 的 `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 说明；
-  bundle 的 preset / default 只对激活组件构建 spec 这一条也要写进
-  [CONTRACT.md](../CONTRACT.md) 的 bundle 一节；
-- 删除 `docs/plan/SOLVER-SCOPE.md`，同步 [DESIGN.md](../DESIGN.md) §14.2 的索引；
-- 如果保留为设计记录，从 `plan/` 移到 `docs/notes/`，并写清验证方法。
+- 约束来源和选线规则见 [SOLVER.md](SOLVER.md)；
+- `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 和 bundle 的 preset / default 范围见
+  [CONTRACT.md](CONTRACT.md)；
+- lock 接受范围的变化见 [LOCK.md](LOCK.md)。

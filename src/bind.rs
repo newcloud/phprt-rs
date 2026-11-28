@@ -204,9 +204,9 @@ pub fn resolve(
         }
     }
 
-    // 4. 收集被选组件和产品本身对依赖线的约束。内置组件一定会加载（is_bundled），
-    //    即便不在本次方案里，它的 PRODUCT_LINES / PRODUCT_DEP_LINES 也要参与约束，
-    //    否则多线依赖库（如 libcurl）会留在未绑定状态。
+    // 4. 收集被选组件和产品本身对依赖线的约束。未选中的内置组件不参与：
+    //    它对应的扩展会被 bundled_disable 关掉，PRODUCT_LINES / PRODUCT_DEP_LINES
+    //    描述的是「该扩展被编译时允许哪些线」。
     let product_meta = metas
         .iter()
         .find(|meta| {
@@ -216,13 +216,7 @@ pub fn resolve(
         })
         .ok_or_else(|| anyhow::anyhow!("没有找到产品 {product}@{series} 的 recipe 元数据"))?;
     let bundled = product_meta.bundled.clone();
-    let mut considered: Vec<String> = selected_components.to_vec();
-    for name in &bundled {
-        // 没有 recipe 的内置组件只影响产品 configure，不参与依赖线约束。
-        if component_meta_of(metas, product, name).is_some() && !considered.contains(name) {
-            considered.push(name.clone());
-        }
-    }
+    let considered: Vec<String> = selected_components.to_vec();
     let mut constraints: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
 
     // 产品自己的版本线可以约束依赖（如 nginx 1.29 允许哪些 OpenSSL / PCRE2）。

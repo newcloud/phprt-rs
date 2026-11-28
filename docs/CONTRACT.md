@@ -113,7 +113,7 @@ PRODUCT_LINES = {
 
 - key 必须是该产品的 catalog 系列。
 - value 里的线必须存在于 catalog 的同名组件（`component:openssl` → `openssl`）。
-- 只在选中该组件时参与约束。
+- 只在选中该组件时参与约束：未选中时不构建它的 preset spec，也不要求依赖已绑定。
 
 ### 没有同名依赖的 bundled 组件：`PRODUCT_DEP_LINES`
 
@@ -136,7 +136,8 @@ PRODUCT_DEP_LINES = {
 ```
 
 - 内层 key 必须是 `dep/*.star` 里的依赖名；允许的线必须存在于 catalog。
-- 只在选中该组件时参与约束，和 `PRODUCT_LINES` 一样进入依赖线交集。
+- 只在选中该组件时参与约束，和 `PRODUCT_LINES` 一样进入依赖线交集；未选中时
+  `deps` 里的依赖不要求已经绑定。
 
 ### dep 不写产品关系
 
@@ -221,6 +222,9 @@ libxml = {}
   `[default_components]` 必须放在文件最后。
 - `[component_presets]` 只在组件被 `--component` / `add` 选中时提供默认
   `mode` / `features` / `deps`，**不会默认安装组件**。
+- `[component_presets]` / `[default_components]` 只为当前方案里的组件构建配置；
+  被 `--disable-default-component` 关闭或未选中的组件，其 `deps` 引用不要求依赖已经
+  绑定。名字本身仍必须是当前产品系列的 component recipe。
 - `[default_components]` 决定默认安装集合。每个组件支持：
   - `ref = "component_presets.<名字>"`：引用预设；后缀必须和组件名一致。
   - `mode = "static" | "shared" | ...`：不写时按 source 推导；使用 ref 时仍可写 mode 覆盖 preset。
@@ -230,6 +234,8 @@ libxml = {}
 - 不写 `ref` 时只使用本地配置，不会隐式套同名 preset。
 - 不允许写 `version:`；`[default_components]` / `[component_presets]` 里的名字必须是当前
   产品系列的 component recipe。
+- 激活组件的 `needs` / `feature.needs` / `dep_configure` 必须指向已加载、已绑定的依赖；
+  缺线时报 `--dep <依赖>=<线>`。未选中组件的同类声明不做运行时检查。
 - 有依赖的 bundled 组件必须在 preset 或 `default_components` 里和依赖一起写，要转给依赖的
   feature 显式列在 `deps` 里（如 `[component_presets] curl = { deps = { libcurl = ["ssl"] } }`）；
   不做依赖展开或校验，漏写时产品 configure 会报错。

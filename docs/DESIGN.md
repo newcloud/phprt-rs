@@ -364,6 +364,7 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 | [BUILD-IMAGES.md](BUILD-IMAGES.md) | 用 OCI 镜像构建：`buildimages` 命令、镜像缓存、全局实例、锁与删除、运行库差异 |
 | [TARGETS.md](TARGETS.md) | `--targets`、target 声明、默认值、state/scheme 与构建身份 |
 | [SOLVER.md](SOLVER.md) | 选线、依赖线交集、依赖边、feature 并集 |
+| [SOLVER-SCOPE.md](SOLVER-SCOPE.md) | 激活集合与四阶段职责：约束只来自已选组件、加载期校验范围、闭包缺绑定报错 |
 | [OUTPUT.md](OUTPUT.md) | 文本 / JSON 输出、路径、字段 |
 | [STATE.md](STATE.md) | state.json、bindings、line/version、构建环境记录 |
 | [LOCK.md](LOCK.md) | 解析顺序、`--lock`、`update`、`scheme --lock`、catalog 旧补丁保留 |
@@ -386,7 +387,6 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 | [plan/RPATH.md](plan/RPATH.md) | rpath 双后端（oxipatch 库 / patchelf 命令）、配置切换、差分验收 |
 | [plan/STATIC-LTO.md](plan/STATIC-LTO.md) | 依赖静态链接与 LTO：dep 的 modes / lto、全局开关、nginx 参数合成、切换清理 |
 | [plan/SWOOLE.md](plan/SWOOLE.md) | Swoole 各版本线的开关盘点、sockets / sqlite / brotli / zstd feature 与 bundle preset 的改造方案、验收 |
-| [plan/SOLVER-SCOPE.md](plan/SOLVER-SCOPE.md) | 依赖线约束只由激活组件贡献：四阶段职责、加载期校验收窄（`validate_refs` / preset）、错误文案、测试与验收 |
 
 ### 14.3 记录
 

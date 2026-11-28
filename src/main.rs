@@ -964,9 +964,9 @@ fn run_body(
         &ctx,
     )?;
 
-    let mut preset_sel = bundle::presets(&reg, &bundle, &series)?;
+    let mut preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
     if seeded_defaults {
-        let default_sel = bundle::selection(&reg, &bundle, &series)?;
+        let default_sel = bundle::selection(&reg, &bundle, &series, &selected)?;
         for (name, spec) in &default_sel.per_component {
             let Some(entry) = project.components.get_mut(name) else {
                 continue;
@@ -1046,7 +1046,7 @@ fn run_body(
                 &bundle.features,
                 &ctx,
             )?;
-            preset_sel = bundle::presets(&reg, &bundle, &series)?;
+            preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
             cli_sel = match &scheme_list {
                 Some(list) => recipe::parse_scheme(&reg, list)?,
                 None => Selection::parse(&reg, &components.component)?,

@@ -1639,12 +1639,18 @@ fn parse_dep(reg: &Registry, component: &Target, rest: &str) -> Result<(String, 
             component.name
         );
     }
-    let dep = reg.get(&format!("dep:{name}")).ok_or_else(|| {
-        anyhow!(
-            "component:{} 的 dep:{name} 指向不存在的依赖",
-            component.name
-        )
-    })?;
+    let dep = reg
+        .get(&format!("dep:{name}"))
+        .ok_or_else(|| match reg.dep_line_hint(name) {
+            Some(hint) => anyhow!(
+                "component:{} 的 dep:{name} 没有绑定版本线；{hint}",
+                component.name
+            ),
+            None => anyhow!(
+                "component:{} 的 dep:{name} 指向不存在的依赖",
+                component.name
+            ),
+        })?;
 
     let mut features = Vec::new();
     if let Some(list) = list {
@@ -1798,6 +1804,9 @@ pub struct Registry {
     pub host: crate::host_commands::Env,
     /// 工具名 -> 具名检查；来自 `recipes/tools/<名字>.star`，含只能由系统提供的工具。
     pub host_tools: BTreeMap<String, BTreeMap<String, FeatureCheck>>,
+    /// catalog 里每个依赖可用的版本线。只用于激活组件引用了未绑定依赖时的
+    /// `--dep` 提示，不参与求解。
+    pub dep_lines: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Registry {
@@ -1813,6 +1822,7 @@ impl Registry {
             targets: map,
             host: crate::host_commands::Env::default(),
             host_tools: BTreeMap::new(),
+            dep_lines: BTreeMap::new(),
         };
         reg.validate_refs()?;
         Ok(reg)
@@ -1820,6 +1830,20 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Option<&Target> {
         self.targets.get(id)
+    }
+
+    /// 激活节点引用了没有绑定的依赖时，给 `--dep` 提示。
+    ///
+    /// 返回 `None` 表示 catalog 里没有这个名字，按拼写错误处理。
+    pub fn dep_line_hint(&self, dep: &str) -> Option<String> {
+        let lines = self.dep_lines.get(dep)?;
+        if lines.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "用 --dep {dep}=<线> 指定（可用：{}）",
+            lines.iter().cloned().collect::<Vec<_>>().join(", ")
+        ))
     }
 
     pub fn of_kind(&self, kind: Kind) -> impl Iterator<Item = &Target> {
@@ -1905,31 +1929,15 @@ impl Registry {
         }
     }
 
+    /// 只检查与依赖是否已绑定无关的声明结构。
+    ///
+    /// `needs` / `feature.needs` / `dep_configure` 指向的依赖是否已加载、已绑定，
+    /// 由闭包解析（`src/plan.rs`）只对激活节点检查；未选中组件的声明不做运行时解析。
     fn validate_refs(&self) -> Result<()> {
         for t in self.targets.values() {
-            for need in &t.needs {
-                let id = format!("dep:{need}");
-                if !self.targets.contains_key(&id) {
-                    bail!("{} 的 needs 指向不存在的依赖 {id}", t.id());
-                }
-            }
             for tool in &t.tools {
                 if tool.name.is_empty() {
                     bail!("{} 的 tools 里有空名字", t.id());
-                }
-            }
-            for (name, f) in &t.features {
-                for need in &f.needs {
-                    let id = format!("dep:{need}");
-                    if !self.targets.contains_key(&id) {
-                        bail!("{} 的 feature {name} 指向不存在的依赖 {id}", t.id());
-                    }
-                }
-            }
-            for dep in t.dep_configure.keys() {
-                let id = format!("dep:{dep}");
-                if !self.targets.contains_key(&id) {
-                    bail!("{} 的 dep_configure 指向不存在的依赖 {id}", t.id());
                 }
             }
             match t.kind {
@@ -2385,6 +2393,15 @@ pub fn load_targets(
     let mut reg = Registry::from_targets(targets)?;
     reg.host = host;
     reg.host_tools = host_tools;
+    reg.dep_lines = metas
+        .iter()
+        .filter(|meta| meta.kind == Kind::Dep)
+        .filter_map(|meta| {
+            catalog
+                .lines(&meta.name)
+                .map(|lines| (meta.name.clone(), lines.keys().cloned().collect()))
+        })
+        .collect();
     Ok(reg)
 }
 
@@ -3407,7 +3424,17 @@ mod tests {
         let dir = dir();
         let bundle = Bundle::load(&dir.join("bundles/php/8.5.toml")).unwrap();
         let (reg, _) = load("8.5", &[], &[]).unwrap();
-        let sel = crate::bundle::selection(&reg, &bundle, "8.5").unwrap();
+        let sel = crate::bundle::selection(
+            &reg,
+            &bundle,
+            "8.5",
+            &bundle
+                .default_components
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
         assert_eq!(
             sel.mode_of(reg.component("curl").unwrap()),
             "static".to_owned()
@@ -3558,7 +3585,13 @@ mod tests {
         let dir = dir();
         let (reg, _) = load("8.5", &[], &[]).unwrap();
         let bundle = Bundle::load(&dir.join("bundles/php/8.5.toml")).unwrap();
-        let presets = crate::bundle::presets(&reg, &bundle, "8.5").unwrap();
+        let presets = crate::bundle::presets(
+            &reg,
+            &bundle,
+            "8.5",
+            &["gd".to_owned(), "openssl".to_owned(), "curl".to_owned()],
+        )
+        .unwrap();
         assert_eq!(
             presets.per_component["gd"].features,
             Some(BTreeSet::from([
@@ -3594,7 +3627,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
         )
         .unwrap();
         let bundle = Bundle::load(&path).unwrap();
-        let sel = crate::bundle::selection(&reg, &bundle, "8.5").unwrap();
+        let sel = crate::bundle::selection(&reg, &bundle, "8.5", &["gd".to_owned()]).unwrap();
         assert_eq!(
             sel.per_component["gd"].features,
             Some(BTreeSet::from([
@@ -3605,6 +3638,43 @@ gd = { ref = "component_presets.gd", mode = "shared" }
         );
         assert_eq!(sel.per_component["gd"].mode.as_deref(), Some("shared"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn bundle_specs_only_cover_selected_components() {
+        let dir = dir();
+        let bundle = Bundle::load(&dir.join("bundles/php/8.5.toml")).unwrap();
+        let (reg, _) = load("8.5", &[], &[]).unwrap();
+        let selected = ["openssl".to_owned()];
+
+        let presets = crate::bundle::presets(&reg, &bundle, "8.5", &selected).unwrap();
+        assert!(presets.per_component.contains_key("openssl"));
+        assert!(!presets.per_component.contains_key("gd"));
+        assert!(!presets.per_component.contains_key("curl"));
+
+        let defaults = crate::bundle::selection(&reg, &bundle, "8.5", &selected).unwrap();
+        assert!(defaults.per_component.contains_key("openssl"));
+        assert!(!defaults.per_component.contains_key("curl"));
+    }
+
+    #[test]
+    fn bundle_default_name_must_exist_even_when_not_selected() {
+        let (reg, _) = load("8.5", &[], &[]).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "phprt-bundle-unknown-default-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "product = \"php\"\n[default_components]\nnope = {}\n",
+        )
+        .unwrap();
+        let bundle = Bundle::load(&path).unwrap();
+        let err = crate::bundle::selection(&reg, &bundle, "8.5", &[])
+            .unwrap_err()
+            .to_string();
+        let _ = std::fs::remove_file(&path);
+        assert!(err.contains("component:nope"), "{err}");
     }
 
     #[test]

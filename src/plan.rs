@@ -9,6 +9,24 @@ fn strategy(reg: &Registry, component: &Target, sel: &Selection) -> Result<Strat
     reg.product_mode(component, &mode)?.strategy_kind()
 }
 
+/// 激活节点引用的依赖必须已经加载并绑定。
+///
+/// catalog 里有这个名字、只是本次没有选线时提示 `--dep`；catalog 里没有才是
+/// 声明里的拼写错误。
+fn dep_child(reg: &Registry, consumer: &Target, dep: &str, what: &str) -> Result<String> {
+    let id = format!("dep:{dep}");
+    if reg.get(&id).is_some() {
+        return Ok(id);
+    }
+    match reg.dep_line_hint(dep) {
+        Some(hint) => bail!(
+            "{} 的 {what} 里的 {dep} 没有绑定版本线；{hint}",
+            consumer.id()
+        ),
+        None => bail!("{} 的 {what} 指向不存在的依赖 {id}", consumer.id()),
+    }
+}
+
 fn children(
     reg: &Registry,
     t: &Target,
@@ -18,22 +36,38 @@ fn children(
     let mut out = Vec::new();
     match t.kind {
         Kind::Dep => {
-            out.extend(t.needs.iter().map(|n| format!("dep:{n}")));
+            for need in &t.needs {
+                out.push(dep_child(reg, t, need, "needs")?);
+            }
             if let Some(enabled) = features.get(&t.name) {
                 for name in enabled {
                     if let Some(f) = t.features.get(name) {
-                        out.extend(f.needs.iter().map(|n| format!("dep:{n}")));
+                        for need in &f.needs {
+                            out.push(dep_child(reg, t, need, &format!("feature {name}"))?);
+                        }
                     }
                 }
             }
         }
         Kind::Component => {
-            out.extend(t.needs.iter().map(|n| format!("dep:{n}")));
+            for need in &t.needs {
+                out.push(dep_child(reg, t, need, "needs")?);
+            }
             // 选中的 feature 可能额外需要一个依赖库（如 swoole 的 cares）。
-            out.extend(sel.feature_needs(t).into_iter().map(|n| format!("dep:{n}")));
+            if let Some(enabled) = sel.features_of(t) {
+                for name in enabled {
+                    if let Some(f) = t.features.get(name) {
+                        for need in &f.needs {
+                            out.push(dep_child(reg, t, need, &format!("feature {name}"))?);
+                        }
+                    }
+                }
+            }
         }
         Kind::Product => {
-            out.extend(t.needs.iter().map(|n| format!("dep:{n}")));
+            for need in &t.needs {
+                out.push(dep_child(reg, t, need, "needs")?);
+            }
             // 只有 fold 组件进产品本体的 configure；
             // standalone 组件反过来依赖产品（在后面追加）。
             for name in &t.components {
@@ -112,6 +146,12 @@ pub fn resolve<'a>(
                     &mut out,
                 )?;
             }
+        }
+    }
+    // dep_configure 不参与遍历；激活组件声明了哪条依赖集成，就要求那条依赖已绑定。
+    for target in &out {
+        for dep in target.dep_configure.keys() {
+            dep_child(reg, target, dep, "dep_configure")?;
         }
     }
     Ok(out)
@@ -448,10 +488,78 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_dependency() {
-        let err =
-            Registry::from_targets(vec![bundled("curl", &["nope"]), product(&[])]).unwrap_err();
-        assert!(err.to_string().contains("dep:nope"), "{err}");
+    fn inactive_component_dependency_does_not_block() {
+        // 未选中的内置组件只加载声明；它的 needs 不要求依赖已绑定。
+        let reg = Registry::from_targets(vec![bundled("curl", &["nope"]), product(&[])]).unwrap();
+        let sel = Selection::default();
+        assert!(resolve(&reg, "product:php@8.5.12", &sel, &BTreeMap::new()).is_ok());
+    }
+
+    #[test]
+    fn active_missing_dependency_names_the_consumer_and_dep() {
+        let reg =
+            Registry::from_targets(vec![bundled("curl", &["nope"]), product(&["curl"])]).unwrap();
+        let sel = Selection::default();
+        let err = resolve(&reg, "product:php@8.5.12", &sel, &BTreeMap::new())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("component:curl"), "{err}");
+        assert!(err.contains("dep:nope"), "{err}");
+        assert!(err.contains("指向不存在的依赖"), "{err}");
+    }
+
+    #[test]
+    fn unbound_dependency_hints_the_dep_flag() {
+        let mut reg =
+            Registry::from_targets(vec![bundled("curl", &["libcurl"]), product(&["curl"])])
+                .unwrap();
+        reg.dep_lines.insert(
+            "libcurl".into(),
+            std::collections::BTreeSet::from(["7.88".into(), "8.23".into()]),
+        );
+        let sel = Selection::default();
+        let err = resolve(&reg, "product:php@8.5.12", &sel, &BTreeMap::new())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--dep libcurl=<线>"), "{err}");
+        assert!(err.contains("7.88, 8.23"), "{err}");
+    }
+
+    #[test]
+    fn active_dep_configure_requires_the_dep() {
+        let mut curl = bundled("curl", &[]);
+        curl.dep_configure.insert("libcurl".into(), vec![]);
+        let mut reg = Registry::from_targets(vec![curl, product(&["curl"])]).unwrap();
+        reg.dep_lines.insert(
+            "libcurl".into(),
+            std::collections::BTreeSet::from(["7.88".into(), "8.23".into()]),
+        );
+        let sel = Selection::default();
+        let err = resolve(&reg, "product:php@8.5.12", &sel, &BTreeMap::new())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("dep_configure"), "{err}");
+        assert!(err.contains("--dep libcurl=<线>"), "{err}");
+    }
+
+    #[test]
+    fn enabled_feature_dependency_is_checked() {
+        let mut swoole = external("swoole");
+        swoole.features.insert("cares".into(), feature(&["c-ares"]));
+        let reg = Registry::from_targets(vec![swoole, product(&["swoole"])]).unwrap();
+
+        let sel = selection(&reg, &["swoole=feature:[cares]"]);
+        let features = sel.features(&reg);
+        let err = resolve(&reg, "product:php@8.5.12", &sel, &features)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("feature cares"), "{err}");
+        assert!(err.contains("dep:c-ares"), "{err}");
+
+        // 不启用该 feature 时不做检查。
+        let sel = selection(&reg, &["swoole"]);
+        let features = sel.features(&reg);
+        assert!(resolve(&reg, "product:php@8.5.12", &sel, &features).is_ok());
     }
 
     #[test]

@@ -101,6 +101,10 @@ remove 的组件和它们的历史依赖带回解析。
 - bundled 组件不参与 pin：`state.components[name].version` 是产品补丁，源码在产品
   tarball 里；同名依赖库（如 dep openssl）仍按 `state.deps` 参与。
 
+依赖线约束和 pin 一样只看当前方案：未选中的内置组件不贡献 `PRODUCT_LINES` /
+`PRODUCT_DEP_LINES`。已装过旧线、后来禁用相关扩展的历史 pin，可能因此被接受，而不是
+被未激活组件否决。
+
 已删除组件的残留不会进入 pins：
 
 ```text

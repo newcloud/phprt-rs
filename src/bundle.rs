@@ -273,10 +273,21 @@ fn preset_name(reference: &str) -> Result<&str> {
 
 /// 把 bundle 的 `[default_components]` 转成与 `--component` 一致的 Selection。
 ///
+/// 只给当前方案里的组件构建 spec：未选中的默认组件不要求依赖已经绑定。
 /// 当前产品 / 依赖线不满足的 feature 只提示并丢弃；写错依赖或 feature 名直接报错。
-pub fn selection(reg: &Registry, bundle: &Bundle, series: &str) -> Result<Selection> {
+pub fn selection(
+    reg: &Registry,
+    bundle: &Bundle,
+    series: &str,
+    selected: &[String],
+) -> Result<Selection> {
     let mut sel = Selection::default();
     for name in bundle.default_components.keys() {
+        // 名字本身必须存在；被 --disable-default-component 关掉的组件只是不构建 spec。
+        reg.component(name)?;
+        if !selected.iter().any(|item| item == name) {
+            continue;
+        }
         let def = bundle.resolve_default(name)?;
         let spec = build_spec(reg, name, &def, series, "[default_components]")?;
         sel.per_component.insert(name.clone(), spec);
@@ -286,10 +297,20 @@ pub fn selection(reg: &Registry, bundle: &Bundle, series: &str) -> Result<Select
 
 /// 把 bundle 的 `[component_presets]` 转成与 `--component` 一致的 Selection。
 ///
-/// 只提供预设，不会把组件加入默认方案。
-pub fn presets(reg: &Registry, bundle: &Bundle, series: &str) -> Result<Selection> {
+/// 只提供预设，不会把组件加入默认方案；未选中组件的 preset 只保留声明，
+/// 不要求它的依赖在本次求解里已经绑定。
+pub fn presets(
+    reg: &Registry,
+    bundle: &Bundle,
+    series: &str,
+    selected: &[String],
+) -> Result<Selection> {
     let mut sel = Selection::default();
     for (name, def) in &bundle.component_presets {
+        reg.component(name)?;
+        if !selected.iter().any(|item| item == name) {
+            continue;
+        }
         let spec = build_spec(reg, name, def, series, "[component_presets]")?;
         sel.per_component.insert(name.clone(), spec);
     }
@@ -338,9 +359,14 @@ fn build_spec(
         if !component.dep_configure.contains_key(dep) {
             bail!("bundle {series}.toml 的 {table} 里 component:{name} 没有依赖集成 dep:{dep}");
         }
-        let target = reg
-            .get(&format!("dep:{dep}"))
-            .ok_or_else(|| anyhow::anyhow!("component:{name} 的 dep:{dep} 指向不存在的依赖"))?;
+        let target =
+            reg.get(&format!("dep:{dep}"))
+                .ok_or_else(|| match reg.dep_line_hint(dep) {
+                    Some(hint) => {
+                        anyhow::anyhow!("component:{name} 的 dep:{dep} 没有绑定版本线；{hint}")
+                    }
+                    None => anyhow::anyhow!("component:{name} 的 dep:{dep} 指向不存在的依赖"),
+                })?;
         let mut available = Vec::new();
         for f in feats {
             if !target.features.contains_key(f) {

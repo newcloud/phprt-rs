@@ -43,7 +43,8 @@ CLI 显式 > state.bindings > bundle 默认 > 单线组件自动
 
 ## 2. 依赖线约束
 
-约束来自产品 recipe 和被选中的组件，而不是 dep：
+约束来自产品 recipe 和被选中的组件，而不是 dep。未选中的内置组件即使加载了 recipe，
+也不贡献 `PRODUCT_LINES` / `PRODUCT_DEP_LINES`：
 
 1. 产品自己的 `LINES[系列]`：
 
@@ -92,6 +93,9 @@ allowed = catalog 里该依赖的所有线
         ∩ 产品允许的线
         ∩ 每个已选组件允许的线
 ```
+
+`PRODUCT_LINES` / `PRODUCT_DEP_LINES` 的含义是「该扩展被编译时允许哪些依赖线」；
+未选中时扩展由产品的 `bundled_disable` 关掉，这些事实不参与当前方案。
 
 dep 自身不参与产品兼容；它只是库。
 
@@ -201,6 +205,9 @@ for component in 方案里的 fold 组件:
 standalone 组件不进入产品的子节点，改为在产品之后单独展开，避免成环。
 `tools` 只影响构建顺序和 `PATH`，不参与 include/lib 计算。
 
+只有实际进入闭包的节点才解析 `needs` 和已启用的 feature：激活组件引用了没有绑定的
+依赖时报出组件、引用位置和候选线，并提示 `--dep`；未选中组件的声明不做运行时解析。
+
 ## 6. 拓扑顺序
 
 `resolve` 做 DFS 后序输出，所以依赖总在消费者之前。
@@ -235,3 +242,6 @@ build(dep) = current(dep) ∪ state.json 里的历史集合
 - 裸名歧义：列出所有候选，要求写成 `kind:name`；产品节点写 `product:<名字>@<版本>`。
 - 成环：DFS 遇回边时输出完整路径，例如 `dep:a -> dep:b -> dep:a`。
 - 版本线不存在、产品不支持、依赖线冲突：在加载 recipe 之前报错，不输出半份计划。
+- 激活组件引用了未绑定的依赖：
+  `component:swoole 的 needs 里的 libcurl 没有绑定版本线；用 --dep libcurl=<线> 指定（可用：7.88, 8.23）`。
+  未选中组件的同类声明不检查。
