@@ -386,7 +386,7 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 | [plan/RPATH.md](plan/RPATH.md) | rpath 双后端（oxipatch 库 / patchelf 命令）、配置切换、差分验收 |
 | [plan/STATIC-LTO.md](plan/STATIC-LTO.md) | 依赖静态链接与 LTO：dep 的 modes / lto、全局开关、nginx 参数合成、切换清理 |
 | [plan/SWOOLE.md](plan/SWOOLE.md) | Swoole 各版本线的开关盘点、sockets / sqlite / brotli / zstd feature 与 bundle preset 的改造方案、验收 |
-| [plan/SOLVER-SCOPE.md](plan/SOLVER-SCOPE.md) | 依赖线约束只由激活组件贡献：四阶段职责、静态/动态校验拆分、错误文案、测试与验收 |
+| [plan/SOLVER-SCOPE.md](plan/SOLVER-SCOPE.md) | 依赖线约束只由激活组件贡献：四阶段职责、结构检查与依赖引用检查拆分、错误文案、测试与验收 |
 
 ### 14.3 记录
 
