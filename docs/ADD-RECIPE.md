@@ -406,8 +406,8 @@ PHP 升级时会把扩展移出核心或并入核心。7.4 ~ 8.6 范围内的例
   内置时取 `ctx["product_version"]`，`url` / `sha256` 留空；外部时取 `self`。
 - `LINES` 只覆盖外部来源的系列，`catalog.toml` 里只放这些系列的线。
 - bundle 顶层的默认线只写在外部来源的系列；内置系列不写，靠 `bundled` 加载。
-- 默认 mode 自动跟着 source 走：内置 `static`，外部 `shared`。需要别的 mode 时在
-  选择里显式写。
+- 默认 mode 跟着 source 走：内置 `static`，外部 `shared`；组件可以用 recipe 的
+  `default_mode` 覆盖，选择时也可以显式写。
 - 选线和 `LINES` 的产品范围校验只对外部来源的系列生效；内置系列即使 recipe 带
   `LINES` 也不参与选线，不需要版本线。
 
@@ -588,7 +588,7 @@ loading 时会直接拒绝下列写法，不会静默忽略：
 | dep / component / tool 的 `tools` | 不能写编译器 `gcc` / `g++` / `gxx` / `cc` / `c++`；编译器只属于产品 `toolchain` |
 | tool recipe | 必须在 `catalog.toml` 有同名条目；只能 `tool_target(...)`；不能有 `needs`、产品 / 组件字段 |
 | toolchain | 至少声明 `gcc` / `gxx` 之一；档位不能重叠；`gcc` 只写 `cflags`、`gxx` 只写 `cxxflags` |
-| component | `product` / `modes` / 默认 mode 必须和产品 profile 对得上；bundled 必须出现在产品 `bundled` 里 |
+| component | `product` / `modes` 必须和产品 profile 对得上；默认 mode 必须在 `modes` 里，不写才按 profile 推导；bundled 必须出现在产品 `bundled` 里 |
 | bundle | 组件默认线必须在 `LINES[线].product` 里包含该系列，且线在 catalog 里；写错直接报错，不会自动改用唯一可用线 |
 | dep | 必须有 version / url；不能写产品 / 组件字段、`prepare`、`dep_configure` |
 | 产品系列 | 必须同时有 `products/<产品>/<系列>.star` 和 `bundles/<产品>/<系列>.toml`；catalog 系列集合要和 recipe 一致 |

@@ -1,6 +1,8 @@
 # PHP 扩展补充方案：逐项开发
 
-状态：第一项 `intl` 已实现（PHP 8.6 + ICU，static / shared 实测通过）；其余扩展只做初步分析，不表示已排期。
+状态：`intl` 已实现（PHP 8.6 + ICU，static / shared 实测通过）；`opcache` 已作为
+PHP 7.4 ~ 8.6 的默认组件接入（7.4~8.4 shared，8.5 起上游强制 static）；其余扩展只做
+初步分析，不表示已排期。
 
 这份文档回答两件事：
 

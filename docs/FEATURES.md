@@ -51,6 +51,8 @@ component:openssl
   时由 `[component_presets]` 启用，不会让扩展默认安装。
 - 依赖库只报数量，不失败：库的绝大多数选项由 recipe 固定，不需要全部做成 feature。
 - `ignored` 里写了上游不存在的选项 → 也算未处理（防止拼写错误）。
+- `PHP_ARG_ENABLE` 的选项在 audit 里按 `--enable-*` 形式显示；`ignored` / `configure`
+  里写 `--disable-*` 或 `--enable-*` 都能匹配，以上游 `config.m4` 的实际写法为准。
 - 同一个 component recipe 覆盖多个版本线（或产品系列）时，上游选项会增删：只在某条线上
   存在的选项按 `line` / `product_series` 拼进 `ignored`，不要写进所有版本共用的表，
   否则另一条线的 `audit` 会报「ignored 但上游没有这个选项」。

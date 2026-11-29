@@ -67,6 +67,22 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
   `docs/plan/PHP-EXTENSIONS.md` §5.5；多版本矩阵脚本同样在
   `tests/ci/history/20261129-1830-intl/`。
 
+### 3.2 内置扩展 opcache
+
+PHP 8.5 按 RFC「Make OPcache a non-optional part of PHP」把 opcache 改成始终编入
+PHP 二进制、始终加载；8.6 延续这一行为：
+
+- `ext/opcache/config.m4` 没有 `--enable-opcache/--disable-opcache`，
+  `PHP_NEW_EXTENSION(..., [no])` 强制 static，`phpize` 不产出 `opcache.so`；
+- `opcache.enable` / `opcache.enable_cli` 仍然生效，但不能把扩展从二进制里移除；
+- phprt 的 `opcache` 组件在 8.6 只做默认登记和 `php -m` 校验，不写 ini；
+  `remove opcache` / `--disable-default-component opcache` 不会让 `php -m`
+  不再显示 `Zend OPcache`；
+- 运行时调优（`enable_cli`、JIT、内存参数）目前仍需直接改 ini；静态组件不写 ini。
+
+参考：PHP 8.5 `UPGRADING` 的 Opcache 段和
+https://wiki.php.net/rfc/make_opcache_required 。
+
 ## 4. 本轮变更
 
 - `crates/upstream/src/version.rs`：预发布后缀排在正式版之前，补丁字母保持不变；单测覆盖 `8.6.0RC3 < 8.6.0`。

@@ -835,10 +835,12 @@ pub struct Target {
     /// 组件来源：`bundled` 或 `external`。
     #[serde(default)]
     pub source: String,
-    /// 组件支持的挂载方式；第一个是默认值（也可以由 profile.defaults 覆盖）。
+    /// 组件支持的挂载方式；默认值来自 recipe 的 `default_mode`，没写时由产品
+    /// profile 的 defaults 注入，最后才回退到第一个。
     #[serde(default)]
     pub modes: Vec<String>,
-    /// 组件默认挂载方式，由产品 profile 的 defaults 注入。
+    /// 组件默认挂载方式；recipe 写了 `default_mode` 就用它，否则由 profile 的
+    /// defaults 注入。
     #[serde(default)]
     pub default_mode: String,
     /// bundled 组件的源码在产品源码树里的相对路径，如 `ext/openssl`。

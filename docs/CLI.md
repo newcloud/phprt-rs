@@ -231,8 +231,9 @@ spec := 名字
    开头的片段并入前一个组件。
 3. 名字后面的 `=` 和 `:` 等价：`curl=mode:shared` 和 `curl:mode:shared`。
 4. `mode:` 的取值由产品 profile 定义：PHP 是 `static` / `shared`，nginx 是
-   `builtin` / `dynamic`。不写时按组件的 source 取默认值
-   （PHP：bundled→static、external→shared；nginx：bundled→builtin、external→dynamic）。
+   `builtin` / `dynamic`。不写时用组件的 `default_mode`；组件没写这个字段才按
+   source 取默认值（PHP：bundled→static、external→shared；nginx：bundled→builtin、
+   external→dynamic）。
 5. `dep:依赖` 打开这个依赖的集成：按 recipe 的 `dep_configure` 给组件加参数，不向依赖传 feature。
 6. `dep:依赖[a,b]` 在打开集成的同时把 `a`、`b` 转给该依赖；feature 之间也可以用 `+`。
 7. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库
@@ -284,8 +285,14 @@ phprt plan php@8.5 --sapi="fpm"
 
 - `[default_components]` 在 `recipes/bundles/<产品>/<系列>.toml`：`mode` / `features` / `deps`；
   可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`。
+- `[default_components]` 只在首次安装（还没有 state）时 seed；已有 state 不会自动补
+  新默认项。要把新默认组件加到已有树，用
+  `add <产品>@<系列> <组件>=mode:<方式>`。
 - `[component_presets]` 只提供选中组件时的默认 feature，不会默认安装组件。
 - `--disable-default-component openssl` 从本次方案扣除；首次 install 成功后落盘。
+- 8.5 起 PHP 的 opcache 强制静态编入：`remove opcache` 或
+  `--disable-default-component opcache` 只改方案 / state，`php -m` 仍然有
+  `Zend OPcache`；7.4~8.4 的 opcache 是 shared，可以真正移除。
 - 和 `--component` 同名同时出现 → 报错。
 - `install` / `update` 默认把方案写进状态；`--downloads` 不写。
 - `plan` / `graph` 只做本次预览，不写状态。
@@ -777,7 +784,7 @@ xdebug           external  shared             3.5.3      available
 | 组件没有版本表 | `「nope」没有可选版本（catalog 里没有这个组件）` |
 | 版本线不支持当前产品 | `swoole 4.8 不支持产品 8.5（可用：6.2）` |
 | 显式 pin 冲突 | `openssl 3.5 与当前产品/组件选择冲突（可用：1.1.1）` |
-| 禁用非默认组件 | `--disable-default-component swoole 不是 php@8.5 的默认组件（默认：curl, ffi, gettext, libxml, mbstring, mysqli, openssl, pcntl, pdo_mysql, pdo_sqlite, shmop, sockets, sodium, sqlite3, sysvmsg, sysvsem, sysvshm, zip, zlib）` |
+| 禁用非默认组件 | `--disable-default-component swoole 不是 php@8.5 的默认组件（默认：curl, ffi, gettext, libxml, mbstring, mysqli, opcache, openssl, pcntl, pdo_mysql, pdo_sqlite, shmop, sockets, sodium, sqlite3, sysvmsg, sysvsem, sysvshm, zip, zlib）` |
 | 同时启用和禁用 | `--component 和 --disable-default-component 同时指定了 openssl` |
 | default_components ref 写法不对 | `default_components.gd 的 ref 不合法：ref 必须是 "component_presets.<名字>"` |
 | 状态文件是旧格式 | `state.json 是旧格式（version=2）...` |
