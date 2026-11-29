@@ -19,7 +19,7 @@ local_internal_dir = ""
 
 # 源码解压目录；留空用 local_internal_dir/build（默认 .phprt/build）。
 # 例：local_build_dir = "" => /www/blog/.phprt/build ; local_build_dir = "build" => /www/blog/build
-local_build_dir = ""
+local_build_dir = "/home/z/testphp/build"
 
 # 组件 ini 的备份目录；留空用 local_internal_dir/backup（即 .phprt/backup）。
 local_backup_dir = ""
