@@ -4,6 +4,10 @@ lua-nginx-module = "0.10"
 # 默认把 libxcrypt 静态链进 nginx；去掉这一项就回退到镜像自带的系统 libcrypt。
 features = ["xcrypt"]
 
+# 默认编译的模块；由 --modules 覆盖。
+[modules]
+default = ["http_ssl", "http_v2", "http_stub_status"]
+
 [deps]
 openssl = "3.5"
 pcre2 = "10.49"

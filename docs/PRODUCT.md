@@ -320,23 +320,23 @@ TARGET = product(
 7.4 / 8.0 原先写在 `env.CFLAGS` 里的 `-std=gnu17 -Wno-error=...` 已迁到
 `>= 14` 档，和上面一样按 `gcc` / `gxx` 两项声明。
 
-## 4.4 构建目标（targets）
+## 4.4 产品域（domain）
 
-产品可以在系列 recipe 的 `product(targets = ...)` 里声明构建目标，例如 PHP 的
-`cli` / `fpm` / `cgi`。声明写在各系列自己的文件里，不写进 `_profile.star`；版本差异
-直接在该系列覆盖。
+产品可以在系列 recipe 的 `product(domain = ...)` 里声明段，例如 PHP 的 `sapi` /
+`thread_safety`、nginx 的 `modules`。声明写在各系列自己的文件里，不写进
+`_profile.star`；版本差异直接在该系列覆盖。
 
-产品声明了 targets 时，以下字段由选中的 target 提供，profile 里的同名字段只作为
-没有 targets 时的普通路径：
+产品声明了段时，以下字段由选中的条目提供，profile 里的同名字段只作为没有段时的
+普通路径：
 
 | 内容 | 来源 |
 | --- | --- |
-| artifacts | 产品 `artifacts` + 选中 target 的 `artifacts` |
-| post_install | profile 的 `post_install` + 选中 target 的 `post_install` |
-| verify / verify_modules | 每个选中 target 的 `verify` / `verify_modules` |
-| entry / entry_template | 选中 target 里声明了 `entry` 的那一个 |
+| artifacts | 产品 `artifacts` + 选中条目的 `artifacts` |
+| post_install | profile 的 `post_install` + 选中条目的 `post_install` |
+| verify / verify_modules | 每个选中条目的 `verify` / `verify_modules` |
+| entry / entry_template | 选中条目里声明了 `entry` 的那一个 |
 
-多个选中 target 同时声明 `entry` 时构建报错。完整规则见 [TARGETS.md](TARGETS.md)。
+多个选中条目同时声明 `entry` 时构建报错。完整规则见 [DOMAIN.md](DOMAIN.md)。
 
 ## 5. 安装后动作
 
@@ -392,8 +392,8 @@ backup = backup(
 
 ## 6. 入口模板
 
-没有 targets 的产品由 profile 声明；有 targets 的产品把
-`entry` / `entry_template` 写在选中的 target 里（见 [TARGETS.md](TARGETS.md)）。
+没有段的产品由 profile 声明；有段的产品把
+`entry` / `entry_template` 写在选中的条目里（见 [DOMAIN.md](DOMAIN.md)）。
 
 产品 profile 声明：
 

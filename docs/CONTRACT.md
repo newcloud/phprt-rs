@@ -421,7 +421,7 @@ TARGET = target
   `reason` 会打进装包提示，也作为 `plan` 里“无法解析”的原因。详见 [TOOLS.md](TOOLS.md)。
 - 不能声明 `needs`（工具不能依赖库），只能声明 `tools`（工具依赖工具）。
 - 不允许产品 / 组件字段：`product` / `series` / `source` / `modes` / `bundled` /
-  `components` / `targets` / `prepare` / `features` / `ignored`。
+  `components` / `domain` / `prepare` / `features` / `ignored`。
 - 工具按 `--prefix={prefix}` 安装；`artifacts` 相对安装前缀检查。
 - 工具节点不继承产品 profile 的 `tools`，也不带产品的 toolchain 兼容参数。
 
@@ -441,12 +441,19 @@ TARGET = product(
     make=["make", "make install"],
     artifacts=[],
     profile=PROFILE,
-    targets=TARGETS,
+    domain={
+        "sapi": TARGETS,
+        "thread_safety": {
+            "support": ["nts", "zts"],
+            "nts": {"flags": []},
+            "zts": {"flags": ["--enable-zts"]},
+        },
+    },
     desc="PHP 8.5 本体",
 )
 ```
 
-`targets` 是产品构建目标声明，target 名 → 声明：
+`domain` 是产品专属声明，按能力分段；段名就是命令行参数名：
 
 ```python
 TARGETS = {
@@ -464,16 +471,26 @@ TARGETS = {
             "user": {"type": "string", "flags": "--with-fpm-user={value}"},
         },
     },
+    "embed": {
+        "flags": ["--enable-embed"],
+        "disable_flags": [],
+        "artifacts": ["lib/libphp.so"],
+        "requires": ["cli"],
+        "on_fail": error_msg("--enable-embed requires the CLI SAPI"),
+    },
 }
 ```
 
-- target 名和配置项名只允许字母、数字、`-`、`_`。
+- 段名、条目名和配置项名只允许字母、数字、`-`、`_`。
+- 条目支持 `flags` / `disable_flags` / `requires` / `on_fail` / `artifacts` /
+  `post_install` / `verify` / `verify_modules` / `entry` / `entry_template` / `config`。
 - `type` 只支持 `string` / `list`；`flags` 必须包含 `{value}`。
-- 每个 target 可选 `artifacts` / `post_install` / `verify` / `verify_modules` /
-  `entry` / `entry_template`；产品声明了 targets 时由选中 target 提供，见
-  [TARGETS.md](TARGETS.md)。
-- 默认选择只在 bundle 的 `[targets] default`，recipe 不写默认 target。
-- target 声明写在各系列自己的文件里，不写进 `_profile.star`；版本差异直接在文件里覆盖。
+- `requires` 是同段内的条目名列表；不满足时用 `on_fail`（`error_msg(...)`）说明。
+- 产品声明了段时，产物 / 校验 / 入口 / 安装后动作由选中条目提供，见
+  [DOMAIN.md](DOMAIN.md)。
+- 默认选择只在 bundle 的 `[段名] default`，recipe 不写默认条目。
+- 段声明写在各系列自己的文件里，不写进 `_profile.star`；版本差异直接在文件里覆盖。
+- 产品模块（`src/domain/<产品>.rs`）解析段内容；通用层只读段名。
 
 - 路径是 `products/<产品>/<系列>.star`；`series` 必须和文件名一致。
 - 同一产品的所有系列共用 `products/<产品>/_profile.star` 里的 `PROFILE`；
@@ -566,8 +583,8 @@ TARGETS = {
 | `post_install` | `product_profile(post_install=[...])` | 安装后整理：目录、文件、CA、组件 ini | 构建完成、收库之后，按声明顺序 | 固定原语，不执行任意 shell | 动作参数进 recipe 内容，间接进签名 |
 | `verify` / `verify_modules` | `product_profile(...)` | 安装后验证 | `post_install` 之后 | `{tree}` | 不进签名（只验证不重编） |
 | `entry` / `entry_template` | `product_profile(...)` | 项目入口 | 安装完成时 | `{series}` | 不进签名 |
-| `targets`（product） | `product(targets=...)` | 构建目标声明：flags / disable_flags / config / 可选产物与安装动作 | 产品 configure 和安装阶段 | target 名、配置名规范化为排序结构 | configure 参数和产物进签名；targets 文本进方案指纹 |
-| `targets`（bundle） | `[targets] default` | 该系列默认选哪些 target | 没有 CLI / state 选择时 | 只写 target 名 | 不直接进签名 |
+| `domain`（product） | `product(domain=...)` | 产品段声明：条目 / flags / disable_flags / requires / config / 可选产物与安装动作 | 产品 configure 和安装阶段 | 段名、条目名、配置名规范化为排序结构 | configure 参数和产物进签名；选择文本进方案指纹 |
+| `[段名]`（bundle） | `[sapi] default` / `[thread_safety] default` / `[modules] default` | 该系列默认选哪些条目 / 哪个取值 | 没有 CLI / state 选择时 | 条目名或取值 | 不直接进签名 |
 
 边界：执行器只负责「按顺序展开占位符并执行」；选什么参数、什么步骤、什么环境，
 由 PHP / nginx 等产品 recipe 自己声明。新增产品行为时先查这张表，
@@ -613,8 +630,10 @@ TARGETS = {
    同一个选项不能同时出现在 `configure` 和 `configure_options` 里（product 和它的
    feature 都检查）；feature 的 `needs` 必须能在 bundle `[deps]` 里绑定到同名 dep，
    否则报错。
-9. product 的 `targets` 名字、配置项名、类型、`{value}` 模板必须合法；声明了 targets
-   时，cli / state / bundle 里的未知 target 或未知配置项都直接报错，不静默丢弃。
+9. product 的 `domain` 段名、条目名、配置项名、类型、`{value}` 模板必须合法；
+   `requires` 不能为空、不能重复、不能包含自己，`on_fail` 只支持 `error_msg`；
+   `thread_safety` 的 `support` 与同名条目必须一一对应。声明了段时，cli / state /
+   bundle 里的未知条目或未知配置项都直接报错，不静默丢弃。
 10. component 的 `modes` 必须在产品 profile 的 `modes` 里；默认 mode 也必须在 `modes` 里。
 11. product 的 `bundled` 无重复；`bundled_disable` 的 key 是其子集，值是单个
    `--without-*` / `--disable-*`；profile 的 `modes` 非空、`strategy` 合法。

@@ -22,6 +22,14 @@ TOOLCHAIN = toolchain(
     gcc = [toolchain_range(min = "8")],
 )
 
+# 可选的编译模块：默认全开，由 --modules 覆盖。nginx 没有对应的 --without-*，
+# 未选中时不生成参数。
+MODULES = {
+    "http_ssl": {"flags": ["--with-http_ssl_module"]},
+    "http_v2": {"flags": ["--with-http_v2_module"]},
+    "http_stub_status": {"flags": ["--with-http_stub_status_module"]},
+}
+
 TARGET = product(
     name = "nginx",
     toolchain = TOOLCHAIN,
@@ -46,9 +54,6 @@ TARGET = product(
         "--lock-path={tree}/var/nginx.lock",
         "--http-log-path={tree}/var/log/access.log",
         "--error-log-path={tree}/var/log/error.log",
-        "--with-http_ssl_module",
-        "--with-http_v2_module",
-        "--with-http_stub_status_module",
     ],
     configure_options = {
         "--with-cc-opt": [
@@ -64,6 +69,7 @@ TARGET = product(
     },
     make = ["make", "make install"],
     artifacts = ["sbin/nginx"],
+    domain = {"modules": MODULES},
     profile = PROFILE,
     desc = "nginx 1.29 本体",
 )

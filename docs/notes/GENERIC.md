@@ -280,7 +280,7 @@ profile 字段的含义：
 | `register` | 组件装好后怎么让产品看见它：登记动作名，与 `post_install` 的 `write_component_ini(register=...)` 对应 |
 | `runtime` | 运行时库目录和 rpath 模板 |
 | `verify` / `verify_modules` | 产品启动验证；`verify_modules` 可以检查组件是否真的加载 |
-| `entry` / `entry_template` | 项目入口名模板和产品目录下的模板文件（如 `entry.sh`）；PHP 的 `cli` target 用 `myphp-<系列>`，只有一个 PHP 系列时额外生成 `myphp`；有 targets 的产品把入口放在 target 里（见 [TARGETS.md](../TARGETS.md)）；nginx 不生成，CPython 可以是 `python3.5` |
+| `entry` / `entry_template` | 项目入口名模板和产品目录下的模板文件（如 `entry.sh`）；PHP 的 `cli` target 用 `myphp-<系列>`，只有一个 PHP 系列时额外生成 `myphp`；有 targets 的产品把入口放在 target 里（见 [DOMAIN.md](../DOMAIN.md)）；nginx 不生成，CPython 可以是 `python3.5` |
 | `env` | 产品专用环境变量；PHP 的 `PHP_AUTOCONF` 不再污染其他节点 |
 | `audit` | 选项清单来源：`php-config-m4` / `configure-help` / `none` |
 

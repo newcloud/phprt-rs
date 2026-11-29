@@ -134,7 +134,7 @@ phprt plan php@8.5 --lock
 2. 用闭包和 state 求交生成 `Effective Pins`。这一遍会把 `state.components[].line` /
    `state.deps[].line` 也纳入 pins，所以**第二遍本身可能发生 line 变化**（例如 bundle
    默认线升级过，或依赖线当初是自动选出来的）。pin 和第一遍结果有任何差异时，重新
-   `bind::resolve` + 重新加载 targets，再重算 `Selection` / `preset` / 产品目标。
+   `bind::resolve` + 重新加载 domain 段，再重算 `Selection` / `preset` / 产品目标。
 3. 闭包校验（`main.rs::check_closure_change`）：第二遍重载后用同一份 `Selection` /
    feature 再跑一次 `plan::resolve`，只用于检查——不重新 bind、不重新生成 pins，也
    不做第三遍解析。比较的是节点集合和每个节点的 `children()` 输入快照
@@ -355,7 +355,7 @@ phprt install php@8.5.12 \
 | bundled 组件 | 不写 `version:`，源码在产品 tarball 里 |
 | 依赖库 | `--dep 名字=<补丁>` |
 | mode / feature / dep 转授 | 和普通 `scheme` 一样 |
-| 构建目标 | `--targets '...'`，来自 state.targets 或 bundle 默认值 |
+| 段选择 | `--sapi '...'` / `--thread-safety`，来自 state.sections / bundle 默认值 |
 | 构建环境 | state 有 `build`（OCI 实例）时，普通 `scheme` 和 `scheme --lock` 都在末尾加 `--image <digest>`，见 [BUILD-IMAGES.md](BUILD-IMAGES.md) §7；实例名不导出 |
 
 - 只导出当前闭包里的节点：已删除组件留在 `state.deps` / `state.bindings` 的历史记录
@@ -515,7 +515,7 @@ inputs=...
 scheme_cmd=...
 ```
 
-`scheme` 指纹包含组件选择、版本绑定和构建目标；`--targets` 或配置变化会改变指纹。
+`scheme` 指纹包含组件选择、版本绑定和段选择；`--sapi` 或配置变化会改变指纹。
 `install` 判定“配置一致”时同时比较 `scheme` 和 `resolution`：
 
 - 两个都相同：一致；
@@ -531,7 +531,7 @@ scheme_cmd=...
 
 - `components.<名字>.version` / `deps.<名字>.version` 是 `--lock` 的精确版本来源；
 - `bindings` 仍然只保存用户显式钉的线，不把 state 的 line 写进去；
-- `targets` 是新增可选字段，参与方案指纹和 `scheme --lock` 的 `--targets` 导出，
+- `sections` / `thread_safety` 是新增可选字段，参与方案指纹和 `scheme --lock` 的 `--sapi` 导出，
   不参与版本选线；
 - `tools` 是新增可选字段（按版本列），只给 `--lock` 提供 built 工具版本；不参与
   方案指纹和 `resolution=`。

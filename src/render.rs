@@ -11,8 +11,9 @@ use crate::state::ProjectState;
 pub struct Sim {
     pub root: String,
     pub tree: String,
-    /// 本次选择的构建目标。
-    pub targets: TargetSelection,
+    /// 本次各段选择：段名 -> 条目名 -> 配置。
+    #[serde(flatten)]
+    pub sections: BTreeMap<String, TargetSelection>,
     /// 实际使用的编译器档位；产品没有声明时为 null。
     pub toolchain: Option<ToolchainReport>,
     /// 本次用到的构建工具（host + built）。
@@ -346,9 +347,16 @@ pub fn build(
                         );
                     }
                 }
-                for (name, target) in &t.targets {
-                    if t.selected_targets.contains_key(name) {
-                        artifacts.extend(target.artifacts.iter().cloned());
+                let domain = crate::domain::for_product(t)?;
+                for section in domain.sections() {
+                    let Some(entries) = domain.entries(section) else {
+                        continue;
+                    };
+                    let selected = t.selected_sections.get(section);
+                    for (name, target) in entries {
+                        if selected.is_some_and(|selection| selection.contains_key(name)) {
+                            artifacts.extend(target.artifacts.iter().cloned());
+                        }
                     }
                 }
                 dedupe(&mut artifacts);
@@ -495,7 +503,7 @@ pub fn build(
     Ok(Sim {
         root: root.to_owned(),
         tree,
-        targets: product.selected_targets.clone(),
+        sections: product.selected_sections.clone(),
         toolchain,
         tools: reports,
         host_commands: prepared.host.clone(),
@@ -537,7 +545,7 @@ pub(crate) fn dedupe(items: &mut Vec<String>) {
     items.retain(|item| seen.insert(item.clone()));
 }
 
-/// 按产品声明的 targets 生成 configure 参数。
+/// 按产品声明的 sapi 生成 configure 参数。
 ///
 /// 选中的 target 用 `flags`，未选中的用 `disable_flags`；配置项只对选中的 target 生效。
 pub(crate) fn target_configure_flags(
@@ -545,32 +553,40 @@ pub(crate) fn target_configure_flags(
     product: &Target,
     ctx: &Ctx<'_>,
 ) -> Result<Vec<String>> {
+    let domain = crate::domain::for_product(product)?;
     let mut out = Vec::new();
-    for (name, target) in &product.targets {
-        if product.selected_targets.contains_key(name) {
-            out.extend(target.flags.iter().cloned());
-        } else {
-            out.extend(target.disable_flags.iter().cloned());
-        }
-    }
-    for (name, target) in &product.targets {
-        let Some(config) = product.selected_targets.get(name) else {
+    for section in domain.sections() {
+        let Some(entries) = domain.entries(section) else {
             continue;
         };
-        for (key, decl) in &target.config {
-            let Some(value) = config.get(key) else {
+        let selected = product.selected_sections.get(section);
+        for (name, target) in entries {
+            if selected.is_some_and(|selection| selection.contains_key(name)) {
+                out.extend(target.flags.iter().cloned());
+            } else {
+                out.extend(target.disable_flags.iter().cloned());
+            }
+        }
+        for (name, target) in entries {
+            let Some(config) = selected.and_then(|selection| selection.get(name)) else {
                 continue;
             };
-            let values = match (decl.kind.as_str(), value) {
-                ("string", TargetValue::One(value)) => vec![value.clone()],
-                ("list", TargetValue::Many(values)) => values.clone(),
-                (kind, _) => bail!("target {name} 的配置项 {key} 类型 {kind} 不支持"),
-            };
-            for value in values {
-                out.push(decl.flags.replace("{value}", &value));
+            for (key, decl) in &target.config {
+                let Some(value) = config.get(key) else {
+                    continue;
+                };
+                let values = match (decl.kind.as_str(), value) {
+                    ("string", TargetValue::One(value)) => vec![value.clone()],
+                    ("list", TargetValue::Many(values)) => values.clone(),
+                    (kind, _) => bail!("{section} {name} 的配置项 {key} 类型 {kind} 不支持"),
+                };
+                for value in values {
+                    out.push(decl.flags.replace("{value}", &value));
+                }
             }
         }
     }
+    out.extend(domain.thread_safety_flags(&product.selected_thread_safety)?);
     let mut expanded = Vec::new();
     for flag in out {
         expanded.push(expand(&flag, ctx, reg)?);
@@ -603,7 +619,7 @@ pub(crate) fn product_configure_options(
 
 /// 产品 configure 里由组件和构建目标贡献的参数：
 /// `bundled_disable` 里的组件没选 fold 时用它的关闭参数，
-/// 选了 fold 时用 profile 的模板和组件自己的 configure；targets 按选中状态追加。
+/// 选了 fold 时用 profile 的模板和组件自己的 configure；sapi 按选中状态追加。
 pub(crate) fn product_configure_flags(
     reg: &Registry,
     product: &Target,
@@ -754,8 +770,18 @@ pub fn to_text(sim: &Sim) -> String {
     out.push_str(&format!("  root    {}\n", sim.root));
     out.push_str(&format!("  tree    {}\n", sim.tree));
     out.push_str(&format!(
-        "  targets {}\n",
-        crate::targets::display(&sim.targets)
+        "  sections {}\n",
+        if sim.sections.is_empty() {
+            "无".to_owned()
+        } else {
+            sim.sections
+                .iter()
+                .map(|(section, selection)| {
+                    format!("{section}={}", crate::sections::canonical(selection))
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
     ));
 
     if let Some(tc) = &sim.toolchain {
@@ -1139,8 +1165,9 @@ mod tests {
             components: vec![],
             deps: Default::default(),
             profile: Default::default(),
-            targets: Default::default(),
-            selected_targets: Default::default(),
+            domain: Default::default(),
+            selected_sections: Default::default(),
+            selected_thread_safety: String::new(),
             product: String::new(),
             source: String::new(),
             modes: vec![],
@@ -1239,6 +1266,7 @@ mod tests {
             )]),
             components: components.iter().map(|s| s.to_string()).collect(),
             profile,
+            domain: Some(serde_json::json!({"sapi": {}})),
             ..blank()
         }
     }

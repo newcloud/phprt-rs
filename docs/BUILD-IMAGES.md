@@ -285,14 +285,14 @@ apt 镜像会先执行 `apt-get update`，并按 §9 的家族设置在实例里
 
 ```text
 # 目标机器先准备镜像：phprt buildimages add quay.io/fedora/fedora:43
-phprt install php@8.5.13 '...' --targets 'cli' --image sha256:c9fbab…
+phprt install php@8.5.13 '...' --sapi 'cli' --image sha256:c9fbab…
 ```
 
 在另一台机器上：
 
 ```bash
 phprt buildimages add quay.io/fedora/fedora:43   # 会校验 digest
-phprt install php@8.5.13 '...' --targets 'cli' --image sha256:c9fbab…
+phprt install php@8.5.13 '...' --sapi 'cli' --image sha256:c9fbab…
 ```
 
 实例和已装工具不导出；导出的命令只带 `--image`，不带实例名。目标机器会按默认名

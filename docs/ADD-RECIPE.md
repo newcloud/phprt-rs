@@ -254,11 +254,11 @@ TARGET = product(name = "php", ..., toolchain = TOOLCHAIN)
 - 编译器太新需要兼容参数时加档位，不要用 `max` 把新编译器拒掉。
 - 新系列要自己写完整的 `toolchain`，不要放进 `_profile.star`。
 
-#### 构建目标 targets
+#### 产品域 domain
 
-产品有多个构建目标（如 PHP 的 cli / fpm / cgi）时，在**每个系列自己的** recipe 里写
-完整的 `targets = {...}`，不要放进 `_profile.star`，也不要做共享常量。版本差异直接
-在该文件里体现；重复是允许的。
+产品有专属的多选能力（PHP 的 sapi、线程模型，nginx 的编译模块）时，在**每个系列
+自己的** recipe 里写完整的 `domain = {...}`，不要放进 `_profile.star`，也不要做共享
+常量。段名就是命令行参数名，版本差异直接在该文件里体现；重复是允许的。
 
 ```python
 TARGETS = {
@@ -276,16 +276,27 @@ TARGETS = {
         },
     },
 }
-TARGET = product(..., targets = TARGETS)
+TARGET = product(
+    ...,
+    domain = {
+        "sapi": TARGETS,
+        "thread_safety": {
+            "support": ["nts", "zts"],
+            "nts": {"flags": []},
+            "zts": {"flags": ["--enable-zts"]},
+        },
+    },
+)
 ```
 
-- 每个 target 至少写 `flags`；`disable_flags`、`config` 按实际上游能力写。
+- 每个条目至少写 `flags`；`disable_flags`、`config`、`requires` 按实际上游能力写。
 - 不要根据 `--enable-*` 推断存在 `--disable-*`。必须查该版本的 `configure --help`
   或 `configure.ac`；不支持的禁用参数就不写，未选中时不生成。
-- 默认选择写在 `bundles/<产品>/<系列>.toml` 的 `[targets] default`，recipe 不写默认。
-- 新增系列时同步检查：该系列声明的 target、bundle 默认值、target 的 configure 参数
+- 默认选择写在 `bundles/<产品>/<系列>.toml` 的 `[sapi] default` / `[thread_safety] default`，
+  recipe 不写默认。
+- 新增系列时同步检查：该系列声明的条目、bundle 默认值、条目的 configure 参数
   三者一致。`plan <产品>@<系列>` 和真实构建各跑一次。
-- 规则见 [TARGETS.md](TARGETS.md)。
+- 规则见 [DOMAIN.md](DOMAIN.md)。
 
 ### 7.2 组件 recipe
 

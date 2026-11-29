@@ -125,7 +125,7 @@ recipe / profile。
 - 通用 Rust：`src/targets.rs`（parse / effective / validate / apply / canonical /
   scheme / digest / display）、`src/build.rs`（build / verify / entry）、
   `src/state.rs`（state.targets）、`src/plan.rs`、`main.rs`（`--targets` CLI）。
-- 文档：`docs/TARGETS.md`。
+- 文档：`docs/DOMAIN.md`。
 
 **通用 vs PHP 专属**：
 
@@ -240,7 +240,8 @@ Spike 1 定下 seam 后，ZTS 作为第一个「新特性」用它挂进来（�
 
 ## 11. 方案：产品域声明 + 段名即 CLI flag
 
-**状态：方案，未实现（讨论中）。** 本节独立于 §1~§10 的背景与方向，不并入前文；§1~§10 也不因本节改动。
+**状态：已按本节落地。现行行为见 [DOMAIN.md](../DOMAIN.md)；实现与本文有 4 处偏差，见 11.13。**
+本节独立于 §1~§10 的背景与方向，不并入前文；§1~§10 也不因本节改动。
 
 > 一句话：**recipe 只声明「有哪些、每个什么参数」（`domain` 按能力分段）；bundle 声明「默认选哪个」；
 > CLI 用段名当 flag 覆盖。段内是数据，产品模块只写「怎么解读」。**
@@ -470,11 +471,12 @@ struct PhpDomain {
 
 要点：
 
-- **必须是整份重解，不能只解析 `domain` 那一小段**。整份重解才有 `line 5 column 11` 这种行号；
-  `from_value` 解析子段只能报「unknown field `sapis`」，不告诉你在哪一行。
+- **必须是整份重解，不能只解析 `domain` 那一小段**。整份重解才能把错误挂到 recipe 文件
+  （`<path>: TARGET.domain 不合法`）；starlark 求值后没有行号，`from_value` 解析子段只能
+  报「unknown field `sapis`」，不告诉你哪个文件。
 - **`flatten` 借通用字段**，通用字段不抄第二遍；所以「解析上的继承」= 类型上借、解析上分两遍。
-- 加载期就做第二遍解析（`Php::new`）：错误在加载期出，不会拖到构建中途；解析结果留在产品
-  对象里，不在每次调用时重解。
+- 加载期就做第二遍解析（`Php::new`）：错误在加载期出，不会拖到构建中途。实现上产品对象
+  只在调用期解析、不缓存；段很小，解析成本可忽略。
 - 通用层的**分派与接线**只摸到 `domain` 的键（段名）；段内条目由产品模块解析后自己消费。
   共用规则（`requires` 覆盖、`support` 包含）做成纯函数放在通用层，但**调用方是产品模块**。
 
@@ -526,7 +528,7 @@ fn check_support(support: &[String], value: &str) -> Result<()>;
 pub struct HookOutput {
     pub configure: Vec<String>,        // 追加的 configure 参数
     pub selected: Vec<Target>,         // 选中的条目，artifacts / verify / entry 从里面取
-    pub ext_dir: Option<String>,       // 扩展目录名（zts / nts 不同）
+    pub section: &'a str,              // 哪一段（sapi / modules）
 }
 ```
 
@@ -541,7 +543,7 @@ pub struct HookOutput {
 |---|---|---|
 | 选择后、构建前 | 校验 sapi 名字、`requires`、`--thread-safety` 取值 | `domain.sapi`、`domain.thread_safety.support` |
 | 组件选中时 | 校验组件 `support` 是否包含本次 thread-safety | 组件的 `domain.thread_safety.support` |
-| 编译时 | 产品参数、组件额外参数、扩展目录名 | 选中的 `thread_safety` 条目（`flags` / `ext_dir`）、组件的同名条目 |
+| 编译时 | 产品参数、组件额外参数 | 选中的 `thread_safety` 条目 `flags`、组件的同名条目 |
 
 产品和组件的 `thread_safety` 段用同一个形状：`support` 列可选值，每个值下面写自己的
 `flags` / `ext_dir`。所以 php 模块只有一条规则「取选中值的条目，把 flags 并进去」，
@@ -563,7 +565,7 @@ component(name = "swoole", product = "php",
 ```
 
 `php.rs` 里依然没有 `cli` / `embed` / `zts` 字面量：它只做「把选中条目的 `flags` 并进列表」
-和「按选中的 thread-safety 取扩展目录名」这两件事，具体值全部来自 recipe。
+和「按段名取选中条目的 flags」这两件事，具体值全部来自 recipe。
 
 ### 11.8 多产品不膨胀
 
@@ -606,7 +608,7 @@ bundle php/8.6 [sapi] default 里的 embed 在 recipe 里没有声明
 | 1 | `defs.star` 加 `domain`；`Product` 加 `domain: Option<Value>`；加载期「有 domain 但无解读者」报错 | 不改 recipe，全部命令输出不变 |
 | 2 | 搬门：`targets` 进 `domain.sapi`，删 `product.targets`；bundle `[targets]`→`[sapi]`；`--targets`→`--sapi`；两遍解析 + `PhpProduct` | `--sapi=cli,fpm` 的 configure 与旧 `--targets=cli,fpm` 逐字相同 |
 | 3 | 加 `embed`：条目 + `requires`/`on_fail` + 顺序校验 + rpath `lib/*.so`；8.6 的 bundle 默认值加 embed | `--sapi=embed` 报依赖错；`--sapi=cli,embed` 产出 `lib/libphp.so` |
-| 4 | `thread_safety` 段：bundle 默认值、`support` 校验、选中值的 `flags`（8.x 是 `--enable-zts`）、`ext_dir` | `--thread-safety=zts` 下 `php -i \| grep 'Thread Safety'` 显示 enabled，扩展目录名正确 |
+| 4 | `thread_safety` 段：bundle 默认值、`support` 校验、选中值的 `flags`（8.x 是 `--enable-zts`） | `--thread-safety=zts` 下 `php -i \| grep 'Thread Safety'` 显示 enabled |
 | 5 | nginx `domain.modules` 第二消费者 | 通用层零改动 |
 
 第 2 步是切割点：**数据不改，只改它从哪个门进来**。这一步做不到「除 flag 名外 diff 为空」，
@@ -624,19 +626,31 @@ bundle php/8.6 [sapi] default 里的 embed 在 recipe 里没有声明
 6. 目标条目沿用现有字段名，不借搬家改名。
 7. 分派用 `match` 到具体类型，不用 `Box<dyn>`；trait 等第二个调用点再抽。
 8. 先 mod 后 crate：`src/domain/{mod.rs,php.rs,nginx.rs}`，php.rs 超 ~300 行或出现第二产品再拆。
-9. 产品和组件的 `thread_safety` 段同形：`support` 列可选值，每个值下面写 `flags` / `ext_dir`；
-   7.4 与 8.x 的参数差异只是数据差异。
+9. 产品和组件的 `thread_safety` 段同形：`support` 列可选值，每个值下面写 `flags`。
 
-未决：
+落地时定下的（原「未决」）：
 
-- `on_fail` 固定文案在多选时不精确：`--sapi=fpm,embed` 也提示 `--sapi=cli,embed`，照抄会丢
-  `fpm`。接受固定文案，还是 recipe 只写前半句、通用层拼「当前选择 + 缺失项」。
-- 老 `state.json` 的 `targets` 键要不要 `alias` 兼容读。
-- `embed` 的 verify 怎么验：`lib/libphp.so` 没有 `-v`；`verify` 留空会触发 `verify_one` 提前
-  返回，把 `php -m` 的模块比对一起跳过。
-- `fpm=user:www-data` 这类子配置，通用层拆到哪：倾向只拆逗号，`name=...` 整段交给产品模块。
-- 组件 `support` 校验是否复用 `check_support`（倾向是，但组件 domain 的 typed 结构要先定）。
-- `verify_modules` 归属：作为条目字段由 `HookOutput.selected` 带出，还是单独一个字段。
-- `requires` 这个名字与组件 `feature(requires = {...})` 重名，但形状不同（后者是
-  `{"product": [...], "dep": {...}}` 的 map，这里是同段内的名字列表）。落地时定：靠类型区分
-  复用这个名字，还是给 target 换一个（如 `needs_targets`）。
+- `on_fail` 用固定文案：通用层拼第一行「当前选择 + 缺失项」，recipe 的 `error_msg` 原样
+  作为第二行，多选时不改写示例命令。
+- 老 `state.json` 的 `targets` / `sapi` 键兼容读，`load` 时并进 `sections.sapi`。
+- `embed` 不写 `verify`：`lib/libphp.so` 没有 `-v`；模块比对由同时选中的 `cli` 覆盖。
+- 子配置按 `key:value` 拆到通用层，类型和 `{value}` 模板由条目自己的 `config` 声明。
+- `verify_modules` 是条目字段，随选中条目一起消费。
+- `requires` 保留这个名字，靠类型与组件 feature 的 `requires` 区分（这里是同段名字列表）。
+
+仍未实现：
+
+- 组件的 `domain.thread_safety`（组件声明「只支持 nts」或「zts 下加参数」）。产品侧已
+  落地；组件侧留到有第一个真实需求时再加。
+
+### 11.13 实现与本章的偏差
+
+1. **`thread_safety` 没有 `ext_dir`**。扩展产物一律按 `lib/php/extensions/*/` 通配匹配，
+   ini 里写 `extension=名字.so`，PHP 按自己编译时的目录找，不需要把 API 目录号写进 recipe。
+2. **state 用 `sections`**（段名 -> 选择），不是 `sapi` 专用字段。旧的顶层 `targets` /
+   `sapi` 键在 `load` 时按 `sapi` 段读取，写回只写 `sections`；`thread_safety` 是标量，
+   单独存。
+3. **多了 `modules` 段**。nginx 用它声明可选的编译模块（`--with-http_ssl_module` 等），
+   验证了「加产品只加模块文件 + `for_product` 一行」：`src/domain/nginx.rs` 不碰通用层。
+4. **`on_fail` 是多行文案，不做动态拼接**。第一行由通用层拼「当前选择 + 缺失项」，第二行
+   原样打印 recipe 的 `error_msg(...)`；固定文案里写了示例命令，多选时不改写。

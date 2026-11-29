@@ -3,9 +3,9 @@
 `install` / `update` 在解压之后按构建顺序编译源码，产物安装到
 `.phprt/<产品>-<产品版本>/`（工具目录默认 `<项目根>/.phprt`，如 `/www/blog/.phprt`；
 名字可由 `phprt.toml` 的 `local_internal_dir` 或 `--internal-dir` 改，可绝对或相对），
-最后按产品 profile 和选中的构建目标做运行时整理和验证；全局模式（`--global --prefix <目录>`）直接装到 prefix，不生成项目入口。
+最后按产品 profile 和选中的段条目做运行时整理和验证；全局模式（`--global --prefix <目录>`）直接装到 prefix，不生成项目入口。
 
-PHP 选中 `cli` target 时还会生成项目入口 `myphp-<系列>`；只选 `fpm` / `cgi` 时不生成。
+PHP 选中 `cli` sapi 时还会生成项目入口 `myphp-<系列>`；只选 `fpm` / `cgi` 时不生成。
 `--downloads` 在下载阶段结束，不进入本阶段。
 
 ## 1. 顺序
@@ -164,18 +164,19 @@ standalone 组件节点会拿到 autoconf 的 `bin`，dep 节点不会因为加�
    构建期工具：本产品解析到 built 版本时用 `.phprt/build/tools/patchelf-<版本>/bin/patchelf`，
    宿主满足时用宿主 PATH 里的 `patchelf`：
    - PHP：`bin/*` → `$ORIGIN/../lib/phprt`；
+     `lib/*.so`（embed 产物）→ `$ORIGIN/phprt`；
      `lib/php/extensions/*/*.so` → `$ORIGIN/../../../phprt`。
    - nginx：`sbin/nginx` / `modules/*.so` → `$ORIGIN/../lib/phprt`。
 3. 按 profile 的 `post_install` 执行动作：`ensure_dir` / `write_file` /
    `copy_ca_bundle` / `write_component_ini`。PHP 的 `php.ini`、`00-ssl.ini`、CA 和
    shared 组件 ini 都在这里生成；动作内容见 [PRODUCT.md](PRODUCT.md)。产品声明了
-   targets 时，再按声明顺序执行选中 target 的 `post_install`。
-4. 运行校验：产品没有 targets 时用 profile 的 `verify`；有 targets 时逐个运行选中
-   target 的 `verify` / `verify_modules`。
-5. 写入入口：产品没有 targets 时按 profile 的 `entry` / `entry_template`；有 targets
-   时取选中 target 里声明了 `entry` 的那一个，多个同时声明则报错。PHP 的 `cli`
-   target 写 `myphp-<系列>`，项目里只有一个 PHP 系列时再写 `myphp`；只选 `fpm` 时
-   不生成项目入口。nginx 不生成入口。
+   段时，再按声明顺序执行选中条目的 `post_install`。
+4. 运行校验：产品没有段时用 profile 的 `verify`；有段时逐个运行选中条目的
+   `verify` / `verify_modules`。
+5. 写入入口：产品没有段时按 profile 的 `entry` / `entry_template`；有段时取选中条目
+   里声明了 `entry` 的那一个，多个同时声明则报错。PHP 的 `cli` 条目写
+   `myphp-<系列>`，项目里只有一个 PHP 系列时再写 `myphp`；只选 `fpm` 时不生成项目
+   入口。nginx 不生成入口。
 
 `myphp-<系列>` 会设置 `PHPRC`、`PHP_INI_SCAN_DIR`、`SSL_CERT_FILE`、`PATH` 和
 `extension_dir`，所以整棵树搬走后仍能用；入口里写死安装树目录，不需要

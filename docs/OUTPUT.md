@@ -5,14 +5,14 @@
 `plan` 的输出是 `Sim`：
 
 ```text
-Sim { root, tree, targets, toolchain, tools, host_commands, order: [Node] }
+Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands, order: [Node] }
 ```
 
 | 字段 | 说明 |
 | --- | --- |
 | `root` | `--root` 的展示值 |
 | `tree` | `.phprt/<产品>-<产品版本>` |
-| `targets` | 本次构建目标：target 名 → 配置名 → 值；没有 targets 的产品为空对象 |
+| `sapi` / `modules`（按段名展开） | 本次段选择：条目名 → 配置名 → 值；没有这个段的产品不出现该字段 |
 | `toolchain` | 实际编译器档位；产品没有 `toolchain` 声明时为 `null` |
 | `tools` | 本次用到的构建工具（host + built）以及解析失败项 |
 | `host_commands` | 宿主缺少的构建命令、安装命令，以及工具 recipe 写的一句话说明（`reasons`）；没有缺失项时为 `null` |
@@ -52,7 +52,7 @@ Sim { root, tree, targets, toolchain, tools, host_commands, order: [Node] }
 | 对象 | 值 |
 | --- | --- |
 | 安装树 | `.phprt/<产品>-<产品版本>` |
-| 项目入口（PHP） | 选中 `cli` target 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
+| 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
 | 依赖库 | `{tree}/<产品 profile 的 runtime.lib_dir>`；PHP / nginx 当前是 `{tree}/lib/phprt` |
 | dep 前缀 | `{tree}/deps/<name>-<version>` |
 | 源码缓存 | `<root>/.phprt/downloads/<项名>/<URL 最后一段>` |
@@ -75,7 +75,7 @@ Sim { root, tree, targets, toolchain, tools, host_commands, order: [Node] }
 phprt plan
   root    /home/z/project
   tree    .phprt/php-7.4.33
-  targets cli
+  sections sapi=cli
 
 toolchain
   cc        gcc 15.3.1 (>= 14)
@@ -161,7 +161,7 @@ build order
 {
   "root": ".",
   "tree": ".phprt/php-8.5.12",
-  "targets": {
+  "sapi": {
     "cli": {}
   },
   "toolchain": {

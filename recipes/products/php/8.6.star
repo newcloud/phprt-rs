@@ -143,6 +143,16 @@ TARGETS = {
         "artifacts": ["bin/php-cgi"],
         "verify": ["{tree}/bin/php-cgi", "-v"],
     },
+    "embed": {
+        # 默认就是 shared，产物是 lib/libphp.so，没有 -v 可跑的独立程序。
+        "flags": ["--enable-embed"],
+        "disable_flags": [],
+        "artifacts": ["lib/libphp.so"],
+        "requires": ["cli"],
+        "on_fail": error_msg(
+            "--enable-embed requires the CLI SAPI；请同时添加 cli：--sapi=cli,embed"
+        ),
+    },
 }
 
 TOOLCHAIN = toolchain(
@@ -171,6 +181,14 @@ TARGET = product(
     ],
     make = ["make", "make install"],
     artifacts = [],
-    targets = TARGETS,
+    domain = {
+        "sapi": TARGETS,
+        "thread_safety": {
+            "support": ["nts", "zts"],
+            # nts 是上游默认，不生成参数
+            "nts": {"flags": []},
+            "zts": {"flags": ["--enable-zts"]},
+        },
+    },
     desc = "PHP 8.6 本体",
 )

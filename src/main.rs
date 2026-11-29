@@ -6,6 +6,7 @@ mod buildenv;
 mod bundle;
 mod catalog;
 mod config;
+mod domain;
 mod host_commands;
 mod image_family;
 mod layout;
@@ -16,9 +17,9 @@ mod patch_check;
 mod plan;
 mod recipe;
 mod render;
+mod sections;
 mod sources;
 mod state;
-mod targets;
 mod toolchain;
 mod tools;
 mod version;
@@ -133,7 +134,7 @@ enum Cmd {
         #[command(flatten)]
         components: ComponentArgs,
         #[command(flatten)]
-        targets: TargetArgs,
+        domain: DomainArgs,
     },
     /// 打印一条可复制执行的重建命令
     Scheme {
@@ -150,7 +151,7 @@ enum Cmd {
         #[command(flatten)]
         components: ComponentArgs,
         #[command(flatten)]
-        targets: TargetArgs,
+        domain: DomainArgs,
         #[command(flatten)]
         download: DownloadArgs,
         /// 已装的补丁先改名备份再全新安装；补丁不同时直接装目标补丁
@@ -183,7 +184,7 @@ enum Cmd {
         #[command(flatten)]
         components: ComponentArgs,
         #[command(flatten)]
-        targets: TargetArgs,
+        domain: DomainArgs,
         #[command(flatten)]
         download: DownloadArgs,
         /// 本次不备份 PHP 扩展的 ini
@@ -377,10 +378,16 @@ struct ComponentArgs {
 }
 
 #[derive(Args, Clone, Default)]
-struct TargetArgs {
-    /// 构建目标：cli、cli,fpm、cli,fpm=user:www-data,group:www-data；可重复
-    #[arg(long = "targets", value_name = "SPEC")]
-    targets: Vec<String>,
+struct DomainArgs {
+    /// 构建的 SAPI：cli、cli,fpm、cli,fpm=user:www-data,group:www-data；可重复
+    #[arg(long = "sapi", value_name = "SPEC")]
+    sapi: Vec<String>,
+    /// 线程模型：nts、zts
+    #[arg(long = "thread-safety", value_name = "VALUE")]
+    thread_safety: Option<String>,
+    /// 可选的编译模块：http_ssl,http_v2；可重复
+    #[arg(long = "modules", value_name = "SPEC")]
+    modules: Vec<String>,
 }
 
 #[derive(Args, Clone)]
@@ -622,11 +629,11 @@ fn run_body(
     };
 
     let mut scheme_list: Option<String> = None;
-    let (target_spec, components, target_args, download, goal, json) = match &cli.cmd {
+    let (target_spec, components, domain_args, download, goal, json) = match &cli.cmd {
         Cmd::List { target, .. } => (
             target.clone().unwrap_or_default(),
             ComponentArgs::default(),
-            TargetArgs::default(),
+            DomainArgs::default(),
             None,
             None,
             false,
@@ -634,7 +641,7 @@ fn run_body(
         Cmd::Graph { target } => (
             target.clone(),
             ComponentArgs::default(),
-            TargetArgs::default(),
+            DomainArgs::default(),
             None,
             None,
             false,
@@ -642,7 +649,7 @@ fn run_body(
         Cmd::Scheme { target, .. } => (
             target.clone(),
             ComponentArgs::default(),
-            TargetArgs::default(),
+            DomainArgs::default(),
             None,
             None,
             false,
@@ -652,12 +659,12 @@ fn run_body(
             goal,
             json,
             components,
-            targets,
+            domain,
             ..
         } => (
             target.clone(),
             components.clone(),
-            targets.clone(),
+            domain.clone(),
             None,
             goal.clone(),
             *json,
@@ -665,7 +672,7 @@ fn run_body(
         Cmd::Install {
             target,
             components,
-            targets,
+            domain,
             download,
             ..
         } => {
@@ -680,7 +687,7 @@ fn run_body(
             (
                 one,
                 components.clone(),
-                targets.clone(),
+                domain.clone(),
                 Some(download.clone()),
                 None,
                 false,
@@ -689,13 +696,13 @@ fn run_body(
         Cmd::Update {
             target,
             components,
-            targets,
+            domain,
             download,
             ..
         } => (
             single_target(target, "install")?,
             components.clone(),
-            targets.clone(),
+            domain.clone(),
             Some(download.clone()),
             None,
             false,
@@ -713,7 +720,7 @@ fn run_body(
                 dep: dep.clone(),
                 ..ComponentArgs::default()
             },
-            TargetArgs::default(),
+            DomainArgs::default(),
             Some(download.clone()),
             None,
             false,
@@ -723,7 +730,7 @@ fn run_body(
         } => (
             target.clone(),
             ComponentArgs::default(),
-            TargetArgs::default(),
+            DomainArgs::default(),
             Some(download.clone()),
             None,
             false,
@@ -731,7 +738,7 @@ fn run_body(
         Cmd::Audit { target, json } => (
             target.clone(),
             ComponentArgs::default(),
-            TargetArgs::default(),
+            DomainArgs::default(),
             None,
             None,
             *json,
@@ -739,7 +746,7 @@ fn run_body(
         Cmd::Catalog { .. } => (
             String::new(),
             ComponentArgs::default(),
-            TargetArgs::default(),
+            DomainArgs::default(),
             None,
             None,
             false,
@@ -748,10 +755,15 @@ fn run_body(
             unreachable!("buildimages / container exec 在 run_body 之前处理")
         }
     };
-    let cli_targets = if target_args.targets.is_empty() {
+    let cli_sapi = if domain_args.sapi.is_empty() {
         None
     } else {
-        Some(targets::parse_cli(&target_args.targets)?)
+        Some(sections::parse_cli(&domain_args.sapi)?)
+    };
+    let cli_modules = if domain_args.modules.is_empty() {
+        None
+    } else {
+        Some(sections::parse_cli(&domain_args.modules)?)
     };
     let (product_name, requested) = split_target(&target_spec)?;
 
@@ -987,14 +999,47 @@ fn run_body(
     }
 
     project.validate(&reg)?;
-    let selected_targets = targets::effective(
+    domain::check_bundle(&reg, &bundle)?;
+    let no_selection = crate::recipe::TargetSelection::new();
+    let selected_sapi = sections::effective_section(
         &reg,
-        &bundle.targets_default,
-        &project.targets,
-        cli_targets.as_ref(),
+        &bundle,
+        "sapi",
+        project.sections.get("sapi").unwrap_or(&no_selection),
+        cli_sapi.as_ref(),
     )?;
-    targets::apply(&mut reg, &selected_targets)?;
-    project.targets = selected_targets.clone();
+    let selected_modules = sections::effective_section(
+        &reg,
+        &bundle,
+        "modules",
+        project.sections.get("modules").unwrap_or(&no_selection),
+        cli_modules.as_ref(),
+    )?;
+    sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
+    sections::apply_section(&mut reg, "modules", &selected_modules)?;
+    if selected_sapi.is_empty() {
+        project.sections.remove("sapi");
+    } else {
+        project
+            .sections
+            .insert("sapi".to_owned(), selected_sapi.clone());
+    }
+    if selected_modules.is_empty() {
+        project.sections.remove("modules");
+    } else {
+        project
+            .sections
+            .insert("modules".to_owned(), selected_modules.clone());
+    }
+
+    let selected_thread_safety = domain::effective_thread_safety(
+        &reg,
+        &bundle,
+        &project.thread_safety,
+        domain_args.thread_safety.as_deref(),
+    )?;
+    domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
+    project.thread_safety = selected_thread_safety.clone();
 
     let mut cli_sel = match &scheme_list {
         Some(list) => recipe::parse_scheme(&reg, list)?,
@@ -1053,7 +1098,9 @@ fn run_body(
             };
             product_id = reg.product_any()?.id();
             project.validate(&reg)?;
-            targets::apply(&mut reg, &selected_targets)?;
+            sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
+            sections::apply_section(&mut reg, "modules", &selected_modules)?;
+            domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
             // 重新加载的 reg 不带方案里的组件列表，检查前先按方案挂回去。
             project.apply_scheme(&mut reg, &names)?;
             let sel_after = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
@@ -1094,7 +1141,7 @@ fn run_body(
                     &order,
                     &sel,
                     &components,
-                    &target_args,
+                    &domain_args,
                     &scheme_list,
                     download.downloads,
                     force,
@@ -1255,7 +1302,8 @@ fn run_body(
                 &series,
                 &sel,
                 &scheme_bindings,
-                &selected_targets,
+                &project.sections,
+                &selected_thread_safety,
                 &is_dep_kind(&metas),
             );
 
@@ -1289,7 +1337,7 @@ fn run_body(
                 buildenv::in_container() && !download.offline && !download.downloads,
             )?;
 
-            let target_args = targets::scheme_args(&selected_targets);
+            let sapi_scheme = sections::scheme_args("sapi", &selected_sapi);
             let mut plan = marker::Plan::Install;
             if install_cmd && !download.downloads {
                 plan = marker::decide(
@@ -1307,7 +1355,7 @@ fn run_body(
                         tree: tree_display.clone(),
                         installed_tree,
                         command: &command,
-                        target_args: &target_args,
+                        sapi_args: &sapi_scheme,
                     },
                     force,
                 )?;
@@ -1328,7 +1376,7 @@ fn run_body(
                     "{product_name} {version} 已安装（{tree_display}），方案与本次一致，没有改动"
                 );
                 println!("  要重装这个版本（旧树改名备份后全新安装）：");
-                println!("    {command} install {product_name}@{version}{target_args} --force");
+                println!("    {command} install {product_name}@{version}{sapi_scheme} --force");
                 return Ok(RunOutcome::Done);
             }
             // install 的绑定提示放在判定之后：拒绝时不该先刷“注意”。
@@ -1439,7 +1487,8 @@ fn run_body(
                     &project.installed_version,
                     &sel,
                     &scheme_lines,
-                    &selected_targets,
+                    &project.sections,
+                    &selected_thread_safety,
                     &exact,
                     &is_dep,
                 );
@@ -1450,7 +1499,8 @@ fn run_body(
                     &series,
                     &sel,
                     &project.bindings,
-                    &selected_targets,
+                    &project.sections,
+                    &selected_thread_safety,
                     &is_dep_kind(&metas),
                 );
                 print!("{}", buildenv::scheme_text(&project, command));
@@ -1604,7 +1654,8 @@ fn run_body(
                 &series,
                 &sel,
                 &scheme_bindings,
-                &selected_targets,
+                &project.sections,
+                &selected_thread_safety,
                 &is_dep_kind(&metas),
             );
             let order = plan::resolve(&reg, &product_id, &sel, &features)?;
@@ -1691,7 +1742,8 @@ fn run_body(
                 &series,
                 &sel,
                 &project.bindings,
-                &selected_targets,
+                &project.sections,
+                &selected_thread_safety,
                 &is_dep_kind(&metas),
             );
 
@@ -2423,7 +2475,7 @@ fn install_would_build(
     order: &[&Target],
     sel: &Selection,
     components: &ComponentArgs,
-    target_args: &TargetArgs,
+    domain_args: &DomainArgs,
     scheme_list: &Option<String>,
     downloads: bool,
     force: bool,
@@ -2436,7 +2488,8 @@ fn install_would_build(
         || !components.component.is_empty()
         || !components.dep.is_empty()
         || !components.disable_default_component.is_empty()
-        || !target_args.targets.is_empty()
+        || !domain_args.sapi.is_empty()
+        || domain_args.thread_safety.is_some()
     {
         return true;
     }
@@ -2900,7 +2953,8 @@ mod tests {
             &state.series,
             &state.as_selection(),
             &state.bindings,
-            &crate::recipe::TargetSelection::new(),
+            &BTreeMap::new(),
+            "",
             &|name| name == "openssl",
         );
         assert_eq!(
@@ -2967,7 +3021,7 @@ mod tests {
 
         let order = vec![&openssl, &curl, &product];
         let args = ComponentArgs::default();
-        let targets = TargetArgs::default();
+        let domain_args = DomainArgs::default();
         assert!(!install_would_build(
             &project,
             "php",
@@ -2975,7 +3029,7 @@ mod tests {
             &order,
             &Selection::default(),
             &args,
-            &targets,
+            &domain_args,
             &None,
             false,
             false,
@@ -2991,7 +3045,7 @@ mod tests {
             &newer_order,
             &Selection::default(),
             &args,
-            &targets,
+            &domain_args,
             &None,
             false,
             false,
@@ -3004,7 +3058,7 @@ mod tests {
             &order,
             &Selection::default(),
             &args,
-            &targets,
+            &domain_args,
             &Some("php@8.5".to_owned()),
             false,
             false,
@@ -3016,7 +3070,7 @@ mod tests {
             &order,
             &Selection::default(),
             &args,
-            &targets,
+            &domain_args,
             &None,
             true,
             false,

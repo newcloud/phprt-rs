@@ -167,6 +167,14 @@ TARGET = product(
     ],
     make = ["make", "make install"],
     artifacts = [],
-    targets = TARGETS,
+    domain = {
+        "sapi": TARGETS,
+        "thread_safety": {
+            "support": ["nts", "zts"],
+            # nts 是上游默认，不生成参数
+            "nts": {"flags": []},
+            "zts": {"flags": ["--enable-zts"]},
+        },
+    },
     desc = "PHP 8.2 本体",
 )

@@ -620,10 +620,11 @@ impl Profile {
     }
 }
 
-/// 产品的一个构建目标（SAPI、可执行文件等）。
+/// 产品的一个构建目标（SAPI 等）；条目类型与字段名沿用 targets 时代的声明。
 ///
-/// 只由产品 recipe 声明；选中状态由工具注入到 `Target::selected_targets`。
+/// 只由产品 recipe 的 `domain` 段声明；选中状态由工具注入到 `Target::selected_sections`。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BuildTarget {
     /// target 选中时应用的 configure 参数。
     #[serde(default)]
@@ -634,6 +635,12 @@ pub struct BuildTarget {
     /// target 选中时追加的产物。
     #[serde(default)]
     pub artifacts: Vec<String>,
+    /// 选中这个条目时，同一个段里还必须同时选上这些名字。
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// `requires` 不满足时的说明；用 `error_msg(...)`。
+    #[serde(default)]
+    pub on_fail: Option<CheckFail>,
     /// target 选中时追加的安装后动作。
     #[serde(default)]
     pub post_install: Vec<Action>,
@@ -655,7 +662,7 @@ pub struct BuildTarget {
 }
 
 impl BuildTarget {
-    fn validate(&self, at: &str, name: &str) -> Result<()> {
+    pub(crate) fn validate(&self, at: &str, name: &str) -> Result<()> {
         for (kind, list) in [
             ("flags", &self.flags),
             ("disable_flags", &self.disable_flags),
@@ -670,6 +677,36 @@ impl BuildTarget {
                     bail!("{at}: target:{name} 的 {kind} 重复: {item}");
                 }
             }
+        }
+        let mut seen = BTreeSet::new();
+        for item in &self.requires {
+            if item.is_empty() {
+                bail!("{at}: target:{name} 的 requires 里有空值");
+            }
+            if item == name {
+                bail!("{at}: target:{name} 的 requires 不能包含自己");
+            }
+            if !seen.insert(item) {
+                bail!("{at}: target:{name} 的 requires 重复: {item}");
+            }
+        }
+        if let Some(CheckFail::NeedPackages { .. }) = &self.on_fail {
+            bail!("{at}: target:{name} 的 on_fail 只支持 error_msg");
+        }
+        let mut required = BTreeSet::new();
+        for item in &self.requires {
+            if item.is_empty() {
+                bail!("{at}: target:{name} 的 requires 里有空值");
+            }
+            if item == name {
+                bail!("{at}: target:{name} 的 requires 不能包含自己");
+            }
+            if !required.insert(item) {
+                bail!("{at}: target:{name} 的 requires 重复: {item}");
+            }
+        }
+        if let Some(CheckFail::NeedPackages { .. }) = &self.on_fail {
+            bail!("{at}: target:{name} 的 on_fail 只支持 error_msg");
         }
         for action in &self.post_install {
             action.validate()?;
@@ -719,7 +756,7 @@ impl BuildTarget {
 }
 
 /// target / 配置项名字只允许字母、数字、`-`、`_`。
-fn is_target_name(name: &str) -> bool {
+pub(crate) fn is_target_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
@@ -783,12 +820,15 @@ pub struct Target {
     /// 产品 profile。
     #[serde(default)]
     pub profile: Profile,
-    /// 产品：构建目标声明；target 名 -> 声明。
-    #[serde(default)]
-    pub targets: BTreeMap<String, BuildTarget>,
-    /// 产品：本次选中的 target 及配置；由工具注入，recipe 不写。
+    /// 产品专属声明，按能力分段（`sapi` / `thread_safety`）；通用层只读键（段名）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<serde_json::Value>,
+    /// 产品：本次按段注入的选择（段名 -> 条目名 -> 配置）；由工具注入，recipe 不写。
     #[serde(skip)]
-    pub selected_targets: TargetSelection,
+    pub selected_sections: BTreeMap<String, TargetSelection>,
+    /// 产品：本次选中的线程模型；由工具注入，recipe 不写。
+    #[serde(skip)]
+    pub selected_thread_safety: String,
     /// 组件：所属产品。
     #[serde(default)]
     pub product: String,
@@ -943,7 +983,6 @@ impl Target {
                     || !self.profile.is_empty()
                     || !self.components.is_empty()
                     || !self.series.is_empty()
-                    || !self.targets.is_empty()
                 {
                     bail!("{at}: component:{} 不允许产品字段", self.name);
                 }
@@ -1231,15 +1270,6 @@ impl Target {
                         bail!("{at}: product:{} 的 profile.env[{key}] 是空的", self.name);
                     }
                 }
-                for (name, target) in &self.targets {
-                    if !is_target_name(name) {
-                        bail!(
-                            "{at}: product:{} 的 target 名 {name} 只允许字母、数字、- 和 _",
-                            self.name
-                        );
-                    }
-                    target.validate(&at.to_string(), name)?;
-                }
             }
         }
         self.check_ignored(&at)?;
@@ -1256,9 +1286,6 @@ impl Target {
         }
         if !self.modes.is_empty() || !self.source.is_empty() || !self.product.is_empty() {
             bail!("{at}: {kind}:{} 不允许组件字段", self.name);
-        }
-        if !self.targets.is_empty() {
-            bail!("{at}: {kind}:{} 不允许 targets", self.name);
         }
         if !self.configure_options.is_empty() {
             bail!(
@@ -2188,6 +2215,12 @@ pub fn load_targets(
         target.series = series.to_owned();
         target.line = series.to_owned();
         target.validate(&file.path)?;
+        // 领域层在这里解析并校验：有 domain 却没有解读者也在这里报错，不静默忽略。
+        let domain = crate::domain::for_product(&target)
+            .with_context(|| format!("{}: TARGET.domain 不合法", file.path.display()))?;
+        domain
+            .validate()
+            .with_context(|| format!("{}: TARGET.domain 不合法", file.path.display()))?;
         targets.push(target);
     }
     let product = targets
@@ -3275,43 +3308,39 @@ mod tests {
     }
 
     #[test]
-    fn php_targets_are_declared_per_series() {
+    fn php_sapis_are_declared_per_series() {
         let (reg, _) = load("8.5", &[], &[]).unwrap();
         let product = reg.product_any().unwrap();
+        let domain = crate::domain::for_product(product).unwrap();
+        let sapis = domain.entries("sapi").unwrap();
         for name in ["cli", "fpm", "cgi"] {
-            assert!(product.targets.contains_key(name), "缺少 target {name}");
+            assert!(sapis.contains_key(name), "缺少 sapi {name}");
         }
-        assert_eq!(product.targets["cli"].artifacts, vec!["bin/php".to_owned()]);
-        assert_eq!(
-            product.targets["fpm"].artifacts,
-            vec!["sbin/php-fpm".to_owned()]
-        );
+        assert_eq!(sapis["cli"].artifacts, vec!["bin/php".to_owned()]);
+        assert_eq!(sapis["fpm"].artifacts, vec!["sbin/php-fpm".to_owned()]);
         assert!(
-            product.targets["fpm"].disable_flags.is_empty(),
+            sapis["fpm"].disable_flags.is_empty(),
             "PHP 没有 --disable-fpm，不能生成禁用参数"
         );
-        assert_eq!(
-            product.targets["fpm"].config["user"].flags,
-            "--with-fpm-user={value}"
-        );
+        assert_eq!(sapis["fpm"].config["user"].flags, "--with-fpm-user={value}");
     }
 
     #[test]
-    fn php_bundle_default_targets_are_declared() {
+    fn php_bundle_default_sapis_are_declared() {
         for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
             let (reg, _) = load(series, &[], &[]).unwrap();
             let product = reg.product_any().unwrap();
             let bundle =
                 crate::bundle::Bundle::load(&dir().join(format!("bundles/php/{series}.toml")))
                     .unwrap();
-            assert!(
-                !bundle.targets_default.is_empty(),
-                "{series} 没有默认 targets"
-            );
-            for name in &bundle.targets_default {
+            let domain = crate::domain::for_product(product).unwrap();
+            let defaults = domain.section_default(&bundle, "sapi").unwrap();
+            assert!(!defaults.is_empty(), "{series} 没有默认 sapi");
+            let sapis = domain.entries("sapi").unwrap();
+            for name in &defaults {
                 assert!(
-                    product.targets.contains_key(name),
-                    "{series} 的默认 target {name} 没有声明"
+                    sapis.contains_key(name),
+                    "{series} 的默认 sapi {name} 没有声明"
                 );
             }
         }

@@ -101,7 +101,7 @@ pub struct InstallFacts<'a> {
     /// 建议命令的前缀，如 `phprt` 或 `phprt --global --prefix /usr/local/php`。
     pub command: &'a str,
     /// 本次的 `--targets '...'` 片段（含前导空格）；空表示产品没有 targets。
-    pub target_args: &'a str,
+    pub sapi_args: &'a str,
 }
 
 pub fn tree_path(root: &Path, product: &str, version: &str) -> PathBuf {
@@ -234,12 +234,21 @@ impl Scheme {
         series: &str,
         sel: &Selection,
         bindings: &BTreeMap<String, String>,
-        targets: &TargetSelection,
+        sections: &BTreeMap<String, TargetSelection>,
+        thread_safety: &str,
         is_dep: &dyn Fn(&str) -> bool,
     ) -> Self {
         Self {
-            digest: scheme_digest(sel, bindings, targets),
-            command: scheme_command(product, series, sel, bindings, targets, is_dep),
+            digest: scheme_digest(sel, bindings, sections, thread_safety),
+            command: scheme_command(
+                product,
+                series,
+                sel,
+                bindings,
+                sections,
+                thread_safety,
+                is_dep,
+            ),
         }
     }
 }
@@ -253,10 +262,21 @@ pub fn scheme_command(
     series: &str,
     sel: &Selection,
     bindings: &BTreeMap<String, String>,
-    targets: &TargetSelection,
+    sections: &BTreeMap<String, TargetSelection>,
+    thread_safety: &str,
     is_dep: &dyn Fn(&str) -> bool,
 ) -> String {
-    render_scheme(product, series, None, sel, bindings, targets, None, is_dep)
+    render_scheme(
+        product,
+        series,
+        None,
+        sel,
+        bindings,
+        sections,
+        thread_safety,
+        None,
+        is_dep,
+    )
 }
 
 /// `scheme --lock`：和普通 `scheme` 共用渲染，只额外写产品补丁和精确版本。
@@ -267,7 +287,8 @@ pub fn scheme_command_locked(
     version: &str,
     sel: &Selection,
     bindings: &BTreeMap<String, String>,
-    targets: &TargetSelection,
+    sections: &BTreeMap<String, TargetSelection>,
+    thread_safety: &str,
     exact: &BTreeMap<String, String>,
     is_dep: &dyn Fn(&str) -> bool,
 ) -> String {
@@ -277,7 +298,8 @@ pub fn scheme_command_locked(
         Some(version),
         sel,
         bindings,
-        targets,
+        sections,
+        thread_safety,
         Some(exact),
         is_dep,
     )
@@ -290,7 +312,8 @@ fn render_scheme(
     version: Option<&str>,
     sel: &Selection,
     bindings: &BTreeMap<String, String>,
-    targets: &TargetSelection,
+    sections: &BTreeMap<String, TargetSelection>,
+    thread_safety: &str,
     exact: Option<&BTreeMap<String, String>>,
     is_dep: &dyn Fn(&str) -> bool,
 ) -> String {
@@ -345,10 +368,18 @@ fn render_scheme(
         Some(version) => format!("{product}@{version}"),
         None => format!("{product}@{series}"),
     };
+    let thread = if thread_safety.is_empty() {
+        String::new()
+    } else {
+        format!(" --thread-safety {thread_safety}")
+    };
+    let sections: String = sections
+        .iter()
+        .map(|(section, selection)| crate::sections::scheme_args(section, selection))
+        .collect();
     format!(
-        "phprt install {target} '{}'{}{pins}",
-        specs.join(","),
-        crate::targets::scheme_args(targets)
+        "phprt install {target} '{}'{sections}{thread}{pins}",
+        specs.join(",")
     )
 }
 
@@ -357,10 +388,15 @@ fn render_scheme(
 pub fn scheme_digest(
     sel: &Selection,
     bindings: &BTreeMap<String, String>,
-    targets: &TargetSelection,
+    sections: &BTreeMap<String, TargetSelection>,
+    thread_safety: &str,
 ) -> String {
     let mut text = String::new();
-    text.push_str(&crate::targets::digest_text(targets));
+    for (section, selection) in sections {
+        text.push_str(&format!("section={section}\n"));
+        text.push_str(&crate::sections::digest_text(selection));
+    }
+    text.push_str(&format!("thread_safety={thread_safety}\n"));
     for (name, spec) in &sel.per_component {
         text.push_str(&format!("component={name}\n"));
         text.push_str(&format!("mode={}\n", spec.mode.as_deref().unwrap_or("")));
@@ -443,10 +479,10 @@ pub fn inputs_digest(nodes: &[&Target], sel: &Selection, build: &str) -> String 
         let body = serde_json::to_string(&copy).unwrap_or_default();
         canonical.insert(node.id(), body);
     }
-    let targets = nodes
+    let sections = nodes
         .iter()
         .find(|node| node.kind == Kind::Product)
-        .map(|product| product.selected_targets.clone())
+        .map(|product| product.selected_sections.clone())
         .unwrap_or_default();
     let mut text = String::from("inputs\n");
     if build != "host" {
@@ -457,8 +493,8 @@ pub fn inputs_digest(nodes: &[&Target], sel: &Selection, build: &str) -> String 
         serde_json::to_string(sel).unwrap_or_default()
     ));
     text.push_str(&format!(
-        "targets={}\n",
-        serde_json::to_string(&targets).unwrap_or_default()
+        "sections={}\n",
+        serde_json::to_string(&sections).unwrap_or_default()
     ));
     for (id, body) in canonical {
         text.push_str(&format!("node={id}\n{body}\n"));
@@ -488,7 +524,7 @@ pub fn decide(facts: &InstallFacts<'_>, force: bool) -> Result<Plan> {
         tree,
         installed_tree,
         command,
-        target_args,
+        sapi_args,
     } = facts;
 
     if !installed.is_empty() && installed == target {
@@ -528,9 +564,9 @@ pub fn decide(facts: &InstallFacts<'_>, force: bool) -> Result<Plan> {
                 bail!(
                     "{head}\n  \
                      用本次方案覆盖（旧树改名为 {tree}-backup-<日期> 保留）：\n    \
-                     {command} install {product}@{target}{target_args} --force\n  \
+                     {command} install {product}@{target}{sapi_args} --force\n  \
                      旧树不要了（删掉后按本次方案全新安装）：\n    \
-                     rm -rf {tree} && {command} install {product}@{target}{target_args}"
+                     rm -rf {tree} && {command} install {product}@{target}{sapi_args}"
                 )
             }
         };
@@ -554,9 +590,9 @@ pub fn decide(facts: &InstallFacts<'_>, force: bool) -> Result<Plan> {
     bail!(
         "已存在旧版本 {product} {installed}（{installed_tree}），本次解析到 {target}\n  \
          要装 {target}，请显式写补丁号：\n    \
-         {command} install {product}@{target}{target_args}\n  \
+         {command} install {product}@{target}{sapi_args}\n  \
          或者交给 --force：直接装 {target}，不动 {installed} 这个版本\n    \
-         {command} install {product}@{series}{target_args} --force"
+         {command} install {product}@{series}{sapi_args} --force"
     )
 }
 
@@ -626,7 +662,7 @@ mod tests {
             tree: ".phprt/php-8.4.14".into(),
             installed_tree: ".phprt/php-8.4.14".into(),
             command: "phprt",
-            target_args: "",
+            sapi_args: "",
         }
     }
 
@@ -961,29 +997,43 @@ mod tests {
     }
 
     fn targets(spec: &str) -> TargetSelection {
-        crate::targets::parse_cli(&[spec.to_owned()]).unwrap()
+        crate::sections::parse_cli(&[spec.to_owned()]).unwrap()
     }
 
     #[test]
-    fn scheme_digest_and_command_include_targets() {
+    fn scheme_digest_and_command_include_sapi() {
         let sel = Selection::default();
         let empty = BTreeMap::new();
-        let a = targets("cli,fpm=user:www-data,group:www-data");
-        let b = targets("fpm=group:www-data,user:www-data,cli");
+        let a = BTreeMap::from([(
+            "sapi".to_owned(),
+            targets("cli,fpm=user:www-data,group:www-data"),
+        )]);
+        let b = BTreeMap::from([(
+            "sapi".to_owned(),
+            targets("fpm=group:www-data,user:www-data,cli"),
+        )]);
+        let none = BTreeMap::new();
         assert_eq!(
-            scheme_digest(&sel, &empty, &a),
-            scheme_digest(&sel, &empty, &b),
-            "target / 配置顺序不应改变指纹"
+            scheme_digest(&sel, &empty, &a, ""),
+            scheme_digest(&sel, &empty, &b, ""),
+            "sapi / 配置顺序不应改变指纹"
         );
         assert_ne!(
-            scheme_digest(&sel, &empty, &a),
-            scheme_digest(&sel, &empty, &TargetSelection::new()),
-            "targets 变化必须改变指纹"
+            scheme_digest(&sel, &empty, &a, ""),
+            scheme_digest(&sel, &empty, &none, ""),
+            "sapi 变化必须改变指纹"
         );
-        let command = scheme_command("php", "8.5", &sel, &empty, &a, &|_| false);
+        let command = scheme_command("php", "8.5", &sel, &empty, &a, "", &|_| false);
         assert!(
-            command.contains("--targets 'cli,fpm=group:www-data,user:www-data'"),
+            command.contains("--sapi 'cli,fpm=group:www-data,user:www-data'"),
             "{command}"
+        );
+        let with_zts = scheme_command("php", "8.5", &sel, &empty, &a, "zts", &|_| false);
+        assert!(with_zts.contains("--thread-safety zts"), "{with_zts}");
+        assert_ne!(
+            scheme_digest(&sel, &empty, &a, "nts"),
+            scheme_digest(&sel, &empty, &a, "zts"),
+            "线程模型变化必须改变指纹"
         );
     }
 
@@ -993,11 +1043,11 @@ mod tests {
         sel.per_component
             .insert("gd".into(), spec(Some("static"), None, None));
         let empty = BTreeMap::new();
-        let targets = TargetSelection::new();
-        let base = scheme_digest(&sel, &empty, &targets);
+        let sections = BTreeMap::new();
+        let base = scheme_digest(&sel, &empty, &sections, "");
 
         // 同样的输入必然得到同样的指纹。
-        assert_eq!(base, scheme_digest(&sel, &empty, &targets));
+        assert_eq!(base, scheme_digest(&sel, &empty, &sections, ""));
 
         // mode / feature / 版本线 / 绑定 任一变化都会变。
         for changed in [
@@ -1007,10 +1057,10 @@ mod tests {
         ] {
             let mut other = Selection::default();
             other.per_component.insert("gd".into(), changed);
-            assert_ne!(base, scheme_digest(&other, &empty, &targets));
+            assert_ne!(base, scheme_digest(&other, &empty, &sections, ""));
         }
         let bindings = BTreeMap::from([("openssl".to_string(), "3.5".to_string())]);
-        assert_ne!(base, scheme_digest(&sel, &bindings, &targets));
+        assert_ne!(base, scheme_digest(&sel, &bindings, &sections, ""));
 
         // 依赖转授的书写顺序不影响指纹。
         let mut a = Selection::default();
@@ -1024,8 +1074,8 @@ mod tests {
             .insert("libcurl".into(), vec!["nghttp2".into(), "ssl".into()]);
         b.per_component.insert("curl".into(), two);
         assert_eq!(
-            scheme_digest(&a, &empty, &targets),
-            scheme_digest(&b, &empty, &targets),
+            scheme_digest(&a, &empty, &sections, ""),
+            scheme_digest(&b, &empty, &sections, ""),
             "依赖 feature 顺序不应改变指纹"
         );
     }

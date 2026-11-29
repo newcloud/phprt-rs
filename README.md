@@ -53,12 +53,12 @@ phprt install php@8.5
 需要 FPM 时：
 
 ```bash
-phprt install php@8.5 --targets="cli,fpm"
+phprt install php@8.5 --sapi="cli,fpm"
 ./.phprt/php-8.5.13/sbin/php-fpm -v
 ```
 
-`--targets` 会写进 state，之后不用重复传；改目标或配置后重装需要 `--force`。见
-[docs/TARGETS.md](docs/TARGETS.md)。
+`--sapi` 会写进 state 的 `sections`，之后不用重复传；改目标或配置后重装需要 `--force`。见
+[docs/DOMAIN.md](docs/DOMAIN.md)。
 
 nginx 同理：
 
@@ -125,7 +125,7 @@ Linux + systemd、cgroup v2 和可用的 user namespace；实例共享宿主网�
 ### 全局安装
 
 ```bash
-phprt --global --prefix /usr/local/php install php@8.5 --targets="cli"
+phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 /usr/local/php/bin/php -v
 ```
 
@@ -165,7 +165,7 @@ phprt --global --prefix /usr/local/php install php@8.5 --targets="cli"
 | --- | --- |
 | [docs/CLI.md](docs/CLI.md) | 完整命令、参数、错误和退出码 |
 | [docs/FLOW.md](docs/FLOW.md) | install / add / remove / scheme 的流程与判定 |
-| [docs/TARGETS.md](docs/TARGETS.md) | `--targets`、CLI / FPM 配置 |
+| [docs/DOMAIN.md](docs/DOMAIN.md) | `--sapi` / `--thread-safety` / `--modules`、产品段声明 |
 | [docs/BUILD.md](docs/BUILD.md) | 构建顺序、环境、签名、日志、运行库整理 |
 | [docs/LOCK.md](docs/LOCK.md) | `--lock`、`scheme --lock`、补丁复用 |
 | [docs/HOST-COMMANDS.md](docs/HOST-COMMANDS.md) | 宿主缺命令的检测、包名映射和安装提示 |

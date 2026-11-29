@@ -446,7 +446,7 @@ def product(
         make = ["make", "make install"],
         artifacts = ["bin/php"],
         profile = {},
-        targets = {},
+        domain = None,
         toolchain = None,
         desc = ""):
     """一个产品（PHP、nginx、CPython）。
@@ -461,6 +461,8 @@ def product(
     profile 描述组件怎么挂到产品上、装完怎么整理和验证。
     默认启用集合不在这里，写在 bundles/<产品>/<系列>.toml 的 default_components。
     toolchain 声明产品的 gcc / gxx 版本档位和每档的兼容参数；不写就不检查。
+    domain 是产品专属声明，按能力分段（sapi / thread_safety）；通用层不认识内部，
+    只按段名出同名的命令行参数。段里写什么由产品模块解释。
     """
     return {
         "kind": "product",
@@ -479,7 +481,7 @@ def product(
         "make": make,
         "artifacts": artifacts,
         "profile": profile,
-        "targets": targets,
+        "domain": domain,
         "toolchain": toolchain,
         "desc": desc,
     }

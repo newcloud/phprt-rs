@@ -206,9 +206,16 @@ pub fn run(
                         artifacts.extend(artifacts_expanded(&def.artifacts, component));
                     }
                 }
-                for (name, build_target) in &target.targets {
-                    if target.selected_targets.contains_key(name) {
-                        artifacts.extend(artifacts_expanded(&build_target.artifacts, target));
+                let domain = crate::domain::for_product(target)?;
+                for section in domain.sections() {
+                    let Some(entries) = domain.entries(section) else {
+                        continue;
+                    };
+                    let selected = target.selected_sections.get(section);
+                    for (name, build_target) in entries {
+                        if selected.is_some_and(|selection| selection.contains_key(name)) {
+                            artifacts.extend(artifacts_expanded(&build_target.artifacts, target));
+                        }
                     }
                 }
                 let mut seen = std::collections::BTreeSet::new();
@@ -1259,7 +1266,9 @@ fn is_elf(path: &Path) -> bool {
 }
 
 fn verify(reg: &Registry, product: &Target, tree: &Path) -> Result<()> {
-    if product.targets.is_empty() {
+    let domain = crate::domain::for_product(product)?;
+    let sections = domain.sections();
+    if sections.is_empty() {
         return verify_one(
             reg,
             product,
@@ -1268,9 +1277,15 @@ fn verify(reg: &Registry, product: &Target, tree: &Path) -> Result<()> {
             &product.profile.verify_modules,
         );
     }
-    for (name, target) in &product.targets {
-        if product.selected_targets.contains_key(name) {
-            verify_one(reg, product, tree, &target.verify, &target.verify_modules)?;
+    for section in sections {
+        let Some(entries) = domain.entries(section) else {
+            continue;
+        };
+        let selected = product.selected_sections.get(section);
+        for (name, target) in entries {
+            if selected.is_some_and(|selection| selection.contains_key(name)) {
+                verify_one(reg, product, tree, &target.verify, &target.verify_modules)?;
+            }
         }
     }
     Ok(())
@@ -1348,15 +1363,26 @@ fn verify_one(
 }
 
 fn write_entry(root: &Path, product: &Target, recipes: &Path, target: &str) -> Result<()> {
-    let (entry, entry_template) = if product.targets.is_empty() {
+    let domain = crate::domain::for_product(product)?;
+    let sections = domain.sections();
+    let (entry, entry_template) = if sections.is_empty() {
         (
             product.profile.entry.as_str(),
             product.profile.entry_template.as_str(),
         )
     } else {
         let mut found = Vec::new();
-        for (name, build_target) in &product.targets {
-            if product.selected_targets.contains_key(name) && !build_target.entry.is_empty() {
+        let entries: Vec<_> = sections
+            .iter()
+            .filter_map(|section| domain.entries(section))
+            .flatten()
+            .collect();
+        for (name, build_target) in entries {
+            let selected = product
+                .selected_sections
+                .values()
+                .any(|selection| selection.contains_key(name));
+            if selected && !build_target.entry.is_empty() {
                 found.push((
                     build_target.entry.as_str(),
                     build_target.entry_template.as_str(),
@@ -1369,7 +1395,7 @@ fn write_entry(root: &Path, product: &Target, recipes: &Path, target: &str) -> R
             many => {
                 let names: Vec<&str> = many.iter().map(|(entry, _)| *entry).collect();
                 bail!(
-                    "{}@{} 同时选中了多个声明 entry 的 target（{}）；入口只能有一个",
+                    "{}@{} 同时选中了多个声明 entry 的 sapi（{}）；入口只能有一个",
                     product.name,
                     product.series,
                     names.join(", ")
@@ -1447,8 +1473,9 @@ mod tests {
             components: vec![],
             deps: Default::default(),
             profile: Default::default(),
-            targets: Default::default(),
-            selected_targets: Default::default(),
+            domain: Default::default(),
+            selected_sections: Default::default(),
+            selected_thread_safety: String::new(),
             product: String::new(),
             source: String::new(),
             modes: vec![],
@@ -1567,6 +1594,7 @@ mod tests {
             bundled: vec!["curl".into()],
             components: components.iter().map(|s| s.to_string()).collect(),
             profile: profile(),
+            domain: Some(serde_json::json!({"sapi": {}})),
             ..blank()
         }
     }

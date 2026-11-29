@@ -96,13 +96,15 @@
   能用 configure 参数解决的事不要写 prepare；通用构建执行器不按文件名自动处理。
 - 默认启用集合写在 bundle 的 `[default_components]` 表：`mode` / `features` / `deps`，
   不允许 `version:`；有依赖的 bundled 组件必须一起写，不做依赖展开。
-- 产品构建目标（如 PHP 的 cli / fpm / cgi）用 `product(targets = {...})` 声明，
-  默认值写在 bundle 的 `[targets] default`。targets 必须逐系列写完整，不放进
-  `_profile.star`，也不做共享常量或 `extend_targets`；版本差异直接写在该系列文件。
+- 产品域（如 PHP 的 sapi / thread_safety、nginx 的 modules）用
+  `product(domain = {...})` 声明，段名就是命令行参数名；默认值写在 bundle 的
+  `[段名] default`。段必须逐系列写完整，不放进 `_profile.star`，也不做共享常量；
+  版本差异直接写在该系列文件。解释段的代码放 `src/domain/<产品>.rs`。
 - `disable_flags` 只能写该版本上游真实支持的禁用参数；必须查 `configure --help` /
   `configure.ac`，不能按 `--enable-*` 推断。没有就留空，未选中时不生成参数。
-- target 的 `config` 类型只支持 `string` / `list`，模板必须含 `{value}`；未知 target、
-  未知配置项、类型不匹配、重复项都必须报错，不静默忽略。
+- 段条目的 `config` 类型只支持 `string` / `list`，模板必须含 `{value}`；未知段、
+  未知条目、未知配置项、类型不匹配、重复项都必须报错，不静默忽略。
+- `requires` 只看同段内的条目，缺项时报错，不自动补；说明用 `on_fail = error_msg(...)`。
 - 组件被选中时的默认 feature 写在 `[component_presets]`；`[default_components]` 用
   `ref = "component_presets.<同名组件>"` 引用，写 ref 时不再重复 features/deps。
 - 新增或修改 component / dep recipe 时，必须按 `docs/FEATURES.md` 盘点上游选项：
@@ -154,7 +156,7 @@ cargo build --workspace --release
 
 cargo run -- audit php@8.5                        # 上游开关必须全部处置
 cargo run -- install php@8.5                      # 默认组件 + PHP
-cargo run -- install php@8.5 --disable-default-component openssl --disable-default-component curl --disable-default-component libxml  # 只装 PHP
+cargo run -- install php@8.5 --sapi cli --disable-default-component openssl --disable-default-component curl --disable-default-component libxml  # 只装 PHP
 cargo run -- add php@8.5 swoole
 cargo run -- add php@8.5 xdebug
 cargo run -- install php@8.5

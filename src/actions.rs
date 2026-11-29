@@ -25,12 +25,19 @@ pub fn run(
     for action in &product.profile.post_install {
         run_action(action, reg, product, sel, tree, opts)?;
     }
-    for (name, target) in &product.targets {
-        if !product.selected_targets.contains_key(name) {
+    let domain = crate::domain::for_product(product)?;
+    for section in domain.sections() {
+        let Some(entries) = domain.entries(section) else {
             continue;
-        }
-        for action in &target.post_install {
-            run_action(action, reg, product, sel, tree, opts)?;
+        };
+        let selected = product.selected_sections.get(section);
+        for (name, target) in entries {
+            if !selected.is_some_and(|selection| selection.contains_key(name)) {
+                continue;
+            }
+            for action in &target.post_install {
+                run_action(action, reg, product, sel, tree, opts)?;
+            }
         }
     }
     Ok(())

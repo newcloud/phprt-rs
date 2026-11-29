@@ -1,20 +1,17 @@
 # PHP 线程安全（ZTS/NTs）支持方案
 
-**状态：方案，未实现；§3~§8 待按领域层方向重写**
+**状态：产品侧已实现（`domain.thread_safety` + `--thread-safety`，见 [DOMAIN.md](../DOMAIN.md)
+§4）；组件侧未实现。§3~§8 是重写前的旧做法，仅作背景，不再执行。**
 
-> 文档落地后移至 `docs/THREAD-SAFETY.md` 并改状态；放弃则直接删除。
+> 已落地的部分：
+> - 产品 recipe 用 `domain.thread_safety` 声明 `support` 和每个取值的 `flags`；
+> - 默认值在 bundle 的 `[thread_safety] default`，CLI 用 `--thread-safety` 覆盖；
+> - state 的 `thread_safety` 单独存，参与方案指纹；
+> - 7.4 的 `--enable-maintainer-zts` 与 8.x 的 `--enable-zts` 只是 recipe 数据差异；
+> - `embed`（§9）已作为独立的 sapi 条目落地，和线程安全无关。
 >
-> ⚠️ 架构方向已变：§3~§8 的「给 `product()`/`component()` 新增 `thread_safety` /
-> `thread_safety_support` 字段」是旧做法，与 [DOMAIN-BUILD-SEPARATION.md]
-> (DOMAIN-BUILD-SEPARATION.md) 的「产品行为归领域层、不进通用 schema」冲突，待重写。
-> 重写前先按 DOMAIN §5 做 Spike（先抽 `target` 定 seam，再套 ZTS）。
->
-> 已知待改（重写 §3~§8 时处理）：
-> - 产品 recipe 是静态 `TARGET = product(...)`，没有 `def target(ctx)`；ctx 只有
->   `{tree, build, prefix}`，§6.1 的 `ctx.get("thread_safety")` 没有实现载体。
-> - ZTS 会改扩展目录 ABI（`no-debug-non-zts-*` → `no-debug-zts-*`），产物路径和 ini
->   都要跟着改（`docs/OUTPUT.md` / `STATE.md` / `CLI.md` 里写死了这个段）。
-> - `embed`（§9）是独立 SAPI，不是 ZTS 专属：NTS 也能编 `libphp.so`，别和线程安全捆在一起。
+> 仍未实现：组件声明「只支持 nts」或「zts 下加额外参数」。等第一个真实组件需要时按
+> `domain.thread_safety` 的同形结构补，不做提前设计。
 
 ---
 
@@ -290,7 +287,7 @@ phprt install php@8.6 --targets="embed,cli" --thread-safety=zts
 | `docs/CONTRACT.md` | product recipe 新增 `thread_safety` 字段；component recipe 新增 `thread_safety_support` / `thread_safety_configure` |
 | `docs/CLI.md` | 新增 `--thread-safety` 参数说明、报错示例 |
 | `docs/STATE.md` | state.json 新增 `thread_safety` 字段 |
-| `docs/TARGETS.md` | PHP 8.6+ 新增 `embed` target 声明 |
+| `docs/DOMAIN.md` | PHP 8.6+ 新增 `embed` target 声明 |
 | `docs/FEATURES.md` | 记录 `thread_safety` 处置流程（类 feature 但属于产品级） |
 | `docs/ADD-RECIPE.md` | 新增 PHP 系列时同步声明 `thread_safety` 与 `embed` target |
 

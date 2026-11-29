@@ -23,8 +23,8 @@
 
 ## 2. 格式
 
-状态 schema 是版本 3；`targets` / `tools` / `build` 是新增的可选字段，旧文件没有它们时
-沿用 bundle 默认值 / 重新解析工具 / 按宿主构建：
+状态 schema 是版本 3；`sections` / `thread_safety` / `tools` / `build` 是可选字段，
+旧文件没有它们时沿用 bundle 默认值 / 重新解析工具 / 按宿主构建：
 
 ```json
 {
@@ -36,13 +36,16 @@
   "bindings": {
     "swoole": "6.2"
   },
-  "targets": {
-    "cli": {},
-    "fpm": {
-      "user": "www-data",
-      "group": "www-data"
+  "sections": {
+    "sapi": {
+      "cli": {},
+      "fpm": {
+        "user": "www-data",
+        "group": "www-data"
+      }
     }
   },
+  "thread_safety": "nts",
   "components": {
     "swoole": {
       "line": "6.2",
@@ -82,7 +85,9 @@
 | `product` / `series` | 这份状态所属的产品和系列 |
 | `installed_version` | 最近一次成功安装的产品补丁版本；默认解析沿用它，`update` 才前进 |
 | `bindings` | 用户显式指定的版本线；bundle 解析出来的默认线不写在这里 |
-| `targets` | 产品构建目标：target 名 → 配置名 → 值；空/缺失表示沿用 bundle 的 `[targets] default` |
+| `sections` | 产品段选择：段名 → 条目名 → 配置名 → 值；空/缺失表示沿用 bundle 的 `[段名] default` |
+| `thread_safety` | 产品线程模型；空/缺失表示沿用 bundle 的 `[thread_safety] default` |
+| 旧 `targets` / `sapi` 键 | 读取时按 `sections.sapi` 处理；写回只写 `sections` |
 | `components.<名字>.line` | 实际使用的版本线，如 6.2；bundled 组件为空 |
 | `components.<名字>.version` | 实际补丁，如 6.2.5；`--lock` 把它当作精确版本 |
 | `components.<名字>.mode` | 当前挂载方式，如 static / shared / dynamic；没显式选时写解析后的默认值 |
@@ -139,10 +144,11 @@ CLI 显式 --component ...=version:线 / --dep NAME=线
   > 组件只有一条线时直接用
 ```
 
-构建目标的优先级独立于版本线：
+产品域的优先级独立于版本线：
 
 ```text
-CLI --targets > state.targets > bundle 的 [targets] default
+CLI --段名 > state.sections.段名 > bundle 的 [段名] default
+CLI --thread-safety > state.thread_safety > bundle 的 [thread_safety] default
 ```
 
 如果某个依赖被多个组件或产品约束，取所有约束的交集：
@@ -240,7 +246,7 @@ version=8.5.12
 scheme=a348356a…（sha256，方案指纹）
 resolution=5d1c9e47…（sha256，产品补丁 + 各节点版本）
 inputs=2f8a1b3c…（sha256，recipe 构建参数 + 选中项）
-scheme_cmd=phprt install php@8.5 'curl=mode:static,swoole=mode:shared' --targets 'cli'（写标记时的方案）
+scheme_cmd=phprt install php@8.5 'curl=mode:static,swoole=mode:shared' --sapi 'cli'（写标记时的方案）
 component=swoole mode=shared
 ini=swoole etc/conf.d/27-swoole.ini
 ini_hash=swoole 7397bc9b…（sha256）

@@ -109,36 +109,38 @@ libcurl = 8.23
 
 绑定不写进 recipe；安装成功后把用户显式指定的部分写进 `state.bindings`。
 
-### 4.4 构建目标（targets）
+### 4.4 产品域（domain）
 
-线 / 补丁决定“用哪个版本”，feature 决定“组件内部怎么编”，targets 决定“产品本次生成
-哪些目标”：
+线 / 补丁决定“用哪个版本”，feature 决定“组件内部怎么编”，domain 决定“产品本次
+生成哪些目标、用哪种线程模型”：
 
 ```text
-PHP:   cli / fpm / cgi
+PHP:   sapi = cli / fpm / embed；thread_safety = nts / zts
+nginx: modules = http_ssl / http_v2 / http_stub_status
 ```
 
-- target 名、configure 参数、产物和可选配置项由产品系列自己的 recipe 声明；
-  Rust 不硬编码产品名或 target 名。
-- 默认选择只在 bundle 的 `[targets] default`；产品 recipe 不写默认值。
-- 实际选择按 `CLI --targets > state.targets > bundle 默认值` 决定；三者都没有时
+- `domain` 按能力分段，段名就是命令行参数名（`sapi` → `--sapi`）。
+- 条目名、configure 参数、产物和可选配置项由产品系列自己的 recipe 声明；
+  通用层不硬编码产品名或段里的名字，产品模块只写“怎么解读”。
+- 默认选择只在 bundle 的 `[段名] default`；产品 recipe 不写默认值。
+- 实际选择按 `CLI --段名 > state.sections.段名 > bundle 默认值` 决定；三者都没有时
   报错，不擅自挑一个。
-- 选中的 target 应用 `flags` 和 `artifacts`，允许自己的 `config`；未选中的 target
+- 选中的条目应用 `flags` 和 `artifacts`，允许自己的 `config`；未选中的条目
   应用 `disable_flags`，不接受配置。
-- 目标声明逐系列写完整，不放进 `_profile.star`，也不做共享常量；版本差异直接暴露在
+- 段声明逐系列写完整，不放进 `_profile.star`，也不做共享常量；版本差异直接暴露在
   对应系列文件里。
-- targets 参与 state、scheme、方案指纹和 plan 输出，规则见 [TARGETS.md](TARGETS.md)。
+- 选择参与 state、scheme、方案指纹和 plan 输出，规则见 [DOMAIN.md](DOMAIN.md)。
 
 ## 5. 求解流程
 
 ### 5.1 确定产品和系列
 
 ```bash
-phprt install php@8.5 --targets="cli"
+phprt install php@8.5 --sapi="cli"
 ```
 
 产品、系列都来自命令行的唯一目标。没有默认产品，也没有“当前产品”。
-`--targets` 只决定构建目标，不改变产品 / 系列。
+`--sapi` 只决定构建哪些目标，不改变产品 / 系列。
 
 ### 5.2 建立初始选择
 
@@ -151,10 +153,12 @@ CLI --component version: / --dep
   > 组件只有一条线时直接用
 ```
 
-构建目标独立选择：
+产品域独立选择：
 
 ```text
-CLI --targets > state.targets > bundle 的 [targets] default
+CLI --sapi / --thread-safety / --modules
+  > state.sections.段名 / state.thread_safety
+  > bundle 的 [段名] default
 ```
 
 ### 5.3 校验并求约束交集
@@ -214,14 +218,16 @@ bundled 组件不单独下载，源码在产品 tarball 里。
   "version": 3,
   "product": "php",
   "series": "8.5",
-  "targets": { "cli": {}, "fpm": {} },
+  "sections": { "sapi": { "cli": {}, "fpm": {} } },
+  "thread_safety": "nts",
   "components": { "swoole": { "line": "6.2", "mode": "shared", "installed": true } },
   "deps": { "openssl": { "line": "3.5", "version": "3.5.9" } }
 }
 ```
 
 - `state.components` 是权威方案；`plan` / `install` 都从它出发。
-- `state.targets` 保存实际构建目标；为空时沿用 bundle 的 `[targets] default`。
+- `state.sections` 保存实际段选择；为空时沿用 bundle 的 `[段名] default`。
+- `state.thread_safety` 保存线程模型；为空时沿用 bundle 的 `[thread_safety] default`。
 - 版本线记录在 state，补丁号记录实际装过的版本。
 - 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](LOCK.md)；
   state 是版本来源，不新增 lock 文件。
@@ -234,7 +240,7 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 2. 组件 spec 一次只写一个组件；多个组件分多条命令。
 3. 补丁号只出现在 catalog。
 4. 默认线只出现在 bundle；显式线来自 state / CLI。
-5. 默认构建目标只出现在 bundle 的 `[targets] default`；target 声明在产品系列 recipe。
+5. 默认段选择只出现在 bundle 的 `[段名] default`；段条目声明在产品系列 recipe。
 6. 同一个产品的多个系列并存，互不影响；不同产品不共享安装树。
 7. 失败不写 state；写入是最后一步。
 8. 产品 profile 只声明步骤模板、路径和验证命令，不写条件分支。
@@ -250,14 +256,14 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 | 升补丁 | catalog 一行 |
 | 换默认线 | bundle 一行 |
 | 加组件 | `components/<产品>/<名字>.star` + 需要时 catalog |
-| 加构建目标 | 各系列产品 recipe 的 `targets` + bundle 默认值 + 该版本 configure 参数核对 |
+| 加段条目 | 各系列产品 recipe 的 `domain` + bundle 默认值 + 该版本 configure 参数核对 |
 | 加产品系列 | 产品 recipe + bundle + catalog |
 | 加产品 | 产品 recipe + bundle + catalog + 需要时新 dep |
 | 加依赖线 | catalog + 消费方的约束 |
 
 ## 10. 失败模式：宁可报错，不猜
 
-- 未知产品 / 系列 / 组件 / 依赖 / target：直接报错并列出候选。
+- 未知产品 / 系列 / 组件 / 依赖 / 段条目：直接报错并列出候选。
 - 裸名有多个候选：要求写 `kind:name`，产品节点写 `product:<名字>@<版本>`。
 - 约束冲突：报冲突的线、可用线，不自动降级。
 - 组件契约不支持某个 mode：报支持列表。
@@ -272,7 +278,8 @@ src/
 ├── catalog.rs    catalog.toml
 ├── patch_check.rs      用户命令的主线补丁检查、询问与写回（CATALOG-MODEL.md）
 ├── recipe.rs     两阶段加载、契约校验、Registry、Selection
-├── targets.rs    --targets 解析、选择、校验、规范化、scheme/指纹文本
+├── sections.rs   段选择解析、校验、规范化、scheme/指纹文本
+├── domain/       产品域：mod.rs 路由，php.rs / nginx.rs 解释各自的段
 ├── bundle.rs     bundles/<产品>/<系列>.toml
 ├── bind.rs       版本线求解
 ├── plan.rs       依赖边与拓扑
@@ -333,7 +340,7 @@ recipes/
 bundle：php/8.5.toml 的 [deps].openssl = 3.5
 state：没有显式 binding
 catalog：openssl 3.5 → 3.5.9
-构建目标：bundle 的 [targets] default = ["cli"]（与选线无关）
+段选择：bundle 的 [sapi] default = ["cli"]（与选线无关）
 ```
 
 组件 `openssl` 的 `PRODUCT_LINES["8.5"]` 包含 3.5，所以 3.5 合法；补丁 3.5.9 来自 catalog。
@@ -357,12 +364,12 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 | 文档 | 内容 |
 | --- | --- |
 | [CLI.md](CLI.md) | 子命令、`产品@系列`、`--component`、`--dep`、错误与退出码 |
-| [CONTRACT.md](CONTRACT.md) | recipe 字段、ctx、`LINES`、`PRODUCT_LINES`、profile、bundle、targets |
+| [CONTRACT.md](CONTRACT.md) | recipe 字段、ctx、`LINES`、`PRODUCT_LINES`、profile、bundle、domain |
 | [PRODUCT.md](PRODUCT.md) | 产品共享 profile、工具版本区间、toolchain 档位、安装后动作、入口模板 |
 | [TOOLS.md](TOOLS.md) | 构建期 Tool 与 Toolchain：host-first / .phprt/build/tools、同名工具多版本、tool-sig、toolchain 档位与构建镜像里的编译器 |
 | [HOST-COMMANDS.md](HOST-COMMANDS.md) | 宿主缺命令时的安装提示：包名映射、包管理器识别、聚合与输出 |
 | [BUILD-IMAGES.md](BUILD-IMAGES.md) | 用 OCI 镜像构建：`buildimages` 命令、镜像缓存、全局实例、锁与删除、运行库差异 |
-| [TARGETS.md](TARGETS.md) | `--targets`、target 声明、默认值、state/scheme 与构建身份 |
+| [DOMAIN.md](DOMAIN.md) | `domain` 段、`--sapi` / `--thread-safety` / `--modules`、默认值、state/scheme 与构建身份 |
 | [SOLVER.md](SOLVER.md) | 选线、依赖线交集、依赖边、feature 并集 |
 | [SOLVER-SCOPE.md](SOLVER-SCOPE.md) | 激活集合与四阶段职责：约束只来自已选组件、加载期校验范围、闭包缺绑定报错 |
 | [OUTPUT.md](OUTPUT.md) | 文本 / JSON 输出、路径、字段 |
@@ -405,10 +412,10 @@ cargo fmt --all --check
 cargo test --workspace
 cargo clippy --workspace --all-targets
 
-cargo run -- install php@8.5 --targets="cli"
+cargo run -- install php@8.5 --sapi="cli"
 ./myphp-8.5 -v
-cargo run -- plan php@8.5 --targets="cli,fpm" --json
-cargo run -- install php@8.5 --targets="cli,fpm" --force --offline
+cargo run -- plan php@8.5 --sapi="cli,fpm" --json
+cargo run -- install php@8.5 --sapi="cli,fpm" --force --offline
 ./.phprt/php-8.5.12/sbin/php-fpm -v
 
 cargo run -- install nginx@1.29

@@ -103,10 +103,10 @@ default_answer = "y"
 把产品装到项目外的目录（如 `/opt`），状态和完成标记放在 prefix 里；不生成项目入口：
 
 ```bash
-phprt --global --prefix /usr/local/php install php@8.5 --targets="cli"
+phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 /usr/local/php/bin/php -v
 
-phprt --global --prefix /usr/local/php install php@8.5 --targets="cli,fpm"
+phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli,fpm"
 /usr/local/php/sbin/php-fpm -v
 
 phprt --global --prefix /usr/local/php add    php@8.5 swoole
@@ -184,10 +184,13 @@ error: install 只接受一个产品，例如 phprt install php@8.5；多个产�
 | `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
 | `--dep <NAME=LINE>` | 绑定依赖库版本线；可重复 |
 | `--disable-default-component <NAME>` | 禁用该产品系列的默认组件；可重复 |
-| `--targets <SPEC>` | 产品构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`。见 [TARGETS.md](TARGETS.md) |
+| `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`。见 [DOMAIN.md](DOMAIN.md) |
+| `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
+| `--modules <SPEC>` | nginx 的编译模块；如 `http_ssl,http_v2` |
 
 持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。
-`--targets` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。
+`--sapi` / `--thread-safety` / `--modules` 在 `install` / `update` / `plan` 上接收；
+`add` / `remove` 沿用 state 里的选择。
 
 `install` / `update` / `add` / `plan` 还接受构建环境参数：`--image <镜像>`、
 `--instance <名字>`、`--instance-name <名字>`。本地没有镜像时自动拉取，选择写进
@@ -261,14 +264,14 @@ phprt install nginx@1.29
 ## 构建目标
 
 ```bash
-phprt install php@8.5 --targets="cli"
-phprt install php@8.5 --targets="cli,fpm=user:www-data,group:www-data"
-phprt plan php@8.5 --targets="fpm"
+phprt install php@8.5 --sapi="cli"
+phprt install php@8.5 --sapi="cli,fpm=user:www-data,group:www-data"
+phprt plan php@8.5 --sapi="fpm"
 ```
 
-优先级：CLI `--targets` > `state.targets` > bundle 的 `[targets] default`。
+优先级：CLI `--段名` > `state.sections.段名` > bundle 的 `[段名] default`。
 语法复用 `--component` 的逗号/`[...]` 切分规则；target 名、配置项名排序后参与构建身份。
-细节见 [TARGETS.md](TARGETS.md)。
+细节见 [DOMAIN.md](DOMAIN.md)。
 
 ## 构建方案
 
@@ -430,7 +433,7 @@ $ phprt add php@8.5 xdebug --force        # 手改过 30-xdebug.ini
 $ phprt install php@8.4.14
 php 8.4.14 已安装（.phprt/php-8.4.14），方案与本次一致，没有改动
   要重装这个版本（旧树改名备份后全新安装）：
-    phprt install php@8.4.14 --targets 'cli' --force
+    phprt install php@8.4.14 --sapi 'cli' --force
 ```
 
 ```text
@@ -459,12 +462,12 @@ $ phprt install php@8.5
 ```text
 $ phprt install php@8.4 'swoole=mode:shared,xdebug=mode:shared'
 error: php 8.4.14 已安装（.phprt/php-8.4.14），已装方案与本次不同，没有改动任何文件
-  已装方案: phprt install php@8.4 'swoole=mode:shared' --targets 'cli'
-  本次方案: phprt install php@8.4 'swoole=mode:shared,xdebug=mode:shared' --targets 'cli'
+  已装方案: phprt install php@8.4 'swoole=mode:shared' --sapi 'cli'
+  本次方案: phprt install php@8.4 'swoole=mode:shared,xdebug=mode:shared' --sapi 'cli'
   用本次方案覆盖（旧树改名为 .phprt/php-8.4.14-backup-<日期> 保留）：
-    phprt install php@8.4.14 --targets 'cli' --force
+    phprt install php@8.4.14 --sapi 'cli' --force
   旧树不要了（删掉后按本次方案全新安装）：
-    rm -rf .phprt/php-8.4.14 && phprt install php@8.4.14 --targets 'cli'
+    rm -rf .phprt/php-8.4.14 && phprt install php@8.4.14 --sapi 'cli'
 ```
 
 `install --component` / `--dep` / `--disable-default-component` 与普通 `install` 走同一套判定，
@@ -481,24 +484,25 @@ error: php 8.4.14 已安装（.phprt/php-8.4.14），已装方案与本次不同
 
 ```text
 $ phprt scheme php@8.5
-phprt install php@8.5 'curl=mode:static,dep:libcurl[ssl],gd=mode:static,feature:[jpeg],swoole=mode:shared,xdebug=mode:shared' --targets 'cli'
+phprt install php@8.5 'curl=mode:static,dep:libcurl[ssl],gd=mode:static,feature:[jpeg],swoole=mode:shared,xdebug=mode:shared' --sapi 'cli'
 ```
 
 导出内容：
 
 - 完整组件列表（含当时生效的默认组件）；
 - 每个组件的 `mode`、自己的 `feature`、依赖转授、用户钉的版本线；
-- 有效构建目标，写成 `--targets '...'`；产品没有 targets 时不写；
+- 有效段选择，写成 `--sapi '...'` / `--modules '...'`，线程模型写成
+  `--thread-safety nts|zts`；产品没有这个段时不写；
 - 用户用 `--dep` 钉的依赖线，写成命令行上的 `--dep NAME=LINE`；
 - **不含**补丁号、解析出的依赖线交集、feature 并集、展开后的 configure 参数
-  （targets 只导出选择，不展开 flags）；要连补丁一起复制用 `scheme --lock`。
+  （只导出选择，不展开 flags）；要连补丁一起复制用 `scheme --lock`。
 - 构建环境是 OCI 实例时，命令末尾加 `--image <digest>`，并打印准备镜像的注释；
   实例名不导出。见 [BUILD-IMAGES.md](BUILD-IMAGES.md) §7。
 
-导入就是 `install` 的第二个位置参数，并带同样的 `--targets`：
+导入就是 `install` 的第二个位置参数，并带同样的 `--sapi`：
 
 ```bash
-phprt install php@8.5 'curl=mode:static,swoole=mode:shared,xdebug=mode:shared' --targets 'cli'
+phprt install php@8.5 'curl=mode:static,swoole=mode:shared,xdebug=mode:shared' --sapi 'cli'
 ```
 
 - 列表是**完整方案**：直接替换，不与 bundle 默认集合并。
@@ -507,7 +511,7 @@ phprt install php@8.5 'curl=mode:static,swoole=mode:shared,xdebug=mode:shared' -
   （`当前没有构建过 php 8.2`），不会凭空展示默认集。
 - 同一份列表在别的机器上得到相同方案；补丁跟随 catalog。
 - 方案列表不能和 `--component` / `--disable-default-component` 一起用。
-- 方案列表可以带 `--targets`，和导出的命令一致。
+- 方案列表可以带 `--sapi`，和导出的命令一致。
 - 空列表 `''` 表示一个组件都不选。
 - 粘贴执行后如果和已装树一致，会按「重复安装与中断」拒绝并说明配置一致。
 
@@ -518,11 +522,11 @@ phprt scheme php@8.5 --lock
 ```
 
 ```text
-phprt install php@8.5.12 'curl=mode:static,dep:libcurl[ssl],swoole=mode:shared,version:6.2.5' --targets 'cli' --dep libcurl=8.23.0 --dep openssl=3.5.9
+phprt install php@8.5.12 'curl=mode:static,dep:libcurl[ssl],swoole=mode:shared,version:6.2.5' --sapi 'cli' --dep libcurl=8.23.0 --dep openssl=3.5.9
 ```
 
 - 目标写成 `产品@补丁`；
-- 构建目标写成 `--targets '...'`；
+- 构建目标写成 `--sapi '...'`；
 - 有自己版本线的外部组件写 `version:<补丁>`，bundled 组件不写；
 - 依赖库写 `--dep NAME=<补丁>`；
 - 只导出当前闭包里的节点，已删除组件的历史依赖不写进命令；
@@ -583,10 +587,10 @@ phprt install nginx@1.29 --downloads --offline
 解压之后按构建顺序编译，日志在 `<root>/.phprt/build/logs/`：
 
 ```bash
-phprt install php@8.5 --targets="cli"
+phprt install php@8.5 --sapi="cli"
 ./myphp-8.5 -v
 
-phprt install php@8.5 --targets="cli,fpm"
+phprt install php@8.5 --sapi="cli,fpm"
 phprt install php@8.5 --component swoole
 phprt install nginx@1.29
 ```

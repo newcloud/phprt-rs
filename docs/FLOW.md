@@ -18,31 +18,33 @@
 | `remove <产品>@<系列> <组件>` | 删组件 → 删产物 / 必要时重编 | 是 |
 | `scheme <产品>@<系列>` | 导出可复制的重建命令 | 否 |
 
-`install` / `update` / `plan` 还接受 `--targets`，选择本次要生成的构建目标（如 PHP 的
-`cli` / `fpm` / `cgi`）：
+`install` / `update` / `plan` 还接受产品域参数（`--sapi` / `--thread-safety` /
+`--modules`），选择本次要生成的构建目标：
 
 ```bash
-phprt install php@8.5 --targets="cli"                       # 只装 CLI
-phprt install php@8.5 --targets="cli,fpm"                   # CLI + FPM
-phprt install php@8.5 --targets="cli,fpm=user:www-data,group:www-data"
-phprt plan    php@8.5 --targets="fpm"
+phprt install php@8.5 --sapi="cli"                       # 只装 CLI
+phprt install php@8.5 --sapi="cli,fpm"                   # CLI + FPM
+phprt install php@8.5 --sapi="cli,fpm=user:www-data,group:www-data"
+phprt install php@8.5 --thread-safety="zts"
+phprt plan    php@8.5 --sapi="fpm"
+phprt install nginx@1.29 --modules="http_ssl,http_v2"
 ```
 
-`add` / `remove` 不接受 `--targets`，沿用 state 里的选择。规则见 [TARGETS.md](TARGETS.md)。
+`add` / `remove` 不接受这些参数，沿用 state 里的选择。规则见 [DOMAIN.md](DOMAIN.md)。
 
 ```bash
-phprt install php@8.5                       # 首次安装，按 bundle 默认集和默认 targets
+phprt install php@8.5                       # 首次安装，按 bundle 默认集和默认段选择
 phprt add php@8.5 'swoole'                  # pecl 扩展：默认 shared，只编 .so
 phprt add php@8.5 'gd=mode:shared'          # 内置扩展：必须显式写 mode
 phprt remove php@8.5 swoole                 # 删 ini + .so，不重编
 phprt remove php@8.5 gd                     # 静态：确认后重编 PHP
-phprt scheme php@8.5                        # 打印一条 install 命令（含 --targets）
+phprt scheme php@8.5                        # 打印一条 install 命令（含 --sapi / --thread-safety）
 ```
 
 两种安装模式：
 
 - **本地（默认）**：安装树、状态、入口都在项目里（`<root>/.phprt`；PHP 选中 `cli`
-  target 时还有 `<root>/myphp-<系列>`）。
+  时还有 `<root>/myphp-<系列>`）。
 - **全局（`--global --prefix <目录>`）**：安装树就是 prefix，状态和完成标记在 prefix 里，
   不生成项目入口；下载、解压、备份默认在 `~/phprtdownloads`、`~/phprtbuild`、`~/phprtbackup`。
   判定逻辑相同，提示里用绝对路径并带上 `--global --prefix`。
@@ -68,9 +70,9 @@ state 里有 `build`（OCI 实例）时，整条命令转发进实例执行：�
 | 已装 8.5.12、完整 | `update php@8.5` | 解析到 8.5.13 并构建，成功后 state 记录 8.5.13 |
 | 已装 8.5.12、完整 | `install php@8.5.12` | 方案一致时幂等成功；不一致时**拒绝**并给出 `--force` 和删掉重装两条命令 |
 | 已装 8.5.12、完整，recipe 的构建参数改了 | `install php@8.5` | **不拒绝**：提示构建参数有变化，保留安装树按签名增量重编 |
-| 已装 8.5.12、完整 | `install php@8.5.12 --targets 'cli' --force` | 下载、解压成功后旧树改名 `<产品>-<补丁>-backup-<日期>`，再全新安装 |
-| 已装 8.5.12、完整，本次 `--targets` 不同 | `install php@8.5 --targets='cli,fpm'` | **拒绝**：已装方案与本次不同，提示 `--force` 或删掉重装 |
-| 已装 8.5.12、完整，只调整 target 配置或顺序 | `install php@8.5 --targets='fpm=group:www-data,user:www-data,cli'` | 顺序不同不影响身份；配置值不同则拒绝并提示 `--force` |
+| 已装 8.5.12、完整 | `install php@8.5.12 --sapi 'cli' --force` | 下载、解压成功后旧树改名 `<产品>-<补丁>-backup-<日期>`，再全新安装 |
+| 已装 8.5.12、完整，本次 `--sapi` 不同 | `install php@8.5 --sapi='cli,fpm'` | **拒绝**：已装方案与本次不同，提示 `--force` 或删掉重装 |
+| 已装 8.5.12、完整，只调整段条目配置或顺序 | `install php@8.5 --sapi='fpm=group:www-data,user:www-data,cli'` | 顺序不同不影响身份；配置值不同则拒绝并提示 `--force` |
 | 已装 8.5.12（无完成标记） | 任意 | 视为中断，继续安装 |
 | 已装 8.5.12、完整 | `install php@8.5.13` | 升级：构建新树 → 成功后才写 state |
 | 已装 8.5.13 | `install php@8.5.12` | 降级：重新走流水线，签名一致的节点跳过编译 |
@@ -85,21 +87,21 @@ state 里有 `build`（OCI 实例）时，整条命令转发进实例执行：�
 $ phprt install php@8.5.12
 php 8.5.12 已安装（.phprt/php-8.5.12），方案与本次一致，没有改动
   要重装这个版本（旧树改名备份后全新安装）：
-    phprt install php@8.5.12 --targets 'cli' --force
+    phprt install php@8.5.12 --sapi 'cli' --force
 ```
 
-已装方案和本次不同（`--component`、`--targets`、feature 等）时拒绝，退出 1：先给两份
+已装方案和本次不同（`--component`、`--sapi`、feature 等）时拒绝，退出 1：先给两份
 方案，再给两条可直接复制的命令。
 
 ```text
-$ phprt install php@8.5 --targets='cli,fpm'
+$ phprt install php@8.5 --sapi='cli,fpm'
 error: php 8.5.12 已安装（.phprt/php-8.5.12），已装方案与本次不同，没有改动任何文件
-  已装方案: phprt install php@8.5.12 --targets 'cli'
-  本次方案: phprt install php@8.5.12 --targets 'cli,fpm'
+  已装方案: phprt install php@8.5.12 --sapi 'cli'
+  本次方案: phprt install php@8.5.12 --sapi 'cli,fpm'
   用本次方案覆盖（旧树改名为 .phprt/php-8.5.12-backup-<日期> 保留）：
-    phprt install php@8.5.12 --targets 'cli,fpm' --force
+    phprt install php@8.5.12 --sapi 'cli,fpm' --force
   旧树不要了（删掉后按本次方案全新安装）：
-    rm -rf .phprt/php-8.5.12 && phprt install php@8.5.12 --targets 'cli,fpm'
+    rm -rf .phprt/php-8.5.12 && phprt install php@8.5.12 --sapi 'cli,fpm'
 ```
 
 两条方案命令写的是完整展开后的组件列表；示例为了可读做了省略。
@@ -110,9 +112,9 @@ error: php 8.5.12 已安装（.phprt/php-8.5.12），已装方案与本次不同
 $ phprt install php@8.5            # 已装 8.5.12，catalog 的依赖补丁已前进
 error: php 8.5.12 已安装（.phprt/php-8.5.12），本次解析出的版本与已装不同，没有改动任何文件
   用本次方案覆盖（旧树改名为 .phprt/php-8.5.12-backup-<日期> 保留）：
-    phprt install php@8.5.12 --targets 'cli' --force
+    phprt install php@8.5.12 --sapi 'cli' --force
   旧树不要了（删掉后按本次方案全新安装）：
-    rm -rf .phprt/php-8.5.12 && phprt install php@8.5.12 --targets 'cli'
+    rm -rf .phprt/php-8.5.12 && phprt install php@8.5.12 --sapi 'cli'
 ```
 
 catalog 里的补丁号只代表“本次解析到的目标”，文案里不出现“最新/过期”。
@@ -137,29 +139,31 @@ feature 等），不拒绝也不备份：打印“构建参数有变化：按签
 | 无 | 无 | 8.5.12 | 树被删过，直接装 |
 | 有 | 有 | 其他版本 | 旧版本残留；重新 `install` 旧补丁可切回（签名一致跳过编译），或手工清理 |
 
-### 2.4 构建目标
+### 2.4 产品域
 
-`--targets` 的效果：
+`--sapi` / `--thread-safety` / `--modules` 的效果：
 
 ```text
-CLI --targets > state.targets > bundle 的 [targets] default
+CLI --段名 > state.sections.段名 > bundle 的 [段名] default
+CLI --thread-safety > state.thread_safety > bundle 的 [thread_safety] default
 ```
 
-- 选中的 target 应用它的 `flags`，允许它的 `config`；
-- 未选中的 target 应用 `disable_flags`，不接受 `config`；
-- 没有 `disable_flags` 的 target 不自动生成禁用参数；
-- target 的 `artifacts` / `verify` / `entry` / `post_install` 只在该 target 选中时生效。
+- 选中的条目应用它的 `flags`，允许它的 `config`；
+- 未选中的条目应用 `disable_flags`，不接受 `config`；
+- 没有 `disable_flags` 的条目不自动生成禁用参数；
+- 条目的 `artifacts` / `verify` / `entry` / `post_install` 只在选中时生效；
+- `requires` 不满足时报错，不自动补。
 
-`install` 判定重复安装时比较方案指纹；targets 或配置变化会被视为“已装方案与本次不同”，
-需要 `--force` 或删掉旧树重装。target 名和配置名按字典序规范化，列表值保留元素顺序，所以下面两条
+`install` 判定重复安装时比较方案指纹；段选择或配置变化会被视为“已装方案与本次不同”，
+需要 `--force` 或删掉旧树重装。条目名和配置名按字典序规范化，列表值保留元素顺序，所以下面两条
 构建身份相同：
 
 ```bash
-phprt install php@8.5 --targets='cli,fpm=user:www-data,group:www-data'
-phprt install php@8.5 --targets='fpm=group:www-data,user:www-data,cli'
+phprt install php@8.5 --sapi='cli,fpm=user:www-data,group:www-data'
+phprt install php@8.5 --sapi='fpm=group:www-data,user:www-data,cli'
 ```
 
-`add` / `remove` 沿用 state 里的 targets；要改目标用 `install --targets`。
+`add` / `remove` 沿用 state 里的段选择；要改选择用 `install --sapi`。
 
 ### 2.5 工具解析
 
@@ -285,22 +289,24 @@ $ phprt remove php@8.5 swoole
 
 ```text
 $ phprt scheme php@8.5
-phprt install php@8.5 'curl=mode:shared,gd=mode:shared,swoole,zip=dep:libzip[encryption]' --targets 'cli'
+phprt install php@8.5 'curl=mode:shared,gd=mode:shared,swoole,zip=dep:libzip[encryption]' --sapi 'cli'
 ```
 
 导出内容：
 
 - 完整组件列表（含当时生效的默认组件）；
 - `mode`、用户显式的 `feature` / `dep`、用户钉的版本线；
-- 有效构建目标，写成 `--targets '...'`；产品没有 targets 时不写；
-- **不含**补丁号、解析出的依赖线交集、feature 并集、configure 参数（target 选择本身除外）；
+- 有效段选择，写成 `--sapi '...'` / `--modules '...'`，线程模型写成
+  `--thread-safety nts|zts`；产品没有这个段时不写；
+- **不含**补丁号、解析出的依赖线交集、feature 并集、configure 参数（段选择本身除外）；
 - 构建环境是 OCI 实例时，末尾加 `--image <digest>` 和准备镜像的注释；实例名不导出，
   见 [BUILD-IMAGES.md](BUILD-IMAGES.md) §7。
 
 导入规则：
 
 - `install <产品>@<系列> '列表'` 的列表是**完整方案**，直接替换，不与 bundle 默认集合并；
-- 导出的命令带同样的 `--targets '...'`；只在当前机器继续用已有选择时可以省略。
+- 导出的命令带同样的 `--sapi '...'` / `--thread-safety`；只在当前机器继续用已有选择时
+  可以省略。
 - 列表里有 recipe 已删除的组件 → 报错并指出名字；
 - 同一份列表在别的机器上得到相同方案；补丁跟随 catalog，要连补丁一起复制用
   `scheme --lock`（只导出当前闭包，缺旧补丁时报错）；
@@ -314,13 +320,14 @@ phprt install php@8.5 'curl=mode:shared,gd=mode:shared,swoole,zip=dep:libzip[enc
 state 记两类数据，解析结果每次重算（完整字段见 [STATE.md](STATE.md#2-格式)）：
 
 ```text
-方案（输入，可手改）  components + 每项的 line / mode / deps / features，bindings，targets
+方案（输入，可手改）  components + 每项的 line / mode / deps / features，bindings，sections，thread_safety
 安装事实（工具写）    installed_version + 每个组件的 installed 标记
 ```
 
 - `components` 是权威方案，`plan` / `install` 都从它出发；
 - `bindings` 只保存用户显式钉的版本线，bundle 解析出的默认线不写；
-- `targets` 保存实际选择的构建目标；为空时沿用 bundle 的 `[targets] default`；
+- `sections` 保存实际段选择；为空时沿用 bundle 的 `[段名] default`；
+- `thread_safety` 保存线程模型；为空时沿用 bundle 的 `[thread_safety] default`；
 - 版本线从 state 复用；补丁默认跟随 catalog，`--lock` 时改用 `state.*.version`
   （只覆盖当前闭包，见 [LOCK.md](LOCK.md)）；
 - `update` 成功后才覆盖 `deps.*.version`；`remove` 不重编时只收窄 feature、删闭包外的 dep；
@@ -331,7 +338,7 @@ state 记两类数据，解析结果每次重算（完整字段见 [STATE.md](ST
 - 只跳过一致性检查、覆盖确认、重复安装限制；
 - `install --force` 在“目标补丁已经装过”时，等下载和解压成功后把现有树改名
   `<产品>-<补丁>-backup-<日期>`（重名加 `-2`），再全新安装；补丁不同时不改名；
-- targets 或 target 配置与已装方案不同时，同样要 `--force` 才能重建；
+- 段选择或条目配置与已装方案不同时，同样要 `--force` 才能重建；
 - 不忽略下载失败、编译错误、校验失败；
 - 不替代 ini 备份（备份仍需 `--no-backup-php-ext-ini` 才跳过）；
 - 非 TTY 下所有需要确认的操作都必须靠它放行。
@@ -348,19 +355,19 @@ state 记两类数据，解析结果每次重算（完整字段见 [STATE.md](ST
 ## 10. 验收
 
 ```bash
-phprt install php@8.5.12 --targets 'cli'  # 第二次：拒绝
-phprt install php@8.5.12 --targets 'cli' --force   # 允许重装
-phprt install php@8.5 --targets 'cli,fpm' # targets 变了：拒绝并提示 --force
+phprt install php@8.5.12 --sapi 'cli'  # 第二次：拒绝
+phprt install php@8.5.12 --sapi 'cli' --force   # 允许重装
+phprt install php@8.5 --sapi 'cli,fpm' # 段选择变了：拒绝并提示 --force
 phprt install php@8.5                     # catalog 更新后：拒绝并提示 update
 
 phprt add php@8.5 gd                      # 拒绝：内置扩展必须写 mode
 phprt add php@8.5 'gd=mode:shared'        # 只编 gd，PHP 不动
 phprt add php@8.5 'gd=mode:static'        # 提示备份已装版本，确认后重编
-phprt add php@8.5 swoole                  # pecl：默认 shared；沿用 state targets
+phprt add php@8.5 swoole                  # pecl：默认 shared；沿用 state 的段选择
 phprt remove php@8.5 swoole               # 备份 ini → 删 ini + .so
 phprt remove php@8.5 swoole --no-backup-php-ext-ini
 phprt remove php@8.5 gd                   # 静态：确认 + 重编
 
-phprt scheme php@8.5                      # 输出可直接执行的 install 命令（含 --targets）
-phprt install php@8.5 '…' --targets 'cli' # 按导出命令重建
+phprt scheme php@8.5                      # 输出可直接执行的 install 命令（含 --sapi）
+phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 ```

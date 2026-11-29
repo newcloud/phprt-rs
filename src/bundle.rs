@@ -23,8 +23,9 @@ pub struct Bundle {
     pub dep_lines: BTreeMap<String, String>,
     pub component_presets: BTreeMap<String, ComponentDefault>,
     pub default_components: BTreeMap<String, ComponentDefault>,
-    /// `[targets] default`：产品声明的构建目标默认选择。空表示没有配置。
-    pub targets_default: Vec<String>,
+    /// `domain` 段名 -> 段默认值，原样保存（如 `[sapi] default`、`[thread_safety] default`）。
+    /// 段里怎么写由产品模块解释，通用层只按段名校验。
+    pub domain: BTreeMap<String, toml::Value>,
 }
 
 /// 一个组件的默认配置：挂载方式可选，feature 和依赖功能都是集合。
@@ -58,7 +59,7 @@ impl Bundle {
         let mut component_presets = BTreeMap::new();
         let mut product = None;
         let mut default_components = BTreeMap::new();
-        let mut targets_default = Vec::new();
+        let mut domain = BTreeMap::new();
         for (key, value) in raw {
             if key == "product" {
                 match value {
@@ -83,15 +84,22 @@ impl Bundle {
                     format!("{} 的 [default_components] 不合法", path.display())
                 })?;
             } else if key == "targets" {
-                targets_default = parse_targets_default(value, path)?;
+                bail!(
+                    "{} 的 [targets] 已改名为 [sapi]：产品段名就是命令行参数名",
+                    path.display()
+                );
             } else {
                 match value {
                     toml::Value::String(text) => {
                         component_lines.insert(key, text);
                     }
+                    toml::Value::Table(_) => {
+                        domain.insert(key, value);
+                    }
                     _ => bail!(
-                        "{} 的 {key} 必须是版本线字符串：组件默认线写顶层，依赖库默认线写在 [deps]，\
-                         组件预设写在 [component_presets]，默认组件写在 [default_components]",
+                        "{} 的 {key} 必须是版本线字符串或表：组件默认线写顶层，依赖库默认线写在 [deps]，\
+                         组件预设写在 [component_presets]，默认组件写在 [default_components]，\
+                         产品段默认值写成 [段名]",
                         path.display()
                     ),
                 }
@@ -106,7 +114,7 @@ impl Bundle {
             dep_lines,
             component_presets,
             default_components,
-            targets_default,
+            domain,
         };
         bundle.validate_refs(path)?;
         Ok(bundle)
@@ -221,40 +229,6 @@ fn parse_features(value: toml::Value, path: &Path) -> Result<Vec<String>> {
         }
         if out.iter().any(|item| item == name) {
             bail!("{} 的 features 重复: {name}", path.display());
-        }
-        out.push(name.to_owned());
-    }
-    Ok(out)
-}
-
-fn parse_targets_default(value: toml::Value, path: &Path) -> Result<Vec<String>> {
-    let table = value
-        .as_table()
-        .ok_or_else(|| anyhow::anyhow!("{} 的 [targets] 必须是表", path.display()))?;
-    for key in table.keys() {
-        if key != "default" {
-            bail!(
-                "{} 的 [targets] 只支持 default；未知键 {key}",
-                path.display()
-            );
-        }
-    }
-    let Some(value) = table.get("default") else {
-        return Ok(Vec::new());
-    };
-    let list = value
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("{} 的 [targets] default 必须是数组", path.display()))?;
-    let mut out = Vec::new();
-    for item in list {
-        let name = item.as_str().ok_or_else(|| {
-            anyhow::anyhow!("{} 的 [targets] default 里必须是字符串", path.display())
-        })?;
-        if name.is_empty() {
-            bail!("{} 的 [targets] default 里有空名字", path.display());
-        }
-        if out.iter().any(|item: &String| item == name) {
-            bail!("{} 的 [targets] default 重复: {name}", path.display());
         }
         out.push(name.to_owned());
     }
@@ -430,9 +404,15 @@ mod tests {
     }
 
     #[test]
-    fn targets_default_is_read() {
+    fn sapi_default_is_read() {
         let bundle = Bundle::load(&dir().join("bundles/php/8.5.toml")).unwrap();
-        assert_eq!(bundle.targets_default, vec!["cli".to_owned()]);
+        assert_eq!(
+            bundle.domain.get("sapi"),
+            Some(&toml::Value::Table(toml::Table::from_iter([(
+                "default".to_owned(),
+                toml::Value::Array(vec![toml::Value::String("cli".to_owned())])
+            )])))
+        );
     }
 
     #[test]
@@ -464,32 +444,39 @@ mod tests {
     }
 
     #[test]
-    fn targets_reject_unknown_keys_and_duplicates() {
+    fn old_targets_section_names_the_new_one() {
         let path = temp_path("targets");
         std::fs::write(
             &path,
             r#"
 product = "php"
 [targets]
-default = ["cli", "cli"]
+default = ["cli"]
 "#,
         )
         .unwrap();
         let err = Bundle::load(&path).unwrap_err().to_string();
-        assert!(err.contains("重复"), "{err}");
+        assert!(err.contains("[sapi]"), "{err}");
         let _ = std::fs::remove_file(&path);
+    }
 
+    #[test]
+    fn domain_sections_are_kept_as_tables() {
+        let path = temp_path("domain");
         std::fs::write(
             &path,
             r#"
 product = "php"
-[targets]
-other = ["cli"]
+[sapi]
+default = ["cli"]
+[thread_safety]
+default = "nts"
 "#,
         )
         .unwrap();
-        let err = Bundle::load(&path).unwrap_err().to_string();
-        assert!(err.contains("只支持 default"), "{err}");
+        let bundle = Bundle::load(&path).unwrap();
+        assert!(bundle.domain.contains_key("sapi"));
+        assert!(bundle.domain.contains_key("thread_safety"));
         let _ = std::fs::remove_file(&path);
     }
 
@@ -587,13 +574,9 @@ gd = { ref = "gd" }
     }
 
     #[test]
-    fn line_values_must_not_be_tables() {
+    fn line_values_must_be_strings() {
         let path = temp_path("line");
-        std::fs::write(
-            &path,
-            "product = \"php\"\nopenssl = { features = [\"argon2\"] }\n",
-        )
-        .unwrap();
+        std::fs::write(&path, "product = \"php\"\nopenssl = 1\n").unwrap();
         let err = Bundle::load(&path).unwrap_err().to_string();
         assert!(err.contains("必须是版本线字符串"), "{err}");
         let _ = std::fs::remove_file(&path);

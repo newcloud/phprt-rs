@@ -14,7 +14,7 @@
 缺命令时实测两条错误路径（Fedora 43）：
 
 ```text
-$ phprt install php@8.5 --targets cli
+$ phprt install php@8.5 --sapi cli
 error: 宿主缺少 make，catalog 没有 make 的构建 recipe
 
 $ phprt plan php@8.5
@@ -341,7 +341,7 @@ host commands
 ```
 
 ```bash
-cargo run -- install php@8.5 --targets cli
+cargo run -- install php@8.5 --sapi cli
 ```
 
 ```text

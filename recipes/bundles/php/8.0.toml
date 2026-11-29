@@ -38,8 +38,12 @@ librdkafka = "2.16"
 libffi = "3.8"
 
 # 默认构建目标；由 --targets 覆盖。
-[targets]
+[sapi]
 default = ["cli"]
+
+# 线程模型；由 --thread-safety 覆盖。
+[thread_safety]
+default = "nts"
 
 # 扩展被选中时的默认 feature / 依赖功能；不决定是否默认安装。
 # --ext 名字 或 ext add 名字 时使用这里的配置。

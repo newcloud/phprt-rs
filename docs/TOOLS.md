@@ -148,7 +148,7 @@ TARGET = tool_target(
 - Tool recipe 不能声明库依赖 `needs`，只能声明 `tools`（工具依赖工具）；否则工具
   会绑定到某个产品的依赖树，无法共享。
 - Tool recipe 不能有 `product` / `series` / `source` / `modes` / `bundled` /
-  `components` / `targets` 等产品/组件字段。
+  `components` / `domain` 等产品/组件字段。
 - 工具可以依赖宿主 toolchain（C/C++ 编译器、make、sh）；这些由产品 toolchain 和
   `tools` 检查覆盖。
 
@@ -654,7 +654,7 @@ toolchain = TOOLCHAIN,
 1. **PHP 7.4 + GCC 15**
    `plan php@7.4 --json` 显示 `gcc 15.3.1 → 档位 >=14`，最终 `CFLAGS` 含
    `-std=gnu17 -Wno-error=incompatible-pointer-types`；
-   `install php@7.4 --targets cli` 应带上这些 flags 编译，而不是被版本门禁拒绝。
+   `install php@7.4 --sapi cli` 应带上这些 flags 编译，而不是被版本门禁拒绝。
 2. **档位不匹配**
    临时 recipe 声明 `gcc = [toolchain_range(min = "16")]`，本机 15.3.1 应报
    “不在声明区间”，不下载、不构建。
@@ -671,10 +671,10 @@ cargo fmt --all --check
 cargo test --workspace
 cargo clippy --workspace --all-targets
 
-phprt install php@8.5 --targets 'cli'
+phprt install php@8.5 --sapi 'cli'
 phprt add php@8.5 'zlib=mode:shared'
 phprt remove php@8.5 zlib
-phprt install php@8.5 --targets 'cli' --downloads
+phprt install php@8.5 --sapi 'cli' --downloads
 phprt plan php@8.5 --json
 phprt audit php@8.5
 ```

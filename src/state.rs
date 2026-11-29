@@ -110,9 +110,18 @@ pub struct ProjectState {
     /// 用户显式指定的版本线；bundle 解析出来的默认线不写在这里。
     #[serde(default)]
     pub bindings: BTreeMap<String, String>,
-    /// 产品构建目标：target 名 -> 配置名 -> 值。空表示沿用 bundle 默认值。
+    /// 产品段选择：段名 -> 条目名 -> 配置名 -> 值。空表示沿用 bundle 默认值。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub targets: TargetSelection,
+    pub sections: BTreeMap<String, TargetSelection>,
+    /// 旧版 state 的 `targets` 键；load 时并进 `sections.sapi`，不再写回。
+    #[serde(default, rename = "targets", skip_serializing)]
+    pub(crate) legacy_targets: TargetSelection,
+    /// 旧版 state 的 `sapi` 键；load 时并进 `sections.sapi`，不再写回。
+    #[serde(default, rename = "sapi", skip_serializing)]
+    pub(crate) legacy_sapi: TargetSelection,
+    /// 产品线程模型；空表示沿用 bundle 默认值。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thread_safety: String,
     #[serde(default)]
     pub components: BTreeMap<String, ComponentState>,
     #[serde(default)]
@@ -134,7 +143,10 @@ impl Default for ProjectState {
             series: String::new(),
             installed_version: String::new(),
             bindings: BTreeMap::new(),
-            targets: TargetSelection::new(),
+            sections: BTreeMap::new(),
+            legacy_targets: TargetSelection::new(),
+            legacy_sapi: TargetSelection::new(),
+            thread_safety: String::new(),
             components: BTreeMap::new(),
             deps: BTreeMap::new(),
             tools: Vec::new(),
@@ -152,6 +164,14 @@ impl ProjectState {
             fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
         let mut state: Self = serde_json::from_str(&text)
             .with_context(|| format!("{} 不是合法的 state.json", path.display()))?;
+        let legacy = if state.legacy_sapi.is_empty() {
+            std::mem::take(&mut state.legacy_targets)
+        } else {
+            state.legacy_sapi.clone()
+        };
+        if !legacy.is_empty() {
+            state.sections.entry("sapi".to_owned()).or_insert(legacy);
+        }
         if state.version != state_version() {
             bail!(
                 "{} 是旧格式（version={}），当前只支持 version={}；\
@@ -245,7 +265,9 @@ impl ProjectState {
                 }
             }
         }
-        crate::targets::validate_selection(reg, &self.targets, "state.json")?;
+        for (section, selection) in &self.sections {
+            crate::sections::validate_section(reg, section, selection, "state.json")?;
+        }
         for (name, dep) in &self.deps {
             let target = reg
                 .get(&format!("dep:{name}"))
@@ -622,8 +644,9 @@ mod tests {
             components: vec![],
             deps: Default::default(),
             profile: Default::default(),
-            targets: Default::default(),
-            selected_targets: Default::default(),
+            domain: Default::default(),
+            selected_sections: Default::default(),
+            selected_thread_safety: String::new(),
             product: String::new(),
             source: String::new(),
             modes: vec![],
@@ -693,18 +716,34 @@ mod tests {
     }
 
     #[test]
-    fn targets_round_trip_through_json() {
-        let targets =
-            crate::targets::parse_cli(&["cli,fpm=user:www-data,group:www-data".to_owned()])
-                .unwrap();
+    fn section_selection_round_trips_through_json() {
+        let sapi = crate::sections::parse_cli(&["cli,fpm=user:www-data,group:www-data".to_owned()])
+            .unwrap();
         let state = ProjectState {
-            targets: targets.clone(),
+            sections: BTreeMap::from([("sapi".to_owned(), sapi)]),
             ..ProjectState::default()
         };
         let text = serde_json::to_string(&state).unwrap();
-        assert!(text.contains("\"targets\""), "{text}");
+        assert!(text.contains("\"sections\""), "{text}");
         let back: ProjectState = serde_json::from_str(&text).unwrap();
-        assert_eq!(back.targets, state.targets);
+        assert_eq!(back.sections, state.sections);
+    }
+
+    #[test]
+    fn old_targets_key_is_read_as_sapi() {
+        let dir = std::env::temp_dir().join(format!("phprt-state-legacy-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+
+        fs::write(&path, r#"{"version":3,"targets":{"fpm":{}}}"#).unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert!(state.sections["sapi"].contains_key("fpm"));
+
+        fs::write(&path, r#"{"version":3,"sapi":{"cli":{}}}"#).unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert!(state.sections["sapi"].contains_key("cli"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -770,9 +809,9 @@ mod tests {
         let reg = registry();
         let names = vec!["curl".to_owned(), "swoole".to_owned()];
         let empty = Selection::default();
-        let targets = TargetSelection::new();
+        let sections = BTreeMap::new();
         let digest =
-            |sel: &Selection| crate::marker::scheme_digest(sel, &BTreeMap::new(), &targets);
+            |sel: &Selection| crate::marker::scheme_digest(sel, &BTreeMap::new(), &sections, "");
 
         // 首次安装：默认组件从 bundle 铺开，mode 没有显式写。
         let first = ProjectState::default()
