@@ -26,27 +26,47 @@ def target(ctx):
             configure = ["--enable-openssl"]
 
     # 上游选项里看过、但暂不暴露的开关。要开放时改成 features / dep_configure。
+    # 各线的选项集合不同：这里只放四条线都有的项，其余按线追加，
+    # 否则另一条线的 audit 会报「ignored 但上游没有这个选项」。
     ignored = {
         "--enable-asan": "调试用途：只用于测试",
         "--enable-debug": "调试用途：不用于发布构建",
         "--enable-debug-log": "调试用途：日志开销大",
-        "--enable-iouring": "少用：依赖内核版本和 liburing",
         "--enable-mysqlnd": "少用：需要 PHP mysqlnd 扩展，当前不构建",
         "--enable-sockets": "少用：需要 PHP sockets 扩展",
-        "--enable-swoole-coro-time": "少用：上游统计开关",
         "--enable-swoole-coverage": "调试用途：代码覆盖率",
         "--enable-swoole-dev": "调试用途：开发者模式，不用于发布",
-        "--enable-swoole-pgsql": "少用：需要 pgsql",
-        "--enable-swoole-sqlite": "少用：需要 sqlite3",
-        "--enable-swoole-thread": "少用：线程模式，暂未验证",
         "--enable-thread-context": "调试用途：配合线程模式",
         "--enable-trace-log": "调试用途：日志开销大",
-        "--enable-zstd": "缺依赖（未排期）：zstd",
         "--with-brotli-dir": "缺依赖（未排期）：brotli",
-        "--with-nghttp2-dir": "少用：nghttp2 由 libcurl 提供，swoole 不需要单独指定",
-        "--with-swoole-odbc": "少用：需要 ODBC",
-        "--with-swoole-oracle": "少用：需要 Oracle 客户端",
     }
+
+    # 4.8 / 5.1 用 --enable-openssl 打开 SSL；6.0 起改成 --with-openssl-dir。
+    if line in ("4.8", "5.1"):
+        ignored["--enable-brotli"] = "缺依赖（未排期）：brotli；上游默认尝试，找不到库时自动跳过"
+        ignored["--enable-swoole"] = "默认启用：上游 enable_swoole 默认 yes"
+        ignored["--with-jemalloc-dir"] = "少用：jemalloc 内存分配器，未排期"
+        ignored["--with-openssl-dir"] = "少用：这一线用 --enable-openssl 打开 SSL，不单独指定目录"
+    if line == "4.8":
+        ignored["--enable-http2"] = "少用：需要 nghttp2，未排期"
+        ignored["--enable-swoole-json"] = "少用：启用自带的 JSON 解码"
+    if line == "5.1":
+        ignored["--with-nghttp2-dir"] = "少用：nghttp2 由 libcurl 提供，swoole 不需要单独指定"
+        ignored["--enable-swoole-pgsql"] = "少用：需要 pgsql"
+        ignored["--enable-swoole-sqlite"] = "少用：需要 sqlite3"
+        ignored["--enable-swoole-coro-time"] = "少用：上游统计开关"
+        ignored["--with-swoole-odbc"] = "少用：需要 ODBC"
+        ignored["--with-swoole-oracle"] = "少用：需要 Oracle 客户端"
+    if line in ("6.0", "6.2"):
+        ignored["--enable-iouring"] = "少用：依赖内核版本和 liburing"
+        ignored["--enable-zstd"] = "缺依赖（未排期）：zstd"
+        ignored["--with-nghttp2-dir"] = "少用：nghttp2 由 libcurl 提供，swoole 不需要单独指定"
+        ignored["--enable-swoole-pgsql"] = "少用：需要 pgsql"
+        ignored["--enable-swoole-sqlite"] = "少用：需要 sqlite3"
+        ignored["--enable-swoole-coro-time"] = "少用：上游统计开关"
+        ignored["--enable-swoole-thread"] = "少用：线程模式，暂未验证"
+        ignored["--with-swoole-odbc"] = "少用：需要 ODBC"
+        ignored["--with-swoole-oracle"] = "少用：需要 Oracle 客户端"
     if line == "6.0":
         ignored["--enable-openssl"] = "旧开关：6.0 用 --with-openssl-dir 就够了，6.2 已删除"
     if line == "6.2":
