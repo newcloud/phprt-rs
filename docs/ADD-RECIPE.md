@@ -348,6 +348,8 @@ TARGET = target
   `config.m4` 支持 `$ext_shared` 时同时写 `["static", "shared"]`，并在 `tools` 里加
   `autoconf`（shared 走 standalone / phpize）。上游硬编码 `ext_shared=no` 的（如
   PHP 的 `libxml`）只写 `static`，并在 recipe 注释里写明依据。
+  上游强制 shared 的（如 7.4~8.4 的 `opcache`）只写 `["shared"]`，并用
+  `default_mode = "shared"` 覆盖 profile 的 `static` 默认值。
 - 同一个扩展在不同系列可能来源不同：例如 `imap` 在 8.3 及以前内置、8.4 起改走
   PECL；`xmlrpc` 在 7.4 内置、8.0 起改走 PECL。实现方式见 §7.3.1。
 - 组件自己的开关写 `features`；有条件的能力用 `requires` 声明，不要写成

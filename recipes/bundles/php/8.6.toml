@@ -51,6 +51,7 @@ pdo_sqlite = { deps = { sqlite = ["column_metadata"] } }
 openssl = { ref = "component_presets.openssl" }
 curl = { ref = "component_presets.curl" }
 libxml = {}
+opcache = {}
 zlib = {}
 sqlite3 = { ref = "component_presets.sqlite3" }
 pdo_sqlite = { ref = "component_presets.pdo_sqlite" }

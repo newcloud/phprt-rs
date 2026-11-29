@@ -93,6 +93,7 @@ BUILTIN_DISABLE = {
         "pdo_sqlite": "--without-pdo-sqlite",
         "zlib": "--without-zlib",
         "mbstring": "--disable-mbstring",
+        "opcache": "--disable-opcache",
         "zip": "--without-zip",
         "sodium": "--without-sodium",
         "ffi": "--without-ffi",

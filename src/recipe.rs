@@ -1902,8 +1902,12 @@ impl Registry {
             .ok_or_else(|| anyhow!("未知组件 component:{name}"))
     }
 
-    /// 组件默认挂载方式，来自产品 profile 的 defaults。
+    /// 组件默认挂载方式：recipe 写了 `default_mode` 就用它，否则来自产品 profile 的
+    /// defaults。
     pub fn default_mode(&self, component: &Target) -> Result<String> {
+        if !component.default_mode.is_empty() {
+            return Ok(component.default_mode.clone());
+        }
         let product = self.product(&component.product)?;
         let mode = product
             .profile
@@ -2413,7 +2417,11 @@ pub fn load_targets(
         } else {
             "external".to_owned()
         };
-        target.default_mode = default_mode_of(&product, &target, &file.path)?;
+        target.default_mode = if target.default_mode.is_empty() {
+            default_mode_of(&product, &target, &file.path)?
+        } else {
+            target.default_mode
+        };
         target.line = lines.get(&file.name).cloned().unwrap_or_default();
         target.validate(&file.path)?;
         targets.push(target);
@@ -3744,6 +3752,65 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                     "{series} 的默认集和已验收系列不一致：{:?}",
                     this.symmetric_difference(first).collect::<Vec<_>>()
                 ),
+            }
+        }
+    }
+
+    #[test]
+    fn opcache_is_default_and_uses_series_mode() {
+        let dir = dir();
+        let catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
+        for series in catalog.lines("php").unwrap().keys() {
+            let bundle = Bundle::load(
+                &dir.join("bundles")
+                    .join("php")
+                    .join(format!("{series}.toml")),
+            )
+            .unwrap();
+            assert!(
+                bundle.default_components.contains_key("opcache"),
+                "{series} 的默认组件里没有 opcache"
+            );
+
+            let (reg, _) = load(series, &[], &[]).unwrap();
+            let product = reg.product_any().unwrap();
+            let opcache = reg.component("opcache").unwrap();
+            let shared = matches!(
+                series.as_str(),
+                "7.4" | "8.0" | "8.1" | "8.2" | "8.3" | "8.4"
+            );
+            let expected = if shared { "shared" } else { "static" };
+            assert_eq!(opcache.default_mode, expected, "{series}");
+            assert_eq!(opcache.modes, vec![expected.to_owned()], "{series}");
+            assert_eq!(reg.default_mode(opcache).unwrap(), expected, "{series}");
+
+            let selection =
+                crate::bundle::selection(&reg, &bundle, series, &["opcache".to_owned()]).unwrap();
+            assert!(
+                selection.per_component.contains_key("opcache"),
+                "{series} 的默认选择里没有 opcache"
+            );
+            assert_eq!(selection.mode_of(opcache), expected, "{series}");
+
+            if shared {
+                assert_eq!(
+                    product.bundled_disable.get("opcache").map(String::as_str),
+                    Some("--disable-opcache"),
+                    "{series}"
+                );
+                assert_eq!(opcache.ini, "10-opcache.ini", "{series}");
+                assert_eq!(
+                    opcache.ini_lines,
+                    vec!["zend_extension=opcache.so".to_owned()],
+                    "{series}"
+                );
+            } else {
+                assert!(
+                    !product.bundled_disable.contains_key("opcache"),
+                    "{series} 不能有 --disable-opcache"
+                );
+                assert!(opcache.ini.is_empty(), "{series}");
+                assert!(opcache.ini_lines.is_empty(), "{series}");
             }
         }
     }

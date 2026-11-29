@@ -230,6 +230,9 @@ features = {
 | ssh2 / amqp / rdkafka / yaml / msgpack / protobuf | 只有正向开关 | configure 固定，无 ignored |
 | mysqli `--with-mysql-sock` | 少用：mysqlnd 用编译期默认 socket | ignored |
 | mbstring `--enable-mbregex` | 常用（multibyte 正则） | configure 固定开，oniguruma 在树内 |
+| opcache `--disable-opcache`（7.4～8.4） | 默认启用；上游启用时只能 shared | 组件 `configure` + 产品 `bundled_disable`；8.5 起上游删除了该选项 |
+| opcache `--disable-opcache-jit` / `--disable-huge-code-pages` | 运行时分别由 `opcache.jit`、`opcache.huge_code_pages` 控制 | ignored，编译期保持上游默认 |
+| opcache `--with-capstone`（8.3+） | 调试用途：JIT 反汇编 | ignored |
 | zlib / sqlite3 / pdo_sqlite / zip / sodium / ffi / gettext / pcntl / sockets / shmop / sysv* / pdo_mysql | 只有正向开关 | configure 固定 |
 
 PNG 不是 feature：PHP 8.5 / 8.6 gd 强制依赖 libpng，`--enable-gd` 就带上。

@@ -361,6 +361,7 @@ def component(
         name,
         product,
         modes,
+        default_mode = "",
         source = "external",
         version = "",
         url = "",
@@ -386,7 +387,8 @@ def component(
     source = "external"：组件自己的 url / version，单独下载。
 
     modes 是契约：只允许这里列出的挂载方式，具体含义由产品 profile 定义。
-    默认挂载方式由产品 profile 的 defaults 按 source 推导。
+    default_mode 可选；不写时按产品 profile 的 defaults 推导，写了必须在该组件的
+    modes 里。只有 modes 和产品默认值不一致时才需要写。
 
     tools 是构建期工具要求（如 autoconf）：宿主满足就用宿主，否则从 catalog
     构建到 build/tools/；不参与链接。
@@ -413,6 +415,7 @@ def component(
         "url": url,
         "sha256": sha256,
         "modes": modes,
+        "default_mode": default_mode,
         "needs": needs,
         "tools": tools,
         "dep_configure": dep_configure,

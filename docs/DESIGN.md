@@ -394,7 +394,7 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 | [plan/RPATH.md](plan/RPATH.md) | rpath 双后端（oxipatch 库 / patchelf 命令）、配置切换、差分验收 |
 | [plan/STATIC-LTO.md](plan/STATIC-LTO.md) | 依赖静态链接与 LTO：dep 的 modes / lto、全局开关、nginx 参数合成、切换清理 |
 | [plan/SWOOLE.md](plan/SWOOLE.md) | Swoole 各版本线的开关盘点、sockets / sqlite / brotli / zstd feature 与 bundle preset 的改造方案、验收 |
-| [plan/PHP-EXTENSIONS.md](plan/PHP-EXTENSIONS.md) | PHP 扩展逐项补全方案：intl 已落地（8.6 + ICU，见 [PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md)），其余 gmp / pgsql / ldap / PECL 等仍待排期 |
+| [plan/PHP-EXTENSIONS.md](plan/PHP-EXTENSIONS.md) | PHP 扩展逐项补全方案：intl 已落地（8.6 + ICU，见 [PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md)），opcache 已作为 8 系列默认组件接入，其余 gmp / pgsql / ldap / PECL 等仍待排期 |
 | [plan/THREAD-SAFETY.md](plan/THREAD-SAFETY.md) | PHP ZTS/NTs：产品侧已落地（`domain.thread_safety`），组件侧未实现；旧做法仅作背景 |
 | [plan/DOMAIN-BUILD-SEPARATION.md](plan/DOMAIN-BUILD-SEPARATION.md) | 分层：通用层与领域层边界；§11 的 `domain` 段方案已落地（见 [DOMAIN.md](DOMAIN.md)），其余方向仍在讨论 |
 

@@ -52,7 +52,7 @@
 | `bcmath` | 内置 | 无 | 已静态编入 | 产品基础参数已有 `--enable-bcmath` |
 | `exif` | 内置 | 无（mbstring 可选） | 已静态编入 | 产品基础参数已有 `--enable-exif` |
 | `soap` | 内置 | libxml | 缺失 | 依赖已有 libxml 组件 |
-| `opcache` | 内置 | 无 | 已编入 | `php -m` 显示 `Zend OPcache`；上游 `config.m4` 硬编码非 shared |
+| `opcache` | 内置 | 无 | 已作为默认组件接入 | 7.4~8.4 上游强制 shared，需要 `zend_extension`；8.5 起强制 static、总是加载 |
 | `gmp` | 内置 | GNU MP | 缺失 | `--with-gmp`，支持 pkg-config |
 | `pgsql` | 内置 | libpq | 缺失 | `--with-pgsql`，pkg-config `libpq >= 10.0` |
 | `pdo_pgsql` | 内置 | libpq + PDO | 缺失 | 同 libpq；还要求 PDO |
@@ -66,8 +66,10 @@
 
 现状判断：
 
-- `bcmath`、`exif`、`opcache` **不是缺失**。前两个由产品基础 `configure` 参数静态打开；`opcache` 由 PHP 默认构建，已在 `php -m` 里。
-- 是否要把这三个“改成可管理的组件”是独立决定，见 §9。默认不为了统一而改动已有行为。
+- `bcmath`、`exif` **不是缺失**，由产品基础 `configure` 参数静态打开。`opcache` 已经是
+  8 个系列的默认组件：7.4~8.4 用 shared + `zend_extension` 加载，8.5 起上游强制静态、
+  总是加载；两者的构建方式不同，不能用同一组 `configure` 参数。
+- `bcmath` / `exif` 是否改成可管理的组件是独立决定，见 §9；默认不为了统一而改动已有行为。
 - 其余内置扩展需要组件 recipe；PECL 扩展需要 catalog 版本线、`LINES` 产品范围和实际编译验证。
 
 ## 3. 现有添加模式（本仓库事实）
@@ -92,12 +94,16 @@ return component(
 规则：
 
 - 内置组件必须出现在产品的 `BUILTIN_EXTS` / `bundled` 里。
-- 默认挂载方式由产品 profile 的 `defaults.bundled = "static"` 决定。
+- 默认挂载方式由产品 profile 的 `defaults.bundled = "static"` 决定；组件需要别的
+  默认值时用 recipe 的 `default_mode` 覆盖，并保证它在 `modes` 里。
 - 上游 `config.m4` 支持 `$ext_shared` 时，`modes` 写 `["static", "shared"]`，并加
-  `autoconf`（shared 走 phpize）。上游硬编码 static 的（如 `opcache`、`libxml`）只写
-  `static`。
+  `autoconf`（shared 走 phpize）。上游硬编码 static 的（如 `libxml`）只写 `static`。
+- `opcache` 是版本分界的例子：7.4~8.4 启用时强制 shared（`ext_shared=yes`），
+  只写 `["shared"]` 并用 `default_mode = "shared"`；8.5 起上游删除关闭参数、
+  `PHP_NEW_EXTENSION(..., [no])` 强制 static，只写 `["static"]`，且没有 `.so` 和 ini。
 - 未选中或 shared 时，产品需要对应的关闭参数，写在产品 recipe 的 `BUILTIN_DISABLE`；
-  选中 static（fold）时该关闭参数会被跳过，改用组件 recipe 的 `configure`。
+  选中 static（fold）时该关闭参数会被跳过，改用组件 recipe 的 `configure`。8.5 起
+  opcache 没有关闭参数，不能写进 `BUILTIN_DISABLE`。
 
 ### 3.2 PECL / 外部扩展
 
@@ -658,7 +664,7 @@ tests/ci/history/20261129-1830-intl/test.sh   # 这次的一次性脚本，不�
 | `ldap` | 新增 OpenLDAP dep；`--with-ldap`，pkg-config `lber ldap` | 高；OpenLDAP 构建参数多，SASL 是独立 feature |
 | `bcmath` | 无依赖；已静态编入 | 低；是否改成组件事项见 §9 |
 | `exif` | 无依赖；已静态编入 | 低；同上 |
-| `opcache` | 无依赖；已编入；`config.m4` 硬编码 static | 低；只能 `static`，不能 shared |
+| `opcache` | 无依赖；7.4~8.4 强制 shared、8.5 起强制 static | 已接入；无外部依赖，但 8.5 起不能关闭 |
 | `mongodb` | 先确认 PECL 包是否自带 libmongoc/libbson | 中高；依赖来源和 PHP 8.6 兼容性 |
 | `pcov` | 无外部依赖 | 低；先确认 PHP 8.6 可编 |
 | `memcache` | 无外部依赖 | 中；老扩展，PHP 8.6 兼容性待实测 |
@@ -706,9 +712,12 @@ intl
 初始观察（intl 实跑前的判断，现有结论见 8.1）：
 
 - `ldap` 是 PHP 内置扩展，不是 PECL；用户清单里的分类需要纠正。
-- `bcmath`、`exif`、`opcache` 已经存在，不需要“新增才能用”；是否改成组件是独立决定。
-- `opcache` 的 `config.m4` 用 `PHP_NEW_EXTENSION(..., [no], ...)` 硬编码 static，
-  不能提供 shared 模式。
+- `bcmath`、`exif` 已经存在，不需要“新增才能用”。`opcache` 已改成 8 个系列的默认
+  组件：7.4~8.4 由 phprt 用 shared 构建并通过 `zend_extension` 加载，8.5 起上游强制
+  静态编入、总是加载。
+- `opcache` 的 `config.m4` 在 7.4~8.4 写死 `ext_shared=yes`，只能 shared；8.5 起
+  删除 `--enable-opcache/--disable-opcache`，`PHP_NEW_EXTENSION(..., [no], ...)`
+  强制 static，不再生成 `opcache.so`。
 - ICU release 包的构建目录在 `icu/source`，当前 `dep` 没有源码子目录字段；第一版
   在 recipe 里 `cd`，不扩核心。
 - ICU 构建不需要 `--disable-renaming`；数据打包用 `--with-data-packaging=library`。
@@ -762,9 +771,11 @@ intl
    没有树的系列只过 plan 并记入待测表。
 2. 已定：`intl` 默认 `static`，和内置扩展一致；shared 用
    `intl=mode:shared` 显式选择。
-3. `bcmath` / `exif` / `opcache` 是否要改成可管理的组件？
-   - 改成组件可以支持 `remove` / `--disable-default-component`，但会改动现有默认行为；
-   - 不改则保持现状，文档只记录“已存在”。
+3. 已定：`opcache` 改成可管理的默认组件，8 个系列都默认加入。
+   - 7.4~8.4 默认 `shared`，用 `zend_extension=opcache.so` 加载；
+     `--disable-default-component opcache` 能真正关闭。
+   - 8.5/8.6 上游没有关闭参数、强制 static；组件只做默认登记，不能移除扩展。
+   - `bcmath` / `exif` 仍由产品基础 `configure` 静态打开，不改组件。
 4. `ldap` 第一版是否包含 `--with-ldap-sasl`（需要额外构建 Cyrus SASL）？
 5. 已定：intl 第一版在 recipe 里 `cd source`，不给 `dep` 增加 `source_path`；
    等出现第二个子目录构建的依赖再统一。

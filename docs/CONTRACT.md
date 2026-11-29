@@ -240,6 +240,9 @@ libxml = {}
   feature 显式列在 `deps` 里（如 `[component_presets] curl = { deps = { libcurl = ["ssl"] } }`）；
   不做依赖展开或校验，漏写时产品 configure 会报错。
 - 默认 feature 在当前产品 / 依赖线下不可用时，提示并丢弃，不中断命令。
+- `[default_components]` 只在新项目（还没有 state）首次安装时 seed。已有 state 的项目
+  不会因为 bundle 新增默认项而自动安装，需要用 `add <产品>@<系列> <组件>` 显式加入；
+  bundled 组件还要带 `=mode:shared` / `=mode:static`，和普通 `add` 规则一致。
 - 选中组件时的 feature 优先级：CLI 显式 `feature:[...]`（含 `[]`） > state >
   `[component_presets]` > 空。preset 只在组件还没有 state 时生效。
 
@@ -331,10 +334,15 @@ TARGET = target
   - `bundled` 的源码在产品源码树里；`source_path` 覆盖产品 profile 的 `bundled_path`
     （PHP 默认是 `ext/{name}`）。
   - `external` 必须有自己的 `url` + `version`。
-- `modes` 非空，值由产品 profile 定义；默认挂载方式由 profile 的 `defaults` 按 source 推导。
-  组件支持的所有挂载方式都要列进 `modes`，默认方式只是其中之一。
+- `modes` 非空，值由产品 profile 定义。组件支持的所有挂载方式都要列进 `modes`，
+  默认方式只是其中之一。
+- `default_mode` 可选：写了必须在该组件的 `modes` 里，不写按 profile 的 `defaults`
+  按 source 推导。只有组件的默认方式和产品默认值不一致时才需要写，例如 PHP 7.4~8.4
+  的 opcache 只有 `shared`，而 PHP 内置组件默认是 `static`。
 - `modules` 是产品启动后应看到的模块名，由产品 profile 的 `verify_modules` 使用。
-- `ini` / `ini_lines` 是安装后的登记文件，只有 profile 的 `register` 动作为 `php-ini` 时使用。
+- `ini` / `ini_lines` 是安装后的登记文件，只有 profile 的 `register` 动作为 `php-ini`
+  时使用；当前只有 shared 组件会写。静态 Zend 扩展没有 `.so`，必须把 `ini` 留空，
+  不能靠默认的 `extension=<name>.so`。
 - `tools` 是构建期工具要求：宿主满足就用宿主，否则从 `recipes/tools/` 构建到
   `.phprt/build/tools/<name>-<version>`；参与构建顺序和 `PATH`，不参与 include/lib，
   也不进入产品运行时库收集。只有 standalone 组件解析自己的 `tools`。
