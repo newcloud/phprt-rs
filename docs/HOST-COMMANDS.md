@@ -76,6 +76,8 @@ sh         = "bash"
 cmake      = "cmake"
 nasm       = "nasm"
 autoconf   = "autoconf"
+bison      = "bison"
+flex       = "flex"
 
 [package_maps.dnf]
 gcc        = "gcc"
@@ -96,6 +98,8 @@ sh         = "bash"
 cmake      = "cmake"
 nasm       = "nasm"
 autoconf   = "autoconf"
+bison      = "bison"
+flex       = "flex"
 ```
 
 规则：
