@@ -31,6 +31,37 @@ impl Fixture {
         self.recipes().join("catalog.toml")
     }
 
+    /// catalog 里某个组件某条线的最大补丁。
+    ///
+    /// 默认解析取数组里最大的补丁；断言用这里的返回值，catalog 升补丁时测试不用改。
+    fn catalog_max(&self, component: &str, line: &str) -> String {
+        let text = fs::read_to_string(self.catalog()).unwrap();
+        let header = format!("[{component}]");
+        let prefix = format!("\"{line}\" = [");
+        let mut in_section = false;
+        for row in text.lines() {
+            let row = row.trim();
+            if row.starts_with('[') && row.ends_with(']') {
+                in_section = row == header;
+                continue;
+            }
+            if !in_section || !row.starts_with(&prefix) {
+                continue;
+            }
+            let versions: Vec<&str> = row
+                .split("version = \"")
+                .skip(1)
+                .filter_map(|item| item.split('"').next())
+                .collect();
+            return versions
+                .into_iter()
+                .max_by_key(|item| patch_key(item))
+                .unwrap_or_else(|| panic!("{component} 的 {line} 线没有补丁"))
+                .to_owned();
+        }
+        panic!("catalog 里没有 {component} 的 {line} 线");
+    }
+
     fn write_state(&self, state: Value) {
         let dir = self.root.join(".phprt/php-8.5");
         fs::create_dir_all(&dir).unwrap();
@@ -221,6 +252,20 @@ fn version<'a>(sim: &'a Value, id: &str) -> &'a str {
     node(sim, id)["version"].as_str().unwrap()
 }
 
+/// 补丁号的数值键，用于在 catalog 的一条线里挑最大补丁。
+fn patch_key(version: &str) -> Vec<u64> {
+    version
+        .split('.')
+        .map(|part| {
+            part.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse()
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
 fn state(components: &[(&str, &str)], deps: &[(&str, &str, &str)], installed: &str) -> Value {
     let mut component_map = serde_json::Map::new();
     for (name, mode) in components {
@@ -357,7 +402,10 @@ fn cli_line_override_replaces_the_locked_binding() {
         "--json",
     ]);
     // 显式换线后不能再残留 3.5 / 3.5.9 的 pin。
-    assert_eq!(version(&sim, "dep:openssl"), "4.0.3");
+    assert_eq!(
+        version(&sim, "dep:openssl"),
+        f.catalog_max("openssl", "4.0")
+    );
     assert_eq!(node(&sim, "dep:openssl")["line"], "4.0");
 }
 
@@ -740,7 +788,7 @@ fn scheme_lock_round_trips_the_resolved_graph() {
     );
     st["components"]["swoole"] = serde_json::json!({
         "line": "6.2",
-        "version": "6.2.7",
+        "version": source.catalog_max("swoole", "6.2"),
         "mode": "shared",
         "installed": true,
         "deps": {},
@@ -768,7 +816,8 @@ fn scheme_lock_round_trips_the_resolved_graph() {
     );
     let cmd = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     // state 没有 zlib 的 version 记录：用本次解析选中的 artifact 补齐。
-    assert!(cmd.contains("--dep zlib=1.3.2"), "{cmd}");
+    let zlib = source.catalog_max("zlib", "1.3");
+    assert!(cmd.contains(&format!("--dep zlib={zlib}")), "{cmd}");
     assert!(!cmd.contains("libmemcached"), "{cmd}");
 
     let target = Fixture::new("roundtrip-dst");
