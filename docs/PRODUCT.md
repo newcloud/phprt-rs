@@ -76,6 +76,8 @@ PROFILE = product_profile(
         lib_dir = "lib/phprt",
         rpath = {
             "bin/*": "$ORIGIN/../lib/phprt",
+            "sbin/*": "$ORIGIN/../lib/phprt",
+            "lib/*.so": "$ORIGIN/phprt",
             "lib/php/extensions/*/*.so": "$ORIGIN/../../../phprt",
         },
     ),

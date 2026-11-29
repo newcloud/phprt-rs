@@ -163,7 +163,7 @@ standalone 组件节点会拿到 autoconf 的 `bin`，dep 节点不会因为加�
 2. 用 `patchelf --force-rpath` 按 `runtime.rpath` 设置安装树内的 rpath。patchelf 也是
    构建期工具：本产品解析到 built 版本时用 `.phprt/build/tools/patchelf-<版本>/bin/patchelf`，
    宿主满足时用宿主 PATH 里的 `patchelf`：
-   - PHP：`bin/*` → `$ORIGIN/../lib/phprt`；
+   - PHP：`bin/*` / `sbin/*`（fpm）→ `$ORIGIN/../lib/phprt`；
      `lib/*.so`（embed 产物）→ `$ORIGIN/phprt`；
      `lib/php/extensions/*/*.so` → `$ORIGIN/../../../phprt`。
    - nginx：`sbin/nginx` / `modules/*.so` → `$ORIGIN/../lib/phprt`。
