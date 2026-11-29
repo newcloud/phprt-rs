@@ -243,7 +243,7 @@ cargo run -- install php@8.5
 make test TESTS="-j$(nproc)"
 
 # 只装 PHP 本体：禁用有依赖库的三个默认组件
-cargo run -- install php@8.5 --disable-default-component openssl --disable-default-component curl --disable-default-component libxml
+cargo run -- install php@8.5 --disable-default-component openssl,curl,libxml
 
 # 再显式加 swoole / xdebug
 cargo run -- add php@8.5 swoole

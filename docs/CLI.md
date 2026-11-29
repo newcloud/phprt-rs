@@ -183,7 +183,7 @@ error: install 只接受一个产品，例如 phprt install php@8.5；多个产�
 | --- | --- |
 | `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
 | `--dep <NAME=LINE>` | 绑定依赖库版本线；可重复 |
-| `--disable-default-component <NAME>` | 禁用该产品系列的默认组件；可重复 |
+| `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`。见 [DOMAIN.md](DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
 | `--modules <SPEC>` | nginx 的编译模块；如 `http_ssl,http_v2` |
@@ -293,6 +293,8 @@ phprt plan php@8.5 --sapi="fpm"
 - 8.5 起 PHP 的 opcache 强制静态编入：`remove opcache` 或
   `--disable-default-component opcache` 只改方案 / state，`php -m` 仍然有
   `Zend OPcache`；7.4~8.4 的 opcache 是 shared，可以真正移除。
+- 名字可以逗号分隔，逗号后的空格可写可不写：`openssl,curl`、`openssl, curl` 等价；
+  连续逗号（`openssl,,curl`）、重复名字、不在默认集里的名字都直接报错。
 - 和 `--component` 同名同时出现 → 报错。
 - `install` / `update` 默认把方案写进状态；`--downloads` 不写。
 - `plan` / `graph` 只做本次预览，不写状态。
@@ -302,6 +304,7 @@ phprt plan php@8.5 --sapi="fpm"
 
 ```bash
 phprt install php@8.5 --disable-default-component openssl
+phprt install php@8.5 --disable-default-component "openssl, curl, libxml"
 phprt add php@8.5 xdebug
 phprt remove php@8.5 xdebug
 ```
@@ -785,6 +788,8 @@ xdebug           external  shared             3.5.3      available
 | 版本线不支持当前产品 | `swoole 4.8 不支持产品 8.5（可用：6.2）` |
 | 显式 pin 冲突 | `openssl 3.5 与当前产品/组件选择冲突（可用：1.1.1）` |
 | 禁用非默认组件 | `--disable-default-component swoole 不是 php@8.5 的默认组件（默认：curl, ffi, gettext, libxml, mbstring, mysqli, opcache, openssl, pcntl, pdo_mysql, pdo_sqlite, shmop, sockets, sodium, sqlite3, sysvmsg, sysvsem, sysvshm, zip, zlib）` |
+| 禁用的名字有空的片段 | `--disable-default-component openssl,,curl 里有空的片段` |
+| 禁用的名字重复 | `--disable-default-component 重复指定了 openssl` |
 | 同时启用和禁用 | `--component 和 --disable-default-component 同时指定了 openssl` |
 | default_components ref 写法不对 | `default_components.gd 的 ref 不合法：ref 必须是 "component_presets.<名字>"` |
 | 状态文件是旧格式 | `state.json 是旧格式（version=2）...` |

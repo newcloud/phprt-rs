@@ -372,8 +372,8 @@ struct ComponentArgs {
     /// 直接绑定依赖库的版本线：NAME=LINE，可重复
     #[arg(long = "dep", value_name = "NAME=LINE")]
     dep: Vec<String>,
-    /// 禁用产品的默认组件；可重复
-    #[arg(long = "disable-default-component", value_name = "NAME")]
+    /// 禁用产品的默认组件；逗号分隔或重复
+    #[arg(long = "disable-default-component", value_name = "NAME[,NAME...]")]
     disable_default_component: Vec<String>,
 }
 
@@ -848,22 +848,28 @@ fn run_body(
         None => recipe::preparse(&components.component)?,
     };
     let mut disabled_defaults = BTreeSet::new();
-    for name in &components.disable_default_component {
-        if !disabled_defaults.insert(name.clone()) {
-            bail!("--disable-default-component 重复指定了 {name}");
-        }
-        if !default_names.iter().any(|item| item == name) {
-            let available = if default_names.is_empty() {
-                "无".to_owned()
-            } else {
-                default_names.join(", ")
-            };
-            bail!(
-                "--disable-default-component {name} 不是 {product_name}@{series} 的默认组件（默认：{available}）"
-            );
-        }
-        if raw.iter().any(|item| &item.name == name) {
-            bail!("--component 和 --disable-default-component 同时指定了 {name}");
+    for value in &components.disable_default_component {
+        for part in value.split(',') {
+            let name = part.trim();
+            if name.is_empty() {
+                bail!("--disable-default-component {value} 里有空的片段");
+            }
+            if !disabled_defaults.insert(name.to_owned()) {
+                bail!("--disable-default-component 重复指定了 {name}");
+            }
+            if !default_names.iter().any(|item| item.as_str() == name) {
+                let available = if default_names.is_empty() {
+                    "无".to_owned()
+                } else {
+                    default_names.join(", ")
+                };
+                bail!(
+                    "--disable-default-component {name} 不是 {product_name}@{series} 的默认组件（默认：{available}）"
+                );
+            }
+            if raw.iter().any(|item| item.name == name) {
+                bail!("--component 和 --disable-default-component 同时指定了 {name}");
+            }
         }
     }
 

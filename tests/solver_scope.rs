@@ -121,6 +121,56 @@ fn active_component_constraint_still_rejects_other_lines() {
     );
 }
 
+#[test]
+fn disabled_defaults_accept_comma_list() {
+    let f = Fixture::new("comma");
+    let out = f.plan(&["php@8.5", "--disable-default-component", "curl,zlib"]);
+    assert_ok(&out, "逗号分隔禁用两个默认组件");
+}
+
+#[test]
+fn disabled_defaults_trim_spaces_around_comma() {
+    let f = Fixture::new("comma-space");
+    let out = f.plan(&["php@8.5", "--disable-default-component", "curl, zlib"]);
+    assert_ok(&out, "逗号后的空格应该被忽略");
+}
+
+#[test]
+fn disabled_defaults_reject_empty_segment() {
+    let f = Fixture::new("comma-empty");
+    let out = f.plan(&["php@8.5", "--disable-default-component", "curl,,zlib"]);
+    assert!(!out.status.success(), "连续逗号应该失败");
+    assert!(
+        stderr(&out).contains("--disable-default-component curl,,zlib 里有空的片段"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn disabled_defaults_reject_duplicate_name() {
+    let f = Fixture::new("comma-dup");
+    let out = f.plan(&["php@8.5", "--disable-default-component", "curl, curl"]);
+    assert!(!out.status.success(), "重复名字应该失败");
+    assert!(
+        stderr(&out).contains("--disable-default-component 重复指定了 curl"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn disabled_defaults_report_missing_name_alone() {
+    let f = Fixture::new("comma-bad");
+    let out = f.plan(&["php@8.5", "--disable-default-component", "curl, nope"]);
+    assert!(!out.status.success(), "不存在的默认组件应该失败");
+    assert!(
+        stderr(&out).contains("--disable-default-component nope 不是 php@8.5 的默认组件"),
+        "{}",
+        stderr(&out)
+    );
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
