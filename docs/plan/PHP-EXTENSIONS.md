@@ -138,6 +138,68 @@ PRODUCT_DEP_LINES = {
   `features.<name>.needs` 条件引入。
 - 不做依赖推导：漏写 `needs` / `deps` 时，PHP configure 会报错。
 
+#### 3.3.1 依赖线按 PHP 系列判断，不默认共用
+
+**默认规则：每个 PHP 系列用它自己的依赖线。** 不能因为“新版本也能编”就把
+2026 年的最新线直接套到 PHP 7.4 上；也不能因为“ABI 没变”就跳过编译验证。
+
+判断顺序：
+
+1. **消费者源码**：PHP `ext/<名字>` 用到的 API 在候选版本里是否还在、签名是否变了。
+   先读 `config.m4` / `config0.m4` 和实际调用的函数，再看目标版本是否删了旧 API。
+2. **消费者构建检查**：`PKG_CHECK_MODULES` 的最低版本和模块名、`--with-*` 是否接受
+   目录参数。这只给下界，不说明“越新越好”。
+3. **依赖的兼容承诺**：`soname` / libtool version-info 是否变、major 是否声明 breaking、
+   release notes 有没有 API 删除。ABI 稳定只说明同 soname 的旧二进制还能跑，
+   不说明旧 PHP 扩展能用新头文件编译。
+4. **该系列的主流栈**：PHP 分支发布/维护期内，Fedora / Debian / Remi / PHP 官方 CI
+   实际装的是哪条线。EOL 系列优先复现当时的稳定组合，安全更新只在该 major 线内追
+   最新补丁，不跨 major。
+5. **实测**：目标 PHP 系列 + 候选依赖线编译，至少检查 `php -m` 和该扩展的一个真实
+   功能。没有实测的系列不写进 `LINES` / `PRODUCT_DEP_LINES`。
+
+结论分三类：
+
+| 类型 | 判断 | 例子 |
+| --- | --- | --- |
+| 强耦合 / 有破坏性变更 | 按系列分线，每个系列单独实测 | OpenSSL 1.1.1 / 3.x / 4.x；libxml2 2.11 / 2.15；libcurl 7.88 / 8.23；ICU 按 PHP 系列 |
+| ABI/API 稳定，消费者只用稳定子集 | 可以共用一条线，但仍要在每个系列编译一次 | zlib 1.3；libffi 3.8；oniguruma 6.9；sqlite 3.54 |
+| 不确定 | 先按系列分，实测后再考虑合并 | libpq、OpenLDAP、ICU 老系列 |
+
+这条规则同时写进 [ADD-RECIPE.md](../ADD-RECIPE.md) §2，作为后续新增扩展的固定检查。
+
+仓库里的现有判断：
+
+- `openssl`：PHP 7.4 / 8.0 只允许 1.1.1；8.1 起才允许 3.0 / 3.5，8.5 起才允许 4.0。
+  原因是旧分支的 `ext/openssl` 源码编不过 3.x，不是 ABI 问题。
+- `libxml2`：7.4 / 8.0 固定在 2.11；2.12 改了 `xmlStructuredErrorFunc` 的 const 签名
+  并删了 `ATTRIBUTE_UNUSED`，EOL 分支没有拿到上游修复。
+- `libcurl`：7.4 / 8.0 用 7.88，8.1 起用 8.23；和 OpenSSL 的系列选择联动。
+- `zlib` / `libffi` / `oniguruma` / `sqlite`：所有系列共用一条线。`libffi` 的
+  soname 是 `libffi.so.8`，PHP 只要求 `>= 3.0.11` 并使用稳定 API，所以 3.8 可以
+  用在 7.4；这不代表所有依赖都能这样处理。
+
+落盘方式：
+
+- 分线：组件的 `LINES` / `PRODUCT_DEP_LINES` 只列经过验证的线，bundle 的 `[deps]`
+  写该系列的默认线。
+- 共用：在组件注释里写清“为什么可以共用”（soname、PHP 最低版本、实测覆盖的系列）。
+- 新增 PHP 系列时，先按第 4 步查该系列的主流栈，再决定是复用现有线还是新增线；
+  不允许“先共用，编不过再改”。
+
+判断记录模板：
+
+```text
+依赖：
+PHP 系列：
+候选线：
+消费者检查（config.m4 / pkg-config / 用到的 API）：
+依赖兼容承诺（soname / major 策略 / breaking changes）：
+该系列主流栈证据：
+实测结果：
+结论：共用 / 分线 / 暂不支持
+```
+
 ### 3.4 多 feature、多依赖约束
 
 参考 `gd` / `swoole` / `redis`：
@@ -377,10 +439,11 @@ def target(ctx):
 
 为什么先只做 8.6：
 
-- PHP 7.4 ~ 8.5 的 intl 也可能能用 ICU 79，但需要逐系列编译验证；
-- 本轮先验证 8.6 的依赖、C++17、static/shared 和 CI，再决定是否扩展
-  `PRODUCT_DEP_LINES`；
-- 不把未验证的系列写进兼容表。
+- PHP 7.4 ~ 8.5 的 intl 不能因为 ICU 79 或许能编就直接共用；按 §3.3.1，每个系列
+  要选该系列主流栈里的 ICU 线并单独实测；
+- 本轮先验证 8.6 + ICU 79.1 的依赖、C++17、static/shared 和 CI；
+- 7.4 ~ 8.5 后续单独选线（例如 7.4 不会直接套 79.1），不把未验证的组合写进
+  `PRODUCT_DEP_LINES`。
 
 ### 5.6 static / shared 行为
 
@@ -454,7 +517,12 @@ tests/local-ci-intl.sh
 | `pcov` | 无外部依赖 | 低；先确认 PHP 8.6 可编 |
 | `memcache` | 无外部依赖 | 中；老扩展，PHP 8.6 兼容性待实测 |
 | `mailparse` | 无外部依赖 | 低；先确认 PHP 8.6 可编 |
+| `ast` | 无外部依赖 | 低；先确认 PHP 8.6 可编 |
 | `grpc` | gRPC core / protobuf / abseil / c-ares / OpenSSL / zlib，构建重 | 高；放最后 |
+
+上表的依赖版本不预设共用。按 §3.3.1 判断：OpenSSL / libxml2 / ICU 这类按 PHP 系列
+分线；只有像 `libffi` 这种 soname 和消费者 API 都稳定、且实测过的，才共用一条线。
+“候选版本能编”不是共用依据。
 
 建议顺序：
 
@@ -500,10 +568,14 @@ intl
 - ICU 构建不需要 `--disable-renaming`；数据打包用 `--with-data-packaging=library`。
 - PECL 扩展在 PHP 8.6 上可能因 `XtOffsetOf` / `zval_dtor` 等 API 变化编不过；
   每个都要实测，不能只看 PECL 版本号。
+- 依赖版本不是越新越好：7.4 / 8.0 的 OpenSSL / libxml2 / libcurl 已经按系列分线，
+  只有 zlib / libffi / oniguruma / sqlite 这类才共用。新增扩展先用 §3.3.1 判断，
+  不能因为候选版本能编就套到所有系列。
 
 ## 9. 待确认
 
-1. `intl` 第一版只做 PHP 8.6，还是同时覆盖 7.4 ~ 8.5？
+1. `intl` 第一版只做 PHP 8.6（ICU 79.1）；7.4 ~ 8.5 是否现在一起做？如果做，
+   按 §3.3.1 给每个系列选当时的 ICU 线，不直接复用 79.1。
 2. `intl` 默认用 `static`（与内置扩展一致）还是 `shared`（少改产品二进制）？
 3. `bcmath` / `exif` / `opcache` 是否要改成可管理的组件？
    - 改成组件可以支持 `remove` / `--disable-default-component`，但会改动现有默认行为；
