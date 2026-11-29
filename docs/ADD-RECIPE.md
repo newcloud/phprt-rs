@@ -40,11 +40,17 @@
 5. **实测**：目标 PHP 系列 + 候选依赖线编译，至少检查 `php -m` 和该扩展的一个真实
    功能。
 
+选线前还要看消费者的语言 / 编译器要求。扩展的 `config.m4` 可能钉死语言标准：例如
+PHP 7.4 / 8.0 的 intl 强制 `-std=c++11`，而 ICU 74 起头文件要求 C++17，所以这两个
+系列对 ICU 的硬上限是 73.2，和发行版主流栈无关；PHP 8.1 起 intl 才会在 ICU >= 74
+时切到 `gnu++17`。这类上限要写在组件注释里。
+
 只有源码兼容、实测通过、且不违背该系列主流栈时才共用一条线。`libffi` 3.8 的
 soname 是 `libffi.so.8`，PHP 只要求 `>= 3.0.11` 并使用稳定 API，所以可以在所有系列
 共用；OpenSSL 1.1.1 / 3.x、libxml2 2.11 / 2.15、ICU 这类会破坏旧系列源码编译或
 偏离当时主流栈的，必须按系列分线。没有实测的系列不写进 `LINES` /
-`PRODUCT_DEP_LINES`。
+`PRODUCT_DEP_LINES`。但组件要覆盖产品支持的每个系列：暂时没实测的系列先标成待测并
+记录，补测后再补线；不能把“只做最新系列”当成结论。
 
 - 共用一条线时，在组件注释里写清依据（soname、PHP 最低版本、覆盖的系列），不需要
   逐个系列写约束；默认线仍只写在 bundle 的 `[deps]`，或约束剩下的唯一可用线。
@@ -119,18 +125,28 @@ location: https://github.com/openssl/openssl/releases/download/openssl-3.5.9/ope
 
 - 已有注释不删除。升级版本、换地址时同步更新注释内容，保留原意。
 - 注释只解释「为什么是这个地址」，不复述版本号。
+- 同一上游的 tag / 资产命名不统一时，只能手工写 catalog。例如 ICU 73.2 / 77.1 是
+  `release-73-2` + `icu4c-73_2-src.tgz`，78.3 / 79.1 是 `release-78.3` +
+  `icu4c-78.3-sources.tgz`；`upstream/*.star` 只覆盖能统一规范化的线，
+  `catalog update` 对这类线报“无候选”是预期行为，不要为它扩通用正则。
 
 ## 5. 填 sha256
 
-有官方校验值时写入 `sha256`。没有时先下载再计算：
+有官方校验值时写入 `sha256`。没有时先用 phprt 自带的下载把包拿全，再计算：
 
 ```bash
-aria2c -x16 -s16 -d /tmp/opencode -o openssl-3.5.9.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
-sha256sum /tmp/opencode/openssl-3.5.9.tar.gz
+# 先写一条只有 version / url 的占位线，再用 phprt 自带的下载拿全
+cargo run -- install php@8.5 --downloads
+tar -tzf <下载缓存>/<项名>/<包名> >/dev/null   # 确认包完整
+sha256sum <下载缓存>/<项名>/<包名>
 ```
 
+- 不要在下载未完成时算哈希：半截文件会得到一个能写进 catalog、但每次下载都校验失败
+  的错误值。先 `tar -tzf` 能完整列出，再算。
 - `sha256` 用于缓存校验，也用于下载完成后的校验。
 - 没有 `sha256` 时只能按远端大小校验，见 [DOWNLOAD.md](DOWNLOAD.md) 第 7 节。
+- 下载器直连失败会按 `phprt.toml` 的 `proxy_urls` 换镜像；外部下载器只作为缓存预热，
+  不要用它拼 phprt 的分片缓存。
 
 ## 5.1 一条线的补丁数组
 
@@ -363,6 +379,9 @@ BUNDLED_DISABLE = {
   不管当前有没有组件 recipe。
 - `bundled_disable` 是每个 bundled 组件的关闭参数，一个组件一个参数，允许写成字符串，
   不允许列表或空格。
+- 只有 PHP 会**自动启用**的内置扩展才必须写关闭参数。PHP 默认就关闭的扩展（如 intl）
+  不需要加 `--disable-intl`：加了只会改产品签名，让已有安装树在第一次 `add` 时重编
+  PHP。
 - 只列 phprt 需要控制的 bundled 组件；`--enable-filter` 这类基础参数不放进表里。
 - 未适配的 PHP 系列先写最小 `bundled` 和 `bundled_disable`，等适配时再补全。
 
@@ -602,3 +621,31 @@ cargo run -- install php@8.5 --downloads --proxy http://127.0.0.1:10808
 ```bash
 cargo run -- install php@8.5
 ```
+
+### 9.1 扩展自带测试
+
+新加或升级组件后，要跑上游源码里的测试，不只看 `php -m`。以 intl 为例：
+
+```bash
+TREE=.phprt/php-8.6.0
+SRC=<local_build_dir>/php/php-8.6.0   # 默认 .phprt/build/php/php-8.6.0
+
+NO_INTERACTION=1 TEST_PHP_EXECUTABLE="$TREE/bin/php" \
+  "$TREE/bin/php" -n "$SRC/run-tests.php" -q -j"$(nproc)" \
+  -p "$TREE/bin/php" "$SRC/ext/intl/tests"
+```
+
+规则：
+
+- shared 模式用安装树自己的 `php.ini` / `conf.d` 加载扩展；**不要**把
+  `extension_dir` 指到组件的 `build/modules`，否则树里其它 shared（ffi、ssh2 等）
+  会全部加载失败。
+- `--EXTENSIONS--` 是 PHP 8.1 才有的：7.4 / 8.0 的 `.phpt` 不带，要手动
+  `-n -d extension_dir=<树内 ext 目录> -d extension=<名字>.so`。
+- 8.3 / 8.4 也有不带 `--EXTENSIONS--` 的用例（如 intl 的 `gh17469.phpt`），所以
+  run-tests 的 `-n` 不能全局加；只有明确需要屏蔽 php.ini 的系列才加。
+- 失败按三类记录：构建失败、加载失败、本地化数据差异。旧 PHP 系列 + 新 ICU 的
+  `dateformat_*` 失败通常是 CLDR 期望值变化，不是扩展坏了；要写清原因，不要直接
+  判为不支持。
+- 测试目录放在项目的构建目录下，不写进安装树；原始输出归档到
+  `tests/ci/history/<批次>/logs/`。

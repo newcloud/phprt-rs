@@ -223,6 +223,9 @@ CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有�
 ini（PHP），静态组件要和产品一起重编。全新项目上的 `add` / `remove` 会先把当前系列的
 默认集 seed 进 state。
 
+`remove` 会按剩余组件重新计算 deps 和 bindings：之前用 `--dep NAME=<线>` 显式建立的
+绑定可能被丢掉，重新 `add` 时要再给一次。
+
 `--disable-default-component` 从方案里扣除默认组件：首次 install 时影响
 `default_components`，已有 state 时从 `state.components` 移除。它不修改 bundle，也不做
 依赖展开。

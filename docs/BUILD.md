@@ -140,6 +140,11 @@ state 里有 `build`（OCI 实例）时，上面这些命令在实例里执行�
 签名一致且产物齐全时跳过。签名变化时先执行 `make distclean`（忽略失败），
 再重新 configure / make。源码目录在 `.phprt/build/`，删除它即可强制重新开始。
 
+依赖的构建目录按 `<名字>/<压缩包 stem>` 命名，不区分产品树；但签名里的安装前缀是
+具体树的路径。同一个 `local_build_dir` 下轮流给不同 PHP 系列补依赖，会让签名反复
+变化、每次都 `make distclean`；并发给多个系列构建还会抢同一个目录。多系列并发测试时，
+每个系列用独立的 `local_build_dir`（不同的 `phprt.toml` 或 `--config`）。
+
 环境变量按节点裁剪，只放和这个节点产物有关的项。例如只有 `tools` 里有 autoconf 的
 standalone 组件节点会拿到 autoconf 的 `bin`，dep 节点不会因为加了一个 phpize 类组件
 而重编。
