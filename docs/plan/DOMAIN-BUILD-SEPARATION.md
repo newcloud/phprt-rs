@@ -235,3 +235,408 @@ Spike 1 定下 seam 后，ZTS 作为第一个「新特性」用它挂进来（�
 | `docs/CONTRACT.md` | recipe 契约，通用字段定义 |
 | `docs/FEATURES.md` | 通用 feature 处置规范（领域层不借用它的产品语义） |
 | `docs/PRODUCT.md` | 产品 recipe 编写约束；§7 事实归 recipe，行为归领域层 |
+
+---
+
+## 11. 方案：产品域声明 + 段名即 CLI flag
+
+**状态：方案，未实现（讨论中）。** 本节独立于 §1~§10 的背景与方向，不并入前文；§1~§10 也不因本节改动。
+
+> 一句话：**recipe 只声明「有哪些、每个什么参数」（`domain` 按能力分段）；bundle 声明「默认选哪个」；
+> CLI 用段名当 flag 覆盖。段内是数据，产品模块只写「怎么解读」。**
+
+### 11.0 三层来源
+
+同一个选择有三个来源，各管一件事，不能互相兜底：
+
+| 层 | 回答的问题 | 写在哪 |
+|---|---|---|
+| recipe | **有哪些**：`cli` / `fpm` / `embed` 各自的编译参数；支持哪些 thread-safety | `.star` 的 `domain` |
+| bundle | **默认选哪个**：不传参数时装什么 | `.toml` 的 `[sapi] default` / `[thread_safety] default` |
+| CLI | **这次选哪个**：用户明确覆盖 | `--sapi=...` / `--thread-safety=...` |
+
+默认值只在 bundle 一处。recipe 不写 `default`，Rust 也不写兜底常量——任何一处多出默认值，
+都会和 bundle 打架。bundle 的默认值同样要过段内校验（默认值必须出现在 recipe 声明的名字里）。
+
+### 11.1 已定的规则
+
+1. **身份单点**：`name = "php"` 是唯一产品身份来源。recipe 字段叫 `domain`（不带产品名，
+   不用 `domain_php`），通用层按 `name` 路由。`domain` 内按**能力分段**（`sapi`、
+   `thread_safety`），段名不是重复产品名，是产品模块给自己的划分。
+
+2. **段名即 flag**：`domain` 的键就是 CLI 段名。php 声明 `sapi` 就出 `--sapi`，nginx 声明
+   `modules` 就出 `--modules`。不用 `--domain sapi=...` 这个逃生口。
+
+3. **命令行的 flag 名与 recipe 段名唯一对应**：recipe / bundle 里用下划线（`thread_safety`），
+   CLI 用连字符（`--thread-safety`），转换规则就一条：`-` 换成 `_`。
+
+4. **参数留 recipe，模块只写解读**：`--enable-cli`、`--disable-cli`、`bin/php`、`lib/libphp.so`
+   都是 recipe 里的数据。php 模块里不出现 `cli` / `embed` 这些字面量，只写「sapi 段的每个
+   条目有 flags / disable_flags / artifacts / requires」这条解读规则。
+
+5. **目标条目沿用现有字段名**：`flags` / `disable_flags` / `artifacts` / `verify` /
+   `verify_modules` / `entry` / `entry_template` / `config` 都照旧，不借搬家改名成
+   `configure` / `disable`。第一步要能对上 golden；「搬入口」和「改数据形状」混在一起，
+   diff 就分不清哪条是 bug。
+
+6. **`product.targets` 字段删除**：条目类型仍是 `Target`，但容器换成 `domain.sapi`；
+   `--targets` 改名 `--sapi`。
+
+### 11.2 recipe 侧
+
+`defs.star` 的 `product(...)` 加一个参数，通用层不认识它内部：
+
+```python
+def product(
+        name, series, version = "", url = "", sha256 = "",
+        needs = [], deps = {}, bundled = [], bundled_disable = {},
+        configure = [], configure_options = {}, features = {},
+        make = ["make", "make install"], artifacts = ["bin/php"],
+        profile = {}, toolchain = None, desc = "",
+        domain = {}):                      # 新增：产品专属声明，按能力分段
+    # targets 参数删除：内容搬进 domain 的段里
+    return {
+        "kind": "product", "name": name, "series": series,
+        # ... 其余字段不变 ...
+        "domain": domain,
+    }
+```
+
+```python
+# recipes/products/php/8.6.star
+TARGETS = {
+    "cli":  {
+        "flags": ["--enable-cli"],
+        "disable_flags": ["--disable-cli"],
+        "artifacts": ["bin/php"],
+        "verify": ["{tree}/bin/php", "-v"],
+        "verify_modules": "{tree}/bin/php -m",
+        "entry": "myphp-{series}",
+        "entry_template": "entry.sh",
+    },
+    "fpm":  {
+        "flags": ["--enable-fpm"],
+        "disable_flags": [],
+        "artifacts": ["sbin/php-fpm"],
+        "verify": ["{tree}/sbin/php-fpm", "-v"],
+        "config": {
+            "user":  {"type": "string", "flags": "--with-fpm-user={value}"},
+            "group": {"type": "string", "flags": "--with-fpm-group={value}"},
+        },
+    },
+    "cgi":  {
+        "flags": ["--enable-cgi"],
+        "disable_flags": ["--disable-cgi"],
+        "artifacts": ["bin/php-cgi"],
+        "verify": ["{tree}/bin/php-cgi", "-v"],
+    },
+    "embed": {
+        "flags": ["--enable-embed"],          # 默认就是 shared，产物 lib/libphp.so
+        "disable_flags": [],
+        "artifacts": ["lib/libphp.so"],
+        "requires": ["cli"],
+        "on_fail": error_msg(
+            "embed 需要 cli：--enable-embed requires the CLI SAPI，请同时添加 cli：--sapi=cli,embed"
+        ),
+    },
+}
+
+TARGET = product(
+    name = "php",
+    series = "8.6",
+    configure = [...],
+    domain = {
+        "sapi": TARGETS,
+        "thread_safety": {
+            "support": ["nts", "zts"],
+            # nts 是上游默认，不生成参数；ext_dir 里的 API 号逐版本不同
+            "nts": {"flags": [], "ext_dir": "no-debug-non-zts-20240924"},
+            "zts": {"flags": ["--enable-zts"], "ext_dir": "no-debug-zts-20240924"},
+        },
+    },
+)
+```
+
+三点说明：
+
+- `PhpDomain` 可以开 `deny_unknown_fields`（它只该有 `sapi` / `thread_safety` 两个键）；但
+  `sapi` 的值是 `BTreeMap`，**内层不能 deny**——每个 sapi 名字都是合法键。严格检查落在
+  条目自己的字段上（现有 `Target` 已经拒绝未知字段）。
+- `embed` 依赖 `cli` 是 php 源码里写死的（`sapi/cli/config.m4`：
+  `--enable-embed requires the CLI SAPI, do not use --disable-cli with --enable-embed`），
+  所以写成 `requires` + `on_fail`，不是 php 模块里的 `if`。`on_fail` 与 tool 的 `on_fail`
+  同形，用 `error_msg(...)`。
+- 上面这组值只对 8.6 成立，**不能整体复制到别的系列**：7.4 的 `sapi/embed` 产物叫
+  `lib/libphp7.so`（`SAPI_SHARED=libs/libphp7.[]so`），且 `sapi/cli/config.m4` 里没有
+  「embed 需要 cli」那条检查；7.4 的 ZTS 参数也叫 `--enable-maintainer-zts`，8.0 起才叫
+  `--enable-zts`。每个系列的 `TARGETS` / `thread_safety` 仍单独写完整——这也是现有约定
+  （targets 逐系列写，不放进 `_profile.star`，不做共享常量）。
+
+### 11.3 bundle 侧
+
+现有 `[targets] default` 改名成 `[sapi] default`；8.6 的默认值加 `embed`；新增
+`[thread_safety]`：
+
+```toml
+# recipes/bundles/php/8.6.toml
+[sapi]
+default = ["cli", "fpm", "embed"]
+
+[thread_safety]
+default = "nts"
+```
+
+`[sapi] default` 是数组，`[thread_safety] default` 是标量，两个段形状不同，解析分开写。
+
+改名波及的地方：
+
+| 位置 | 现在 | 改成 |
+|---|---|---|
+| `recipes/bundles/php/*.toml` × 9 | `[targets] default` | `[sapi] default` |
+| `src/bundle.rs` | `targets_default`、`parse_targets_default`、`[targets]` 报错文案 | `sapi_default` 等 |
+| `src/main.rs` | `targets::effective(&bundle.targets_default, ...)` | `sapi_default` |
+| `src/recipe.rs` 测试 | `php_bundle_default_targets_are_declared` | 按 `domain.sapi` 校验 |
+| `src/targets.rs` | 「bundle 没有 `[targets] default`」 | `[sapi] default` |
+| `src/state.rs` | `state.targets` | `state.sapi` |
+| `src/marker.rs` | scheme 里 `--targets '...'` | `--sapi '...'` |
+| CLI | `--targets` | `--sapi` |
+
+这里有两个真实代价，不是文字替换：
+
+1. **scheme 文本变了 → 所有已装项目的签名变 → 下次 install 会重编一次。**
+2. **老 `state.json` 里的 `targets` 键会变成未知键被忽略**，用户显式选过
+   `--targets=fpm` 的项目会静默回落到新的 bundle 默认值。要不要 `#[serde(alias = "targets")]`
+   兼容读，见 §11.12。
+
+### 11.4 CLI 侧
+
+```bash
+phprt install php@8.6                              # 走 bundle：cli,fpm,embed + nts
+phprt install php@8.6 --sapi=cli,fpm
+phprt install php@8.6 --sapi=cli,embed --thread-safety=zts
+phprt install nginx@1.29 --modules=http_ssl,stream
+phprt install nginx@1.29 --sapi=cli
+# error: nginx 没有 sapi 段（可用：modules）
+```
+
+校验分两级，顺序固定：
+
+1. **段名**（通用层）：`--sapi` 合法，是因为 recipe 的 `domain` 里有 `sapi` 键。段名拼错
+   在这里拒绝，不进入产品模块。
+2. **取值**（产品模块）：`cli` / `fpm` 是否认识、`requires` 是否满足，只有产品模块知道。
+
+顺序不能反：先查名字存在，再查依赖，否则 `--sapi=embd` 会被报成「embd 需要 cli」，
+把人带偏。
+
+### 11.5 解析：两遍，不是一层套一层
+
+第一遍只解析通用字段，`domain` 原样留着：
+
+```rust
+struct Product {
+    name: String,
+    series: String,
+    // ... 其余通用字段
+    domain: Option<serde_json::Value>,   // 通用层不解释内部
+}
+```
+
+第一遍之后，通用层手里有两样东西：产品身份（`name`）和段名集合（`domain` 的键）。段名集合
+用来校验 CLI 的 `--xxx`（`--sapi` 合法，只因 recipe 声明了 `sapi` 段）；`name` 用来选第二遍
+的类型。
+
+第二遍整份重解成产品类型，`flatten` 借通用字段：
+
+```rust
+// src/domain/php.rs
+#[derive(Deserialize)]
+struct PhpProduct {
+    #[serde(flatten)]
+    base: Product,
+    domain: PhpDomain,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhpDomain {
+    sapi: BTreeMap<String, Target>,       // 键开放：就是 sapi 名字；条目仍用现有 Target
+    #[serde(default)]
+    thread_safety: Option<TsSection>,
+}
+```
+
+`Target` 不新增类型，只加 `requires` / `on_fail` 两个字段（其余 `flags` / `disable_flags` /
+`artifacts` / `verify` / `verify_modules` / `entry` / `config` 原样）。
+
+要点：
+
+- **必须是整份重解，不能只解析 `domain` 那一小段**。整份重解才有 `line 5 column 11` 这种行号；
+  `from_value` 解析子段只能报「unknown field `sapis`」，不告诉你在哪一行。
+- **`flatten` 借通用字段**，通用字段不抄第二遍；所以「解析上的继承」= 类型上借、解析上分两遍。
+- 加载期就做第二遍解析（`Php::new`）：错误在加载期出，不会拖到构建中途；解析结果留在产品
+  对象里，不在每次调用时重解。
+- 通用层的**分派与接线**只摸到 `domain` 的键（段名）；段内条目由产品模块解析后自己消费。
+  共用规则（`requires` 覆盖、`support` 包含）做成纯函数放在通用层，但**调用方是产品模块**。
+
+### 11.6 通用层：一个分派点 + 两条纯函数
+
+分派按 `name`，用具体类型，不用 `Box<dyn>`：
+
+```rust
+// src/domain/mod.rs
+enum Domain<'a> {
+    Php(php::Php<'a>),
+    Nginx(nginx::Nginx<'a>),
+    Generic,
+}
+
+fn for_product(p: &Product) -> Result<Domain<'_>> {
+    match p.name.as_str() {
+        // Php::new 里做第二遍解析，失败就是加载期错误
+        "php"   => Ok(Domain::Php(php::Php::new(p)?)),
+        "nginx" => Ok(Domain::Nginx(nginx::Nginx::new(p)?)),
+        // 有 domain 声明却没有解读者 → 报错，不能静默当通用产品
+        _ if p.domain.is_some() => bail!("{} 声明了 domain 但没有解读者", p.name),
+        _ => Ok(Domain::Generic),
+    }
+}
+```
+
+`Php<'a>` 里是 `product: &'a Product` + 解析好的 `domain: PhpDomain`：通用字段借，段内容自己拥有。
+
+trait 先不抽：现在只有一个分派点，`match` 到具体类型反而保留了穷尽检查。等出现第二个
+调用点（比如 `phprt doctor` 也要问 domain）再抽 trait。
+
+通用层提供两条**与产品无关**的纯函数，给产品模块和组件校验共用（调用方是产品模块，不是分派点）：
+
+```rust
+/// 选中的名字必须覆盖 `requires`
+fn check_requires(entries: &BTreeMap<String, Target>, selected: &[String]) -> Result<()>;
+
+/// 选中值必须在 `support` 里
+fn check_support(support: &[String], value: &str) -> Result<()>;
+```
+
+`requires` / `support` / `on_fail` 是通用字段名，值是数据；php 模块调用它们时不知道
+`embed` / `cli` / `nts` 是什么意思，通用层也不需要知道。
+
+`HookOutput` 的倾向形状（字段去留见 §11.12）：
+
+```rust
+pub struct HookOutput {
+    pub configure: Vec<String>,        // 追加的 configure 参数
+    pub selected: Vec<Target>,         // 选中的条目，artifacts / verify / entry 从里面取
+    pub ext_dir: Option<String>,       // 扩展目录名（zts / nts 不同）
+}
+```
+
+`selected` 直接带条目，比给 `artifacts` / `verify` / `verify_modules` / `entry` 各开一个字段
+更省：通用层负责「装到哪、登记 ini、`php -m` 从哪加载」，它只需要消费条目里的值，不解释名字。
+
+### 11.7 php 模块：三个时机
+
+`thread_safety` 是产品 + 每个组件共享的选择，所以 php 模块不是一个 `apply`，而是三个时机：
+
+| 时机 | 干什么 | 数据来源 |
+|---|---|---|
+| 选择后、构建前 | 校验 sapi 名字、`requires`、`--thread-safety` 取值 | `domain.sapi`、`domain.thread_safety.support` |
+| 组件选中时 | 校验组件 `support` 是否包含本次 thread-safety | 组件的 `domain.thread_safety.support` |
+| 编译时 | 产品参数、组件额外参数、扩展目录名 | 选中的 `thread_safety` 条目（`flags` / `ext_dir`）、组件的同名条目 |
+
+产品和组件的 `thread_safety` 段用同一个形状：`support` 列可选值，每个值下面写自己的
+`flags` / `ext_dir`。所以 php 模块只有一条规则「取选中值的条目，把 flags 并进去」，
+7.4 的 `--enable-maintainer-zts` 和 8.x 的 `--enable-zts` 都只是数据差异。
+
+组件侧的声明（三种形态，只有第 2、3 种要写）：
+
+```python
+# 1) 不写 domain：默认 nts / zts 都支持，不加额外参数
+# 2) 只支持 nts：zts 下选到就报错
+component(name = "imap", product = "php",
+          domain = {"thread_safety": {"support": ["nts"]}})
+# 3) 两个都支持，zts 下加参数
+component(name = "swoole", product = "php",
+          domain = {"thread_safety": {
+              "support": ["nts", "zts"],
+              "zts": {"flags": ["--enable-swoole-thread"]},
+          }})
+```
+
+`php.rs` 里依然没有 `cli` / `embed` / `zts` 字面量：它只做「把选中条目的 `flags` 并进列表」
+和「按选中的 thread-safety 取扩展目录名」这两件事，具体值全部来自 recipe。
+
+### 11.8 多产品不膨胀
+
+nginx 加进来，通用层一行不改，只加一个模块文件 + `for_product` 一行：
+
+```rust
+// src/domain/nginx.rs
+// domain = {"modules": {"http_ssl": {"flags": ["--with-http_ssl_module"], ...}, ...}}
+```
+
+nginx 没有 `sapi` 段，所以 `--sapi` 对它不合法（通用层按段名集合拒绝），而 `--modules` 合法。
+产品之间的差异只体现在「声明了哪些段」，不体现在通用层的分支里。
+
+### 11.9 错误信息
+
+```text
+nginx@1.29 没有 sapi 段（可用：modules）
+php@8.6 --sapi=ftpm 不认识（可用：cgi, cli, embed, fpm）
+php@8.6 --sapi=embed 不满足依赖：embed 需要 cli
+        --enable-embed requires the CLI SAPI，请同时添加 cli：--sapi=cli,embed
+php@8.6: domain.sapi 里 embed 的 flags 不是数组（line 37 column 20）
+bundle php/8.6 [sapi] default 里的 embed 在 recipe 里没有声明
+```
+
+### 11.10 与 §2 / §3 / §4.3 的措辞冲突
+
+本节与现有措辞有三处冲突，若采信本节需**收窄原文**（不是推翻）：
+
+| 原文 | 收窄后 |
+|---|---|
+| §2「生产代码无按产品名分支」 | 组合根 `for_product(name)` 是**受控的、唯一**的产品名分支，只路由到产品模块，不做产品语义判断 |
+| §3「为什么不用 `domain` 字段」 | 不用**无载荷的** `domain` 标记（`domain: "php"`）；`domain` 作为产品专属声明的**载荷入口**是允许的，身份已由 `name` 表达 |
+| §4.3「按能力拆，不按产品拆」 | **入口**按产品（`name` → 产品模块）；**能力段**按能力拆（`sapi` / `thread_safety` 是 php 模块内部划分） |
+
+### 11.11 落地顺序
+
+| 步 | 动作 | 判据 |
+|---|---|---|
+| 0 | 存 golden：php 8.6 在 `cli` / `cli,fpm` / `cli,fpm=user:x` / `cli,fpm,cgi` + nginx 的 configure argv、artifacts、verify | 后续每步 diff 为空（除命令行 flag 名） |
+| 1 | `defs.star` 加 `domain`；`Product` 加 `domain: Option<Value>`；加载期「有 domain 但无解读者」报错 | 不改 recipe，全部命令输出不变 |
+| 2 | 搬门：`targets` 进 `domain.sapi`，删 `product.targets`；bundle `[targets]`→`[sapi]`；`--targets`→`--sapi`；两遍解析 + `PhpProduct` | `--sapi=cli,fpm` 的 configure 与旧 `--targets=cli,fpm` 逐字相同 |
+| 3 | 加 `embed`：条目 + `requires`/`on_fail` + 顺序校验 + rpath `lib/*.so`；8.6 的 bundle 默认值加 embed | `--sapi=embed` 报依赖错；`--sapi=cli,embed` 产出 `lib/libphp.so` |
+| 4 | `thread_safety` 段：bundle 默认值、`support` 校验、选中值的 `flags`（8.x 是 `--enable-zts`）、`ext_dir` | `--thread-safety=zts` 下 `php -i \| grep 'Thread Safety'` 显示 enabled，扩展目录名正确 |
+| 5 | nginx `domain.modules` 第二消费者 | 通用层零改动 |
+
+第 2 步是切割点：**数据不改，只改它从哪个门进来**。这一步做不到「除 flag 名外 diff 为空」，
+说明 seam 画错，及时回退。
+
+### 11.12 取舍与已定 / 未决
+
+已定：
+
+1. 参数留 recipe，模块只写解读；`php.rs` 里没有产品参数的字面量。
+2. 字段叫 `domain`，段名保留，CLI 段名即 flag，不用 `--domain` 逃生口。
+3. 默认值只在 bundle，recipe 和 Rust 都不写；bundle 默认值过同一套段内校验。
+4. `embed` 依赖 `cli` 写成 `requires` + `on_fail`，用户只给 `embed` 时报错，不自动补。
+5. 校验顺序：段名 → 名字存在 → `requires` → 生成参数。
+6. 目标条目沿用现有字段名，不借搬家改名。
+7. 分派用 `match` 到具体类型，不用 `Box<dyn>`；trait 等第二个调用点再抽。
+8. 先 mod 后 crate：`src/domain/{mod.rs,php.rs,nginx.rs}`，php.rs 超 ~300 行或出现第二产品再拆。
+9. 产品和组件的 `thread_safety` 段同形：`support` 列可选值，每个值下面写 `flags` / `ext_dir`；
+   7.4 与 8.x 的参数差异只是数据差异。
+
+未决：
+
+- `on_fail` 固定文案在多选时不精确：`--sapi=fpm,embed` 也提示 `--sapi=cli,embed`，照抄会丢
+  `fpm`。接受固定文案，还是 recipe 只写前半句、通用层拼「当前选择 + 缺失项」。
+- 老 `state.json` 的 `targets` 键要不要 `alias` 兼容读。
+- `embed` 的 verify 怎么验：`lib/libphp.so` 没有 `-v`；`verify` 留空会触发 `verify_one` 提前
+  返回，把 `php -m` 的模块比对一起跳过。
+- `fpm=user:www-data` 这类子配置，通用层拆到哪：倾向只拆逗号，`name=...` 整段交给产品模块。
+- 组件 `support` 校验是否复用 `check_support`（倾向是，但组件 domain 的 typed 结构要先定）。
+- `verify_modules` 归属：作为条目字段由 `HookOutput.selected` 带出，还是单独一个字段。
+- `requires` 这个名字与组件 `feature(requires = {...})` 重名，但形状不同（后者是
+  `{"product": [...], "dep": {...}}` 的 map，这里是同段内的名字列表）。落地时定：靠类型区分
+  复用这个名字，还是给 target 换一个（如 `needs_targets`）。
