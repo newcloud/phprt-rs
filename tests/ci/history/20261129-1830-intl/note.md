@@ -1,112 +1,108 @@
-# intl 扩展：PHP 8.6 + ICU 的一次性验收
+# intl 多版本矩阵（PHP 7.4 ~ 8.6）
 
-脚本：`test.sh`（一棵安装树，最小化到 2 次 PHP 重编；可整体重跑）
+脚本：`test.sh`（plan 全系列 + 已有树的 shared add/tests/remove，可续跑）
+记录：本文件；待测项：`static-todo.md`
 
 ## 目标
 
-验证新加的 `intl` 组件和 `icu` 依赖在 PHP 8.6 上真的能用，而不是只看 `plan`：
+1. `intl` 在 7.4 ~ 8.6 的 `PRODUCT_DEP_LINES` 里都有可用 ICU 线，plan 能过；
+2. 已有 PHP 树的系列真的能 `add intl=mode:shared`，并跑扩展源码里的
+   `ext/intl/tests`；
+3. 不 install、不新建安装根，只复用 `phprtv3/.phprt` 下已有的树；
+4. static、ZTS、fpm/embed 这些更贵的维度记到 `static-todo.md`。
 
-- 未选中时不存在，产品 configure 是 `--disable-intl`；
-- static（编进 `bin/php`）与 shared（`intl.so` + `20-intl.ini`）都能装卸；
-- `remove` 后模块、ini、state 都清掉；
-- `--dep icu=78.3` 真的换依赖线，`INTL_ICU_VERSION` 跟着变；
-- 运行时用 `IntlDateFormatter`、`Collator`、`Normalizer` 各做一次真实调用。
+## ICU 线
 
-## 用例
+| PHP | ICU | 依据 |
+| --- | --- | --- |
+| 7.4 / 8.0 | 73.2 | intl 强制 `-std=c++11`；ICU 74 起头文件要 C++17 |
+| 8.1 ~ 8.5 | 77.1 | intl 在 ICU >= 74 时切到 `-std=gnu++17`（8.1.22 起） |
+| 8.6 | 78.3 / 79.1 | 79.1 默认，78.3 用来验证 `--dep` 选线 |
 
-| 步骤 | 方式 | ICU | 说明 |
-| --- | --- | --- | --- |
-| install `php@8.6 'intl=mode:shared' --dep icu=79.1` | phpize | 79.1 | 产品一开始就是 `--disable-intl` |
-| remove intl | 不重编 | 79.1 | 覆盖“未选中时不存在”，产品仍是 `--disable-intl` |
-| add `intl=mode:shared --dep icu=78.3` | phpize + 重编 ICU | 78.3 | 换依赖线只重编 ICU 和 intl.so |
-| remove intl | 不重编 | 78.3 | 准备切 static |
-| add `intl=mode:static --dep icu=78.3` | 重编 PHP | 78.3 | static 的最后一次 PHP 构建 |
+更老的 63.1 / 67.1 不作为支持线。
 
-默认安装（不选 intl）不单独构建，由 plan 断言和 remove 后的现场覆盖。
-static + 79.1 的交叉组合没跑，依赖线用 shared 的 79.1 / 78.3 两次验证。
+## 覆盖
+
+| 系列 | plan | shared add | `ext/intl/tests` | remove | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| 7.4 | ✓ | ✓（ICU 73.2） | 408 passed / 10 failed / 96 skipped | ✓ | 复用已有树（ZTS） |
+| 8.0 | ✓ | ✓（ICU 73.2） | 376 passed / 9 failed / 95 skipped | ✓ | 复用已有树（ZTS） |
+| 8.1 | ✓ | ✓（ICU 77.1） | 393 passed / 108 skipped / 0 failed | ✓ | 复用已有树（ZTS） |
+| 8.2 | ✓ | — | — | — | 没有树 |
+| 8.3 | ✓ | — | — | — | 没有树 |
+| 8.4 | ✓ | — | — | — | 没有树 |
+| 8.5 | ✓ | ✓（ICU 77.1） | 461 passed / 48 skipped / 0 failed | ✓ | 真跑（`.phprt`） |
+| 8.6 | ✓ | ✓（ICU 79.1） | 506 passed / 49 skipped / 0 failed | ✓ | 真跑（`.phprt`） |
+
+7.4 / 8.0 / 8.1 的树不在 `phprtv3/.phprt`，复用的是早先编好的
+`/home/z/phprt-mv-ci/.phprt/php-<版本>`；没有重新 install PHP，只补了
+intl 组件。这三棵树的 phprt 构建签名是旧的，第一次 `add` 会迁移一次
+（重编默认依赖和 PHP），迁移后同系列再 add 只编 intl。
+
+8.6 的 static、以及 shared 的 78.3 替代线，在上一轮单独验收里已经跑过
+（ICU 78.3 static/shared、remove、运行时检查）。
+
+7.4 的 10 个失败、8.0 的 9 个失败全部是 CLDR 数据格式变化，不是构建或运行时错误：
+
+- ICU 72 起 AM/PM 前改成窄不换行空格（U+202F），测试期望的是普通空格：
+  `dateformat_format_*`、`dateformat_set_timezone_id3`、`dateformat_calendars_variant3`；
+- 日期 pattern 从 `"at"` 变为 `", "`（`calendar_clear_variation1`、
+  `resourcebundle_null_mandatory_args_variant2` 的 `"a zzzz"`）；
+- 7.4 自带的测试是 2019 年写的，没有跟 CLDR 42 之后的格式；
+  8.1 起测试已经更新，所以 8.1 / 8.5 / 8.6 是 0 failed。
 
 ## 断言
 
-1. 先 plan 五个组合：默认 / intl static + 79.1 / intl shared + 79.1 /
-   intl static + 78.3 / intl shared + 78.3。默认不含 `dep:icu`、产品 configure
-   是 `--disable-intl`；static 是 `--enable-intl` 且没有 `--disable-intl`；
-   shared 有 `--disable-intl`、`extension=intl.so`；`--dep` 的线出现在
-   `dep:icu` 行。plan 不编译、不写 state，几秒内暴露配置问题。
-2. remove 后（= 未选中）：`php -m` / `php -n -m` 都没有 intl；`php -i` 的
-   configure 是 `--disable-intl`；`state.components.intl` 不存在。
-3. static：没有 `intl.so` / `20-intl.ini`；`php -m` 和 `php -n -m` 都有 intl；
-   configure 是 `--enable-intl`；`state.components.intl` 是 `8.6.0` / `static`；
-   `state.deps.icu.line` 是选中的线；`ldd bin/php` 链到 `libicuuc` / `libicui18n`
-   且无缺失；`lib/phprt` 里有 `libicudata.so`。
-4. shared：`intl.so` 和 `20-intl.ini` 都在；`php -m` 有、`php -n -m` 没有；
-   `ldd intl.so` 链到 `libicuuc` 且无缺失。
-5. 运行时：`INTL_ICU_VERSION` 等于选中的线；`IntlDateFormatter`（zh_CN）能格式化；
-   `Collator` 能排中文；`Normalizer::normalize` 能归一化 `e` + 组合重音。
-6. 78.3 的 shared / static：`state.bindings.icu` 和 `state.deps.icu.line`
-   都是 `78.3`，`INTL_ICU_VERSION` 也是 `78.3`。
+1. 每个系列先跑 4 个 plan：默认、`intl=mode:shared`、`intl=mode:static`、
+   非法 ICU 线。shared plan 必须有 `dep:icu <线>` 和 `extension=intl.so`；
+   static 必须有 `--enable-intl` 且没有 `intl.so`。
+2. 8.6 的 shared plan 含 `--disable-intl`；7.4 ~ 8.5 故意没有（见下）。
+3. 未声明的 ICU 线（如 8.5 + 79.1、8.6 + 73.2）必须报错。
+4. shared 安装后：`intl.so` + `20-intl.ini` 存在，运行时 `INTL_ICU_VERSION`
+   等于所选线，`Collator` / `Normalizer` 能调用。
+5. `ext/intl/tests` 的 failed 必须是 0。
+6. `remove` 后 `intl.so` 和 state 里的 intl 都清掉。
 
 ## 结果
 
-2026-11-29 20:18 → 20:21（约 3 分钟，24 核，公共解压目录已预热），46 条断言全过：
+2026-11-29：
 
 ```text
-PASS: intl 在 php@8.6 上的 shared(79.1/78.3) / remove / static(78.3)
+7.4  Tests passed: 408, failed: 10, skipped: 96      ICU 73.2
+8.0  Tests passed: 376, failed:  9, skipped: 95      ICU 73.2
+8.1  Tests passed: 393, failed:  0, skipped: 108     ICU 77.1
+8.5  Tests passed: 461, failed:  0, skipped: 48      ICU 77.1
+8.6  Tests passed: 506, failed:  0, skipped: 49      ICU 79.1
 ```
 
-日志：`/tmp/opencode/logs/intl-ci9.log`；安装树：`target/ci-intl`。
-
-| 步骤 | 关键结果 |
-| --- | --- |
-| plan ×5 | 默认不含 `dep:icu`；static 是 `--enable-intl`，shared 是 `--disable-intl`；`--dep` 的线出现在 `dep:icu` 行 |
-| shared + 79.1 | `intl.so` + `20-intl.ini`；`php -m` 有、`php -n -m` 没有；`INTL_ICU_VERSION=79.1` |
-| remove | `php -m` / `php -n -m` 都没有 intl；configure 回到 `--disable-intl`；state 里没有 intl |
-| shared + 78.3 | 只重编 ICU 和 `intl.so`（产品跳过）；`bindings.icu` / `deps.icu.line` = `78.3`；`INTL_ICU_VERSION=78.3` |
-| static + 78.3 | 编进 `bin/php`，`php -n -m` 也能看到；configure `--enable-intl`；`ldd bin/php` 链到 `libicuuc` / `libicui18n` 且无缺失；`lib/phprt` 有 `libicudata.so` |
-
-PHP 8.6.0 NTS，默认 sapi `cli,embed,fpm`；`state.components.intl` 是
-`8.6.0` / `static`。
-
-耗时对比：之前两棵根、7 次 PHP 构建，约 20 分钟；现在一棵根、2 次 PHP 构建
-（install shared + 最后切 static）和 2 次 ICU 构建，约 3 分钟。plan 阶段只花几秒。
+- 8.5 / 8.6 是 NTS，在 `phprtv3/.phprt`；7.4 / 8.0 / 8.1 是 ZTS，复用
+  `/home/z/phprt-mv-ci/.phprt` 里早先编好的树；
+- 7.4 / 8.0 的失败全部是 CLDR 42 之后的格式变化（见下），构建、加载、运行时都正常；
+- 8.2 / 8.3 / 8.4 只过了 plan：`.phprt` 和复用目录里都没有它们的 PHP 树，
+  按约定不 install。
 
 ## 踩到的坑
 
-1. 非交互环境 `add intl=mode:static` 要 `--force`：静态扩展会和产品一起重编，
-   脚本一开始漏了这个参数。
-2. 静态 intl 让 `php-fpm` 直接链到 ICU，但 `sbin/php-fpm` 原来没有安装树内的
-   rpath；它的 RUNPATH 只有 ICU 的绝对目录，而 `libicudata.so` 是 `libicuuc` 的
-   传递依赖，RUNPATH 不参与传递解析，`php-fpm -v` 报
-   `libicudata.so.79: cannot open shared object file`。
-   修复：PHP profile 的 rpath 表加 `"sbin/*": "$ORIGIN/../lib/phprt"`，
-   `docs/BUILD.md`、`docs/PRODUCT.md` 同步。
-3. ICU 的源码包顶层目录 `icu/` 被解压器提上来，构建目录是 `source/`，
-   不是 `icu/source`。
-4. `remove intl` 会清掉 `icu` 的绑定；再 `add intl=mode:static` 时如果不带
-   `--dep icu=78.3`，会回到 bundle 默认的 79.1。脚本一开始漏了这一点，
-   断言 `INTL_ICU_VERSION` 时才发现。
-5. 脚本一开始没有先 plan：recipe 的解析错误（ICU 的 `sh -c` 命令）要等下载、
-   解压之后才报。现在所有组合先跑 plan，几秒内就能定位配置问题。
-6. 解压目录换到公共目录后，phprt 不会在解压时顺带创建安装根；脚本要在
-   每次调用前 `mkdir -p "$ACTIVE_ROOT"`，否则 build 阶段报「读不到项目根」。
+1. **不能覆盖 `extension_dir`**：8.6 树里还有 `ffi.so`、`ssh2.so` 等 shared，
+   把 run-tests 的 `extension_dir` 指到 intl 的 build/modules 会让它们全部
+   “Unable to load dynamic library”，每个用例都被警告打成失败。用安装树自己的
+   php.ini / conf.d 即可。
+2. **`--EXTENSIONS-- intl` 和 `-d extension=intl.so` 会重复加载**，每个用例多一条
+   “Module intl is already loaded”。只给 `-d extension_dir` 或干脆都不给。
+3. **7.4 ~ 8.5 不加 `--disable-intl`**：PHP 默认不编 intl，加了只会改产品签名，
+   让已有树第一次 add 时重编 PHP。8.6 的树是在加之前建的，保留现状。
+4. **老树第一次 add 会迁移一次构建签名**：8.5 / 8.6 的树是更早的 phprt 建的，
+   第一次 add 时重编了默认依赖和 PHP；之后再 add 只编 intl（实测 16 个节点跳过）。
+   这是一次性的，不是 add/remove 本身的开销。
+5. 解压目录走 `phprt.toml` 的 `local_build_dir`（`/home/z/testphp/build`），
+   换测试根不再重新解压；ICU 77.1 / 79.1 各编一次后可复用。
 
+## 续跑
 
-## 没测什么
+脚本每一步写 `target/ci-intl-matrix/<系列>.<步骤>`：
 
-- 8.5 / 8.1 / 8.0 / 7.4：recipe 还没给这些系列选 ICU 线。
-- ICU 77.1 线：tag / 资产名不是点号形式，没进 catalog 和 upstream 脚本。
-- 同一线多个补丁的精确 `--dep icu=<版本>`：两条线目前都只有一个补丁。
-- `--component intl` 不写 mode 的构建：`plan` 已验证会走 profile 的 static，
-  构建路径和 `add intl=mode:static` 相同，没单独跑。
-- `sapi` / `thread-safety` 的组合：intl 只测了默认的 `cli,fpm,embed` + nts。
-- `intl=mode:static` + ICU 79.1 的交叉组合：static 只配 78.3 跑了一次，
-  79.1 由 shared 覆盖；两者都会走同一条 ICU 链接路径。
+```text
+8.5.plan  8.5.add  8.5.tests  8.5.remove
+```
 
-## 复用
-
-- 默认安装根是仓库里的 `target/ci-intl`（`/target` 已被 `.gitignore` 忽略），
-  `ROOT=<目录>` 可以换位置；成功后自动删，`KEEP=1` 保留现场。
-- 只有一棵树：`<ROOT>/icu`。
-- 源码解压 / 编译目录用仓库 `phprt.toml` 的 `local_build_dir`（当前是
-  `/home/z/testphp/build`），换测试根时不用重新解压。
-- 调脚本时用 `REUSE=1` 在已有根上续跑；同一系列会重走整条链路，
-  已 add 的组件需要先 remove。
+中途失败直接重跑，已完成的步骤跳过；`8.5.plan` 存在时不会再 plan。

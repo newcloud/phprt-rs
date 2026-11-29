@@ -114,11 +114,15 @@
 "2.0" = [ { version = "2.0.2", url = "https://github.com/google/libultrahdr/archive/refs/tags/v2.0.2.tar.gz", sha256 = "aa8d193bb887c348c419780511dd03b374f4e07af8812b6d3f80c8537cf1ef2c" } ]
 
 # ICU 的 GitHub release tag 和资产名不是同一套命名：
-#   79.1 -> tag release-79.1，资产 icu4c-79.1-sources.tgz（点号）
+#   78.3 -> tag release-78.3，资产 icu4c-78.3-sources.tgz（点号）
 #   77.1 -> tag release-77-1，资产 icu4c-77_1-src.tgz（连字符 + 下划线）
-# 这里只收点号形式的两条线（78.3 / 79.1）；77.1 的命名没法被
-# recipes/upstream/icu.star 的版本正则规范化，等有老系列需求时再处理。
+#   73.2 -> tag release-73-2，资产 icu4c-73_2-src.tgz（连字符 + 下划线）
+# 点号形式（78.3 / 79.1）由 recipes/upstream/icu.star 自动更新；
+# 77.1 / 73.2 的命名没法用同一套正则规范化，只能手工维护，
+# `phprt catalog update` 对这两条线报“无候选”。
 [icu]
+"73.2" = [ { version = "73.2", url = "https://github.com/unicode-org/icu/releases/download/release-73-2/icu4c-73_2-src.tgz", sha256 = "818a80712ed3caacd9b652305e01afc7fa167e6f2e94996da44b90c2ab604ce1" } ]
+"77.1" = [ { version = "77.1", url = "https://github.com/unicode-org/icu/releases/download/release-77-1/icu4c-77_1-src.tgz", sha256 = "588e431f77327c39031ffbb8843c0e3bc122c211374485fa87dc5f3faff24061" } ]
 "78.3" = [ { version = "78.3", url = "https://github.com/unicode-org/icu/releases/download/release-78.3/icu4c-78.3-sources.tgz", sha256 = "3a2e7a47604ba702f345878308e6fefeca612ee895cf4a5f222e7955fabfe0c0" } ]
 "79.1" = [ { version = "79.1", url = "https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz", sha256 = "06fa63ecb521048f8082f12ad988f6b678d90cbd88aafce24cbc94902b191d99" } ]
 

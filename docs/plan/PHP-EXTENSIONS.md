@@ -519,9 +519,15 @@ def target(ctx):
 已落地为 `recipes/components/php/intl.star`：
 
 ```python
-# icu 和扩展不同名，用 PRODUCT_DEP_LINES。
-# 8.6 默认 79.1；78.3 作为替代线一起保留，用来验证 --dep 选线。
+# icu 和扩展不同名，用 PRODUCT_DEP_LINES 按 PHP 系列列出允许的 ICU 线。
 PRODUCT_DEP_LINES = {
+    "7.4": {"icu": ["73.2"]},
+    "8.0": {"icu": ["73.2"]},
+    "8.1": {"icu": ["77.1"]},
+    "8.2": {"icu": ["77.1"]},
+    "8.3": {"icu": ["77.1"]},
+    "8.4": {"icu": ["77.1"]},
+    "8.5": {"icu": ["77.1"]},
     "8.6": {"icu": ["78.3", "79.1"]},
 }
 
@@ -549,22 +555,41 @@ def target(ctx):
 
 产品、bundle、catalog 的改动：
 
-- `recipes/catalog.toml` 增加 `[icu]` 的 `"78.3"` 和 `"79.1"` 两条线；
-- `recipes/upstream/icu.star` 新增（git info/refs 列 tag + release 资产模板）；
+- `recipes/catalog.toml` 增加 `[icu]` 的 `"73.2"` / `"77.1"` / `"78.3"` / `"79.1"`；
+- `recipes/upstream/icu.star` 新增（git info/refs 列 tag + release 资产模板，
+  只能覆盖点号形式；73.2 / 77.1 手工维护）；
 - `recipes/dep/icu.star` 新增；
 - `recipes/components/php/intl.star` 新增；
 - `recipes/products/php/8.6.star` 的 `BUILTIN_DISABLE` 增加
-  `"intl": "--disable-intl"`；
-- `recipes/bundles/php/8.6.toml` 的 `[deps]` 增加 `icu = "79.1"`（默认线）；
-- 第一版**不**把 `intl` 放进 `[default_components]`，保持“显式添加”的行为。
+  `"intl": "--disable-intl"`；7.4 ~ 8.5 不加，见下；
+- `recipes/bundles/php/7.4.toml` ~ `8.6.toml` 的 `[deps]` 增加 `icu` 默认线；
+- **不**把 `intl` 放进 `[default_components]`，保持“显式添加”的行为。
 
-为什么先只做 8.6：
+各系列的 ICU 线和依据：
 
-- PHP 7.4 ~ 8.5 的 intl 不能因为 ICU 79 或许能编就直接共用；按 §3.3.1，每个系列
-  要选该系列主流栈里的 ICU 线并单独实测；
-- 本轮先验证 8.6 + ICU 79.1 的依赖、C++17、static/shared 和 CI；
-- 7.4 ~ 8.5 后续单独选线（例如 7.4 不会直接套 79.1），不把未验证的组合写进
-  `PRODUCT_DEP_LINES`。
+| PHP | ICU | 依据 |
+| --- | --- | --- |
+| 7.4 / 8.0 | 73.2 | intl 的 `config.m4` 强制 `-std=c++11`；ICU 74 起头文件要求 C++17，这两条线编不过 74+。73.2 是最后一条 C++11 线。 |
+| 8.1 ~ 8.5 | 77.1 | intl 在 ICU >= 74 时自动切到 `-std=gnu++17`（PHP 8.1.22 起）；77.1 是当前主流稳定线。 |
+| 8.6 | 78.3 / 79.1 | 79.1 当前稳定；78.3 作为替代线，用来验证 `--dep` 选线。 |
+
+更老的线（63.1 / 67.1 一类）不迁就：虽然能配老发行版的 PHP 7.4 / 8.0，
+但已经在主流栈里退场，不作为支持线；如果某系列连上表这条都编不过，
+就放弃 `intl` 对该系列的支持，并把原因写在这里。
+
+7.4 ~ 8.5 的产品 recipe 不加 `--disable-intl`：PHP 默认不编 intl，
+不加也能保证“未选中时不存在”，而加进 `BUILTIN_DISABLE` 会改产品签名，
+让已有安装树在第一次 `add` 时无谓重编 PHP。8.6 是在建树前就加好的，
+保留现状。
+
+验证状态：
+
+- 8.5 / 8.6：`phprt add intl=mode:shared` + `ext/intl/tests` 实跑（`.phprt`）；
+- 7.4 / 8.0 / 8.1：复用早先编好的树（`/home/z/phprt-mv-ci`，不再 install）
+  做 shared + `ext/intl/tests`；7.4 / 8.0 各有 10 / 9 个用例因 CLDR 42 的
+  日期格式变化失败，构建和运行时正常；
+- 8.2 / 8.3 / 8.4：只过 plan（配置、选线、flag 全对），没有现成树，
+  按“不 install”的约定不做构建；等有树时用同一个脚本补实跑。
 
 ### 5.6 static / shared 行为
 
@@ -576,29 +601,25 @@ def target(ctx):
 - `BUILTIN_DISABLE` 的 `--disable-intl` 只在 shared 或未选中时生效；static fold
   时会被跳过，避免和组件的 `--enable-intl` 冲突。
 
-### 5.7 一次性测试计划（intl）
+### 5.7 多版本测试（intl）
 
 脚本：`tests/ci/history/20261129-1830-intl/test.sh`；记录：同目录 `note.md`。
-覆盖：
+只在仓库自己的 `.phprt` 下跑，不 install、不新建安装根：
 
-1. 根 A，全新安装 `php@8.6`（不选 intl）：`php -m` / `php -n -m` 都没有 intl，
-   产品 configure 是 `--disable-intl`。
-2. `add php@8.6 'intl=mode:static'`：没有 `intl.so` / `20-intl.ini`，
-   `php -m` 和 `php -n -m` 都有 intl，configure 有 `--enable-intl`，
-   `INTL_ICU_VERSION` 是 `79.1`，`ldd bin/php` 链到 `libicuuc` / `libicui18n`，
-   `lib/phprt` 里有 `libicudata.so`。
-3. 运行检查：`IntlDateFormatter`（zh_CN）、`Collator` 中文排序、
-   `Normalizer` 归一化。
-4. `remove php@8.6 intl`：模块和 state 都清掉，configure 回到 `--disable-intl`。
-5. `add php@8.6 'intl=mode:shared'`：`intl.so` + `20-intl.ini`，`php -m` 有、
-   `php -n -m` 没有，`ldd intl.so` 无缺失，再跑一次运行检查。
-6. 根 B，`install php@8.6 'intl=mode:shared' --dep icu=78.3`：shared 检查通过，
-   `state.bindings.icu` 和 `state.deps.icu.line` 都是 `78.3`，
-   `INTL_ICU_VERSION` 是 `78.3`。
-7. 根 B，`remove` 后 `add 'intl=mode:static'`：static 检查通过，ICU 仍是 `78.3`。
+1. 8 个系列各跑 plan（秒级）：默认、`intl=mode:shared`、`intl=mode:static`、
+   非法 ICU 线；配置 / 选线 / flag 错误在编译前暴露。
+2. 已有 PHP 树的系列：`add intl=mode:shared --dep icu=<线>`，
+   跑扩展源码里的 `ext/intl/tests`（8.x 的 `--EXTENSIONS--` 由 run-tests 处理），
+   再 `remove`；shared 不重编 PHP。
+3. 没有树的系列：只过 plan，记入待测；不 install、不编译。
 
-同一线只有一个补丁，没有做“精确旧补丁”的 `--dep NAME=<版本>` 测试；
-8.5 / 8.1 / 8.0 / 7.4 还没选 ICU 线，本轮没跑。
+每一步写 `target/ci-intl-matrix/<系列>.<步骤>` 标记，中途失败重跑会跳过已完成
+的部分。static 的 add/remove 不在这里跑：记到同目录 `static-todo.md`，等一次
+开发多个 static 扩展时合并成一次 PHP 构建再测。
+
+2026-11-29 的实际覆盖：8.5（ICU 77.1）和 8.6（ICU 79.1）有树，做了 shared +
+`ext/intl/tests`；7.4 / 8.0 / 8.1 / 8.2 / 8.3 / 8.4 只过 plan。
+8.6 的 static / shared（78.3 / 79.1）和 remove 另有一次完整验收，见同目录记录。
 
 ### 5.8 风险与待实测
 
@@ -736,8 +757,9 @@ intl
 
 ## 9. 待确认
 
-1. 已定：`intl` 第一版只声明 PHP 8.6，默认 ICU 79.1；78.3 作为替代线。
-   测试按 8.6 跑完，8.5 → 7.4 在扩系列时再选各自的 ICU 线。
+1. 已定：`intl` 声明 PHP 7.4 ~ 8.6 全系列，每系列按 §5.5 的表选 ICU 线；
+   8.6 默认 79.1，78.3 作为替代线。已有树的系列跑 shared 实测，
+   没有树的系列只过 plan 并记入待测表。
 2. 已定：`intl` 默认 `static`，和内置扩展一致；shared 用
    `intl=mode:shared` 显式选择。
 3. `bcmath` / `exif` / `opcache` 是否要改成可管理的组件？

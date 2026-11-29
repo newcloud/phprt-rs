@@ -62,6 +62,9 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
   `intl.so` 和 `etc/conf.d/20-intl.ini`；
 - 实测 static / shared、remove → add、ICU `79.1` / `78.3` 都通过，脚本见
   `tests/ci/history/20261129-1830-intl/`。
+- 7.4 ~ 8.5 的 ICU 线（7.4 / 8.0 用 73.2，8.1 ~ 8.5 用 77.1）和选择依据见
+  `docs/plan/PHP-EXTENSIONS.md` §5.5；多版本矩阵脚本同样在
+  `tests/ci/history/20261129-1830-intl/`。
 
 ## 4. 本轮变更
 
