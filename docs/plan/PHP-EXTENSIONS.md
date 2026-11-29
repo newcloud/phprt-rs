@@ -33,9 +33,9 @@
 每项的完成定义：
 
 - `plan` / `audit` 能过；
-- 一次性脚本覆盖“未选中时不存在”“选中后可用”“remove → add shared”和依赖线变体，
-  结果写进 `test_history`；
-- 8.6 先过，再按 8.5 / 8.1 / 8.0 / 7.4 的边界向下测；
+- 一次性脚本覆盖“未选中时不存在”“选中后可用”“remove → add shared”和依赖版本变体；
+  脚本和一句话记录放进 `tests/ci/history/<时间>-<主题>/`；
+- 8.6 先过，再按需要测 8.5 / 8.1 / 8.0 / 7.4；跳过哪个版本要在 note 里写原因；
 - static / shared 的差异符合预期；
 - 依赖库版本进 catalog，版本线进 bundle；
 - 本文档 §8 记录了本轮新发现；
@@ -222,217 +222,122 @@ PHP 系列：
 - 依赖非系统运行库的 `.so` 由产品 profile 的 runtime/rpath 统一处理，不手工写
   `LD_LIBRARY_PATH`。
 
-### 3.6 测试：一次性脚本 + 测试历史
+### 3.6 测试：一次性脚本与 history
 
-#### 3.6.1 原则
+#### 3.6.1 为什么不做固定测试脚本
 
-开发期的测试脚本是**实验工具**，不是正式 CI：
+固定脚本、固定 TSV、固定“必须通过的测试矩阵”会变成下一个 agent 的完成标准：
+它会认为“写一个测试脚本并跑通”就是开发完成，不再继续找扩展真正的问题。
 
-- 允许直接改脚本、硬编码版本、跳过暂时不关心的组合；
-- 目标是最快回答“这个扩展在哪些 PHP 版本、模式、依赖线上能工作”，不是维护一套
-  每次提交都跑的全矩阵；
-- 失败必须记录，不能只记成功；成功记录用来跳过重复劳动；
-- 正式 CI 只保留稳定后的最小回归集，不反过来约束开发进度。
+所以开发期的测试是**一次性**的：
 
-顺序固定：**先 8.6，再 8.5、8.1、8.0、7.4**。8.6 失败就先修，不要先把时间花在
-7.4 上；向下测是为了找边界，不是为了把每个组合都跑一遍。
+- 每次针对当前扩展写一份临时脚本，跑完把脚本和一句话记录留在 `history` 里；
+- 不要求固定格式、固定步骤、固定脚本名；
+- 复用旧脚本只是为了少写代码，不是必须遵守的流程；
+- agent 自己决定这次测哪些 PHP 版本、模式、feature、依赖版本，以及哪些先不测。
 
-#### 3.6.2 测试矩阵
+固定脚本只应该减少重复劳动，不应该定义“做完”的标准。
 
-PHP 版本：
+#### 3.6.2 history 目录
 
-| 版本 | 选它的原因 |
+```text
+tests/ci/
+  README.md                 # 这一节的原则
+  history/
+    20261129-1238-ffi/
+      note.md               # 一句话描述 + 未测项 + 可能问题
+      test.sh               # 这次实际跑的脚本，可以复制、可以很脏
+```
+
+每次测试新建一个带时间戳的目录，里面放：
+
+- `note.md`：自由格式，不要求字段齐全。至少写清楚：日期、扩展、测了哪个 PHP
+  版本、用了什么方式（install / remove / add / 模式 / `--dep`）、结果、没测什么、
+  可能有什么问题。
+- `test.sh`：这次真正执行的脚本。允许硬编码版本、允许只跑一个组合、允许有调试输出。
+
+示例：
+
+```text
+2026-11-29 12:38 添加 ffi 扩展测试脚本 ffitest.sh
+
+测试 8.5：install 加 ffi；remove 后 add；static / shared；--dep libffi=3.4。
+结果：8.5 通过。
+没测：8.3（recipe 还没有 ffi 的线）；libffi 3.2 线。
+可能问题：8.3 的 PHP API 可能不兼容；3.2 线没验证过。
+```
+
+规则：
+
+- 不写 TSV，不维护固定表头；需要表格时就在 `note.md` 里写一小段文字表格。
+- `history` 是实验记录，不是审计凭证，也不是合并门槛。
+- 失败也记录，写清日志在哪；成功的记录可以只写一句话。
+- 脚本和记录可以提交，方便下次参考；但不会被自动执行。
+
+#### 3.6.3 每次测什么（建议，不是模板）
+
+按扩展和当前问题选，不必每次全跑：
+
+| 维度 | 建议 |
 | --- | --- |
-| 8.6 | 当前主目标，先跑 |
-| 8.5 | 上一个发布系列，回归 |
-| 8.1 | OpenSSL 3 / libxml2 2.15 的边界 |
-| 8.0 | OpenSSL 1.1.1 / libxml2 2.11 / curl 7.88 的边界 |
-| 7.4 | 最老、EOL，验证旧 API 和旧依赖栈 |
+| PHP 版本 | 先 8.6；再按需要测 8.5 / 8.1 / 8.0 / 7.4；8.2 / 8.3 / 8.4 只在怀疑系列边界时补 |
+| 模式 | 内置扩展测 static + shared；只支持 static 的记 n/a；PECL 只测 shared |
+| feature | 该系列允许的 feature 全开；依赖 feature 用 `dep:依赖[...]` 一起开 |
+| 生命周期 | `install` 加扩展 → `remove` → `add` 切模式；至少覆盖一次 |
+| 依赖版本 | 默认线 + 一条替代线或旧补丁；`--dep NAME=LINE` 或 `--dep NAME=<精确版本>` |
+| 运行时 | 不依赖外部服务的真实调用；需要数据库/LDAP 服务的测试单独标记 |
 
-8.2 / 8.3 / 8.4 第一轮不跑。只有某个失败看起来是系列边界问题（例如新的 API 检查、
-某个 feature 的 `requires`）时，才补最近的一个系列。这是刻意的效率取舍，不是声明
-它们不支持。
+跳过某一项时，在 `note.md` 里写一句为什么（例如“8.3 recipe 还没加”“3.2 线不在
+`PRODUCT_DEP_LINES` 里”），不要默默跳过。
 
-测试维度：
+#### 3.6.4 复用，而不是约束
 
-- **模式**：内置扩展测 `static` + `shared`；上游只支持 `static` 的（如 `opcache`、
-  `libxml`）shared 记 `n/a`；PECL 扩展只支持 `shared`，`static` 记 `n/a`。
-- **feature**：`install` 时把该扩展当前声明的、且在该 PHP 系列/依赖线下允许的
-  feature 全部打开；条件 feature 按 `requires` 过滤，不硬塞会报错的开关。依赖侧
-  feature 也要在 `dep:依赖[...]` 里显式列出，否则扩展 feature 开了但依赖没开。
-  PECL / 内置都按脚本里的列表生成 spec，不依赖自动解析 recipe。
-- **依赖版本**：默认线 + 至少一条替代（catalog 里有、且 `PRODUCT_DEP_LINES` 允许时）。
-  `--dep NAME=LINE` 选整条线；`--dep NAME=<精确版本>` 选 catalog 里的具体补丁
-  （实现见 `lock::cli_pin`）。两种都要测：线级验证求解和默认补丁，补丁级验证旧版本
-  仍能构建。
-- **catalog 多版本**：新增依赖时，如果上游有多个稳定版本，至少保留默认线 + 一条
-  替代线（或同线一个旧补丁）；只有单一版本的依赖，在测试记录里写“无版本变体”。
-  留下的每条线至少有一个默认补丁组合；同线有多个补丁时，至少再测一个旧补丁。
-  不要求每个历史补丁都跑——未测的补丁仍然可以由 `--lock` 复现，但不作为已验证路径。
-- **多扩展合并**：同一 PHP 版本下，一次 `install` 带上多个 `--component`，共用一次
-  PHP 构建；`remove` / `add` 一次只能一个组件，按组件逐个做。
+- 现有 `tests/local-ci.sh` 继续作为 mbstring / pcntl / gettext 的稳定回归，不改成
+  一次性脚本。
+- 新扩展的临时脚本可以从 `tests/local-ci.sh` 或上一次的 `history/.../test.sh`
+  复制，再按当前需要改。
+- 只有同一段逻辑重复三次以上，才考虑抽成函数（例如 `run_phprt`、临时根、
+  `expect_module`、`php -n` 检查）。需要时可以加一个可选的 `tests/ci/lib.sh`，
+  只放这些机械函数；它不包含测试矩阵、不规定顺序、不 source 也能跑。
+- 不建“所有扩展都必须调用”的公共测试入口；那会重新变成固定流程。
 
-#### 3.6.3 单轮流程
+#### 3.6.5 与正式 CI 的边界
 
-对每个 PHP 系列：
+| 正式 CI | history 里的一次性脚本 |
+| --- | --- |
+| 固定场景、隔离环境、每次提交跑 | 临时组合、共用缓存、按问题改 |
+| 失败阻断合并 | 失败先记录，继续或停下由人决定 |
+| 覆盖声明的支持范围 | 只覆盖这次关心的边界 |
+| 稳定、少改 | 随时改，脚本本身就是记录的一部分 |
 
-1. **静态 / 默认模式**：新建根，`install php@X`，用多个 `--component` 一次加入本组
-   扩展，所有 feature 打开。
-2. **静态运行测试**：`php -m`、`php -n -m`（static 应该也在）、扩展的类/函数、
-   依赖版本常量或函数。
-3. **remove → add shared**：逐个 `remove`，确认模块消失；再 `add '<名字>=mode:shared,
-   feature:[...]'`，确认 `.so`、`etc/conf.d/20-<名字>.ini`、`php -m` 有，`php -n -m`
-   没有；再跑一次运行测试。
-4. **依赖版本变体**：对每条候选线或精确补丁，用独立根
-   `install ... --dep NAME=VALUE`；static 和 shared 各测一次。`--dep` 会写进 state，
-   `remove` 可能把闭包外的 binding 剪掉，所以不要拿同一个根在 remove 之后复用
-   替代版本。
-5. **记录 test_history**：成功/失败、耗时、日志路径。
+落地方式：
 
-成本提示：
+- 开发期脚本放 `tests/ci/history/<时间>-<主题>/`，不进 `cargo test`，不进 GitHub
+  Actions；
+- 一个扩展稳定后，再把 8.6 的最小场景收敛到 `tests/local-ci.sh` 或新的固定脚本，
+  作为回归；
+- 全矩阵不固化。固定下来的是“怎么防止回归”，不是“开发时必须跑完哪些组合”。
 
-- 内置扩展从 static 改 shared 时，`remove` 会重编 PHP；逐个做很贵。同一组里可以
-  默认对一个扩展做完整的 `remove → add`，其余用
-  `install --component '<名字>=mode:shared'` 切到 shared；需要严格全量时设
-  `FULL_LIFECYCLE=1`。
-- PECL 扩展的 `remove` 只删 `.so`/ini，不重编 PHP，成本低，按完整流程做。
+#### 3.6.6 运行时检查参考
 
-运行测试尽量不依赖外部服务，否则 CI 会被数据库/网络卡住：
+按需选，不要求全做；需要外部服务的测试单独标记。
 
 | 扩展 | 不依赖外部服务的检查 |
 | --- | --- |
 | `intl` | `INTL_ICU_VERSION`、`IntlDateFormatter`、`Collator`、`Normalizer` |
 | `gmp` | `gmp_version()`、`gmp_add` / `gmp_pow` |
-| `soap` | `SoapClient` / `SoapServer` 类存在，`soap` 模块加载 |
+| `soap` | `SoapClient` / `SoapServer` 类存在 |
 | `pgsql` | `pg_connect` 函数存在；`php -i` 里的 libpq 版本 |
 | `pdo_pgsql` | `PDO::getAvailableDrivers()` 含 `pgsql` |
 | `ldap` | `ldap_connect` / `ldap_search` 函数存在 |
 | `mongodb` | `MongoDB\Driver\Manager` 类存在 |
 | `pcov` | `pcov\start` / `pcov\stop` 函数存在 |
-| `memcache` | `Memcache` 类存在，`getVersion` 只在有服务时调用 |
+| `memcache` | `Memcache` 类存在；`getVersion` 只在有服务时调用 |
 | `mailparse` | `mailparse_msg_create` / `mailparse_msg_parse` |
 | `grpc` | `Grpc\Channel` 类存在 |
 | `ast` | `ast\parse_code` 解析一小段 PHP |
 
-需要真实服务的测试（连接、查询、LDAP bind）不放进一次性脚本的默认路径；单独标记
-`NEEDS_SERVICE=1`，有环境时再跑。
-
-#### 3.6.4 脚本结构
-
-```text
-tests/local-ci/
-  lib.sh          # 公共函数
-  php-ext.sh      # 一次性驱动脚本，顶部数组按本次目标改
-  history.tsv     # 追加式测试记录
-```
-
-这些是计划中的路径；当前仓库只有 `tests/local-ci.sh`。
-
-`lib.sh` 提供：
-
-- `new_root` / `cleanup`：临时根，成功删除，失败保留；
-- `run_phprt`：统一带 `--root`、`--recipes`、`--download-dir`、`--no-refresh`；
-- `expect_module` / `expect_no_module` / `expect_file` / `expect_no_file`；
-- `php_run` / `php_run_no_ini`：分别用入口和 `php -n`；
-- `record_history` / `history_has_pass`：读写测试历史。
-
-`php-ext.sh` 顶部只放本次要跑的东西，直接改：
-
-```bash
-PHP_SERIES=(8.6 8.5 8.1 8.0 7.4)
-GROUPS=(
-  "intl gmp soap"
-  "pgsql pdo_pgsql ldap"
-)
-EXT_FEATURES=( ... )      # 每个扩展的 feature 列表
-DEP_VARIANTS=( ... )      # 每个扩展要测的依赖线
-MODES=(static shared)
-```
-
-可调环境变量：
-
-```text
-ROOT / KEEP / OFFLINE / DOWNLOAD_DIR   # 和现有 tests/local-ci.sh 一致
-SKIP_PASSED=1                          # 跳过 history 里已 PASS 的组合
-FORCE=1                                # 忽略 history，全部重跑
-STOP_ON_FAIL=1                         # 首个失败就停（默认）
-FULL_LIFECYCLE=1                       # 每个扩展都做 remove→add
-```
-
-主循环的形状（伪代码，实际由 `lib.sh` 的函数实现）：
-
-```bash
-for php in "${PHP_SERIES[@]}"; do
-  for group in "${GROUPS[@]}"; do
-    root=$(new_root)
-    run_phprt install "php@$php" $(component_args "$group")
-    check_static "$php" "$group"
-
-    for ext in $group; do
-      run_phprt remove "php@$php" "$ext"
-      run_phprt add "php@$php" "$(shared_spec "$ext")"
-      check_shared "$php" "$ext"
-    done
-
-    for dep_spec in $(dep_variants "$group"); do
-      dep_root=$(new_root)
-      run_phprt install "php@$php" $(component_args "$group") --dep "$dep_spec"
-      check_dep_version "$php" "$dep_spec"
-    done
-  done
-done
-```
-
-上面的循环只是形状；实际脚本可以跳组、跳模式、只跑某个失败组合，不需要为了整齐
-把矩阵填满。
-
-#### 3.6.5 test_history
-
-`history.tsv` 是实验记录，不是正式结果。每行一条：
-
-```text
-日期	PHP	扩展	模式	feature	依赖	结果	耗时	日志
-2026-11-29	8.6	intl	static	all	icu=79.1	PASS	00:08:12	-
-2026-11-29	8.6	intl	shared	all	icu=79.1	FAIL	00:01:03	/tmp/phprt-.../build.log
-```
-
-规则：
-
-- 键是 `PHP|扩展|模式|feature|依赖`；`SKIP_PASSED=1` 时只跳过最近一次为 `PASS`
-  的键，失败不跳过。
-- 失败必须写日志路径；成功可以不保留根，日志写 `-`。
-- 提交前 / 发布前用 `FORCE=1` 重跑目标组合，不能只信历史。
-- 历史文件可以手工删行或整份删掉；它服务于开发效率，不是审计凭证。
-
-#### 3.6.6 效率与正式流程的边界
-
-人的工作方式是先做实验、再固化流程；正式 CI 是固化后的产物，不是实验的前置条件。
-两者分开：
-
-- **一次性脚本**追求发现问题的速度：合并构建、复用缓存、跳过已知组合、允许改；
-- **正式 CI**追求可重复和防回归：固定场景、隔离环境、失败阻断。
-
-把开发期脚本直接升级成正式 CI，会让矩阵和等待时间反过来限制开发；反过来，只靠
-人工记忆又无法积累结论。`test_history` 就是两者之间的桥：先记录，稳定后再挑选
-子集固化为回归。
-
-| 正式 CI | 开发期一次性脚本 |
-| --- | --- |
-| 每次提交、固定矩阵、隔离环境 | 按当前问题临时组合，可以共用缓存和根 |
-| 失败即阻断合并 | 失败先记录，继续或停下由人决定 |
-| 覆盖所有声明支持的组合 | 先覆盖 8.6，再按边界向下抽样 |
-| 脚本稳定、少改 | 脚本随时改，顶部数组就是本次实验计划 |
-
-落地方式：
-
-- 扩展开发期间只维护 `tests/local-ci/php-ext.sh`，不进 `cargo test`，不进 GitHub
-  Actions；
-- 一个扩展稳定后，把 8.6 的最小场景收敛到现有 `tests/local-ci.sh` 或新增固定脚本，
-  作为回归；
-- 全矩阵仍然留给一次性脚本，不因为“CI 应该完整”而拖慢开发。
-
-现有 `tests/local-ci.sh` 保持原样，作为 mbstring / pcntl / gettext 的回归；新脚本
-只复用它的思路，不强行合并。
+连接、查询、LDAP bind 这类需要真实服务的测试，默认不跑；有环境时再单独加。
 
 ## 4. 调研方法：Fedora spec + PHP config.m4
 
@@ -662,12 +567,11 @@ def target(ctx):
 
 ### 5.7 一次性测试计划（intl）
 
-使用 §3.6 的 `tests/local-ci/php-ext.sh`，intl 作为第一个 group，不单独写一份脚本。
-
-第一轮只跑 PHP 8.6：
+第一轮在 `tests/ci/history/20261129-HHMM-intl/` 下写 `note.md` 和一个临时
+`intltest.sh`；不套用固定脚本，脚本按这次实际需要写。建议覆盖：
 
 1. 全新根，`install php@8.6 --component intl --dep icu=79.1`（intl 没有 feature；
-   如果有 feature，脚本自动加 `feature:[...]`）。
+   如果有，脚本自己加 `feature:[...]`）。
 2. 静态检查：`php -m` 有 `intl`，`php -n -m` 也有（证明 static），
    `INTL_ICU_VERSION` 是 `79.1`。
 3. 运行检查：`IntlDateFormatter`、`Collator`、`Normalizer` 各做一次真实调用
@@ -678,14 +582,15 @@ def target(ctx):
 5. 依赖版本变体：用独立根 `install php@8.6 --component intl --dep icu=77.1`，
    static 和 shared 各一次，`INTL_ICU_VERSION` 必须是 `77.1`。同一线有多个补丁时，
    再挑一个精确旧补丁用 `--dep NAME=<版本>` 测一次。
-6. 每条结果写进 `test_history`；成功删根，失败保留日志。
+6. 在 `note.md` 写一句话结果、耗时、日志路径，以及没测的版本/线和可能问题
+   （例如“8.5 还没跑”“ICU 78 线没测”）。
 
-8.5 / 8.1 / 8.0 / 7.4 在 recipe 扩到这些系列后再跑，规则见 §3.6.2。老系列选该系列
-当时的 ICU 线（不直接复用 79.1），catalog 里对应线保留多个候选时，用 `--dep`
-逐个验证。
+8.5 / 8.1 / 8.0 / 7.4 在 recipe 扩到这些系列后再跑，测哪些、测几个组合由当时判断；
+老系列选该系列当时的 ICU 线，不直接复用 79.1。catalog 里对应线保留多个候选时，
+用 `--dep` 逐个验证。
 
-static 和 shared 分两次构建，耗时会明显长于现有脚本；默认成功删根，失败保留，
-可以先用 `KEEP=1` 调试。一次性脚本不进 `cargo test` 和 GitHub Actions。
+static 和 shared 分两次构建，耗时会明显长于现有脚本；默认成功删根，失败保留日志。
+脚本和 note 只作为下次参考，不进 `cargo test` 和 GitHub Actions。
 
 ### 5.8 风险与待实测
 
@@ -708,7 +613,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 cargo run -- plan php@8.6
 cargo run -- audit php@8.6
-tests/local-ci/php-ext.sh          # 顶部数组只开 intl / 8.6 / 两种 mode / 两条 ICU 线
+tests/ci/history/<时间>-intl/intltest.sh   # 这次的一次性脚本，不是固定入口
 ```
 
 ## 6. 后续扩展初步分析
@@ -785,8 +690,11 @@ intl
   不能因为候选版本能编就套到所有系列。
 - 开发期测试不追求全矩阵：先 8.6，再 8.5 / 8.1 / 8.0 / 7.4；8.2 / 8.3 / 8.4 只在
   出现系列边界问题时补测。一次性脚本可以合并扩展、共用构建缓存。
-- 测试脚本是实验工具，不是正式 CI：结果写 `test_history`，允许跳过已通过组合；
-  稳定后再把 8.6 的最小场景收敛成固定回归。
+- 固定测试脚本会变成下一个 agent 的“完成标准”：它会以脚本通过为结束，而不是继续
+  找扩展的问题。开发期测试放 `tests/ci/history/<时间>-<主题>/`，脚本和一句话记录
+  只作参考，不是必须遵循的模板。
+- 测试脚本是实验工具，不是正式 CI：允许跳过、允许硬编码、允许只跑一个组合；稳定后
+  再把 8.6 的最小场景收敛成 `tests/local-ci.sh` 或固定回归。
 
 ## 9. 待确认
 
