@@ -46,8 +46,8 @@ def target(ctx):
     ignored = {
         "--with-system-ciphers": "少用：依赖系统 cipher 配置，构建不可复现",
     }
-    # 8.0 / 8.1 / 8.2 / 8.3 有这个选项，8.4 起上游已删除。
-    if ctx["product_series"] in ("8.0", "8.1", "8.2", "8.3"):
+    # 7.4 ~ 8.3 有这个选项，8.4 起上游已删除。
+    if ctx["product_series"] in ("7.4", "8.0", "8.1", "8.2", "8.3"):
         ignored["--with-kerberos"] = "少用：需要系统 krb5 库，只在对接 Kerberos 认证时用"
 
     # PHP 源码里的 ext/openssl 只有 config0.m4，phpize 只认 config.m4。

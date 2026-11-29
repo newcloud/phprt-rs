@@ -3,8 +3,9 @@ def target(ctx):
     self = ctx["self"]
 
     ignored = {}
-    # 只有 8.3 还有这个选项，8.4 起上游已删除。
-    if ctx["product_series"] == "8.3":
+    # 7.4 ~ 8.3 有 --with-zlib-dir，8.4 起上游已删除；它只在链接 libmysqlclient
+    # 时用来指定 libz 路径，我们固定 mysqlnd，不暴露。
+    if ctx["product_series"] in ("7.4", "8.0", "8.1", "8.2", "8.3"):
         ignored["--with-zlib-dir"] = "少用：mysqlnd 压缩走 PHP 的 zlib，不单独指定库路径"
 
     return component(
