@@ -71,15 +71,18 @@ impl Fixture {
     fn add_openssl_free_swoole_line(&self) {
         let catalog = self.catalog();
         let text = fs::read_to_string(&catalog).unwrap();
-        let old = "\"6.2\" = [ { version = \"6.2.5\", url = \"https://pecl.php.net/get/swoole-6.2.5.tgz\", sha256 = \"edafabbfe5eb125a2be4c83e437667a83b7d7aabc801ba410ff92724ba83e88c\" }, { version = \"6.2.6\", url = \"https://pecl.php.net/get/swoole-6.2.6.tgz\", sha256 = \"5f9e31ae884013932890560db8242d39fc00f586fe642c54e9b76aba6833f013\" } ]";
-        assert!(text.contains(old), "catalog 的 swoole 6.2 行变了");
-        let text = text.replace(
-            old,
-            &format!(
-                "{old}\n\"6.3\" = [ {{ version = \"6.3.0\", url = \"https://example.com/swoole-6.3.0.tgz\" }} ]"
-            ),
+        // 6.2 的补丁号会随 catalog 更新，这里按行定位，不写死补丁。
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let index = lines
+            .iter()
+            .position(|line| line.starts_with("\"6.2\" = ["))
+            .expect("catalog 里没有 swoole 6.2 线");
+        lines.insert(
+            index + 1,
+            "\"6.3\" = [ { version = \"6.3.0\", url = \"https://example.com/swoole-6.3.0.tgz\" } ]"
+                .to_owned(),
         );
-        fs::write(&catalog, text).unwrap();
+        fs::write(&catalog, format!("{}\n", lines.join("\n"))).unwrap();
 
         let recipe = self.recipes().join("components/php/swoole.star");
         let text = fs::read_to_string(&recipe).unwrap();
@@ -737,7 +740,7 @@ fn scheme_lock_round_trips_the_resolved_graph() {
     );
     st["components"]["swoole"] = serde_json::json!({
         "line": "6.2",
-        "version": "6.2.6",
+        "version": "6.2.7",
         "mode": "shared",
         "installed": true,
         "deps": {},

@@ -47,7 +47,7 @@
 "4.8" = [ { version = "4.8.13", url = "https://pecl.php.net/get/swoole-4.8.13.tgz", sha256 = "f4b7b856c112b1058985e0b1fca320ec1211299607b363073de9a709628ad32a" } ]
 "5.1" = [ { version = "5.1.7", url = "https://pecl.php.net/get/swoole-5.1.7.tgz", sha256 = "961ef6a0b60c00612a2987181f28206ce0d92045e34e13c80a97c760752d2235" }, { version = "5.1.8", url = "https://pecl.php.net/get/swoole-5.1.8.tgz", sha256 = "c365ccd37b1804527064325a0d2641d4bc33fda23c5b4660dd840ac24f333aa8" } ]
 "6.0" = [ { version = "6.0.2", url = "https://pecl.php.net/get/swoole-6.0.2.tgz", sha256 = "ca9df27a4188f6670720ffaed9c4ecd6e832ea5aed55e554b63230f3147166ca" } ]
-"6.2" = [ { version = "6.2.5", url = "https://pecl.php.net/get/swoole-6.2.5.tgz", sha256 = "edafabbfe5eb125a2be4c83e437667a83b7d7aabc801ba410ff92724ba83e88c" }, { version = "6.2.6", url = "https://pecl.php.net/get/swoole-6.2.6.tgz", sha256 = "5f9e31ae884013932890560db8242d39fc00f586fe642c54e9b76aba6833f013" } ]
+"6.2" = [ { version = "6.2.5", url = "https://pecl.php.net/get/swoole-6.2.5.tgz", sha256 = "edafabbfe5eb125a2be4c83e437667a83b7d7aabc801ba410ff92724ba83e88c" }, { version = "6.2.6", url = "https://pecl.php.net/get/swoole-6.2.6.tgz", sha256 = "5f9e31ae884013932890560db8242d39fc00f586fe642c54e9b76aba6833f013" }, { version = "6.2.7", url = "https://pecl.php.net/get/swoole-6.2.7.tgz", sha256 = "fe9019a07cd72d7c349e1baff841a9956d3531aacb90e6515159dc73788db5d3" } ]
 
 [xdebug]
 "3.1" = [ { version = "3.1.6", url = "https://pecl.php.net/get/xdebug-3.1.6.tgz", sha256 = "554eca0b4d5b7b93cb2258fab0b0bd84cc8721e74322a2255c14e137cbcad5d2" } ]

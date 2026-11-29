@@ -307,19 +307,19 @@ update =
 ```text
 before:
 php       8.5.12
-swoole    6.2.5
+swoole    6.2.6
 openssl   3.5.9
 zlib      1.3.2
 
 catalog:
 php       8.5.13
-swoole    6.2.6
+swoole    6.2.7
 openssl   3.5.10
 zlib      1.3.3
 
 phprt update php@8.5
 → php       8.5.13
-  swoole    6.2.6
+  swoole    6.2.7
   openssl   3.5.10
   zlib      1.3.3
 ```
