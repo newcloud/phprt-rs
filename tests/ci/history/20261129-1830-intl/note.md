@@ -1,7 +1,7 @@
 # intl 多版本矩阵（PHP 7.4 ~ 8.6）
 
 脚本：`test.sh`（plan 全系列 + 已有树的 shared add/tests/remove，可续跑）
-记录：本文件；待测项：`static-todo.md`
+记录：本文件（汇总）、`results.md`（逐系列数字）、`logs/`（run-tests 原始输出）；待测项：`static-todo.md`
 
 ## 目标
 
