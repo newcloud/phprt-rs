@@ -51,9 +51,55 @@
 
 ## 结果
 
-第一次跑（8.6 开始）：install / add ssh2 / remove / add / add gd 全过，
-`gd_info()` 的 JPEG、WebP 都是 yes；最后一条 install 也正确报了「方案与本次一致」。
-失败在脚本自己的断言：`case` 模式写成 `*",$EXT,"*",gd,"*`，要求 `ssh2` 和 `gd` 在
-组件列表里相邻，实际列表里还有默认组件。已改成两条独立判断。
+2026-11-29 17:47 → 18:07，24 核，5 个系列全过（151 条 ok，0 警告）：
 
-全矩阵（8.6 → 8.5 → 8.1 → 8.0 → 7.4）正在新根上重跑，结果待补。
+```text
+PASS: php 8.6 8.5 8.1 8.0 7.4 的 install/add/remove/add/install 全流程
+```
+
+日志：`/tmp/opencode/logs/mv-ci2.log`；安装树留在 `/home/z/phprt-mv-ci`（3.2G）。
+
+各系列的实测值：
+
+| 系列 | 版本 | 线程 | 扩展目录 | 扩展（state 版本） | gd |
+| --- | --- | --- | --- | --- | --- |
+| 8.6 | PHP 8.6.0 | NTS | no-debug-non-zts-20261112 | ssh2 1.6.1 | JPEG/WebP yes |
+| 8.5 | PHP 8.5.13 | NTS | no-debug-non-zts-20250925 | swoole 6.2.6 | JPEG/WebP yes |
+| 8.1 | PHP 8.1.34 | ZTS | no-debug-zts-20210902 | xdebug 3.5.3 | JPEG/WebP yes |
+| 8.0 | PHP 8.0.30 | NTS | no-debug-non-zts-20200930 | swoole 5.1.8 | JPEG/WebP yes |
+| 7.4 | PHP 7.4.33 | ZTS | no-debug-zts-20190902 | xdebug 3.1.6 | JPEG/WebP yes |
+
+具体到本次改动的关键点：
+
+- 8.6：`--sapi cli,fpm,embed` → configure 里有 `--enable-cli` / `--enable-fpm` /
+  `--enable-embed`，`lib/libphp.so` 的 RPATH 是 `$ORIGIN/phprt`、ldd 无缺失；
+  `state.sections.sapi = cli,embed,fpm`
+- 8.5：`--sapi 'cli,fpm=user:www-data,group:www-data'` → configure 里两个 fpm 参数都在，
+  `state.sections.sapi.fpm.user = www-data`，`php-fpm -v` 可执行
+- 8.1 / 7.4：`--thread-safety zts` → `PHP_ZTS=1`，扩展目录带 `-zts-`；
+  8.x 是 `--enable-zts`，7.4 是 `--enable-maintainer-zts`
+- 8.1：`--dep openssl=3.0`（bundle 默认 3.5）→ `state.deps.openssl.line = 3.0`、
+  `state.bindings.openssl = 3.0`，构建用的是 openssl-3.0.22
+- 所有系列：`remove` 后 `.so`、`extension_loaded`、`state.components.<扩展>` 都清掉；
+  再 `add` 后版本仍是 recipe 记录的值；`add gd=feature:[jpeg,webp]` 后
+  `gd_info()` 两项都是 yes、state 里 features 是 `["jpeg", "webp"]`
+- 结尾再 `install` 全部报「方案与本次一致」，state 仍保留扩展和 gd，入口可用
+
+负例（`plan`，不构建）5 条全过：embed 缺 cli、未知 sapi、php 没有 modules 段、
+未知线程模型、未知 sapi 配置项。
+
+## 没测什么
+
+- 8.2 / 8.3 / 8.4：按既定测试顺序只在怀疑系列边界时补测，这次未跑。
+- zts 与 fpm / embed 的组合、7.4 的 cgi：只测了表里的组合。
+- 扩展 `mode:static` 的 add / remove（会触发 PHP 重编）；这次统一用 shared，
+  静态路径靠 `tests/local-ci.sh` 和 Rust 单测覆盖。
+- `--modules` 的 nginx 端到端：本次改动只在 Rust 单测和之前的手工实测里验证。
+- 组件侧 `domain.thread_safety`：还没实现。
+
+## 复用
+
+- 整体重跑：直接执行 `test.sh`（新临时根，成功后自动删）。
+- 只跑部分：`SERIES="8.6 8.1" tests/.../test.sh`。
+- 在已有根上续跑（调脚本时）：`REUSE=1 ROOT=/home/z/phprt-mv-ci tests/.../test.sh`；
+  注意同一系列会重走整条链路，`add` 已选中的组件会报错，需要先清掉该系列。
