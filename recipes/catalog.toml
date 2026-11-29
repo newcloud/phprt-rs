@@ -113,6 +113,15 @@
 [libultrahdr]
 "2.0" = [ { version = "2.0.2", url = "https://github.com/google/libultrahdr/archive/refs/tags/v2.0.2.tar.gz", sha256 = "aa8d193bb887c348c419780511dd03b374f4e07af8812b6d3f80c8537cf1ef2c" } ]
 
+# ICU 的 GitHub release tag 和资产名不是同一套命名：
+#   79.1 -> tag release-79.1，资产 icu4c-79.1-sources.tgz（点号）
+#   77.1 -> tag release-77-1，资产 icu4c-77_1-src.tgz（连字符 + 下划线）
+# 这里只收点号形式的两条线（78.3 / 79.1）；77.1 的命名没法被
+# recipes/upstream/icu.star 的版本正则规范化，等有老系列需求时再处理。
+[icu]
+"78.3" = [ { version = "78.3", url = "https://github.com/unicode-org/icu/releases/download/release-78.3/icu4c-78.3-sources.tgz", sha256 = "3a2e7a47604ba702f345878308e6fefeca612ee895cf4a5f222e7955fabfe0c0" } ]
+"79.1" = [ { version = "79.1", url = "https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz", sha256 = "06fa63ecb521048f8082f12ad988f6b678d90cbd88aafce24cbc94902b191d99" } ]
+
 # 构建期工具：phpize 需要 autoconf。GNU FTP 直连，不套 GitHub 镜像。
 # 工具按 catalog 的每条线各成一个可选版本；旧版本留在文件里，供节点收窄到
 # 旧版或 --lock 复现。当前默认取满足区间的最高版本（2.72）。

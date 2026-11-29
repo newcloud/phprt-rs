@@ -1,6 +1,6 @@
 # PHP 扩展补充方案：逐项开发
 
-状态：方案，未实现。第一项 `intl` 待确认后开发；其余扩展只做初步分析，不表示已排期。
+状态：第一项 `intl` 已实现（PHP 8.6 + ICU，static / shared 实测通过）；其余扩展只做初步分析，不表示已排期。
 
 这份文档回答两件事：
 
@@ -389,11 +389,12 @@ PKG_CHECK_MODULES([ICU], [icu-uc >= 57.1 icu-i18n])
 - 只额外依赖 `date` 扩展（`PHP_ADD_EXTENSION_DEP(intl, date)`），date 已在基础
   构建里。
 
-产品当前没有 `--enable-intl`，也没有把 `intl` 放进 `BUILTIN_DISABLE`。
+产品现在把 `intl` 放进 `BUILTIN_DISABLE`（`--disable-intl`）；选中 static 时
+跳过这个关闭参数，改用组件 recipe 的 `--enable-intl`。
 
 ### 5.2 ICU 版本与来源
 
-选择 ICU 79.1（2026-10-22 发布，当前稳定版）：
+8.6 默认选择 ICU 79.1（2026-10-22 发布，当前稳定版）：
 
 ```text
 https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
@@ -407,6 +408,12 @@ sha256 = 06fa63ecb521048f8082f12ad988f6b678d90cbd88aafce24cbc94902b191d99
 - ICU 79.1 满足 PHP 要求的 `icu-uc >= 57.1`。
 - 不用 ICU 的 binary release（`Fedora_Linux...tgz`），源码构建才能进 phprt 的
   依赖树和 rpath。
+- 同时保留 78.3 作为替代线（`release-78.3` / `icu4c-78.3-sources.tgz`），
+  用来实测 `--dep icu=78.3` 真的换线；78.3 和 79.1 都满足 `icu-uc >= 74`，
+  intl 都走 C++17。
+- 77.1 不作为 catalog 线：它的 tag 是 `release-77-1`、资产名是
+  `icu4c-77_1-src.tgz`，版本号里带连字符或下划线，`recipes/upstream/icu.star`
+  的版本正则没法规范化成 `77.1`；等有老系列需求时再单独处理。
 
 ### 5.3 ICU 构建事实
 
@@ -419,8 +426,9 @@ icu/
     ...
 ```
 
-**顶层没有 `configure`**，必须在 `icu/source` 里构建。这是本轮第一个需要记录的限制：
-现有 `dep` 没有 `source_path` / `workdir` 字段，依赖默认在解压根目录执行命令。
+**顶层没有 `configure`**，构建目录在 `source/`。解压器会把压缩包唯一的顶层目录
+（`icu/`）提上来，所以 `unpack` 就是源码根，`source/` 在它下面；第一版在
+recipe 里用 `cd source`，不扩核心的 `source_path` 字段。
 
 Fedora `icu.spec` 的关键做法：
 
@@ -460,11 +468,12 @@ lib/libicutu.so
 ```
 
 PHP 只需要 `icu-uc` 和 `icu-i18n`；`icuio` / `icutu` 是 ICU 自身构建产物，保留不影响。
-具体 `.so` 文件名和符号链接在实测时确认，artifact 以实际安装结果为准。
+实际安装的 `.so` 文件名和符号链接见 `recipes/dep/icu.star` 的 `artifacts`。
 
 ### 5.4 dep recipe 形态
 
-因为 dep 不支持源码子目录，第一版用 shell 进入 `icu/source`：
+已落地为 `recipes/dep/icu.star`。因为 dep 不支持源码子目录，第一版用 shell 进入
+`source/`：
 
 ```python
 def target(ctx):
@@ -477,30 +486,29 @@ def target(ctx):
         needs = [],
         configure = [
             "sh", "-c",
-            "cd icu/source && exec ./configure "
-            "--prefix={prefix} "
-            "--with-data-packaging=library "
-            "--disable-samples "
+            "cd source && exec ./configure " +
+            "--prefix={prefix} " +
+            "--with-data-packaging=library " +
+            "--disable-samples " +
             "--disable-tests",
         ],
         make = [
-            "cd icu/source && make",
-            "cd icu/source && make install",
+            "cd source && make",
+            "cd source && make install",
         ],
         artifacts = [
             "lib/libicuuc.so",
             "lib/libicui18n.so",
             "lib/libicudata.so",
         ],
-        desc = "ICU 库，供 PHP intl 扩展链接",
+        desc = "ICU 库，供 PHP intl 扩展链接；数据打进 libicudata.so",
     )
 ```
 
-需要实测确认：
+已确认：
 
 - `{prefix}` 在 `sh -c` 字符串里能正确展开；
-- `cd icu/source && make` 能吃到 phprt 注入的 `MAKEFLAGS=-jN`；
-- 安装后的 `.so` 符号链接名与 artifact 一致；
+- `cd source && make` 能吃到 phprt 注入的 `MAKEFLAGS=-jN`；
 - 构建签名包含 `configure` / `make` 的完整命令。
 
 如果后续还有依赖需要子目录构建，再考虑给 `dep` 增加统一的 `source_path` 字段；
@@ -508,11 +516,13 @@ def target(ctx):
 
 ### 5.5 component recipe 形态
 
+已落地为 `recipes/components/php/intl.star`：
+
 ```python
 # icu 和扩展不同名，用 PRODUCT_DEP_LINES。
-# 8.6 默认 79.1；77.1 作为替代线一起保留，用来验证 --dep 选线和版本边界。
+# 8.6 默认 79.1；78.3 作为替代线一起保留，用来验证 --dep 选线。
 PRODUCT_DEP_LINES = {
-    "8.6": {"icu": ["77.1", "79.1"]},
+    "8.6": {"icu": ["78.3", "79.1"]},
 }
 
 
@@ -533,13 +543,14 @@ def target(ctx):
         sha256 = "" if builtin else self["sha256"],
         source_path = "ext/intl",
         ini = "20-intl.ini",
-        desc = "PHP intl 扩展，依赖 ICU",
+        desc = "PHP intl 扩展，依赖 ICU；支持静态编入和 shared",
     )
 ```
 
 产品、bundle、catalog 的改动：
 
-- `recipes/catalog.toml` 增加 `[icu]` 的 `"77.1"` 和 `"79.1"` 两条线；
+- `recipes/catalog.toml` 增加 `[icu]` 的 `"78.3"` 和 `"79.1"` 两条线；
+- `recipes/upstream/icu.star` 新增（git info/refs 列 tag + release 资产模板）；
 - `recipes/dep/icu.star` 新增；
 - `recipes/components/php/intl.star` 新增；
 - `recipes/products/php/8.6.star` 的 `BUILTIN_DISABLE` 增加
@@ -557,8 +568,8 @@ def target(ctx):
 
 ### 5.6 static / shared 行为
 
-- 默认 `static`：`add php@8.6 intl` 后产品 configure 追加 `--enable-intl`，
-  `intl` 编进 `bin/php`；`php -n -m` 也能看到 `intl`。
+- 默认 `static`：`add php@8.6 'intl=mode:static'` 后产品 configure 追加
+  `--enable-intl`，`intl` 编进 `bin/php`；`php -n -m` 也能看到 `intl`。
 - `shared`：`add php@8.6 'intl=mode:shared'` 时，产品 configure 使用
   `--disable-intl`，扩展走 phpize 生成 `intl.so` 和 `etc/conf.d/20-intl.ini`；
   `php -m` 有、`php -n -m` 没有。
@@ -567,41 +578,38 @@ def target(ctx):
 
 ### 5.7 一次性测试计划（intl）
 
-第一轮在 `tests/ci/history/20261129-HHMM-intl/` 下写 `note.md` 和一个临时
-`intltest.sh`；不套用固定脚本，脚本按这次实际需要写。建议覆盖：
+脚本：`tests/ci/history/20261129-1830-intl/test.sh`；记录：同目录 `note.md`。
+覆盖：
 
-1. 全新根，`install php@8.6 --component intl --dep icu=79.1`（intl 没有 feature；
-   如果有，脚本自己加 `feature:[...]`）。
-2. 静态检查：`php -m` 有 `intl`，`php -n -m` 也有（证明 static），
-   `INTL_ICU_VERSION` 是 `79.1`。
-3. 运行检查：`IntlDateFormatter`、`Collator`、`Normalizer` 各做一次真实调用
-   （中文 locale、排序、Unicode 归一化）。
-4. `remove php@8.6 intl`，确认模块消失；再
-   `add php@8.6 'intl=mode:shared'`，检查 `intl.so`、`etc/conf.d/20-intl.ini`、
-   `php -m` 有、`php -n -m` 没有，再跑一次运行检查。
-5. 依赖版本变体：用独立根 `install php@8.6 --component intl --dep icu=77.1`，
-   static 和 shared 各一次，`INTL_ICU_VERSION` 必须是 `77.1`。同一线有多个补丁时，
-   再挑一个精确旧补丁用 `--dep NAME=<版本>` 测一次。
-6. 在 `note.md` 写一句话结果、耗时、日志路径，以及没测的版本/线和可能问题
-   （例如“8.5 还没跑”“ICU 78 线没测”）。
+1. 根 A，全新安装 `php@8.6`（不选 intl）：`php -m` / `php -n -m` 都没有 intl，
+   产品 configure 是 `--disable-intl`。
+2. `add php@8.6 'intl=mode:static'`：没有 `intl.so` / `20-intl.ini`，
+   `php -m` 和 `php -n -m` 都有 intl，configure 有 `--enable-intl`，
+   `INTL_ICU_VERSION` 是 `79.1`，`ldd bin/php` 链到 `libicuuc` / `libicui18n`，
+   `lib/phprt` 里有 `libicudata.so`。
+3. 运行检查：`IntlDateFormatter`（zh_CN）、`Collator` 中文排序、
+   `Normalizer` 归一化。
+4. `remove php@8.6 intl`：模块和 state 都清掉，configure 回到 `--disable-intl`。
+5. `add php@8.6 'intl=mode:shared'`：`intl.so` + `20-intl.ini`，`php -m` 有、
+   `php -n -m` 没有，`ldd intl.so` 无缺失，再跑一次运行检查。
+6. 根 B，`install php@8.6 'intl=mode:shared' --dep icu=78.3`：shared 检查通过，
+   `state.bindings.icu` 和 `state.deps.icu.line` 都是 `78.3`，
+   `INTL_ICU_VERSION` 是 `78.3`。
+7. 根 B，`remove` 后 `add 'intl=mode:static'`：static 检查通过，ICU 仍是 `78.3`。
 
-8.5 / 8.1 / 8.0 / 7.4 在 recipe 扩到这些系列后再跑，测哪些、测几个组合由当时判断；
-老系列选该系列当时的 ICU 线，不直接复用 79.1。catalog 里对应线保留多个候选时，
-用 `--dep` 逐个验证。
-
-static 和 shared 分两次构建，耗时会明显长于现有脚本；默认成功删根，失败保留日志。
-脚本和 note 只作为下次参考，不进 `cargo test` 和 GitHub Actions。
+同一线只有一个补丁，没有做“精确旧补丁”的 `--dep NAME=<版本>` 测试；
+8.5 / 8.1 / 8.0 / 7.4 还没选 ICU 线，本轮没跑。
 
 ### 5.8 风险与待实测
 
 | 风险 | 处理 |
 | --- | --- |
 | ICU 79.1 在 PHP 8.6 上编译失败 | 先单独编 ICU，再编 intl；失败时查 `PHP_SETUP_ICU` 和 ICU 头文件 |
-| 宿主 ICU 77.1 被误用 | 确认 `PKG_CONFIG_PATH` 中依赖前缀优先；`php -i` 的 `ICU version` 必须是 79.1 |
+| 宿主 ICU 77.1 被误用 | 构建环境把依赖前缀放在 `PKG_CONFIG_PATH` 最前；`INTL_ICU_VERSION` 必须等于选中的线 |
 | 数据打包方式不对 | 固定 `--with-data-packaging=library`；运行时检查 `IntlDateFormatter` 不报数据缺失 |
 | 静态 intl 链接失败 | `PHP_REQUIRE_CXX` 应加 `-lstdc++`；检查 `php -n -m` 和 `ldd bin/php` |
 | `.so` 符号链接名不稳定 | 以实际安装结果调整 artifact；必要时用 `lib/libicuuc.so.79` |
-| 构建时间长 | ICU + PHP 两次构建；CI 用临时根，失败保留现场 |
+| 构建时间长 | ICU + PHP 两次构建；一次性脚本用两个临时根，失败保留日志 |
 | shared 的 ini 写错 | intl 是普通扩展，用 `extension=intl.so`，不要用 `zend_extension` |
 
 ### 5.9 验收命令
@@ -611,9 +619,9 @@ cargo fmt --all
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-cargo run -- plan php@8.6
+cargo run -- plan php@8.6 --component 'intl=mode:static' --dep icu=79.1
 cargo run -- audit php@8.6
-tests/ci/history/<时间>-intl/intltest.sh   # 这次的一次性脚本，不是固定入口
+tests/ci/history/20261129-1830-intl/test.sh   # 这次的一次性脚本，不是固定入口
 ```
 
 ## 6. 后续扩展初步分析
@@ -674,7 +682,7 @@ intl
 
 ## 8. 已收经验
 
-初始观察（尚未经过 intl 实跑验证）：
+初始观察（intl 实跑前的判断，现有结论见 8.1）：
 
 - `ldap` 是 PHP 内置扩展，不是 PECL；用户清单里的分类需要纠正。
 - `bcmath`、`exif`、`opcache` 已经存在，不需要“新增才能用”；是否改成组件是独立决定。
@@ -696,16 +704,46 @@ intl
 - 测试脚本是实验工具，不是正式 CI：允许跳过、允许硬编码、允许只跑一个组合；稳定后
   再把 8.6 的最小场景收敛成 `tests/local-ci.sh` 或固定回归。
 
+### 8.1 intl 实跑记录
+
+```text
+扩展：intl（PHP 内置，依赖 ICU）
+现象：
+  - ICU 源码包顶层目录 icu/ 会被解压器提上来，构建目录实际是 source/，
+    不是 icu/source；
+  - ICU 77.1 的 release tag / 资产名用连字符和下划线，upstream 版本正则
+    无法规范化成 77.1；
+  - starlark 不支持相邻字符串自动拼接，多行 configure 命令要用 + 连接；
+  - 静态 intl 让 php-fpm 直接链到 ICU，但 php-fpm 原来没有安装树内的 rpath，
+    RUNPATH 里的绝对依赖目录只覆盖直接依赖，ICU 的传递依赖 libicudata 找不到。
+根因：
+  - 解压器统一把唯一顶层目录提上来，dep 的 cwd 就是源码根；
+  - ICU 在 78 前后换过 tag/资产命名规则；
+  - recipe 用的是 starlark，不是 Python。
+新约束：
+  - 需要子目录构建的 dep，在 recipe 里 cd 子目录时要按“提上来之后的”路径写；
+  - catalog 只收 upstream 契约能规范化的 ICU 线（当前是 78.3 / 79.1）；
+  - 多行命令用字符串 + 拼接；
+  - PHP 的 fpm 产物也要按安装树的 lib/phprt 设 rpath（profile 的 `sbin/*`），
+    不能依赖 configure 写死的绝对依赖目录，否则传递依赖在 verify / 搬树后失效。
+落点：
+  - recipes/dep/icu.star、recipes/components/php/intl.star、
+    recipes/upstream/icu.star、recipes/catalog.toml、bundles/php/8.6.toml、
+    products/php/8.6.star、products/php/_profile.star（sbin/* rpath）；
+  - docs/BUILD.md、docs/PRODUCT.md 同步 rpath 表；
+  - 测试：tests/ci/history/20261129-1830-intl/。
+```
+
 ## 9. 待确认
 
-1. `intl` recipe 第一版只声明 PHP 8.6（默认 ICU 79.1），测试按 8.6 → 8.5 → 8.1
-   → 8.0 → 7.4 的顺序推进；扩到老系列时再选该系列当时的 ICU 线，不直接复用 79.1。
-   这样安排可以吗？
-2. `intl` 默认用 `static`（与内置扩展一致）还是 `shared`（少改产品二进制）？
+1. 已定：`intl` 第一版只声明 PHP 8.6，默认 ICU 79.1；78.3 作为替代线。
+   测试按 8.6 跑完，8.5 → 7.4 在扩系列时再选各自的 ICU 线。
+2. 已定：`intl` 默认 `static`，和内置扩展一致；shared 用
+   `intl=mode:shared` 显式选择。
 3. `bcmath` / `exif` / `opcache` 是否要改成可管理的组件？
    - 改成组件可以支持 `remove` / `--disable-default-component`，但会改动现有默认行为；
    - 不改则保持现状，文档只记录“已存在”。
 4. `ldap` 第一版是否包含 `--with-ldap-sasl`（需要额外构建 Cyrus SASL）？
-5. 依赖源码子目录：接受 intl 在 recipe 里 `cd icu/source`，还是给 `dep` 增加统一的
-   `source_path` 字段？
+5. 已定：intl 第一版在 recipe 里 `cd source`，不给 `dep` 增加 `source_path`；
+   等出现第二个子目录构建的依赖再统一。
 6. 后续顺序是否按 §6 的建议执行？

@@ -49,6 +49,20 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 
 8.6 bundle 的顶层扩展默认线目前只有 `ssh2 = "1.6"`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出必失败的计划。
 
+### 3.1 内置扩展 intl（ICU）
+
+`intl` 是 PHP 内置扩展，外部依赖 ICU。8.6 已加入组件和依赖：
+
+- `recipes/components/php/intl.star`、`recipes/dep/icu.star`、
+  `recipes/upstream/icu.star`；
+- bundle 的 `[deps]` 默认 ICU `79.1`，catalog 同时保留 `78.3` 替代线；
+- 8.6 的 `BUILTIN_DISABLE` 增加 `--disable-intl`，未选中或 shared 时关闭，
+  static 选中时改用组件的 `--enable-intl`；
+- 默认 `static`：`add php@8.6 'intl=mode:static'` 编进 `bin/php`；shared 生成
+  `intl.so` 和 `etc/conf.d/20-intl.ini`；
+- 实测 static / shared、remove → add、ICU `79.1` / `78.3` 都通过，脚本见
+  `tests/ci/history/20261129-1830-intl/`。
+
 ## 4. 本轮变更
 
 - `crates/upstream/src/version.rs`：预发布后缀排在正式版之前，补丁字母保持不变；单测覆盖 `8.6.0RC3 < 8.6.0`。
