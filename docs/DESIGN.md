@@ -388,6 +388,8 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 | [plan/STATIC-LTO.md](plan/STATIC-LTO.md) | 依赖静态链接与 LTO：dep 的 modes / lto、全局开关、nginx 参数合成、切换清理 |
 | [plan/SWOOLE.md](plan/SWOOLE.md) | Swoole 各版本线的开关盘点、sockets / sqlite / brotli / zstd feature 与 bundle preset 的改造方案、验收 |
 | [plan/PHP-EXTENSIONS.md](plan/PHP-EXTENSIONS.md) | PHP 扩展逐项补全方案：intl / gmp / pgsql / ldap / PECL 等的依赖、风险、验收与经验回写规则 |
+| [plan/THREAD-SAFETY.md](plan/THREAD-SAFETY.md) | PHP ZTS/NTs 线程安全支持：CLI 参数、产品/组件 recipe 声明、solver 约束、state 记录、embed target、add 约束 |
+| [plan/DOMAIN-BUILD-SEPARATION.md](plan/DOMAIN-BUILD-SEPARATION.md) | 分层：通用层与领域（专用）层的边界；领域层承载 build / 运行时 / 配置 / 镜像等产品专属行为，按能力拆、不按产品拆；先抽 `target` 再套 ZTS 的 Spike 计划 |
 
 ### 14.3 记录
 
