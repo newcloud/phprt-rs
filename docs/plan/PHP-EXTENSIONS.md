@@ -588,8 +588,8 @@ def target(ctx):
 - 7.4 / 8.0 / 8.1：复用早先编好的树（`/home/z/phprt-mv-ci`，不再 install）
   做 shared + `ext/intl/tests`；7.4 / 8.0 各有 10 / 9 个用例因 CLDR 42 的
   日期格式变化失败，构建和运行时正常；
-- 8.2 / 8.3 / 8.4：只过 plan（配置、选线、flag 全对），没有现成树，
-  按“不 install”的约定不做构建；等有树时用同一个脚本补实跑。
+- 8.2 / 8.3 / 8.4：用 `install php@<系列> 'intl=mode:shared' --dep icu=77.1`
+  在 `.phprt` 建最小树（PHP + ICU + intl），shared + `ext/intl/tests` 实跑。
 
 ### 5.6 static / shared 行为
 
@@ -617,9 +617,9 @@ def target(ctx):
 的部分。static 的 add/remove 不在这里跑：记到同目录 `static-todo.md`，等一次
 开发多个 static 扩展时合并成一次 PHP 构建再测。
 
-2026-11-29 的实际覆盖：8.5（ICU 77.1）和 8.6（ICU 79.1）有树，做了 shared +
-`ext/intl/tests`；7.4 / 8.0 / 8.1 / 8.2 / 8.3 / 8.4 只过 plan。
-8.6 的 static / shared（78.3 / 79.1）和 remove 另有一次完整验收，见同目录记录。
+2026-11-29 的实际覆盖：7.4 ~ 8.6 全部做了 shared + `ext/intl/tests` + remove；
+8.5 / 8.6 用已有树，8.2 ~ 8.4 建最小树，7.4 / 8.0 / 8.1 复用早先编好的树。
+8.6 的 static / shared（78.3 / 79.1）另有一次完整验收，见同目录记录。
 
 ### 5.8 风险与待实测
 

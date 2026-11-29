@@ -208,22 +208,23 @@ for v in "${SERIES[@]}"; do
     [ -n "$src" ] || fail "$v 找不到 php-$full 的 run-tests.php"
 
     log="$STATUS/$v.phpt.log"
-    test_args=()
+    run_opts=(-q -j"$JOBS" -p "$tree/bin/php")
     max_fail=0
     if [ "$v" = "7.4" ]; then
       # 7.4 的 .phpt 没有 --EXTENSIONS--，要手动加载；树里的 xdebug ini 会刷
       # 一条配置警告，所以测试 php 用 -n。
       ext_root="$(compgen -G "$tree/lib/php/extensions/*" | head -1)"
-      test_args=(-n -d "extension_dir=$ext_root" -d extension=intl.so)
+      run_opts+=(-n -d "extension_dir=$ext_root" -d extension=intl.so)
       max_fail=10
     fi
-    # 8.0 的 .phpt 也没有 --EXTENSIONS--，靠树里的 20-intl.ini 加载。
+    # 其他系列不加 run-tests 的 -n：树里的 20-intl.ini 负责加载 intl。
+    # 8.3 / 8.4 的 gh17469.phpt 没有 --EXTENSIONS--，用 -n 会找不到 UConverter。
     # 7.4 的 10 个、8.0 的 9 个失败都是 CLDR 42 之后的格式变化
     # （AM/PM 前的窄空格、日期 pattern 的 "at"），不是构建错误。
     [ "$v" = "8.0" ] && max_fail=9
     ( cd "$STATUS" && NO_INTERACTION=1 TEST_PHP_EXECUTABLE="$tree/bin/php" \
-        "$tree/bin/php" -n "$src/run-tests.php" -q -n -j"$JOBS" \
-        -p "$tree/bin/php" "${test_args[@]}" "$src/ext/intl/tests" ) >"$log" 2>&1
+        "$tree/bin/php" -n "$src/run-tests.php" "${run_opts[@]}" \
+        "$src/ext/intl/tests" ) >"$log" 2>&1
     summary="$(grep -E '^Tests (passed|failed|skipped)' "$log" | tr '\n' ' ')"
     echo "   $summary"
     failed_n="$(sed -n 's/^Tests failed *: *\([0-9]*\).*/\1/p' "$log" | head -1)"

@@ -28,9 +28,9 @@
 | 7.4 | ✓ | ✓（ICU 73.2） | 408 passed / 10 failed / 96 skipped | ✓ | 复用已有树（ZTS） |
 | 8.0 | ✓ | ✓（ICU 73.2） | 376 passed / 9 failed / 95 skipped | ✓ | 复用已有树（ZTS） |
 | 8.1 | ✓ | ✓（ICU 77.1） | 393 passed / 108 skipped / 0 failed | ✓ | 复用已有树（ZTS） |
-| 8.2 | ✓ | — | — | — | 没有树 |
-| 8.3 | ✓ | — | — | — | 没有树 |
-| 8.4 | ✓ | — | — | — | 没有树 |
+| 8.2 | ✓ | ✓（ICU 77.1） | 404 passed / 0 failed / 112 skipped | ✓ | install 最小树（只含 intl） |
+| 8.3 | ✓ | ✓（ICU 77.1） | 424 passed / 0 failed / 112 skipped | ✓ | install 最小树（只含 intl） |
+| 8.4 | ✓ | ✓（ICU 77.1） | 460 passed / 0 failed / 112 skipped | ✓ | install 最小树（只含 intl） |
 | 8.5 | ✓ | ✓（ICU 77.1） | 461 passed / 48 skipped / 0 failed | ✓ | 真跑（`.phprt`） |
 | 8.6 | ✓ | ✓（ICU 79.1） | 506 passed / 49 skipped / 0 failed | ✓ | 真跑（`.phprt`） |
 
@@ -71,15 +71,20 @@ intl 组件。这三棵树的 phprt 构建签名是旧的，第一次 `add` 会�
 7.4  Tests passed: 408, failed: 10, skipped: 96      ICU 73.2
 8.0  Tests passed: 376, failed:  9, skipped: 95      ICU 73.2
 8.1  Tests passed: 393, failed:  0, skipped: 108     ICU 77.1
+8.2  Tests passed: 404, failed:  0, skipped: 112     ICU 77.1
+8.3  Tests passed: 424, failed:  0, skipped: 112     ICU 77.1
+8.4  Tests passed: 460, failed:  0, skipped: 112     ICU 77.1
 8.5  Tests passed: 461, failed:  0, skipped: 48      ICU 77.1
 8.6  Tests passed: 506, failed:  0, skipped: 49      ICU 79.1
 ```
 
-- 8.5 / 8.6 是 NTS，在 `phprtv3/.phprt`；7.4 / 8.0 / 8.1 是 ZTS，复用
-  `/home/z/phprt-mv-ci/.phprt` 里早先编好的树；
+- 8.2 / 8.3 / 8.4 用 `install php@<系列> 'intl=mode:shared' --dep icu=77.1`
+  在 `phprtv3/.phprt` 建了最小树（PHP + ICU + intl，不含默认组件）；
+- 8.5 / 8.6 是 NTS，也在 `phprtv3/.phprt`；7.4 / 8.0 / 8.1 是 ZTS，复用
+  `/home/z/phprt-mv-ci/.phprt` 里早先编好的树，不再 install；
 - 7.4 / 8.0 的失败全部是 CLDR 42 之后的格式变化（见下），构建、加载、运行时都正常；
-- 8.2 / 8.3 / 8.4 只过了 plan：`.phprt` 和复用目录里都没有它们的 PHP 树，
-  按约定不 install。
+- 8.3 / 8.4 的 `gh17469.phpt` 没有 `--EXTENSIONS--`，测试时不能用 run-tests 的
+  `-n`，否则 `UConverter` 找不到；改用树里的 `20-intl.ini` 后 0 失败。
 
 ## 踩到的坑
 
@@ -96,6 +101,9 @@ intl 组件。这三棵树的 phprt 构建签名是旧的，第一次 `add` 会�
    这是一次性的，不是 add/remove 本身的开销。
 5. 解压目录走 `phprt.toml` 的 `local_build_dir`（`/home/z/testphp/build`），
    换测试根不再重新解压；ICU 77.1 / 79.1 各编一次后可复用。
+6. **run-tests 的 `-n` 只给 7.4**：它让被测 php 不读 php.ini。8.3 / 8.4 的
+   `gh17469.phpt` 没有 `--EXTENSIONS--`，加 `-n` 后找不到 `UConverter`，
+   单条用例失败；其他系列靠树里的 `20-intl.ini` 加载即可。
 
 ## 续跑
 
