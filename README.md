@@ -79,19 +79,20 @@ phprt install nginx@1.29
 PHP 8.6 用 8.6.0 构建。nginx 不生成入口，直接用安装树里的二进制。
 
 FrankenPHP 不单独编译 PHP，它链接一棵已经装好的 PHP 树；这棵树必须带 `embed`
-（`lib/libphp.so`）并且是 ZTS。上面默认装的 `phprt install php@8.5` 是 NTS + cli，
-不能直接用，已经装过的话按新目标重装一次（旧树改名备份）：
+（`lib/libphp.so`）并且是 ZTS。默认安装是 NTS，不能直接用；按新目标重装一次
+（旧树改名备份）：
 
 ```bash
-# 1. PHP 8.5 换成 embed + ZTS；全新项目可以去掉 --force
-phprt install php@8.5 --configure=--disable-zend-signals \
+# 1. PHP 8.6 换成 embed + ZTS；全新项目可以去掉 --force
+phprt install php@8.6 --configure=--disable-zend-signals \
   --sapi 'cli,embed' --thread-safety 'zts' --force
 
 # 2. 编译 FrankenPHP，并指向这棵 PHP 树；go / xcaddy 由 phprt 按需准备
-phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+phprt install frankenphp@1.14 --php-path=./.phprt/php-8.6.0
 
-# 3. 验证
+# 3. 验证版本和内嵌 PHP 的模块
 ./.phprt/frankenphp-1.14.0/bin/frankenphp version
+./.phprt/frankenphp-1.14.0/bin/frankenphp php-cli -m
 ```
 
 `--configure=--disable-zend-signals` 是 FrankenPHP 文档推荐的 PHP 构建开关。
