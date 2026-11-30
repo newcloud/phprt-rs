@@ -30,6 +30,8 @@ pub struct Options<'a> {
     pub backup: bool,
     /// 构建环境：host 或 oci:<digest>。进签名，换环境必须重编。
     pub build: &'a str,
+    /// `phprt.toml` 的 goproxy；Some 时在执行期覆盖子进程的 `GOPROXY`，不进签名。
+    pub goproxy: Option<&'a str>,
 }
 
 pub fn run(
@@ -44,7 +46,7 @@ pub fn run(
     let product = reg.product_any()?;
     let tree_path = crate::layout::tree_path(&root, &product.name, &product.version);
     let tree = tree_path.display().to_string();
-    let product_build = root.join(layout::build_dir_of(product));
+    let product_build = root.join(layout::build_dir_of(product, product));
     let parallel = opts.parallel;
     let host = HostEnv::from_process();
     let sccache = Sccache::from_process(product)?;
@@ -105,10 +107,21 @@ pub fn run(
                 &tool_prefixes,
             )
         };
-        let node_ctx = ctx(&tree, &work, &prefix);
+        if target.kind != Kind::Tool {
+            let bins = crate::domain::for_product(product)?.input_bins(product);
+            prepend_input_bins(&mut env, &bins);
+        }
+        let node_ctx = ctx(&tree, &root, &work, &prefix, product);
         if !matches!(target.kind, Kind::Dep | Kind::Tool) {
             env.extend(profile_env(
                 product,
+                target,
+                &node_ctx,
+                opts.tools.tools_of(&target.id()),
+            )?);
+        }
+        if target.kind == Kind::Tool {
+            env.extend(tool_env(
                 target,
                 &node_ctx,
                 opts.tools.tools_of(&target.id()),
@@ -291,6 +304,17 @@ pub fn run(
         if let Some(sccache) = &sccache {
             sccache.apply(&mut env);
         }
+        // Go 模块代理只影响这次执行，不进签名；disable 时保持宿主 go 的配置。
+        if let Some(value) = opts.goproxy {
+            env.insert("GOPROXY".to_owned(), value.to_owned());
+        }
+
+        // 没有源码包的节点：产品（如 FrankenPHP 由 xcaddy 取源码）或工具
+        // （`go install` 那类）只需要一个空的工作目录。
+        if target.url.is_empty() && matches!(target.kind, Kind::Product | Kind::Tool) {
+            fs::create_dir_all(&work)
+                .with_context(|| format!("建不了构建目录 {}", work.display()))?;
+        }
 
         steps.push(Step {
             tag: format!(
@@ -459,11 +483,13 @@ fn component_facts(
     Ok(out)
 }
 
-fn ctx<'a>(tree: &'a str, build: &Path, prefix: &Path) -> Ctx<'a> {
+fn ctx<'a>(tree: &'a str, root: &Path, build: &Path, prefix: &Path, product: &Target) -> Ctx<'a> {
     Ctx {
         tree,
         build: build.display().to_string(),
+        build_root: root.join(layout::build_dir_name()).display().to_string(),
         prefix: prefix.display().to_string(),
+        inputs: product.inputs.clone(),
     }
 }
 
@@ -490,13 +516,15 @@ fn folded_prepare_commands(
         if component.source == "bundled" || component.prepare.is_empty() {
             continue;
         }
-        let source = root.join(layout::build_dir_of(component));
+        let source = root.join(layout::build_dir_of(product, component));
         let source_display = source.display().to_string();
         let prefix_display = prefix.display().to_string();
         let ctx = Ctx {
             tree,
             build: source_display.clone(),
+            build_root: root.join(layout::build_dir_name()).display().to_string(),
             prefix: prefix_display,
+            inputs: product.inputs.clone(),
         };
         for line in &component.prepare {
             let line = render::expand(line, &ctx, reg)?;
@@ -511,14 +539,7 @@ fn folded_prepare_commands(
 }
 
 fn shell_quote(value: &str) -> String {
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@+".contains(c))
-    {
-        return value.to_owned();
-    }
-    format!("'{}'", value.replace('\'', "'\\''"))
+    render::shell_quote(value)
 }
 
 /// standalone 组件的命令序列：先组件自己的 prepare，再 profile mode 的 steps。
@@ -708,10 +729,13 @@ fn tool_signature(
     if build != "host" {
         out.push_str(&format!("build={build}\n"));
     }
-    out.push_str(&format!(
-        "compiler={} {} triple={}\n",
-        compiler.cc, compiler.gcc, compiler.triple
-    ));
+    // 预编译包和宿主编译器无关：不看编译器，也没有 configure / make 的环境。
+    if !target.prebuilt {
+        out.push_str(&format!(
+            "compiler={} {} triple={}\n",
+            compiler.cc, compiler.gcc, compiler.triple
+        ));
+    }
     for cmd in commands {
         match cmd {
             Cmd::Program { program, args } => {
@@ -723,9 +747,11 @@ fn tool_signature(
             Cmd::Shell(line) => out.push_str(&format!("command={line}\n")),
         }
     }
-    // 白名单：只放编译相关；库路径和宿主值不进工具签名。
-    for key in ["CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS"] {
-        if let Some(value) = env.get(key) {
+    // 白名单：只放编译相关和 Go 工具链参数；库路径和宿主值不进工具签名。
+    for (key, value) in env {
+        if ["CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS"].contains(&key.as_str())
+            || key.starts_with("GO")
+        {
             out.push_str(&format!("env={key}={value}\n"));
         }
     }
@@ -841,11 +867,15 @@ fn work_dir(
 ) -> PathBuf {
     let _ = mode;
     match (target.kind, target.source.as_str(), strategy) {
-        (Kind::Component, "bundled", Some(Strategy::Standalone)) => root
-            .join(crate::layout::build_dir_name())
-            .join(&target.name)
-            .join(format!("{}-{}", product.name, product.version)),
-        _ => root.join(layout::build_dir_of(target)),
+        (Kind::Component, "bundled", Some(Strategy::Standalone)) => {
+            root.join(layout::component_build_dir(product, &target.name))
+        }
+        // 预编译包直接解压到安装前缀；没有源码包的工具（`go install` 那类）也在
+        // 前缀里执行安装命令，两者都不需要单独的源码目录。
+        (Kind::Tool, _, _) if target.prebuilt || target.url.is_empty() => {
+            layout::tool_prefix(&layout::tools_dir(root), &target.name, &target.version)
+        }
+        _ => root.join(layout::build_dir_of(product, target)),
     }
 }
 
@@ -913,6 +943,20 @@ fn walk_dep(
             }
         }
     }
+}
+
+/// 把产品输入里的 bin 目录前置到 PATH（排在安装树 bin 和工具 bin 之前）。
+fn prepend_input_bins(env: &mut BTreeMap<String, String>, bins: &[String]) {
+    if bins.is_empty() {
+        return;
+    }
+    let current = env.get("PATH").cloned().unwrap_or_default();
+    let mut path = bins.join(":");
+    if !current.is_empty() {
+        path.push(':');
+        path.push_str(&current);
+    }
+    env.insert("PATH".to_owned(), path);
 }
 
 fn build_env(
@@ -1106,8 +1150,32 @@ fn profile_env(
     tools: &[crate::tools::ResolvedTool],
 ) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
+    // profile.tools 也是这个节点的工具要求，`{tool:NAME}` 要认它们。
+    let allowed: Vec<&crate::recipe::ToolSpec> = product
+        .profile
+        .tools
+        .iter()
+        .chain(node.tools.iter())
+        .collect();
     for (key, value) in &product.profile.env {
-        let Some(expanded) = expand_tool(value, ctx, tools, &node.tools)? else {
+        let Some(expanded) = expand_tool(value, ctx, tools, &allowed)? else {
+            continue;
+        };
+        out.insert(key.clone(), expanded);
+    }
+    Ok(out)
+}
+
+/// 工具自己的构建环境；只在构建这个工具节点时使用。
+fn tool_env(
+    target: &Target,
+    ctx: &Ctx<'_>,
+    tools: &[crate::tools::ResolvedTool],
+) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let allowed: Vec<&crate::recipe::ToolSpec> = target.tools.iter().collect();
+    for (key, value) in &target.env {
+        let Some(expanded) = expand_tool(value, ctx, tools, &allowed)? else {
             continue;
         };
         out.insert(key.clone(), expanded);
@@ -1131,9 +1199,23 @@ fn expand_tool(
     template: &str,
     ctx: &Ctx<'_>,
     tools: &[crate::tools::ResolvedTool],
-    node_tools: &[crate::recipe::ToolSpec],
+    node_tools: &[&crate::recipe::ToolSpec],
 ) -> Result<Option<String>> {
-    let mut value = template.replace("{tree}", ctx.tree);
+    let mut value = template
+        .replace("{tree}", ctx.tree)
+        .replace("{build_root}", &ctx.build_root);
+    while let Some(start) = value.find("{input:") {
+        let after = &value[start + 7..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        let name = &after[..end];
+        let path = ctx.inputs.get(name).ok_or_else(|| {
+            anyhow::anyhow!("占位符 {{input:{name}}} 没有对应输入；检查 recipe 的 profile.inputs")
+        })?;
+        let end_index = start + 7 + end + 1;
+        value.replace_range(start..end_index, path);
+    }
     while let Some(start) = value.find("{tool:") {
         let after = &value[start + 6..];
         let Some(end) = after.find('}') else {
@@ -1226,14 +1308,33 @@ fn deploy_libs(
     }
 
     for (pattern, rpath) in &product.profile.runtime.rpath {
+        let rpath = expand_input_placeholders(rpath, product)?;
         for path in glob_paths(tree, pattern) {
             if !is_elf(&path) {
                 continue;
             }
-            patchelf_rpath(&path, rpath, patchelf)?;
+            patchelf_rpath(&path, &rpath, patchelf)?;
         }
     }
     Ok(())
+}
+
+/// rpath 模板里的 `{input:NAME}`：产品输入值原样替换。
+fn expand_input_placeholders(value: &str, product: &Target) -> Result<String> {
+    let mut out = value.to_owned();
+    while let Some(start) = out.find("{input:") {
+        let after = &out[start + 7..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        let name = &after[..end];
+        let path = product.inputs.get(name).ok_or_else(|| {
+            anyhow::anyhow!("占位符 {{input:{name}}} 没有对应输入；检查 recipe 的 profile.inputs")
+        })?;
+        let end_index = start + 7 + end + 1;
+        out.replace_range(start..end_index, path);
+    }
+    Ok(out)
 }
 
 /// 产品运行时依赖：只沿 `needs` / 已启用 feature 的 `needs` 求闭包，
@@ -1518,6 +1619,7 @@ mod tests {
 
     fn blank() -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: String::new(),
             version: String::new(),
@@ -1534,6 +1636,8 @@ mod tests {
             domain: Default::default(),
             selected_sections: Default::default(),
             selected_thread_safety: String::new(),
+            extra_configure: Vec::new(),
+            inputs: Default::default(),
             product: String::new(),
             source: String::new(),
             modes: vec![],
@@ -1562,6 +1666,7 @@ mod tests {
 
     fn dep(name: &str, needs: &[&str]) -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: name.into(),
             version: "1".into(),
@@ -1573,6 +1678,7 @@ mod tests {
 
     fn bundled(name: &str, needs: &[&str], tools: &[&str]) -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Component,
             name: name.into(),
             product: "php".into(),
@@ -1598,6 +1704,7 @@ mod tests {
 
     fn external(name: &str, needs: &[&str], tools: &[&str]) -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Component,
             name: name.into(),
             product: "php".into(),
@@ -1646,6 +1753,7 @@ mod tests {
 
     fn product(components: &[&str]) -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Product,
             name: "php".into(),
             version: "8.5.12".into(),
@@ -2006,6 +2114,8 @@ mod tests {
         let ctx = Ctx {
             tree: "/tree",
             build: "/build".into(),
+            build_root: "/build".into(),
+            inputs: Default::default(),
             prefix: "/tree".into(),
         };
         let mut node = external("swoole", &[], &["autoconf"]);
@@ -2038,6 +2148,8 @@ mod tests {
         Ctx {
             tree: "/tree",
             build: "/build".into(),
+            build_root: "/build".into(),
+            inputs: Default::default(),
             prefix: "/tree".into(),
         }
     }
@@ -2139,8 +2251,8 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "cd /root/.phprt/build/brotli-module/brotli-module-1.0 && mkdir -p deps/brotli/c",
-                "cd /root/.phprt/build/brotli-module/brotli-module-1.0 && ln -sfn /root/.phprt/php-8.5.12/deps/brotli-1/include deps/brotli/c/include",
+                "cd /root/.phprt/build/build-php@8.5/brotli-module/brotli-module-1.0 && mkdir -p deps/brotli/c",
+                "cd /root/.phprt/build/build-php@8.5/brotli-module/brotli-module-1.0 && ln -sfn /root/.phprt/php-8.5.12/deps/brotli-1/include deps/brotli/c/include",
             ]
         );
     }

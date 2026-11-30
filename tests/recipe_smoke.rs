@@ -4,6 +4,7 @@
 //! 只有真正加载时才暴露；这里把 `plan` 跑一遍，让 `cargo test` 默认覆盖。
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -47,16 +48,20 @@ fn every_product_series_plans() {
     let _ = fs::remove_dir_all(&root);
     let all = product_series();
     assert!(!all.is_empty(), "recipes/bundles 下没有产品系列");
+    let php_tree = fake_php_tree(&root);
     for target in all {
-        let out = Command::new(env!("CARGO_BIN_EXE_phprt"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_phprt"));
+        command
             .arg("--root")
             .arg(&root)
             .arg("--recipes")
             .arg(recipes())
             .arg("plan")
-            .arg(&target)
-            .output()
-            .expect("启动 phprt plan");
+            .arg(&target);
+        if target.starts_with("frankenphp@") {
+            command.arg(format!("--php-path={}", php_tree.display()));
+        }
+        let out = command.output().expect("启动 phprt plan");
         assert!(
             out.status.success(),
             "{target} plan 失败：\n{}{}",
@@ -65,4 +70,22 @@ fn every_product_series_plans() {
         );
     }
     let _ = fs::remove_dir_all(&root);
+}
+
+/// 假 PHP 树：只满足 FrankenPHP 的输入校验，不参与真实构建。
+fn fake_php_tree(root: &Path) -> PathBuf {
+    let tree = root.join("fake-php");
+    fs::create_dir_all(tree.join("bin")).unwrap();
+    fs::create_dir_all(tree.join("lib")).unwrap();
+    let php_config = tree.join("bin/php-config");
+    fs::write(&php_config, "#!/bin/sh\necho 8.5.13\n").unwrap();
+    let php = tree.join("bin/php");
+    fs::write(&php, "#!/bin/sh\necho 'Thread Safety => enabled'\n").unwrap();
+    for path in [&php_config, &php] {
+        let mut mode = fs::metadata(path).unwrap().permissions();
+        mode.set_mode(0o755);
+        fs::set_permissions(path, mode).unwrap();
+    }
+    fs::write(tree.join("lib/libphp.so"), "").unwrap();
+    tree
 }

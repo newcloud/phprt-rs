@@ -229,6 +229,7 @@ pub struct Scheme {
 }
 
 impl Scheme {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         product: &str,
         series: &str,
@@ -236,6 +237,8 @@ impl Scheme {
         bindings: &BTreeMap<String, crate::bind::SlotChoice>,
         sections: &BTreeMap<String, TargetSelection>,
         thread_safety: &str,
+        configure: &[String],
+        inputs: &BTreeMap<String, String>,
         is_dep: &dyn Fn(&str) -> bool,
     ) -> Self {
         Self {
@@ -247,6 +250,8 @@ impl Scheme {
                 bindings,
                 sections,
                 thread_safety,
+                configure,
+                inputs,
                 is_dep,
             ),
         }
@@ -255,8 +260,10 @@ impl Scheme {
 
 /// 把方案渲染成一条可复制执行的 install 命令。
 ///
-/// 含：完整组件列表、mode、组件自己的 feature、依赖转授、用户钉的版本线；
-/// 不含：补丁号、解析出来的依赖线交集、feature 并集、configure 参数。
+/// 含：完整组件列表、mode、组件自己的 feature、依赖转授、用户钉的版本线、
+/// 用户附加的 configure 参数；
+/// 不含：补丁号、解析出来的依赖线交集、feature 并集、recipe 的 configure 参数。
+#[allow(clippy::too_many_arguments)]
 pub fn scheme_command(
     product: &str,
     series: &str,
@@ -264,6 +271,8 @@ pub fn scheme_command(
     bindings: &BTreeMap<String, crate::bind::SlotChoice>,
     sections: &BTreeMap<String, TargetSelection>,
     thread_safety: &str,
+    configure: &[String],
+    inputs: &BTreeMap<String, String>,
     is_dep: &dyn Fn(&str) -> bool,
 ) -> String {
     render_scheme(
@@ -274,6 +283,8 @@ pub fn scheme_command(
         bindings,
         sections,
         thread_safety,
+        configure,
+        inputs,
         None,
         is_dep,
     )
@@ -289,6 +300,8 @@ pub fn scheme_command_locked(
     bindings: &BTreeMap<String, crate::bind::SlotChoice>,
     sections: &BTreeMap<String, TargetSelection>,
     thread_safety: &str,
+    configure: &[String],
+    inputs: &BTreeMap<String, String>,
     exact: &BTreeMap<String, String>,
     is_dep: &dyn Fn(&str) -> bool,
 ) -> String {
@@ -300,6 +313,8 @@ pub fn scheme_command_locked(
         bindings,
         sections,
         thread_safety,
+        configure,
+        inputs,
         Some(exact),
         is_dep,
     )
@@ -322,6 +337,8 @@ fn render_scheme(
     bindings: &BTreeMap<String, crate::bind::SlotChoice>,
     sections: &BTreeMap<String, TargetSelection>,
     thread_safety: &str,
+    configure: &[String],
+    inputs: &BTreeMap<String, String>,
     exact: Option<&BTreeMap<String, String>>,
     is_dep: &dyn Fn(&str) -> bool,
 ) -> String {
@@ -395,12 +412,23 @@ fn render_scheme(
         .iter()
         .map(|(section, selection)| crate::sections::scheme_args(section, selection))
         .collect();
+    let extra: String = configure
+        .iter()
+        .map(|arg| format!(" --configure={}", crate::render::shell_quote(arg)))
+        .collect();
+    let inputs: String = inputs
+        .iter()
+        .map(|(name, value)| {
+            let flag = name.replace('_', "-");
+            format!(" --{flag}={}", crate::render::shell_quote(value))
+        })
+        .collect();
     let scheme = if specs.is_empty() {
         String::new()
     } else {
         format!(" '{}'", specs.join(","))
     };
-    format!("phprt install {target}{scheme}{sections}{thread}{pins}")
+    format!("phprt install {target}{scheme}{sections}{thread}{extra}{inputs}{pins}")
 }
 
 /// 方案指纹：只含用户输入——组件名、mode、feature、依赖转授、版本线、绑定。
@@ -516,6 +544,11 @@ pub fn inputs_digest(nodes: &[&Target], sel: &Selection, build: &str) -> String 
         "sections={}\n",
         serde_json::to_string(&sections).unwrap_or_default()
     ));
+    if let Some(product) = nodes.iter().find(|node| node.kind == Kind::Product) {
+        for arg in &product.extra_configure {
+            text.push_str(&format!("configure={arg}\n"));
+        }
+    }
     for (id, body) in canonical {
         text.push_str(&format!("node={id}\n{body}\n"));
     }
@@ -960,6 +993,26 @@ mod tests {
     }
 
     #[test]
+    fn inputs_digest_follows_extra_configure() {
+        let openssl = node("dep", "openssl", "3.5.9", "bbb");
+        let php = node("product", "php", "8.5.12", "aaa");
+        let first = inputs_digest(&[&php, &openssl], &Selection::default(), "host");
+
+        let mut extra = php.clone();
+        extra.extra_configure = vec!["--disable-zend-signals".into()];
+        let second = inputs_digest(&[&extra, &openssl], &Selection::default(), "host");
+        assert_ne!(first, second);
+
+        extra
+            .extra_configure
+            .push("--enable-zend-max-execution-timers".into());
+        assert_ne!(
+            second,
+            inputs_digest(&[&extra, &openssl], &Selection::default(), "host")
+        );
+    }
+
+    #[test]
     fn marker_roundtrip() {
         let root = std::env::temp_dir().join(format!("phprt-marker-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1043,17 +1096,89 @@ mod tests {
             scheme_digest(&sel, &empty, &none, ""),
             "sapi 变化必须改变指纹"
         );
-        let command = scheme_command("php", "8.5", &sel, &empty, &a, "", &|_| false);
+        let command = scheme_command(
+            "php",
+            "8.5",
+            &sel,
+            &empty,
+            &a,
+            "",
+            &[],
+            &BTreeMap::new(),
+            &|_| false,
+        );
         assert!(
             command.contains("--sapi 'cli,fpm=group:www-data,user:www-data'"),
             "{command}"
         );
-        let with_zts = scheme_command("php", "8.5", &sel, &empty, &a, "zts", &|_| false);
+        let with_zts = scheme_command(
+            "php",
+            "8.5",
+            &sel,
+            &empty,
+            &a,
+            "zts",
+            &[],
+            &BTreeMap::new(),
+            &|_| false,
+        );
         assert!(with_zts.contains("--thread-safety zts"), "{with_zts}");
         assert_ne!(
             scheme_digest(&sel, &empty, &a, "nts"),
             scheme_digest(&sel, &empty, &a, "zts"),
             "线程模型变化必须改变指纹"
+        );
+    }
+
+    #[test]
+    fn scheme_command_exports_configure_arguments() {
+        let sel = Selection::default();
+        let bindings: BTreeMap<String, crate::bind::SlotChoice> = BTreeMap::new();
+        let sections = BTreeMap::new();
+        let command = scheme_command(
+            "php",
+            "8.6",
+            &sel,
+            &bindings,
+            &sections,
+            "",
+            &[
+                "--disable-zend-signals".to_owned(),
+                "--with-foo=a b".to_owned(),
+            ],
+            &BTreeMap::new(),
+            &|_| false,
+        );
+        assert!(
+            command.contains("--configure=--disable-zend-signals"),
+            "{command}"
+        );
+        assert!(
+            command.contains("--configure='--with-foo=a b'"),
+            "{command}"
+        );
+    }
+
+    #[test]
+    fn scheme_command_exports_product_inputs() {
+        let sel = Selection::default();
+        let bindings: BTreeMap<String, crate::bind::SlotChoice> = BTreeMap::new();
+        let sections = BTreeMap::new();
+        let inputs = BTreeMap::from([("php_path".to_owned(), "/srv/php trees/8.5".to_owned())]);
+        let command = scheme_command(
+            "frankenphp",
+            "1.14",
+            &sel,
+            &bindings,
+            &sections,
+            "",
+            &[],
+            &inputs,
+            &|_| false,
+        );
+        assert!(
+            command.contains("--php-path='/srv/php trees/8.5'"),
+            "{command}"
         );
     }
 

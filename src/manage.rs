@@ -446,6 +446,7 @@ mod tests {
 
     fn blank() -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Component,
             name: String::new(),
             version: String::new(),
@@ -462,6 +463,8 @@ mod tests {
             domain: Default::default(),
             selected_sections: Default::default(),
             selected_thread_safety: String::new(),
+            extra_configure: Vec::new(),
+            inputs: Default::default(),
             product: String::new(),
             source: String::new(),
             modes: vec![],
@@ -520,6 +523,7 @@ mod tests {
             register: "php-ini".into(),
         });
         Target {
+            prebuilt: false,
             kind: Kind::Product,
             name: "php".into(),
             product: "php".into(),

@@ -510,6 +510,31 @@ fn scheme_lock_exports_product_and_exact_patches() {
 }
 
 #[test]
+fn scheme_exports_configure_arguments() {
+    let f = Fixture::new("scheme-configure");
+    let mut st = full_state();
+    st["configure"] = serde_json::json!(["--disable-zend-signals"]);
+    f.write_state(st);
+
+    for args in [
+        vec!["scheme", "php@8.5"],
+        vec!["scheme", "php@8.5", "--lock"],
+    ] {
+        let out = f.run(&args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let line = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            line.contains("--configure=--disable-zend-signals"),
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn scheme_lock_refuses_a_patch_missing_from_catalog() {
     let f = Fixture::new("scheme-missing");
     f.write_state(full_state());

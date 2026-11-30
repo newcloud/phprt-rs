@@ -119,12 +119,13 @@ v3 state 读取时自动迁移：`line` 里的 `zlib-ng-compat@2.3` 拆成
   "package": "zlib-ng-compat",
   "line": "2.3",
   "version": "2.3.3",
-  "unpack": ".phprt/build/zlib-ng-compat/2.3.3",
+  "unpack": ".phprt/build/build-php@8.5/zlib-ng-compat/2.3.3",
   "prefix": ".phprt/php-8.5.13/deps/zlib-ng-compat-2.3.3"
 }
 ```
 
-- 构建目录、安装前缀、构建签名按包名：`build/<包>/<stem>`、`deps/<包>-<版本>`；
+- 构建目录、安装前缀、构建签名按包名：`build-<产品>@<系列>/<包>/<stem>`、
+  `deps/<包>-<版本>`；
 - 下载缓存按源码段：`downloads/zlib-ng/2.3.3.tar.gz`，同一份源码只存一份；
 - 共用源码段的两个变体各解压一份，因为 `configure` / `make` 会改源码树；
 - 签名里只有 `package != name` 才写 `package=`，上游依赖的签名保持不变；

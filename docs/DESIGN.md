@@ -128,6 +128,10 @@ nginx: modules = http_ssl / http_v2 / http_stub_status
 - `domain` 按能力分段，段名就是命令行参数名（`sapi` → `--sapi`）。
 - 条目名、configure 参数、产物和可选配置项由产品系列自己的 recipe 声明；
   通用层不硬编码产品名或段里的名字，产品模块只写“怎么解读”。
+- PHP 的其余 configure 选项用 `--configure` 直接透传，追加在段参数之后；
+  这条入口属于产品能力，不是 domain 段，见 [PHP-CONFIGURE.md](PHP-CONFIGURE.md)。
+- FrankenPHP 的 `domain` 是产品输入表（`php_path` → `--php-path`），不是多选段；
+  校验和 PATH 注入由 `src/domain/frankenphp.rs` 负责，见 [FRANKENPHP.md](FRANKENPHP.md)。
 - 默认选择只在 bundle 的 `[段名] default`；产品 recipe 不写默认值。
 - 实际选择按 `CLI --段名 > state.sections.段名 > bundle 默认值` 决定；三者都没有时
   报错，不擅自挑一个。
@@ -162,9 +166,11 @@ CLI --component version: / --dep
 产品域独立选择：
 
 ```text
-CLI --sapi / --thread-safety / --modules
-  > state.sections.段名 / state.thread_safety
+CLI --sapi / --thread-safety / --modules / --configure
+  > state.sections.段名 / state.thread_safety / state.configure
   > bundle 的 [段名] default
+
+CLI --php-path > state.inputs.php_path（必填缺失直接报错）
 ```
 
 ### 5.3 校验并求约束交集
@@ -179,7 +185,8 @@ CLI --sapi / --thread-safety / --modules
 ### 5.4 注入上下文并构造目标
 
 Rust 把产品名、系列、补丁、绑定和依赖记录注入 `ctx`，调用 recipe 的 `target(ctx)`；
-产品 recipe 的版本和下载地址直接由 catalog 注入。构建目标的选择在 recipe 求值之后
+产品 recipe 的版本和下载地址默认由 catalog 注入；catalog 没有产品段时（FrankenPHP）
+用 recipe 里的 `version`，没有源码包，也没有下载地址。构建目标的选择在 recipe 求值之后
 注入 Registry，不进入 `ctx`，recipe 只声明 target 本身。
 
 ### 5.5 依赖闭包与拓扑
@@ -199,7 +206,8 @@ dep → fold 组件 → product → standalone 组件
 
 ### 5.7 解压源码
 
-按拓扑序解压到 `.phprt/build/<名字>/<源码目录名>`；顶层只有一个目录时提升一层。
+按拓扑序解压到 `.phprt/build/build-<产品>@<系列>/<名字>/<源码目录名>`；工具跨产品共享，
+仍在 `.phprt/build/tools/src/<名字>/<源码目录名>`；顶层只有一个目录时提升一层。
 bundled 组件不单独下载，源码在产品 tarball 里。
 
 ### 5.8 编译与安装
@@ -238,6 +246,7 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 - `state.components` 是权威方案；`plan` / `install` 都从它出发。
 - `state.sections` 保存实际段选择；为空时沿用 bundle 的 `[段名] default`。
 - `state.thread_safety` 保存线程模型；为空时沿用 bundle 的 `[thread_safety] default`。
+- `state.inputs` 保存产品输入的实际路径（目前只有 FrankenPHP 的 `php_path`）。
 - 版本线记录在 state，补丁号记录实际装过的版本。
 - 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](LOCK.md)；
   state 是版本来源，不新增 lock 文件。
@@ -289,7 +298,7 @@ src/
 ├── patch_check.rs      用户命令的主线补丁检查、询问与写回（CATALOG-MODEL.md）
 ├── recipe.rs     两阶段加载、契约校验（含 PROVIDES）、Registry、Selection
 ├── sections.rs   段选择解析、校验、规范化、scheme/指纹文本
-├── domain/       产品域：mod.rs 路由，php.rs / nginx.rs 解释各自的段
+├── domain/       产品域：mod.rs 路由，php.rs / nginx.rs / frankenphp.rs 解释各自的声明
 ├── bundle.rs     bundles/<产品>/<系列>.toml
 ├── bind.rs       版本线求解、依赖槽与 provider 选择
 ├── plan.rs       依赖边与拓扑
@@ -379,7 +388,9 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 | [TOOLS.md](TOOLS.md) | 构建期 Tool 与 Toolchain：host-first / .phprt/build/tools、同名工具多版本、tool-sig、toolchain 档位与构建镜像里的编译器 |
 | [HOST-COMMANDS.md](HOST-COMMANDS.md) | 宿主缺命令时的安装提示：包名映射、包管理器识别、聚合与输出 |
 | [BUILD-IMAGES.md](BUILD-IMAGES.md) | 用 OCI 镜像构建：`buildimages` 命令、镜像缓存、全局实例、锁与删除、运行库差异 |
-| [DOMAIN.md](DOMAIN.md) | `domain` 段、`--sapi` / `--thread-safety` / `--modules`、默认值、state/scheme 与构建身份 |
+| [DOMAIN.md](DOMAIN.md) | `domain` 段、`--sapi` / `--thread-safety` / `--modules` / `--configure`、默认值、state/scheme 与构建身份 |
+| [PHP-CONFIGURE.md](PHP-CONFIGURE.md) | PHP configure 附加参数：`--configure`、state 持久化、构建顺序、scheme 导出与重编判定 |
+| [FRANKENPHP.md](FRANKENPHP.md) | FrankenPHP 产品：`--php-path` 输入、按需准备的 go / xcaddy、watcher / brotli 依赖、state 与 scheme |
 | [SOLVER.md](SOLVER.md) | 选线、依赖线交集、依赖边、feature 并集 |
 | [SOLVER-SCOPE.md](SOLVER-SCOPE.md) | 激活集合与四阶段职责：约束只来自已选组件、加载期校验范围、闭包缺绑定报错 |
 | [OUTPUT.md](OUTPUT.md) | 文本 / JSON 输出、路径、字段 |
@@ -408,6 +419,7 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 | [plan/PHP-EXTENSIONS.md](plan/PHP-EXTENSIONS.md) | PHP 扩展逐项补全方案：intl 已落地（8.6 + ICU，见 [PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md)），opcache 已作为 8 系列默认组件接入，其余 gmp / pgsql / ldap / PECL 等仍待排期 |
 | [plan/THREAD-SAFETY.md](plan/THREAD-SAFETY.md) | PHP ZTS/NTs：产品侧已落地（`domain.thread_safety`），组件侧未实现；旧做法仅作背景 |
 | [plan/DOMAIN-BUILD-SEPARATION.md](plan/DOMAIN-BUILD-SEPARATION.md) | 分层：通用层与领域层边界；§11 的 `domain` 段方案已落地（见 [DOMAIN.md](DOMAIN.md)），其余方向仍在讨论 |
+| [plan/FRANKENPHP-DEFERRED.md](plan/FRANKENPHP-DEFERRED.md) | FrankenPHP 的后续开发：Go 最低版本与官方预编译包、自动安装 xcaddy、Go proxy 配置、源码改从 catalog 取 |
 
 ### 14.3 记录
 

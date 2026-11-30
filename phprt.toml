@@ -18,6 +18,12 @@ download_dir = "/home/z/testphp/downloads"
 local_internal_dir = ""
 
 # 源码解压目录；留空用 local_internal_dir/build（默认 .phprt/build）。
+# 产品在它下面按 build-<产品>@<系列> 分目录，工具跨产品共用，如：
+#   build/build-php@8.5/php/php-8.5.13
+#   build/build-php@8.6/php/php-8.6.0
+#   build/build-nginx@1.30/nginx/nginx-1.30.0
+#   build/tools/src/autoconf/autoconf-2.72   # 工具源码，跨产品共享
+#   build/tools/autoconf-2.72                # 工具安装前缀，跨产品共享
 # 例：local_build_dir = "" => /www/blog/.phprt/build ; local_build_dir = "build" => /www/blog/build
 local_build_dir = "/home/z/testphp/build"
 
@@ -52,3 +58,10 @@ proxy_urls = [
     "https://ghproxy.net/",
     "https://gh.llkk.cc/",
 ]
+
+# Go 模块代理：enable 时把 goproxy 原样注入构建子进程的 GOPROXY；
+# disable（默认）沿用宿主 go 自己的配置。只影响构建，不写 go env。
+goproxy_enable = "disable"
+# enable 时必填，例如：
+# goproxy = "https://goproxy.cn,direct"
+goproxy = ""

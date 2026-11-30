@@ -361,6 +361,8 @@ phprt install php@8.5.12 \
 | provider 依赖 | `--dep 槽=包@<补丁>`，包名前缀不能省 |
 | mode / feature / dep 转授 | 和普通 `scheme` 一样 |
 | 段选择 | `--sapi '...'` / `--thread-safety`，来自 state.sections / bundle 默认值 |
+| 附加 configure | `--configure=ARG`，来自 `state.configure`；只锁版本，不锁这些参数 |
+| 产品输入 | `--php-path=PATH`，来自 `state.inputs`；只锁版本，不锁这些参数 |
 | 构建环境 | state 有 `build`（OCI 实例）时，普通 `scheme` 和 `scheme --lock` 都在末尾加 `--image <digest>`，见 [BUILD-IMAGES.md](BUILD-IMAGES.md) §7；实例名不导出 |
 
 - 只导出当前闭包里的节点：已删除组件留在 `state.deps` / `state.bindings` 的历史记录
@@ -523,7 +525,8 @@ inputs=...
 scheme_cmd=...
 ```
 
-`scheme` 指纹包含组件选择、版本绑定和段选择；`--sapi` 或配置变化会改变指纹。
+`scheme` 指纹包含组件选择、版本绑定和段选择；`--sapi` 或 `--thread-safety` 变化会改变指纹。
+附加 `--configure` 参数不算进方案指纹，改动后按 `inputs` 差异增量重编。
 `install` 判定“配置一致”时同时比较 `scheme` 和 `resolution`：
 
 - 两个都相同：一致；
@@ -542,6 +545,8 @@ schema version 4：`deps` 记录 `package` / `line` / `version`，`bindings` 是
 - `bindings` 仍然只保存用户显式钉的线，不把 state 的 line 写进去；
 - `sections` / `thread_safety` 是新增可选字段，参与方案指纹和 `scheme --lock` 的 `--sapi` 导出，
   不参与版本选线；
+- `configure` 是新增可选字段，原样导出到 `scheme` / `scheme --lock`，算进 `inputs`
+  指纹，不参与方案指纹和版本选线；
 - `tools` 是新增可选字段（按版本列），只给 `--lock` 提供 built 工具版本；不参与
   方案指纹和 `resolution=`。
 

@@ -86,6 +86,9 @@ pub struct Node {
     pub ini_dir: String,
     pub ini_lines: Vec<String>,
     pub source_path: String,
+    /// 产品输入：输入名 -> 绝对路径；非产品节点为空。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, String>,
     /// 工具节点：谁需要这一版（按名字去重）。其他节点为空。
     #[serde(default, rename = "for", skip_serializing_if = "Vec::is_empty")]
     pub for_nodes: Vec<String>,
@@ -108,7 +111,11 @@ pub struct DepNode {
 pub(crate) struct Ctx<'a> {
     pub(crate) tree: &'a str,
     pub(crate) build: String,
+    /// 构建目录的根（`--build-dir`），跨产品共享。
+    pub(crate) build_root: String,
     pub(crate) prefix: String,
+    /// 产品输入：输入名 -> 绝对路径。
+    pub(crate) inputs: BTreeMap<String, String>,
 }
 
 pub fn build(
@@ -158,8 +165,6 @@ pub fn build(
     let mut nodes = Vec::new();
 
     for t in order {
-        let archive = layout::archive_name(&t.url).unwrap_or_else(|| "source".to_owned());
-        let stem = layout::archive_stem(&archive);
         let mode = if t.kind == Kind::Component {
             Some(sel.mode_of(t))
         } else {
@@ -175,11 +180,22 @@ pub fn build(
             Kind::Tool => format!("{tools_dir}/{}-{}", t.name, t.version),
             _ => tree.clone(),
         };
-        let build_dir = format!("{}/{}/{}", layout::build_dir_name(), t.build_key(), stem);
+        let build_dir = layout::build_dir_of(product, t);
+        // 预编译包解压到安装前缀；没有源码包的工具也在前缀里执行安装命令。
+        let work = if t.kind == Kind::Tool && (t.prebuilt || t.url.is_empty()) {
+            prefix.clone()
+        } else {
+            build_dir.clone()
+        };
         let ctx = Ctx {
             tree: &tree,
-            build: build_dir.clone(),
+            build: work.clone(),
+            build_root: std::path::Path::new(root)
+                .join(layout::build_dir_name())
+                .display()
+                .to_string(),
             prefix: prefix.clone(),
+            inputs: product.inputs.clone(),
         };
 
         let mut configure = match t.kind {
@@ -264,7 +280,12 @@ pub fn build(
             let product_ctx = Ctx {
                 tree: &tree,
                 build: build_dir.clone(),
+                build_root: std::path::Path::new(root)
+                    .join(layout::build_dir_name())
+                    .display()
+                    .to_string(),
                 prefix: tree.clone(),
+                inputs: product.inputs.clone(),
             };
             configure.extend(product_configure_options(reg, t, &product_ctx)?);
             configure.extend(product_configure_flags(reg, t, sel, &product_ctx)?);
@@ -279,6 +300,8 @@ pub fn build(
 
         let mut unpack = match t.kind {
             Kind::Component => String::new(),
+            Kind::Tool if t.url.is_empty() => String::new(),
+            Kind::Tool if t.prebuilt => work.clone(),
             _ => build_dir.clone(),
         };
         let mut steps = Vec::new();
@@ -293,7 +316,7 @@ pub fn build(
                 let def = reg.product_mode(t, &mode_name)?;
                 let flags = configure.join(" ");
                 unpack = if t.source == "bundled" {
-                    format!("build/{}/{}-{}", t.name, product.name, product.version)
+                    layout::component_build_dir(product, &t.name)
                 } else {
                     build_dir.clone()
                 };
@@ -413,6 +436,11 @@ pub fn build(
             ini_dir,
             ini_lines,
             source_path: t.source_path.clone(),
+            inputs: if t.kind == Kind::Product {
+                t.inputs.clone()
+            } else {
+                BTreeMap::new()
+            },
             for_nodes: if t.kind == Kind::Tool {
                 consumers_of(&t.name, &t.version).0
             } else {
@@ -553,6 +581,18 @@ pub(crate) fn dedupe(items: &mut Vec<String>) {
     items.retain(|item| seen.insert(item.clone()));
 }
 
+/// 把单个参数渲染成一个 shell 词：安全字符原样输出，其余用单引号包起来。
+pub(crate) fn shell_quote(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@+".contains(c))
+    {
+        return value.to_owned();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 /// 按产品声明的 sapi 生成 configure 参数。
 ///
 /// 选中的 target 用 `flags`，未选中的用 `disable_flags`；配置项只对选中的 target 生效。
@@ -599,6 +639,9 @@ pub(crate) fn target_configure_flags(
     for flag in out {
         expanded.push(expand(&flag, ctx, reg)?);
     }
+    dedupe(&mut expanded);
+    // 用户附加的参数按原样追加在最后：不展开模板，后出现的同名开关覆盖前面的。
+    expanded.extend(product.extra_configure.iter().cloned());
     dedupe(&mut expanded);
     Ok(expanded)
 }
@@ -723,10 +766,10 @@ fn component_source(_reg: &Registry, product: &Target, component: &Target) -> Re
     match component.kind {
         Kind::Component if component.source == "bundled" => Ok(format!(
             "{}/{}",
-            layout::build_dir_of(product),
+            layout::build_dir_of(product, product),
             bundled_source_path(product, component)?
         )),
-        _ => Ok(layout::build_dir_of(component)),
+        _ => Ok(layout::build_dir_of(product, component)),
     }
 }
 
@@ -1111,7 +1154,14 @@ pub(crate) fn expand(input: &str, ctx: &Ctx<'_>, reg: &Registry) -> Result<Strin
             "tree" | "product" => ctx.tree.to_owned(),
             "deps" => format!("{}/deps", ctx.tree),
             "build" => ctx.build.clone(),
+            "build_root" => ctx.build_root.clone(),
             "prefix" => ctx.prefix.clone(),
+            _ if key.starts_with("input:") => {
+                let name = &key[6..];
+                ctx.inputs.get(name).cloned().ok_or_else(|| {
+                    anyhow!("占位符 {{input:{name}}} 没有对应输入；检查 recipe 的 profile.inputs")
+                })?
+            }
             _ if key.starts_with("dep:") => {
                 let name = &key[4..];
                 let dep = reg
@@ -1144,6 +1194,7 @@ mod tests {
 
     fn libcurl() -> Target {
         let mut target = Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: "libcurl".into(),
             version: "8.23.0".into(),
@@ -1166,6 +1217,7 @@ mod tests {
 
     fn blank() -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: String::new(),
             version: String::new(),
@@ -1182,6 +1234,8 @@ mod tests {
             domain: Default::default(),
             selected_sections: Default::default(),
             selected_thread_safety: String::new(),
+            extra_configure: Vec::new(),
+            inputs: Default::default(),
             product: String::new(),
             source: String::new(),
             modes: vec![],
@@ -1210,6 +1264,7 @@ mod tests {
 
     fn openssl() -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: "openssl".into(),
             version: "3.5.9".into(),
@@ -1237,6 +1292,7 @@ mod tests {
         profile.defaults.insert("bundled".into(), "static".into());
         profile.bundled_path = "ext/{name}".into();
         Target {
+            prebuilt: false,
             kind: Kind::Component,
             name: "openssl".into(),
             product: "php".into(),
@@ -1270,6 +1326,7 @@ mod tests {
         profile.defaults.insert("bundled".into(), "static".into());
         profile.bundled_path = "ext/{name}".into();
         Target {
+            prebuilt: false,
             kind: Kind::Product,
             name: "php".into(),
             version: "8.5.12".into(),
@@ -1295,6 +1352,8 @@ mod tests {
         let ctx = Ctx {
             tree: "/t",
             build: "/b".into(),
+            build_root: "/b".into(),
+            inputs: Default::default(),
             prefix: "/t".into(),
         };
         let sel = Selection::default();
@@ -1315,12 +1374,14 @@ mod tests {
     #[test]
     fn graph_only_shows_the_current_closure() {
         let unrelated = Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: "luajit".into(),
             version: "2.1".into(),
             ..blank()
         };
         let resty = Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: "lua-resty-core".into(),
             version: "0.1".into(),
@@ -1328,6 +1389,7 @@ mod tests {
             ..blank()
         };
         let autoconf = Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: "autoconf".into(),
             version: "2.72".into(),
@@ -1358,6 +1420,8 @@ mod tests {
         let ctx = Ctx {
             tree: "/t",
             build: "/b".into(),
+            build_root: "/b".into(),
+            inputs: Default::default(),
             prefix: "/p".into(),
         };
 
@@ -1373,6 +1437,7 @@ mod tests {
     #[test]
     fn product_configure_options_expand_and_join_in_order() {
         let zlib = Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: "zlib".into(),
             version: "1.3.2".into(),
@@ -1400,6 +1465,8 @@ mod tests {
         let ctx = Ctx {
             tree: "/t",
             build: "/b".into(),
+            build_root: "/b".into(),
+            inputs: Default::default(),
             prefix: "/t".into(),
         };
 

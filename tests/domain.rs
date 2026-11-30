@@ -251,6 +251,39 @@ fn unknown_thread_safety_is_an_error() {
 }
 
 #[test]
+fn embed_is_available_before_86_without_cli() {
+    let fixture = Fixture::new("embed-old-series");
+    for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"] {
+        let target = format!("php@{series}");
+        let plan = fixture.plan_args(&["plan", &target, "--json", "--sapi", "cli,embed"]);
+        let flags = product_configure(&plan);
+        assert!(has(&flags, "--enable-embed"), "{series}: {flags:?}");
+        let artifacts: Vec<&str> = plan["order"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["kind"] == "product")
+            .unwrap()["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap())
+            .collect();
+        let artifact = if series == "7.4" {
+            "lib/libphp7.so"
+        } else {
+            "lib/libphp.so"
+        };
+        assert!(artifacts.contains(&artifact), "{series}: {artifacts:?}");
+    }
+
+    // 8.5 不要求 embed 依赖 cli；8.6 才要求（见 embed_requires_cli）。
+    let plan = fixture.plan_args(&["plan", "php@8.5", "--json", "--sapi", "embed"]);
+    assert!(has(&product_configure(&plan), "--enable-embed"));
+    let _ = fs::remove_dir_all(&fixture.root);
+}
+
+#[test]
 fn embed_requires_cli() {
     let fixture = Fixture::new("embed-needs-cli");
     let out = fixture.run(&["plan", "php@8.6", "--sapi", "embed"]);
@@ -280,5 +313,37 @@ fn embed_adds_the_shared_library() {
         .map(|item| item.as_str().unwrap())
         .collect();
     assert!(artifacts.contains(&"lib/libphp.so"), "{artifacts:?}");
+    let _ = fs::remove_dir_all(&fixture.root);
+}
+
+#[test]
+fn configure_appends_extra_arguments_in_order() {
+    let fixture = Fixture::new("configure-order");
+    let plan = fixture.plan_args(&[
+        "plan",
+        "php@8.6",
+        "--json",
+        "--configure=--disable-zend-signals",
+        "--configure=--enable-zend-max-execution-timers",
+    ]);
+    let flags = product_configure(&plan);
+    assert_eq!(
+        &flags[flags.len() - 2..],
+        [
+            "--disable-zend-signals",
+            "--enable-zend-max-execution-timers"
+        ],
+        "{flags:?}"
+    );
+    let _ = fs::remove_dir_all(&fixture.root);
+}
+
+#[test]
+fn configure_is_php_only() {
+    let fixture = Fixture::new("configure-php-only");
+    let out = fixture.run(&["plan", "nginx@1.29", "--configure=--with-debug"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("没有声明 configure 段"), "{err}");
     let _ = fs::remove_dir_all(&fixture.root);
 }

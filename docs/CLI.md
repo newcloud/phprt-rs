@@ -37,6 +37,7 @@ download_dir = ""
 local_internal_dir = ""
 
 # 源码解压目录；空用 local_internal_dir/build（默认 .phprt/build）。可绝对或相对（相对项目根）。
+# 产品在它下面按 build-<产品>@<系列> 分目录，如 build-php@8.5、build-nginx@1.30。
 local_build_dir = ""
 
 # 组件 ini 备份目录；空用产品 recipe 的默认位置（local_internal_dir/backup）。
@@ -55,6 +56,10 @@ global_backup_dir = ""
 # 下载镜像，见 DOWNLOAD.md。
 enable_github_proxy_download = "enable"
 proxy_urls = ["https://gh-proxy.com/"]
+
+# Go 模块代理：enable 时注入构建子进程的 GOPROXY；disable（默认）沿用宿主 go 配置。
+goproxy_enable = "disable"
+goproxy = ""
 
 # ---- 主线补丁检查 ----
 # install / update / add / remove 在真正下载或编译前是否询问检查上游最新补丁。
@@ -186,11 +191,21 @@ error: install 只接受一个产品，例如 phprt install php@8.5；多个产�
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`。见 [DOMAIN.md](DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
+| `--configure=ARG` | 追加给 PHP configure 的参数；每次一个，可重复。见 [DOMAIN.md](DOMAIN.md) |
 | `--modules <SPEC>` | nginx 的编译模块；如 `http_ssl,http_v2` |
+| `--php-path <PATH>` | FrankenPHP 的 PHP 树；必须已经装好、带 embed 和 ZTS。见 [FRANKENPHP.md](FRANKENPHP.md) |
 
 持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。
-`--sapi` / `--thread-safety` / `--modules` 在 `install` / `update` / `plan` 上接收；
-`add` / `remove` 沿用 state 里的选择。
+`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在
+`install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。
+
+`--php-path` 只对声明了这个输入的 FrankenPHP 生效：相对路径按 `--root` 解析，写进
+state 时存绝对路径；路径含空格或 `~` 直接报错。`--php-path=` 不能用来清空必填输入。
+
+`--configure` 只对 PHP 生效，其他产品使用会报错。参数必须写成
+`--configure=--disable-zend-signals`；值以 `-` 开头，用空格分开会被 clap 当成新选项。
+本次给了就整体替换 state 里记录的参数，没给就沿用；只传 `--configure=` 表示清空。
+参数按给定顺序追加在 configure 末尾，按原样传递，不展开模板，也不经过 shell。
 
 `install` / `update` / `add` / `plan` 还接受构建环境参数：`--image <镜像>`、
 `--instance <名字>`、`--instance-name <名字>`。本地没有镜像时自动拉取，选择写进
@@ -507,9 +522,12 @@ phprt install php@8.5 'curl=mode:static,dep:libcurl[ssl],gd=mode:static,feature:
 - 每个组件的 `mode`、自己的 `feature`、依赖转授、用户钉的版本线；
 - 有效段选择，写成 `--sapi '...'` / `--modules '...'`，线程模型写成
   `--thread-safety nts|zts`；产品没有这个段时不写；
+- 附加 configure 参数，写成 `--configure=ARG`；含空格或引号时给值加 shell 引号，
+  如 `--configure='--with-foo=a b'`；
+- 产品输入，写成 `--php-path=PATH`；值来自 state，含空格时给值加 shell 引号；
 - 用户用 `--dep` 钉的依赖线，写成命令行上的 `--dep NAME=LINE`；
-- **不含**补丁号、解析出的依赖线交集、feature 并集、展开后的 configure 参数
-  （只导出选择，不展开 flags）；要连补丁一起复制用 `scheme --lock`。
+- **不含**补丁号、解析出的依赖线交集、feature 并集、recipe 的 configure 参数
+  （只导出选择和用户附加的参数，不展开 recipe flags）；要连补丁一起复制用 `scheme --lock`。
 - 构建环境是 OCI 实例时，命令末尾加 `--image <digest>`，并打印准备镜像的注释；
   实例名不导出。见 [BUILD-IMAGES.md](BUILD-IMAGES.md) §7。
 
@@ -525,7 +543,7 @@ phprt install php@8.5 'curl=mode:static,swoole=mode:shared,xdebug=mode:shared' -
   （`当前没有构建过 php 8.2`），不会凭空展示默认集。
 - 同一份列表在别的机器上得到相同方案；补丁跟随 catalog。
 - 方案列表不能和 `--component` / `--disable-default-component` 一起用。
-- 方案列表可以带 `--sapi`，和导出的命令一致。
+- 方案列表可以带 `--sapi` / `--configure`，和导出的命令一致。
 - 空列表 `''` 表示一个组件都不选。
 - 粘贴执行后如果和已装树一致，会按「重复安装与中断」拒绝并说明配置一致。
 
@@ -541,6 +559,8 @@ phprt install php@8.5.12 'curl=mode:static,dep:libcurl[ssl],swoole=mode:shared,v
 
 - 目标写成 `产品@补丁`；
 - 构建目标写成 `--sapi '...'`；
+- 附加 configure 参数原样导出成 `--configure=ARG`；
+- `--lock` 只锁版本，不锁 configure 参数；
 - 有自己版本线的外部组件写 `version:<补丁>`，bundled 组件不写；
 - 依赖库写 `--dep NAME=<补丁>`；
 - 只导出当前闭包里的节点，已删除组件的历史依赖不写进命令；
@@ -586,7 +606,7 @@ phprt install nginx@1.29 --downloads --offline
 | `--ui auto\|plain\|progress` | auto | 下载、解压和编译的进度显示方式 |
 
 - 缓存目录是 `<root>/.phprt/downloads/`，所有产品共用；每个源码包在
-  `<缓存>/<项名>/` 下，解压目录是 `<root>/.phprt/build/<名字>/<补丁>/`。
+  `<缓存>/<项名>/` 下，解压目录是 `<root>/.phprt/build/build-<产品>@<系列>/<名字>/<补丁>/`。
 - 下载失败、解压失败或编译失败都退出 1，并且不写状态。
 - `--downloads` 结束时只打印源码缓存位置，不修改 state。
 - `--downloads` 不检查工具链版本；解析不到的工具不会让命令失败，只在 `plan` 里提示，

@@ -202,6 +202,7 @@ mod tests {
 
     fn dep(name: &str, needs: &[&str]) -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: name.into(),
             version: "1".into(),
@@ -223,6 +224,7 @@ mod tests {
 
     fn bundled(name: &str, needs: &[&str]) -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Component,
             name: name.into(),
             product: "php".into(),
@@ -238,6 +240,7 @@ mod tests {
 
     fn external(name: &str) -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Component,
             name: name.into(),
             product: "php".into(),
@@ -275,6 +278,7 @@ mod tests {
 
     fn product(components: &[&str]) -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Product,
             name: "php".into(),
             version: "8.5.12".into(),
@@ -289,6 +293,7 @@ mod tests {
 
     fn blank() -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: String::new(),
             version: String::new(),
@@ -305,6 +310,8 @@ mod tests {
             domain: Default::default(),
             selected_sections: Default::default(),
             selected_thread_safety: String::new(),
+            extra_configure: Vec::new(),
+            inputs: Default::default(),
             product: String::new(),
             source: String::new(),
             modes: vec![],

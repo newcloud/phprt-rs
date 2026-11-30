@@ -16,11 +16,14 @@
 | 新增 bundled 组件事实 | `recipes/products/<产品>/<系列>.star` 的 `bundled` / `bundled_disable` |
 | 默认启用的组件集合 | `recipes/bundles/<产品>/<系列>.toml` 的 `default_components` |
 | 新产品 | `recipes/catalog.toml` + `recipes/products/<产品>/_profile.star` + `recipes/products/<产品>/<系列>.star` + `recipes/bundles/<产品>/<系列>.toml` |
-| 新增 / 升级构建期工具 | `recipes/catalog.toml` + `recipes/tools/<名字>.star` |
+| 新增 / 升级构建期工具 | `recipes/catalog.toml` + `recipes/tools/<名字>.star`；无源码工具只改 `recipes/tools/<名字>.star` |
 | 编译器版本档位 | 产品系列 recipe 的 `TOOLCHAIN` |
 
 补丁号只写在 `recipes/catalog.toml`。recipe、bundle 不写补丁号；state 只记录实际装过的
 `line` / `version`，作为 `--lock` 的版本来源，源码仍从 catalog 取（见 [LOCK.md](LOCK.md)）。
+例外：没有源码包的工具（如 xcaddy 的 `go install`）版本写在
+`recipes/tools/<名字>.star`，catalog 不建段；一旦建了同名段，recipe 就不能再写
+`version`，加载时报错。
 
 ## 2. 版本声明原则
 
@@ -236,7 +239,10 @@ TARGET = product(
 ```
 
 - `name` 必须和目录名一致，`series` 必须和文件名一致。
-- `version` / `url` / `sha256` 由 catalog 注入，不要写死。
+- `version` / `url` / `sha256` 由 catalog 注入，不要写死。catalog 没有这个产品段的
+  产品（目前只有 FrankenPHP）例外：直接在 recipe 写 `version`，不要再写
+  `url` / `sha256`，也不要在 catalog 里加下载条目；这类产品没有源码包，
+  `profile.modes` 也可以为空。
 - `bundled` / `bundled_disable` 是“产品源码包里自带哪些组件、没选中时怎么关闭”。
 - `profile` 定义组件怎么挂到产品上，见 [CONTRACT.md](CONTRACT.md) 第 6 节。
 - `_profile.star` 里的 `tools` 声明构建期工具和版本区间；gcc / g++ 不在 `tools` 里，
@@ -344,6 +350,26 @@ TARGET = product(
 - 新增系列时同步检查：该系列声明的条目、bundle 默认值、条目的 configure 参数
   三者一致。`plan <产品>@<系列>` 和真实构建各跑一次。
 - 规则见 [DOMAIN.md](DOMAIN.md)。
+
+FrankenPHP 的 `domain` 不是多选段，而是产品输入表，声明也只有它自己用：
+
+```python
+DOMAIN = {
+    "php_path": {
+        "flag": "php-path",
+        "required": True,
+        "kind": "dir",
+        "bin": True,
+        "desc": "已经装好的 PHP 树",
+        "hint": ["先安装带 embed 的 ZTS PHP"],
+    },
+}
+TARGET = product(..., domain = DOMAIN)
+```
+
+- 输入名固定（`php_path`），命令行是 `--<flag>`，校验在 `src/domain/frankenphp.rs`。
+- bundle 不写 `[php_path]`；默认值不适用，必填输入由用户显式给或 state 沿用。
+- `bin = True` 时构建环境把 `<值>/bin` 前置到 PATH。
 
 ### 7.2 组件 recipe
 
@@ -621,12 +647,12 @@ loading 时会直接拒绝下列写法，不会静默忽略：
 | --- | --- |
 | 任何 `Target` | 只能写 contract 里的字段；未知字段直接报错（`host_tools` 已删除） |
 | dep / component / tool 的 `tools` | 不能写编译器 `gcc` / `g++` / `gxx` / `cc` / `c++`；编译器只属于产品 `toolchain` |
-| tool recipe | 必须在 `catalog.toml` 有同名条目；只能 `tool_target(...)`；不能有 `needs`、产品 / 组件字段 |
+| tool recipe | 有 catalog 段时只能 `tool_target(...)`；没有 catalog 段时要么只做系统检查，要么在 recipe 里写 `version` + `make`（无源码工具）；不能有 `needs`、产品 / 组件字段 |
 | toolchain | 至少声明 `gcc` / `gxx` 之一；档位不能重叠；`gcc` 只写 `cflags`、`gxx` 只写 `cxxflags` |
 | component | `product` / `modes` 必须和产品 profile 对得上；默认 mode 必须在 `modes` 里，不写才按 profile 推导；bundled 必须出现在产品 `bundled` 里 |
 | bundle | 组件默认线必须在 `LINES[线].product` 里包含该系列，且线在 catalog 里；写错直接报错，不会自动改用唯一可用线 |
 | dep | 必须有 version / url；不能写产品 / 组件字段、`prepare`、`dep_configure` |
-| 产品系列 | 必须同时有 `products/<产品>/<系列>.star` 和 `bundles/<产品>/<系列>.toml`；catalog 系列集合要和 recipe 一致 |
+| 产品系列 | 必须同时有 `products/<产品>/<系列>.star` 和 `bundles/<产品>/<系列>.toml`；catalog 系列集合要和 recipe 一致；catalog 没有该产品段时 recipe 必须写 `version` |
 
 新增后至少跑：
 
@@ -665,7 +691,7 @@ cargo run -- install php@8.5
 
 ```bash
 TREE=.phprt/php-8.6.0
-SRC=<local_build_dir>/php/php-8.6.0   # 默认 .phprt/build/php/php-8.6.0
+SRC=<local_build_dir>/build-php@8.6/php/php-8.6.0   # 默认 .phprt/build/build-php@8.6/php/php-8.6.0
 
 NO_INTERACTION=1 TEST_PHP_EXECUTABLE="$TREE/bin/php" \
   "$TREE/bin/php" -n "$SRC/run-tests.php" -q -j"$(nproc)" \

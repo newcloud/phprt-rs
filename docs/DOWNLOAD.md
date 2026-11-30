@@ -64,7 +64,8 @@ recipes = ""
 # ---- 本地模式（默认）----
 # 工具目录（状态、安装树、缓存、备份）；留空用 .phprt，相对项目根
 local_internal_dir = ""
-# 源码解压目录；留空用 local_internal_dir/build（默认 .phprt/build）
+# 源码解压目录；留空用 local_internal_dir/build（默认 .phprt/build）。
+# 产品按 build-<产品>@<系列> 分目录，如 build/build-php@8.5。
 local_build_dir = ""
 # 组件 ini 备份目录；留空用 local_internal_dir/backup
 local_backup_dir = ""
@@ -114,6 +115,8 @@ proxy_urls = [
 - 镜像顺序：`PHPRT_GITHUB_MIRRORS`（空格分隔）非空时用它，空字符串关闭；否则用
   `proxy_urls`；项目根的 `phprt.toml` 不存在时 `proxy_urls` 用内置 4 个镜像。
 - `enable_github_proxy_download` 只接受 `enable` / `disable`，写错直接报错。
+- Go 模块代理不走这里的下载器：`phprt.toml` 的 `goproxy_enable` / `goproxy` 只在
+  构建时注入子进程的 `GOPROXY`，见 [FRANKENPHP.md](FRANKENPHP.md) §2.2。
 - 站点并发按桶计算：GitHub 主站、codeload、raw、objects 和所有镜像共用一个 `github` 桶，
   避免直连失败后所有任务同时压到同一个镜像。
 

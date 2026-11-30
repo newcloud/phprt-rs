@@ -133,7 +133,7 @@ pub fn run(reg: &Registry, opts: &Options<'_>) -> Result<Report> {
             upstream_options(reg, target, opts.root, audit)
         } else {
             let source = if target.kind == Kind::Dep {
-                layout::build_dir_of(target)
+                layout::build_dir_of(opts.product, target)
             } else {
                 String::new()
             };
@@ -228,20 +228,20 @@ fn upstream_options(
     root: &Path,
     audit: &str,
 ) -> (String, String, Vec<String>) {
+    let product = reg.product_any().expect("registry 一定有产品");
     let (dir, relative) = if target.kind == Kind::Component && target.source == "bundled" {
-        let product = reg.product_any().expect("registry 一定有产品");
         let source_path = if target.source_path.is_empty() {
             product.profile.bundled_path.replace("{name}", &target.name)
         } else {
             target.source_path.clone()
         };
-        let relative = PathBuf::from(layout::build_dir_of(product)).join(source_path);
+        let relative = PathBuf::from(layout::build_dir_of(product, product)).join(source_path);
         (
             PathBuf::from(root).join(&relative),
             relative.display().to_string(),
         )
     } else {
-        let relative = layout::build_dir_of(target);
+        let relative = layout::build_dir_of(product, target);
         (PathBuf::from(root).join(&relative), relative)
     };
     if !dir.exists() {
@@ -537,6 +537,7 @@ mod tests {
 
     fn target() -> Target {
         let mut target = Target {
+            prebuilt: false,
             kind: Kind::Component,
             name: "openssl".into(),
             ..blank()
@@ -558,6 +559,7 @@ mod tests {
 
     fn blank() -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: String::new(),
             version: String::new(),
@@ -574,6 +576,8 @@ mod tests {
             domain: Default::default(),
             selected_sections: Default::default(),
             selected_thread_safety: String::new(),
+            extra_configure: Vec::new(),
+            inputs: Default::default(),
             product: String::new(),
             source: String::new(),
             modes: vec![],

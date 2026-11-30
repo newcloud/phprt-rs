@@ -830,6 +830,13 @@ pub struct Target {
     /// 产品：本次选中的线程模型；由工具注入，recipe 不写。
     #[serde(skip)]
     pub selected_thread_safety: String,
+    /// 产品：本次追加到 configure 末尾的参数；由工具注入，recipe 不写。
+    #[serde(skip)]
+    pub extra_configure: Vec<String>,
+    /// 产品：本次解析出的输入值（输入名 -> 绝对路径）；由工具注入，recipe 不写。
+    /// 进构建签名，换路径会重编。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, String>,
     /// 组件：所属产品。
     #[serde(default)]
     pub product: String,
@@ -885,6 +892,9 @@ pub struct Target {
     pub artifacts: Vec<String>,
     #[serde(default)]
     pub desc: String,
+    /// 工具：catalog 里是预编译包。只下载解压到安装前缀，不跑 configure / make。
+    #[serde(default)]
+    pub prebuilt: bool,
     /// 选中的版本线（6.2 / 3.5 / 8.5）。dep 这里是包的 catalog 线；
     /// 组件是它自己的线（provider 填槽时是逻辑线）。
     #[serde(default)]
@@ -937,6 +947,9 @@ impl Target {
         let at = path.display();
         if self.name.is_empty() {
             bail!("{at}: name 不能为空");
+        }
+        if self.prebuilt && self.kind != Kind::Tool {
+            bail!("{at}: 只有 tool 能声明 prebuilt");
         }
         match self.kind {
             Kind::Dep => {
@@ -1132,8 +1145,21 @@ impl Target {
                 if self.version.is_empty() {
                     bail!("{at}: tool:{} 缺少 version", self.name);
                 }
-                if self.url.is_empty() {
-                    bail!("{at}: tool:{} 缺少 url", self.name);
+                if self.prebuilt {
+                    if self.url.is_empty() {
+                        bail!("{at}: tool:{} 是预编译包，必须写 url", self.name);
+                    }
+                    if !self.configure.is_empty() || !self.make.is_empty() {
+                        bail!(
+                            "{at}: tool:{} 是预编译包，不写 configure / make（只解压到 {{prefix}}）",
+                            self.name
+                        );
+                    }
+                } else if self.url.is_empty() && self.make.is_empty() {
+                    bail!(
+                        "{at}: tool:{} 既没有源码地址也没有构建命令；没有源码的工具用 make 写安装命令",
+                        self.name
+                    );
                 }
                 self.reject_product_fields(&at)?;
                 if !self.needs.is_empty() {
@@ -1156,7 +1182,7 @@ impl Target {
                     || !self.ignored.is_empty()
                 {
                     bail!(
-                        "{at}: tool:{} 只允许 tools / configure / make / artifacts 这些构建字段",
+                        "{at}: tool:{} 只允许 tools / configure / make / artifacts / env / prebuilt 这些构建字段",
                         self.name
                     );
                 }
@@ -1221,14 +1247,13 @@ impl Target {
                 if self.version.is_empty() {
                     bail!("{at}: product:{} 缺少 version", self.name);
                 }
-                if self.url.is_empty() {
-                    bail!("{at}: product:{} 缺少 url", self.name);
-                }
+                // 没有源码包的产品（如 FrankenPHP）由上游工具自己取源码，url 为空。
+                // 没有 bundled 组件、也没有声明挂载方式时，profile.modes 可以为空。
                 if let Some(toolchain) = &self.toolchain {
                     toolchain.validate(&at.to_string())?;
                 }
                 self.profile.validate(&at.to_string())?;
-                if self.profile.modes.is_empty() {
+                if self.profile.modes.is_empty() && !self.bundled.is_empty() {
                     bail!("{at}: product:{} 的 profile.modes 不能为空", self.name);
                 }
                 for mode in self.profile.modes.keys() {
@@ -1371,6 +1396,8 @@ pub struct RecipeMeta {
     pub name: String,
     /// 产品的系列；组件为空。
     pub series: Option<String>,
+    /// 产品的补丁号；只有 catalog 里没有该产品段时由 recipe 声明，其他为空。
+    pub version: String,
     /// 组件所属的产品；产品 / 依赖库为空。
     pub product: Option<String>,
     pub lines: BTreeMap<String, LineMeta>,
@@ -2163,6 +2190,7 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
         }
 
         let mut bundled = Vec::new();
+        let mut version = String::new();
         if file.kind == Kind::Product {
             if raw.is_function {
                 bail!(
@@ -2202,18 +2230,44 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
                     file.product.clone().unwrap_or_default()
                 );
             }
+            version = obj
+                .get("version")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned();
             bundled = obj
                 .get("bundled")
                 .map(|v| serde_json::from_value(v.clone()))
                 .transpose()
                 .with_context(|| format!("{}: bundled 不合法", file.path.display()))?
                 .unwrap_or_default();
+        } else if file.kind == Kind::Tool && !raw.is_function {
+            // 没有源码包的工具（如 `go install` 装 xcaddy）：catalog 没有工具段时
+            // 版本写在 recipe 里，加载器和产品一样按它建节点。
+            let value = raw
+                .target_json
+                .ok_or_else(|| anyhow!("{}: 缺少 TARGET", file.path.display()))?;
+            let obj = value
+                .as_object()
+                .ok_or_else(|| anyhow!("{}: TARGET 必须是 dict", file.path.display()))?;
+            if obj.get("kind").and_then(|v| v.as_str()) != Some("tool") {
+                bail!(
+                    "{}: tools/<名字>.star 的 kind 必须是 tool",
+                    file.path.display()
+                );
+            }
+            version = obj
+                .get("version")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned();
         }
 
         metas.push(RecipeMeta {
             kind: file.kind,
             name: file.name,
             series: file.series,
+            version,
             product: file.product,
             lines,
             product_lines,
@@ -2226,6 +2280,76 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
 
     validate_meta_catalog(&metas, catalog)?;
     Ok(metas)
+}
+
+/// 产品系列：catalog 有产品段时按 catalog 归一；没有时按 recipe 的系列和版本。
+pub fn product_series(
+    metas: &[RecipeMeta],
+    catalog: &Catalog,
+    product: &str,
+    spec: &str,
+) -> Result<String> {
+    if catalog.lines(product).is_some() {
+        return catalog.find_product_series(product, spec);
+    }
+    let spec = spec.strip_prefix(&format!("{product}@")).unwrap_or(spec);
+    let products: Vec<&RecipeMeta> = metas
+        .iter()
+        .filter(|meta| meta.kind == Kind::Product && meta.name == product)
+        .collect();
+    if products.is_empty() {
+        bail!("没有找到产品 {product} 的 recipe");
+    }
+    for meta in &products {
+        if meta.series.as_deref() == Some(spec) || meta.version == spec {
+            return Ok(meta.series.clone().unwrap_or_default());
+        }
+    }
+    let available: Vec<String> = products
+        .iter()
+        .map(|meta| {
+            format!(
+                "{}（{}）",
+                meta.series.clone().unwrap_or_default(),
+                meta.version
+            )
+        })
+        .collect();
+    bail!(
+        "未知 {product} 版本 {spec}（可用：{}）",
+        available.join(", ")
+    )
+}
+
+/// 产品补丁：catalog 有产品段时按 catalog；没有时取 recipe 的 version。
+pub fn product_version(
+    metas: &[RecipeMeta],
+    catalog: &Catalog,
+    product: &str,
+    series: &str,
+    requested: &str,
+) -> Result<String> {
+    if catalog.lines(product).is_some() {
+        return catalog.product_version_for(product, series, requested);
+    }
+    let meta = metas
+        .iter()
+        .find(|meta| {
+            meta.kind == Kind::Product
+                && meta.name == product
+                && meta.series.as_deref() == Some(series)
+        })
+        .ok_or_else(|| anyhow!("没有找到产品 {product}@{series} 的 recipe 元数据"))?;
+    let spec = requested
+        .strip_prefix(&format!("{product}@"))
+        .unwrap_or(requested);
+    if spec == series || spec == meta.version {
+        return Ok(meta.version.clone());
+    }
+    bail!(
+        "{product} {series} 只有 {}（版本写在 recipe 里，不在 catalog）",
+        meta.version
+    )
 }
 
 /// 第二阶段：按 ctx 构造具体 Target。
@@ -2288,13 +2412,27 @@ pub fn load_targets(
         if target.kind != Kind::Product {
             bail!("{}: TARGET.kind 必须是 product", file.path.display());
         }
-        let artifact = catalog
-            .artifact_for(product_name, series, product_version)
-            .ok_or_else(|| anyhow!("catalog 里没有 {product_name} {product_version}"))?;
+        match catalog.artifact_for(product_name, series, product_version) {
+            Some(artifact) => {
+                target.version = artifact.version.clone();
+                target.url = artifact.url.clone();
+                target.sha256 = artifact.sha256.clone();
+            }
+            // catalog 没有这个产品段：版本由 recipe 决定，也没有源码包可下载。
+            None if catalog.lines(product_name).is_none() => {
+                if target.version != product_version {
+                    bail!(
+                        "{}: 产品版本 {product_version} 与 recipe 的 version={} 不一致",
+                        file.path.display(),
+                        target.version
+                    );
+                }
+                target.url.clear();
+                target.sha256.clear();
+            }
+            None => bail!("catalog 里没有 {product_name} {product_version}"),
+        }
         target.name = product_name.to_owned();
-        target.version = artifact.version.clone();
-        target.url = artifact.url.clone();
-        target.sha256 = artifact.sha256.clone();
         target.series = series.to_owned();
         target.line = series.to_owned();
         target.validate(&file.path)?;
@@ -2378,6 +2516,52 @@ pub fn load_targets(
             .with_context(|| format!("读不到 {}", file.path.display()))?;
         let prelude = read_prelude(&file.path)?;
         let Some(lines) = catalog.lines(&file.name) else {
+            // 没有 catalog 段：有一种工具自己声明版本和安装命令（如 xcaddy 的
+            // `go install`）；没有 version 的仍然只是系统命令检查。
+            let version = metas
+                .iter()
+                .find(|meta| meta.kind == Kind::Tool && meta.name == file.name)
+                .map(|meta| meta.version.clone())
+                .unwrap_or_default();
+            if !version.is_empty() {
+                let mut ctx = base_ctx.clone();
+                ctx["is_bundled"] = serde_json::Value::Bool(false);
+                ctx["self"] = serde_json::json!({
+                    "version": version,
+                    "url": "",
+                    "sha256": "",
+                    "line": "",
+                });
+                let json = eval_target(
+                    &file.path,
+                    &defs,
+                    prelude.as_deref(),
+                    &src,
+                    &globals,
+                    &dialect,
+                    &ctx,
+                )?;
+                let mut target: Target = serde_json::from_value(json)
+                    .with_context(|| format!("{}: TARGET 字段不合法", file.path.display()))?;
+                if target.kind != Kind::Tool {
+                    bail!("{}: TARGET.kind 与目录不一致", file.path.display());
+                }
+                if target.name != file.name {
+                    bail!(
+                        "{}: TARGET.name={} 与文件名 {} 不一致",
+                        file.path.display(),
+                        target.name,
+                        file.name
+                    );
+                }
+                target.version = version;
+                target.validate(&file.path)?;
+                if !target.feature_checks.is_empty() {
+                    host_tools.insert(target.name.clone(), target.feature_checks.clone());
+                }
+                targets.push(target);
+                continue;
+            }
             let mut ctx = base_ctx.clone();
             ctx["is_bundled"] = serde_json::Value::Bool(false);
             ctx["self"] = serde_json::Value::Null;
@@ -3210,13 +3394,48 @@ fn validate_meta_catalog(metas: &[RecipeMeta], catalog: &Catalog) -> Result<()> 
             .filter(|m| m.kind == Kind::Product && &m.name == name)
             .filter_map(|m| m.series.clone())
             .collect();
-        let catalog_series: BTreeSet<String> = catalog
-            .lines(name)
-            .map(|l| l.keys().cloned().collect())
-            .unwrap_or_default();
+        let Some(lines) = catalog.lines(name) else {
+            // 不在 catalog 下载源码的产品（如 FrankenPHP）：版本只能写在 recipe 里，
+            // 系列不再和 catalog 比对。
+            for meta in metas
+                .iter()
+                .filter(|m| m.kind == Kind::Product && &m.name == name)
+            {
+                if meta.version.is_empty() {
+                    bail!(
+                        "catalog 没有产品段 {name}，{} 的 recipe 必须写 version",
+                        meta.series.clone().unwrap_or_default()
+                    );
+                }
+            }
+            continue;
+        };
+        for meta in metas
+            .iter()
+            .filter(|m| m.kind == Kind::Product && &m.name == name)
+        {
+            if !meta.version.is_empty() {
+                bail!(
+                    "{}: catalog 已有产品段 {name}，版本由 catalog 决定，recipe 不能写 version",
+                    meta.series.clone().unwrap_or_default()
+                );
+            }
+        }
+        let catalog_series: BTreeSet<String> = lines.keys().cloned().collect();
         if recipe_series != catalog_series {
             bail!(
                 "catalog 的 {name} 系列与 recipe 不一致：recipe={recipe_series:?} catalog={catalog_series:?}"
+            );
+        }
+    }
+
+    // 没有源码包的工具由 recipe 声明版本；有 catalog 段时版本必须来自 catalog。
+    for meta in metas.iter().filter(|m| m.kind == Kind::Tool) {
+        if catalog.lines(&meta.name).is_some() && !meta.version.is_empty() {
+            bail!(
+                "{}: catalog 已有工具段 {}，版本由 catalog 决定，recipe 不能写 version",
+                meta.name,
+                meta.name
             );
         }
     }

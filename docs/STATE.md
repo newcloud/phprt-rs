@@ -47,6 +47,10 @@
     }
   },
   "thread_safety": "nts",
+  "configure": ["--disable-zend-signals"],
+  "inputs": {
+    "php_path": "/home/z/testphp/phprtv3/.phprt/php-8.5.13"
+  },
   "components": {
     "swoole": {
       "line": "6.2",
@@ -95,6 +99,8 @@
 | `bindings` | 用户显式指定的版本线：`{line}` 或 `{package, line}`；bundle 默认线不写在这里 |
 | `sections` | 产品段选择：段名 → 条目名 → 配置名 → 值；空/缺失表示沿用 bundle 的 `[段名] default` |
 | `thread_safety` | 产品线程模型；空/缺失表示沿用 bundle 的 `[thread_safety] default` |
+| `configure` | 追加给 PHP configure 的参数；CLI 给了就整体替换，没给沿用；空/缺失表示没有 |
+| `inputs` | 产品输入的实际值：输入名 → 绝对路径。目前只有 FrankenPHP 的 `php_path`；CLI 给了就覆盖，没给沿用；空/缺失表示没有 |
 | 旧 `targets` / `sapi` 键 | 读取时按 `sections.sapi` 处理；写回只写 `sections` |
 | `components.<名字>.line` | 实际使用的版本线，如 6.2；bundled 组件为空 |
 | `components.<名字>.version` | 实际补丁，如 6.2.5；`--lock` 把它当作精确版本 |
@@ -173,6 +179,7 @@ CLI 显式 --component ...=version:线 / --dep NAME=线
 ```text
 CLI --段名 > state.sections.段名 > bundle 的 [段名] default
 CLI --thread-safety > state.thread_safety > bundle 的 [thread_safety] default
+CLI --php-path > state.inputs.php_path（必填输入缺失直接报错）
 ```
 
 如果某个依赖被多个组件或产品约束，取所有约束的交集：
@@ -236,7 +243,8 @@ CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有�
 1. 解析版本线并查 catalog。
 2. 求解。
 3. 下载源码到 `.phprt/downloads/`（缓存命中跳过）。
-4. 按构建顺序解压到 `.phprt/build/<名字>/<补丁>/`。
+4. 按构建顺序解压到 `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>/`；工具跨产品共享，
+   仍在 `.phprt/build/tools/src/<名字>/<补丁>/`。
 5. 编译安装到 `.phprt/<产品>-<补丁>/`。
 6. 按产品 profile 做运行时整理和校验；PHP 再写 `myphp-<系列>`（只有一个 PHP 系列时
    额外写 `myphp`）。
@@ -284,9 +292,10 @@ artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
 - `resolution=` 是产品补丁和每个构建节点 `line` / `version` / `sha256` 的规范化哈希，
   只用于判断“方案相同、解析出的补丁是否相同”，不参与解析；字段定义见
   [LOCK.md](LOCK.md) 第 9 节。
-- `inputs=` 是构建参数指纹：recipe 的 `configure` / `make` / `mode` / feature 等加本次
-  选中项，占位符不展开、不含宿主路径和编译器版本。版本相同而参数变了时，`install`
-  保留安装树、按签名增量重编，不备份也不拒绝。旧标记没有这一行时只比较 `resolution`。
+- `inputs=` 是构建参数指纹：recipe 的 `configure` / `make` / `mode` / feature 等、
+  用户附加的 `--configure` 参数，加本次选中项；占位符不展开、不含宿主路径和编译器
+  版本。版本相同而参数变了时，`install` 保留安装树、按签名增量重编，不备份也不拒绝。
+  旧标记没有这一行时只比较 `resolution`。
 - `component` 一行一个组件；`ini` / `ini_hash` / `artifact` 用组件名开头，可重复出现。
 - 产物写的是展开后的实际路径（recipe 里的 `*` 已经展开），删组件时按它删文件。
 - `ini_hash` 是安装时 ini 的内容指纹，`remove` 用它判断文件有没有被手改。

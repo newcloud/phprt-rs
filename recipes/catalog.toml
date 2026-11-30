@@ -142,6 +142,12 @@
 [patchelf]
 "0.19" = [ { version = "0.19.3", url = "https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3.tar.gz", sha256 = "fac76a3c0b730e8d53ea1d10cd6015322d78c9900af91736f2cca51d5837b612" } ]
 
+# 构建期工具：Go 官方预编译包（xcaddy / FrankenPHP 需要 >= 1.27）。
+# go.dev/dl 只做跳转，这里写 dl.google.com 的最终地址。只声明 linux-amd64；
+# 其他平台要补对应地址和 sha256。
+[go]
+"1.27" = [ { version = "1.27.4", url = "https://dl.google.com/go/go1.27.4.linux-amd64.tar.gz", sha256 = "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840" } ]
+
 [nghttp2]
 "1.64" = [ { version = "1.64.0", url = "https://github.com/nghttp2/nghttp2/releases/download/v1.64.0/nghttp2-1.64.0.tar.gz", sha256 = "20e73f3cf9db3f05988996ac8b3a99ed529f4565ca91a49eb0550498e10621e8" } ]
 
@@ -270,3 +276,8 @@
 # 3.8.x 的 soname 仍是 libffi.so.8，与旧版 ABI 兼容。
 [libffi]
 "3.8" = [ { version = "3.8.2", url = "https://github.com/libffi/libffi/releases/download/v3.8.2/libffi-3.8.2.tar.gz", sha256 = "a699fda2b090c4b46cb79cf60c4dacfce480eb05742c0de66acf3af174a47f92" } ]
+
+# FrankenPHP 的文件监听用 watcher-c；Go 模块的伪版本和 C 库版本不同，
+# 这里按 C 库目录声明的 release/0.14.5 归档。
+[watcher]
+"0.14" = [ { version = "0.14.5", url = "https://github.com/e-dant/watcher/archive/refs/tags/release/0.14.5.tar.gz", sha256 = "b8cd0169e60cded6c684f8ea34399a548b6df83efa5586f93a42125b0455d6c7" } ]

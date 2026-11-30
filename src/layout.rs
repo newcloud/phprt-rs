@@ -156,10 +156,40 @@ pub fn archive_stem(name: &str) -> String {
     name.to_owned()
 }
 
-/// 解压目录，相对项目根：<build-dir>/<名字>/<压缩包 stem>，默认 `.phprt/build/...`。
-/// 产品用产品名（如 .phprt/build/php/php-8.5.12），组件和依赖库用各自的名字。
-pub fn build_dir(name: &str, url: &str) -> String {
-    build_dir_with(build_dir_name(), name, url)
+/// 产品构建根的名字：`build-<产品>@<系列>`，如 `build-php@8.5`、`build-nginx@1.30`。
+/// 不同产品系列各用一份，避免共用依赖源码树让签名反复变化。
+pub fn product_build_root_name(product: &Target) -> String {
+    format!("build-{}@{}", product.name, product.series)
+}
+
+/// 产品构建根，相对项目根：`<build-dir>/build-<产品>@<系列>`，默认
+/// `.phprt/build/build-php@8.5`。
+pub fn product_build_root(product: &Target) -> String {
+    format!("{}/{}", build_dir_name(), product_build_root_name(product))
+}
+
+/// 解压目录，相对项目根：`<产品构建根>/<名字>/<压缩包 stem>`。
+/// 产品和它的依赖、外部组件都在产品构建根下，不跨产品共用；工具跨产品共享，
+/// 源码在 `<build-dir>/tools/src/<名字>/<stem>`，和安装前缀一起放在 tools 下。
+pub fn build_dir_of(product: &Target, target: &Target) -> String {
+    let base = if target.kind == Kind::Tool {
+        tools_src_dir()
+    } else {
+        product_build_root(product)
+    };
+    build_dir_with(&base, target.build_key(), &target.url)
+}
+
+/// bundled standalone 组件的源码目录：从产品源码拷贝出来，名字用产品-版本，
+/// 放在产品构建根下。
+pub fn component_build_dir(product: &Target, name: &str) -> String {
+    format!(
+        "{}/{}/{}-{}",
+        product_build_root(product),
+        name,
+        product.name,
+        product.version
+    )
 }
 
 fn build_dir_with(base: &str, name: &str, url: &str) -> String {
@@ -173,6 +203,12 @@ pub fn tools_dir(root: &Path) -> PathBuf {
     root.join(build_dir_name()).join("tools")
 }
 
+/// 构建期工具的源码根：`<build-dir>/tools/src`。
+/// 放在 tools 下，构建目录顶层只留产品构建根和 logs。
+pub fn tools_src_dir() -> String {
+    format!("{}/tools/src", build_dir_name())
+}
+
 /// 本地模式默认解压目录：工具目录下的 `build`，如 `.phprt/build`。
 pub fn local_build_dir_for(internal: &str) -> String {
     format!("{internal}/build")
@@ -181,10 +217,6 @@ pub fn local_build_dir_for(internal: &str) -> String {
 /// 一个工具版本的安装前缀：`<build-dir>/tools/<name>-<version>`。
 pub fn tool_prefix(tools_dir: &Path, name: &str, version: &str) -> PathBuf {
     tools_dir.join(format!("{name}-{version}"))
-}
-
-pub fn build_dir_of(target: &Target) -> String {
-    build_dir(target.build_key(), &target.url)
 }
 
 /// 下载清单里各节点的分类名。
@@ -294,23 +326,74 @@ mod tests {
         );
     }
 
+    fn product(name: &str, version: &str, series: &str) -> Target {
+        Target {
+            kind: Kind::Product,
+            name: name.into(),
+            version: version.into(),
+            url: format!("https://example.com/{name}-{version}.tar.xz"),
+            series: series.into(),
+            ..Target::default()
+        }
+    }
+
+    fn target(kind: Kind, name: &str, url: &str) -> Target {
+        Target {
+            kind,
+            name: name.into(),
+            url: url.into(),
+            ..Target::default()
+        }
+    }
+
     #[test]
-    fn build_dir_is_per_component_and_patch() {
+    fn build_dir_is_per_product_and_component() {
+        let php = product("php", "8.5.12", "8.5");
+        assert_eq!(product_build_root(&php), ".phprt/build/build-php@8.5");
         assert_eq!(
-            build_dir("php", "https://php.net/php-8.5.12.tar.xz"),
-            ".phprt/build/php/php-8.5.12"
+            build_dir_of(&php, &php),
+            ".phprt/build/build-php@8.5/php/php-8.5.12"
         );
         assert_eq!(
-            build_dir("libcurl", "https://curl.se/curl-8.23.0.tar.xz"),
-            ".phprt/build/libcurl/curl-8.23.0"
+            build_dir_of(
+                &php,
+                &target(Kind::Dep, "libcurl", "https://curl.se/curl-8.23.0.tar.xz")
+            ),
+            ".phprt/build/build-php@8.5/libcurl/curl-8.23.0"
         );
         assert_eq!(
-            build_dir("swoole", "https://pecl.php.net/get/swoole-6.2.5.tgz"),
-            ".phprt/build/swoole/swoole-6.2.5"
+            build_dir_of(
+                &php,
+                &target(
+                    Kind::Component,
+                    "swoole",
+                    "https://pecl.php.net/get/swoole-6.2.5.tgz"
+                )
+            ),
+            ".phprt/build/build-php@8.5/swoole/swoole-6.2.5"
+        );
+
+        // 工具跨产品共享，源码和安装前缀都放在 tools 下。
+        assert_eq!(
+            build_dir_of(
+                &php,
+                &target(Kind::Tool, "autoconf", "https://x/autoconf-2.72.tar.gz")
+            ),
+            ".phprt/build/tools/src/autoconf/autoconf-2.72"
         );
         assert_eq!(
-            build_dir("nginx", "https://nginx.org/download/nginx-1.29.3.tar.gz"),
-            ".phprt/build/nginx/nginx-1.29.3"
+            component_build_dir(&php, "openssl"),
+            ".phprt/build/build-php@8.5/openssl/php-8.5.12"
         );
+    }
+
+    #[test]
+    fn different_product_series_get_separate_build_roots() {
+        let php85 = product("php", "8.5.12", "8.5");
+        let php86 = product("php", "8.6.0", "8.6");
+        let nginx = product("nginx", "1.30.0", "1.30");
+        assert_eq!(product_build_root(&php85), ".phprt/build/build-php@8.5");
+        assert_eq!(product_build_root(&php86), ".phprt/build/build-php@8.6");
+        assert_eq!(product_build_root(&nginx), ".phprt/build/build-nginx@1.30");
     }
 }

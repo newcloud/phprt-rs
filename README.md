@@ -60,6 +60,14 @@ phprt install php@8.5 --sapi="cli,fpm"
 `--sapi` 会写进 state 的 `sections`，之后不用重复传；改目标或配置后重装需要 `--force`。见
 [docs/DOMAIN.md](docs/DOMAIN.md)。
 
+其余 PHP configure 选项用 `--configure` 追加（可重复）：
+
+```bash
+phprt install php@8.6 --configure=--disable-zend-signals
+```
+
+参数会写进 state 的 `configure`，`scheme` 会原样导出；改动后按构建参数变化增量重编。
+
 nginx 同理：
 
 ```bash
@@ -67,8 +75,18 @@ phprt install nginx@1.29
 .phprt/nginx-1.29.8/sbin/nginx -V
 ```
 
-当前可装 PHP 7.4 / 8.0 ~ 8.6 和 nginx 1.29 ~ 1.31；PHP 8.6 用 8.6.0 构建。
-nginx 不生成入口，直接用安装树里的二进制。
+当前可装 PHP 7.4 / 8.0 ~ 8.6、nginx 1.29 ~ 1.31 和 FrankenPHP 1.14；
+PHP 8.6 用 8.6.0 构建。nginx 不生成入口，直接用安装树里的二进制。
+
+FrankenPHP 要先自己装好带 embed 的 ZTS PHP，再指向那棵树；go 和 xcaddy 由
+phprt 按需准备（宿主满足版本时优先用宿主）：
+
+```bash
+phprt install php@8.5 --sapi 'cli,embed' --thread-safety 'zts'
+phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+```
+
+见 [docs/FRANKENPHP.md](docs/FRANKENPHP.md)。
 
 PHP 7.4 ~ 8.6 和 nginx 1.29 ~ 1.31 默认都用 zlib-ng 的兼容构建替换上游 zlib：
 
@@ -152,7 +170,7 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 | `recipes` | `./recipes` | recipe 目录 |
 | `download_dir` | 本地 `.phprt/downloads`，全局 `~/phprtdownloads` | 源码缓存 |
 | `local_internal_dir` | `.phprt` | 状态、安装树、缓存、备份的根目录 |
-| `local_build_dir` | `<local_internal_dir>/build`（默认 `.phprt/build`） | 源码解压目录 |
+| `local_build_dir` | `<local_internal_dir>/build`（默认 `.phprt/build`） | 源码解压目录；产品按 `build-<产品>@<系列>` 分目录 |
 | `parallel` | CPU 数 - 1（最少 1） | `make -j` / cmake 并行度 |
 
 文件里每个键都有注释和默认值。并行度只从这里和 `--parallel` 取；shell 里的
@@ -163,7 +181,8 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 
 项目模式：安装树 `.phprt/<产品>-<补丁>/`（PHP 8.5 当前是 `.phprt/php-8.5.13/`），
 方案 `.phprt/php-8.5/state.json`，源码缓存 `.phprt/downloads/`，ini 备份
-`.phprt/backup/`，解压目录 `.phprt/build/`，入口 `myphp-8.5`（选中 cli target 时生成）。
+`.phprt/backup/`，解压目录 `.phprt/build/`（产品和依赖在 `build-php@8.5/` 下，工具跨产品
+共用），入口 `myphp-8.5`（选中 cli target 时生成）。
 
 全局模式下安装树就是 `--prefix`；源码解压、下载、备份默认在 `~/phprtbuild`、
 `~/phprtdownloads`、`~/phprtbackup`。各目录的配置项见 [docs/CLI.md](docs/CLI.md)，
@@ -175,7 +194,8 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 | --- | --- |
 | [docs/CLI.md](docs/CLI.md) | 完整命令、参数、错误和退出码 |
 | [docs/FLOW.md](docs/FLOW.md) | install / add / remove / scheme 的流程与判定 |
-| [docs/DOMAIN.md](docs/DOMAIN.md) | `--sapi` / `--thread-safety` / `--modules`、产品段声明 |
+| [docs/DOMAIN.md](docs/DOMAIN.md) | `--sapi` / `--thread-safety` / `--configure` / `--modules`、产品段声明 |
+| [docs/PHP-CONFIGURE.md](docs/PHP-CONFIGURE.md) | PHP configure 附加参数：`--configure`、state、scheme 与重编判定 |
 | [docs/BUILD.md](docs/BUILD.md) | 构建顺序、环境、签名、日志、运行库整理 |
 | [docs/LOCK.md](docs/LOCK.md) | `--lock`、`scheme --lock`、补丁复用 |
 | [docs/PROVIDER.md](docs/PROVIDER.md) | 依赖槽与具体包、`PROVIDES`、provider 的 state / scheme |

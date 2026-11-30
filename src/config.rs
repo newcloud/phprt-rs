@@ -16,6 +16,12 @@ pub struct Config {
     pub enable_github_proxy_download: String,
     #[serde(default = "default_proxy_urls")]
     pub proxy_urls: Vec<String>,
+    /// enable 时把 `goproxy` 注入构建子进程的 `GOPROXY`；disable 沿用宿主 go 的配置。
+    #[serde(default = "default_goproxy_switch")]
+    pub goproxy_enable: String,
+    /// 注入的 `GOPROXY` 值，原样使用，例如 `https://goproxy.cn,direct`。
+    #[serde(default)]
+    pub goproxy: String,
     /// 本地模式的工具目录（状态、安装树、缓存、备份），相对项目根；空表示 `.phprt`。
     /// 例：项目根 `/www/blog`，空 → `/www/blog/.phprt`，`data` → `/www/blog/data`。
     #[serde(default)]
@@ -94,6 +100,10 @@ fn default_switch() -> String {
     "enable".to_owned()
 }
 
+fn default_goproxy_switch() -> String {
+    "disable".to_owned()
+}
+
 /// 没配 `parallel` 时用 CPU 数 - 1，最少 1：留一个核给前台。
 pub fn default_parallel() -> usize {
     std::thread::available_parallelism()
@@ -111,6 +121,8 @@ impl Default for Config {
         Self {
             enable_github_proxy_download: default_switch(),
             proxy_urls: default_proxy_urls(),
+            goproxy_enable: default_goproxy_switch(),
+            goproxy: String::new(),
             local_internal_dir: String::new(),
             recipes: String::new(),
             local_build_dir: String::new(),
@@ -129,6 +141,7 @@ impl Config {
         if !path.exists() {
             let config = Self::default();
             config.github_proxy()?;
+            config.goproxy()?;
             config.catalog_default_answer()?;
             return Ok(config);
         }
@@ -137,6 +150,7 @@ impl Config {
         let config: Self =
             toml::from_str(&text).with_context(|| format!("{} 不是合法的配置", path.display()))?;
         config.github_proxy()?;
+        config.goproxy()?;
         config.local_internal_dir_name()?;
         config.local_build_dir_value()?;
         config.local_backup_dir_name()?;
@@ -229,6 +243,23 @@ impl Config {
             enabled,
             urls: self.proxy_urls.clone(),
         })
+    }
+
+    /// 构建子进程要注入的 `GOPROXY`；disable 时返回 None，沿用宿主 go 的配置。
+    pub fn goproxy(&self) -> Result<Option<String>> {
+        let enabled = match self.goproxy_enable.trim() {
+            "enable" => true,
+            "disable" => false,
+            other => bail!("{FILE_NAME}: goproxy_enable 只能是 enable 或 disable，实际是 {other}"),
+        };
+        if !enabled {
+            return Ok(None);
+        }
+        let value = self.goproxy.trim();
+        if value.is_empty() {
+            bail!("{FILE_NAME}: goproxy_enable = \"enable\" 时必须设置 goproxy");
+        }
+        Ok(Some(value.to_owned()))
     }
 }
 
@@ -381,5 +412,31 @@ mod tests {
     fn unknown_catalog_key_is_an_error() {
         let err = toml::from_str::<Config>("[catalog]\nprompt = false\n").unwrap_err();
         assert!(err.to_string().contains("prompt"), "{err}");
+    }
+
+    #[test]
+    fn goproxy_is_off_by_default() {
+        assert_eq!(Config::default().goproxy().unwrap(), None);
+        let config: Config = toml::from_str("goproxy = \"https://goproxy.cn,direct\"\n").unwrap();
+        assert_eq!(config.goproxy().unwrap(), None);
+    }
+
+    #[test]
+    fn goproxy_needs_a_value_when_enabled() {
+        let config: Config = toml::from_str("goproxy_enable = \"enable\"\n").unwrap();
+        let err = config.goproxy().unwrap_err().to_string();
+        assert!(err.contains("goproxy"), "{err}");
+
+        let config: Config = toml::from_str(
+            "goproxy_enable = \"enable\"\ngoproxy = \"https://goproxy.cn,direct\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.goproxy().unwrap().as_deref(),
+            Some("https://goproxy.cn,direct")
+        );
+
+        let config: Config = toml::from_str("goproxy_enable = \"yes\"\n").unwrap();
+        assert!(config.goproxy().is_err());
     }
 }

@@ -136,6 +136,12 @@ pub struct ProjectState {
     /// 产品线程模型；空表示沿用 bundle 默认值。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub thread_safety: String,
+    /// 产品额外 configure 参数；空表示没有。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub configure: Vec<String>,
+    /// 产品输入的实际值（输入名 -> 绝对路径）；空表示没有输入。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, String>,
     #[serde(default)]
     pub components: BTreeMap<String, ComponentState>,
     #[serde(default)]
@@ -161,6 +167,8 @@ impl Default for ProjectState {
             legacy_targets: TargetSelection::new(),
             legacy_sapi: TargetSelection::new(),
             thread_safety: String::new(),
+            configure: Vec::new(),
+            inputs: Default::default(),
             components: BTreeMap::new(),
             deps: BTreeMap::new(),
             tools: Vec::new(),
@@ -350,6 +358,11 @@ impl ProjectState {
                 if let Err(err) = crate::recipe::feature_available(reg, target, f) {
                     bail!("state.json 里 {err}；装上缺少的命令，或修改 state.json");
                 }
+            }
+        }
+        for arg in &self.configure {
+            if arg.trim().is_empty() {
+                bail!("state.json 的 configure 里有空参数");
             }
         }
         Ok(())
@@ -664,6 +677,7 @@ mod tests {
 
     fn dep(name: &str, features: &[&str]) -> Target {
         let mut t = Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: name.into(),
             version: "1.0".into(),
@@ -687,6 +701,7 @@ mod tests {
 
     fn component(name: &str) -> Target {
         let mut t = Target {
+            prebuilt: false,
             kind: Kind::Component,
             name: name.into(),
             product: "php".into(),
@@ -703,6 +718,7 @@ mod tests {
 
     fn blank() -> Target {
         Target {
+            prebuilt: false,
             kind: Kind::Dep,
             name: String::new(),
             version: String::new(),
@@ -719,6 +735,8 @@ mod tests {
             domain: Default::default(),
             selected_sections: Default::default(),
             selected_thread_safety: String::new(),
+            extra_configure: Vec::new(),
+            inputs: Default::default(),
             product: String::new(),
             source: String::new(),
             modes: vec![],
@@ -771,6 +789,7 @@ mod tests {
         profile.defaults.insert("bundled".into(), "static".into());
         profile.defaults.insert("external".into(), "shared".into());
         let product = Target {
+            prebuilt: false,
             kind: Kind::Product,
             name: "php".into(),
             version: "8.5.12".into(),
@@ -801,6 +820,21 @@ mod tests {
         assert!(text.contains("\"sections\""), "{text}");
         let back: ProjectState = serde_json::from_str(&text).unwrap();
         assert_eq!(back.sections, state.sections);
+    }
+
+    #[test]
+    fn configure_round_trips_through_json() {
+        let state = ProjectState {
+            configure: vec!["--disable-zend-signals".into()],
+            ..ProjectState::default()
+        };
+        let text = serde_json::to_string(&state).unwrap();
+        assert!(text.contains("\"configure\""), "{text}");
+        let back: ProjectState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.configure, state.configure);
+
+        let empty = serde_json::to_string(&ProjectState::default()).unwrap();
+        assert!(!empty.contains("\"configure\""), "{empty}");
     }
 
     #[test]

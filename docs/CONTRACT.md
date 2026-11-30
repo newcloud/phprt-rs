@@ -353,7 +353,7 @@ TARGET = target
   一个 provider 只填一个槽，因此每行内层必须恰好一个 key。
 - `ctx["self"]["line"]` 是包线，也是源码段的线（`2.3`）；state 的 `line` 是同一条，
   逻辑线（`1.3`）单独算。
-- 构建目录、安装前缀、构建签名用包名：`build/zlib-ng-compat/<stem>`、
+- 构建目录、安装前缀、构建签名用包名：`build-<产品>@<系列>/zlib-ng-compat/<stem>`、
   `deps/zlib-ng-compat-2.3.3`。下载缓存用源码段：`downloads/zlib-ng/<archive>`，
   同一份源码只存一份。
 - 默认提供者是依赖槽的同名包；没有同名包时要求只有一个候选。显式写 `包@线` 才能换成
@@ -482,7 +482,8 @@ TARGET = target
 
 - 路径是 `recipes/tools/<名字>.star`，节点 id 是 `tool:<名字>@<版本>`。
 - 版本、url、sha256 由 catalog 注入；catalog 里每条线的数组元素都是一个可选版本。
-- 安装前缀是 `.phprt/build/tools/<名字>-<版本>`，源码目录仍是 `.phprt/build/<名字>/<stem>`。
+- 安装前缀是 `.phprt/build/tools/<名字>-<版本>`，源码目录是
+  `.phprt/build/tools/src/<名字>/<stem>`。
 - catalog 里没有同名条目时，这个工具**只由系统提供**：不下载、不编译，只读
   `feature_checks`（例：`recipes/tools/perl.star`）。有没有 catalog 条目就是唯一判据，
   recipe 里不写“可构建 / 只能用宿主机”之类的标记。
@@ -563,11 +564,18 @@ TARGETS = {
 - 默认选择只在 bundle 的 `[段名] default`，recipe 不写默认条目。
 - 段声明写在各系列自己的文件里，不写进 `_profile.star`；版本差异直接在文件里覆盖。
 - 产品模块（`src/domain/<产品>.rs`）解析段内容；通用层只读段名。
+- FrankenPHP 的 `domain` 不是段，而是产品输入表：
+  `{"php_path": {"flag": "php-path", "required": True, "kind": "dir", "bin": True,
+  "desc": "...", "hint": [...]}}`。`src/domain/frankenphp.rs` 解析并校验；命令行是
+  `--php-path`，值写进 state 的 `inputs`，并进构建签名。bundle 不写这个键。
 
 - 路径是 `products/<产品>/<系列>.star`；`series` 必须和文件名一致。
 - 同一产品的所有系列共用 `products/<产品>/_profile.star` 里的 `PROFILE`；
   系列差异用 `extend_profile(PROFILE, ...)` 覆盖，详见 [PRODUCT.md](PRODUCT.md)。
-- `version` / `url` / `sha256` 从 catalog 的同名产品注入。
+- `version` / `url` / `sha256` 默认从 catalog 的同名产品注入。catalog 没有这个产品段时
+  （目前只有 FrankenPHP），必须直接写 `version = "1.14.0"`，不再有源码包，`url` /
+  `sha256` 为空；`--downloads` 不会为它下载任何东西。
+- 没有源码包的产品可以没有 `profile.modes`，但也不能有 bundled 组件。
 - `needs` / `deps`：产品链接和运行时需要的依赖库，以及要转给它们的 feature。
 - `features`：产品自己的可选开关，`feature(needs=[...], configure=[...],
   configure_options={...})`。只支持 `needs` / `configure` / `configure_options`；

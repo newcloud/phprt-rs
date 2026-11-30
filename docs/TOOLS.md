@@ -125,14 +125,14 @@ TARGET = tool_target(
 
 ```text
 .phprt/build/                       # 本地默认构建目录，跟随 local_internal_dir
-├── autoconf/
-│   └── autoconf-2.72/              # 源码解压目录（<build-dir>/<name>/<stem>）
 ├── tools/
+│   ├── src/autoconf/autoconf-2.72/ # 源码解压目录
 │   └── autoconf-2.72/              # 工具安装前缀
 │       ├── bin/autoconf
 │       └── .phprt-installed
-└── php/
-    └── php-8.5.12/
+└── build-php@8.5/                  # 产品系列构建根（依赖、组件、产品都在这里）
+    └── php/
+        └── php-8.5.12/
 ```
 
 - `layout::tools_dir(root)` 返回 `<build-dir>/tools`。
@@ -141,7 +141,8 @@ TARGET = tool_target(
 - 产品重建不删构建目录，所以工具跨产品、跨系列复用。
 - `rm -rf .phprt/build`、换 `--build-dir`、切全局/本地会丢失工具，下次重编；这是
   “可重建缓存”的明确语义，文档必须写清楚。
-- `<build-dir>/tools` 是保留目录，不和 `<build-dir>/<name>/<stem>` 混用。
+- 工具源码在 `<build-dir>/tools/src/<name>/<stem>`，和安装前缀一起放在 `tools` 下，
+  跨产品共享；产品源码在 `<build-dir>/build-<产品>@<系列>/` 下，两边不混用。
 
 约束：
 
@@ -151,6 +152,33 @@ TARGET = tool_target(
   `components` / `domain` 等产品/组件字段。
 - 工具可以依赖宿主 toolchain（C/C++ 编译器、make、sh）；这些由产品 toolchain 和
   `tools` 检查覆盖。
+
+### 3.2.1 预编译工具与无源码工具
+
+两种不需要编译源码的工具：
+
+- **预编译包**：`tool_target(..., prebuilt = True)`。catalog 里是官方预编译包，
+  phprt 只下载、解压，不跑 `configure` / `make`。解压目录直接作为安装前缀
+  `<build-dir>/tools/<name>-<version>/`，不再复制一份；`.phprt-sig` 和
+  `.phprt-installed` 都写在前缀里，产物用 `artifacts` 校验。
+  recipe 写了 `configure` / `make` 时加载报错。例：Go 的官方 tarball。
+- **无源码工具**：不给 `url`，版本直接写在
+  `tool_target(version = ...)`，catalog 里不建段；`make` 里的命令在安装前缀里执行，
+  用 `{prefix}` 拼安装路径。例：`xcaddy` 用
+  `GOBIN={prefix}/bin go install ...@v<版本>` 安装。catalog 有同名工具段时
+  recipe 不能再写 `version`，加载时报错。
+
+两种工具的工作目录都是安装前缀：`plan` 对预编译工具显示 `unpack` 为前缀，
+对无源码工具不显示 `unpack`。`--downloads` 只下载预编译包；`go install` 的模块
+依赖走 `GOPROXY`，不经过 phprt 的下载缓存，第一次构建需要网络。
+
+预编译包的 catalog 条目同样要有 `recipes/upstream/<名字>.star`，否则
+`cargo test -p phprt-upstream` 的自检会报缺口。
+
+`tool_target(env = {...})` 是工具自己的构建环境，只在构建该工具节点时使用；
+支持 `{build_root}` 和 `{tool:NAME}`。`{tool:NAME}` 在宿主提供时整项跳过，
+交给宿主环境；否则展开成该工具的安装前缀。例：xcaddy 用
+`GOROOT = "{tool:go}"` 指向私有 Go，宿主 Go 时保留宿主 `GOROOT`。
 
 ### 3.3 声明：统一 `tools`
 
@@ -206,10 +234,16 @@ tools = [tool("nasm", min = "2.13"), "cmake"]
   打进装包提示（`perl：当前 perl 模块不全，需要安装完整的 perl 包`），同时作为该工具
   在 `plan` 里“无法解析”的原因。不写 `reason` 就只报检查命令和它的原始输出。
 
-- catalog 里有同名版本的工具按版本构建；**没有版本的就是系统提供**，不下载、不编译，
-  只读它的 `feature_checks`，recipe 里不写 `buildable` 之类的标记。
+- catalog 里有同名版本的工具按版本构建；没有 catalog 段、recipe 里也没写 `version`
+  的，就是系统提供，不下载、不编译，只读它的 `feature_checks`，recipe 里不写
+  `buildable` 之类的标记。
 
 - `tool(name, min = "", probe = ["--version"])` 保留；字符串缩写只检查存在。
+- FrankenPHP 的 `go` / `xcaddy` 有最低版本要求：
+  `tool("go", min = "1.27", probe = ["version"])`、
+  `tool("xcaddy", min = "0.4.7", probe = ["version"])`。宿主不满足时从 catalog
+  下载预编译 Go，或用 Go 执行 `go install` 装 xcaddy；见
+  [FRANKENPHP.md](FRANKENPHP.md) §2.2。
 - `Target.tools` 类型从 `Vec<String>` 改成 `Vec<ToolSpec>`；`Profile.tools` 类型不变。
 - `host_tools` 字段删除；旧 recipe 的 `host_tools` 在加载时报未知字段。
 - `extend_profile(tools = ...)` 仍按名字合并：同名替换，新名字追加。
@@ -306,15 +340,19 @@ recipe 的 `env` 里。
 
   ```text
   id=tool:<name>
-  version=<catalog 版本>
+  version=<catalog 版本 或 recipe 里的版本>
   url=<源码地址>
   sha256=<源码 sha256>
-  compiler=<实际编译器> <版本> triple=<triple>
+  compiler=<实际编译器> <版本> triple=<triple>   # prebuilt 工具不写
   command=<configure 全部展开后的程序 + 参数>
   command=<make / install / prepare 命令>
-  env=CFLAGS=... CXXFLAGS=...        # 只放编译相关，白名单
+  env=CFLAGS=... CXXFLAGS=...        # 编译参数白名单
+  env=GOROOT=... GOMODCACHE=...      # GO* 变量，工具自己的 env
   tool-dep=<name> <version> sig=<依赖工具 sig>
   ```
+
+- `prebuilt = True` 的工具和宿主编译器无关，签名里不写 `compiler`；它也没有
+  configure / make 命令。
 
 - 以下输入**不进** tool-sig：`PATH`、`PKG_CONFIG_PATH`、`LD_LIBRARY_PATH`、
   `MAKEFLAGS`、`CMAKE_BUILD_PARALLEL_LEVEL`，以及宿主执行时才追加的
@@ -355,8 +393,9 @@ recipe 的 `env` 里。
   缺失而失败，只显示将用 host / 将构建 / 无法解析；缺命令时另给安装提示，
   见 [HOST-COMMANDS.md](HOST-COMMANDS.md)。
 - `--downloads` 把本次解析到、需要构建的工具源码加入下载（含同名多版本）；宿主满足
-  的工具不需要源码。它保持“不检查、不构建”的语义，方便离线预取。真正 `install`
-  仍然 host-first。
+  的工具不需要源码。预编译包按 catalog 地址下载；无源码工具（`go install` 那类）
+  没有可预取的源码，模块依赖由 `GOPROXY` 在构建时拉取。它保持“不检查、不构建”的
+  语义，方便离线预取。真正 `install` 仍然 host-first。
 - `audit` 显示实际使用的工具 provider 和版本。
 
 ---
@@ -571,7 +610,8 @@ toolchain = TOOLCHAIN,
 ### Phase 1：Tool
 
 1. `Kind::Tool`、`recipes/tools/` 加载、`tool_target(...)`。
-2. `layout::tools_dir(root)` = `<build-dir>/tools`；工具源码仍在 `.phprt/build/<name>/<stem>`。
+2. `layout::tools_dir(root)` = `<build-dir>/tools`；工具源码在
+   `<build-dir>/tools/src/<name>/<stem>`（跨产品共享，产品源码在 `build-<产品>@<系列>/` 下）。
 3. 统一 `tools` 字段，删除 `host_tools`；`Target.tools: Vec<ToolSpec>`。
 4. Tool resolver：节点级 host → store → catalog；工具拓扑排序；错误文案。
 5. 构建：工具步骤、PATH、`{tool:}`、签名、日志、marker。

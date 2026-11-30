@@ -24,7 +24,7 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | --- | --- |
 | `id` | 产品 `product:<名字>@<版本>`；工具 `tool:<名字>@<版本>`；组件 / 依赖 `component:<名字>` / `dep:<名字>` |
 | `kind` | `dep` / `component` / `product` / `tool` |
-| `name` / `version` | 目标名和版本（补丁默认来自 catalog；`--lock` 时用 state 指定、源码仍来自 catalog） |
+| `name` / `version` | 目标名和版本（补丁默认来自 catalog；`--lock` 时用 state 指定、源码仍来自 catalog；没有 catalog 产品段的 FrankenPHP 用 recipe 里的版本） |
 | `line` | 选中的版本线，如 `6.2`；bundled 组件为空 |
 | `source` | 组件的来源 `bundled` / `external`；产品 / 依赖为空 |
 | `mode` | 组件挂载方式，如 `static` / `shared` / `dynamic`；其他为空 |
@@ -32,7 +32,7 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | `url` | 源码地址；bundled 组件为空 |
 | `source_path` | bundled 组件在产品源码树里的相对路径 |
 | `sha256` | catalog 里的校验和 |
-| `unpack` | 解压目录；bundled standalone 组件显示拷贝出来的构建目录 |
+| `unpack` | 解压目录；bundled standalone 组件显示拷贝出来的构建目录；预编译工具显示安装前缀；无源码工具不输出 |
 | `prefix` | 安装前缀 |
 | `needs` | 实际依赖的 `dep:*` / 产品节点 |
 | `tools` | 本节点解析到的构建工具，如 `autoconf 2.72 (store)`、`make 4.4.1 (host)` |
@@ -41,7 +41,8 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | `modules` | 组件提供的模块 |
 | `deps` | 组件选中的依赖集成：`[{name, features}]` |
 | `features` | 该组件 / 依赖实际启用的 feature（含历史累计） |
-| `configure` | 展开后的 configure 参数 |
+| `configure` | 展开后的 configure 参数；产品节点末尾包含 `--configure` 追加的参数 |
+| `inputs` | 产品输入：输入名 → 绝对路径；只有产品节点有，其他节点为空 |
 | `steps` | standalone 组件的构建步骤 |
 | `make` | dep / product 的 make 步骤 |
 | `artifacts` | 预期产物 |
@@ -56,10 +57,11 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | 依赖库 | `{tree}/<产品 profile 的 runtime.lib_dir>`；PHP / nginx 当前是 `{tree}/lib/phprt` |
 | dep 前缀 | `{tree}/deps/<包名>-<version>`；provider 用具体包名 |
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
-| 解压目录 | `.phprt/build/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |
-| bundled standalone 组件源码 | `.phprt/build/<产品>/<产品源码目录名>/<source_path>` |
-| bundled standalone 组件构建目录 | `.phprt/build/<组件名>/<产品>-<产品版本>` |
-| external 组件源码 | 下载地址最后一段，解压到构建目录 |
+| 解压目录 | `.phprt/build/build-<产品>@<系列>/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |
+| 工具源码 / 安装根 | `.phprt/build/tools/src/<包名>/<源码目录名>`、`.phprt/build/tools/<名字>-<版本>`；跨产品共享 |
+| bundled standalone 组件源码 | `.phprt/build/build-<产品>@<系列>/<产品>/<产品源码目录名>/<source_path>` |
+| bundled standalone 组件构建目录 | `.phprt/build/build-<产品>@<系列>/<组件名>/<产品>-<产品版本>` |
+| external 组件源码 | 下载地址最后一段，解压到产品构建根下 |
 | ini | `{tree}/etc/conf.d/<ini>` |
 | `.so`（PHP） | `lib/php/extensions/*/<name>.so` |
 | `.so`（nginx dynamic） | `modules/*.so` |
@@ -126,7 +128,7 @@ provider 节点的槽名不变，构建目录和前缀用包名：
 [3/27] dep:zlib 2.3.3
   source     https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz
   sha256     f9c65aa9...
-  unpack     .phprt/build/zlib-ng-compat/2.3.3
+  unpack     .phprt/build/build-php@8.5/zlib-ng-compat/2.3.3
   prefix     .phprt/php-8.5.13/deps/zlib-ng-compat-2.3.3
   line       2.3
   configure  ./configure
@@ -286,7 +288,7 @@ xdebug           external  shared             3.5.3      available
 
 ```text
 解压源码（按构建顺序，3 个）
-[1/3] [product] php 8.5.12 解压 php-8.5.12.tar.xz → .phprt/build/php/php-8.5.12
+[1/3] [product] php 8.5.12 解压 php-8.5.12.tar.xz → .phprt/build/build-php@8.5/php/php-8.5.12
 [product] php 8.5.12 ✓ 解压完成
 [deps] libcurl 8.23.0 ✓ 已解压
 解压完成: 1 个，已存在 1 个
@@ -396,7 +398,7 @@ swoole 已在方案里（shared），产物齐全
 audit php@8.5
 
 component:openssl
-  source  .phprt/build/php/php-8.5.12/ext/openssl
+  source  .phprt/build/build-php@8.5/php/php-8.5.12/ext/openssl
   --with-openssl                     configure
   --with-openssl-argon2              feature argon2
   --with-openssl-legacy-provider     ignored: 会改变默认 TLS 行为，需要单独验证

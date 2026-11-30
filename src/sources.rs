@@ -9,7 +9,12 @@ use crate::recipe::Target;
 
 /// 从求解结果生成清单：产品本体、依赖库、外部组件。
 /// bundled 组件的源码在产品 tarball 里，不单独下载或解压。
-pub fn collect(order: &[&Target], root: &Path, cache: &Path) -> Result<Vec<Source>> {
+pub fn collect(
+    product: &Target,
+    order: &[&Target],
+    root: &Path,
+    cache: &Path,
+) -> Result<Vec<Source>> {
     let mut sources = Vec::new();
     let mut seen: BTreeMap<PathBuf, String> = BTreeMap::new();
 
@@ -32,7 +37,18 @@ pub fn collect(order: &[&Target], root: &Path, cache: &Path) -> Result<Vec<Sourc
                 target.url
             );
         }
-        let unpack_display = layout::build_dir(target.build_key(), &target.url);
+        // 预编译工具直接解压到安装前缀，不再保留单独的源码目录。
+        let unpack_display = if target.kind == crate::recipe::Kind::Tool && target.prebuilt {
+            layout::tool_prefix(
+                &layout::tools_dir(Path::new("")),
+                &target.name,
+                &target.version,
+            )
+            .display()
+            .to_string()
+        } else {
+            layout::build_dir_of(product, target)
+        };
         sources.push(Source {
             label: layout::label(target.kind).to_owned(),
             name: target.name.clone(),
@@ -61,6 +77,16 @@ mod tests {
         }
     }
 
+    fn product() -> Target {
+        Target {
+            kind: Kind::Product,
+            name: "php".into(),
+            version: "8.5.12".into(),
+            series: "8.5".into(),
+            ..Target::default()
+        }
+    }
+
     #[test]
     fn archives_are_grouped_by_item_name() {
         let root = Path::new("/root");
@@ -76,7 +102,7 @@ mod tests {
             "https://example.com/uhdr/archive/v1.3.0.tar.gz",
         );
 
-        let sources = collect(&[&avif, &uhdr], root, cache).unwrap();
+        let sources = collect(&product(), &[&avif, &uhdr], root, cache).unwrap();
         assert_eq!(sources[0].archive, cache.join("libavif/v1.3.0.tar.gz"));
         assert_eq!(sources[1].archive, cache.join("libultrahdr/v1.3.0.tar.gz"));
     }
@@ -93,16 +119,16 @@ mod tests {
         zlib.package = "zlib-ng-compat".into();
         zlib.catalog = "zlib-ng".into();
 
-        let sources = collect(&[&zlib], root, cache).unwrap();
+        let sources = collect(&product(), &[&zlib], root, cache).unwrap();
         // 缓存和版本按源码段，构建目录按包。
         assert_eq!(sources[0].archive, cache.join("zlib-ng/2.3.3.tar.gz"));
         assert_eq!(
             sources[0].unpack,
-            root.join(".phprt/build/zlib-ng-compat/2.3.3")
+            root.join(".phprt/build/build-php@8.5/zlib-ng-compat/2.3.3")
         );
         assert_eq!(
             sources[0].unpack_display,
-            ".phprt/build/zlib-ng-compat/2.3.3"
+            ".phprt/build/build-php@8.5/zlib-ng-compat/2.3.3"
         );
     }
 
@@ -113,7 +139,9 @@ mod tests {
         let a = target(Kind::Dep, "foo", "https://example.com/a/v1.0.tar.gz");
         let b = target(Kind::Dep, "foo", "https://example.com/b/v1.0.tar.gz");
 
-        let err = collect(&[&a, &b], root, cache).unwrap_err().to_string();
+        let err = collect(&product(), &[&a, &b], root, cache)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("缓存文件名冲突"), "{err}");
     }
 }

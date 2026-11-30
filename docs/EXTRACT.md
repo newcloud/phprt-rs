@@ -1,8 +1,9 @@
 # 解压
 
 `install` / `update` 在下载阶段之后，把方案里的源码包按构建顺序解压到
-`.phprt/build/<组件>/<补丁>/`（默认构建目录，跟随 `local_internal_dir`）。解压后的
-目录就是源码根，后面的 `phpize` / `./configure` 都在这里执行。
+`.phprt/build/build-<产品>@<系列>/<组件>/<补丁>/`（默认构建目录，跟随
+`local_internal_dir`）。解压后的目录就是源码根，后面的 `phpize` / `./configure`
+都在这里执行。
 
 ## 1. 触发方式
 
@@ -41,20 +42,30 @@ phprt update --offline               # 用缓存下载，再解压
     ├── downloads/php/php-8.5.12.tar.xz     # 压缩包缓存，按源码段分目录
     ├── downloads/zlib-ng/2.3.3.tar.gz      # 共用源码段只存一份
     └── build/                              # 默认构建目录，跟随 local_internal_dir
-        ├── php/php-8.5.12/                 # unpack
-        ├── libcurl/curl-8.23.0/
-        ├── nghttp2/nghttp2-1.64.0/
-        ├── zlib/1.3.2/                     # 上游 zlib
-        ├── zlib-ng-compat/2.3.3/           # provider 用具体包名
-        └── swoole/swoole-6.2.5/
+        ├── tools/                          # 工具根，跨产品共享
+        │   ├── src/autoconf/autoconf-2.72/ # 工具源码
+        │   └── autoconf-2.72/              # 工具安装前缀
+        └── build-php@8.5/                  # 产品系列构建根
+            ├── php/php-8.5.12/             # unpack
+            ├── libcurl/curl-8.23.0/
+            ├── nghttp2/nghttp2-1.64.0/
+            ├── zlib/1.3.2/                 # 上游 zlib
+            ├── zlib-ng-compat/2.3.3/       # provider 用具体包名
+            └── swoole/swoole-6.2.5/
 ```
 
+- 产品构建根 = `build-<产品>@<系列>`；产品、依赖、外部组件都放在这个根下，
+  不同系列（`build-php@8.5` / `build-php@8.6`）互不共用。
 - 构建目录 = 包名 / 压缩包去后缀的 stem；provider 用具体包名（`zlib-ng-compat`）。
+- 工具跨产品共享，源码在 `<构建目录>/tools/src/<名字>/<stem>`，安装根在
+  `<构建目录>/tools/`。
 - 下载缓存按源码段（`downloads/zlib-ng/`）：共用同一个源码段的包只下一份，各自解压。
   同一个 archive 只在清单里出现一次。
 - 解压目录由 `local_build_dir` 决定，默认是 `<local_internal_dir>/build`（即 `.phprt/build/`）；
   删除它只会触发重新解压，不影响下载缓存。不要删整个 `.phprt`，安装树和 state 也在里面。
-- `unpack` 路径由 `src/layout.rs` 统一计算，计划输出、下载清单、解压共用。
+- `unpack` 路径由 `src/layout.rs` 统一计算，计划输出、下载清单、解压共用；预编译
+  工具例外，解压目标就是安装前缀 `<构建目录>/tools/<名字>-<版本>`，不再占一份
+  `tools/src` 目录。
 
 ## 4. 格式
 
@@ -93,9 +104,9 @@ phprt update --offline               # 用缓存下载，再解压
 
 ```text
 解压源码（按构建顺序，3 个）
-[1/3] [product] php 8.5.12 解压 php-8.5.12.tar.xz → .phprt/build/php/php-8.5.12
+[1/3] [product] php 8.5.12 解压 php-8.5.12.tar.xz → .phprt/build/build-php@8.5/php/php-8.5.12
 [product] php 8.5.12 ✓ 解压完成
-[2/3] [deps] nghttp2 1.64.0 解压 nghttp2-1.64.0.tar.gz → .phprt/build/nghttp2/nghttp2-1.64.0
+[2/3] [deps] nghttp2 1.64.0 解压 nghttp2-1.64.0.tar.gz → .phprt/build/build-php@8.5/nghttp2/nghttp2-1.64.0
 [deps] nghttp2 1.64.0 ✓ 解压完成
 [deps] libcurl 8.23.0 ✓ 已解压
 解压完成: 2 个，已存在 1 个
@@ -124,7 +135,7 @@ phprt update --offline               # 用缓存下载，再解压
 | `crates/extract/src/archive.rs` | 后缀分派、tar/zip 解包、解压进度 |
 | `crates/source/src/lib.rs` | 下载/解压共用的 `Source` 清单 |
 | `crates/ui/src/lib.rs` | 进度框、逐行日志、标签与大小格式 |
-| `src/layout.rs` | `<build-dir>/<组件>/<stem>` 路径计算（默认 `.phprt/build`） |
+| `src/layout.rs` | `<build-dir>/build-<产品>@<系列>/<组件>/<stem>` 路径计算（默认 `.phprt/build`） |
 
 ## 10. 测试
 

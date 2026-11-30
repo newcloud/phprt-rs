@@ -111,7 +111,8 @@ BUILTIN_DISABLE = {
 #
 # 已核对 7.4～8.5 的 configure：
 #   --disable-cli、--disable-cgi 存在；--enable-fpm 存在；
-#   --disable-fpm 不存在（FPM 默认关闭，未选中时不生成禁用参数）。
+#   --disable-fpm 不存在（FPM 默认关闭，未选中时不生成禁用参数）；
+#   --enable-embed 存在，且不要求同时启用 cli（8.6 才要求）。
 TARGETS = {
     "cli": {
         "flags": ["--enable-cli"],
@@ -137,6 +138,12 @@ TARGETS = {
         "disable_flags": ["--disable-cgi"],
         "artifacts": ["bin/php-cgi"],
         "verify": ["{tree}/bin/php-cgi", "-v"],
+    },
+    "embed": {
+        # 默认就是 shared，产物是 lib/libphp.so，没有 -v 可跑的独立程序。
+        "flags": ["--enable-embed"],
+        "disable_flags": [],
+        "artifacts": ["lib/libphp.so"],
     },
 }
 

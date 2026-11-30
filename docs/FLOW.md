@@ -19,13 +19,14 @@
 | `scheme <产品>@<系列>` | 导出可复制的重建命令 | 否 |
 
 `install` / `update` / `plan` 还接受产品域参数（`--sapi` / `--thread-safety` /
-`--modules`），选择本次要生成的构建目标：
+`--configure` / `--modules`），选择本次要生成的构建目标、线程模型或追加 configure 参数：
 
 ```bash
 phprt install php@8.5 --sapi="cli"                       # 只装 CLI
 phprt install php@8.5 --sapi="cli,fpm"                   # CLI + FPM
 phprt install php@8.5 --sapi="cli,fpm=user:www-data,group:www-data"
 phprt install php@8.5 --thread-safety="zts"
+phprt install php@8.6 --configure=--disable-zend-signals # 其余 configure 选项透传
 phprt plan    php@8.5 --sapi="fpm"
 phprt install nginx@1.29 --modules="http_ssl,http_v2"
 ```
@@ -38,7 +39,7 @@ phprt add php@8.5 'swoole'                  # pecl 扩展：默认 shared，只�
 phprt add php@8.5 'gd=mode:shared'          # 内置扩展：必须显式写 mode
 phprt remove php@8.5 swoole                 # 删 ini + .so，不重编
 phprt remove php@8.5 gd                     # 静态：确认后重编 PHP
-phprt scheme php@8.5                        # 打印一条 install 命令（含 --sapi / --thread-safety）
+phprt scheme php@8.5                        # 打印一条 install 命令（含 --sapi / --thread-safety / --configure）
 ```
 
 两种安装模式：
@@ -148,14 +149,28 @@ CLI --段名 > state.sections.段名 > bundle 的 [段名] default
 CLI --thread-safety > state.thread_safety > bundle 的 [thread_safety] default
 ```
 
+`--configure` 是 PHP 专用的追加入口：
+
+```text
+CLI --configure > state.configure > 空
+CLI --php-path > state.inputs.php_path（必填缺失报错）
+```
+
+- 参数按顺序追加在段参数之后，原样传给 configure，不展开、不经过 shell；
+- 本次给了就整体替换 state；只传 `--configure=` 清空；
+- 属于构建输入，变化后按 `inputs` 差异增量重编，不改变方案指纹。
+
+`--sapi` / `--modules` 的条目规则：
+
 - 选中的条目应用它的 `flags`，允许它的 `config`；
 - 未选中的条目应用 `disable_flags`，不接受 `config`；
 - 没有 `disable_flags` 的条目不自动生成禁用参数；
 - 条目的 `artifacts` / `verify` / `entry` / `post_install` 只在选中时生效；
 - `requires` 不满足时报错，不自动补。
 
-`install` 判定重复安装时比较方案指纹；段选择或配置变化会被视为“已装方案与本次不同”，
-需要 `--force` 或删掉旧树重装。条目名和配置名按字典序规范化，列表值保留元素顺序，所以下面两条
+`install` 判定重复安装时比较方案指纹；段选择或线程模型变化会被视为“已装方案与本次不同”，
+需要 `--force` 或删掉旧树重装；附加 configure 参数变化按 `inputs` 差异增量重编。
+条目名和配置名按字典序规范化，列表值保留元素顺序，所以下面两条
 构建身份相同：
 
 ```bash
@@ -298,15 +313,16 @@ phprt install php@8.5 'curl=mode:shared,gd=mode:shared,swoole,zip=dep:libzip[enc
 - `mode`、用户显式的 `feature` / `dep`、用户钉的版本线；
 - 有效段选择，写成 `--sapi '...'` / `--modules '...'`，线程模型写成
   `--thread-safety nts|zts`；产品没有这个段时不写；
-- **不含**补丁号、解析出的依赖线交集、feature 并集、configure 参数（段选择本身除外）；
+- 附加 configure 参数写成 `--configure=ARG`；
+- **不含**补丁号、解析出的依赖线交集、feature 并集、recipe 的 configure 参数；
 - 构建环境是 OCI 实例时，末尾加 `--image <digest>` 和准备镜像的注释；实例名不导出，
   见 [BUILD-IMAGES.md](BUILD-IMAGES.md) §7。
 
 导入规则：
 
 - `install <产品>@<系列> '列表'` 的列表是**完整方案**，直接替换，不与 bundle 默认集合并；
-- 导出的命令带同样的 `--sapi '...'` / `--thread-safety`；只在当前机器继续用已有选择时
-  可以省略。
+- 导出的命令带同样的 `--sapi '...'` / `--thread-safety` / `--configure=...`；只在当前机器
+  继续用已有选择时可以省略。
 - 列表里有 recipe 已删除的组件 → 报错并指出名字；
 - 同一份列表在别的机器上得到相同方案；补丁跟随 catalog，要连补丁一起复制用
   `scheme --lock`（只导出当前闭包，缺旧补丁时报错）；
@@ -320,7 +336,7 @@ phprt install php@8.5 'curl=mode:shared,gd=mode:shared,swoole,zip=dep:libzip[enc
 state 记两类数据，解析结果每次重算（完整字段见 [STATE.md](STATE.md#2-格式)）：
 
 ```text
-方案（输入，可手改）  components + 每项的 line / mode / deps / features，bindings，sections，thread_safety
+方案（输入，可手改）  components + 每项的 line / mode / deps / features，bindings，sections，thread_safety，configure，inputs
 安装事实（工具写）    installed_version + 每个组件的 installed 标记
 ```
 
@@ -328,6 +344,8 @@ state 记两类数据，解析结果每次重算（完整字段见 [STATE.md](ST
 - `bindings` 只保存用户显式钉的版本线，bundle 解析出的默认线不写；
 - `sections` 保存实际段选择；为空时沿用 bundle 的 `[段名] default`；
 - `thread_safety` 保存线程模型；为空时沿用 bundle 的 `[thread_safety] default`；
+- `inputs` 保存产品输入的实际路径（目前只有 FrankenPHP 的 `php_path`）；
+- `configure` 保存追加给 PHP configure 的参数；为空表示没有；
 - 版本线从 state 复用；补丁默认跟随 catalog，`--lock` 时改用 `state.*.version`
   （只覆盖当前闭包，见 [LOCK.md](LOCK.md)）；
 - `update` 成功后才覆盖 `deps.*.version`；`remove` 不重编时只收窄 feature、删闭包外的 dep；

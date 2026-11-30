@@ -86,11 +86,21 @@ def tool_target(
         make = ["make", "make install"],
         artifacts = [],
         desc = "",
-        feature_checks = {}):
+        feature_checks = {},
+        prebuilt = False,
+        env = {}):
     """一个构建期工具。
 
     catalog 里有同名条目：按条目里的版本下载构建，装到 build/tools/<name>-<version>/。
     catalog 里没有条目：只由系统提供，不下载不构建，只读 feature_checks。
+
+    prebuilt = True：catalog 里是预编译包，解压后直接作为安装前缀，不跑 configure / make。
+
+    没有源码包的工具（例如用 `go install` 装的 xcaddy）：不给 url，版本写在
+    tool_target 的 version 里；make 里写安装命令，执行目录是安装前缀。
+
+    env 是这个工具自己的构建环境（如 go 的 GOMODCACHE / GOROOT），只在构建该工具
+    时使用；支持 `{build_root}`、`{tool:NAME}` 占位符。
 
     工具不能声明库依赖 needs，只能声明 tools（工具依赖工具）。编译器
     （gcc / g++ / gxx / cc / c++）不能做成 Tool，它们只属于产品的 toolchain(...)。
@@ -107,6 +117,8 @@ def tool_target(
         "artifacts": artifacts,
         "desc": desc,
         "feature_checks": feature_checks,
+        "prebuilt": prebuilt,
+        "env": env,
     }
 
 
@@ -336,7 +348,7 @@ def product_profile(
                   write_component_ini。
     verify / verify_modules：产品启动验证；verify_modules 用来检查组件模块。
     entry / entry_template：项目入口名模板和产品目录下的模板文件名。
-    env：产品专用环境变量，支持 {tree} 和 {tool:<工具名>}。
+    env：产品专用环境变量，支持 {tree} / {build_root} / {input:名字} 和 {tool:<工具名>}。
     audit：选项来源，php-config-m4 / configure-help / none。
     """
     return {

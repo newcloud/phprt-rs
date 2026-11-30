@@ -135,6 +135,9 @@ enum Cmd {
         components: ComponentArgs,
         #[command(flatten)]
         domain: DomainArgs,
+        /// 产品输入目录，例如已经装好的 PHP 树；只有声明了该输入的产品接受
+        #[arg(long = "php-path", value_name = "PATH", value_parser = path_value)]
+        php_path: Option<PathBuf>,
     },
     /// 打印一条可复制执行的重建命令
     Scheme {
@@ -176,6 +179,9 @@ enum Cmd {
             conflicts_with = "instance"
         )]
         instance_name: Option<String>,
+        /// 产品输入目录，例如已经装好的 PHP 树；只有声明了该输入的产品接受
+        #[arg(long = "php-path", value_name = "PATH", value_parser = path_value)]
+        php_path: Option<PathBuf>,
     },
     /// 更新：重新从 catalog 解析该产品线的最新补丁并构建
     Update {
@@ -203,6 +209,9 @@ enum Cmd {
             conflicts_with = "instance"
         )]
         instance_name: Option<String>,
+        /// 产品输入目录，例如已经装好的 PHP 树；只有声明了该输入的产品接受
+        #[arg(long = "php-path", value_name = "PATH", value_parser = path_value)]
+        php_path: Option<PathBuf>,
     },
     /// 把组件加入方案并立即增量构建
     Add {
@@ -385,6 +394,9 @@ struct DomainArgs {
     /// 线程模型：nts、zts
     #[arg(long = "thread-safety", value_name = "VALUE")]
     thread_safety: Option<String>,
+    /// 追加给 PHP configure 的参数；每次一个，可重复，如 --configure=--disable-zend-signals
+    #[arg(long = "configure", value_name = "ARG")]
+    configure: Vec<String>,
     /// 可选的编译模块：http_ssl,http_v2；可重复
     #[arg(long = "modules", value_name = "SPEC")]
     modules: Vec<String>,
@@ -605,6 +617,8 @@ fn run_body(
     allow_online: bool,
 ) -> Result<RunOutcome> {
     let parallel = effective_parallel(cli.parallel, config)?;
+    // 构建子进程要注入的 GOPROXY；disable 时为 None。
+    let goproxy = config.goproxy()?;
     // 只有 install 判定“已装/中断/该升级”，update 的语义就是跟到最新补丁。
     let install_cmd = matches!(&cli.cmd, Cmd::Install { .. });
     let force = matches!(&cli.cmd, Cmd::Install { force: true, .. });
@@ -765,14 +779,20 @@ fn run_body(
     } else {
         Some(sections::parse_cli(&domain_args.modules)?)
     };
+    let cli_configure = if domain_args.configure.is_empty() {
+        None
+    } else {
+        Some(domain_args.configure.as_slice())
+    };
     let (product_name, requested) = split_target(&target_spec)?;
 
     let catalog = Catalog::load(&recipes.join("catalog.toml"))
         .with_context(|| format!("加载 {}", recipes.display()))?;
-    // 先按 catalog 把 `php@8.5` / `php@8.5.12` 归一成系列，recipe 和 bundle 都按系列找。
-    let series = catalog.find_product_series(&product_name, &requested)?;
-    let explicit_patch = requested != series;
+    // 先加载 recipe：catalog 没有产品段的产品（如 FrankenPHP）系列和版本都写在
+    // recipe 里，不能只用 catalog 归一。
     let metas = recipe::load_meta(recipes, &catalog)?;
+    let series = recipe::product_series(&metas, &catalog, &product_name, &requested)?;
+    let explicit_patch = requested != series;
     let product_meta = metas
         .iter()
         .find(|meta| {
@@ -807,6 +827,7 @@ fn run_body(
     }
     // 默认沿用 state 记录的产品补丁；只有 update 或显式写补丁才跟 catalog 前进。
     let version = select_product_patch(
+        &metas,
         &catalog,
         &product_name,
         &series,
@@ -980,6 +1001,22 @@ fn run_body(
         &ctx,
     )?;
 
+    // 产品输入（目前是 FrankenPHP 的 --php-path）：CLI > state；
+    // 必填、路径和产品专属校验都在这里完成。
+    let resolved_inputs = {
+        let product = reg.product_any()?;
+        let layer = domain::for_product(product)?;
+        domain::resolve_inputs(
+            product,
+            &layer,
+            &project.inputs,
+            &cli.root,
+            &cli_inputs(&cli.cmd),
+            uses_resolver(&cli.cmd) && !matches!(&cli.cmd, Cmd::Scheme { .. }),
+        )?
+    };
+    domain::apply_inputs(&mut reg, &resolved_inputs)?;
+
     let mut preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
     if seeded_defaults {
         let default_sel = bundle::selection(&reg, &bundle, &series, &selected)?;
@@ -1045,6 +1082,10 @@ fn run_body(
     domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
     project.thread_safety = selected_thread_safety.clone();
 
+    let selected_configure = domain::effective_configure(&reg, &project.configure, cli_configure)?;
+    domain::apply_configure(&mut reg, &selected_configure)?;
+    project.configure = selected_configure.clone();
+
     let mut cli_sel = match &scheme_list {
         Some(list) => recipe::parse_scheme(&reg, list)?,
         None => Selection::parse(&reg, &components.component)?,
@@ -1108,6 +1149,7 @@ fn run_body(
             sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
             sections::apply_section(&mut reg, "modules", &selected_modules)?;
             domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
+            domain::apply_configure(&mut reg, &selected_configure)?;
             // 重新加载的 reg 不带方案里的组件列表，检查前先按方案挂回去。
             project.apply_scheme(&mut reg, &names)?;
             let sel_after = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
@@ -1304,6 +1346,8 @@ fn run_body(
                 &scheme_bindings,
                 &project.sections,
                 &selected_thread_safety,
+                &selected_configure,
+                &resolved_inputs,
                 &is_dep_kind(&metas),
             );
 
@@ -1338,6 +1382,11 @@ fn run_body(
             )?;
 
             let sapi_scheme = sections::scheme_args("sapi", &selected_sapi);
+            // 判定失败时 state 还没写，提示命令要把本次新加的 configure 参数带上。
+            let mut decide_args = sapi_scheme.clone();
+            for arg in &selected_configure {
+                decide_args.push_str(&format!(" --configure={}", render::shell_quote(arg)));
+            }
             let mut plan = marker::Plan::Install;
             if install_cmd && !download.downloads {
                 plan = marker::decide(
@@ -1355,7 +1404,7 @@ fn run_body(
                         tree: tree_display.clone(),
                         installed_tree,
                         command: &command,
-                        sapi_args: &sapi_scheme,
+                        sapi_args: &decide_args,
                     },
                     force,
                 )?;
@@ -1427,11 +1476,13 @@ fn run_body(
                     toolchain: prepared.toolchain.resolved.as_ref(),
                     backup,
                     build: &build_key,
+                    goproxy: goproxy.as_deref(),
                 },
             )?;
 
             project.bindings.extend(pin_lines(&cli_pins));
             project.installed_version = version.clone();
+            project.inputs = resolved_inputs.clone();
             // install --component 只影响这次构建，不写进 state；
             // 持久化组件方案用 add / remove。
             let persist: Vec<String> = project.components.keys().cloned().collect();
@@ -1499,6 +1550,8 @@ fn run_body(
                     &scheme_lines,
                     &project.sections,
                     &selected_thread_safety,
+                    &selected_configure,
+                    &project.inputs,
                     &exact,
                     &is_dep,
                 );
@@ -1511,6 +1564,8 @@ fn run_body(
                     &project.bindings,
                     &project.sections,
                     &selected_thread_safety,
+                    &selected_configure,
+                    &project.inputs,
                     &is_dep_kind(&metas),
                 );
                 print!("{}", buildenv::scheme_text(&project, command));
@@ -1666,6 +1721,8 @@ fn run_body(
                 &scheme_bindings,
                 &project.sections,
                 &selected_thread_safety,
+                &selected_configure,
+                &resolved_inputs,
                 &is_dep_kind(&metas),
             );
             let order = plan::resolve(&reg, &product_id, &sel, &features)?;
@@ -1714,6 +1771,7 @@ fn run_body(
                     toolchain: prepared.toolchain.resolved.as_ref(),
                     backup,
                     build: &build_key,
+                    goproxy: goproxy.as_deref(),
                 },
             )?;
 
@@ -1754,6 +1812,8 @@ fn run_body(
                 &project.bindings,
                 &project.sections,
                 &selected_thread_safety,
+                &selected_configure,
+                &resolved_inputs,
                 &is_dep_kind(&metas),
             );
 
@@ -1849,6 +1909,7 @@ fn run_body(
                             toolchain: prepared.toolchain.resolved.as_ref(),
                             backup,
                             build: &build_key,
+                            goproxy: goproxy.as_deref(),
                         },
                     )?;
                     project.set_tools(&prepared.tools);
@@ -2015,13 +2076,14 @@ fn prepare_order<'a>(
 /// 下载并解压；返回 true 表示这次只下载（`--downloads`），不继续编译。
 fn fetch_sources(
     root: &Path,
-    _reg: &Registry,
+    reg: &Registry,
     order: &[&Target],
     download: &DownloadArgs,
     config: &config::Config,
 ) -> Result<bool> {
     let cache = layout::downloads_dir(root);
-    let sources = sources::collect(order, root, &cache)?;
+    let product = reg.product_any()?;
+    let sources = sources::collect(product, order, root, &cache)?;
     // native / provider 可以共用同一个源码包：下载按 archive 去重，解压各做一次。
     let mut downloads = Vec::new();
     let mut seen = BTreeSet::new();
@@ -2373,6 +2435,23 @@ fn lock_requested(cmd: &Cmd) -> bool {
 }
 
 /// 需要走 resolver 的命令才生成 EffectivePins；list / scheme / audit 不参与解析。
+/// 命令行显式给出的产品输入：输入名 -> 值。
+///
+/// 目前只有 `--php-path`（输入名 `php_path`）；输入必须先在产品 profile 里声明。
+fn cli_inputs(cmd: &Cmd) -> BTreeMap<String, PathBuf> {
+    let mut out = BTreeMap::new();
+    let php_path = match cmd {
+        Cmd::Plan { php_path, .. }
+        | Cmd::Install { php_path, .. }
+        | Cmd::Update { php_path, .. } => php_path.as_ref(),
+        _ => None,
+    };
+    if let Some(path) = php_path {
+        out.insert("php_path".to_owned(), path.clone());
+    }
+    out
+}
+
 fn uses_resolver(cmd: &Cmd) -> bool {
     match cmd {
         // 普通 scheme 只导出已保存的方案，不解析；--lock 要先走两遍解析，
@@ -2447,7 +2526,9 @@ fn check_closure_change(
 }
 
 /// 产品补丁：显式写补丁 > update 跟 catalog；其他情况沿用 state.installed_version。
+#[allow(clippy::too_many_arguments)]
 fn select_product_patch(
+    metas: &[RecipeMeta],
     catalog: &Catalog,
     product: &str,
     series: &str,
@@ -2456,6 +2537,10 @@ fn select_product_patch(
     installed: &str,
     update: bool,
 ) -> Result<String> {
+    // catalog 没有产品段：版本由 recipe 决定，也没有旧补丁要在 catalog 里核对。
+    if catalog.lines(product).is_none() {
+        return recipe::product_version(metas, catalog, product, series, requested);
+    }
     if explicit_patch || update || installed.is_empty() {
         return catalog.product_version_for(product, series, requested);
     }
@@ -2515,6 +2600,7 @@ fn install_would_build(
         || !components.disable_default_component.is_empty()
         || !domain_args.sapi.is_empty()
         || domain_args.thread_safety.is_some()
+        || !domain_args.configure.is_empty()
     {
         return true;
     }
@@ -2910,23 +2996,26 @@ mod tests {
         .unwrap();
         // 默认：已有 installed_version 就沿用它，不跟 catalog 当前补丁。
         assert_eq!(
-            select_product_patch(&catalog, "php", "8.4", "8.4", false, "8.4.13", false).unwrap(),
+            select_product_patch(&[], &catalog, "php", "8.4", "8.4", false, "8.4.13", false)
+                .unwrap(),
             "8.4.13"
         );
         // 显式补丁和 update 才前进；没有安装记录时取 catalog 当前。
         assert_eq!(
-            select_product_patch(&catalog, "php", "8.4", "8.4.14", true, "8.4.13", false).unwrap(),
+            select_product_patch(&[], &catalog, "php", "8.4", "8.4.14", true, "8.4.13", false)
+                .unwrap(),
             "8.4.14"
         );
         assert_eq!(
-            select_product_patch(&catalog, "php", "8.4", "8.4", false, "8.4.13", true).unwrap(),
+            select_product_patch(&[], &catalog, "php", "8.4", "8.4", false, "8.4.13", true)
+                .unwrap(),
             "8.4.14"
         );
         assert_eq!(
-            select_product_patch(&catalog, "php", "8.4", "8.4", false, "", false).unwrap(),
+            select_product_patch(&[], &catalog, "php", "8.4", "8.4", false, "", false).unwrap(),
             "8.4.14"
         );
-        let err = select_product_patch(&catalog, "php", "8.4", "8.4", false, "8.4.9", false)
+        let err = select_product_patch(&[], &catalog, "php", "8.4", "8.4", false, "8.4.9", false)
             .unwrap_err()
             .to_string();
         assert!(err.contains("state 里的 php 8.4.9"), "{err}");
@@ -2984,6 +3073,8 @@ mod tests {
             &state.bindings,
             &BTreeMap::new(),
             "",
+            &[],
+            &BTreeMap::new(),
             &|name| name == "openssl",
         );
         assert_eq!(

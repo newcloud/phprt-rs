@@ -935,7 +935,8 @@ fn resolve_target(target: &str, recipes: &Path) -> Result<(String, String)> {
         .ok_or_else(|| anyhow!("需要 产品@系列，例如 php@8.5"))?;
     let catalog = Catalog::load(&recipes.join("catalog.toml"))
         .with_context(|| format!("加载 {}", recipes.join("catalog.toml").display()))?;
-    let series = catalog.find_product_series(product, requested)?;
+    let metas = crate::recipe::load_meta(recipes, &catalog)?;
+    let series = crate::recipe::product_series(&metas, &catalog, product, requested)?;
     Ok((product.to_string(), series))
 }
 

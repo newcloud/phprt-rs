@@ -33,6 +33,9 @@ phprt install php@8.5 --sapi="cli,fpm=user:www-data,group:www-data"
 # 线程模型
 phprt install php@8.5 --sapi="cli" --thread-safety="zts"
 
+# FrankenPHP：指向已经装好的 PHP 树
+phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+
 # nginx：选择编译模块
 phprt install nginx@1.29 --modules="http_ssl,http_v2"
 ```
@@ -185,7 +188,29 @@ default = "nts"
 - 扩展产物按 `lib/php/extensions/*/` 通配匹配，不按 API 目录写死。
 - `support` 里的每个值都必须有同名条目，条目也不能超出 `support`，否则加载失败。
 
-## 5. nginx modules 段
+## 5. PHP 附加 configure 参数
+
+`sapi` / `thread_safety` 这类常用配置有专用参数；其余 PHP configure 选项用
+`--configure` 透传，不需要为每个选项增加 recipe 字段或 CLI 参数：
+
+```bash
+phprt install php@8.6 --configure=--disable-zend-signals
+```
+
+- 只对 PHP 生效；其他产品使用时报错。
+- 每次一个参数，可重复；必须写成 `--configure=ARG`，因为值通常以 `-` 开头。
+- 参数按给定顺序追加在 recipe configure、`configure_options`、sapi 和
+  thread_safety 参数之后；原样传递，不展开模板，也不经过 shell。
+- 参数是构建输入：改动后按「构建参数有变化」增量重编，不改变方案指纹。
+- state 记在 `configure`；CLI 给了就整体替换，没给沿用 state；
+  `--configure=` 清空。
+- `scheme` / `scheme --lock` 原样导出成 `--configure=ARG`。
+- 已经由 `--sapi` / `--thread-safety` 管理的选项继续用专用参数；
+  `--configure` 是补充入口，不替代它们。
+
+完整规则、state / scheme 和验收见 [PHP-CONFIGURE.md](PHP-CONFIGURE.md)。
+
+## 6. nginx modules 段
 
 ```python
 MODULES = {
@@ -205,7 +230,34 @@ default = ["http_ssl", "http_v2", "http_stub_status"]
 
 nginx 没有对应的 `--without-*`，所以 `disable_flags` 为空：未选中就不生成参数。
 
-## 6. State、scheme 与重建
+## 6.1 FrankenPHP 的 php_path 输入
+
+FrankenPHP 的 `domain` 不是多选段，而是产品输入表；它只有一项：
+
+```python
+DOMAIN = {
+    "php_path": {
+        "flag": "php-path",
+        "required": True,
+        "kind": "dir",
+        "bin": True,
+        "desc": "已经装好的 PHP 树，需要 bin/php、bin/php-config 和 lib/libphp.so",
+        "hint": ["先安装带 embed 的 ZTS PHP，例如：", "phprt install php@8.5 --sapi cli,embed --thread-safety zts"],
+    },
+}
+TARGET = product(..., domain = DOMAIN)
+```
+
+- 命令行是 `--php-path`，值必须指向已经装好的 PHP 树；相对路径按 `--root` 解析，
+  state 存绝对路径。
+- 校验在 `src/domain/frankenphp.rs`：`bin/php-config`、`bin/php`、`lib/libphp.so`、
+  PHP >= 8.2、`Thread Safety => enabled`。
+- `bin = True` 时构建环境把 `<值>/bin` 前置到 PATH，`php-config` 不会被宿主或别的
+  PHP 抢走。
+- 值进 state 的 `inputs`，也进构建签名；换路径会增量重编。
+- bundle 不写这个键；它不是段，没有默认值。
+
+## 7. State、scheme 与重建
 
 state 按段记录实际选择：
 
@@ -214,35 +266,38 @@ state 按段记录实际选择：
   "sapi": {
     "cli": {},
     "fpm": {"group": "www-data", "user": "www-data"}
-  },
-  "thread_safety": "nts"
-}
+  }
+},
+"thread_safety": "nts",
+"configure": ["--disable-zend-signals"]
 ```
 
-`thread_safety` 是标量，和段选择分开存。
+`thread_safety` 和 `configure` 是标量 / 列表，和段选择分开存。
 
 `scheme` 导出：
 
 ```text
-phprt install php@8.5 '...' --sapi 'cli,fpm=group:www-data,user:www-data' --thread-safety nts
+phprt install php@8.5 '...' --sapi 'cli,fpm=group:www-data,user:www-data' --thread-safety nts --configure=--disable-zend-signals
 ```
 
-- `scheme` / `scheme --lock` 都导出有效选择。
+- `scheme` / `scheme --lock` 都导出有效选择和附加 configure 参数。
 - marker 的 `scheme_cmd` 也记录选择。
-- 选择或配置变化会改变方案指纹；已装版本按现有 install 语义提示「已装方案与本次不同」，
-  需要 `--force` 或删掉旧树重装，不会只改 state。
+- 段选择或线程模型变化会改变方案指纹；已装版本按现有 install 语义提示
+  「已装方案与本次不同」，需要 `--force` 或删掉旧树重装，不会只改 state。
+- 附加 configure 参数变化不改变方案指纹，按「构建参数有变化」增量重编。
 - 配置顺序、条目顺序不改变指纹。
 - 旧 state 的顶层 `targets` / `sapi` 键按 `sapi` 段读取，写回时只写 `sections`。
 
-## 7. PHP 的实际参数
+## 8. PHP 的实际参数
 
-PHP 的 sapi 在每个 `products/php/<系列>.star` 里完整声明。已核对 8.6 的 configure：
+PHP 的 sapi 在每个 `products/php/<系列>.star` 里完整声明。已核对 7.4～8.6 的 configure：
 
 - `--disable-cli`、`--disable-cgi` 存在；
 - `--enable-fpm` 存在；
 - `--disable-fpm` 不存在。FPM 默认关闭，所以 fpm 的 `disable_flags` 为空；
-- `--enable-embed` 默认 shared，产物是 `lib/libphp.so`；8.6 的 `sapi/cli/config.m4`
-  要求同时启用 CLI。
+- `--enable-embed` 默认 shared，产物是 `lib/libphp.so`；7.4 的库名带主版本号，
+  是 `lib/libphp7.so`；
+- 7.4～8.5 的 embed 不要求同时启用 CLI；8.6 的 `sapi/cli/config.m4` 要求同时启用 CLI。
 
 结果：
 
@@ -255,9 +310,10 @@ PHP 的 sapi 在每个 `products/php/<系列>.star` 里完整声明。已核对 
 | `fpm` | `--disable-cli --enable-fpm --disable-cgi` |
 | `cgi` | `--disable-cli --enable-cgi` |
 
-未选中的 FPM 不生成任何参数，因为上游没有对应的禁用参数。
+未选中的 FPM 不生成任何参数，因为上游没有对应的禁用参数。7.4～8.5 可以只选 `embed`；
+8.6 必须和 `cli` 一起选。
 
-## 8. 错误
+## 9. 错误
 
 ```text
 error: 段 spec 里重复指定了 cli
@@ -269,9 +325,11 @@ error: php@8.6 --sapi=embed 不满足依赖：embed 需要 cli
         --enable-embed requires the CLI SAPI；请同时添加 cli：--sapi=cli,embed
 error: php@8.6 声明了 sapi，但 bundle 没有 [sapi] default
 error: product:php@8.6.0 的 --thread-safety=nope 不受支持（支持：nts, zts）
+error: product:nginx@1.29.8 没有声明 configure 段，不能使用 --configure
+error: state.json 的 configure 里有空参数
 ```
 
-## 9. 验收
+## 10. 验收
 
 ```bash
 cargo run -- plan php@8.5
@@ -279,7 +337,11 @@ cargo run -- plan php@8.5 --sapi 'cli,fpm=user:www-data,group:www-data'
 cargo run -- plan php@8.5 --sapi 'fpm'
 cargo run -- plan php@8.6 --sapi 'embed'                # 必须失败：需要 cli
 cargo run -- plan php@8.6 --sapi 'cli,embed'
+cargo run -- plan php@8.5 --sapi 'cli,embed'            # 7.4～8.5 都支持，且不要求 embed 依赖 cli
 cargo run -- plan php@8.5 --thread-safety 'zts'
+cargo run -- plan php@8.6 --configure=--disable-zend-signals
+cargo run -- plan php@8.6 --configure=--disable-zend-signals --configure=--disable-filter
+cargo run -- plan nginx@1.29 --configure=--with-debug        # 必须失败
 cargo run -- plan nginx@1.29                            # modules 默认全开
 cargo run -- plan nginx@1.29 --modules 'http_ssl'
 cargo run -- plan nginx@1.29 --sapi 'cli'               # 必须失败

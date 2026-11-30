@@ -3,12 +3,14 @@
 //! 通用层按产品 `name` 路由到这里；`domain` 段里写什么、怎么解释，只有对应
 //! 模块知道。通用层只负责「有哪些段」（段名）和接线。
 
+pub mod frankenphp;
 pub mod nginx;
 pub mod php;
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::bundle::Bundle;
 use crate::recipe::{BuildTarget, CheckFail, Registry, Target, TargetSelection};
@@ -17,6 +19,7 @@ use crate::recipe::{BuildTarget, CheckFail, Registry, Target, TargetSelection};
 pub enum Domain<'a> {
     Php(php::Php<'a>),
     Nginx(nginx::Nginx<'a>),
+    Frankenphp(frankenphp::Frankenphp),
     Generic,
 }
 
@@ -26,7 +29,7 @@ impl<'a> Domain<'a> {
         match self {
             Domain::Php(php) => php.entries(section),
             Domain::Nginx(nginx) => nginx.entries(section),
-            Domain::Generic => None,
+            Domain::Frankenphp(_) | Domain::Generic => None,
         }
     }
 
@@ -35,7 +38,7 @@ impl<'a> Domain<'a> {
         match self {
             Domain::Php(php) => php.validate(),
             Domain::Nginx(nginx) => nginx.validate(),
-            Domain::Generic => Ok(()),
+            Domain::Frankenphp(_) | Domain::Generic => Ok(()),
         }
     }
 
@@ -44,7 +47,37 @@ impl<'a> Domain<'a> {
         match self {
             Domain::Php(php) => php.sections(),
             Domain::Nginx(nginx) => nginx.sections(),
-            Domain::Generic => Vec::new(),
+            Domain::Frankenphp(_) | Domain::Generic => Vec::new(),
+        }
+    }
+
+    /// 产品声明的输入：输入名 -> 声明；没有输入的返回 None。
+    pub fn input_specs(&self) -> Option<&BTreeMap<String, frankenphp::InputSpec>> {
+        match self {
+            Domain::Frankenphp(frankenphp) => Some(&frankenphp.inputs),
+            _ => None,
+        }
+    }
+
+    /// 构建时要前置到 PATH 的输入目录：声明了 `bin = True` 的输入 -> `<值>/bin`。
+    pub fn input_bins(&self, product: &Target) -> Vec<String> {
+        match self {
+            Domain::Frankenphp(frankenphp) => frankenphp
+                .inputs
+                .iter()
+                .filter(|(_, spec)| spec.bin)
+                .filter_map(|(name, _)| product.inputs.get(name))
+                .map(|value| format!("{value}/bin"))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 产品自己的输入检查；通用层只负责解析和必填。
+    pub fn validate_input(&self, name: &str, value: &str) -> Result<()> {
+        match self {
+            Domain::Frankenphp(frankenphp) => frankenphp.validate_input(name, value),
+            _ => Ok(()),
         }
     }
 
@@ -87,7 +120,7 @@ impl<'a> Domain<'a> {
     pub fn thread_safety(&self) -> Option<&php::ThreadSafety> {
         match self {
             Domain::Php(php) => php.domain.thread_safety.as_ref(),
-            Domain::Nginx(_) | Domain::Generic => None,
+            Domain::Nginx(_) | Domain::Frankenphp(_) | Domain::Generic => None,
         }
     }
 
@@ -95,7 +128,7 @@ impl<'a> Domain<'a> {
     pub fn thread_safety_default(&self, bundle: &Bundle) -> Result<String> {
         match self {
             Domain::Php(php) => php.thread_safety_default(bundle),
-            Domain::Nginx(_) | Domain::Generic => Ok(String::new()),
+            Domain::Nginx(_) | Domain::Frankenphp(_) | Domain::Generic => Ok(String::new()),
         }
     }
 
@@ -103,7 +136,7 @@ impl<'a> Domain<'a> {
     pub fn thread_safety_flags(&self, value: &str) -> Result<Vec<String>> {
         match self {
             Domain::Php(php) => php.thread_safety_flags(value),
-            Domain::Nginx(_) | Domain::Generic => Ok(Vec::new()),
+            Domain::Nginx(_) | Domain::Frankenphp(_) | Domain::Generic => Ok(Vec::new()),
         }
     }
 }
@@ -161,6 +194,7 @@ pub fn for_product(product: &Target) -> Result<Domain<'_>> {
     match product.name.as_str() {
         "php" => Ok(Domain::Php(php::Php::new(product)?)),
         "nginx" => Ok(Domain::Nginx(nginx::Nginx::new(product)?)),
+        "frankenphp" => Ok(Domain::Frankenphp(frankenphp::Frankenphp::new(product)?)),
         // 有 domain 声明却没有解读者 → 报错，不能静默当通用产品
         _ if product.domain.is_some() => {
             bail!("{} 声明了 domain，但没有对应的领域层解读者", product.id())
@@ -177,6 +211,161 @@ pub fn apply_thread_safety(reg: &mut Registry, value: &str) -> Result<()> {
         .get_mut(&product_id)
         .expect("product 目标刚刚检查过");
     product.selected_thread_safety = value.to_owned();
+    Ok(())
+}
+
+/// 本次追加给产品 configure 的参数：CLI > state > 空。
+///
+/// 只有 PHP 接受这个入口；其他产品给了值就报错。空值会被丢掉，所以只传
+/// `--configure=` 等于清空之前记录的值。
+pub fn effective_configure(
+    reg: &Registry,
+    state: &[String],
+    cli: Option<&[String]>,
+) -> Result<Vec<String>> {
+    let product = reg.product_any()?;
+    let domain = for_product(product)?;
+    let supported = matches!(domain, Domain::Php(_));
+    if !supported {
+        if cli.is_some_and(|args| !args.is_empty()) || !state.is_empty() {
+            bail!(
+                "{} 没有声明 configure 段，不能使用 --configure",
+                product.id()
+            );
+        }
+        return Ok(Vec::new());
+    }
+
+    let source: Vec<String> = match cli {
+        Some(args) => args.to_vec(),
+        None => state.to_vec(),
+    };
+    let mut out = Vec::new();
+    for arg in source {
+        if arg.trim().is_empty() || out.contains(&arg) {
+            continue;
+        }
+        out.push(arg);
+    }
+    Ok(out)
+}
+
+/// 把附加 configure 参数注入当前产品，供 plan / build / state 使用。
+pub fn apply_configure(reg: &mut Registry, args: &[String]) -> Result<()> {
+    let product_id = reg.product_any()?.id();
+    let product = reg
+        .targets
+        .get_mut(&product_id)
+        .expect("product 目标刚刚检查过");
+    product.extra_configure = args.to_vec();
+    Ok(())
+}
+
+/// 本次解析出的产品输入：声明 + CLI + state。
+///
+/// CLI 只接受产品声明过的输入；必填缺失、路径含空格、`~`、类型不对都直接报错。
+/// `validate = false` 时只做解析，用于 `scheme` 这类不一定要构建的命令。
+pub fn resolve_inputs(
+    product: &Target,
+    domain: &Domain<'_>,
+    state: &BTreeMap<String, String>,
+    root: &Path,
+    cli: &BTreeMap<String, PathBuf>,
+    validate: bool,
+) -> Result<BTreeMap<String, String>> {
+    let empty = BTreeMap::new();
+    let declared = domain.input_specs().unwrap_or(&empty);
+    for name in cli.keys() {
+        if !declared.contains_key(name) {
+            let flag = name.replace('_', "-");
+            bail!("{} 没有声明 {name} 输入，不能使用 --{flag}", product.id());
+        }
+    }
+    for name in state.keys() {
+        if !declared.contains_key(name) {
+            bail!(
+                "state.json 里的输入 {name} 在 {} 的 domain 里没有声明",
+                product.id()
+            );
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    for (name, input) in declared {
+        let raw = match cli.get(name) {
+            Some(path) => path.to_string_lossy().into_owned(),
+            None => state.get(name).cloned().unwrap_or_default(),
+        };
+        if raw.trim().is_empty() {
+            if input.required {
+                let mut message = format!("{} 需要 --{}", product.id(), input.flag);
+                if !input.desc.is_empty() {
+                    message.push_str(&format!("\n        {}", input.desc));
+                }
+                for hint in &input.hint {
+                    message.push_str(&format!("\n        {hint}"));
+                }
+                bail!("{message}");
+            }
+            continue;
+        }
+        let value = input_path(input, &raw, root, validate)?;
+        if validate {
+            domain.validate_input(name, &value)?;
+        }
+        out.insert(name.clone(), value);
+    }
+    Ok(out)
+}
+
+fn input_path(
+    input: &frankenphp::InputSpec,
+    raw: &str,
+    root: &Path,
+    validate: bool,
+) -> Result<String> {
+    let flag = &input.flag;
+    if raw.contains(char::is_whitespace) {
+        bail!("--{flag} 路径不能含空格：{raw}");
+    }
+    if raw.starts_with('~') {
+        bail!("--{flag} 不展开 ~：{raw}（写绝对路径或相对 --root 的路径）");
+    }
+    let path = Path::new(raw);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+    if validate {
+        match input.kind.as_str() {
+            "dir" if !path.is_dir() => {
+                bail!("--{flag} 不是目录：{}", path.display());
+            }
+            "file" if !path.is_file() => {
+                bail!("--{flag} 不是文件：{}", path.display());
+            }
+            _ => {}
+        }
+    }
+    let value = if path.exists() {
+        std::fs::canonicalize(&path)
+            .with_context(|| format!("解析不了 --{flag} 路径 {}", path.display()))?
+    } else {
+        std::path::absolute(&path)
+            .with_context(|| format!("解析不了 --{flag} 路径 {}", path.display()))?
+    };
+    Ok(value.display().to_string())
+}
+
+/// 把解析出的输入注入当前产品，供 plan / build / state 使用。
+pub fn apply_inputs(reg: &mut Registry, values: &BTreeMap<String, String>) -> Result<()> {
+    let product_id = reg.product_any()?.id();
+    let product = reg
+        .targets
+        .get_mut(&product_id)
+        .expect("product 目标刚刚检查过");
+    product.inputs = values.clone();
     Ok(())
 }
 
@@ -230,4 +419,111 @@ pub fn check_bundle(reg: &Registry, bundle: &Bundle) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recipe::{Kind, Registry};
+
+    fn frankenphp() -> Target {
+        Target {
+            kind: Kind::Product,
+            name: "frankenphp".into(),
+            series: "1.14".into(),
+            version: "1.14.0".into(),
+            domain: Some(serde_json::json!({
+                "php_path": {
+                    "flag": "php-path",
+                    "required": true,
+                    "kind": "dir",
+                    "bin": true,
+                }
+            })),
+            ..Target::default()
+        }
+    }
+
+    #[test]
+    fn missing_required_input_names_the_flag() {
+        let product = frankenphp();
+        let layer = for_product(&product).unwrap();
+        let err = resolve_inputs(
+            &product,
+            &layer,
+            &BTreeMap::new(),
+            Path::new("/root"),
+            &BTreeMap::new(),
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("需要 --php-path"), "{err}");
+    }
+
+    #[test]
+    fn unknown_input_is_rejected() {
+        let product = frankenphp();
+        let layer = for_product(&product).unwrap();
+        let cli = BTreeMap::from([("other".to_owned(), PathBuf::from("/x"))]);
+        let err = resolve_inputs(
+            &product,
+            &layer,
+            &BTreeMap::new(),
+            Path::new("/root"),
+            &cli,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("没有声明 other 输入"), "{err}");
+    }
+
+    #[test]
+    fn relative_input_resolves_against_root() {
+        let product = frankenphp();
+        let layer = for_product(&product).unwrap();
+        let root = std::env::temp_dir().join(format!("phprt-input-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("php")).unwrap();
+        let cli = BTreeMap::from([("php_path".to_owned(), PathBuf::from("php"))]);
+        let values =
+            resolve_inputs(&product, &layer, &BTreeMap::new(), &root, &cli, false).unwrap();
+        assert_eq!(
+            values["php_path"],
+            std::fs::canonicalize(root.join("php"))
+                .unwrap()
+                .display()
+                .to_string()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn spaces_and_tilde_are_rejected() {
+        let product = frankenphp();
+        let layer = for_product(&product).unwrap();
+        for value in ["/a b", "~/php"] {
+            let cli = BTreeMap::from([("php_path".to_owned(), PathBuf::from(value))]);
+            let err = resolve_inputs(
+                &product,
+                &layer,
+                &BTreeMap::new(),
+                Path::new("/root"),
+                &cli,
+                false,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("--php-path"), "{value}: {err}");
+        }
+    }
+
+    #[test]
+    fn inputs_are_written_to_the_product() {
+        let mut reg = Registry::from_targets(vec![frankenphp()]).unwrap();
+        let values = BTreeMap::from([("php_path".to_owned(), "/php".to_owned())]);
+        apply_inputs(&mut reg, &values).unwrap();
+        assert_eq!(reg.product_any().unwrap().inputs["php_path"], "/php");
+    }
 }

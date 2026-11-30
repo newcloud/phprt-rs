@@ -40,16 +40,18 @@ feature、依赖转授、版本线、绑定），以及每个组件在这棵树�
 
 | 类型 | 工作目录 | 命令 |
 | --- | --- | --- |
-| tool | `.phprt/build/<名字>/<补丁>` | recipe 的 configure + make，装到 `.phprt/build/tools/<名字>-<补丁>` |
-| dep | `.phprt/build/<名字>/<补丁>` | recipe 的 configure + make |
-| provider dep | `.phprt/build/<包名>/<补丁>` | 同上；装到 `{tree}/deps/<包名>-<补丁>`，源码缓存在 `downloads/<包名>/` |
-| product | `.phprt/build/<产品>/<补丁>` | `./configure <全部参数>` + make |
-| bundled standalone 组件 | `.phprt/build/<名字>/<产品>-<产品版本>` | 从产品源码的 `source_path` 拷贝 → 组件 `prepare` → profile 的 steps |
-| external standalone 组件 | `.phprt/build/<名字>/<补丁>` | profile 的 steps |
+| tool | `.phprt/build/tools/src/<名字>/<补丁>`（跨产品共享） | recipe 的 configure + make，装到 `.phprt/build/tools/<名字>-<补丁>` |
+| dep | `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>` | recipe 的 configure + make |
+| provider dep | `.phprt/build/build-<产品>@<系列>/<包名>/<补丁>` | 同上；装到 `{tree}/deps/<包名>-<补丁>`，源码缓存在 `downloads/<包名>/` |
+| product | `.phprt/build/build-<产品>@<系列>/<产品>/<补丁>` | `./configure <全部参数>` + make |
+| bundled standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<产品>-<产品版本>` | 从产品源码的 `source_path` 拷贝 → 组件 `prepare` → profile 的 steps |
+| external standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>` | profile 的 steps |
 | fold 组件 | 不单独建节点 | 只贡献源码路径和 configure 参数；external 组件的 `prepare` 在产品 `./configure` 之前于组件源码目录执行 |
 
 表格里的路径相对项目根；本地默认构建目录是 `.phprt/build`（跟随 `local_internal_dir`），
-全局模式是 `~/phprtbuild`。
+全局模式是 `~/phprtbuild`。产品、依赖和外部组件放在 `<构建目录>/build-<产品>@<系列>/`
+（如 `build-php@8.5`、`build-nginx@1.30`）下，不同产品系列互不共用；工具跨产品共享，
+源码和安装前缀都在 `<构建目录>/tools/` 下。
 
 - PHP standalone 组件的 steps 是 `phpize` → `configure --with-php-config=... {flags}` →
   `make` → `make install`。
@@ -67,7 +69,7 @@ feature、依赖转授、版本线、绑定），以及每个组件在这棵树�
 | `LDFLAGS` | 当前节点依赖闭包的 `-L<dep>/lib` |
 | `PKG_CONFIG_PATH` | 依赖的 `lib/pkgconfig` 和 `share/pkgconfig` |
 | `LD_LIBRARY_PATH` | 产品 profile 的 `runtime.lib_dir`（非空时）和依赖的 `lib` / `lib64` |
-| `PATH` | `{tree}/bin`、本节点解析到的 built 工具 `bin`，再接原有 PATH |
+| `PATH` | 产品输入的 `bin`（`bin = True` 时）、`{tree}/bin`、本节点解析到的 built 工具 `bin`，再接原有 PATH |
 | `CFLAGS` / `CXXFLAGS` | `-O2`，再接 recipe / env，最后追加选中的 toolchain 档位参数 |
 | `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml` |
 | `CMAKE_BUILD_PARALLEL_LEVEL` | 同上的并发数，给 `cmake --build` 用 |
@@ -94,7 +96,9 @@ profile 或进程环境里的真实编译器名。`PHPRT_IN_CONTAINER=1` 的实�
 （实例环境整体替换，镜像里也没有 sccache）；设了开关但 PATH 里找不到 `sccache`
 会直接报错。
 
-产品 profile 的 `env` 再追加产品专用变量（PHP 的 `CC` / `CXX`）。`{tool:NAME}` 只在
+产品 profile 的 `env` 再追加产品专用变量（PHP 的 `CC` / `CXX`）。`{build_root}` 展开成
+`--build-dir` 的绝对路径，`{input:NAME}` 展开成产品输入的值（如 FrankenPHP 的
+`{input:php_path}`）；两者也支持 make 命令和 rpath 模板。`{tool:NAME}` 只在
 当前节点的 `tools` 含该工具、且工具解析到 built 版本时展开成
 `.phprt/build/tools/<名字>-<版本>`；宿主提供时跳过这个 env 项，让宿主 PATH 自己找到命令。
 fold 组件的 `env` 合并进产品节点（如 lua-nginx-module 的 `LUAJIT_INC` / `LUAJIT_LIB`）。
@@ -143,10 +147,9 @@ state 里有 `build`（OCI 实例）时，上面这些命令在实例里执行�
 签名一致且产物齐全时跳过。签名变化时先执行 `make distclean`（忽略失败），
 再重新 configure / make。源码目录在 `.phprt/build/`，删除它即可强制重新开始。
 
-依赖的构建目录按 `<名字>/<压缩包 stem>` 命名，不区分产品树；但签名里的安装前缀是
-具体树的路径。同一个 `local_build_dir` 下轮流给不同 PHP 系列补依赖，会让签名反复
-变化、每次都 `make distclean`；并发给多个系列构建还会抢同一个目录。多系列并发测试时，
-每个系列用独立的 `local_build_dir`（不同的 `phprt.toml` 或 `--config`）。
+依赖的构建目录按产品系列分开：`<构建目录>/build-<产品>@<系列>/<名字>/<压缩包 stem>`。
+轮流给不同 PHP 系列补依赖时，各自命中自己的源码树和签名，不会互相 `make distclean`，
+也可以并发构建。工具仍是跨产品共享的单一源码树，见 [TOOLS.md](TOOLS.md)。
 
 环境变量按节点裁剪，只放和这个节点产物有关的项。例如只有 `tools` 里有 autoconf 的
 standalone 组件节点会拿到 autoconf 的 `bin`，dep 节点不会因为加了一个 phpize 类组件
@@ -283,7 +286,7 @@ cargo run -- install php@8.5 --downloads --offline
 - 8.1 的 `run-tests.php` 有上游 bug：没编 php-cgi / phpdbg 时 `$php_cgi` / `$phpdbg`
   仍被引用（`Undefined variable $php_cgi`），测试跑到 CGI 段就中断。8.2 起改成
   `?? null`，8.1 分支 EOL 没有回填。recipe 不改上游源码，手动把
-  `.phprt/build/php/php-8.1.34/run-tests.php` 第 1900 ~ 1906 行换成：
+  `.phprt/build/build-php@8.1/php/php-8.1.34/run-tests.php` 第 1900 ~ 1906 行换成：
 
 ```php
     $php_cgi = $env['TEST_PHP_CGI_EXECUTABLE'] ?? null;
