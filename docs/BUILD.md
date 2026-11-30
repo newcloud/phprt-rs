@@ -45,7 +45,7 @@ feature、依赖转授、版本线、绑定），以及每个组件在这棵树�
 | product | `.phprt/build/<产品>/<补丁>` | `./configure <全部参数>` + make |
 | bundled standalone 组件 | `.phprt/build/<名字>/<产品>-<产品版本>` | 从产品源码的 `source_path` 拷贝 → 组件 `prepare` → profile 的 steps |
 | external standalone 组件 | `.phprt/build/<名字>/<补丁>` | profile 的 steps |
-| fold 组件 | 不执行 | 只贡献源码路径和 configure 参数 |
+| fold 组件 | 不单独建节点 | 只贡献源码路径和 configure 参数；external 组件的 `prepare` 在产品 `./configure` 之前于组件源码目录执行 |
 
 表格里的路径相对项目根；本地默认构建目录是 `.phprt/build`（跟随 `local_internal_dir`），
 全局模式是 `~/phprtbuild`。

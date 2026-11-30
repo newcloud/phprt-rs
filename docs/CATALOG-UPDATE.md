@@ -1,6 +1,6 @@
 # catalog 自动更新
 
-状态：已实现 catalog 里全部 50 个组件的 upstream 脚本并过验收（2026-11-20，第 14 节有实测结果；libxcrypt 后补，见 4.4）。
+状态：已实现 catalog 里全部 54 个组件的 upstream 脚本并过验收（2026-11-20，第 14 节有实测结果；libxcrypt 后补，见 4.4；brotli / ngx-brotli 后补）。
 
 本文讲维护者的全量命令：怎么查上游、怎么写回。用户命令里的主线补丁检查见
 [CATALOG-MODEL.md](CATALOG-MODEL.md)：两边共用 `recipes/upstream/*.star`、版本比较和

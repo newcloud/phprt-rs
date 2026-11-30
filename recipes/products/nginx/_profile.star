@@ -1,4 +1,4 @@
-# nginx 1.29 系列共用的产品 profile。
+# nginx 各系列共用的产品 profile。
 # 组件模块折叠进 nginx 的 ./configure：builtin 用 --add-module，dynamic 用
 # --add-dynamic-module。
 

@@ -226,8 +226,16 @@
 [oniguruma]
 "6.9" = [ { version = "6.9.10", url = "https://github.com/kkos/oniguruma/releases/download/v6.9.10/onig-6.9.10.tar.gz", sha256 = "2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05" } ]
 
+# 1.30 是稳定线，1.31 是主线；两条线的 configure 选项和依赖与 1.29 一致，
+# 构建参数分别写在 products/nginx/<系列>.star。
 [nginx]
 "1.29" = [ { version = "1.29.8", url = "https://nginx.org/download/nginx-1.29.8.tar.gz", sha256 = "7f1b985dace8fe706dfc288b83927c928f0ae60bcb7507c2d4e0025eca7280c3" } ]
+"1.30" = [ { version = "1.30.8", url = "https://nginx.org/download/nginx-1.30.8.tar.gz", sha256 = "f867314ada32e717b949930859656c48a72dc6657aec598db58af2f98a40e1c1" } ]
+"1.31" = [ { version = "1.31.10", url = "https://nginx.org/download/nginx-1.31.10.tar.gz", sha256 = "a9b690957fca84abdae8a9b52d66b1bb459282d7f01fe4b94b498ed8e977bdb3" } ]
+
+# ngx_brotli 用 -lbrotlienc 链接这个库；只声明当前 1.2 线。
+[brotli]
+"1.2" = [ { version = "1.2.1", url = "https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz", sha256 = "98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f" } ]
 
 [pcre2]
 "10.49" = [ { version = "10.49", url = "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.gz", sha256 = "929f0b20e62879252a15886b06c89f1edef61a363cbd5826fb041080a5e557ae" } ]
@@ -248,6 +256,10 @@
 
 [lua-nginx-module]
 "0.10" = [ { version = "0.10.29", url = "https://github.com/openresty/lua-nginx-module/archive/refs/tags/v0.10.29.tar.gz", sha256 = "ca2c2122b909529bf9d1a89e9a5763835a2bd2629def8cb279c550f638f0a78f" }, { version = "0.10.31", url = "https://github.com/openresty/lua-nginx-module/archive/refs/tags/v0.10.31.tar.gz", sha256 = "123d8203e74bf66f71437c7b3fa070bf8d24e6d332981bc18dc2db43303cc741" } ]
+
+# 上游只有 v1.0.0rc 这个 tag；master 没有可用的稳定 tag，这里固定 rc 的归档。
+[ngx-brotli]
+"1.0" = [ { version = "1.0.0rc", url = "https://github.com/google/ngx_brotli/archive/refs/tags/v1.0.0rc.tar.gz", sha256 = "c85cdcfd76703c95aa4204ee4c2e619aa5b075cac18f428202f65552104add3b" } ]
 
 # PHP 7.4～8.6 的 ext/ffi 只要求 libffi >= 3.0.11，没有上限；
 # 3.8.x 的 soname 仍是 libffi.so.8，与旧版 ABI 兼容。

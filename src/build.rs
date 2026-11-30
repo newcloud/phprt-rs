@@ -183,7 +183,8 @@ pub fn run(
             }
             Kind::Product => {
                 let mut args = product_configure_args(reg, target, sel, &node_ctx)?;
-                let mut commands = Vec::new();
+                let mut commands =
+                    folded_prepare_commands(reg, target, sel, &root, &tree, &prefix)?;
                 if !args.is_empty() {
                     // 产品 recipe 的 configure 可以写 "./configure" 作为第一项，
                     // 也可以只写参数；两种情况都执行 ./configure。
@@ -464,6 +465,60 @@ fn ctx<'a>(tree: &'a str, build: &Path, prefix: &Path) -> Ctx<'a> {
         build: build.display().to_string(),
         prefix: prefix.display().to_string(),
     }
+}
+
+/// fold 的外部组件在产品的 configure 之前先跑自己的 prepare。
+///
+/// fold 组件不单独建节点，源码目录就是解压目录；prepare 命令用该目录作为
+/// `{build}`，`{tree}` / `{prefix}` 仍指向产品。bundled 组件和产品共用源码树，
+/// 不在产品构建前改源码。
+fn folded_prepare_commands(
+    reg: &Registry,
+    product: &Target,
+    sel: &Selection,
+    root: &Path,
+    tree: &str,
+    prefix: &Path,
+) -> Result<Vec<Cmd>> {
+    let mut commands = Vec::new();
+    for name in &product.components {
+        let component = reg.component(name)?;
+        let mode = sel.mode_of(component);
+        if reg.product_mode(component, &mode)?.strategy_kind()? != Strategy::Fold {
+            continue;
+        }
+        if component.source == "bundled" || component.prepare.is_empty() {
+            continue;
+        }
+        let source = root.join(layout::build_dir_of(component));
+        let source_display = source.display().to_string();
+        let prefix_display = prefix.display().to_string();
+        let ctx = Ctx {
+            tree,
+            build: source_display.clone(),
+            prefix: prefix_display,
+        };
+        for line in &component.prepare {
+            let line = render::expand(line, &ctx, reg)?;
+            commands.push(Cmd::Shell(format!(
+                "cd {} && {}",
+                shell_quote(&source_display),
+                line
+            )));
+        }
+    }
+    Ok(commands)
+}
+
+fn shell_quote(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@+".contains(c))
+    {
+        return value.to_owned();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// standalone 组件的命令序列：先组件自己的 prepare，再 profile mode 的 steps。
@@ -2043,6 +2098,44 @@ mod tests {
                 "./configure".to_owned(),
                 "--prefix=/tree".to_owned(),
                 "--with-ld-opt=-L/tree/deps/libssl-1/lib -L/tree/deps/libssl-1/lib".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn folded_external_component_prepare_runs_before_configure() {
+        let mut comp = external("brotli-module", &["brotli"], &[]);
+        comp.modes = vec!["static".into()];
+        comp.default_mode = "static".into();
+        comp.prepare = vec![
+            "mkdir -p deps/brotli/c".to_owned(),
+            "ln -sfn {dep:brotli}/include deps/brotli/c/include".to_owned(),
+        ];
+        let mut prod = product(&["brotli-module"]);
+        prod.bundled.clear();
+        let reg = Registry::from_targets(vec![dep("brotli", &[]), comp, prod]).unwrap();
+        let tree = "/root/.phprt/php-8.5.12";
+        let commands = folded_prepare_commands(
+            &reg,
+            reg.product_any().unwrap(),
+            &Selection::default(),
+            Path::new("/root"),
+            tree,
+            Path::new(tree),
+        )
+        .unwrap();
+        let lines: Vec<_> = commands
+            .iter()
+            .map(|command| match command {
+                Cmd::Shell(line) => line.clone(),
+                other => panic!("prepare 必须是 shell：{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "cd /root/.phprt/build/brotli-module/brotli-module-1.0 && mkdir -p deps/brotli/c",
+                "cd /root/.phprt/build/brotli-module/brotli-module-1.0 && ln -sfn /root/.phprt/php-8.5.12/deps/brotli-1/include deps/brotli/c/include",
             ]
         );
     }

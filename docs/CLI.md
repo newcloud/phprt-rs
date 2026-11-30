@@ -212,6 +212,7 @@ phprt remove php@8.5 swoole
 
 phprt install php@8.5 --component swoole
 phprt install nginx@1.29 --component lua-nginx-module
+phprt install nginx@1.30 --component ngx-brotli
 ```
 
 ```text
@@ -260,6 +261,9 @@ phprt install php@8.5 --component 'openssl=feature:[argon2]'
 # nginx 动态模块
 phprt add nginx@1.29 lua-nginx-module
 phprt install nginx@1.29
+
+# Brotli 压缩（ngx_http_brotli_filter_module / ngx_http_brotli_static_module）
+phprt install nginx@1.30 --component ngx-brotli
 ```
 
 ## 构建目标

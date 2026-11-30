@@ -1,6 +1,6 @@
 LINES = {
     "0.10": {
-        "product": ["1.29"],
+        "product": ["1.29", "1.30", "1.31"],
         "luajit": ["2.1"],
         "lua-resty-core": ["0.1"],
         "lua-resty-lrucache": ["0.15"],

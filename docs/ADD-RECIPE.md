@@ -355,8 +355,9 @@ TARGET = target
 - 组件自己的开关写 `features`；有条件的能力用 `requires` 声明，不要写成
   `target(ctx)` 里的 `if`。
 - 需要宿主机命令的 feature 用 `requires.commands`，不要塞进 `needs`。
-- 上游源码需要先改再编时，用 `prepare` 写 shell 命令；命令在 standalone 构建前于源码
-  目录执行，幂等（重复执行无副作用），会进构建签名。
+- 上游源码需要先改再编时，用 `prepare` 写 shell 命令；命令在构建前于源码目录执行，
+  幂等（重复执行无副作用），会进构建签名。standalone 组件在自己的节点执行；fold 的
+  external 组件在产品 `./configure` 之前执行，bundled fold 组件不执行。
 - 依赖的集成参数写 `dep_configure`，key 是 `needs` 里的依赖名，或某个 feature 的
   `needs` 里的条件依赖。
 
