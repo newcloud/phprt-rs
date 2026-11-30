@@ -184,6 +184,10 @@ libcurl、nghttp2 与 PHP 没有直接关系；哪个 PHP 能用哪条 OpenSSL �
 - 不写产品兼容性、不写构建参数。
 - 补丁更新只改这里。
 
+同一个源码可以同时提供 native 和 ABI 兼容两种构建：catalog 只放源码段
+（如 `[zlib-ng]`），构建差异由不同的 dep recipe 声明。provider recipe 不是
+catalog 条目，见 §4.1。
+
 ## 3. bundle
 
 `recipes/bundles/<产品>/<系列>.toml` 写默认线和默认组件：
@@ -217,6 +221,9 @@ libxml = {}
 - `[deps]` 只写依赖库，key 必须是 `dep/*.star` 里的目标；值是该库在 catalog 里的线。
   bundled 组件的同名库版本写在这里，例如 `openssl = "3.5"` 指 OpenSSL 库，不是 PHP 的
   openssl 组件。
+- `[deps]` 的值可以写成 `provider@line`，用 provider 替代逻辑依赖：
+  `zlib = "zlib-ng-compat@2.3"`。等号左边仍是逻辑依赖名；provider 本身不能写在
+  `[deps]` 的 key 上，也不能写在顶层组件表里。
 - 同一个名字不能同时出现在顶层和 `[deps]`。
 - `[component_presets]` 和 `[default_components]` 都是表，key 是组件名；
   `[default_components]` 必须放在文件最后。
@@ -301,6 +308,58 @@ TARGET = target
   `cmake --build {build}` / `cmake --install {build}`。不要在 recipe 里写 `--parallel`：
   并发数由 `phprt.toml` 的 `parallel` / `--parallel` 通过 `CMAKE_BUILD_PARALLEL_LEVEL` 给。
 - `ignored` 是「看过但决定不暴露」的上游选项 -> 理由；`phprt audit` 会对照上游清单检查。
+
+### 4.1 provider dep
+
+provider 是一个 dep recipe 用另一份源码替代某个逻辑依赖，产出的头文件和 ABI 保持不变。
+逻辑名、provider / recipe、catalog source 三个身份分开：
+
+| 身份 | 例子 | 用途 |
+| --- | --- | --- |
+| 逻辑依赖 | `zlib` | `needs`、`{dep:zlib}`、图节点、state 的 key |
+| provider / recipe | `zlib-ng-compat` | recipe 文件名、构建目录、安装前缀、构建签名 |
+| catalog source | `zlib-ng` | 版本线、URL、sha256、下载缓存 |
+
+provider recipe 同时写顶层 `CATALOG` 和 `COMPAT`：
+
+```python
+# recipes/dep/zlib-ng-compat.star
+CATALOG = "zlib-ng"
+COMPAT = {
+    "2.3": {"zlib": ["1.3"]},
+}
+
+def target(ctx):
+    self = ctx["self"]
+    return dep(
+        name="zlib",                       # 逻辑名
+        version=self["version"],
+        url=self["url"],
+        sha256=self["sha256"],
+        configure=["./configure", "--zlib-compat", "--prefix={prefix}"],
+        make=["make", "make install"],
+        artifacts=["lib/libz.so"],
+    )
+
+TARGET = target
+```
+
+- `CATALOG` 指向一个普通 dep 的 catalog 段；目标不能自己再声明 `CATALOG`，也不能指向自己。
+- `COMPAT` 的 key 是 provider 的源码线，value 是「逻辑依赖 -> 它能替代的逻辑线」。
+  一个 provider 只提供一个逻辑名，因此每行 `COMPAT` 的内层必须恰好一个 key。
+- `COMPAT` 的线必须存在于 `CATALOG`；逻辑依赖必须是 dep recipe，允许的逻辑线必须
+  存在于该 dep 的 catalog。
+- provider recipe 的文件名是 provider 名，`dep(name=...)` 是逻辑名；只有带
+  `CATALOG` + `COMPAT` 的 dep 允许两者不同。
+- `ctx["self"]["line"]` 是源码线（`2.3`），不是 `zlib-ng-compat@2.3`；state 的 line
+  才带上 provider 前缀。
+- 构建目录和安装前缀用 provider：`build/zlib-ng-compat/<stem>`、
+  `deps/zlib-ng-compat-2.3.3`；下载缓存按 source：`downloads/zlib-ng/<archive>`。
+- provider 不能被当成 catalog 条目直接选择：`--dep zlib-ng-compat=2.3` 报错，必须写
+  `--dep zlib=zlib-ng-compat@2.3`。
+- 兼容性由 `COMPAT` 人工声明；zlib-ng 2.3.3 compat 的 `zlib.h` 报告
+  `ZLIB_VERSION "1.3.1.zlib-ng"`、`ZLIB_VERNUM 0x131f`，所以兼容表按逻辑线
+  `1.3` 写，不按版本字符串比较。
 
 ## 5. component
 
@@ -657,3 +716,7 @@ TARGETS = {
 18. `[component_presets]` 自己不能写 `ref`；`[default_components]` 的 `ref` 必须是
     `"component_presets.<同名组件>"`，指向存在的 preset，且不能和本地 `features`/`deps`
     同时写。
+19. `CATALOG` 和 `COMPAT` 必须同时出现，只用于 dep；`CATALOG` 指向普通 dep，
+    `COMPAT` 的线在 source catalog、逻辑名是 dep、允许的线在逻辑 dep catalog 里。
+20. `COMPAT` 每行只能声明一个逻辑依赖；provider recipe 的 `TARGET.name` 必须等于这个
+    逻辑名，文件名必须是 provider 名。

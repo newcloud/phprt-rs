@@ -18,6 +18,9 @@ tarball 里），`dep:openssl` 是要单独下载编译的库。命令里靠前�
 **bundled（内置组件）**：产品源码包里自带的组件，如 PHP 的 `zlib`、`mbstring`。
 它没有自己的源码版本，`state.components[name].version` 记的是产品补丁。
 **external（外部组件）**：有自己源码和版本线的组件，如 `swoole`、`xdebug`。
+**provider**：用另一份源码替代逻辑依赖、保持 ABI 的 dep recipe，如
+`zlib-ng-compat` 替代 `zlib`。逻辑名仍是 `zlib`；provider 不是 catalog 条目。
+**catalog source**：provider 真正取版本线的 catalog 段，如 `[zlib-ng]`。
 
 ## 2. 版本三件套
 

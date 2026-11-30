@@ -354,7 +354,12 @@ fn render_scheme(
     if let Some(exact) = exact {
         for (name, version) in exact {
             if is_dep(name) {
-                pins.push_str(&format!(" --dep {name}={version}"));
+                // provider 的精确补丁也要带 provider 前缀，不能退化成逻辑名的补丁。
+                let value = match bindings.get(name).and_then(|line| line.split_once('@')) {
+                    Some((provider, _)) => format!("{provider}@{version}"),
+                    None => version.clone(),
+                };
+                pins.push_str(&format!(" --dep {name}={value}"));
             }
         }
     }

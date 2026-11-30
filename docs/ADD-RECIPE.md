@@ -181,6 +181,33 @@ sha256sum <下载缓存>/<项名>/<包名>
 - 新增产品系列：`recipes/products/<产品>/<系列>.star` +
   `recipes/bundles/<产品>/<系列>.toml` + catalog 里该产品的线
 
+### 6.1 provider dep
+
+用另一份源码替代逻辑依赖、保持 ABI 时，新增一个 provider recipe；catalog 只加源码：
+
+```python
+# recipes/dep/zlib-ng-compat.star
+CATALOG = "zlib-ng"
+COMPAT = {
+    "2.3": {"zlib": ["1.3"]},
+}
+
+def target(ctx):
+    self = ctx["self"]
+    return dep(name="zlib", version=self["version"], url=self["url"], sha256=self["sha256"],
+               configure=["./configure", "--zlib-compat", "--prefix={prefix}"],
+               make=["make", "make install"], artifacts=["lib/libz.so"])
+
+TARGET = target
+```
+
+- catalog 加 `[zlib-ng]` 源码线，并新增 `recipes/upstream/zlib-ng.star`；
+  provider 没有自己的 catalog 条目，也不写 upstream 脚本。
+- `CATALOG` / `COMPAT` 的校验见 [CONTRACT.md](CONTRACT.md) §4.1。
+- 新品 provider 线必须同时改 `COMPAT`，否则该线不能被选择。
+- 默认使用 provider 时改 bundle 的 `[deps]`：`zlib = "zlib-ng-compat@2.3"`；
+  消费者 recipe 的 `PRODUCT_LINES` / `LINES` 继续写逻辑线。
+
 ## 7. 添加产品
 
 ### 7.1 产品 recipe
@@ -445,6 +472,9 @@ libxml = {}
 
 ### 7.5 PHP 8.5 当前默认
 
+PHP 8.1–8.6 的 `[deps]` 默认用 `zlib = "zlib-ng-compat@2.3"`；PHP 7.4 / 8.0 保持
+`zlib = "1.3"`。消费者 recipe 的 zlib 允许线仍是逻辑线 `1.3`。
+
 ```toml
 product = "php"
 swoole = "6.2"
@@ -463,7 +493,7 @@ rdkafka = "6.0"
 
 [deps]
 openssl = "3.5"
-zlib = "1.3"
+zlib = "zlib-ng-compat@2.3"
 libpng = "1.6"
 jpeg = "3.1"
 webp = "1.6"
@@ -527,7 +557,7 @@ ssh2 = "1.6"
 openssl = "3.5"
 libcurl = "8.23"
 libxml2 = "2.15"
-zlib = "1.3"
+zlib = "zlib-ng-compat@2.3"
 libpng = "1.6"
 jpeg = "3.1"
 webp = "1.6"

@@ -109,6 +109,11 @@ libcurl = 8.23
 
 绑定不写进 recipe；安装成功后把用户显式指定的部分写进 `state.bindings`。
 
+依赖绑定可以带 provider：`zlib = zlib-ng-compat@2.3`。此时逻辑名仍是 `zlib`，
+provider recipe 用自己的 `CATALOG` 取源码，用 `COMPAT` 声明能替代的逻辑线；构建目录和
+安装前缀用 provider，下载缓存用 catalog source。三种身份和校验见
+[CONTRACT.md](CONTRACT.md) §4.1。
+
 ### 4.4 产品域（domain）
 
 线 / 补丁决定“用哪个版本”，feature 决定“组件内部怎么编”，domain 决定“产品本次
@@ -167,6 +172,8 @@ CLI --sapi / --thread-safety / --modules
   只有一个候选时自动切换。
 - 产品 `LINES[系列]`、组件的 `LINES[线]`、`PRODUCT_LINES`、`PRODUCT_DEP_LINES`
   共同约束每条依赖线，取交集。
+- 选中 provider 时，`COMPAT[provider 线][逻辑依赖]` 必须和这个交集有非空交集；
+  provider 的源码线还必须存在于 `CATALOG` 指向的 catalog。
 - 交集为空、或显式 pin 不在交集里，报错并列出候选。
 
 ### 5.4 注入上下文并构造目标
@@ -393,7 +400,6 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 | [plan/RUNTIME-IMAGE.md](plan/RUNTIME-IMAGE.md) | 把安装树产出为运行镜像：入口、配置覆盖、文件清单、runtime base 同源、OCI 输出、compose、`phprt build` |
 | [plan/RPATH.md](plan/RPATH.md) | rpath 双后端（oxipatch 库 / patchelf 命令）、配置切换、差分验收 |
 | [plan/STATIC-LTO.md](plan/STATIC-LTO.md) | 依赖静态链接与 LTO：dep 的 modes / lto、全局开关、nginx 参数合成、切换清理 |
-| [plan/ZLIB-NG-COMPAT.md](plan/ZLIB-NG-COMPAT.md) | zlib-ng-compat provider：catalog source、`CATALOG` / `COMPAT`、build key、PHP 8.1–8.6 与 nginx 1.29–1.31 默认切换、验收 |
 | [plan/SWOOLE.md](plan/SWOOLE.md) | Swoole 各版本线的开关盘点、sockets / sqlite / brotli / zstd feature 与 bundle preset 的改造方案、验收 |
 | [plan/PHP-EXTENSIONS.md](plan/PHP-EXTENSIONS.md) | PHP 扩展逐项补全方案：intl 已落地（8.6 + ICU，见 [PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md)），opcache 已作为 8 系列默认组件接入，其余 gmp / pgsql / ldap / PECL 等仍待排期 |
 | [plan/THREAD-SAFETY.md](plan/THREAD-SAFETY.md) | PHP ZTS/NTs：产品侧已落地（`domain.thread_safety`），组件侧未实现；旧做法仅作背景 |

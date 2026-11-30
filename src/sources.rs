@@ -17,7 +17,7 @@ pub fn collect(order: &[&Target], root: &Path, cache: &Path) -> Result<Vec<Sourc
         if !layout::downloadable(target) || target.url.is_empty() {
             continue;
         }
-        let archive = layout::archive_path(cache, &target.name, &target.url)
+        let archive = layout::archive_path(cache, target.cache_key(), &target.url)
             .ok_or_else(|| anyhow::anyhow!("无法从 URL 得到缓存文件名: {}", target.url))?;
         let file_name = archive
             .file_name()
@@ -32,7 +32,7 @@ pub fn collect(order: &[&Target], root: &Path, cache: &Path) -> Result<Vec<Sourc
                 target.url
             );
         }
-        let unpack_display = layout::build_dir(&target.name, &target.url);
+        let unpack_display = layout::build_dir(target.build_key(), &target.url);
         sources.push(Source {
             label: layout::label(target.kind).to_owned(),
             name: target.name.clone(),
@@ -79,6 +79,30 @@ mod tests {
         let sources = collect(&[&avif, &uhdr], root, cache).unwrap();
         assert_eq!(sources[0].archive, cache.join("libavif/v1.3.0.tar.gz"));
         assert_eq!(sources[1].archive, cache.join("libultrahdr/v1.3.0.tar.gz"));
+    }
+
+    #[test]
+    fn provider_keeps_the_cache_key_and_changes_the_unpack_dir() {
+        let root = Path::new("/root");
+        let cache = Path::new("/cache");
+        let mut zlib = target(
+            Kind::Dep,
+            "zlib",
+            "https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz",
+        );
+        zlib.provider = "zlib-ng-compat".into();
+        zlib.catalog = "zlib-ng".into();
+
+        let sources = collect(&[&zlib], root, cache).unwrap();
+        assert_eq!(sources[0].archive, cache.join("zlib-ng/2.3.3.tar.gz"));
+        assert_eq!(
+            sources[0].unpack,
+            root.join(".phprt/build/zlib-ng-compat/2.3.3")
+        );
+        assert_eq!(
+            sources[0].unpack_display,
+            ".phprt/build/zlib-ng-compat/2.3.3"
+        );
     }
 
     #[test]

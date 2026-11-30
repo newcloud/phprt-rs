@@ -8,6 +8,7 @@ use starlark::environment::{Globals, Module};
 use starlark::eval::Evaluator;
 use starlark::syntax::{AstModule, Dialect};
 
+use crate::bind::Bindings;
 use crate::catalog::Catalog;
 
 /// 三层目标：产品、组件、依赖库。
@@ -884,12 +885,18 @@ pub struct Target {
     pub artifacts: Vec<String>,
     #[serde(default)]
     pub desc: String,
-    /// 选中的版本线（6.2 / 3.5 / 8.5）。
+    /// 选中的版本线（6.2 / 3.5 / 8.5）；provider 选择编码成 `provider@line`。
     #[serde(default)]
     pub line: String,
     /// 产品 recipe 的系列（8.5）；其他目标为空。
     #[serde(default)]
     pub series: String,
+    /// dep 的 provider（recipe 文件名）；空表示用逻辑名自己的 recipe。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    /// provider 的 catalog source；空表示用逻辑名。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub catalog: String,
 }
 
 impl Target {
@@ -899,6 +906,31 @@ impl Target {
             Kind::Tool => format!("tool:{}@{}", self.name, self.version),
             _ => format!("{}:{}", self.kind.as_str(), self.name),
         }
+    }
+
+    /// 构建目录 / 安装前缀 / 签名使用的名字：provider 优先，否则是逻辑名。
+    pub fn build_key(&self) -> &str {
+        if self.provider.is_empty() {
+            &self.name
+        } else {
+            &self.provider
+        }
+    }
+
+    /// 下载缓存使用的名字：provider 跟随 source，否则是逻辑名。
+    pub fn cache_key(&self) -> &str {
+        if self.catalog.is_empty() {
+            &self.name
+        } else {
+            &self.catalog
+        }
+    }
+
+    /// 注入给 recipe 的 `self["line"]`：去掉 provider 前缀的源码线。
+    pub fn source_line(&self) -> &str {
+        self.line
+            .rsplit_once('@')
+            .map_or(&self.line, |(_, line)| line)
     }
 
     fn validate(&self, path: &Path) -> Result<()> {
@@ -1348,6 +1380,30 @@ pub struct RecipeMeta {
     pub product_dep_lines: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// 产品 recipe 的 bundled 组件事实；其他 recipe 为空。
     pub bundled: Vec<String>,
+    /// provider 的源码 catalog 段名；空表示不是 provider。
+    pub catalog: String,
+    /// provider 线 -> 逻辑依赖 -> 它能替代的逻辑线。
+    pub compat: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+impl RecipeMeta {
+    /// 带 `CATALOG` + `COMPAT` 的 dep recipe。
+    pub fn is_provider(&self) -> bool {
+        self.kind == Kind::Dep && !self.catalog.is_empty()
+    }
+
+    /// provider 只提供一个逻辑名；返回这个名字。
+    pub fn provider_logical(&self) -> Option<&str> {
+        self.compat
+            .values()
+            .flat_map(|logical| logical.keys())
+            .next()
+            .map(String::as_str)
+    }
+
+    pub fn compat_lines(&self, line: &str) -> Option<&BTreeMap<String, Vec<String>>> {
+        self.compat.get(line)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -2061,6 +2117,27 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
                 .with_context(|| format!("{}: PRODUCT_DEP_LINES 不合法", file.path.display()))?,
             None => BTreeMap::new(),
         };
+        let catalog_source = match raw.catalog_json {
+            Some(value) => value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow!("{}: CATALOG 必须是字符串", file.path.display()))?,
+            None => String::new(),
+        };
+        let compat = match raw.compat_json {
+            Some(value) => parse_compat(value)
+                .with_context(|| format!("{}: COMPAT 不合法", file.path.display()))?,
+            None => BTreeMap::new(),
+        };
+        if catalog_source.is_empty() != compat.is_empty() {
+            bail!("{}: CATALOG 和 COMPAT 必须同时出现", file.path.display());
+        }
+        if !catalog_source.is_empty() && file.kind != Kind::Dep {
+            bail!(
+                "{}: 只有 dep recipe 能声明 CATALOG / COMPAT",
+                file.path.display()
+            );
+        }
         if matches!(file.kind, Kind::Dep | Kind::Tool)
             && (!lines.is_empty() || !product_lines.is_empty())
         {
@@ -2144,6 +2221,8 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
             product_lines,
             product_dep_lines,
             bundled,
+            catalog: catalog_source,
+            compat,
         });
     }
 
@@ -2160,7 +2239,7 @@ pub fn load_targets(
     series: &str,
     product_version: &str,
     metas: &[RecipeMeta],
-    lines: &BTreeMap<String, String>,
+    bindings: &Bindings,
     features: &[String],
     base_ctx: &serde_json::Value,
 ) -> Result<Registry> {
@@ -2238,15 +2317,61 @@ pub fn load_targets(
     for file in files.iter().filter(|file| file.kind == Kind::Dep) {
         let src = fs::read_to_string(&file.path)
             .with_context(|| format!("读不到 {}", file.path.display()))?;
-        let self_value = base_ctx
-            .get("deps")
-            .and_then(|deps| deps.get(&file.name))
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        // 没绑定版本线的多线依赖库不加载；真实流程里消费它的组件会把线约束进来。
-        if self_value.is_null() {
-            continue;
-        }
+        let meta = metas
+            .iter()
+            .find(|meta| meta.kind == Kind::Dep && meta.name == file.name)
+            .ok_or_else(|| anyhow!("{}: 缺少 recipe 元数据", file.path.display()))?;
+        let (logical, self_value, line, provider, catalog_source) = if meta.is_provider() {
+            // provider 只有被选中时才加载；绑定的 key 是它替代的逻辑依赖名。
+            let Some((logical, _source)) = bindings
+                .sources
+                .iter()
+                .find(|(_, source)| source.provider == file.name)
+            else {
+                continue;
+            };
+            let self_value = base_ctx
+                .get("deps")
+                .and_then(|deps| deps.get(logical))
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            if self_value.is_null() {
+                bail!(
+                    "{}: provider {} 被绑定到 {logical}，但 ctx 里没有对应源码",
+                    file.path.display(),
+                    file.name
+                );
+            }
+            (
+                logical.clone(),
+                self_value,
+                bindings.lines.get(logical).cloned().unwrap_or_default(),
+                file.name.clone(),
+                meta.catalog.clone(),
+            )
+        } else {
+            let source = bindings.sources.get(&file.name);
+            if source.is_some_and(|source| !source.provider.is_empty()) {
+                // 逻辑依赖改用 provider，同名 recipe 不再加载，避免两个 dep:NAME 节点。
+                continue;
+            }
+            let self_value = base_ctx
+                .get("deps")
+                .and_then(|deps| deps.get(&file.name))
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            // 没绑定版本线的多线依赖库不加载；真实流程里消费它的组件会把线约束进来。
+            if self_value.is_null() {
+                continue;
+            }
+            (
+                file.name.clone(),
+                self_value,
+                bindings.lines.get(&file.name).cloned().unwrap_or_default(),
+                String::new(),
+                String::new(),
+            )
+        };
         let prelude = read_prelude(&file.path)?;
         let mut ctx = base_ctx.clone();
         ctx["is_bundled"] = serde_json::Value::Bool(false);
@@ -2265,7 +2390,16 @@ pub fn load_targets(
         if target.kind != Kind::Dep {
             bail!("{}: TARGET.kind 与目录不一致", file.path.display());
         }
-        if target.name != file.name {
+        if !provider.is_empty() {
+            let expected = meta.provider_logical().unwrap_or_default();
+            if target.name != expected || logical != expected {
+                bail!(
+                    "{}: provider 的 TARGET.name={} 与 COMPAT 的逻辑依赖 {expected} 不一致",
+                    file.path.display(),
+                    target.name
+                );
+            }
+        } else if target.name != file.name {
             bail!(
                 "{}: TARGET.name={} 与文件名 {} 不一致",
                 file.path.display(),
@@ -2273,7 +2407,10 @@ pub fn load_targets(
                 file.name
             );
         }
-        target.line = lines.get(&file.name).cloned().unwrap_or_default();
+        target.name = logical;
+        target.line = line;
+        target.provider = provider;
+        target.catalog = catalog_source;
         target.validate(&file.path)?;
         targets.push(target);
     }
@@ -2424,7 +2561,16 @@ pub fn load_targets(
         } else {
             target.default_mode
         };
-        target.line = lines.get(&file.name).cloned().unwrap_or_default();
+        target.line = match bindings.sources.get(&file.name) {
+            Some(source) if !source.provider.is_empty() => metas
+                .iter()
+                .find(|meta| meta.kind == Kind::Dep && meta.name == source.provider)
+                .and_then(|meta| meta.compat.get(&source.line))
+                .and_then(|compat| compat.get(&file.name))
+                .and_then(|lines| lines.first().cloned())
+                .unwrap_or_else(|| bindings.lines.get(&file.name).cloned().unwrap_or_default()),
+            _ => bindings.lines.get(&file.name).cloned().unwrap_or_default(),
+        };
         target.validate(&file.path)?;
         targets.push(target);
     }
@@ -2771,6 +2917,8 @@ struct MetaRaw {
     lines_json: Option<serde_json::Value>,
     product_lines_json: Option<serde_json::Value>,
     product_dep_lines_json: Option<serde_json::Value>,
+    catalog_json: Option<serde_json::Value>,
+    compat_json: Option<serde_json::Value>,
     is_function: bool,
 }
 
@@ -2827,11 +2975,23 @@ fn eval_meta(
             .map(|value| value.to_json_value())
             .transpose()
             .with_context(|| format!("{name}: PRODUCT_DEP_LINES 无法转成 JSON"))?;
+        let catalog_json = module
+            .get("CATALOG")
+            .map(|value| value.to_json_value())
+            .transpose()
+            .with_context(|| format!("{name}: CATALOG 无法转成 JSON"))?;
+        let compat_json = module
+            .get("COMPAT")
+            .map(|value| value.to_json_value())
+            .transpose()
+            .with_context(|| format!("{name}: COMPAT 无法转成 JSON"))?;
         Ok(MetaRaw {
             target_json,
             lines_json,
             product_lines_json,
             product_dep_lines_json,
+            catalog_json,
+            compat_json,
             is_function,
         })
     })
@@ -2949,6 +3109,53 @@ fn parse_product_dep_lines(
     Ok(out)
 }
 
+/// `COMPAT = {"2.3": {"zlib": ["1.3"]}}`：provider 线 -> 逻辑依赖 -> 允许的逻辑线。
+fn parse_compat(
+    value: serde_json::Value,
+) -> Result<BTreeMap<String, BTreeMap<String, Vec<String>>>> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| anyhow!("COMPAT 必须是 dict"))?;
+    if obj.is_empty() {
+        bail!("COMPAT 不能为空");
+    }
+    let mut out = BTreeMap::new();
+    for (line, value) in obj {
+        if line.is_empty() {
+            bail!("COMPAT 里有空版本线");
+        }
+        let logical = value
+            .as_object()
+            .ok_or_else(|| anyhow!("COMPAT.{line} 必须是 dict"))?;
+        if logical.len() != 1 {
+            bail!("COMPAT.{line} 必须只声明一个逻辑依赖（一个 provider 只提供一个名字）");
+        }
+        let mut deps = BTreeMap::new();
+        for (name, value) in logical {
+            if name.is_empty() {
+                bail!("COMPAT.{line} 里有空逻辑依赖名");
+            }
+            let list = value
+                .as_array()
+                .ok_or_else(|| anyhow!("COMPAT.{line}.{name} 必须是数组"))?;
+            let lines: Vec<String> = list
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| anyhow!("COMPAT.{line}.{name} 里必须是字符串"))
+                })
+                .collect::<Result<_>>()?;
+            if lines.is_empty() {
+                bail!("COMPAT.{line}.{name} 不能为空");
+            }
+            deps.insert(name.clone(), lines);
+        }
+        out.insert(line.clone(), deps);
+    }
+    Ok(out)
+}
+
 fn parse_lines(value: serde_json::Value) -> Result<BTreeMap<String, LineMeta>> {
     let obj = value
         .as_object()
@@ -2996,7 +3203,71 @@ fn parse_lines(value: serde_json::Value) -> Result<BTreeMap<String, LineMeta>> {
     Ok(out)
 }
 
+/// provider recipe 的加载期校验：CATALOG 指向普通 dep，COMPAT 只映射 catalog 里存在的线。
+fn validate_providers(metas: &[RecipeMeta], catalog: &Catalog) -> Result<()> {
+    for meta in metas.iter().filter(|meta| meta.is_provider()) {
+        let source = &meta.catalog;
+        if source == &meta.name {
+            bail!("{}: CATALOG 不能指向自己", meta.name);
+        }
+        let Some(source_meta) = metas
+            .iter()
+            .find(|candidate| candidate.kind == Kind::Dep && candidate.name == *source)
+        else {
+            bail!("{}: CATALOG={source} 不是 dep recipe", meta.name);
+        };
+        if source_meta.is_provider() {
+            bail!(
+                "{}: CATALOG={source} 也是 provider，不允许链式 provider",
+                meta.name
+            );
+        }
+        let Some(source_lines) = catalog.lines(source) else {
+            bail!("{}: CATALOG={source} 不在 catalog 里", meta.name);
+        };
+        let Some(logical) = meta.provider_logical() else {
+            bail!("{}: COMPAT 没有声明逻辑依赖", meta.name);
+        };
+        if !metas
+            .iter()
+            .any(|candidate| candidate.kind == Kind::Dep && candidate.name == logical)
+        {
+            bail!("{}: COMPAT 的逻辑依赖 {logical} 不是 dep recipe", meta.name);
+        }
+        for (line, deps) in &meta.compat {
+            if !source_lines.contains_key(line) {
+                bail!(
+                    "{}: COMPAT 的线 {line} 不在 {source} 的 catalog 里",
+                    meta.name
+                );
+            }
+            for (name, allowed) in deps {
+                if name != logical {
+                    bail!(
+                        "{}: COMPAT.{line} 只能声明一个逻辑依赖 {logical}",
+                        meta.name
+                    );
+                }
+                let Some(logical_lines) = catalog.lines(name) else {
+                    bail!("{}: COMPAT 的逻辑依赖 {name} 不在 catalog 里", meta.name);
+                };
+                for line in allowed {
+                    if !logical_lines.contains_key(line) {
+                        bail!(
+                            "{}: COMPAT.{name} 允许的线 {line} 不在 catalog 的 {name} 里",
+                            meta.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_meta_catalog(metas: &[RecipeMeta], catalog: &Catalog) -> Result<()> {
+    validate_providers(metas, catalog)?;
+
     let product_names: BTreeSet<String> = metas
         .iter()
         .filter(|m| m.kind == Kind::Product)
@@ -3251,7 +3522,7 @@ mod tests {
             series,
             &version,
             &metas,
-            &bindings.lines,
+            &bindings,
             &bundle.features,
             &ctx,
         )?;
@@ -3534,6 +3805,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("必须写方括号"), "{err}");
+    }
+
+    #[test]
+    fn zlib_provider_defaults_follow_the_series() {
+        for series in ["8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
+            let (_, bindings) = load(series, &[], &[]).unwrap();
+            assert_eq!(bindings.lines["zlib"], "zlib-ng-compat@2.3", "php {series}");
+        }
+        for series in ["7.4", "8.0"] {
+            let (_, bindings) = load(series, &[], &[]).unwrap();
+            assert_eq!(bindings.lines["zlib"], "1.3", "php {series}");
+        }
+        for series in ["1.29", "1.30", "1.31"] {
+            let (_, bindings) = load_product("nginx", series, &[], &[]).unwrap();
+            assert_eq!(
+                bindings.lines["zlib"], "zlib-ng-compat@2.3",
+                "nginx {series}"
+            );
+        }
     }
 
     #[test]
@@ -4215,7 +4505,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             "8.5",
             &version,
             &metas,
-            &bindings.lines,
+            &bindings,
             &[],
             &ctx,
         )

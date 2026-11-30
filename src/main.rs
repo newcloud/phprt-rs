@@ -949,9 +949,7 @@ fn run_body(
     let mut prelim_lines = project.bindings.clone();
     prelim_lines.retain(|name, line| {
         (selected.contains(name) || metas.iter().any(|m| m.kind == Kind::Dep && &m.name == name))
-            && catalog
-                .lines(name)
-                .is_some_and(|lines| lines.contains_key(line))
+            && bind::usable_line(&catalog, &metas, name, line)
     });
     for (name, pin) in &cli_pins {
         prelim_lines.insert(name.clone(), pin.line().to_owned());
@@ -977,7 +975,7 @@ fn run_body(
         &series,
         &version,
         &metas,
-        &bindings.lines,
+        &bindings,
         &bundle.features,
         &ctx,
     )?;
@@ -1093,7 +1091,7 @@ fn run_body(
                 &series,
                 &version,
                 &metas,
-                &bindings.lines,
+                &bindings,
                 &bundle.features,
                 &ctx,
             )?;
@@ -1481,12 +1479,20 @@ fn run_body(
                     &bindings,
                 )?;
                 // 旧 state 或手工写入的闭包外 binding 不导出：命令里只保留当前节点。
-                let scheme_lines: BTreeMap<String, String> = project
+                let mut scheme_lines: BTreeMap<String, String> = project
                     .bindings
                     .iter()
                     .filter(|(name, _)| desired.contains(*name))
                     .map(|(name, line)| (name.clone(), line.clone()))
                     .collect();
+                // provider 的精确补丁必须保留 provider 前缀；state 里可能只记了逻辑名。
+                for name in exact.keys() {
+                    if let Some(line) = bindings.lines.get(name)
+                        && line.contains('@')
+                    {
+                        scheme_lines.insert(name.clone(), line.clone());
+                    }
+                }
                 let command = marker::scheme_command_locked(
                     &product_name,
                     &series,
@@ -2018,6 +2024,14 @@ fn fetch_sources(
 ) -> Result<bool> {
     let cache = layout::downloads_dir(root);
     let sources = sources::collect(order, root, &cache)?;
+    // native / provider 可以共用同一个源码包：下载按 archive 去重，解压各做一次。
+    let mut downloads = Vec::new();
+    let mut seen = BTreeSet::new();
+    for source in &sources {
+        if seen.insert(source.archive.clone()) {
+            downloads.push(source.clone());
+        }
+    }
     let options = phprt_download::Options {
         jobs: download.download_jobs,
         host_jobs: download.download_host_jobs,
@@ -2028,7 +2042,7 @@ fn fetch_sources(
         offline: download.offline,
         ui: download.ui,
     };
-    phprt_download::run(&sources, &cache, &options)?;
+    phprt_download::run(&downloads, &cache, &options)?;
 
     if download.downloads {
         println!();
@@ -2319,16 +2333,54 @@ fn pins_from_cli(
         if name.is_empty() || value.is_empty() {
             bail!("--dep {spec} 写法不合法，应为 NAME=LINE");
         }
-        if !metas
+        let Some(meta) = metas
             .iter()
-            .any(|meta| meta.kind == Kind::Dep && meta.name == name)
-        {
+            .find(|meta| meta.kind == Kind::Dep && meta.name == name)
+        else {
             bail!("--dep {name} 不是依赖库");
+        };
+        if meta.is_provider() {
+            bail!(
+                "「{name}」是 provider recipe，不是 catalog 条目；\
+                 请用 --dep {}={name}@<线> 通过逻辑依赖选择",
+                meta.provider_logical().unwrap_or("依赖名")
+            );
         }
-        if pins
-            .insert(name.to_owned(), lock::cli_pin(catalog, name, value)?)
-            .is_some()
-        {
+        let pin = match value.split_once('@') {
+            Some((provider, line)) if !provider.is_empty() && !line.is_empty() => {
+                let Some(provider_meta) = metas
+                    .iter()
+                    .find(|meta| meta.kind == Kind::Dep && meta.name == provider)
+                else {
+                    bail!("--dep {name}={value} 里的 provider {provider} 不是 dep recipe");
+                };
+                if !provider_meta.is_provider() {
+                    bail!("provider {provider} 没有声明 CATALOG / COMPAT，不能替代 {name}");
+                }
+                let pin = lock::cli_pin(catalog, &provider_meta.catalog, line)?;
+                let source_line = pin.line();
+                let provides = provider_meta
+                    .compat
+                    .get(source_line)
+                    .and_then(|compat| compat.get(name))
+                    .is_some_and(|lines| !lines.is_empty());
+                if !provides {
+                    bail!("provider {provider} 的线 {source_line} 没有声明能替代 {name}");
+                }
+                match pin {
+                    lock::CliPin::Line(source) => {
+                        lock::CliPin::Line(format!("{provider}@{source}"))
+                    }
+                    lock::CliPin::Version { line, version } => lock::CliPin::Version {
+                        line: format!("{provider}@{line}"),
+                        version,
+                    },
+                }
+            }
+            Some(_) => bail!("--dep {name}={value} 写法不合法，provider@line 不能为空"),
+            None => lock::cli_pin(catalog, name, value)?,
+        };
+        if pins.insert(name.to_owned(), pin).is_some() {
             bail!("--dep 里重复指定了 {name}");
         }
     }

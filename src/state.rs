@@ -668,6 +668,8 @@ mod tests {
             desc: String::new(),
             line: String::new(),
             series: String::new(),
+            provider: String::new(),
+            catalog: String::new(),
         }
     }
 

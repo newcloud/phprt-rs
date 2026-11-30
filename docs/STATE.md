@@ -69,6 +69,11 @@
       "line": "3.5",
       "version": "3.5.9",
       "features": []
+    },
+    "zlib": {
+      "line": "zlib-ng-compat@2.3",
+      "version": "2.3.3",
+      "features": []
     }
   },
   "tools": [
@@ -94,8 +99,8 @@
 | `components.<名字>.installed` | 是否已经编译安装并通过产品启动校验 |
 | `components.<名字>.deps` | 依赖名 → 转给它的 feature |
 | `components.<名字>.features` | 组件自己的 feature |
-| `deps.<名字>.line` | 依赖实际使用的版本线 |
-| `deps.<名字>.version` | 依赖实际补丁；`--lock` 把它当作精确版本 |
+| `deps.<名字>.line` | 依赖实际使用的版本线；provider 编码成 `provider@line`，如 `zlib-ng-compat@2.3` |
+| `deps.<名字>.version` | 依赖实际补丁；`--lock` 把它当作精确版本。provider 的补丁来自 catalog source，如 `2.3.3` |
 | `deps.<名字>.features` | 当前构建使用的 feature 并集 |
 | `tools` | 上次构建实际解析到的工具：`name` / `version` / `provider`（`host` / `store`）；旧文件没有这个字段 |
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
@@ -134,6 +139,15 @@ bundle 只影响没有显式选择的组件。
 `bindings` 的键是 catalog 组件名：有独立版本线的组件（如 `swoole`）或依赖库（如
 `openssl`）。内置组件没有自己的版本线，不会出现在这里；`bindings.openssl` 一定指
 OpenSSL 库。
+
+选择 provider 时，`bindings` / `deps` 的 key 仍是逻辑依赖名，值才带 provider 前缀：
+
+```json
+"bindings": { "zlib": "zlib-ng-compat@2.3" }
+```
+
+旧的裸线 `"1.3"` 表示默认实现，读取时不需要迁移。组件自己的 `line`（如 bundled
+`zlib` 的 `1.3`）继续保持逻辑线，不写 provider 前缀。
 
 ## 3. 选线优先级
 

@@ -627,6 +627,12 @@ fn signature(reg: &Registry, target: &Target, inputs: &SigInputs<'_>) -> Result<
     out.push_str(&format!("version={}\n", target.version));
     out.push_str(&format!("url={}\n", target.url));
     out.push_str(&format!("sha256={}\n", target.sha256));
+    if !target.provider.is_empty() {
+        out.push_str(&format!("provider={}\n", target.provider));
+    }
+    if !target.catalog.is_empty() {
+        out.push_str(&format!("catalog={}\n", target.catalog));
+    }
     if *build != "host" {
         out.push_str(&format!("build={build}\n"));
     }
@@ -826,7 +832,7 @@ fn sig_hash(text: &str) -> String {
 
 fn dep_prefix(tree: &Path, dep: &Target) -> PathBuf {
     tree.join("deps")
-        .join(format!("{}-{}", dep.name, dep.version))
+        .join(format!("{}-{}", dep.build_key(), dep.version))
 }
 
 fn work_dir(
@@ -1552,6 +1558,8 @@ mod tests {
             desc: String::new(),
             line: String::new(),
             series: String::new(),
+            provider: String::new(),
+            catalog: String::new(),
         }
     }
 

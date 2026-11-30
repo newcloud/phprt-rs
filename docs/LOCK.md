@@ -272,6 +272,11 @@ phprt scheme  php@8.5 --lock
    CLI 值的解析顺序：先按 catalog 的 line 精确匹配；不匹配时在各线的补丁数组里
    按版本号反查所属线；都找不到就报错并列出可用版本。
 
+   provider 的显式值写成 `--dep zlib=zlib-ng-compat@2.3` 或
+   `--dep zlib=zlib-ng-compat@2.3.3`：`line()` 是编码后的 `provider@line`，
+   `version()` 是 catalog source 里的补丁。换回默认实现时写 `--dep zlib=1.3`，
+   state 的 line 也恢复成裸线。
+
 6. 显式产品补丁：产品按显式补丁，其他已有节点仍按 lock。
 7. `--lock` 不改变构建必要性。static / fold 组件改 PHP configure 时，PHP 仍会重编；
    `--lock` 只避免已有依赖被升级而多出的重编。
@@ -345,7 +350,7 @@ phprt update php@8.5
 ```bash
 phprt install php@8.5.12 \
   'openssl=mode:static,feature:[argon2],curl=mode:static,dep:libcurl[ssl],swoole=mode:shared,version:6.2.5,zlib=mode:static' \
-  --dep libcurl=8.23.0 --dep openssl=3.5.9 --dep zlib=1.3.2
+  --dep libcurl=8.23.0 --dep openssl=3.5.9 --dep zlib=zlib-ng-compat@2.3.3
 ```
 
 | 对象 | 导出方式 |
@@ -354,6 +359,7 @@ phprt install php@8.5.12 \
 | 有自己版本线的外部组件 | `version:<补丁>`（catalog 里有旧补丁时写补丁） |
 | bundled 组件 | 不写 `version:`，源码在产品 tarball 里 |
 | 依赖库 | `--dep 名字=<补丁>` |
+| provider 依赖 | `--dep 名字=provider@<补丁>`，provider 前缀不能省 |
 | mode / feature / dep 转授 | 和普通 `scheme` 一样 |
 | 段选择 | `--sapi '...'` / `--thread-safety`，来自 state.sections / bundle 默认值 |
 | 构建环境 | state 有 `build`（OCI 实例）时，普通 `scheme` 和 `scheme --lock` 都在末尾加 `--image <digest>`，见 [BUILD-IMAGES.md](BUILD-IMAGES.md) §7；实例名不导出 |

@@ -184,7 +184,7 @@ pub fn tool_prefix(tools_dir: &Path, name: &str, version: &str) -> PathBuf {
 }
 
 pub fn build_dir_of(target: &Target) -> String {
-    build_dir(&target.name, &target.url)
+    build_dir(target.build_key(), &target.url)
 }
 
 /// 下载清单里各节点的分类名。

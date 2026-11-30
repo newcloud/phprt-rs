@@ -63,6 +63,11 @@ pub struct Node {
     pub name: String,
     pub version: String,
     pub line: String,
+    /// dep 的 provider / catalog source；普通节点为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub catalog: String,
     pub source: String,
     pub mode: String,
     pub strategy: String,
@@ -168,11 +173,11 @@ pub fn build(
         };
 
         let prefix = match t.kind {
-            Kind::Dep => format!("{tree}/deps/{}-{}", t.name, t.version),
+            Kind::Dep => format!("{tree}/deps/{}-{}", t.build_key(), t.version),
             Kind::Tool => format!("{tools_dir}/{}-{}", t.name, t.version),
             _ => tree.clone(),
         };
-        let build_dir = format!("{}/{}/{}", layout::build_dir_name(), t.name, stem);
+        let build_dir = format!("{}/{}/{}", layout::build_dir_name(), t.build_key(), stem);
         let ctx = Ctx {
             tree: &tree,
             build: build_dir.clone(),
@@ -381,6 +386,8 @@ pub fn build(
             name: t.name.clone(),
             version: t.version.clone(),
             line: t.line.clone(),
+            provider: t.provider.clone(),
+            catalog: t.catalog.clone(),
             source: if t.kind == Kind::Component {
                 t.source.clone()
             } else {
@@ -867,7 +874,16 @@ pub fn to_text(sim: &Sim) -> String {
             }
             // 工具 id 已带 @版本，不再重复版本号。
             "product" | "tool" => String::new(),
-            _ => format!("  {}", n.version),
+            _ => {
+                let mut extra = format!("  {}", n.version);
+                if !n.provider.is_empty() {
+                    extra.push_str(&format!("  provider {}", n.provider));
+                }
+                if !n.catalog.is_empty() {
+                    extra.push_str(&format!("  source {}", n.catalog));
+                }
+                extra
+            }
         };
         let consumers = consumers_text(&n.for_nodes, n.for_all);
         if !consumers.is_empty() {
@@ -1103,7 +1119,7 @@ pub(crate) fn expand(input: &str, ctx: &Ctx<'_>, reg: &Registry) -> Result<Strin
                 let dep = reg
                     .get(&format!("dep:{name}"))
                     .ok_or_else(|| anyhow!("占位符 {{dep:{name}}} 找不到依赖"))?;
-                format!("{}/deps/{}-{}", ctx.tree, dep.name, dep.version)
+                format!("{}/deps/{}-{}", ctx.tree, dep.build_key(), dep.version)
             }
             _ if key.starts_with("source:") => {
                 let name = &key[7..];
@@ -1189,6 +1205,8 @@ mod tests {
             desc: String::new(),
             line: String::new(),
             series: String::new(),
+            provider: String::new(),
+            catalog: String::new(),
         }
     }
 

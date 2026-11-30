@@ -182,10 +182,26 @@ pub fn exact_versions(
 
     let mut exact: BTreeMap<String, String> = BTreeMap::new();
     for (name, (line, version)) in picked {
-        if line.is_empty() || catalog.artifact_for(&name, &line, &version).is_none() {
+        let source = resolved.sources.get(&name);
+        let catalog_name = source
+            .map(|source| source.catalog_name(&name).to_owned())
+            .unwrap_or_else(|| name.clone());
+        let source_line = source.map_or_else(
+            || {
+                crate::bind::split_line(&line)
+                    .map(|(_, line)| line.to_owned())
+                    .unwrap_or_else(|_| line.clone())
+            },
+            |source| source.line.clone(),
+        );
+        if source_line.is_empty()
+            || catalog
+                .artifact_for(&catalog_name, &source_line, &version)
+                .is_none()
+        {
             let versions: Vec<&str> = catalog
-                .lines(&name)
-                .and_then(|lines| lines.get(&line))
+                .lines(&catalog_name)
+                .and_then(|lines| lines.get(&source_line))
                 .map(|artifacts| {
                     artifacts
                         .iter()
@@ -194,7 +210,7 @@ pub fn exact_versions(
                 })
                 .unwrap_or_default();
             bail!(
-                "lock 里的 {name} {version} 不在 catalog（线 {line} 可用：{}）；\
+                "lock 里的 {name} {version} 不在 catalog（{catalog_name} 线 {source_line} 可用：{}）；\
                  用 phprt update {}@{} 升级，或在 catalog 里保留旧补丁",
                 versions.join(", "),
                 state.product,
