@@ -1,10 +1,10 @@
 # phprt
 
-**Declarative source builder for PHP and nginx.**
+**Declarative source builder for PHP, nginx and FrankenPHP.**
 
-phprt 用源码编译 PHP 和 nginx，并把依赖库、构建工具和扩展一起管起来。产品、组件和
-约束写在 recipe 里，依赖版本、构建顺序和编译参数由求解器决定；结果默认装在当前项目
-里，也可以全局安装。
+phprt 用源码编译 PHP、nginx 和 FrankenPHP，并把依赖库、构建工具和扩展一起管起来。
+产品、组件和约束写在 recipe 里，依赖版本、构建顺序和编译参数由求解器决定；结果默认
+装在当前项目里，也可以全局安装。
 
 ## 特点
 
@@ -12,6 +12,9 @@ phprt 用源码编译 PHP 和 nginx，并把依赖库、构建工具和扩展一
   补丁和构建顺序，`install` 再按顺序编译。
 - **组件管理** — 单独添加、移除 PHP 扩展、PECL 扩展和 nginx 模块；PHP 用 static /
   shared，nginx 用 builtin / dynamic，还能开关组件自己的 feature。
+- **FrankenPHP 支持** — 不用手工拼 ZTS + embed 的 PHP：`--thread-safety zts --sapi
+  cli,embed` 就用同一套 recipe 编出需要的 PHP 树，再 `--php-path` 指给 FrankenPHP；
+  go / xcaddy 自动私有化安装，不依赖原系统。
 - **非系统运行库随安装树** — 依赖库的 `.so` 收进 `<安装树>/lib/phprt`，用 `$ORIGIN`
   rpath 定位；glibc 等基础系统库仍由运行环境提供，不是完全隔离。
 - **版本锁定** — `--lock` 复用 state 里记录的产品补丁、组件/依赖版本，以及 phprt 构建
@@ -37,7 +40,7 @@ cp target/release/phprt ~/.local/bin/      # 或者直接用 ./target/release/ph
 
 ## 用法
 
-### 安装 PHP / nginx
+### 安装 PHP / nginx / FrankenPHP
 
 ```bash
 phprt install php@8.5
