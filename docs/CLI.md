@@ -182,7 +182,7 @@ error: install 只接受一个产品，例如 phprt install php@8.5；多个产�
 | 参数 | 说明 |
 | --- | --- |
 | `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
-| `--dep <NAME=LINE>` | 绑定依赖库版本线；值可以是 `provider@line`；可重复 |
+| `--dep <SLOT=[PACKAGE@]LINE>` | 绑定依赖槽的版本线；可写成 `包@线`；可重复 |
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`。见 [DOMAIN.md](DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
@@ -732,18 +732,25 @@ phprt install nginx@1.29 --dep openssl=3.5
 phprt install php@8.5 --component openssl --dep openssl=4.0
 ```
 
-依赖线还可以写成 `provider@line`，用 provider recipe 替代逻辑依赖：
+依赖线还可以写成 `包@线`，用 provider 包填依赖槽：
 
 ```bash
 phprt install php@8.5 --dep zlib=zlib-ng-compat@2.3
 phprt install php@8.5 --dep zlib=zlib-ng-compat@2.3.3   # 精确补丁
-phprt install php@8.5 --dep zlib=1.3                    # 退回上游 zlib
+phprt install php@8.5 --dep zlib=1.3                    # 省略包名 = 默认提供者（上游 zlib）
 ```
 
-- 等号左边是逻辑依赖名；右边是 provider 名 + provider 自己的源码线。
-- `--dep zlib-ng-compat=2.3` 报错：provider 不是 catalog 条目，必须通过逻辑名选择。
-- `--dep zlib=zlib-ng@2.3` 报错：native recipe 没有 `COMPAT`，不能替代 zlib。
-- provider 声明见 [CONTRACT.md](CONTRACT.md) §4.1。
+- 等号左边是依赖槽；右边是包名 + 源码段的线。省略包名时用同名包，没有同名包时要求
+  只有一个候选。
+- provider 是替代品，不是附加库：`zlib=zlib-ng-compat@2.3` 用 zlib-ng 的 compat 构建
+  替换依赖槽 `zlib`，产出的仍是 `zlib.h` / `libz.so`，依赖方不用改。
+- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 bundle 默认都写 `zlib = "zlib-ng-compat@2.3"`。
+- 选中结果写进 `state.deps`（`package` / `line` / `version`）；命令行显式传入时还会写进
+  `state.bindings`。`scheme --lock` 导出成 `--dep zlib=zlib-ng-compat@<补丁>`。
+- `--dep zlib=zlib-ng@2.3` 报错：`zlib-ng` 是源码段名，不是包。
+- `--dep zlib-ng-compat=2.3` 报错：provider 包不能直接当依赖槽选择。
+- `--dep zlib=openssl@3.5` 报错：openssl 没有声明能填 zlib。
+- provider 声明见 [CONTRACT.md](CONTRACT.md) §4.1，模型见 [PROVIDER.md](PROVIDER.md)。
 
 ## list
 
@@ -798,9 +805,10 @@ xdebug           external  shared             3.5.3      available
 | 宿主命令版本不满足 | `宿主 make 3.8 不满足 >= 4.0，catalog 也没有可用版本` |
 | 内置组件写版本线 | `component:openssl 是内置组件，没有自己的版本线；依赖库 openssl 的版本请用 --dep openssl=<线>` |
 | `--dep` 写了组件名 | `--dep swoole 不是依赖库` |
-| `--dep` 直接写 provider | `「zlib-ng-compat」是 provider recipe，不是 catalog 条目；请用 --dep zlib=zlib-ng-compat@<线> 通过逻辑依赖选择` |
-| provider 没有 COMPAT | `provider zlib-ng 没有声明 CATALOG / COMPAT，不能替代 zlib` |
-| provider 线不覆盖逻辑线 | `provider zlib-ng-compat 的线 2.3 没有声明能替代 zlib` |
+| `--dep` 写源码段名 | `「zlib-ng」是源码段名，不是包；填 zlib 请用 zlib-ng-compat` |
+| `--dep` 直接写 provider | `「zlib-ng-compat」是 provider 包，不能直接选择；请用 --dep zlib=zlib-ng-compat@<线> 通过依赖槽选择` |
+| 包不提供这个槽 | `openssl 的线 3.5 没有声明能填 zlib（PROVIDES）` |
+| 槽没有可用提供者 | `「zlib」没有可用的提供者（catalog 和 PROVIDES 里都没有）` |
 | 上游选项未处置 | `N 项没有通过 audit：...` |
 | 依赖没有这个 feature | `dep:libcurl 契约没有 feature brotli` |
 | 版本线不存在 | `「swoole」没有版本线 6.3（可用：4.8, 5.1, 6.0, 6.2）` |

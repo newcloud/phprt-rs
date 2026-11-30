@@ -816,7 +816,7 @@ fn scheme_lock_round_trips_the_resolved_graph() {
     );
     let cmd = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     // state 没有 zlib 的 version 记录：用本次解析选中的 artifact 补齐；
-    // 默认 provider 的补丁必须带 provider 前缀。
+    // 默认 provider 的补丁必须带包名。
     let zlib = source.catalog_max("zlib-ng", "2.3");
     assert!(
         cmd.contains(&format!("--dep zlib=zlib-ng-compat@{zlib}")),

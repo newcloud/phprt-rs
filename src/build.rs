@@ -627,11 +627,8 @@ fn signature(reg: &Registry, target: &Target, inputs: &SigInputs<'_>) -> Result<
     out.push_str(&format!("version={}\n", target.version));
     out.push_str(&format!("url={}\n", target.url));
     out.push_str(&format!("sha256={}\n", target.sha256));
-    if !target.provider.is_empty() {
-        out.push_str(&format!("provider={}\n", target.provider));
-    }
-    if !target.catalog.is_empty() {
-        out.push_str(&format!("catalog={}\n", target.catalog));
+    if !target.package.is_empty() && target.package != target.name {
+        out.push_str(&format!("package={}\n", target.package));
     }
     if *build != "host" {
         out.push_str(&format!("build={build}\n"));
@@ -1558,7 +1555,7 @@ mod tests {
             desc: String::new(),
             line: String::new(),
             series: String::new(),
-            provider: String::new(),
+            package: String::new(),
             catalog: String::new(),
         }
     }

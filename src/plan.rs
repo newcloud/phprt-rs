@@ -326,7 +326,7 @@ mod tests {
             desc: String::new(),
             line: String::new(),
             series: String::new(),
-            provider: String::new(),
+            package: String::new(),
             catalog: String::new(),
         }
     }

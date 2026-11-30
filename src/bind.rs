@@ -21,148 +21,215 @@ enum Source {
 
 #[derive(Debug, Clone)]
 struct Choice {
-    line: String,
+    choice: SlotChoice,
     source: Source,
+}
+
+/// 抽象层的一个选择：依赖槽 -> 具体包 + 包的 catalog 线。
+///
+/// `package` 为空表示用默认提供者（同名包存在时就是它，否则是唯一候选），
+/// 这样 `--dep zlib=1.3` 仍然表示上游 zlib。
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub struct SlotChoice {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub package: String,
+    pub line: String,
+}
+
+impl SlotChoice {
+    pub fn bare(line: &str) -> Self {
+        Self {
+            package: String::new(),
+            line: line.to_owned(),
+        }
+    }
+
+    pub fn named(package: &str, line: &str) -> Self {
+        Self {
+            package: package.to_owned(),
+            line: line.to_owned(),
+        }
+    }
+}
+
+/// 解析后的绑定：依赖槽、具体包、包的线，以及这次实际填的逻辑线。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoundLine {
+    pub package: String,
+    /// 包在源码段里的线，如 zlib-ng-compat 的 2.3。
+    pub line: String,
+    /// 依赖槽的逻辑线，如 zlib 的 1.3；非 provider 时等于 `line`。
+    pub virtual_line: String,
 }
 
 /// 一次求解使用的版本线绑定。
 #[derive(Debug, Clone, Default)]
 pub struct Bindings {
-    /// 逻辑名 -> 选中的线；provider 编码成 `provider@line`。
-    pub lines: BTreeMap<String, String>,
+    /// 依赖槽 -> 选中的具体包；槽（逻辑名）仍然是 `needs` / state 的 key。
+    pub lines: BTreeMap<String, BoundLine>,
     pub artifacts: BTreeMap<String, Artifact>,
-    /// 逻辑名 -> 源码来自哪里；普通依赖的 provider 为空、catalog 等于逻辑名。
-    pub sources: BTreeMap<String, BindingSource>,
     pub notes: Vec<String>,
 }
 
-impl Bindings {
-    pub fn source_line(&self, name: &str) -> &str {
-        self.sources
-            .get(name)
-            .map_or("", |source| source.line.as_str())
-    }
-}
-
-/// 一个逻辑依赖的源码身份：provider / catalog source / 源码线。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct BindingSource {
-    /// provider recipe 名；空表示逻辑名自己的 recipe。
-    pub provider: String,
-    /// catalog 段名；空表示逻辑名自己。
+/// 解析后的选择：包的线合法、确实能填这个槽，列出它能填的逻辑线。
+#[derive(Debug, Clone)]
+pub struct ResolvedChoice {
+    pub package: String,
+    /// 版本来源段（`CATALOG`），构建和下载都用它。
     pub catalog: String,
-    /// 源码线（不带 provider 前缀）。
     pub line: String,
+    pub provides: Vec<String>,
 }
 
-impl BindingSource {
-    pub fn catalog_name<'a>(&'a self, logical: &'a str) -> &'a str {
-        if self.catalog.is_empty() {
-            logical
-        } else {
-            &self.catalog
-        }
-    }
+/// 一个包读哪个 catalog 段；没有同名 dep recipe 时按名字找段。
+pub fn section_of<'a>(metas: &'a [RecipeMeta], package: &'a str) -> &'a str {
+    metas
+        .iter()
+        .find(|meta| meta.kind == Kind::Dep && meta.name == package)
+        .map(|meta| meta.catalog.as_str())
+        .unwrap_or(package)
 }
 
-/// 拆开 `provider@line`；普通线返回空 provider。
-pub fn split_line(value: &str) -> Result<(&str, &str)> {
+/// 只有源码段、没有同名包的段名（如 `zlib-ng`）；它本身不是依赖槽。
+fn only_source_section(metas: &[RecipeMeta], name: &str) -> bool {
+    !metas.iter().any(|meta| meta.name == name)
+        && metas
+            .iter()
+            .any(|meta| meta.kind == Kind::Dep && meta.catalog == name)
+}
+
+/// 拆开 `包@线`；没有 `@` 时包为空。
+pub fn parse_slot_value(value: &str) -> Result<SlotChoice> {
     match value.split_once('@') {
-        Some((provider, line)) if !provider.is_empty() && !line.is_empty() => Ok((provider, line)),
-        Some(_) => bail!("版本线 {value} 写法不合法，应为 provider@line"),
-        None => Ok(("", value)),
+        Some((package, line)) if !package.is_empty() && !line.is_empty() => {
+            Ok(SlotChoice::named(package, line))
+        }
+        Some(_) => bail!("版本线 {value} 写法不合法，应为 包@线"),
+        None if !value.is_empty() => Ok(SlotChoice::bare(value)),
+        None => bail!("版本线不能为空"),
     }
 }
 
-/// 把逻辑名 + 选择值校验并解析成源码身份。
-///
-/// 普通线要求 catalog 里有；provider 要求它是带 `COMPAT` 的 dep recipe，
-/// 且这条 provider 线声明能替代这个逻辑依赖。
-pub fn binding_source(
+/// 一个依赖槽的默认提供者：同名包存在就用它，否则要求只有一个候选。
+pub fn default_package(catalog: &Catalog, metas: &[RecipeMeta], slot: &str) -> Result<String> {
+    if catalog.lines(slot).is_some() {
+        return Ok(slot.to_owned());
+    }
+    let candidates: Vec<&str> = metas
+        .iter()
+        .filter(|meta| {
+            meta.kind == Kind::Dep && meta.provides.values().any(|slots| slots.contains_key(slot))
+        })
+        .map(|meta| meta.name.as_str())
+        .collect();
+    match candidates.as_slice() {
+        [one] => Ok((*one).to_owned()),
+        [] => bail!("「{slot}」没有可用的提供者（catalog 和 PROVIDES 里都没有）"),
+        _ => bail!(
+            "「{slot}」有多个提供者（{}），请写成 包@线",
+            candidates.join(", ")
+        ),
+    }
+}
+
+/// 校验一个槽 + 选择，解析成具体包的身份。
+pub fn resolve_choice(
     catalog: &Catalog,
     metas: &[RecipeMeta],
-    logical: &str,
-    value: &str,
-) -> Result<BindingSource> {
-    let (provider, line) = split_line(value)?;
-    if line.is_empty() {
-        bail!("{logical} 的版本线不能为空");
+    slot: &str,
+    choice: &SlotChoice,
+) -> Result<ResolvedChoice> {
+    if choice.line.is_empty() {
+        bail!("{slot} 的版本线不能为空");
     }
-    if provider.is_empty() {
-        let lines = catalog.lines(logical).ok_or_else(|| {
-            anyhow::anyhow!("「{logical}」没有可选版本（catalog 里没有这个组件）")
-        })?;
-        if !lines.contains_key(line) {
+    let package = if choice.package.is_empty() {
+        default_package(catalog, metas, slot)?
+    } else {
+        choice.package.clone()
+    };
+    let dep_meta = metas
+        .iter()
+        .find(|meta| meta.kind == Kind::Dep && meta.name == package);
+    if dep_meta.is_none() && !metas.iter().any(|meta| meta.name == package) {
+        let owners: Vec<&str> = metas
+            .iter()
+            .filter(|meta| meta.kind == Kind::Dep && meta.catalog == package)
+            .map(|meta| meta.name.as_str())
+            .collect();
+        if !owners.is_empty() {
             bail!(
-                "「{logical}」没有版本线 {line}（可用：{}）",
-                lines.keys().cloned().collect::<Vec<_>>().join(", ")
+                "「{package}」是源码段名，不是包；填 {slot} 请用 {}",
+                owners.join(" / ")
             );
         }
-        return Ok(BindingSource {
-            provider: String::new(),
-            catalog: String::new(),
-            line: line.to_owned(),
-        });
+        bail!("「{package}」不是 recipe，不能填 {slot}");
     }
-
-    let Some(meta) = metas
-        .iter()
-        .find(|meta| meta.kind == Kind::Dep && meta.name == provider)
-    else {
-        bail!("{logical}={value} 里的 provider {provider} 不是 dep recipe");
+    // 变体包共用别的段；组件 / 产品没有 `CATALOG`，段名就是自己的名字。
+    let section = dep_meta
+        .map(|meta| meta.catalog.clone())
+        .unwrap_or_else(|| package.clone());
+    let Some(lines) = catalog.lines(&section) else {
+        bail!("「{package}」的源码段 {section} 不在 catalog 里，不能填 {slot}");
     };
-    if !meta.is_provider() {
-        bail!("provider {provider} 没有声明 CATALOG / COMPAT，不能替代 {logical}");
-    }
-    let Some(compat) = meta.compat_lines(line) else {
+    if !lines.contains_key(&choice.line) {
         bail!(
-            "provider {provider} 没有线 {line}（可用：{}）",
-            meta.compat.keys().cloned().collect::<Vec<_>>().join(", ")
-        );
-    };
-    let Some(allowed) = compat.get(logical) else {
-        bail!(
-            "provider {provider}@{line} 不提供 {logical}（只提供：{}）",
-            compat.keys().cloned().collect::<Vec<_>>().join(", ")
-        );
-    };
-    let Some(source_lines) = catalog.lines(&meta.catalog) else {
-        bail!(
-            "provider {provider} 的 CATALOG={} 不在 catalog 里",
-            meta.catalog
-        );
-    };
-    if !source_lines.contains_key(line) {
-        bail!(
-            "provider {provider} 的线 {line} 不在 catalog 的 {} 里（可用：{}）",
-            meta.catalog,
-            source_lines.keys().cloned().collect::<Vec<_>>().join(", ")
+            "「{package}」没有版本线 {}（可用：{}）",
+            choice.line,
+            lines.keys().cloned().collect::<Vec<_>>().join(", ")
         );
     }
-    let Some(logical_lines) = catalog.lines(logical) else {
-        bail!("{logical} 不在 catalog 里");
+    let provides = dep_meta
+        .and_then(|meta| meta.provides.get(&choice.line))
+        .and_then(|slots| slots.get(slot))
+        .cloned();
+    let provides = match provides {
+        Some(lines) if !lines.is_empty() => lines,
+        Some(_) => bail!("{package} 的 PROVIDES.{}.{slot} 不能为空", choice.line),
+        None if package == slot => vec![choice.line.clone()],
+        None => {
+            if dep_meta.is_none() {
+                bail!("{package} 不是 dep recipe");
+            }
+            bail!(
+                "{package} 的线 {} 没有声明能填 {slot}（PROVIDES）",
+                choice.line
+            );
+        }
     };
-    let usable: Vec<&str> = allowed
-        .iter()
-        .filter(|line| logical_lines.contains_key(*line))
-        .map(String::as_str)
-        .collect();
-    if usable.is_empty() {
-        bail!(
-            "provider {provider}@{line} 的 COMPAT.{logical} 没有 catalog 里存在的逻辑线（{:?}）",
-            allowed
-        );
-    }
-    Ok(BindingSource {
-        provider: provider.to_owned(),
-        catalog: meta.catalog.clone(),
-        line: line.to_owned(),
+    Ok(ResolvedChoice {
+        package,
+        catalog: section,
+        line: choice.line.clone(),
+        provides,
     })
 }
 
-/// 判断一个绑定值在 catalog / provider 声明下是否可用；用于过滤 stale state。
-pub fn usable_line(catalog: &Catalog, metas: &[RecipeMeta], logical: &str, value: &str) -> bool {
-    binding_source(catalog, metas, logical, value).is_ok()
+/// 判断一个绑定值在 catalog / PROVIDES 声明下是否可用；用于过滤 stale state。
+pub fn usable_choice(
+    catalog: &Catalog,
+    metas: &[RecipeMeta],
+    slot: &str,
+    choice: &SlotChoice,
+) -> bool {
+    resolve_choice(catalog, metas, slot, choice).is_ok()
+}
+
+/// 一个依赖槽可能出现的逻辑线：同名包的 catalog 线，加上所有 provider 声明。
+fn slot_lines(catalog: &Catalog, metas: &[RecipeMeta], slot: &str) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = catalog
+        .lines(section_of(metas, slot))
+        .map(|lines| lines.keys().cloned().collect())
+        .unwrap_or_default();
+    for meta in metas.iter().filter(|meta| meta.kind == Kind::Dep) {
+        for slots in meta.provides.values() {
+            if let Some(lines) = slots.get(slot) {
+                out.extend(lines.iter().cloned());
+            }
+        }
+    }
+    out
 }
 
 pub fn resolve(
@@ -174,20 +241,10 @@ pub fn resolve(
     selected_components: &[String],
     pins: &EffectivePins,
 ) -> Result<Bindings> {
-    // 1. 显式指定的线必须存在；provider 通过逻辑名选择，不能直接写 recipe 名。
-    for (name, line) in &pins.lines {
-        if let Some(meta) = metas
-            .iter()
-            .find(|meta| meta.kind == Kind::Dep && meta.name == *name)
-            && meta.is_provider()
-        {
-            bail!(
-                "「{name}」是 provider recipe，不是 catalog 条目；\
-                 请用 --dep {}={name}@<线> 通过逻辑依赖选择",
-                meta.provider_logical().unwrap_or("依赖名")
-            );
-        }
-        binding_source(catalog, metas, name, line)
+    // 1. 显式指定的线必须存在；provider 包不能直接当依赖槽选择。
+    for (name, choice) in &pins.lines {
+        reject_provider_slot(metas, name)?;
+        resolve_choice(catalog, metas, name, choice)
             .map_err(|err| anyhow::anyhow!("{name} 的显式版本线不合法：{err}"))?;
     }
 
@@ -195,13 +252,6 @@ pub fn resolve(
         let Some(meta) = component_meta(metas, name) else {
             bail!("bundle 里的 {name} 不是组件");
         };
-        if meta.kind == Kind::Dep && meta.is_provider() {
-            bail!(
-                "bundle 里的 {name} 是 provider recipe，不能直接写；\
-                 请把它作为逻辑依赖的线写在 [deps]，例如 {} = \"{name}@<线>\"",
-                meta.provider_logical().unwrap_or("依赖名")
-            );
-        }
         if line.contains('@') {
             bail!("bundle 里的组件 {name} 不能用 provider 线 {line}");
         }
@@ -227,7 +277,7 @@ pub fn resolve(
             );
         }
     }
-    for (name, line) in &bundle.dep_lines {
+    for (name, value) in &bundle.dep_lines {
         let is_dep = metas
             .iter()
             .any(|meta| meta.kind == Kind::Dep && meta.name == *name);
@@ -237,18 +287,10 @@ pub fn resolve(
             }
             bail!("bundle [deps] 里的 {name} 不是依赖库");
         }
-        if let Some(meta) = metas
-            .iter()
-            .find(|meta| meta.kind == Kind::Dep && meta.name == *name)
-            && meta.is_provider()
-        {
-            bail!(
-                "bundle [deps] 里的 {name} 是 provider recipe，不能直接写；\
-                 请写在逻辑依赖下，例如 {} = \"{name}@{line}\"",
-                meta.provider_logical().unwrap_or("依赖名")
-            );
-        }
-        binding_source(catalog, metas, name, line)
+        reject_provider_slot(metas, name)?;
+        let choice = parse_slot_value(value)
+            .map_err(|err| anyhow::anyhow!("bundle [deps] 里的 {name} 不合法：{err}"))?;
+        resolve_choice(catalog, metas, name, &choice)
             .map_err(|err| anyhow::anyhow!("bundle [deps] 里的 {name} 不合法：{err}"))?;
     }
     for name in bundle.component_lines.keys() {
@@ -256,8 +298,14 @@ pub fn resolve(
             bail!("bundle 里的 {name} 同时写在了顶层和 [deps]");
         }
     }
-    let mut defaults = bundle.component_lines.clone();
-    defaults.extend(bundle.dep_lines.clone());
+    let mut defaults: BTreeMap<String, SlotChoice> = bundle
+        .component_lines
+        .iter()
+        .map(|(name, line)| (name.clone(), SlotChoice::bare(line)))
+        .collect();
+    for (name, value) in &bundle.dep_lines {
+        defaults.insert(name.clone(), parse_slot_value(value)?);
+    }
 
     let product_names: BTreeSet<&str> = metas
         .iter()
@@ -271,28 +319,46 @@ pub fn resolve(
         .components
         .keys()
         .filter(|name| !product_names.contains(name.as_str()))
+        .filter(|name| !only_source_section(metas, name))
     {
-        let lines = catalog.lines(name).expect("catalog 刚刚校验过");
-        let choice = if let Some(line) = pins.lines.get(name) {
+        // provider 包只通过依赖槽进入方案，不自动绑定成自己的槽。
+        if metas
+            .iter()
+            .any(|meta| meta.kind == Kind::Dep && meta.name == *name && meta.is_provider())
+            && !pins.lines.contains_key(name)
+            && !defaults.contains_key(name)
+        {
+            continue;
+        }
+        let choice = if let Some(choice) = pins.lines.get(name) {
             Some(Choice {
-                line: line.clone(),
+                choice: choice.clone(),
                 source: Source::Pinned,
             })
-        } else if let Some(line) = defaults.get(name) {
+        } else if let Some(choice) = defaults.get(name) {
             Some(Choice {
-                line: line.clone(),
+                choice: choice.clone(),
                 source: Source::Bundle,
             })
-        } else if lines.len() == 1 {
-            Some(Choice {
-                line: lines.keys().next().expect("刚刚判断只有一条").clone(),
-                source: Source::Single,
-            })
         } else {
-            None
+            let package = default_package(catalog, metas, name)?;
+            let lines = catalog
+                .lines(section_of(metas, &package))
+                .expect("默认包一定有 catalog 线");
+            if lines.len() == 1 {
+                Some(Choice {
+                    choice: SlotChoice::named(
+                        &package,
+                        lines.keys().next().expect("刚刚判断只有一条"),
+                    ),
+                    source: Source::Single,
+                })
+            } else {
+                None
+            }
         };
         if let Some(choice) = choice {
-            binding_source(catalog, metas, name, &choice.line).map_err(|err| {
+            resolve_choice(catalog, metas, name, &choice.choice).map_err(|err| {
                 let source = if choice.source == Source::Pinned {
                     "显式指定"
                 } else {
@@ -317,20 +383,20 @@ pub fn resolve(
                 continue;
             }
             let allowed = allowed_lines(catalog, meta, series);
-            if allowed.contains(&choice.line) {
+            if allowed.contains(&choice.choice.line) {
                 continue;
             }
             if choice.source == Source::Pinned {
                 bail!(
                     "{name} {} 不支持产品 {series}（可用：{}）",
-                    choice.line,
+                    choice.choice.line,
                     list(&allowed)
                 );
             }
             if choice.source == Source::Single {
                 // catalog 里只有一条线的组件会被自动绑定；如果这条线不支持当前
                 // 系列，就当作该系列没有这个组件，不加载它的 recipe。
-                skipped.insert(name.clone(), choice.line.clone());
+                skipped.insert(name.clone(), choice.choice.line.clone());
                 choices.remove(&name);
                 continue;
             }
@@ -338,13 +404,13 @@ pub fn resolve(
                 bail!(
                     "bundle 里 {name} = {} 不支持产品 {series}（可用：{}）；\
                      改正 bundles/{product}/{series}.toml",
-                    choice.line,
+                    choice.choice.line,
                     list(&allowed)
                 );
             }
             bail!(
                 "{name} {} 不支持产品 {series}（可用：{}）",
-                choice.line,
+                choice.choice.line,
                 list(&allowed)
             );
         }
@@ -432,17 +498,17 @@ pub fn resolve(
                 meta.lines.keys().next().cloned().unwrap_or_default()
             );
         };
-        let Some(line_meta) = meta.lines.get(&choice.line) else {
+        let Some(line_meta) = meta.lines.get(&choice.choice.line) else {
             bail!(
                 "component:{component_name} 的 recipe 没有声明版本线 {}",
-                choice.line
+                choice.choice.line
             );
         };
         for (dep, allowed) in &line_meta.deps {
             if !catalog.components.contains_key(dep) {
                 bail!(
                     "component:{component_name} 的版本线 {} 依赖 {dep}，但 catalog 没有这个组件",
-                    choice.line
+                    choice.choice.line
                 );
             }
             constraints
@@ -453,42 +519,33 @@ pub fn resolve(
     }
 
     // 5. 对每个被约束的依赖求交集，按硬 pin / 软默认 / 唯一候选处理。
+    let mut allowed_by_slot: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (dep, consumer_sets) in constraints {
-        let dep_lines = catalog.lines(&dep).expect("第 4 步刚刚检查过");
         let mut allowed: BTreeSet<String> = if let Some(meta) = component_meta(metas, &dep) {
             if meta.lines.is_empty() {
-                dep_lines.keys().cloned().collect()
+                slot_lines(catalog, metas, &dep)
             } else {
+                let all = slot_lines(catalog, metas, &dep);
                 meta.lines
                     .iter()
-                    .filter(|(line, lm)| dep_lines.contains_key(*line) && product_in(lm, series))
+                    .filter(|(line, lm)| all.contains(*line) && product_in(lm, series))
                     .map(|(line, _)| line.clone())
                     .collect()
             }
         } else {
-            dep_lines.keys().cloned().collect()
+            slot_lines(catalog, metas, &dep)
         };
         for set in consumer_sets {
             allowed.retain(|line| set.iter().any(|s| s == line));
         }
+        allowed_by_slot.insert(dep.clone(), allowed.clone());
 
         let current = choices.get(&dep).cloned();
-        let current_source = current
-            .as_ref()
-            .map(|choice| binding_source(catalog, metas, &dep, &choice.line))
-            .transpose()?;
-        let compatible = match current_source.as_ref() {
-            Some(source) if !source.provider.is_empty() => {
-                let meta = metas
-                    .iter()
-                    .find(|meta| meta.kind == Kind::Dep && meta.name == source.provider)
-                    .expect("provider 刚刚校验过");
-                meta.compat
-                    .get(&source.line)
-                    .and_then(|compat| compat.get(&dep))
-                    .is_some_and(|lines| lines.iter().any(|line| allowed.contains(line)))
+        let compatible = match current.as_ref() {
+            Some(choice) => {
+                let resolved = resolve_choice(catalog, metas, &dep, &choice.choice)?;
+                resolved.provides.iter().any(|line| allowed.contains(line))
             }
-            Some(source) => allowed.contains(&source.line),
             None => false,
         };
         match current {
@@ -496,7 +553,7 @@ pub fn resolve(
             Some(choice) if choice.source == Source::Pinned => {
                 bail!(
                     "{dep} {} 与当前产品/组件选择冲突（可用：{}）",
-                    choice.line,
+                    choice.choice.line,
                     list(&allowed)
                 );
             }
@@ -505,24 +562,32 @@ pub fn resolve(
                     bail!(
                         "bundle 里 {dep} = {} 与当前产品/组件选择冲突（可用：{}）；\
                          改正 bundles/{product}/{series}.toml，或用 --dep {dep}=<线> 显式指定",
-                        choice.line,
+                        choice.choice.line,
                         list(&allowed)
                     );
                 }
                 bail!(
                     "{dep} {} 与当前产品/组件选择冲突（可用：{}）",
-                    choice.line,
+                    choice.choice.line,
                     list(&allowed)
                 );
             }
             None => {
                 if allowed.len() == 1 {
                     let line = allowed.iter().next().expect("刚刚判断只有一个").clone();
+                    let package = default_package(catalog, metas, &dep)?;
+                    let Some(choice) = package_line_for(catalog, metas, &dep, &package, &line)?
+                    else {
+                        bail!(
+                            "没有能填 {dep} {line} 的 {package} 版本线；\
+                             检查 PROVIDES 或 --dep {dep}=<包@线>"
+                        );
+                    };
                     notes.push(format!("{dep} 自动使用唯一可用线 {line}"));
                     choices.insert(
                         dep.clone(),
                         Choice {
-                            line,
+                            choice,
                             source: Source::Auto,
                         },
                     );
@@ -541,17 +606,28 @@ pub fn resolve(
         ..Bindings::default()
     };
     for (name, choice) in choices {
-        let source = binding_source(catalog, metas, &name, &choice.line)?;
-        let catalog_name = source.catalog_name(&name).to_owned();
+        let resolved = resolve_choice(catalog, metas, &name, &choice.choice)?;
+        let virtual_line = resolved
+            .provides
+            .iter()
+            .filter(|line| {
+                allowed_by_slot
+                    .get(&name)
+                    .is_none_or(|allowed| allowed.contains(*line))
+            })
+            .max()
+            .cloned()
+            .or_else(|| resolved.provides.iter().max().cloned())
+            .unwrap_or_else(|| resolved.line.clone());
         // `--lock` 给了精确补丁就用它；找不到直接报错，不回落当前补丁。
         let artifact = match pins.versions.get(&name) {
             Some(version) => catalog
-                .artifact_for(&catalog_name, &source.line, version)
+                .artifact_for(&resolved.catalog, &resolved.line, version)
                 .ok_or_else(|| {
                     locked_patch_missing(
                         &name,
-                        &catalog_name,
-                        &source.line,
+                        &resolved.catalog,
+                        &resolved.line,
                         version,
                         catalog,
                         product,
@@ -559,20 +635,64 @@ pub fn resolve(
                     )
                 })?,
             None => catalog
-                .get(&catalog_name, &source.line)
+                .get(&resolved.catalog, &resolved.line)
                 .expect("第 2 步刚刚校验过")
                 .clone(),
         };
-        bindings.lines.insert(name.clone(), choice.line);
-        bindings.artifacts.insert(name.clone(), artifact);
-        bindings.sources.insert(name, source);
+        bindings.lines.insert(
+            name.clone(),
+            BoundLine {
+                package: resolved.package,
+                line: resolved.line,
+                virtual_line,
+            },
+        );
+        bindings.artifacts.insert(name, artifact);
     }
     Ok(bindings)
 }
 
+/// 给定唯一的逻辑线，找默认包里能填它的包线。
+fn package_line_for(
+    catalog: &Catalog,
+    metas: &[RecipeMeta],
+    slot: &str,
+    package: &str,
+    virtual_line: &str,
+) -> Result<Option<SlotChoice>> {
+    let Some(lines) = catalog.lines(section_of(metas, package)) else {
+        return Ok(None);
+    };
+    for line in lines.keys() {
+        let choice = SlotChoice::named(package, line);
+        if let Ok(resolved) = resolve_choice(catalog, metas, slot, &choice)
+            && resolved.provides.iter().any(|item| item == virtual_line)
+        {
+            return Ok(Some(choice));
+        }
+    }
+    Ok(None)
+}
+
+fn reject_provider_slot(metas: &[RecipeMeta], name: &str) -> Result<()> {
+    // 同名包仍然可以当依赖槽；只有“填别的槽”的 provider 包不能直接写。
+    if let Some(meta) = metas
+        .iter()
+        .find(|meta| meta.kind == Kind::Dep && meta.name == name && meta.is_provider())
+        && meta.provider_slot() != Some(name)
+    {
+        let slot = meta.provider_slot().unwrap_or("依赖名");
+        bail!(
+            "「{name}」是 provider 包，不能直接选择；\
+             请用 --dep {slot}={name}@<线> 通过依赖槽选择"
+        );
+    }
+    Ok(())
+}
+
 fn locked_patch_missing(
     name: &str,
-    catalog_name: &str,
+    section: &str,
     line: &str,
     version: &str,
     catalog: &Catalog,
@@ -580,7 +700,7 @@ fn locked_patch_missing(
     series: &str,
 ) -> anyhow::Error {
     let available: Vec<String> = catalog
-        .lines(catalog_name)
+        .lines(section)
         .and_then(|lines| lines.get(line))
         .map(|artifacts| {
             artifacts
@@ -590,7 +710,7 @@ fn locked_patch_missing(
         })
         .unwrap_or_default();
     anyhow::anyhow!(
-        "lock 里的 {name} {version} 不在 catalog（{catalog_name} 线 {line} 可用：{}）；\
+        "lock 里的 {name} {version} 不在 catalog（{section} 线 {line} 可用：{}）；\
          用 phprt update {product}@{series} 升级，或在 catalog 里保留旧补丁",
         available.join(", ")
     )
@@ -605,16 +725,19 @@ pub fn context(
 ) -> serde_json::Value {
     let mut deps = serde_json::Map::new();
     for (name, artifact) in &bindings.artifacts {
-        deps.insert(
-            name.clone(),
-            artifact_json(bindings.source_line(name), artifact),
-        );
+        let bound = bindings.lines.get(name).expect("artifact 一定带着绑定");
+        deps.insert(name.clone(), artifact_json(&bound.line, artifact));
     }
+    let lines: BTreeMap<&str, &str> = bindings
+        .lines
+        .iter()
+        .map(|(name, bound)| (name.as_str(), bound.line.as_str()))
+        .collect();
     serde_json::json!({
         "product": product,
         "product_series": product_series,
         "product_version": product_version,
-        "bindings": bindings.lines,
+        "bindings": lines,
         "deps": deps,
     })
 }
@@ -734,45 +857,79 @@ mod tests {
     }
 
     #[test]
-    fn provider_line_replaces_the_logical_dependency() {
+    fn provider_package_fills_the_slot() {
         let (catalog, bundle, metas) = setup();
         let pins = EffectivePins {
-            lines: BTreeMap::from([("zlib".to_owned(), "zlib-ng-compat@2.3".to_owned())]),
+            lines: BTreeMap::from([(
+                "zlib".to_owned(),
+                SlotChoice::named("zlib-ng-compat", "2.3"),
+            )]),
             versions: BTreeMap::new(),
         };
         let bindings = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins).unwrap();
-        assert_eq!(bindings.lines["zlib"], "zlib-ng-compat@2.3");
-        assert_eq!(bindings.sources["zlib"].provider, "zlib-ng-compat");
-        assert_eq!(bindings.sources["zlib"].catalog, "zlib-ng");
-        assert_eq!(bindings.source_line("zlib"), "2.3");
+        let bound = &bindings.lines["zlib"];
+        assert_eq!(bound.package, "zlib-ng-compat");
+        assert_eq!(bound.line, "2.3");
+        assert_eq!(bound.virtual_line, "1.3");
         assert_eq!(bindings.artifacts["zlib"].version, "2.3.3");
     }
 
     #[test]
-    fn provider_recipe_name_is_not_a_catalog_line() {
+    fn source_section_name_is_not_a_package() {
         let (catalog, bundle, metas) = setup();
         let pins = EffectivePins {
-            lines: BTreeMap::from([("zlib-ng-compat".to_owned(), "2.3".to_owned())]),
+            lines: BTreeMap::from([("zlib".to_owned(), SlotChoice::named("zlib-ng", "2.3"))]),
             versions: BTreeMap::new(),
         };
         let err = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("provider recipe"), "{err}");
-        assert!(err.contains("--dep zlib="), "{err}");
+        assert!(err.contains("源码段名"), "{err}");
+        assert!(err.contains("zlib-ng-compat"), "{err}");
     }
 
     #[test]
-    fn native_zlib_ng_cannot_replace_zlib_without_compat() {
+    fn bare_line_uses_the_same_named_package() {
         let (catalog, bundle, metas) = setup();
         let pins = EffectivePins {
-            lines: BTreeMap::from([("zlib".to_owned(), "zlib-ng@2.3".to_owned())]),
+            lines: BTreeMap::from([("zlib".to_owned(), SlotChoice::bare("1.3"))]),
+            versions: BTreeMap::new(),
+        };
+        let bindings = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins).unwrap();
+        let bound = &bindings.lines["zlib"];
+        assert_eq!(bound.package, "zlib");
+        assert_eq!(bound.line, "1.3");
+        assert_eq!(bound.virtual_line, "1.3");
+    }
+
+    #[test]
+    fn provider_package_is_not_a_dependency_slot() {
+        let (catalog, bundle, metas) = setup();
+        let pins = EffectivePins {
+            lines: BTreeMap::from([(
+                "zlib-ng-compat".to_owned(),
+                SlotChoice::named("zlib-ng-compat", "2.3"),
+            )]),
             versions: BTreeMap::new(),
         };
         let err = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("没有声明 CATALOG / COMPAT"), "{err}");
+        assert!(err.contains("provider 包"), "{err}");
+        assert!(err.contains("--dep zlib=zlib-ng-compat@"), "{err}");
+    }
+
+    #[test]
+    fn package_that_does_not_provide_the_slot_is_rejected() {
+        let (catalog, bundle, metas) = setup();
+        let pins = EffectivePins {
+            lines: BTreeMap::from([("zlib".to_owned(), SlotChoice::named("openssl", "3.5"))]),
+            versions: BTreeMap::new(),
+        };
+        let err = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("没有声明能填 zlib"), "{err}");
     }
 
     #[test]

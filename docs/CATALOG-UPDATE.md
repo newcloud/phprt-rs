@@ -23,11 +23,11 @@
 - 查不到、算不出哈希的条目宁可不写，也不写半条。
 - 先验证 openssl 和 zlib 两个源，行为确认后再扩大覆盖面。
 
-catalog 的一个组件是「源码」，不一定是逻辑依赖名。`[zlib-ng]` 是 zlib-ng 的源码；
-`zlib-ng-compat` 是 recipe，不是 catalog 条目，因此：
-- `catalog update zlib-ng` 更新源码；
-- `catalog update zlib-ng-compat` 报“catalog 里没有这个组件”，需要更新 source；
-- `recipes/upstream/` 只放 `zlib-ng.star`，不放 `zlib-ng-compat.star`。
+provider 包的版本来自源码段：`[zlib-ng]` 是源码段，包 `zlib-ng-compat` 用
+`CATALOG = "zlib-ng"` 读它，并用 `PROVIDES` 声明能填 `zlib` 槽。因此：
+- `catalog update zlib-ng` 直接更新源码段的线和补丁，共用的包一起看到新版本；
+- `zlib` 槽的默认提供者是同名包 `[zlib]`；
+- `recipes/upstream/` 只放 `zlib-ng.star`（按上游项目，不按包名）。
 
 ## 2. 现状
 

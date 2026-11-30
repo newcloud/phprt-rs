@@ -18,16 +18,20 @@ tarball 里），`dep:openssl` 是要单独下载编译的库。命令里靠前�
 **bundled（内置组件）**：产品源码包里自带的组件，如 PHP 的 `zlib`、`mbstring`。
 它没有自己的源码版本，`state.components[name].version` 记的是产品补丁。
 **external（外部组件）**：有自己源码和版本线的组件，如 `swoole`、`xdebug`。
-**provider**：用另一份源码替代逻辑依赖、保持 ABI 的 dep recipe，如
-`zlib-ng-compat` 替代 `zlib`。逻辑名仍是 `zlib`；provider 不是 catalog 条目。
-**catalog source**：provider 真正取版本线的 catalog 段，如 `[zlib-ng]`。
+**依赖槽**：依赖在方案里的名字，如 `zlib`；`needs`、`dep:`、state `deps` 的 key 和
+`--dep` 左边都用它。
+**源码段**：catalog.toml 里的段，按上游项目命名，如 `zlib-ng`；版本和补丁挂在这里。
+**具体包**：recipe 文件名，也是构建目录、安装前缀和构建签名，如 `zlib-ng-compat`。
+包默认从同名源码段取版本，写 `CATALOG` 时共用别的段。
+**provider**：包名和依赖槽不同、用 `PROVIDES` 声明填槽的 dep 包，如 `zlib-ng-compat`
+填 `zlib`。
 
 ## 2. 版本三件套
 
 | 词 | 意思 | 谁管 |
 | --- | --- | --- |
 | 系列 | 产品的主版本，如 `8.5` | 命令行目标 `php@8.5` |
-| 版本线（line） | 组件 / 依赖库的版本区间，如 openssl 的 `3.5` | recipe 的 `LINES`、bundle 的默认线、`--dep NAME=LINE` |
+| 版本线（line） | 组件 / 依赖库的版本区间，如 openssl 的 `3.5`；provider 的 state line 是源码段的包线（`2.3`），逻辑线由 `PROVIDES` 求交 | recipe 的 `LINES`、bundle 的默认线、`--dep SLOT=LINE` |
 | 补丁（patch / version） | 线里的具体版本，如 `3.5.9` | 只来自 catalog |
 
 易混点：

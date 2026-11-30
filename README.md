@@ -67,8 +67,18 @@ phprt install nginx@1.29
 .phprt/nginx-1.29.8/sbin/nginx -V
 ```
 
-当前可装 PHP 7.4 / 8.0 ~ 8.6 和 nginx 1.29；PHP 8.6 用 8.6.0 构建。
+当前可装 PHP 7.4 / 8.0 ~ 8.6 和 nginx 1.29 ~ 1.31；PHP 8.6 用 8.6.0 构建。
 nginx 不生成入口，直接用安装树里的二进制。
+
+PHP 7.4 ~ 8.6 和 nginx 1.29 ~ 1.31 默认都用 zlib-ng 的兼容构建替换上游 zlib：
+
+```bash
+phprt install php@8.5 --dep zlib=1.3    # 退回上游 zlib
+```
+
+`zlib` 是依赖槽，`zlib-ng-compat@2.3` 表示用 zlib-ng 2.3 系列的兼容构建替换它；
+源码版本记在 catalog 段 `[zlib-ng]`，包名写产物。产出的仍是 `zlib.h` / `libz.so`，
+curl、gd 等依赖方不用改。
 
 ### 管理扩展
 
@@ -168,6 +178,7 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 | [docs/DOMAIN.md](docs/DOMAIN.md) | `--sapi` / `--thread-safety` / `--modules`、产品段声明 |
 | [docs/BUILD.md](docs/BUILD.md) | 构建顺序、环境、签名、日志、运行库整理 |
 | [docs/LOCK.md](docs/LOCK.md) | `--lock`、`scheme --lock`、补丁复用 |
+| [docs/PROVIDER.md](docs/PROVIDER.md) | 依赖槽与具体包、`PROVIDES`、provider 的 state / scheme |
 | [docs/HOST-COMMANDS.md](docs/HOST-COMMANDS.md) | 宿主缺命令的检测、包名映射和安装提示 |
 | [docs/BUILD-IMAGES.md](docs/BUILD-IMAGES.md) | 用 OCI 镜像构建：缓存、实例、删除、运行库差异 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 设计与全部子文档入口 |

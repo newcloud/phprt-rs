@@ -63,11 +63,9 @@ pub struct Node {
     pub name: String,
     pub version: String,
     pub line: String,
-    /// dep 的 provider / catalog source；普通节点为空。
+    /// dep 的具体包；普通节点为空。
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub provider: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub catalog: String,
+    pub package: String,
     pub source: String,
     pub mode: String,
     pub strategy: String,
@@ -386,8 +384,11 @@ pub fn build(
             name: t.name.clone(),
             version: t.version.clone(),
             line: t.line.clone(),
-            provider: t.provider.clone(),
-            catalog: t.catalog.clone(),
+            package: if t.kind == Kind::Dep && t.package != t.name {
+                t.package.clone()
+            } else {
+                String::new()
+            },
             source: if t.kind == Kind::Component {
                 t.source.clone()
             } else {
@@ -876,11 +877,8 @@ pub fn to_text(sim: &Sim) -> String {
             "product" | "tool" => String::new(),
             _ => {
                 let mut extra = format!("  {}", n.version);
-                if !n.provider.is_empty() {
-                    extra.push_str(&format!("  provider {}", n.provider));
-                }
-                if !n.catalog.is_empty() {
-                    extra.push_str(&format!("  source {}", n.catalog));
+                if !n.package.is_empty() && n.package != n.name {
+                    extra.push_str(&format!("  package {}", n.package));
                 }
                 extra
             }
@@ -1205,7 +1203,7 @@ mod tests {
             desc: String::new(),
             line: String::new(),
             series: String::new(),
-            provider: String::new(),
+            package: String::new(),
             catalog: String::new(),
         }
     }

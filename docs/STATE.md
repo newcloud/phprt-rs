@@ -28,13 +28,14 @@
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "active": true,
   "product": "php",
   "series": "8.5",
   "installed_version": "8.5.12",
   "bindings": {
-    "swoole": "6.2"
+    "swoole": { "line": "6.2" },
+    "zlib": { "package": "zlib-ng-compat", "line": "2.3" }
   },
   "sections": {
     "sapi": {
@@ -66,12 +67,14 @@
   },
   "deps": {
     "openssl": {
+      "package": "openssl",
       "line": "3.5",
       "version": "3.5.9",
       "features": []
     },
     "zlib": {
-      "line": "zlib-ng-compat@2.3",
+      "package": "zlib-ng-compat",
+      "line": "2.3",
       "version": "2.3.3",
       "features": []
     }
@@ -85,11 +88,11 @@
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，固定 3；旧文件直接报错，不自动迁移 |
+| `version` | schema 版本，固定 4；v3 文件读取时自动迁移，更旧的直接报错 |
 | `active` | 是否已经写过方案。写过之后 `components` 就是权威列表，即使为空 |
 | `product` / `series` | 这份状态所属的产品和系列 |
 | `installed_version` | 最近一次成功安装的产品补丁版本；默认解析沿用它，`update` 才前进 |
-| `bindings` | 用户显式指定的版本线；bundle 解析出来的默认线不写在这里 |
+| `bindings` | 用户显式指定的版本线：`{line}` 或 `{package, line}`；bundle 默认线不写在这里 |
 | `sections` | 产品段选择：段名 → 条目名 → 配置名 → 值；空/缺失表示沿用 bundle 的 `[段名] default` |
 | `thread_safety` | 产品线程模型；空/缺失表示沿用 bundle 的 `[thread_safety] default` |
 | 旧 `targets` / `sapi` 键 | 读取时按 `sections.sapi` 处理；写回只写 `sections` |
@@ -99,8 +102,9 @@
 | `components.<名字>.installed` | 是否已经编译安装并通过产品启动校验 |
 | `components.<名字>.deps` | 依赖名 → 转给它的 feature |
 | `components.<名字>.features` | 组件自己的 feature |
-| `deps.<名字>.line` | 依赖实际使用的版本线；provider 编码成 `provider@line`，如 `zlib-ng-compat@2.3` |
-| `deps.<名字>.version` | 依赖实际补丁；`--lock` 把它当作精确版本。provider 的补丁来自 catalog source，如 `2.3.3` |
+| `deps.<名字>.package` | 具体包（recipe 名）；与依赖槽同名时也写出来，如 `zlib-ng-compat` |
+| `deps.<名字>.line` | 源码段的线，如 `2.3`；源码段由 recipe 的 `CATALOG` 决定，不进 state；逻辑线由解析时求交 |
+| `deps.<名字>.version` | 依赖实际补丁；`--lock` 把它当作精确版本，如 `2.3.3` |
 | `deps.<名字>.features` | 当前构建使用的 feature 并集 |
 | `tools` | 上次构建实际解析到的工具：`name` / `version` / `provider`（`host` / `store`）；旧文件没有这个字段 |
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
@@ -140,14 +144,20 @@ bundle 只影响没有显式选择的组件。
 `openssl`）。内置组件没有自己的版本线，不会出现在这里；`bindings.openssl` 一定指
 OpenSSL 库。
 
-选择 provider 时，`bindings` / `deps` 的 key 仍是逻辑依赖名，值才带 provider 前缀：
+选择 provider 时，`bindings` / `deps` 的 key 仍是依赖槽，值里写具体包：
 
 ```json
-"bindings": { "zlib": "zlib-ng-compat@2.3" }
+"bindings": { "zlib": { "package": "zlib-ng-compat", "line": "2.3" } }
 ```
 
-旧的裸线 `"1.3"` 表示默认实现，读取时不需要迁移。组件自己的 `line`（如 bundled
-`zlib` 的 `1.3`）继续保持逻辑线，不写 provider 前缀。
+包名和槽名相同时省略 `package`，例如 `"openssl": { "line": "3.5" }`。组件自己的
+`line`（如 bundled `zlib` 的 `1.3`）仍然是逻辑线，和依赖包的 `2.3` 不同。
+
+### 2.1 v3 迁移
+
+v3 的 `deps.<名字>.line` 可能是编码值 `zlib-ng-compat@2.3`，`bindings` 也可能是字符串。
+读取 v3 时会在内存里改成 v4：拆出 `package: zlib-ng-compat` 和纯线 `2.3`，绑定的字符串
+改成对象。包名不变，已装项目的方案、前缀和构建签名都保持原样。写回就是 v4，块外字段不变。
 
 ## 3. 选线优先级
 

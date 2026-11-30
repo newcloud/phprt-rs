@@ -38,19 +38,20 @@ phprt update --offline               # 用缓存下载，再解压
 ```text
 <root>/
 └── .phprt/
-    ├── downloads/php/php-8.5.12.tar.xz     # 压缩包缓存，按 catalog source 分目录
+    ├── downloads/php/php-8.5.12.tar.xz     # 压缩包缓存，按源码段分目录
+    ├── downloads/zlib-ng/2.3.3.tar.gz      # 共用源码段只存一份
     └── build/                              # 默认构建目录，跟随 local_internal_dir
         ├── php/php-8.5.12/                 # unpack
         ├── libcurl/curl-8.23.0/
         ├── nghttp2/nghttp2-1.64.0/
         ├── zlib/1.3.2/                     # 上游 zlib
-        ├── zlib-ng-compat/2.3.3/           # provider 用 provider 名
+        ├── zlib-ng-compat/2.3.3/           # provider 用具体包名
         └── swoole/swoole-6.2.5/
 ```
 
-- 目录名 = 组件名 + 压缩包去后缀的 stem；provider dep 的组件名用 provider
-  （`zlib-ng-compat`），下载缓存仍按 catalog source（`downloads/zlib-ng/`）。
-  native 和 provider 共用同一份压缩包时，下载按 archive 去重，解压各做一次。
+- 构建目录 = 包名 / 压缩包去后缀的 stem；provider 用具体包名（`zlib-ng-compat`）。
+- 下载缓存按源码段（`downloads/zlib-ng/`）：共用同一个源码段的包只下一份，各自解压。
+  同一个 archive 只在清单里出现一次。
 - 解压目录由 `local_build_dir` 决定，默认是 `<local_internal_dir>/build`（即 `.phprt/build/`）；
   删除它只会触发重新解压，不影响下载缓存。不要删整个 `.phprt`，安装树和 state 也在里面。
 - `unpack` 路径由 `src/layout.rs` 统一计算，计划输出、下载清单、解压共用。

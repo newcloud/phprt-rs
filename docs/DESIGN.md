@@ -109,9 +109,10 @@ libcurl = 8.23
 
 绑定不写进 recipe；安装成功后把用户显式指定的部分写进 `state.bindings`。
 
-依赖绑定可以带 provider：`zlib = zlib-ng-compat@2.3`。此时逻辑名仍是 `zlib`，
-provider recipe 用自己的 `CATALOG` 取源码，用 `COMPAT` 声明能替代的逻辑线；构建目录和
-安装前缀用 provider，下载缓存用 catalog source。三种身份和校验见
+依赖绑定可以带 provider 包：`zlib = zlib-ng-compat@2.3`。`zlib` 是依赖槽，
+`zlib-ng-compat` 是具体包，`zlib-ng` 是 catalog 里的源码段。包名是构建目录和安装前缀，
+源码段是版本和补丁的来源，两者由 recipe 的 `CATALOG` 关联。provider 用 `PROVIDES`
+声明能填的槽和兼容的逻辑线，见 [PROVIDER.md](PROVIDER.md) 和
 [CONTRACT.md](CONTRACT.md) §4.1。
 
 ### 4.4 产品域（domain）
@@ -172,8 +173,7 @@ CLI --sapi / --thread-safety / --modules
   只有一个候选时自动切换。
 - 产品 `LINES[系列]`、组件的 `LINES[线]`、`PRODUCT_LINES`、`PRODUCT_DEP_LINES`
   共同约束每条依赖线，取交集。
-- 选中 provider 时，`COMPAT[provider 线][逻辑依赖]` 必须和这个交集有非空交集；
-  provider 的源码线还必须存在于 `CATALOG` 指向的 catalog。
+- 选中 provider 时，`PROVIDES[包线][依赖槽]` 必须和这个交集有非空交集。
 - 交集为空、或显式 pin 不在交集里，报错并列出候选。
 
 ### 5.4 注入上下文并构造目标
@@ -222,13 +222,16 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "product": "php",
   "series": "8.5",
   "sections": { "sapi": { "cli": {}, "fpm": {} } },
   "thread_safety": "nts",
   "components": { "swoole": { "line": "6.2", "mode": "shared", "installed": true } },
-  "deps": { "openssl": { "line": "3.5", "version": "3.5.9" } }
+  "deps": {
+    "openssl": { "package": "openssl", "line": "3.5", "version": "3.5.9" },
+    "zlib": { "package": "zlib-ng-compat", "line": "2.3", "version": "2.3.3" }
+  }
 }
 ```
 
@@ -238,7 +241,7 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 - 版本线记录在 state，补丁号记录实际装过的版本。
 - 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](LOCK.md)；
   state 是版本来源，不新增 lock 文件。
-- 旧 schema（version 2）不读取，不自动迁移，报错要求重新安装。
+- v3 读取时自动迁移成 v4（拆出 `package`）；更旧的 schema 报错要求重新安装。
 - 多产品各自一份 state；`list` 扫描 `.phprt/*/state.json` 汇总。
 
 ## 8. 不变量
@@ -284,11 +287,11 @@ src/
 ├── main.rs       CLI、命令分派、状态读写
 ├── catalog.rs    catalog.toml
 ├── patch_check.rs      用户命令的主线补丁检查、询问与写回（CATALOG-MODEL.md）
-├── recipe.rs     两阶段加载、契约校验、Registry、Selection
+├── recipe.rs     两阶段加载、契约校验（含 PROVIDES）、Registry、Selection
 ├── sections.rs   段选择解析、校验、规范化、scheme/指纹文本
 ├── domain/       产品域：mod.rs 路由，php.rs / nginx.rs 解释各自的段
 ├── bundle.rs     bundles/<产品>/<系列>.toml
-├── bind.rs       版本线求解
+├── bind.rs       版本线求解、依赖槽与 provider 选择
 ├── plan.rs       依赖边与拓扑
 ├── render.rs     plan 的文本 / JSON、占位符展开
 ├── build.rs      构建步骤、环境、运行时整理、验证、入口
@@ -387,6 +390,7 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 | [CATALOG-UPDATE.md](CATALOG-UPDATE.md) | 上游版本查询、每组件 upstream star 脚本、catalog 写回与备份、sha256 获取 |
 | [CATALOG-MODEL.md](CATALOG-MODEL.md) | catalog 文件、两类使用者、用户侧主线补丁检查、交互与写回 |
 | [EXTRACT.md](EXTRACT.md) | 解压顺序、目录布局、格式、原子解压、安全与失败 |
+| [PROVIDER.md](PROVIDER.md) | 依赖提供者：源码段 / 具体包 / 依赖槽、`PROVIDES`、state v4、scheme / lock、补丁检查 |
 | [BUILD.md](BUILD.md) | 构建顺序、环境、签名跳过、日志、rpath、验证、入口 |
 | [FEATURES.md](FEATURES.md) | 上游开关盘点、feature 取舍、默认值判据、`audit` |
 | [ADD-RECIPE.md](ADD-RECIPE.md) | 新增产品 / 组件 / 版本线、catalog 地址判定 |

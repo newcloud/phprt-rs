@@ -26,8 +26,8 @@ catalog 里 openssl 3.5 线新增 3.5.10
 
 其他相关问题：
 
-- `pins` 只来自 `bindings + CLI`，bundle 默认线每次重算；bundle 改默认线后，已有项目
-  的 `update` 也会换线。
+- `pins` 来自 `bindings + CLI`，加上当前闭包里 `state.components` / `state.deps`
+  记录的线（`--lock` 再锁版本）；bundle 默认线只影响没有 state 记录的新节点。
 - `remove` 不重编（shared / dynamic）时，也会用当前 catalog 的结果重写 `state.deps`，
   记下并没有真正编译过的版本。
 - 完成标记里的 scheme 指纹不含版本，同一方案、不同补丁会被判成“配置一致”。
@@ -273,9 +273,8 @@ phprt scheme  php@8.5 --lock
    按版本号反查所属线；都找不到就报错并列出可用版本。
 
    provider 的显式值写成 `--dep zlib=zlib-ng-compat@2.3` 或
-   `--dep zlib=zlib-ng-compat@2.3.3`：`line()` 是编码后的 `provider@line`，
-   `version()` 是 catalog source 里的补丁。换回默认实现时写 `--dep zlib=1.3`，
-   state 的 line 也恢复成裸线。
+   `--dep zlib=zlib-ng-compat@2.3.3`：线是源码段的线，补丁是该段里的版本。
+   换回默认实现时写 `--dep zlib=1.3`，state 的 `package` 回到 `zlib`。
 
 6. 显式产品补丁：产品按显式补丁，其他已有节点仍按 lock。
 7. `--lock` 不改变构建必要性。static / fold 组件改 PHP configure 时，PHP 仍会重编；
@@ -359,7 +358,7 @@ phprt install php@8.5.12 \
 | 有自己版本线的外部组件 | `version:<补丁>`（catalog 里有旧补丁时写补丁） |
 | bundled 组件 | 不写 `version:`，源码在产品 tarball 里 |
 | 依赖库 | `--dep 名字=<补丁>` |
-| provider 依赖 | `--dep 名字=provider@<补丁>`，provider 前缀不能省 |
+| provider 依赖 | `--dep 槽=包@<补丁>`，包名前缀不能省 |
 | mode / feature / dep 转授 | 和普通 `scheme` 一样 |
 | 段选择 | `--sapi '...'` / `--thread-safety`，来自 state.sections / bundle 默认值 |
 | 构建环境 | state 有 `build`（OCI 实例）时，普通 `scheme` 和 `scheme --lock` 都在末尾加 `--image <digest>`，见 [BUILD-IMAGES.md](BUILD-IMAGES.md) §7；实例名不导出 |
@@ -375,7 +374,10 @@ phprt install php@8.5.12 \
   源项目的 `state.tools`，工具按当地宿主 / catalog 重新解析。built 工具版本只在本项目
   的 `--lock` 解析里复用；
 - bundled 组件的 `version` 是产品补丁，永远不会被当成它自己的源码版本；同名依赖库
-  （如 dep openssl / dep zlib）仍按依赖导出。
+  （如 dep openssl / dep zlib）仍按依赖导出；
+- 默认提供者的依赖也会导出成 `--dep zlib=zlib-ng-compat@2.3.3`。重放时它成为 CLI 显式线，
+  会写进 `state.bindings`；原项目只走 bundle 默认时 `bindings` 为空。解析结果、
+  `state.deps` 和再次导出的 `scheme --lock` 应一致。
 
 ## 8. catalog 的补丁数组
 
@@ -533,7 +535,8 @@ scheme_cmd=...
 
 ### 10.4 state schema
 
-不改 schema 版本，仍是 version 3；现有 state 不需要迁移。字段语义变化：
+schema version 4：`deps` 记录 `package` / `line` / `version`，`bindings` 是
+`{line}` 或 `{package, line}` 对象；v3 读取时自动迁移。
 
 - `components.<名字>.version` / `deps.<名字>.version` 是 `--lock` 的精确版本来源；
 - `bindings` 仍然只保存用户显式钉的线，不把 state 的 line 写进去；
@@ -643,7 +646,6 @@ cargo run -- scheme php@8.5 --lock
 - `install` 也支持 `--lock`，保证和 `plan` / `add` / `remove` 一致。
 - 完整方案列表和 `--lock` 冲突。
 - 不新增独立 lock 文件；state 是锁的来源。
-- state schema 保持 version 3。
 - 完成标记保留 `version=`，作为和期望补丁比对的校验字段。
 - 完成标记只新增 `resolution=` 哈希；不存 line、不存依赖版本，也不作为解析来源。
 - `resolution` 用固定节点排序、固定字段顺序、固定文本格式后再 SHA-256。

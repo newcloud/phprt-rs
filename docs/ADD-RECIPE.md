@@ -183,30 +183,34 @@ sha256sum <下载缓存>/<项名>/<包名>
 
 ### 6.1 provider dep
 
-用另一份源码替代逻辑依赖、保持 ABI 时，新增一个 provider recipe；catalog 只加源码：
+用另一份源码填某个依赖槽、保持 ABI 时，新增一个包 recipe。包名写构建变体，catalog 段
+写源码：
 
 ```python
 # recipes/dep/zlib-ng-compat.star
 CATALOG = "zlib-ng"
-COMPAT = {
+PROVIDES = {
     "2.3": {"zlib": ["1.3"]},
 }
 
 def target(ctx):
     self = ctx["self"]
-    return dep(name="zlib", version=self["version"], url=self["url"], sha256=self["sha256"],
+    return dep(name="zlib-ng-compat", version=self["version"], url=self["url"],
+               sha256=self["sha256"],
                configure=["./configure", "--zlib-compat", "--prefix={prefix}"],
                make=["make", "make install"], artifacts=["lib/libz.so"])
 
 TARGET = target
 ```
 
-- catalog 加 `[zlib-ng]` 源码线，并新增 `recipes/upstream/zlib-ng.star`；
-  provider 没有自己的 catalog 条目，也不写 upstream 脚本。
-- `CATALOG` / `COMPAT` 的校验见 [CONTRACT.md](CONTRACT.md) §4.1。
-- 新品 provider 线必须同时改 `COMPAT`，否则该线不能被选择。
+- catalog 段 `[zlib-ng]` 和 `recipes/upstream/zlib-ng.star` 按上游项目命名；同一个段可以
+  被多个包共用（native 包和 compat 包），补丁只写一处。
+- `CATALOG` 默认等于包名；只有共用源码段时才写。
+- `PROVIDES` 的校验见 [CONTRACT.md](CONTRACT.md) §4.1。
+- 新包线必须同时写进 `PROVIDES`，否则这条线不能被选来填槽。
+- compat 只影响这个包的构建参数，不写进包名；不要再拆一个 `-compat` 源码段。
 - 默认使用 provider 时改 bundle 的 `[deps]`：`zlib = "zlib-ng-compat@2.3"`；
-  消费者 recipe 的 `PRODUCT_LINES` / `LINES` 继续写逻辑线。
+  消费者 recipe 的 `PRODUCT_LINES` / `LINES` 继续写依赖槽的逻辑线。
 
 ## 7. 添加产品
 
@@ -472,8 +476,8 @@ libxml = {}
 
 ### 7.5 PHP 8.5 当前默认
 
-PHP 8.1–8.6 的 `[deps]` 默认用 `zlib = "zlib-ng-compat@2.3"`；PHP 7.4 / 8.0 保持
-`zlib = "1.3"`。消费者 recipe 的 zlib 允许线仍是逻辑线 `1.3`。
+PHP 7.4–8.6 的 `[deps]` 默认都用 `zlib = "zlib-ng-compat@2.3"`；消费者 recipe 的 zlib
+允许线仍是逻辑线 `1.3`。
 
 ```toml
 product = "php"

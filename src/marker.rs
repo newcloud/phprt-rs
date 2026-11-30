@@ -233,7 +233,7 @@ impl Scheme {
         product: &str,
         series: &str,
         sel: &Selection,
-        bindings: &BTreeMap<String, String>,
+        bindings: &BTreeMap<String, crate::bind::SlotChoice>,
         sections: &BTreeMap<String, TargetSelection>,
         thread_safety: &str,
         is_dep: &dyn Fn(&str) -> bool,
@@ -261,7 +261,7 @@ pub fn scheme_command(
     product: &str,
     series: &str,
     sel: &Selection,
-    bindings: &BTreeMap<String, String>,
+    bindings: &BTreeMap<String, crate::bind::SlotChoice>,
     sections: &BTreeMap<String, TargetSelection>,
     thread_safety: &str,
     is_dep: &dyn Fn(&str) -> bool,
@@ -286,7 +286,7 @@ pub fn scheme_command_locked(
     series: &str,
     version: &str,
     sel: &Selection,
-    bindings: &BTreeMap<String, String>,
+    bindings: &BTreeMap<String, crate::bind::SlotChoice>,
     sections: &BTreeMap<String, TargetSelection>,
     thread_safety: &str,
     exact: &BTreeMap<String, String>,
@@ -305,13 +305,21 @@ pub fn scheme_command_locked(
     )
 }
 
+fn choice_text(choice: &crate::bind::SlotChoice, slot: &str) -> String {
+    if choice.package.is_empty() || choice.package == slot {
+        choice.line.clone()
+    } else {
+        format!("{}@{}", choice.package, choice.line)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_scheme(
     product: &str,
     series: &str,
     version: Option<&str>,
     sel: &Selection,
-    bindings: &BTreeMap<String, String>,
+    bindings: &BTreeMap<String, crate::bind::SlotChoice>,
     sections: &BTreeMap<String, TargetSelection>,
     thread_safety: &str,
     exact: Option<&BTreeMap<String, String>>,
@@ -342,9 +350,12 @@ fn render_scheme(
             .and_then(|exact| exact.get(name))
             .filter(|_| !is_dep(name))
             .cloned();
-        let line = pinned
-            .or_else(|| spec.version.clone())
-            .or_else(|| bindings.get(name).filter(|_| !is_dep(name)).cloned());
+        let line = pinned.or_else(|| spec.version.clone()).or_else(|| {
+            bindings
+                .get(name)
+                .filter(|_| !is_dep(name))
+                .map(|choice| choice.line.clone())
+        });
         if let Some(line) = line {
             text.push_str(&format!(",version:{line}"));
         }
@@ -354,19 +365,21 @@ fn render_scheme(
     if let Some(exact) = exact {
         for (name, version) in exact {
             if is_dep(name) {
-                // provider 的精确补丁也要带 provider 前缀，不能退化成逻辑名的补丁。
-                let value = match bindings.get(name).and_then(|line| line.split_once('@')) {
-                    Some((provider, _)) => format!("{provider}@{version}"),
-                    None => version.clone(),
+                // provider 的精确补丁也要带包名，不能退化成逻辑名的补丁。
+                let value = match bindings.get(name) {
+                    Some(choice) if !choice.package.is_empty() && choice.package != *name => {
+                        format!("{}@{version}", choice.package)
+                    }
+                    _ => version.clone(),
                 };
                 pins.push_str(&format!(" --dep {name}={value}"));
             }
         }
     }
-    for (name, line) in bindings {
+    for (name, choice) in bindings {
         let already_exact = exact.is_some_and(|exact| exact.contains_key(name));
         if is_dep(name) && !already_exact {
-            pins.push_str(&format!(" --dep {name}={line}"));
+            pins.push_str(&format!(" --dep {name}={}", choice_text(choice, name)));
         }
     }
     let target = match version {
@@ -382,17 +395,19 @@ fn render_scheme(
         .iter()
         .map(|(section, selection)| crate::sections::scheme_args(section, selection))
         .collect();
-    format!(
-        "phprt install {target} '{}'{sections}{thread}{pins}",
-        specs.join(",")
-    )
+    let scheme = if specs.is_empty() {
+        String::new()
+    } else {
+        format!(" '{}'", specs.join(","))
+    };
+    format!("phprt install {target}{scheme}{sections}{thread}{pins}")
 }
 
 /// 方案指纹：只含用户输入——组件名、mode、feature、依赖转授、版本线、绑定。
 /// 不含补丁号、解析出的依赖线交集、configure 参数、环境变量。
 pub fn scheme_digest(
     sel: &Selection,
-    bindings: &BTreeMap<String, String>,
+    bindings: &BTreeMap<String, crate::bind::SlotChoice>,
     sections: &BTreeMap<String, TargetSelection>,
     thread_safety: &str,
 ) -> String {
@@ -424,8 +439,8 @@ pub fn scheme_digest(
             text.push_str(&format!("version={line}\n"));
         }
     }
-    for (name, line) in bindings {
-        text.push_str(&format!("binding={name}={line}\n"));
+    for (name, choice) in bindings {
+        text.push_str(&format!("binding={name}={}\n", choice_text(choice, name)));
     }
     digest(&text)
 }
@@ -1064,7 +1079,8 @@ mod tests {
             other.per_component.insert("gd".into(), changed);
             assert_ne!(base, scheme_digest(&other, &empty, &sections, ""));
         }
-        let bindings = BTreeMap::from([("openssl".to_string(), "3.5".to_string())]);
+        let bindings =
+            BTreeMap::from([("openssl".to_string(), crate::bind::SlotChoice::bare("3.5"))]);
         assert_ne!(base, scheme_digest(&sel, &bindings, &sections, ""));
 
         // 依赖转授的书写顺序不影响指纹。

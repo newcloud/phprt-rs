@@ -16,7 +16,7 @@ catalog          每条线的最新补丁
 recipe LINES          组件自己的线支持哪些产品、依赖约束；产品自己也可以约束依赖
 recipe PRODUCT_LINES  bundled 组件对同名依赖库的约束
 recipe PRODUCT_DEP_LINES bundled 组件对不同名依赖库的约束（如 gd）
-provider recipe      CATALOG / COMPAT：某条 provider 线能替代哪些逻辑线
+provider recipe      PROVIDES：某条包线能填哪个依赖槽、兼容哪些逻辑线
 product recipe        bundled / bundled_disable：该版本的内置组件事实
 ```
 
@@ -26,9 +26,9 @@ product recipe        bundled / bundled_disable：该版本的内置组件事实
 CLI 显式 > state.bindings > bundle 默认 > 单线组件自动
 ```
 
-依赖的选择值可以是裸线 `1.3`，也可以是 `provider@line`（如
-`zlib-ng-compat@2.3`）。后者仍绑定在逻辑名 `zlib` 上，catalog source、源码线和
-provider 由 recipe 的 `CATALOG` / `COMPAT` 决定。
+依赖的选择值可以是裸线 `1.3`，也可以是 `包@线`（如 `zlib-ng-compat@2.3`）。后者仍绑定
+在依赖槽 `zlib` 上；包名是构建身份，版本来自它的源码段（`CATALOG`，默认同名）。
+省略包名时用同名包，没有同名包时要求只有一个候选。
 
 对每个组件：
 
@@ -99,15 +99,15 @@ allowed = catalog 里该依赖的所有线
         ∩ 每个已选组件允许的线
 ```
 
-`allowed` 始终是逻辑依赖的线。选中 provider 时再单独求交：
+`allowed` 始终是依赖槽的逻辑线。选中 provider 时再单独求交：
 
 ```text
-ok = COMPAT[provider_line][逻辑依赖] ∩ allowed ≠ ∅
+ok = PROVIDES[package_line][槽] ∩ allowed ≠ ∅
 ```
 
-`zlib-ng-compat@2.3` 的 `COMPAT["2.3"]["zlib"]` 是 `["1.3"]`，所以消费者继续写
-zlib 1.3 也能通过。provider 的线不在 `COMPAT`、`COMPAT` 不覆盖当前逻辑线、
-provider 没有 `COMPAT`、把 provider 名直接当 catalog 条目，都会在求解阶段报错。
+`zlib-ng-compat@2.3` 的 `PROVIDES["2.3"]["zlib"]` 是 `["1.3"]`，所以消费者继续写
+zlib 1.3 也能通过。包线不在 `PROVIDES`、`PROVIDES` 不覆盖当前逻辑线、包不提供这个槽、
+把 provider 包或源码段名直接当槽选择，都会在求解阶段报错。
 
 `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 的含义是「该扩展被编译时允许哪些依赖线」；
 未选中时扩展由产品的 `bundled_disable` 关掉，这些事实不参与当前方案。
@@ -156,8 +156,8 @@ self = 当前 recipe 同名组件的记录
 is_bundled = 该组件是否在产品 recipe 的 bundled 列表里
 ```
 
-provider 的 `self.line` 是源码线（`2.3`）；逻辑依赖的绑定行才是
-`provider@line`（`zlib-ng-compat@2.3`），只出现在求解结果和 state 里。
+provider 的 `self.line` 是包线（`2.3`）；`deps.<槽>` 的 key 仍然是槽名，
+`ctx["bindings"]` 里也是包线。逻辑线（`1.3`）只用于消费者约束和组件显示。
 
 然后：
 

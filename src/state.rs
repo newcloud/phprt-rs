@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, product: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    3
+    4
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -38,12 +38,26 @@ pub struct ComponentState {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DepState {
+    /// 具体包（recipe 名）；旧格式为空时等于依赖槽名。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub package: String,
     #[serde(default)]
     pub line: String,
     #[serde(default)]
     pub version: String,
     #[serde(default)]
     pub features: Vec<String>,
+}
+
+impl DepState {
+    /// 具体包名；旧 state 没写时退回依赖槽名。
+    pub fn package_name<'a>(&'a self, slot: &'a str) -> &'a str {
+        if self.package.is_empty() {
+            slot
+        } else {
+            &self.package
+        }
+    }
 }
 
 /// 构建环境的选择（宿主 / OCI 镜像）。
@@ -109,7 +123,7 @@ pub struct ProjectState {
     pub installed_version: String,
     /// 用户显式指定的版本线；bundle 解析出来的默认线不写在这里。
     #[serde(default)]
-    pub bindings: BTreeMap<String, String>,
+    pub bindings: BTreeMap<String, crate::bind::SlotChoice>,
     /// 产品段选择：段名 -> 条目名 -> 配置名 -> 值。空表示沿用 bundle 默认值。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sections: BTreeMap<String, TargetSelection>,
@@ -155,6 +169,54 @@ impl Default for ProjectState {
     }
 }
 
+/// v3 -> v4：`line` 里的 `包@线` 拆成具体包 + 纯线，bindings 改成对象。
+fn migrate_v3(value: &mut serde_json::Value) {
+    if let Some(deps) = value.get_mut("deps").and_then(|deps| deps.as_object_mut()) {
+        let names: Vec<String> = deps.keys().cloned().collect();
+        for slot in names {
+            let Some(dep) = deps.get_mut(&slot).and_then(|dep| dep.as_object_mut()) else {
+                continue;
+            };
+            let Some(line) = dep.get("line").and_then(|line| line.as_str()) else {
+                continue;
+            };
+            let (package, line) = split_legacy_line(&slot, line);
+            dep.insert("package".into(), serde_json::Value::String(package));
+            dep.insert("line".into(), serde_json::Value::String(line));
+        }
+    }
+    if let Some(bindings) = value
+        .get_mut("bindings")
+        .and_then(|bindings| bindings.as_object_mut())
+    {
+        let names: Vec<String> = bindings.keys().cloned().collect();
+        for slot in names {
+            let Some(entry) = bindings.get_mut(&slot) else {
+                continue;
+            };
+            let Some(line) = entry.as_str() else {
+                continue;
+            };
+            let (package, line) = split_legacy_line(&slot, line);
+            *entry = if package == slot {
+                serde_json::json!({ "line": line })
+            } else {
+                serde_json::json!({ "package": package, "line": line })
+            };
+        }
+    }
+    value["version"] = serde_json::Value::from(state_version());
+}
+
+fn split_legacy_line(slot: &str, line: &str) -> (String, String) {
+    match line.split_once('@') {
+        Some((package, line)) if !package.is_empty() && !line.is_empty() => {
+            (package.to_owned(), line.to_owned())
+        }
+        _ => (slot.to_owned(), line.to_owned()),
+    }
+}
+
 impl ProjectState {
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
@@ -162,7 +224,16 @@ impl ProjectState {
         }
         let text =
             fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
-        let mut state: Self = serde_json::from_str(&text)
+        let mut value: serde_json::Value = serde_json::from_str(&text)
+            .with_context(|| format!("{} 不是合法的 state.json", path.display()))?;
+        let version = value
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if version == 3 {
+            migrate_v3(&mut value);
+        }
+        let mut state: Self = serde_json::from_value(value)
             .with_context(|| format!("{} 不是合法的 state.json", path.display()))?;
         let legacy = if state.legacy_sapi.is_empty() {
             std::mem::take(&mut state.legacy_targets)
@@ -508,6 +579,7 @@ impl ProjectState {
                 (
                     t.name.clone(),
                     DepState {
+                        package: t.package.clone(),
                         line: t.line.clone(),
                         version: t.version.clone(),
                         features: features.get(&t.name).cloned().unwrap_or_default(),
@@ -668,7 +740,7 @@ mod tests {
             desc: String::new(),
             line: String::new(),
             series: String::new(),
-            provider: String::new(),
+            package: String::new(),
             catalog: String::new(),
         }
     }
@@ -770,6 +842,7 @@ mod tests {
         state.deps.insert(
             "libcurl".into(),
             DepState {
+                package: String::new(),
                 line: "8.23".into(),
                 version: "1.0".into(),
                 features: vec!["nghttp2".into()],
@@ -885,6 +958,7 @@ mod tests {
         state.deps.insert(
             "libcurl".into(),
             DepState {
+                package: String::new(),
                 line: "8.23".into(),
                 version: "8.23.0".into(),
                 features: vec!["ssl".into(), "nghttp2".into()],
@@ -894,6 +968,7 @@ mod tests {
         state.deps.insert(
             "openssl".into(),
             DepState {
+                package: String::new(),
                 line: "3.5".into(),
                 version: "3.5.9".into(),
                 features: vec![],
@@ -916,9 +991,15 @@ mod tests {
     #[test]
     fn prune_bindings_keeps_only_the_current_closure() {
         let mut state = ProjectState::default();
-        state.bindings.insert("openssl".into(), "3.5".into());
-        state.bindings.insert("libmemcached".into(), "1.1".into());
-        state.bindings.insert("swoole".into(), "6.2".into());
+        state
+            .bindings
+            .insert("openssl".into(), crate::bind::SlotChoice::bare("3.5"));
+        state
+            .bindings
+            .insert("libmemcached".into(), crate::bind::SlotChoice::bare("1.1"));
+        state
+            .bindings
+            .insert("swoole".into(), crate::bind::SlotChoice::bare("6.2"));
 
         state.prune_bindings(&BTreeSet::from([
             "php".to_owned(),
@@ -927,8 +1008,8 @@ mod tests {
         ]));
 
         assert_eq!(state.bindings.len(), 2);
-        assert_eq!(state.bindings["openssl"], "3.5");
-        assert_eq!(state.bindings["swoole"], "6.2");
+        assert_eq!(state.bindings["openssl"].line, "3.5");
+        assert_eq!(state.bindings["swoole"].line, "6.2");
         assert!(!state.bindings.contains_key("libmemcached"));
     }
 
@@ -943,6 +1024,38 @@ mod tests {
         assert_eq!(state.component_status("curl"), "installed");
         state.remove_component("curl");
         assert_eq!(state.component_status("curl"), "available");
+    }
+
+    #[test]
+    fn v3_state_is_migrated_to_packages() {
+        let path = std::env::temp_dir().join(format!("phprt-state-v3-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 3, "active": true, "product": "php", "series": "8.5",
+              "installed_version": "8.5.13",
+              "bindings": { "zlib": "zlib-ng-compat@2.3" },
+              "components": {},
+              "deps": {
+                "zlib": { "line": "zlib-ng-compat@2.3", "version": "2.3.3", "features": [] },
+                "openssl": { "line": "3.5", "version": "3.5.9", "features": [] }
+              }
+            }"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.version, 4);
+        assert_eq!(state.deps["zlib"].package, "zlib-ng-compat");
+        assert_eq!(state.deps["zlib"].line, "2.3");
+        assert_eq!(state.deps["openssl"].package, "openssl");
+        assert_eq!(state.deps["openssl"].line, "3.5");
+        assert_eq!(state.bindings["zlib"].package, "zlib-ng-compat");
+        assert_eq!(state.bindings["zlib"].line, "2.3");
+        let text = serde_json::to_string(&state).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["version"], 4);
+        assert_eq!(value["deps"]["zlib"]["package"], "zlib-ng-compat");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

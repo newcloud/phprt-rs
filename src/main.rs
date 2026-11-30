@@ -210,7 +210,7 @@ enum Cmd {
         target: String,
         /// 组件 spec，如 swoole / 'swoole=mode:shared,version:6.2'
         component: String,
-        /// 直接绑定依赖库的版本线：NAME=LINE，可重复
+        /// 直接绑定依赖库的版本线：NAME=[包@]线，可重复
         #[arg(long = "dep", value_name = "NAME=LINE")]
         dep: Vec<String>,
         #[command(flatten)]
@@ -369,7 +369,7 @@ struct ComponentArgs {
     /// 组件选择：名字[=mode:方式][,dep:依赖[feature,...]][,feature:[名字,...]][,version:线]；可重复
     #[arg(long = "component", value_name = "SPEC")]
     component: Vec<String>,
-    /// 直接绑定依赖库的版本线：NAME=LINE，可重复
+    /// 直接绑定依赖库的版本线：NAME=[包@]线，可重复
     #[arg(long = "dep", value_name = "NAME=LINE")]
     dep: Vec<String>,
     /// 禁用产品的默认组件；逗号分隔或重复
@@ -947,12 +947,12 @@ fn run_body(
     // catalog 里已经没有的 line 也不在这里报错：它可能只是已删除组件留下的
     // stale binding。真正的 pin 在第二遍按当前闭包生成，闭包内的失效线仍会报错。
     let mut prelim_lines = project.bindings.clone();
-    prelim_lines.retain(|name, line| {
+    prelim_lines.retain(|name, choice| {
         (selected.contains(name) || metas.iter().any(|m| m.kind == Kind::Dep && &m.name == name))
-            && bind::usable_line(&catalog, &metas, name, line)
+            && bind::usable_choice(&catalog, &metas, name, choice)
     });
     for (name, pin) in &cli_pins {
-        prelim_lines.insert(name.clone(), pin.line().to_owned());
+        prelim_lines.insert(name.clone(), pin.choice.clone());
     }
     let mut bindings = bind::resolve(
         &catalog,
@@ -1063,12 +1063,15 @@ fn run_body(
         let bundled_set: BTreeSet<String> = bundled.iter().cloned().collect();
         let pins = lock::effective_pins(&project, &desired, &bundled_set, &cli_pins, lock);
         let changed = desired.iter().any(|name| {
-            pins.lines
-                .get(name)
-                .is_some_and(|line| bindings.lines.get(name) != Some(line))
-                || pins.versions.get(name).is_some_and(|version| {
-                    bindings.artifacts.get(name).map(|a| &a.version) != Some(version)
+            pins.lines.get(name).is_some_and(|choice| {
+                bind::resolve_choice(&catalog, &metas, name, choice).map_or(true, |resolved| {
+                    bindings.lines.get(name).is_none_or(|bound| {
+                        bound.package != resolved.package || bound.line != resolved.line
+                    })
                 })
+            }) || pins.versions.get(name).is_some_and(|version| {
+                bindings.artifacts.get(name).map(|a| &a.version) != Some(version)
+            })
         });
         if changed {
             // 第二遍换线可能改变 recipe 求值结果，从而改变依赖闭包。这里只记录
@@ -1187,14 +1190,7 @@ fn run_body(
                 Cmd::Add { component, .. } => component.split(['=', ',']).next(),
                 _ => None,
             },
-            items: patch_items(
-                &order,
-                &catalog,
-                &bindings,
-                &project,
-                &product_name,
-                &series,
-            ),
+            items: patch_items(&order, &catalog, &project, &product_name, &series),
             will_build,
             enabled: config.catalog.ask_before_online_update
                 && !download.no_refresh
@@ -1471,6 +1467,7 @@ fn run_body(
                 // artifact 补齐（bindings 已经过两遍解析，反映 state 里的线）。
                 let exact = lock::exact_versions(
                     &catalog,
+                    &metas,
                     &project,
                     &product_name,
                     &bundled_set,
@@ -1479,18 +1476,19 @@ fn run_body(
                     &bindings,
                 )?;
                 // 旧 state 或手工写入的闭包外 binding 不导出：命令里只保留当前节点。
-                let mut scheme_lines: BTreeMap<String, String> = project
+                let mut scheme_lines: BTreeMap<String, bind::SlotChoice> = project
                     .bindings
                     .iter()
                     .filter(|(name, _)| desired.contains(*name))
-                    .map(|(name, line)| (name.clone(), line.clone()))
+                    .map(|(name, choice)| (name.clone(), choice.clone()))
                     .collect();
-                // provider 的精确补丁必须保留 provider 前缀；state 里可能只记了逻辑名。
+                // 闭包里的依赖用解析后的具体包，保证 provider 不丢。
                 for name in exact.keys() {
-                    if let Some(line) = bindings.lines.get(name)
-                        && line.contains('@')
-                    {
-                        scheme_lines.insert(name.clone(), line.clone());
+                    if let Some(bound) = bindings.lines.get(name) {
+                        scheme_lines.insert(
+                            name.clone(),
+                            bind::SlotChoice::named(&bound.package, &bound.line),
+                        );
                     }
                 }
                 let command = marker::scheme_command_locked(
@@ -2320,7 +2318,7 @@ fn pins_from_cli(
             }
             pins.insert(
                 component.name.clone(),
-                lock::cli_pin(catalog, &component.name, version)?,
+                lock::cli_pin(catalog, metas, &component.name, version)?,
             );
         }
     }
@@ -2341,45 +2339,14 @@ fn pins_from_cli(
         };
         if meta.is_provider() {
             bail!(
-                "「{name}」是 provider recipe，不是 catalog 条目；\
-                 请用 --dep {}={name}@<线> 通过逻辑依赖选择",
-                meta.provider_logical().unwrap_or("依赖名")
+                "「{name}」是 provider 包，不能直接选择；\
+                 请用 --dep {}={name}@<线> 通过依赖槽选择",
+                meta.provider_slot().unwrap_or("依赖名")
             );
         }
-        let pin = match value.split_once('@') {
-            Some((provider, line)) if !provider.is_empty() && !line.is_empty() => {
-                let Some(provider_meta) = metas
-                    .iter()
-                    .find(|meta| meta.kind == Kind::Dep && meta.name == provider)
-                else {
-                    bail!("--dep {name}={value} 里的 provider {provider} 不是 dep recipe");
-                };
-                if !provider_meta.is_provider() {
-                    bail!("provider {provider} 没有声明 CATALOG / COMPAT，不能替代 {name}");
-                }
-                let pin = lock::cli_pin(catalog, &provider_meta.catalog, line)?;
-                let source_line = pin.line();
-                let provides = provider_meta
-                    .compat
-                    .get(source_line)
-                    .and_then(|compat| compat.get(name))
-                    .is_some_and(|lines| !lines.is_empty());
-                if !provides {
-                    bail!("provider {provider} 的线 {source_line} 没有声明能替代 {name}");
-                }
-                match pin {
-                    lock::CliPin::Line(source) => {
-                        lock::CliPin::Line(format!("{provider}@{source}"))
-                    }
-                    lock::CliPin::Version { line, version } => lock::CliPin::Version {
-                        line: format!("{provider}@{line}"),
-                        version,
-                    },
-                }
-            }
-            Some(_) => bail!("--dep {name}={value} 写法不合法，provider@line 不能为空"),
-            None => lock::cli_pin(catalog, name, value)?,
-        };
+        let pin = lock::cli_pin(catalog, metas, name, value)?;
+        bind::resolve_choice(catalog, metas, name, &pin.choice)
+            .map_err(|err| anyhow::anyhow!("--dep {name}={value} 不合法：{err}"))?;
         if pins.insert(name.to_owned(), pin).is_some() {
             bail!("--dep 里重复指定了 {name}");
         }
@@ -2388,9 +2355,9 @@ fn pins_from_cli(
 }
 
 /// 写回 state.bindings 时只存版本线；精确补丁属于一次解析结果，不进 bindings。
-fn pin_lines(pins: &BTreeMap<String, lock::CliPin>) -> BTreeMap<String, String> {
+fn pin_lines(pins: &BTreeMap<String, lock::CliPin>) -> BTreeMap<String, bind::SlotChoice> {
     pins.iter()
-        .map(|(name, pin)| (name.clone(), pin.line().to_owned()))
+        .map(|(name, pin)| (name.clone(), pin.choice.clone()))
         .collect()
 }
 
@@ -2620,7 +2587,6 @@ fn remove_needs_rebuild(
 fn patch_items(
     order: &[&Target],
     catalog: &Catalog,
-    bindings: &bind::Bindings,
     project: &ProjectState,
     product: &str,
     series: &str,
@@ -2629,49 +2595,54 @@ fn patch_items(
     let mut seen = BTreeSet::new();
     // 产品排第一，后面按构建顺序；进度行和提示清单都更容易读。
     let mut ordered: Vec<&Target> = order.to_vec();
-    ordered.sort_by_key(|target| u8::from(target.kind != Kind::Product));
+    ordered.sort_by_key(|target| match target.kind {
+        Kind::Product => 0,
+        Kind::Dep => 1,
+        _ => 2,
+    });
     for target in ordered {
         if target.kind == Kind::Tool {
             continue;
         }
-        let Some(lines) = catalog.lines(&target.name) else {
+        let package = target.build_key();
+        let section = target.catalog_key();
+        let Some(lines) = catalog.lines(section) else {
             continue;
         };
         let line = if target.name == product {
-            series
+            series.to_owned()
         } else {
-            bindings
-                .lines
-                .get(&target.name)
-                .map(String::as_str)
-                .unwrap_or("")
+            target.line.clone()
         };
-        if line.is_empty() || !lines.contains_key(line) {
+        if line.is_empty() || !lines.contains_key(&line) {
             continue;
         }
-        // 同一个组件可能同时以 dep 和 bundled 组件出现（zlib、openssl），只取一次。
+        // 同一个组件可能同时以 dep 和 bundled 组件出现（zlib、openssl），只取一次；
+        // dep 节点排在组件前面，检查的是真正的源码包。
         if !seen.insert(target.name.clone()) {
             continue;
         }
-        let Some(artifact) = catalog.get(&target.name, line) else {
+        let Some(artifact) = catalog.get(section, &line) else {
             continue;
         };
-        let installed = if target.name == product {
-            project.installed_version.clone()
-        } else if let Some(state) = project.components.get(&target.name) {
-            if state.installed {
-                state.version.clone()
-            } else {
-                String::new()
-            }
-        } else if let Some(state) = project.deps.get(&target.name) {
-            state.version.clone()
-        } else {
-            String::new()
+        let installed = match target.kind {
+            Kind::Product => project.installed_version.clone(),
+            Kind::Dep => project
+                .deps
+                .get(&target.name)
+                .map(|state| state.version.clone())
+                .unwrap_or_default(),
+            Kind::Component => project
+                .components
+                .get(&target.name)
+                .filter(|state| state.installed)
+                .map(|state| state.version.clone())
+                .unwrap_or_default(),
+            Kind::Tool => String::new(),
         };
         items.push(patch_check::Item {
-            name: target.name.clone(),
-            line: line.to_owned(),
+            name: package.to_owned(),
+            line,
             installed,
             local: artifact.version.clone(),
         });
@@ -2898,7 +2869,7 @@ mod tests {
     #[test]
     fn component_version_only_applies_to_versioned_components() {
         let pins = pins_from_cli(&catalog(), &[raw("swoole", "6.0")], &[], &metas()).unwrap();
-        assert_eq!(pins["swoole"], lock::CliPin::Line("6.0".into()));
+        assert_eq!(pins["swoole"].choice, bind::SlotChoice::bare("6.0"));
 
         let err = pins_from_cli(&catalog(), &[raw("openssl", "4.0")], &[], &metas())
             .unwrap_err()
@@ -2915,7 +2886,7 @@ mod tests {
     #[test]
     fn dep_pin_only_accepts_dependency_recipes() {
         let pins = pins_from_cli(&catalog(), &[], &["openssl=4.0".to_owned()], &metas()).unwrap();
-        assert_eq!(pins["openssl"], lock::CliPin::Line("4.0".into()));
+        assert_eq!(pins["openssl"].choice, bind::SlotChoice::bare("4.0"));
 
         let err = pins_from_cli(&catalog(), &[], &["swoole=6.0".to_owned()], &metas())
             .unwrap_err()
@@ -3000,8 +2971,8 @@ mod tests {
                 ),
             ]),
             bindings: BTreeMap::from([
-                ("swoole".to_owned(), "6.2".to_owned()),
-                ("openssl".to_owned(), "3.5".to_owned()),
+                ("swoole".to_owned(), bind::SlotChoice::bare("6.2")),
+                ("openssl".to_owned(), bind::SlotChoice::bare("3.5")),
             ]),
             ..ProjectState::default()
         };
@@ -3053,6 +3024,7 @@ mod tests {
         project.deps.insert(
             "openssl".to_owned(),
             crate::state::DepState {
+                package: "openssl".to_owned(),
                 line: "3.5".to_owned(),
                 version: "3.5.9".to_owned(),
                 features: Vec::new(),
@@ -3169,6 +3141,7 @@ mod tests {
             kind: crate::recipe::Kind::Dep,
             name: "openssl".to_owned(),
             version: "3.5.9".to_owned(),
+            line: "3.5".to_owned(),
             ..Target::default()
         };
         // 同名 bundled 组件和依赖库只取一次。
@@ -3178,21 +3151,64 @@ mod tests {
             ..Target::default()
         };
         let order = vec![&dep, &bundled, &product];
-        let mut bindings = bind::Bindings::default();
-        bindings
-            .lines
-            .insert("openssl".to_owned(), "3.5".to_owned());
-        let items = patch_items(
-            &order,
-            &catalog,
-            &bindings,
-            &ProjectState::default(),
-            "php",
-            "8.5",
-        );
+        let items = patch_items(&order, &catalog, &ProjectState::default(), "php", "8.5");
         let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
         assert_eq!(names, ["php", "openssl"]);
         assert_eq!(items[0].line, "8.5");
         assert_eq!(items[1].line, "3.5");
+    }
+
+    #[test]
+    fn patch_items_check_the_provider_package() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
+        let catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
+        let product = Target {
+            kind: crate::recipe::Kind::Product,
+            name: "php".to_owned(),
+            version: "8.5.13".to_owned(),
+            ..Target::default()
+        };
+        let dep = Target {
+            kind: crate::recipe::Kind::Dep,
+            name: "zlib".to_owned(),
+            package: "zlib-ng-compat".to_owned(),
+            catalog: "zlib-ng".to_owned(),
+            version: "2.3.3".to_owned(),
+            line: "2.3".to_owned(),
+            ..Target::default()
+        };
+        let component = Target {
+            kind: crate::recipe::Kind::Component,
+            name: "zlib".to_owned(),
+            version: "8.5.13".to_owned(),
+            line: "1.3".to_owned(),
+            ..Target::default()
+        };
+        let order = vec![&component, &dep, &product];
+        let mut project = ProjectState::default();
+        project.deps.insert(
+            "zlib".to_owned(),
+            crate::state::DepState {
+                package: "zlib-ng-compat".to_owned(),
+                line: "2.3".to_owned(),
+                version: "2.3.2".to_owned(),
+                features: Vec::new(),
+            },
+        );
+        project.components.insert(
+            "zlib".to_owned(),
+            crate::state::ComponentState {
+                version: "8.5.13".to_owned(),
+                installed: true,
+                ..crate::state::ComponentState::default()
+            },
+        );
+        let items = patch_items(&order, &catalog, &project, "php", "8.5");
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["php", "zlib-ng-compat"]);
+        assert_eq!(items[1].line, "2.3");
+        assert_eq!(items[1].local, "2.3.3");
+        // 已装版本取依赖记录，不拿同名 bundled 组件的产品补丁。
+        assert_eq!(items[1].installed, "2.3.2");
     }
 }

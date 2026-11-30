@@ -54,9 +54,9 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | 安装树 | `.phprt/<产品>-<产品版本>` |
 | 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
 | 依赖库 | `{tree}/<产品 profile 的 runtime.lib_dir>`；PHP / nginx 当前是 `{tree}/lib/phprt` |
-| dep 前缀 | `{tree}/deps/<name>-<version>`；provider 用 `{tree}/deps/<provider>-<version>` |
-| 源码缓存 | `<root>/.phprt/downloads/<项名>/<URL 最后一段>`；provider 按 catalog source 分目录 |
-| 解压目录 | `.phprt/build/<目标名>/<源码目录名>`（默认，跟随 `local_internal_dir`）；provider 用 provider 名 |
+| dep 前缀 | `{tree}/deps/<包名>-<version>`；provider 用具体包名 |
+| 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
+| 解压目录 | `.phprt/build/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |
 | bundled standalone 组件源码 | `.phprt/build/<产品>/<产品源码目录名>/<source_path>` |
 | bundled standalone 组件构建目录 | `.phprt/build/<组件名>/<产品>-<产品版本>` |
 | external 组件源码 | 下载地址最后一段，解压到构建目录 |
@@ -98,7 +98,7 @@ host commands
 build order
    1. tool:autoconf@2.71        for xdebug
    2. tool:autoconf@2.72        for zlib
-   3. dep:zlib                  2.3.3  provider zlib-ng-compat  source zlib-ng
+   3. dep:zlib                  2.3.3  package zlib-ng-compat
    4. dep:openssl               3.5.9
    5. component:curl            (bundled static)
   ...
@@ -120,7 +120,7 @@ build order
   flag       --with-curl=...
 ```
 
-provider 节点的逻辑名不变，构建目录和前缀用 provider：
+provider 节点的槽名不变，构建目录和前缀用包名：
 
 ```text
 [3/27] dep:zlib 2.3.3
@@ -128,7 +128,7 @@ provider 节点的逻辑名不变，构建目录和前缀用 provider：
   sha256     f9c65aa9...
   unpack     .phprt/build/zlib-ng-compat/2.3.3
   prefix     .phprt/php-8.5.13/deps/zlib-ng-compat-2.3.3
-  line       zlib-ng-compat@2.3
+  line       2.3
   configure  ./configure
   configure  --zlib-compat
   configure  --prefix=...
@@ -162,9 +162,8 @@ provider 节点的逻辑名不变，构建目录和前缀用 provider：
 - dep 的 `configure` 包含未启用 feature 的 `disable` 参数（如 `--without-ssl`）。
 
 `build order` 里组件显示 `(source mode, line X)`；产品不显示版本，dep 显示线对应的
-补丁；provider dep 在补丁后追加 `provider <名字>  source <catalog 段>`。工具的 id
-已带 `@版本`，不再重复版本号。built 工具后面加 `for 消费者`；消费者覆盖全部非工具
-节点时写 `for all nodes`。
+补丁；包名和槽名不同时追加 `package <包名>`。工具的 id 已带 `@版本`，不再重复版本号。
+built 工具后面加 `for 消费者`；消费者覆盖全部非工具节点时写 `for all nodes`。
 
 需要版本线的节点还会多一行：
 
@@ -234,9 +233,8 @@ provider 节点的逻辑名不变，构建目录和前缀用 provider：
 
 `list` 和 `graph` 只有文本输出。
 
-provider dep 的节点多两个可选字段，普通节点不输出：`provider`（provider 名）和
-`catalog`（catalog source 段名）；`line` 是编码后的 `provider@line`，`unpack` /
-`prefix` 使用 provider 名。
+dep 节点有可选字段 `package`（具体包名）；`line` 是源码段的线，`unpack` / `prefix`
+使用包名。普通节点和槽名等于包名时不输出 `package`。
 
 `list` 不带参数：
 

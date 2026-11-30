@@ -42,7 +42,7 @@ feature、依赖转授、版本线、绑定），以及每个组件在这棵树�
 | --- | --- | --- |
 | tool | `.phprt/build/<名字>/<补丁>` | recipe 的 configure + make，装到 `.phprt/build/tools/<名字>-<补丁>` |
 | dep | `.phprt/build/<名字>/<补丁>` | recipe 的 configure + make |
-| provider dep | `.phprt/build/<provider>/<补丁>` | 同上；装到 `{tree}/deps/<provider>-<补丁>`，源码缓存仍按 catalog source |
+| provider dep | `.phprt/build/<包名>/<补丁>` | 同上；装到 `{tree}/deps/<包名>-<补丁>`，源码缓存在 `downloads/<包名>/` |
 | product | `.phprt/build/<产品>/<补丁>` | `./configure <全部参数>` + make |
 | bundled standalone 组件 | `.phprt/build/<名字>/<产品>-<产品版本>` | 从产品源码的 `source_path` 拷贝 → 组件 `prepare` → profile 的 steps |
 | external standalone 组件 | `.phprt/build/<名字>/<补丁>` | profile 的 steps |
@@ -116,8 +116,8 @@ state 里有 `build`（OCI 实例）时，上面这些命令在实例里执行�
 每个工作目录写 `.phprt-sig`，内容包含：
 
 - 节点 id、版本、源码 `url` / `sha256`、挂载策略；
-- provider dep 的 `provider` / `catalog` source 也进签名：同一份源码切 native / compat
-  构建时必须重编；
+- 包名和槽名不同时，`package=<包名>` 进签名；构建参数（包括 `--zlib-compat`）本来
+  就进命令签名，切提供者或改 compat 都会重编；
 - 本节点实际使用的工具：宿主写 `tool=NAME provider=host`，built 写
   `tool=NAME provider=store:<版本> sig=<tool-sig>`；
 - 构建环境：OCI 实例写 `build=oci:<digest>`，宿主不写这一行；实例名不进签名，
