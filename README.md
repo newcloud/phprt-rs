@@ -78,14 +78,24 @@ phprt install nginx@1.29
 当前可装 PHP 7.4 / 8.0 ~ 8.6、nginx 1.29 ~ 1.31 和 FrankenPHP 1.14；
 PHP 8.6 用 8.6.0 构建。nginx 不生成入口，直接用安装树里的二进制。
 
-FrankenPHP 要先自己装好带 embed 的 ZTS PHP，再指向那棵树；go 和 xcaddy 由
-phprt 按需准备（宿主满足版本时优先用宿主）：
+FrankenPHP 不单独编译 PHP，它链接一棵已经装好的 PHP 树；这棵树必须带 `embed`
+（`lib/libphp.so`）并且是 ZTS。上面默认装的 `phprt install php@8.5` 是 NTS + cli，
+不能直接用，已经装过的话按新目标重装一次（旧树改名备份）：
 
 ```bash
-phprt install php@8.5 --sapi 'cli,embed' --thread-safety 'zts'
+# 1. PHP 8.5 换成 embed + ZTS；全新项目可以去掉 --force
+phprt install php@8.5 --configure=--disable-zend-signals \
+  --sapi 'cli,embed' --thread-safety 'zts' --force
+
+# 2. 编译 FrankenPHP，并指向这棵 PHP 树；go / xcaddy 由 phprt 按需准备
 phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+
+# 3. 验证
+./.phprt/frankenphp-1.14.0/bin/frankenphp version
 ```
 
+`--configure=--disable-zend-signals` 是 FrankenPHP 文档推荐的 PHP 构建开关。
+`--php-path` 只接受已经装好的 PHP 树；没有 embed 或不是 ZTS 会被拒绝。
 见 [docs/FRANKENPHP.md](docs/FRANKENPHP.md)。
 
 PHP 7.4 ~ 8.6 和 nginx 1.29 ~ 1.31 默认都用 zlib-ng 的兼容构建替换上游 zlib：
