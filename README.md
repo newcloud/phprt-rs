@@ -20,19 +20,20 @@ phprt 是一个开源（MIT 许可证）的声明式源码构建与包管理工�
 
 ### 预编译包（Linux x86_64）
 
-需要 Ubuntu 20.04+（glibc 2.31+）。从 Release 下载、校验、解压，把包目录加进 PATH：
+需要 glibc 2.28 及以上（AlmaLinux 8 基线；Ubuntu 20.04、Debian 10、RHEL/CentOS 8
+及更新版本都满足）。
+
+打开 [Releases](https://github.com/newcloud/phprt-rs/releases/latest) 页面，下载
+`phprt-<版本>-x86_64-unknown-linux-gnu.tar.gz`，解压后把目录加进 PATH：
 
 ```bash
-V=0.1.0
-base=https://github.com/newcloud/phprt-rs/releases/download/v$V
-curl -LO $base/phprt-$V-x86_64-unknown-linux-gnu.tar.gz
-curl -LO $base/phprt-$V-x86_64-unknown-linux-gnu.tar.gz.sha256
-sha256sum -c phprt-$V-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf phprt-$V-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/phprt-$V-x86_64-unknown-linux-gnu:$PATH"
+tar -xzf phprt-0.1.1-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/phprt-0.1.1-x86_64-unknown-linux-gnu:$PATH"
 phprt --version
 phprt list php@8.5
 ```
+
+同页还有 `.sha256` 文件，需要校验时自行比对。
 
 phprt 自动使用包里的 `recipes/`，不需要 `--recipes`，也不需要复制 `phprt.toml`；
 `recipes/` 可写，在线更新会改其中的 `catalog.toml`。
