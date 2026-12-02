@@ -5,7 +5,7 @@ FROM ${RUST_IMAGE} AS toolchain
 
 FROM ${ALMA_IMAGE}
 RUN dnf install -y \
-      gcc gcc-c++ make cmake perl nasm binutils \
+      gcc gcc-c++ make cmake perl binutils \
       tar gzip git curl ca-certificates python3 \
  && dnf clean all
 COPY --from=toolchain /usr/local/rustup /usr/local/rustup
