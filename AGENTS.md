@@ -158,7 +158,8 @@ cargo fmt --all
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --workspace --release
-# `.github/workflows/ci.yml` 在每次 push / PR 跑这四条。
+# `.github/workflows/ci.yml` 已在 GitHub 上手动禁用（state=disabled_manually）；
+# 这四条在本地跑。重新启用前先想清楚是否值得每次 push 都跑一遍。
 
 cargo run -- audit php@8.5                        # 上游开关必须全部处置
 cargo run -- install php@8.5                      # 默认组件 + PHP
