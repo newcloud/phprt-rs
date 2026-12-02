@@ -22,8 +22,7 @@
 ]
 "8.5" = [
     { version = "8.5.12", url = "https://www.php.net/distributions/php-8.5.12.tar.xz", sha256 = "08bc2eba2a588654ade1357174aa646b761556c862dda0678345ee29ed481209" },
-    { version = "8.5.11", url = "https://www.php.net/distributions/php-8.5.11.tar.xz", sha256 = "d9be75c08e8c316f4c8f4194d8fbe1750a15f6a6d9d4e3fe72082abeeb800360" }
-,
+    { version = "8.5.11", url = "https://www.php.net/distributions/php-8.5.11.tar.xz", sha256 = "d9be75c08e8c316f4c8f4194d8fbe1750a15f6a6d9d4e3fe72082abeeb800360" },
     { version = "8.5.13", url = "https://www.php.net/distributions/php-8.5.13.tar.gz", sha256 = "3aeb20a7e667e197929747f76047409196f91f0172357439319cba344df8b3e1" }]
 # 8.6.0 于 2026-11-19 正式发布。
 "8.6" = [ { version = "8.6.0", url = "https://www.php.net/distributions/php-8.6.0.tar.gz", sha256 = "62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1" } ]
@@ -35,11 +34,12 @@
 [openssl]
 "1.1.1" = [ { version = "1.1.1w", url = "https://github.com/openssl/openssl/releases/download/OpenSSL_1_1_1w/openssl-1.1.1w.tar.gz", sha256 = "cf3098950cb4d853ad95c0841f1f9c6d3dc102dccfcacd521d93925208b76ac8" } ]
 "3.0" = [ { version = "3.0.17", url = "https://github.com/openssl/openssl/releases/download/openssl-3.0.17/openssl-3.0.17.tar.gz", sha256 = "dfdd77e4ea1b57ff3a6dbde6b0bdc3f31db5ac99e7fdd4eaf9e1fbb6ec2db8ce" }, { version = "3.0.22", url = "https://github.com/openssl/openssl/releases/download/openssl-3.0.22/openssl-3.0.22.tar.gz", sha256 = "67ebca7e50d17383028045486653492195b83db95f8558709701bb47b5c1ef81" } ]
-# 数组顺序故意不按版本排：默认选择取最大的 3.5.9。
+# 数组顺序故意不按版本排：默认选择取最大的 3.5.10。
 "3.5" = [
     { version = "3.5.6", url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.6/openssl-3.5.6.tar.gz", sha256 = "deae7c80cba99c4b4f940ecadb3c3338b13cb77418409238e57d7f31f2a3b736" },
     { version = "3.5.9", url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz", sha256 = "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a" },
     { version = "3.5.8", url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.8/openssl-3.5.8.tar.gz", sha256 = "a8f84a39918ec6415ce765d9b429d313ba97b8143169c172e734b9514464f5b2" },
+    { version = "3.5.10", url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz", sha256 = "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03" },
 ]
 "4.0" = [ { version = "4.0.0", url = "https://github.com/openssl/openssl/releases/download/openssl-4.0.0/openssl-4.0.0.tar.gz", sha256 = "c32cf49a959c4f345f9606982dd36e7d28f7c58b19c2e25d75624d2b3d2f79ac" }, { version = "4.0.3", url = "https://github.com/openssl/openssl/releases/download/openssl-4.0.3/openssl-4.0.3.tar.gz", sha256 = "325b5c806167c13b40b1ffeadfe0248197c00eccc4cf123ec1e28d2d2fd216d9" } ]
 
