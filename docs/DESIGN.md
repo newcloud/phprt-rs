@@ -421,6 +421,7 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 | [plan/DOMAIN-BUILD-SEPARATION.md](plan/DOMAIN-BUILD-SEPARATION.md) | 分层：通用层与领域层边界；§11 的 `domain` 段方案已落地（见 [DOMAIN.md](DOMAIN.md)），其余方向仍在讨论 |
 | [plan/FRANKENPHP-DEFERRED.md](plan/FRANKENPHP-DEFERRED.md) | FrankenPHP 的后续开发：Go 最低版本与官方预编译包、自动安装 xcaddy、Go proxy 配置、源码改从 catalog 取 |
 | [plan/PHPRT Spec DSL 与 Bundle 配置设计.md](<plan/PHPRT Spec DSL 与 Bundle 配置设计.md>) | 早期 Spec DSL 草案：`--spec` / `--dep-spec`、扩展版本 / feature / 依赖 Slot 语法、scheme export；未实现 |
+| [plan/PACKAGING.md](plan/PACKAGING.md) | Linux x86_64 发行包：扁平布局、exe 同级 recipes 定位、`scripts/package.sh`、AlmaLinux 8（glibc 2.28）基线、tag 触发发布 |
 
 ### 14.3 记录
 
