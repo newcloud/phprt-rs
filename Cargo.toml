@@ -37,7 +37,7 @@ zip = { version = "9.5", default-features = false, features = ["deflate-flate2",
 
 [package]
 name = "phprt"
-version = "0.1.0"
+version = "0.1.1"
 license = "MIT"
 edition = "2024"
 
@@ -56,3 +56,10 @@ serde_json.workspace = true
 sha2.workspace = true
 starlark.workspace = true
 toml.workspace = true
+
+[profile.release]
+opt-level = "z"
+strip = "symbols"
+lto = true
+codegen-units = 1
+panic = "abort"
