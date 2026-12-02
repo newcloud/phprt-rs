@@ -33,25 +33,6 @@ phprt --version
 phprt list php@8.5
 ```
 
-同页还有 `.sha256` 文件，需要校验时自行比对。
-
-phprt 自动使用包里的 `recipes/`，不需要 `--recipes`，也不需要复制 `phprt.toml`；
-`recipes/` 可写，在线更新会改其中的 `catalog.toml`。
-需要固定本机路径或代理时，在项目根写 `phprt.toml`（相对路径按项目根解析，
-本机差异可写 `phprt.local.toml`）：
-
-```toml
-download_dir = "downloads"            # 相对路径；空时用 .phprt/downloads
-enable_github_proxy_download = "enable"
-# proxy_urls = ["https://gh-proxy.com/"]
-# goproxy_enable = "enable"
-# goproxy = "https://goproxy.cn,direct"
-```
-
-各键的完整含义见 [docs/manual/USER.md](docs/manual/USER.md) 的「项目配置」。
-想改 recipes（换依赖线、加扩展、升补丁）看
-[docs/manual/RECIPES.md](docs/manual/RECIPES.md)。
-
 ### 从源码构建
 
 ```bash
