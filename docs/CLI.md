@@ -7,21 +7,41 @@ phprt [-c <配置>] [--recipes <目录>] [--root <目录>] [--global --prefix <�
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `-c` / `--config` | `<root>/phprt.toml` | 配置文件；显式指定的文件不存在时报错 |
+| `-c` / `--config` | `<root>/phprt.toml` + `<root>/phprt.local.toml` | 配置文件；指定后整体替换默认的两个配置文件，显式指定的文件不存在时报错 |
 | `--recipes` | `./recipes` | recipe 目录；`catalog.toml`、`bundles/` 也在这里。空或未指定时用 `phprt.toml` 的 `recipes`，再退回 `./recipes`；命令行优先 |
 | `--root` | `.` | 项目根目录；本地模式的工具目录默认 `<root>/.phprt` |
 | `--internal-dir` | 无 | 本地模式专用；覆盖 `local_internal_dir`，可绝对或相对 |
 | `--build-dir` | 无 | 覆盖 `local_build_dir`（本地）/ `global_build_dir`（全局）；可绝对或相对。本地默认 `<工具目录>/build`（即 `.phprt/build`），全局默认 `~/phprtbuild` |
 | `--backup-dir` | 无 | 覆盖 `local_backup_dir`（本地）/ `global_backup_dir`（全局）；可绝对或相对 |
-| `--download-dir` | 无 | 覆盖 `phprt.toml` 的 `download_dir`；两种模式都可用 |
-| `--parallel` | CPU 数 - 1 | 编译并发数（`make -j` / cmake 并行度）；覆盖 `phprt.toml` 的 `parallel`。所有子命令都接受。shell 里 export 的 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 不起作用 |
+| `--download-dir` | 无 | 覆盖配置文件里的 `download_dir`；两种模式都可用 |
+| `--parallel` | CPU 数 - 1 | 编译并发数（`make -j` / cmake 并行度）；覆盖配置文件里的 `parallel`。所有子命令都接受。shell 里 export 的 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 不起作用 |
 | `--global` | 关 | 全局模式：产品直接装到 `--prefix`，不生成项目安装树和入口 |
 | `--prefix` | 无 | 全局模式的安装目录；`--global` 时必填，如 `/usr/local/php` |
 
 ## 项目配置
 
-默认读 `<root>/phprt.toml`；用 `-c/--config` 指定其他文件（显式指定但不存在会报错）。
-文件不存在时全部用默认值：
+默认按顺序加载，后者覆盖前者，且只覆盖它写出的键：
+
+```text
+内置默认值
+    < <root>/phprt.toml        项目默认配置，随仓库提交
+    < <root>/phprt.local.toml  本机覆盖配置，进 .gitignore
+    < 命令行参数
+```
+
+`phprt.local.toml` 是可选的，通常只写本机不同的几项，例如：
+
+```toml
+# phprt.local.toml，不进 Git
+download_dir = "/data/downloads"
+local_build_dir = "/data/build"
+goproxy_enable = "enable"
+goproxy = "https://goproxy.cn,direct"
+```
+
+表（如 `[catalog]`）逐键合并，数组和标量整体替换。用 `-c/--config` 指定其他文件时
+整体替换上面两个文件，不自动叠加本地覆盖（显式指定但不存在会报错）。文件不存在时
+全部用默认值：
 
 ```toml
 # ---- 两种模式共用 ----
@@ -71,7 +91,8 @@ default_answer = "y"
 
 并发数不进构建签名：改配置、加 `--parallel`、换一台核数不同的机器，都不会触发重编。
 
-优先级：命令行参数 > `phprt.toml` > 默认值。对应关系：
+优先级：命令行参数 > `phprt.local.toml` > `phprt.toml` > 内置默认值；
+用 `-c` 时这两个文件换成指定的那一个。对应关系：
 `--recipes`/`recipes`、`--internal-dir`/`local_internal_dir`、`--build-dir`/`local_build_dir`、
 `--download-dir`/`download_dir`、`--backup-dir`/`local_backup_dir`、`--parallel`/`parallel`；
 全局模式对应 `--build-dir`/`global_build_dir`、`--backup-dir`/`global_backup_dir`。本地模式的相对路径按项目根解析；

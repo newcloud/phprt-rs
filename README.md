@@ -2,26 +2,19 @@
 
 **Declarative source builder for PHP, nginx and FrankenPHP.**
 
-phprt 用源码编译 PHP、nginx 和 FrankenPHP，并把依赖库、构建工具和扩展一起管起来。
-产品、组件和约束写在 recipe 里，依赖版本、构建顺序和编译参数由求解器决定；结果默认
-装在当前项目里，也可以全局安装。
+phprt 是一个开源（MIT 许可证）的声明式源码构建与包管理工具，面向 PHP、Nginx 和 FrankenPHP。它通过 recipes 统一管理软件产品、组件、依赖和构建工具链，自动解析兼容的版本与构建计划。支持原生环境和 OCI 容器构建、依赖隔离，以及项目本地或全局安装，让用户无需手动处理复杂的编译流程，即可轻松构建、管理和复现 PHP 运行环境。
+
 
 ## 特点
 
-- **声明式构建** — 产品、组件、依赖和构建工具都写在 recipe 里；`plan` 先算出依赖线、
-  补丁和构建顺序，`install` 再按顺序编译。
-- **组件管理** — 单独添加、移除 PHP 扩展、PECL 扩展和 nginx 模块；PHP 用 static /
-  shared，nginx 用 builtin / dynamic，还能开关组件自己的 feature。
-- **FrankenPHP 支持** — 不用手工拼 ZTS + embed 的 PHP：`--thread-safety zts --sapi
-  cli,embed` 就用同一套 recipe 编出需要的 PHP 树，再 `--php-path` 指给 FrankenPHP；
-  go / xcaddy 自动私有化安装，不依赖原系统。
-- **非系统运行库随安装树** — 依赖库的 `.so` 收进 `<安装树>/lib/phprt`，用 `$ORIGIN`
-  rpath 定位；glibc 等基础系统库仍由运行环境提供，不是完全隔离。
-- **版本锁定** — `--lock` 复用 state 里记录的产品补丁、组件/依赖版本，以及 phprt 构建
-  到 `.phprt/build/tools/` 的工具版本；`scheme --lock` 把产品补丁、组件和依赖版本导出成重建
-  命令。gcc 和宿主提供的工具不锁，换机器会重新探测。
-- **OCI 构建环境** — 用镜像里的 gcc / make 等工具编译，缺的构建命令按包名映射在实例
-  里自动安装；不需要 podman / docker / root。
+- **声明式构建** — 通过 recipe 声明产品、组件、依赖、版本约束和构建工具；由求解器自动确定依赖版本、构建顺序和编译配置，无需手动编排复杂的构建流程。
+- **统一的组件管理** — 将 PHP 扩展、PECL 扩展和 nginx 模块作为产品组件管理，支持添加、移除、版本选择、编译方式和 feature 配置。
+- **灵活的依赖管理** — 通过依赖槽（Dependency Slot）解耦上层组件与底层依赖的具体实现，可以替换 Provider、指定版本和启用依赖特性，而不必修改依赖方的构建配置。
+- **依赖隔离** — 将非系统运行库集中管理在安装树中，通过 `$ORIGIN` RPATH 定位动态库，避免依赖宿主机安装特定版本的 OpenSSL、curl、ICU 等运行库。
+- **多产品构建支持** — 不只面向 PHP，也支持 nginx 和 FrankenPHP；通过复用产品、组件和依赖的构建描述，管理不同产品之间的构建关系。
+- **原生与 OCI 构建** — 可以直接使用宿主机工具链构建，也可以在 OCI 镜像环境中使用独立的构建工具和依赖，减少对宿主机开发环境的要求。
+- **版本锁定与方案复现** — 记录产品、组件和依赖的版本及构建状态；通过 `scheme --lock` 导出精确版本的重建方案，方便在其他机器或项目中复现。
+- **项目本地与全局安装** — 默认将运行环境安装在当前项目中，也支持指定全局安装目录；不同项目可以拥有独立的产品版本和依赖环境。
 
 ## 安装 phprt
 
@@ -176,7 +169,9 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 
 ## 配置
 
-默认读 `<root>/phprt.toml`（`--root` 默认当前目录），`-c/--config` 可以指定别的文件。
+默认读 `<root>/phprt.toml`（`--root` 默认当前目录），再用同目录的 `phprt.local.toml`
+覆盖；后者已在 `.gitignore` 里，只写本机不同的键。`-c/--config` 指定别的文件时
+整体替换这两份。
 最常改的键：
 
 | 键 | 默认 | 说明 |

@@ -8,3 +8,6 @@
 /test.txt
 /.phprt-v2/
 /myphp-*
+
+# 本机配置覆盖，不进 Git
+/phprt.local.toml

@@ -55,7 +55,9 @@ phprt install php@7.4 --component swoole --offline
 
 ## 4. 候选 URL
 
-`<项目根>/phprt.toml` 控制 GitHub 镜像（同一个文件也配置 recipes 和工具目录）：
+`<项目根>/phprt.toml` 控制 GitHub 镜像（同一个文件也配置 recipes 和工具目录）；
+本机差异写到同目录的 `phprt.local.toml`（不进 Git），它只覆盖写出的键，加载顺序见
+[CLI.md](CLI.md) 的「项目配置」：
 
 ```toml
 # recipe 目录；空用 ./recipes
@@ -113,10 +115,11 @@ proxy_urls = [
   [ADD-RECIPE.md](ADD-RECIPE.md)。
 - `enable_github_proxy_download = "disable"` 时只请求原始地址，不追加镜像。
 - 镜像顺序：`PHPRT_GITHUB_MIRRORS`（空格分隔）非空时用它，空字符串关闭；否则用
-  `proxy_urls`；项目根的 `phprt.toml` 不存在时 `proxy_urls` 用内置 4 个镜像。
+  `proxy_urls`；项目根的 `phprt.toml` 和 `phprt.local.toml` 都不存在时 `proxy_urls` 用
+  内置 4 个镜像。
 - `enable_github_proxy_download` 只接受 `enable` / `disable`，写错直接报错。
-- Go 模块代理不走这里的下载器：`phprt.toml` 的 `goproxy_enable` / `goproxy` 只在
-  构建时注入子进程的 `GOPROXY`，见 [FRANKENPHP.md](FRANKENPHP.md) §2.2。
+- Go 模块代理不走这里的下载器：配置文件的 `goproxy_enable` / `goproxy` 只在构建时
+  注入子进程的 `GOPROXY`，见 [FRANKENPHP.md](FRANKENPHP.md) §2.2。
 - 站点并发按桶计算：GitHub 主站、codeload、raw、objects 和所有镜像共用一个 `github` 桶，
   避免直连失败后所有任务同时压到同一个镜像。
 

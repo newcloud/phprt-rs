@@ -455,15 +455,19 @@ fn run() -> Result<()> {
         buildenv::run_container_exec(instance, workdir, env, command)?;
     }
     let config_file = effective_config(&cli);
-    if cli
+    let explicit_config = cli
         .config
         .as_deref()
-        .is_some_and(|path| !path.as_os_str().is_empty())
-        && !config_file.is_file()
-    {
+        .is_some_and(|path| !path.as_os_str().is_empty());
+    if explicit_config && !config_file.is_file() {
         bail!("配置不存在: {}", config_file.display());
     }
-    let config = config::Config::load(&config_file)?;
+    // 显式 -c 整体替换；默认加载 phprt.toml 并叠加同目录的 phprt.local.toml。
+    let config = if explicit_config {
+        config::Config::load(&config_file)?
+    } else {
+        config::Config::load_project(&config_file)?
+    };
     match (cli.global, cli.prefix.as_deref()) {
         (true, None) => bail!("--global 需要 --prefix，例如 --prefix /usr/local/php"),
         (false, Some(_)) => bail!("--prefix 只能和 --global 一起用"),
@@ -2888,6 +2892,26 @@ mod tests {
             config::default_parallel()
         );
         assert!(effective_parallel(Some(0), &config).is_err());
+    }
+
+    #[test]
+    fn cli_values_still_override_layered_config() {
+        let dir = std::env::temp_dir().join(format!("phprt-cli-layered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(config::FILE_NAME), "parallel = 8\n").unwrap();
+        std::fs::write(dir.join(config::LOCAL_FILE_NAME), "parallel = 4\n").unwrap();
+
+        let config = config::Config::load_project(&dir.join(config::FILE_NAME)).unwrap();
+        assert_eq!(effective_parallel(Some(2), &config).unwrap(), 2);
+        assert_eq!(effective_parallel(None, &config).unwrap(), 4);
+        assert_eq!(
+            effective_download_dir(Some(Path::new("/cli/dl")), Some("/cfg/dl"), &dir, false)
+                .unwrap(),
+            Some(PathBuf::from("/cli/dl"))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -86,7 +86,8 @@ Go 的私有环境：
 - `GOROOT` 只在用 phprt 装的 Go 时指向安装前缀；宿主 Go 时这一项跳过，保留宿主值。
 - `GOMODCACHE` / `GOCACHE` / `GOPATH` 放在 `<build-dir>/` 下，`GOTOOLCHAIN=local`
   固定用解析到的那一版工具链。
-- `GOPROXY` 默认沿用宿主 go 的配置；要在构建时覆盖，在 `phprt.toml` 写：
+- `GOPROXY` 默认沿用宿主 go 的配置；要在构建时覆盖，在 `phprt.toml` 写（只在
+  本机生效可以写进 `phprt.local.toml`，见 [CLI.md](CLI.md) 的「项目配置」）：
 
 ```toml
 goproxy_enable = "enable"
@@ -383,8 +384,9 @@ PHP 后要显式 `--force`。
   `<build-dir>/tools/go-<版本>/`，`GOROOT` 指向那里。
 - `GOMODCACHE` / `GOCACHE` / `GOPATH` 放在 `<build-dir>/gomodcache`、`gocache`、
   `gopath`，跨 FrankenPHP 系列共享，不写进产品树；xcaddy 自己编译时也用同一份。
-- `GOPROXY` 由 `phprt.toml` 的 `goproxy_enable` / `goproxy` 决定；`disable` 时沿用
-  宿主 go 的配置。注入只发生在构建子进程，不改 `go env -w`，不进签名。
+- `GOPROXY` 由配置文件的 `goproxy_enable` / `goproxy` 决定（`phprt.toml` 或本机覆盖的
+  `phprt.local.toml`）；`disable` 时沿用宿主 go 的配置。注入只发生在构建子进程，
+  不改 `go env -w`，不进签名。
 - 第一次构建（`go install` 装 xcaddy，xcaddy 再拉 Caddy / FrankenPHP / mercure /
   vulcain / cbrotli）需要联网；之后用同一份 module cache，`--offline` 在缓存齐全
   时可以重编。`--offline` 只约束 phprt 自己的下载器，不阻止 `go` / `xcaddy`

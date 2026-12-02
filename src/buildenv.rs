@@ -559,7 +559,7 @@ pub fn maybe_forward(cli: &Cli, recipes: &Path) -> Result<bool> {
         internal: layout::internal_dir(&root),
         build: resolve_dir(&root, layout::build_dir_name()),
         backup: layout::backup_dir_name().map(|name| resolve_dir(&root, name)),
-        config: std::fs::canonicalize(effective_config_path(cli)).ok(),
+        config: explicit_config_path(cli).and_then(|path| std::fs::canonicalize(path).ok()),
     };
     let status = forward(&instance.id, &root, &paths)?;
     std::process::exit(status);
@@ -769,11 +769,13 @@ struct ForwardPaths {
     config: Option<PathBuf>,
 }
 
-fn effective_config_path(cli: &Cli) -> PathBuf {
-    match &cli.config {
-        Some(path) if !path.as_os_str().is_empty() => path.clone(),
-        _ => cli.root.join("phprt.toml"),
-    }
+/// 只有显式 `-c/--config` 才转发路径；默认配置由容器按 `--root` 自己读，
+/// 这样 `phprt.local.toml` 的本地覆盖在容器里同样生效。
+fn explicit_config_path(cli: &Cli) -> Option<PathBuf> {
+    cli.config
+        .as_deref()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf)
 }
 
 fn forward(instance: &str, root: &Path, paths: &ForwardPaths) -> Result<i32> {
@@ -913,8 +915,9 @@ fn mount_specs(cli: &Cli, recipes: &Path, root: &Path) -> Vec<MountSpec> {
     if let Some(name) = layout::backup_dir_name() {
         push(resolve_dir(root, name), false);
     }
-    let config = effective_config_path(cli);
-    if let Ok(config) = std::fs::canonicalize(&config) {
+    if let Some(config) = explicit_config_path(cli)
+        && let Ok(config) = std::fs::canonicalize(config)
+    {
         push(config, true);
     }
     mounts

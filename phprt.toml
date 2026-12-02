@@ -1,4 +1,6 @@
 # 项目配置，放在项目根（--root 指向的目录）。
+# 本机差异写同目录的 phprt.local.toml（不进 Git），它只覆盖写出的键；
+# 这里保持可移植的默认值。
 
 # ---------- 两种模式共用 ----------
 # recipe 目录。留空用 ./recipes；相对路径按项目根解析。
@@ -8,7 +10,7 @@ recipes = ""
 # 下载缓存目录，命令行 --download-dir 优先。
 # 留空时：本地用 local_internal_dir/downloads，全局用 ~/phprtdownloads。
 # 可绝对或相对（本地相对项目根，全局相对 $HOME）。
-download_dir = "/home/z/testphp/downloads"
+download_dir = ""
 
 # ---------- 本地模式（默认，不加 --global）----------
 # 下面三个只在本地模式使用，都相对项目根（--root）。
@@ -25,7 +27,7 @@ local_internal_dir = ""
 #   build/tools/src/autoconf/autoconf-2.72   # 工具源码，跨产品共享
 #   build/tools/autoconf-2.72                # 工具安装前缀，跨产品共享
 # 例：local_build_dir = "" => /www/blog/.phprt/build ; local_build_dir = "build" => /www/blog/build
-local_build_dir = "/home/z/testphp/build"
+local_build_dir = ""
 
 # 组件 ini 的备份目录；留空用 local_internal_dir/backup（即 .phprt/backup）。
 local_backup_dir = ""
@@ -49,7 +51,7 @@ global_backup_dir = ""
 # default_answer = "y"
 
 # GitHub 直连失败后是否改用镜像下载：enable / disable
-enable_github_proxy_download = "enable"
+enable_github_proxy_download = "disable"
 
 # 镜像前缀，按顺序尝试，只对 https://github.com/ 生效。
 proxy_urls = [
@@ -63,5 +65,4 @@ proxy_urls = [
 # disable（默认）沿用宿主 go 自己的配置。只影响构建，不写 go env。
 goproxy_enable = "disable"
 # enable 时必填，例如：
-# goproxy = "https://goproxy.cn,direct"
-goproxy = ""
+goproxy = "https://goproxy.cn,direct"

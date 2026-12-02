@@ -316,7 +316,7 @@ src/
 ├── version.rs    版本区间比较（tool / toolchain 共用）
 ├── layout.rs     源码 / 安装路径
 ├── sources.rs    下载清单
-└── config.rs     下载 / catalog 交互配置
+└── config.rs     配置加载（内置默认 / phprt.toml / phprt.local.toml）、下载与 catalog 交互配置
 
 crates/
 ├── buildimages/  OCI 镜像拉取 / 解包、用户级缓存、libcontainer 实例与 exec（BUILD-IMAGES.md）

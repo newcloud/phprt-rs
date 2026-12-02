@@ -8,6 +8,9 @@ use serde::Deserialize;
 /// 下载配置文件，和 catalog.toml 同级放在 recipe 目录下。
 pub const FILE_NAME: &str = "phprt.toml";
 
+/// 项目根下的本机覆盖配置；存在时叠加在 `phprt.toml` 上，不进 Git。
+pub const LOCAL_FILE_NAME: &str = "phprt.local.toml";
+
 /// 项目根下的 `phprt.toml`：recipe 目录、工具目录和下载配置。文件不存在时用内置默认值。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,30 +139,84 @@ impl Default for Config {
     }
 }
 
-impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        if !path.exists() {
-            let config = Self::default();
-            config.github_proxy()?;
-            config.goproxy()?;
-            config.catalog_default_answer()?;
-            return Ok(config);
+/// 读一个配置文件并单独校验。文件不存在时返回 None；未知字段、类型错误和 TOML
+/// 语法错误都带上这个文件的路径。
+fn read_config(path: &Path) -> Result<Option<(Config, toml::Value)>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
+    let value: toml::Value =
+        toml::from_str(&text).with_context(|| format!("{} 不是合法的配置", path.display()))?;
+    let config: Config = value
+        .clone()
+        .try_into()
+        .with_context(|| format!("{} 不是合法的配置", path.display()))?;
+    Ok(Some((config, value)))
+}
+
+/// 把 `overlay` 合并到 `base` 上：表逐键递归合并，数组和标量整体替换。
+fn merge_config(base: &mut toml::Value, overlay: toml::Value) {
+    match (base, overlay) {
+        (toml::Value::Table(base), toml::Value::Table(overlay)) => {
+            for (key, value) in overlay {
+                match base.get_mut(&key) {
+                    Some(slot) => merge_config(slot, value),
+                    None => {
+                        base.insert(key, value);
+                    }
+                }
+            }
         }
-        let text =
-            fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
-        let config: Self =
-            toml::from_str(&text).with_context(|| format!("{} 不是合法的配置", path.display()))?;
-        config.github_proxy()?;
-        config.goproxy()?;
-        config.local_internal_dir_name()?;
-        config.local_build_dir_value()?;
-        config.local_backup_dir_name()?;
-        config.download_dir_name()?;
-        config.global_build_dir_name()?;
-        config.global_backup_dir_name()?;
-        config.parallel()?;
-        config.catalog_default_answer()?;
+        (base, overlay) => *base = overlay,
+    }
+}
+
+impl Config {
+    /// 读单个配置文件；不存在时用内置默认值。`-c/--config` 用这个语义，不叠加本地覆盖。
+    pub fn load(path: &Path) -> Result<Self> {
+        let config = match read_config(path)? {
+            Some((config, _)) => config,
+            None => Self::default(),
+        };
+        config.validate()?;
         Ok(config)
+    }
+
+    /// 项目默认配置：`path`（`phprt.toml`）叠加同目录的 `phprt.local.toml`。
+    /// 两个文件都不存在时用内置默认值；本地文件只覆盖它写出的字段。
+    pub fn load_project(path: &Path) -> Result<Self> {
+        let local = path.with_file_name(LOCAL_FILE_NAME);
+        let mut merged = toml::Value::Table(toml::Table::new());
+        for file in [path, local.as_path()] {
+            if let Some((_, value)) = read_config(file)? {
+                merge_config(&mut merged, value);
+            }
+        }
+        let config: Self = merged.try_into().with_context(|| {
+            format!(
+                "{} 与 {} 合并后不是合法的配置",
+                path.display(),
+                local.display()
+            )
+        })?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// 对反序列化后的值做语义校验：开关取值、目录和并发数。
+    fn validate(&self) -> Result<()> {
+        self.github_proxy()?;
+        self.goproxy()?;
+        self.local_internal_dir_name()?;
+        self.local_build_dir_value()?;
+        self.local_backup_dir_name()?;
+        self.download_dir_name()?;
+        self.global_build_dir_name()?;
+        self.global_backup_dir_name()?;
+        self.parallel()?;
+        self.catalog_default_answer()?;
+        Ok(())
     }
 
     /// 配置里的 recipe 目录；没配置或为空时返回 None。
@@ -438,5 +495,142 @@ mod tests {
 
         let config: Config = toml::from_str("goproxy_enable = \"yes\"\n").unwrap();
         assert!(config.goproxy().is_err());
+    }
+
+    fn config_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("phprt-config-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_config(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn layered_defaults_when_both_files_are_missing() {
+        let dir = config_dir("layered-missing");
+        let config = Config::load_project(&dir.join(FILE_NAME)).unwrap();
+        assert!(config.github_proxy().unwrap().enabled);
+        assert_eq!(config.proxy_urls.len(), 4);
+        assert_eq!(config.parallel().unwrap(), default_parallel());
+        assert_eq!(config.goproxy().unwrap(), None);
+    }
+
+    #[test]
+    fn layered_reads_project_file_only() {
+        let dir = config_dir("layered-project");
+        write_config(
+            &dir,
+            FILE_NAME,
+            "parallel = 6\nlocal_internal_dir = 'data'\n",
+        );
+        let config = Config::load_project(&dir.join(FILE_NAME)).unwrap();
+        assert_eq!(config.parallel().unwrap(), 6);
+        assert_eq!(config.local_internal_dir_name().unwrap(), "data");
+    }
+
+    #[test]
+    fn layered_reads_local_file_only() {
+        let dir = config_dir("layered-local");
+        write_config(&dir, LOCAL_FILE_NAME, "download_dir = '/data/dl'\n");
+        let config = Config::load_project(&dir.join(FILE_NAME)).unwrap();
+        assert_eq!(
+            config.download_dir_name().unwrap().as_deref(),
+            Some("/data/dl")
+        );
+        assert_eq!(config.parallel().unwrap(), default_parallel());
+    }
+
+    #[test]
+    fn local_file_overrides_project_file() {
+        let dir = config_dir("layered-override");
+        write_config(&dir, FILE_NAME, "parallel = 6\n");
+        write_config(&dir, LOCAL_FILE_NAME, "parallel = 2\n");
+        let config = Config::load_project(&dir.join(FILE_NAME)).unwrap();
+        assert_eq!(config.parallel().unwrap(), 2);
+    }
+
+    #[test]
+    fn local_file_only_overrides_declared_keys() {
+        let dir = config_dir("layered-partial");
+        write_config(
+            &dir,
+            FILE_NAME,
+            "parallel = 6\nlocal_build_dir = '/p/build'\n",
+        );
+        write_config(&dir, LOCAL_FILE_NAME, "download_dir = '/data/dl'\n");
+        let config = Config::load_project(&dir.join(FILE_NAME)).unwrap();
+        assert_eq!(config.parallel().unwrap(), 6);
+        assert_eq!(
+            config.local_build_dir_value().unwrap().as_deref(),
+            Some("/p/build")
+        );
+        assert_eq!(
+            config.download_dir_name().unwrap().as_deref(),
+            Some("/data/dl")
+        );
+    }
+
+    #[test]
+    fn local_file_can_override_with_builtin_default() {
+        let dir = config_dir("layered-default-value");
+        write_config(
+            &dir,
+            FILE_NAME,
+            "goproxy_enable = 'enable'\ngoproxy = 'https://goproxy.cn,direct'\n\n\
+             [catalog]\nask_before_online_update = false\ndefault_answer = 'n'\n",
+        );
+        write_config(
+            &dir,
+            LOCAL_FILE_NAME,
+            "goproxy_enable = 'disable'\n\n[catalog]\ndefault_answer = 'y'\n",
+        );
+        let config = Config::load_project(&dir.join(FILE_NAME)).unwrap();
+        assert_eq!(config.goproxy().unwrap(), None);
+        // [catalog] 是表，逐键合并：没写的 ask_before_online_update 保留项目配置。
+        assert!(!config.catalog.ask_before_online_update);
+        assert!(config.catalog_default_answer().unwrap());
+    }
+
+    #[test]
+    fn invalid_config_file_names_itself() {
+        let dir = config_dir("layered-invalid");
+        write_config(&dir, FILE_NAME, "internal_dir = 'x'\n");
+        let err = Config::load_project(&dir.join(FILE_NAME))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(FILE_NAME), "{err}");
+
+        write_config(&dir, FILE_NAME, "parallel = 6\n");
+        write_config(&dir, LOCAL_FILE_NAME, "internal_dir = 'x'\n");
+        let err = Config::load_project(&dir.join(FILE_NAME))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(LOCAL_FILE_NAME), "{err}");
+
+        write_config(&dir, LOCAL_FILE_NAME, "parallel = 'x'\n");
+        let err = Config::load_project(&dir.join(FILE_NAME))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(LOCAL_FILE_NAME), "{err}");
+
+        write_config(&dir, LOCAL_FILE_NAME, "parallel = \n");
+        let err = Config::load_project(&dir.join(FILE_NAME))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(LOCAL_FILE_NAME), "{err}");
+    }
+
+    #[test]
+    fn explicit_config_is_not_merged_with_local_file() {
+        let dir = config_dir("layered-explicit");
+        write_config(&dir, FILE_NAME, "parallel = 6\n");
+        write_config(&dir, LOCAL_FILE_NAME, "parallel = 2\n");
+        let config = Config::load(&dir.join(FILE_NAME)).unwrap();
+        assert_eq!(config.parallel().unwrap(), 6);
     }
 }
