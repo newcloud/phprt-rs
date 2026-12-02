@@ -824,7 +824,9 @@ fn scheme_lock_round_trips_the_resolved_graph() {
     st["bindings"] = serde_json::json!({ "libmemcached": "1.1" });
     source.write_state(st);
 
-    let out = source.run(&["plan", "php@8.5"]);
+    // 和 `scheme --lock` 比较同一份锁定结果；不带 --lock 会取 catalog 当前补丁，
+    // state 里记录的是旧补丁时两边本来就不该相同。
+    let out = source.run(&["plan", "php@8.5", "--lock"]);
     assert!(
         out.status.success(),
         "{}",

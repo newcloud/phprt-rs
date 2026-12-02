@@ -43,7 +43,7 @@ phprt install nginx@1.29 --modules="http_ssl,http_v2"
 - 选择优先级是 `--modules` > `state.sections.modules` > bundle 的 `[modules] default`。
 - `--modules` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的
   选择。
-- 已装过再改模块选择时，按命令提示处理；需要覆盖已有安装树时加 `--force`。
+- 已装过再改模块选择时，按命令提示处理；需要覆盖已有安装树时加 `--reinstall`。
 
 ## 2. 第三方模块：`lua-nginx-module`
 

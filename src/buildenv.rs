@@ -251,7 +251,7 @@ pub fn handle_buildimages(cli: &Cli, command: &BuildimagesCmd, recipes: &Path) -
             if !project.installed_version.is_empty() && current != wanted && !force {
                 bail!(
                     "{}@{} 已经安装过；切换构建环境会让产物重编。\n  \
-                     确认要换请加 --force，或先用 phprt install {}@{} --force",
+                     确认要换请加 --force，或先用 phprt install {}@{} --reinstall",
                     product,
                     series,
                     product,
@@ -393,7 +393,8 @@ pub fn maybe_forward(cli: &Cli, recipes: &Path) -> Result<bool> {
                 instance,
                 instance_name,
                 download,
-                force,
+                reinstall,
+                reset,
                 ..
             } => {
                 let target = target.first().cloned().unwrap_or_default();
@@ -405,7 +406,7 @@ pub fn maybe_forward(cli: &Cli, recipes: &Path) -> Result<bool> {
                     download.offline,
                     false,
                     false,
-                    *force,
+                    *reinstall || *reset,
                 )
             }
             Cmd::Update {
@@ -505,7 +506,7 @@ pub fn maybe_forward(cli: &Cli, recipes: &Path) -> Result<bool> {
         {
             bail!(
                 "{}@{} 已经安装过；切换构建环境会让产物重编。\n  \
-                 确认要换请加 --force",
+                 确认要换请加 --reinstall",
                 product,
                 series
             );

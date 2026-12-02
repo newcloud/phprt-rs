@@ -408,7 +408,7 @@ cargo clippy --workspace --all-targets
 cargo run -- install php@8.5 --sapi="cli"
 ./myphp-8.5 -v
 cargo run -- plan php@8.5 --sapi="cli,fpm" --json
-cargo run -- install php@8.5 --sapi="cli,fpm" --force --offline
+cargo run -- install php@8.5 --sapi="cli,fpm" --reinstall --offline
 ./.phprt/php-8.5.12/sbin/php-fpm -v
 
 cargo run -- install nginx@1.29

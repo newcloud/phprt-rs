@@ -52,7 +52,7 @@ phprt install php@8.5
 - 其余 configure 选项用 `--configure` 透传，见 [§2](#2-configure-附加参数)。
 - 安装树是 `.phprt/php-8.5.13/`（具体补丁按 `php@8.5` 解析），选中 cli 时生成入口
   `myphp-8.5`。
-- PHP 已经装过、或要改 sapi / 线程模型时，用 `--force` 重建。
+- PHP 已经装过、或要改 sapi / 线程模型时，用 `--reinstall` 重建。
 - `install` / `update` / `plan` / `add` / `remove` 的通用语义见 [USER.md](USER.md)。
 
 PHP 的 sapi、线程模型这类常用配置有专用参数；其余 configure 选项不需要为每个选项
@@ -170,7 +170,7 @@ inputs  = recipe 构建参数 + 选中项 + 附加 configure 参数
 scheme  = 组件选择 + 版本绑定 + 段选择
 ```
 
-所以改 `--configure` 不会要求 `--force`，也不会备份整棵安装树，而是走增量重编：
+所以改 `--configure` 不会要求 `--reinstall`，也不会备份整棵安装树，而是走增量重编：
 
 ```text
 已装版本不变，构建参数有变化：按签名增量重编，不备份原安装树
@@ -291,7 +291,7 @@ phprt install php@8.5 \
   --configure=--disable-filter \
   --thread-safety 'zts' \
   --sapi 'cli,embed' \
-  --force
+  --reinstall
 ```
 
 装好后的树是 `.phprt/php-8.5.13/`（具体补丁按 `php@8.5` 解析）。
@@ -301,7 +301,7 @@ phprt install php@8.5 \
 - `--configure=--disable-zend-signals`：FrankenPHP 文档推荐。
 - `--configure=--disable-filter`：本次 PHP 组合带的开关；filter 不是 FrankenPHP
   必需项。
-- `--force`：PHP 已经装过、或要改 sapi / 线程模型时用它重建。
+- `--reinstall`：PHP 已经装过、或要改 sapi / 线程模型时用它重建。
 
 > PHP 8.6.0 上 `--disable-zend-signals` 和 `--enable-zend-max-execution-timers`
 > 同时打开编不过，见 [§2.6](#26-已知上游问题)；本流程只用前者。
@@ -510,7 +510,7 @@ runtime = runtime(
 - `{input:php_path}/lib` 用来找 `libphp.so`；
   `{input:php_path}/lib/phprt` 用来找 `php-config --libs` 带出的依赖。
 - PHP 树被删、搬家或重编到新版本后，FrankenPHP 需要重新链接；
-  重新执行 `install frankenphp@1.14 --php-path=<新路径> --force`。
+  重新执行 `install frankenphp@1.14 --php-path=<新路径> --reinstall`。
 
 `deploy_libs` 的 rpath 模板支持 `{input:NAME}`，和 [§3.3](#33---php-path-输入与校验)
 的输入是同一份值。
@@ -553,9 +553,9 @@ inputs  = recipe 构建参数 + 选中项 + 产品输入 + 附加 configure 参�
 scheme  = 组件选择 + 版本绑定 + 段选择
 ```
 
-所以改 `--php-path` 不会要求 `--force`，走增量重编；`marker` 记录的 inputs
+所以改 `--php-path` 不会要求 `--reinstall`，走增量重编；`marker` 记录的 inputs
 变化时按新签名重编。PHP 树的内容（换 PHP 补丁、重编扩展）不在签名里；用户重装
-PHP 后要显式 `--force`。
+PHP 后要显式 `--reinstall`。
 
 通用 state 字段见 [USER.md](USER.md)。
 
@@ -608,7 +608,7 @@ phprt install php@8.5 \
   --configure=--disable-filter \
   --thread-safety 'zts' \
   --sapi 'cli,embed' \
-  --force
+  --reinstall
 
 # 2. 再装 FrankenPHP，--php-path 指向上一步的 PHP 树
 phprt plan    frankenphp@1.14 --php-path=./.phprt/php-8.5.13

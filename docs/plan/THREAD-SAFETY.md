@@ -232,7 +232,7 @@ def target(ctx):
 | `thread_safety` | `"zts" \| "nts"` | 本次构建实际使用的线程安全模式 |
 
 - `add` / `remove` / `update` 时读取 state 的 `thread_safety`，与本次请求对比
-- 不一致时报错，要求用 `--force` 重装或修改 state
+- 不一致时报错，要求用 `--reinstall` 重装或修改 state
 
 ---
 

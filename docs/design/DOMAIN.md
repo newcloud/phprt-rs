@@ -69,7 +69,7 @@ flag 可重复，但同一条目只能出现一次。条目名和配置项名按
 ```
 
 参数在 `install`、`update`、`plan` 上接收；`add` / `remove` 沿用 state 里的选择。
-改选择用 `install --sapi`（已装版本需要 `--force`）。
+改选择用 `install --sapi`（已装版本需要 `--reinstall`）。
 
 ## 2. 三段来源
 
@@ -283,7 +283,7 @@ phprt install php@8.5 '...' --sapi 'cli,fpm=group:www-data,user:www-data' --thre
 - `scheme` / `scheme --lock` 都导出有效选择和附加 configure 参数。
 - marker 的 `scheme_cmd` 也记录选择。
 - 段选择或线程模型变化会改变方案指纹；已装版本按现有 install 语义提示
-  「已装方案与本次不同」，需要 `--force` 或删掉旧树重装，不会只改 state。
+  「已装方案与本次不同」，需要 `--reinstall` 或删掉旧树重装，不会只改 state。
 - 附加 configure 参数变化不改变方案指纹，按「构建参数有变化」增量重编。
 - 配置顺序、条目顺序不改变指纹。
 - 旧 state 的顶层 `targets` / `sapi` 键按 `sapi` 段读取，写回时只写 `sections`。
@@ -346,7 +346,7 @@ cargo run -- plan nginx@1.29                            # modules 默认全开
 cargo run -- plan nginx@1.29 --modules 'http_ssl'
 cargo run -- plan nginx@1.29 --sapi 'cli'               # 必须失败
 cargo run -- install php@8.5 --sapi 'fpm' --downloads --offline
-cargo run -- install php@8.5 --sapi 'cli,fpm' --force
+cargo run -- install php@8.5 --sapi 'cli,fpm' --reinstall
 ./.phprt/php-8.5.12/sbin/php-fpm -v
 cargo run -- scheme php@8.5
 ```

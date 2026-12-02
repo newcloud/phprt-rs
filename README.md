@@ -94,8 +94,8 @@ phprt install php@8.5 --sapi="cli,fpm"
 ./.phprt/php-8.5.13/sbin/php-fpm -v
 ```
 
-`--sapi` 会写进 state 的 `sections`，之后不用重复传；改目标或配置后重装需要 `--force`。见
-[docs/design/DOMAIN.md](docs/design/DOMAIN.md)。
+`--sapi` 会写进 state 的 `sections`，之后不用重复传；改目标或配置后重装用 `--reinstall`，
+要从 bundle 默认重新求解用 `--reset`。见 [docs/design/DOMAIN.md](docs/design/DOMAIN.md)。
 
 其余 PHP configure 选项用 `--configure` 追加（可重复）：
 
@@ -137,9 +137,9 @@ FrankenPHP 不单独编译 PHP，它链接一棵已经装好的 PHP 树；这棵
 （旧树改名备份）：
 
 ```bash
-# 1. PHP 8.6 换成 embed + ZTS；全新项目可以去掉 --force
+# 1. PHP 8.6 换成 embed + ZTS；全新项目可以去掉 --reinstall
 phprt install php@8.6 --configure=--disable-zend-signals \
-  --sapi 'cli,embed' --thread-safety 'zts' --force
+  --sapi 'cli,embed' --thread-safety 'zts' --reinstall
 
 # 2. 编译 FrankenPHP，并指向这棵 PHP 树；go / xcaddy 由 phprt 按需准备
 phprt install frankenphp@1.14 --php-path=./.phprt/php-8.6.0

@@ -281,6 +281,22 @@ impl ProjectState {
         Ok(())
     }
 
+    /// 丢掉已安装时保存的组件、版本选择和段配置，回到首次安装的求解状态。
+    ///
+    /// 保留产品补丁（`installed_version`）、产品输入和构建环境：这些不是
+    /// “按默认配置重来”要重置的内容。
+    pub fn reset_to_defaults(&mut self) {
+        self.active = false;
+        self.bindings.clear();
+        self.sections.clear();
+        self.legacy_targets.clear();
+        self.legacy_sapi.clear();
+        self.thread_safety.clear();
+        self.configure.clear();
+        self.components.clear();
+        self.deps.clear();
+    }
+
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = serde_json::to_string_pretty(self)?;
         write_atomic(path, text.as_bytes())
@@ -1045,6 +1061,50 @@ mod tests {
         assert_eq!(state.bindings["openssl"].line, "3.5");
         assert_eq!(state.bindings["swoole"].line, "6.2");
         assert!(!state.bindings.contains_key("libmemcached"));
+    }
+
+    #[test]
+    fn reset_to_defaults_drops_saved_choices_and_keeps_product_state() {
+        let mut state = ProjectState {
+            active: true,
+            product: "php".into(),
+            series: "8.5".into(),
+            installed_version: "8.5.13".into(),
+            ..ProjectState::default()
+        };
+        state.bindings.insert(
+            "zlib".into(),
+            crate::bind::SlotChoice::named("zlib-ng-compat", "2.3"),
+        );
+        state.sections.insert("sapi".into(), TargetSelection::new());
+        state.thread_safety = "zts".into();
+        state.configure = vec!["--with-foo".into()];
+        state
+            .components
+            .insert("xdebug".into(), ComponentState::default());
+        state.deps.insert(
+            "zlib".into(),
+            DepState {
+                package: "zlib-ng-compat".into(),
+                line: "2.3".into(),
+                version: "2.3.3".into(),
+                features: Vec::new(),
+            },
+        );
+        state.inputs.insert("php_path".into(), "/opt/php".into());
+
+        state.reset_to_defaults();
+
+        assert!(!state.active);
+        assert!(state.bindings.is_empty());
+        assert!(state.sections.is_empty());
+        assert!(state.thread_safety.is_empty());
+        assert!(state.configure.is_empty());
+        assert!(state.components.is_empty());
+        assert!(state.deps.is_empty());
+        // 产品补丁、产品输入和构建环境不是“按默认配置重来”要重置的内容。
+        assert_eq!(state.installed_version, "8.5.13");
+        assert_eq!(state.inputs["php_path"], "/opt/php");
     }
 
     #[test]

@@ -569,7 +569,7 @@ fn digest(text: &str) -> String {
     value.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// `install` 的现场判定。`--force` 只跳过这里的拒绝，不影响后面的下载和编译错误。
+/// `install` 的现场判定。`--reinstall` / `--reset` 只跳过这里的拒绝，不影响后面的下载和编译错误。
 pub fn decide(facts: &InstallFacts<'_>, force: bool) -> Result<Plan> {
     let InstallFacts {
         product,
@@ -625,7 +625,7 @@ pub fn decide(facts: &InstallFacts<'_>, force: bool) -> Result<Plan> {
                 bail!(
                     "{head}\n  \
                      用本次方案覆盖（旧树改名为 {tree}-backup-<日期> 保留）：\n    \
-                     {command} install {product}@{target}{sapi_args} --force\n  \
+                     {command} install {product}@{target}{sapi_args} --reinstall\n  \
                      旧树不要了（删掉后按本次方案全新安装）：\n    \
                      rm -rf {tree} && {command} install {product}@{target}{sapi_args}"
                 )
@@ -652,8 +652,8 @@ pub fn decide(facts: &InstallFacts<'_>, force: bool) -> Result<Plan> {
         "已存在旧版本 {product} {installed}（{installed_tree}），本次解析到 {target}\n  \
          要装 {target}，请显式写补丁号：\n    \
          {command} install {product}@{target}{sapi_args}\n  \
-         或者交给 --force：直接装 {target}，不动 {installed} 这个版本\n    \
-         {command} install {product}@{series}{sapi_args} --force"
+         或者按本次方案重装：直接装 {target}，不动 {installed} 这个版本\n    \
+         {command} install {product}@{series}{sapi_args} --reinstall"
     )
 }
 
@@ -768,7 +768,10 @@ mod tests {
             "{err}"
         );
         // 两条出路都是可直接复制的命令：覆盖（备份旧树）、删除重装。
-        assert!(err.contains("phprt install php@8.4.14 --force"), "{err}");
+        assert!(
+            err.contains("phprt install php@8.4.14 --reinstall"),
+            "{err}"
+        );
         assert!(
             err.contains("rm -rf .phprt/php-8.4.14 && phprt install php@8.4.14"),
             "{err}"
@@ -776,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn force_on_installed_patch_backs_up_then_installs() {
+    fn reinstall_on_installed_patch_backs_up_then_installs() {
         assert_eq!(
             decide(&facts(complete("abc"), "abc"), true).unwrap(),
             Plan::InstallAfterBackup

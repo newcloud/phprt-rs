@@ -23,6 +23,7 @@ pub enum Kind {
 /// 本次闭包里需要检查的一条主线。
 #[derive(Debug, Clone)]
 pub struct Item {
+    /// catalog 段名：提示、上游检查和写回都用它（provider 不是包名或槽名）。
     pub name: String,
     pub line: String,
     pub installed: String,

@@ -270,7 +270,7 @@ def link_opts(ctx):
 `-lssl` 会继续优先命中 `.so`，看起来构建成功、实际还是动态链接。这和 PHP 扩展从
 shared 切 static 时删旧 `.so` / ini 是同一件事；dep 目前缺这一步。
 
-删除只针对 dep 前缀，不碰产品树和 state。切换不需要 `--force`：选项变化会让
+删除只针对 dep 前缀，不碰产品树和 state。切换不需要 `--reinstall`：选项变化会让
 marker 的 `inputs` 不同，走已有的增量重建路径。
 
 ## 10. 已知边界与失败模式

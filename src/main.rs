@@ -157,9 +157,12 @@ enum Cmd {
         domain: DomainArgs,
         #[command(flatten)]
         download: DownloadArgs,
-        /// 已装的补丁先改名备份再全新安装；补丁不同时直接装目标补丁
-        #[arg(long)]
-        force: bool,
+        /// 按已安装的方案和版本线重装；旧安装树先改名备份
+        #[arg(long, conflicts_with = "reset")]
+        reinstall: bool,
+        /// 忽略已安装的组件和版本选择，按当前默认配置重新安装
+        #[arg(long, conflicts_with_all = ["reinstall", "lock"])]
+        reset: bool,
         /// 本次不备份 PHP 扩展的 ini
         #[arg(long = "no-backup-php-ext-ini")]
         no_backup_php_ext_ini: bool,
@@ -629,7 +632,16 @@ fn run_body(
     let gocache = config.gocache()?;
     // 只有 install 判定“已装/中断/该升级”，update 的语义就是跟到最新补丁。
     let install_cmd = matches!(&cli.cmd, Cmd::Install { .. });
-    let force = matches!(&cli.cmd, Cmd::Install { force: true, .. });
+    let reinstall = matches!(
+        &cli.cmd,
+        Cmd::Install {
+            reinstall: true,
+            ..
+        }
+    );
+    let reset = matches!(&cli.cmd, Cmd::Install { reset: true, .. });
+    // --reinstall / --reset 都要求覆盖已装树；--force 只在 add / remove / buildimages 里用。
+    let force = reinstall || reset;
     let backup = !match &cli.cmd {
         Cmd::Install {
             no_backup_php_ext_ini,
@@ -817,6 +829,11 @@ fn run_body(
     let state_file = state::state_path(&cli.root, &product_name, &series);
     let mut project = ProjectState::load(&state_file)?;
     project.check(&product_name, &series)?;
+    // 按当前默认配置重来：丢掉已装记录的组件、版本选择和段配置，保留产品补丁、
+    // 产品输入和构建环境。之后会和首次安装一样从 bundle 默认组件开始求解。
+    if reset {
+        project.reset_to_defaults();
+    }
 
     let update_cmd = matches!(&cli.cmd, Cmd::Update { .. });
     let lock = lock_requested(&cli.cmd);
@@ -1440,8 +1457,8 @@ fn run_body(
                 println!(
                     "{product_name} {version} 已安装（{tree_display}），方案与本次一致，没有改动"
                 );
-                println!("  要重装这个版本（旧树改名备份后全新安装）：");
-                println!("    {command} install {product_name}@{version}{sapi_scheme} --force");
+                println!("  要按现在这套重装（旧树改名备份后全新安装）：");
+                println!("    {command} install {product_name}@{version}{sapi_scheme} --reinstall");
                 return Ok(RunOutcome::Done);
             }
             // install 的绑定提示放在判定之后：拒绝时不该先刷“注意”。
@@ -1464,7 +1481,7 @@ fn run_body(
                 return Ok(RunOutcome::Done);
             }
 
-            // 下载、解压都成功了才动现场：--force 重装时把旧树改名备份，
+            // 下载、解压都成功了才动现场：--reinstall / --reset 重装时把旧树改名备份，
             // 中途失败不会让原来的安装不可用。
             if plan == marker::Plan::InstallAfterBackup {
                 let from = marker::tree_path(&cli.root, &product_name, &version);
@@ -2760,7 +2777,6 @@ fn patch_items(
         if target.kind == Kind::Tool {
             continue;
         }
-        let package = target.build_key();
         let section = target.catalog_key();
         let Some(lines) = catalog.lines(section) else {
             continue;
@@ -2797,7 +2813,7 @@ fn patch_items(
             Kind::Tool => String::new(),
         };
         items.push(patch_check::Item {
-            name: package.to_owned(),
+            name: section.to_owned(),
             line,
             installed,
             local: artifact.version.clone(),
@@ -3391,7 +3407,8 @@ mod tests {
     }
 
     #[test]
-    fn patch_items_check_the_provider_package() {
+    fn patch_items_check_the_provider_catalog_section() {
+        // 主线补丁检查是 catalog 级操作：提示、检查和写回都用段名，不写包名或槽名。
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
         let catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
         let product = Target {
@@ -3437,7 +3454,7 @@ mod tests {
         );
         let items = patch_items(&order, &catalog, &project, "php", "8.5");
         let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
-        assert_eq!(names, ["php", "zlib-ng-compat"]);
+        assert_eq!(names, ["php", "zlib-ng"]);
         assert_eq!(items[1].line, "2.3");
         assert_eq!(items[1].local, "2.3.3");
         // 已装版本取依赖记录，不拿同名 bundled 组件的产品补丁。

@@ -69,8 +69,9 @@ phprt install php@8.5 --dep zlib=1.3                    # 省略包名 = 默认�
 
 PHP 7.4–8.6、nginx 1.29–1.31 的 bundle 默认写 `zlib = "zlib-ng-compat@2.3"`。
 
-已安装项目切换提供者会改变方案绑定（命令行多了 `--dep`），`install` 会要求 `--force`；
-旧树改名备份后按新方案重装。`update` 保持 state 里的线和包，不会自己换提供者。
+已安装项目切换提供者会改变方案绑定（命令行多了 `--dep`），`install` 会要求
+`--reinstall` 或 `--reset`；旧树改名备份后按新方案重装。`update` 保持 state 里的线和包，
+不会自己换提供者。
 
 ## 4. 解析
 
@@ -144,9 +145,11 @@ v3 state 读取时自动迁移：`line` 里的 `zlib-ng-compat@2.3` 拆成
 
 ## 8. 主线补丁检查
 
-补丁检查按源码段查 catalog：`dep:zlib` 用段 `zlib-ng` 和线 `2.3`，提示里用已装的包名
-`zlib-ng-compat`；`update` / `install` 会检查 zlib-ng 的上游补丁。上游 zlib 项目用段和
-包都是 `zlib`、线 `1.3`。同一个名字同时是 bundled 组件和依赖槽时只检查一次，dep 节点优先。
+补丁检查是 catalog 级操作：`dep:zlib` 的提示、检查和写回都用源码段 `zlib-ng` 和线
+`2.3`；包名 `zlib-ng-compat` 只出现在 plan / state / 安装前缀，槽 `zlib` 只出现在
+bundle、`needs`、`--dep` 和 state `deps` 的 key。`update` / `install` 会检查 zlib-ng
+的上游补丁。上游 zlib 项目用段和包都是 `zlib`、线 `1.3`。同一个名字同时是 bundled
+组件和依赖槽时只检查一次，dep 节点优先。
 
 ## 9. 验收
 

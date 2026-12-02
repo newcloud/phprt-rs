@@ -217,11 +217,11 @@ libjpeg-turbo 源码，迁移不改变实际产物。
 - 构建目录、安装前缀和构建签名按包名，改名后会从 `deps/jpeg-3.1.4.1` 变成
   `deps/libjpeg-turbo-3.1.4.1`；`Target.package != name` 会进入构建签名。
 - 已装标记里有 `inputs` 的项目会走 `Plan::Rebuild`，按新签名增量重编，不需要
-  `--force`；标记里没有 `inputs` 的旧树无法判断，会落回 `UpToDate`，需要
-  `--force` 重装一次。
+  `--reinstall`；标记里没有 `inputs` 的旧树无法判断，会落回 `UpToDate`，需要
+  `--reinstall` 重装一次。
 - 显式 `state.bindings` 迁移后，方案指纹里的 binding 会从 `3.1` 变成
   `libjpeg-turbo@3.1`（包名等于槽名时省略包名），这类项目会提示方案不同，
-  按提示 `--force` 重装。
+  按提示 `--reinstall` 重装。
 - 旧 `deps/jpeg-*` 目录不会自动删除；按现有规则保留，确认无用后手工清理。
 
 ## 4. 改动清单
@@ -304,7 +304,7 @@ state 与文档：
 | `PRODUCT_DEP_LINES` 仍按同名包校验 | 改成按槽校验，allowed 线取同名包线与 provider 线的并集 |
 | 打开 JPEG7/JPEG8 破坏 v6b ABI | 不打开，不加 feature；验收检查 SONAME |
 | 旧 state 仍记 `package: jpeg` | `ProjectState::load` 一次性改名；加单元测试 |
-| 旧安装树前缀/签名变化 | 有 `inputs` 的标记走增量重编；没有的按提示 `--force`；旧 `deps/jpeg-*` 手工清理 |
+| 旧安装树前缀/签名变化 | 有 `inputs` 的标记走增量重编；没有的按提示 `--reinstall`；旧 `deps/jpeg-*` 手工清理 |
 | catalog 更新找不到脚本 | upstream 脚本与 catalog 段一起改名，靠 `phprt-upstream` 自检 |
 | 误把 `libjpeg-turbo` 写在 bundle key 或顶层 | 由 provider 槽校验报错；文档写清楚 |
 

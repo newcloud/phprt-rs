@@ -78,7 +78,7 @@ phprt --global --prefix /usr/local/php scheme php@8.5
 | 下载缓存 | 默认 `~/phprtdownloads`，`download_dir` 或 `--download-dir` 可改 |
 | ini 备份 | 默认 `~/phprtbackup`，`--backup-dir` 或 `global_backup_dir` 可改 |
 
-重复安装、`--force`、add/remove 的判定和本地一致；`--force` 会把 `<prefix>` 改名成 `<prefix>-backup-<日期>`，提示里会给出实际路径。
+重复安装、`--reinstall` / `--reset`、add/remove 的判定和本地一致；重装会把 `<prefix>` 改名成 `<prefix>-backup-<日期>`，提示里会给出实际路径。
 
 <a id="targets"></a>
 ### 1.3 目标
@@ -227,7 +227,7 @@ default_answer = "y"
 | `list <产品>@<系列> [--installed\|--pending]` | 列出该产品的组件及状态 | 否 | 否 |
 | `graph <产品>@<系列>` | 按当前方案打印依赖边，只包含本次构建闭包内的节点 | 否 | 否 |
 | `plan <产品>@<系列> [目标] [--json] [--lock]` | 求解并输出构建计划 | 否 | 否 |
-| `install <产品>@<系列\|补丁> [--force] [--lock] [--downloads]` | 下载、解压、编译并安装；只接受一个产品 | 默认是，`--downloads` 否 | 否 |
+| `install <产品>@<系列\|补丁> [--reinstall\|--reset] [--lock] [--downloads]` | 下载、解压、编译并安装；只接受一个产品 | 默认是，`--downloads` 否 | 否 |
 | `install <产品>@<系列> '组件列表' [目标]` | 用给定列表定义方案并构建（迁移 / 重建） | 是 | 替换 |
 | `update <产品>@<系列> [--downloads]` | 保持方案和版本线，在该产品线上重新解析补丁并构建 | 默认是，`--downloads` 否 | 否 |
 | `scheme <产品>@<系列> [--lock]` | 打印一条可复制执行的重建命令；`--lock` 附精确补丁 | 否 | 否 |
@@ -468,7 +468,7 @@ phprt audit nginx@1.29
 
 这次会下载或编译时，先询问是否检查上游主线补丁；`y` 只更新本次闭包用到的组件主线，写回 `recipes/catalog.toml` 后重新算方案。下面的判定矩阵和「catalog 里的目标补丁」都指检查后的结果；`n`、`--offline`、`--lock` 或非交互环境用本地 catalog。完整规则见本手册 §catalog 更新。
 
-state 里有 `build`（OCI 实例）时，整条命令转发进实例执行：判定矩阵、签名和 state 规则不变，只多一条“已安装时切换镜像要 `--force`”。流程和签名见 [OCI.md](OCI.md)。
+state 里有 `build`（OCI 实例）时，整条命令转发进实例执行：判定矩阵、签名和 state 规则不变，只多一条“已安装时切换镜像要 `--reinstall`”。流程和签名见 [OCI.md](OCI.md)。
 
 <a id="install-matrix"></a>
 #### 4.2.1 判定矩阵
@@ -479,11 +479,11 @@ state 里有 `build`（OCI 实例）时，整条命令转发进实例执行：�
 | 已装 8.5.12、完整，catalog 已升到 8.5.13 | `install php@8.5` | 仍按 8.5.12 解析；已装且方案一致时幂等成功（见 4.2.2） |
 | 已装 8.5.12、完整，依赖补丁已前进 | `install php@8.5` | **拒绝**：提示“本次解析出的版本与已装不同，没有改动任何文件” |
 | 已装 8.5.12、完整 | `update php@8.5` | 解析到 8.5.13 并构建，成功后 state 记录 8.5.13 |
-| 已装 8.5.12、完整 | `install php@8.5.12` | 方案一致时幂等成功；不一致时**拒绝**并给出 `--force` 和删掉重装两条命令 |
+| 已装 8.5.12、完整 | `install php@8.5.12` | 方案一致时幂等成功；不一致时**拒绝**并给出 `--reinstall` 和删掉重装两条命令 |
 | 已装 8.5.12、完整，recipe 的构建参数改了 | `install php@8.5` | **不拒绝**：提示构建参数有变化，保留安装树按签名增量重编 |
-| 已装 8.5.12、完整 | `install php@8.5.12 --sapi 'cli' --force` | 下载、解压成功后旧树改名 `<产品>-<补丁>-backup-<日期>`，再全新安装 |
-| 已装 8.5.12、完整，本次 `--sapi` 不同 | `install php@8.5 --sapi='cli,fpm'` | **拒绝**：已装方案与本次不同，提示 `--force` 或删掉重装 |
-| 已装 8.5.12、完整，只调整段条目配置或顺序 | `install php@8.5 --sapi='fpm=group:www-data,user:www-data,cli'` | 顺序不同不影响身份；配置值不同则拒绝并提示 `--force` |
+| 已装 8.5.12、完整 | `install php@8.5.12 --sapi 'cli' --reinstall` | 下载、解压成功后旧树改名 `<产品>-<补丁>-backup-<日期>`，再全新安装 |
+| 已装 8.5.12、完整，本次 `--sapi` 不同 | `install php@8.5 --sapi='cli,fpm'` | **拒绝**：已装方案与本次不同，提示 `--reinstall` 或删掉重装 |
+| 已装 8.5.12、完整，只调整段条目配置或顺序 | `install php@8.5 --sapi='fpm=group:www-data,user:www-data,cli'` | 顺序不同不影响身份；配置值不同则拒绝并提示 `--reinstall` |
 | 已装 8.5.12（无完成标记） | 任意 | 视为中断，继续安装 |
 | 已装 8.5.12、完整 | `install php@8.5.13` | 升级：构建新树 → 成功后才写 state |
 | 已装 8.5.13 | `install php@8.5.12` | 降级：重新走流水线，签名一致的节点跳过编译 |
@@ -500,8 +500,8 @@ state 里有 `build`（OCI 实例）时，整条命令转发进实例执行：�
 ```text
 $ phprt install php@8.4.14
 php 8.4.14 已安装（.phprt/php-8.4.14），方案与本次一致，没有改动
-  要重装这个版本（旧树改名备份后全新安装）：
-    phprt install php@8.4.14 --sapi 'cli' --force
+  要按现在这套重装（旧树改名备份后全新安装）：
+    phprt install php@8.4.14 --sapi 'cli' --reinstall
 ```
 
 方案相同、只有解析出的版本不同（catalog 的依赖补丁已经前进）时拒绝：
@@ -510,7 +510,7 @@ php 8.4.14 已安装（.phprt/php-8.4.14），方案与本次一致，没有改�
 $ phprt install php@8.4            # 已装 8.4.12，catalog 的依赖补丁已前进
 error: php 8.4.12 已安装（.phprt/php-8.4.12），本次解析出的版本与已装不同，没有改动任何文件
   用本次方案覆盖（旧树改名为 .phprt/php-8.4.12-backup-<日期> 保留）：
-    phprt install php@8.4.12 --force
+    phprt install php@8.4.12 --reinstall
   旧树不要了（删掉后按本次方案全新安装）：
     rm -rf .phprt/php-8.4.12 && phprt install php@8.4.12
 ```
@@ -523,7 +523,7 @@ error: php 8.4.14 已安装（.phprt/php-8.4.14），已装方案与本次不同
   已装方案: phprt install php@8.4 'swoole=mode:shared' --sapi 'cli'
   本次方案: phprt install php@8.4 'swoole=mode:shared,xdebug=mode:shared' --sapi 'cli'
   用本次方案覆盖（旧树改名为 .phprt/php-8.4.14-backup-<日期> 保留）：
-    phprt install php@8.4.14 --sapi 'cli' --force
+    phprt install php@8.4.14 --sapi 'cli' --reinstall
   旧树不要了（删掉后按本次方案全新安装）：
     rm -rf .phprt/php-8.4.14 && phprt install php@8.4.14 --sapi 'cli'
 ```
@@ -539,7 +539,7 @@ $ phprt install php@8.5
 
 `install --component` / `--dep` / `--disable-default-component` 与普通 `install` 走同一套判定，方案不同同样会先停下并打印两份方案。
 
-`--force` 的改名发生在下载和解压成功之后，中途失败不会让原来的安装不可用；备份目录不自动清理。
+`--reinstall` / `--reset` 的改名发生在下载和解压成功之后，中途失败不会让原来的安装不可用；备份目录不自动清理。
 
 完成标记是 `.phprt/<产品>-<补丁>/.phprt-installed`，最后一步原子写入，所以“目录在、标记不在”说明上次没装完；标记内容和写入时机见本手册 §编译与安装，与 state 的关系见本手册 §状态文件。
 
@@ -572,7 +572,7 @@ CLI --php-path > state.inputs.php_path（必填缺失报错）
 - 条目的 `artifacts` / `verify` / `entry` / `post_install` 只在选中时生效；
 - `requires` 不满足时报错，不自动补。
 
-`install` 判定重复安装时比较方案指纹；段选择或线程模型变化会被视为“已装方案与本次不同”，需要 `--force` 或删掉旧树重装；附加 configure 参数变化按 `inputs` 差异增量重编。条目名和配置名按字典序规范化，列表值保留元素顺序，所以下面两条构建身份相同：
+`install` 判定重复安装时比较方案指纹；段选择或线程模型变化会被视为“已装方案与本次不同”，需要 `--reinstall` 或删掉旧树重装；附加 configure 参数变化按 `inputs` 差异增量重编。条目名和配置名按字典序规范化，列表值保留元素顺序，所以下面两条构建身份相同：
 
 ```bash
 phprt install php@8.5 --sapi='cli,fpm=user:www-data,group:www-data'
@@ -675,7 +675,7 @@ gd（static）需要和 php 一起重新 configure/make（约 3 分钟），并�
 ```
 
 - 只提示，不代做备份，不提供 `--backup`；
-- 同一提示适用于所有会重编已装版本的操作：`add 'xxx=mode:static'`、`install <补丁> --force`；
+- 同一提示适用于所有会重编已装版本的操作：`add 'xxx=mode:static'`、`install <补丁> --reinstall`；
 - 动态删除（只删 ini 和 `.so`）不提示备份。
 
 <a id="remove-output-example"></a>
@@ -753,14 +753,26 @@ phprt install php@8.5 'curl=mode:static,swoole=mode:shared,xdebug=mode:shared' -
 - `scheme` 只打印一条命令，不提供差异或展开开关。
 
 <a id="force-boundary"></a>
-### 4.7 `--force` 的边界
+### 4.7 `--reinstall` / `--reset` 的边界
 
-- 只跳过一致性检查、覆盖确认、重复安装限制；
-- `install --force` 在“目标补丁已经装过”时，等下载和解压成功后把现有树改名 `<产品>-<补丁>-backup-<日期>`（重名加 `-2`），再全新安装；补丁不同时不改名；
-- 段选择或条目配置与已装方案不同时，同样要 `--force` 才能重建；
-- 不忽略下载失败、编译错误、校验失败；
+- `install --reinstall`：保持已安装的方案和版本线，在“目标补丁已经装过”时等下载和解压成功后把现有树改名 `<产品>-<补丁>-backup-<日期>`（重名加 `-2`），再全新安装；补丁不同时不改名；
+- `install --reset`：忽略已安装的组件、版本线和段配置，按当前 bundle 默认值和命令行参数重新求解，再按同样规则备份安装；
+- 段选择或条目配置与已装方案不同时，同样要 `--reinstall` 或 `--reset` 才能重建；
+- 两者都不忽略下载失败、编译错误、校验失败；
 - 不替代 ini 备份（备份仍需 `--no-backup-php-ext-ini` 才跳过）；
-- 非 TTY 下所有需要确认的操作都必须靠它放行。
+- `add` / `remove` / `buildimages` 的 `--force` 只跳过一致性和覆盖确认，不改安装方案；非 TTY 下这些命令需要确认的操作仍靠 `--force` 放行。
+
+```bash
+# 保持已安装的方案和版本线，重装一遍
+phprt install nginx@1.31 --reinstall
+
+# 忽略已安装的组件和版本线，按当前 bundle 默认 + 命令行参数重新求解
+phprt install nginx@1.31 --reset
+```
+
+`--reset` 会丢掉通过 `add` 加进来的组件、之前的 `--sapi` / `--modules` / `--configure`
+选择，以及安装时记录的依赖版本线；产品补丁、`--php-path` 输入和构建环境保留。旧安装树
+仍按上面的规则改名备份。
 
 <a id="flow-maintainer"></a>
 ### 4.8 维护者备注
@@ -771,8 +783,9 @@ phprt install php@8.5 'curl=mode:static,swoole=mode:shared,xdebug=mode:shared' -
 
 ```bash
 phprt install php@8.5.12 --sapi 'cli'  # 第二次：拒绝
-phprt install php@8.5.12 --sapi 'cli' --force   # 允许重装
-phprt install php@8.5 --sapi 'cli,fpm' # 段选择变了：拒绝并提示 --force
+phprt install php@8.5.12 --sapi 'cli' --reinstall   # 按现在这套重装
+phprt install php@8.5.12 --sapi 'cli' --reset       # 忽略旧方案，按默认配置重装
+phprt install php@8.5 --sapi 'cli,fpm' # 段选择变了：拒绝并提示 --reinstall
 phprt install php@8.5                     # catalog 更新后：拒绝并提示 update
 
 phprt add php@8.5 gd                      # 拒绝：内置扩展必须写 mode
@@ -1096,8 +1109,8 @@ artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
   默认值，所以首装后立刻重跑同一条 `install` 会判定为一致。
 - 默认只写系列时，产品补丁就是 `installed_version`，所以会命中上面的拒绝；
   要换补丁用 `update` 或显式写补丁号。
-- `install --force` 在下载、解压成功后把已装的树改名 `<产品>-<补丁>-backup-<日期>`，
-  再全新安装；备份目录不是安装树，`list` 不会把它当成产品。
+- `install --reinstall` / `install --reset` 在下载、解压成功后把已装的树改名
+  `<产品>-<补丁>-backup-<日期>`，再全新安装；备份目录不是安装树，`list` 不会把它当成产品。
 - `remove` 按标记里的记录删 ini 和产物，删完把标记里的组件和方案指纹一起改掉；
   静态组件走重编，标记由构建重新写。
 - 标记不写进 state，也不参与 `list`。
@@ -2107,7 +2120,7 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 “再接原有 PATH”只发生在执行时；宿主的 `CFLAGS` / `CXXFLAGS` 也在执行时前置到工具
 生成的值前面，保证 toolchain 档位参数最后生效。宿主 `PATH` / `CPPFLAGS` / `LDFLAGS` /
 `CFLAGS` / `CXXFLAGS` 不参与签名，所以换 shell、上 CI、`.bashrc` 里多一条路径都不会让
-整棵树重编；反过来，改了这些值也不会自动触发重编，要重编用 `install --force` 或删
+整棵树重编；反过来，改了这些值也不会自动触发重编，要重编用 `install --reinstall` 或删
 `.phprt/build`。
 
 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 同样只用于执行，不进签名。并行度只有一个

@@ -115,6 +115,8 @@ configure 参数变了 → PHP 整个重编。`shared` → standalone → 只多
 | `plan` / `graph` | 只读解析，不写 state |
 | `scheme` | 导出已保存方案；`--lock` 附精确补丁（走两遍解析） |
 | `--lock` | 把闭包内、state 有记录的节点锁到实际补丁；缺旧补丁报错不回落 |
-| `--force` | 跳过重复安装 / 中断判定和重编确认 |
+| `--reinstall` | 按已安装的方案和版本线重装，旧安装树先备份 |
+| `--reset` | 忽略已安装的组件和版本选择，按当前默认配置重新安装 |
+| `--force` | `add` / `remove` / `buildimages` 跳过覆盖确认和重编确认 |
 | `--downloads` / `--offline` | 只下载到缓存 / 只用缓存不联网 |
 | `buildimages` | 管理构建镜像和实例：`add` / `list` / `use` / `rm` / `rm-instance`；不参与版本解析 |

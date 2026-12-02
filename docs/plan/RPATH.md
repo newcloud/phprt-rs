@@ -178,9 +178,9 @@ cargo run -- install php@8.5
 ./.phprt/php-8.5.12/bin/php -v
 readelf -d .phprt/php-8.5.12/bin/php | grep -E 'RPATH|RUNPATH'
 
-# 切到 patchelf 后端重装同版本（--force），结果与上一致
+# 切到 patchelf 后端重装同版本（--reinstall），结果与上一致
 # phprt.toml: rpath_backend = "patchelf"
-cargo run -- install php@8.5 --force
+cargo run -- install php@8.5 --reinstall
 
 # patchelf 后端但命令未安装 → 报第 7 节的 dnf 提示
 ```

@@ -9,6 +9,7 @@
 | 用户项目里的 agent | [agents/README.md](agents/README.md) | 改 recipes 的硬规则、任务路由、执行步骤、验收和常见错误 |
 | 查历史 | [plan/](plan/) | 未实现方案，只作设计依据，不代表当前行为 |
 | 查历史 | [history/completed/](history/completed/) | 已完成方案，仅作历史；现行行为见 manual / design / agents |
+| 查历史 | [history/notes/](history/notes/) | 一次性验证记录；含 [install 的 --reinstall / --reset](history/notes/INSTALL-FLAGS.md) |
 
 名词不确定时先查 [GLOSSARY.md](GLOSSARY.md)。
 

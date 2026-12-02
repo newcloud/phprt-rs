@@ -159,8 +159,8 @@ phprt plan php@8.5 --instance fedora43mybuild_os
 - `plan` 只预览：不写项目的 `state.json`、不装构建工具；但会像 `install` 一样创建或
   复用实例，再把命令转发进去取结果。文本输出会先显示命中的镜像家族和设置，
   `--json` 不输出这一行。
-- 已安装的系列换镜像时，`install` 需要 `--force`；`add` / `update` 没有这个语义，
-  会报错，需先用 `buildimages use --force` 或 `install --force`。
+- 已安装的系列换镜像时，`install` 需要 `--reinstall`；`add` / `update` 没有这个语义，
+  会报错，需先用 `buildimages use --force` 或 `install --reinstall`。
 - `install` / `update` / `add` 的 `--downloads` 仍然只下载源码，不触发工具安装；
   `plan` 不接受 `--downloads`。
 - `install` / `update` / `add` 的 `--offline` 下不拉镜像、不装包；镜像和工具必须已经
@@ -677,13 +677,13 @@ phprt install nginx@1.29 --instance php-8.5
 
 ```text
 # bundle: features = ["xcrypt"]
-phprt install nginx@1.29 --instance php-8.5 --force
+phprt install nginx@1.29 --instance php-8.5 --reinstall
 readelf -d .phprt/nginx-1.29.8/sbin/nginx | grep NEEDED
 # 只有 libpcre2-8 / libssl / libcrypto / libz / libc；没有 libcrypt
 ./.phprt/nginx-1.29.8/sbin/nginx -V      # 宿主直接运行，输出 nginx/1.29.8
 
 # bundle: features = []
-phprt install nginx@1.29 --instance php-8.5 --force
+phprt install nginx@1.29 --instance php-8.5 --reinstall
 readelf -d .phprt/nginx-1.29.8/sbin/nginx | grep NEEDED
 # 回到 [libcrypt.so.1] + 其他，和关掉开关前一致
 ```

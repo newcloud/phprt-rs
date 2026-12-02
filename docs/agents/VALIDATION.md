@@ -171,7 +171,7 @@ phprt install php@8.5 --downloads --proxy http://127.0.0.1:8080
 3. 需要直接改 `.phprt/` 安装树、`state.json`、已编译产物或生成的 ini；
 4. 需要删除用户已有的组件、扩展或源码目录；
 5. 需要修改发行包里的全局 recipes（会影响这台机器上的其它项目）；
-6. 需要覆盖用户改过的 ini，或执行 `--force`；
+6. 需要覆盖用户改过的 ini，或执行 `--force` / `install --reinstall` / `install --reset`；
 7. 需求本身有歧义，无法从现有 recipe / 设计文档推出唯一做法。
 
 能按现有契约直接决定的事不要反问，例如组件对必需依赖的关系；只有会影响外部行为、
