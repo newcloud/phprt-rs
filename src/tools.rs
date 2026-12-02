@@ -159,6 +159,8 @@ pub struct Options<'a> {
     pub lock: bool,
     /// plan：解析失败只记录，不中断。
     pub lenient: bool,
+    /// `goruntime`：Go 的来源策略；其它工具不受影响。
+    pub goruntime: crate::config::GoRuntime,
 }
 
 /// 解析整条构建顺序里的工具。
@@ -297,9 +299,22 @@ impl Resolver<'_, '_> {
         }
         let name = &spec.name;
         let recipes = self.recipes(name);
+        // `goruntime` 只作用于 Go；其它工具保持“宿主优先”。
+        let runtime = if name == "go" {
+            self.opts.goruntime
+        } else {
+            crate::config::GoRuntime::Auto
+        };
+        if runtime == crate::config::GoRuntime::System && self.opts.lock {
+            anyhow::bail!(
+                "--lock 与 goruntime = \"system\" 冲突：锁记录的是本地已装版本，\
+                 system 只认构建环境里的 Go"
+            );
+        }
 
         // 1. --lock：state 里记录过的 built 版本优先。
-        if self.opts.lock
+        if runtime != crate::config::GoRuntime::System
+            && self.opts.lock
             && let Some(locked) = self.locked_version(spec)?
         {
             let Some(recipe) = recipes.iter().find(|item| item.version == locked) else {
@@ -312,22 +327,42 @@ impl Resolver<'_, '_> {
         }
 
         // 2. 宿主优先：存在 -> 版本 -> feature_checks（有才跑）。
-        match self.probe(spec)? {
-            HostProbe::Ok(version) => {
-                return Ok(ResolvedTool {
-                    name: name.clone(),
-                    version,
-                    provider: Provider::Host,
-                    prefix: None,
-                });
+        // `local` 跳过探测，只认本地安装 / 下载的版本。
+        if runtime != crate::config::GoRuntime::Local {
+            match self.probe(spec)? {
+                HostProbe::Ok(version) => {
+                    return Ok(ResolvedTool {
+                        name: name.clone(),
+                        version,
+                        provider: Provider::Host,
+                        prefix: None,
+                    });
+                }
+                HostProbe::Unusable {
+                    kind,
+                    packages,
+                    note,
+                    message,
+                } => return Err(ToolError::boxed(kind, packages, note, message)),
+                HostProbe::Absent => {
+                    if runtime == crate::config::GoRuntime::System {
+                        anyhow::bail!(
+                            "goruntime = \"system\"，但构建环境里找不到 {name}；\
+                             装上满足 {} 的版本，或把 goruntime 改成 \"auto\" / \"local\"",
+                            range_text(spec)
+                        );
+                    }
+                }
+                HostProbe::OutOfRange(version) => {
+                    if runtime == crate::config::GoRuntime::System {
+                        anyhow::bail!(
+                            "goruntime = \"system\"，但构建环境里的 {name} 是 {version}，\
+                             不满足 {}；升级它，或把 goruntime 改成 \"auto\" / \"local\"",
+                            range_text(spec)
+                        );
+                    }
+                }
             }
-            HostProbe::Unusable {
-                kind,
-                packages,
-                note,
-                message,
-            } => return Err(ToolError::boxed(kind, packages, note, message)),
-            HostProbe::Absent | HostProbe::OutOfRange(_) => {}
         }
 
         // 3. build/tools 里已有的版本。
@@ -887,6 +922,7 @@ mod resolve_tests {
                 locked,
                 lock,
                 lenient: false,
+                goruntime: crate::config::GoRuntime::Auto,
             },
         )
     }
@@ -939,6 +975,37 @@ mod resolve_tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    #[test]
+    fn system_go_rejects_lock() {
+        let root = temp_root("golock");
+        let reg = registry(vec![tool_node("go", "1.27.4")]);
+        let go = ToolSpec {
+            name: "go".to_owned(),
+            min: "1.0".to_owned(),
+            ..spec("1.0")
+        };
+        let product = product(vec![go]);
+        let sel = Selection::default();
+        let mut locked = BTreeMap::new();
+        locked.insert("go".to_owned(), vec!["1.27.4".to_owned()]);
+        let err = resolve(
+            &[&product],
+            &Options {
+                reg: &reg,
+                product: &product,
+                sel: &sel,
+                build_root: &root,
+                locked,
+                lock: true,
+                lenient: false,
+                goruntime: crate::config::GoRuntime::System,
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("--lock"), "{err}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     fn dep_node(name: &str, tools: Vec<ToolSpec>) -> Target {
         Target {
             kind: Kind::Dep,
@@ -974,6 +1041,7 @@ mod resolve_tests {
                 locked: BTreeMap::new(),
                 lock: false,
                 lenient: false,
+                goruntime: crate::config::GoRuntime::Auto,
             },
         )
         .unwrap();
@@ -1045,6 +1113,7 @@ mod resolve_tests {
                 locked: BTreeMap::new(),
                 lock: false,
                 lenient: true,
+                goruntime: crate::config::GoRuntime::Auto,
             },
         )
         .unwrap();
@@ -1087,6 +1156,7 @@ mod resolve_tests {
                 locked: BTreeMap::new(),
                 lock: false,
                 lenient: true,
+                goruntime: crate::config::GoRuntime::Auto,
             },
         )
         .unwrap();

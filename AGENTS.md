@@ -194,3 +194,13 @@ ls .phprt/nginx-1.29.8/modules/
 ```
 
 测试和文档都对上才算改完。
+
+### 容器里测构建
+
+验证「构建环境里没有某工具」这类分支（如 `goruntime = "system"`）用
+`tests/frankenphp-podman.sh`（podman + debian:13，整轮约 2 分钟）；坑点见
+[docs/history/notes/PODMAN-BUILD.md](docs/history/notes/PODMAN-BUILD.md)。
+
+临时的验证 / 对比测试也要落盘：脚本和一句话记录放进
+`tests/ci/history/<时间戳>-<主题>/`（`test.sh` + `note.md`，格式见
+[tests/ci/README.md](tests/ci/README.md)），不要只在对话里跑完就丢。

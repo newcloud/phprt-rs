@@ -251,6 +251,22 @@ def _copy_dict(value):
     return {key: value[key] for key in value}
 
 
+def go_env(extra = {}):
+    """Go 的构建环境。
+
+    GOROOT 只在 phprt 安装的 Go 上展开；宿主 Go 时这一项跳过，沿用宿主的。
+    GOCACHE / GOMODCACHE / GOPATH 是三个缓存目录，由 gocache 策略决定：
+    local 时落在 <build>/goruntime/，system 时整项跳过，auto 时跟随实际用的 Go。
+    """
+    out = _copy_dict(extra)
+    out["GOROOT"] = "{tool:go}"
+    out["GOTOOLCHAIN"] = "local"
+    out["GOCACHE"] = "{go_cache}/gocache"
+    out["GOMODCACHE"] = "{go_cache}/gomodcache"
+    out["GOPATH"] = "{go_cache}/gopath"
+    return out
+
+
 def extend_profile(
         base,
         modes = None,

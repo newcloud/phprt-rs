@@ -515,7 +515,13 @@ pub fn resolution_digest(product_version: &str, nodes: &[&Target]) -> String {
 ///
 /// 只序列化 recipe 数据（占位符不展开、不含宿主路径和编译器版本），所以换机器
 /// 不会误判。工具节点是可重建缓存，不参与；`desc` / `ignored` 不影响产物，清掉。
-pub fn inputs_digest(nodes: &[&Target], sel: &Selection, build: &str) -> String {
+pub fn inputs_digest(
+    nodes: &[&Target],
+    sel: &Selection,
+    build: &str,
+    goruntime: crate::config::GoRuntime,
+    gocache: crate::config::GoCache,
+) -> String {
     let mut canonical: BTreeMap<String, String> = BTreeMap::new();
     for node in nodes {
         if node.kind == Kind::Tool {
@@ -536,6 +542,8 @@ pub fn inputs_digest(nodes: &[&Target], sel: &Selection, build: &str) -> String 
     if build != "host" {
         text.push_str(&format!("build={build}\n"));
     }
+    text.push_str(&format!("goruntime={}\n", goruntime.as_str()));
+    text.push_str(&format!("gocache={}\n", gocache.as_str()));
     text.push_str(&format!(
         "selection={}\n",
         serde_json::to_string(sel).unwrap_or_default()
@@ -951,20 +959,71 @@ mod tests {
     }
 
     #[test]
+    fn inputs_digest_follows_go_policies() {
+        use crate::config::{GoCache, GoRuntime};
+        let php = node("product", "php", "8.5.12", "aaa");
+        let base = inputs_digest(
+            &[&php],
+            &Selection::default(),
+            "host",
+            GoRuntime::Auto,
+            GoCache::Local,
+        );
+        assert_ne!(
+            base,
+            inputs_digest(
+                &[&php],
+                &Selection::default(),
+                "host",
+                GoRuntime::System,
+                GoCache::Local
+            )
+        );
+        assert_ne!(
+            base,
+            inputs_digest(
+                &[&php],
+                &Selection::default(),
+                "host",
+                GoRuntime::Auto,
+                GoCache::System
+            )
+        );
+    }
+
+    #[test]
     fn inputs_digest_follows_recipe_build_parameters() {
         let mut openssl = node("dep", "openssl", "3.5.9", "bbb");
         let php = node("product", "php", "8.5.12", "aaa");
-        let first = inputs_digest(&[&php, &openssl], &Selection::default(), "host");
+        let first = inputs_digest(
+            &[&php, &openssl],
+            &Selection::default(),
+            "host",
+            crate::config::GoRuntime::Auto,
+            crate::config::GoCache::Local,
+        );
 
         // 节点顺序不影响。
         assert_eq!(
             first,
-            inputs_digest(&[&openssl, &php], &Selection::default(), "host")
+            inputs_digest(
+                &[&openssl, &php],
+                &Selection::default(),
+                "host",
+                crate::config::GoRuntime::Auto,
+                crate::config::GoCache::Local
+            )
         );
 
         // 改 configure 参数就变。
         openssl.configure = vec!["--openssldir=/etc/ssl".into()];
-        let second = inputs_digest(&[&php, &openssl], &Selection::default(), "host");
+        let second = inputs_digest(
+            &[&php, &openssl],
+            &Selection::default(),
+            "host",
+            crate::config::GoRuntime::Auto,
+            crate::config::GoCache::Local,
+        );
         assert_ne!(first, second);
 
         // 只改描述和 audit 理由不变。
@@ -973,7 +1032,13 @@ mod tests {
         described.ignored.insert("x".into(), "理由".into());
         assert_eq!(
             second,
-            inputs_digest(&[&php, &described], &Selection::default(), "host")
+            inputs_digest(
+                &[&php, &described],
+                &Selection::default(),
+                "host",
+                crate::config::GoRuntime::Auto,
+                crate::config::GoCache::Local
+            )
         );
 
         // 选中项变化也变。
@@ -985,10 +1050,31 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_ne!(second, inputs_digest(&[&php, &openssl], &sel, "host"));
         assert_ne!(
-            inputs_digest(&[&php, &openssl], &sel, "host"),
-            inputs_digest(&[&php, &openssl], &sel, "oci:sha256:aa")
+            second,
+            inputs_digest(
+                &[&php, &openssl],
+                &sel,
+                "host",
+                crate::config::GoRuntime::Auto,
+                crate::config::GoCache::Local
+            )
+        );
+        assert_ne!(
+            inputs_digest(
+                &[&php, &openssl],
+                &sel,
+                "host",
+                crate::config::GoRuntime::Auto,
+                crate::config::GoCache::Local
+            ),
+            inputs_digest(
+                &[&php, &openssl],
+                &sel,
+                "oci:sha256:aa",
+                crate::config::GoRuntime::Auto,
+                crate::config::GoCache::Local
+            )
         );
     }
 
@@ -996,11 +1082,23 @@ mod tests {
     fn inputs_digest_follows_extra_configure() {
         let openssl = node("dep", "openssl", "3.5.9", "bbb");
         let php = node("product", "php", "8.5.12", "aaa");
-        let first = inputs_digest(&[&php, &openssl], &Selection::default(), "host");
+        let first = inputs_digest(
+            &[&php, &openssl],
+            &Selection::default(),
+            "host",
+            crate::config::GoRuntime::Auto,
+            crate::config::GoCache::Local,
+        );
 
         let mut extra = php.clone();
         extra.extra_configure = vec!["--disable-zend-signals".into()];
-        let second = inputs_digest(&[&extra, &openssl], &Selection::default(), "host");
+        let second = inputs_digest(
+            &[&extra, &openssl],
+            &Selection::default(),
+            "host",
+            crate::config::GoRuntime::Auto,
+            crate::config::GoCache::Local,
+        );
         assert_ne!(first, second);
 
         extra
@@ -1008,7 +1106,13 @@ mod tests {
             .push("--enable-zend-max-execution-timers".into());
         assert_ne!(
             second,
-            inputs_digest(&[&extra, &openssl], &Selection::default(), "host")
+            inputs_digest(
+                &[&extra, &openssl],
+                &Selection::default(),
+                "host",
+                crate::config::GoRuntime::Auto,
+                crate::config::GoCache::Local
+            )
         );
     }
 

@@ -2,7 +2,8 @@
 #
 # 版本写在这里；升级时改 VERSION。宿主机已经有满足版本的 xcaddy 时优先用宿主，
 # 否则由 phprt 用解析到的 Go（>= 1.27）装到 build/tools/xcaddy-<版本>/。
-# Go 的模块缓存落在 build/ 目录，第一次编译需要能访问 GOPROXY。
+# Go 的三个缓存目录由 go_env() 处理（默认落在 build/goruntime/），第一次编译需要
+# 能访问 GOPROXY。
 
 VERSION = "0.4.7"
 
@@ -15,13 +16,6 @@ TARGET = tool_target(
     ],
     artifacts = ["bin/xcaddy"],
     tools = [tool("go", min = "1.27", probe = ["version"])],
-    env = {
-        # built Go 时指向私有安装前缀；宿主 Go 时这一项跳过。
-        "GOROOT": "{tool:go}",
-        "GOTOOLCHAIN": "local",
-        "GOMODCACHE": "{build_root}/gomodcache",
-        "GOCACHE": "{build_root}/gocache",
-        "GOPATH": "{build_root}/gopath",
-    },
+    env = go_env(),
     desc = "构建期工具：xcaddy 生成 Caddy 并编译",
 )

@@ -20,17 +20,8 @@ PROFILE = product_profile(
     ),
     verify = ["{tree}/bin/frankenphp", "version"],
     entry = "",
-    env = {
-        "CC": "gcc",
-        "CXX": "g++",
-        # Go 的模块和编译缓存放在构建目录，跨 FrankenPHP 系列复用，不进安装树。
-        "GOMODCACHE": "{build_root}/gomodcache",
-        "GOCACHE": "{build_root}/gocache",
-        "GOPATH": "{build_root}/gopath",
-        # 版本由 phprt 的工具解析决定，不让 go 自己再下载工具链。
-        "GOTOOLCHAIN": "local",
-        # built Go 时指向私有安装前缀；宿主 Go 时这一项跳过，沿用宿主 GOROOT。
-        "GOROOT": "{tool:go}",
-    },
+    # go_env() 带 GOROOT 和三个缓存目录：缓存按 gocache 策略落在
+    # <build>/goruntime/，或者整项跳过用构建环境的。
+    env = go_env({"CC": "gcc", "CXX": "g++"}),
     audit = "none",
 )

@@ -66,3 +66,15 @@ proxy_urls = [
 goproxy_enable = "disable"
 # enable 时必填，例如：
 goproxy = "https://goproxy.cn,direct"
+
+# Go 运行时来源（选哪个 go 二进制）：
+#   auto   （默认）构建环境里有满足版本的就用它的，否则用本地安装 / 下载的；
+#   local  只用本地安装 / 下载的；
+#   system 只用构建环境里的，没有或版本不满足直接报错。
+goruntime = "auto"
+
+# Go 的三个缓存目录（GOCACHE / GOMODCACHE / GOPATH）放在哪，和 goruntime 独立：
+#   local  （默认）放 <build>/goruntime/，跨产品和 Go 版本共享；
+#   system 三个变量都不注入，用构建环境自己的；
+#   auto   跟随实际解析到的 Go：系统 Go 用构建环境的，本地 Go 放 <build>/goruntime/。
+gocache = "local"

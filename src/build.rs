@@ -32,6 +32,10 @@ pub struct Options<'a> {
     pub build: &'a str,
     /// `phprt.toml` 的 goproxy；Some 时在执行期覆盖子进程的 `GOPROXY`，不进签名。
     pub goproxy: Option<&'a str>,
+    /// `gocache`：Go 的三个缓存目录放哪，和 `goruntime` 独立。
+    pub gocache: crate::config::GoCache,
+    /// `goruntime`：Go 的来源策略；只影响 `go`，进构建参数指纹。
+    pub goruntime: crate::config::GoRuntime,
 }
 
 pub fn run(
@@ -118,6 +122,7 @@ pub fn run(
                 target,
                 &node_ctx,
                 opts.tools.tools_of(&target.id()),
+                opts.gocache,
             )?);
         }
         if target.kind == Kind::Tool {
@@ -125,6 +130,7 @@ pub fn run(
                 target,
                 &node_ctx,
                 opts.tools.tools_of(&target.id()),
+                opts.gocache,
             )?);
         }
         if target.kind == Kind::Component {
@@ -394,7 +400,7 @@ pub fn run(
         version: product.version.clone(),
         scheme: opts.scheme.digest.clone(),
         resolution: marker::resolution_digest(&product.version, order),
-        inputs: marker::inputs_digest(order, sel, opts.build),
+        inputs: marker::inputs_digest(order, sel, opts.build, opts.goruntime, opts.gocache),
         scheme_cmd: opts.scheme.command.clone(),
         toolchain: opts
             .toolchain
@@ -1148,6 +1154,7 @@ fn profile_env(
     node: &Target,
     ctx: &Ctx<'_>,
     tools: &[crate::tools::ResolvedTool],
+    gocache: crate::config::GoCache,
 ) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     // profile.tools 也是这个节点的工具要求，`{tool:NAME}` 要认它们。
@@ -1158,7 +1165,7 @@ fn profile_env(
         .chain(node.tools.iter())
         .collect();
     for (key, value) in &product.profile.env {
-        let Some(expanded) = expand_tool(value, ctx, tools, &allowed)? else {
+        let Some(expanded) = expand_tool(value, ctx, tools, &allowed, gocache)? else {
             continue;
         };
         out.insert(key.clone(), expanded);
@@ -1171,11 +1178,12 @@ fn tool_env(
     target: &Target,
     ctx: &Ctx<'_>,
     tools: &[crate::tools::ResolvedTool],
+    gocache: crate::config::GoCache,
 ) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     let allowed: Vec<&crate::recipe::ToolSpec> = target.tools.iter().collect();
     for (key, value) in &target.env {
-        let Some(expanded) = expand_tool(value, ctx, tools, &allowed)? else {
+        let Some(expanded) = expand_tool(value, ctx, tools, &allowed, gocache)? else {
             continue;
         };
         out.insert(key.clone(), expanded);
@@ -1200,6 +1208,7 @@ fn expand_tool(
     ctx: &Ctx<'_>,
     tools: &[crate::tools::ResolvedTool],
     node_tools: &[&crate::recipe::ToolSpec],
+    gocache: crate::config::GoCache,
 ) -> Result<Option<String>> {
     let mut value = template
         .replace("{tree}", ctx.tree)
@@ -1215,6 +1224,26 @@ fn expand_tool(
         })?;
         let end_index = start + 7 + end + 1;
         value.replace_range(start..end_index, path);
+    }
+    // Go 的三个缓存目录（GOCACHE / GOMODCACHE / GOPATH）的开关：`local` 放
+    // `<build>/goruntime/`，`system` 整项跳过用构建环境的，`auto` 跟着实际解析到的 Go 走。
+    if value.contains("{go_cache}") {
+        if !node_tools.iter().any(|tool| tool.name == "go") {
+            return Ok(None);
+        }
+        let Some(go) = tools.iter().find(|tool| tool.name == "go") else {
+            return Ok(None);
+        };
+        let use_system = match gocache {
+            crate::config::GoCache::System => true,
+            crate::config::GoCache::Local => false,
+            crate::config::GoCache::Auto => go.provider == crate::tools::Provider::Host,
+        };
+        if use_system {
+            return Ok(None);
+        }
+        let dir = format!("{}/goruntime", ctx.build_root);
+        value = value.replace("{go_cache}", &dir);
     }
     while let Some(start) = value.find("{tool:") {
         let after = &value[start + 6..];
@@ -2125,15 +2154,78 @@ mod tests {
             provider: crate::tools::Provider::Store,
             prefix: Some("/build/tools/autoconf-1".into()),
         }];
-        let env = profile_env(&product, &node, &ctx, &built).unwrap();
+        let env =
+            profile_env(&product, &node, &ctx, &built, crate::config::GoCache::Local).unwrap();
         assert_eq!(
             env.get("PHP_AUTOCONF").map(String::as_str),
             Some("/build/tools/autoconf-1/bin/autoconf")
         );
 
         node.tools.clear();
-        let env = profile_env(&product, &node, &ctx, &built).unwrap();
+        let env =
+            profile_env(&product, &node, &ctx, &built, crate::config::GoCache::Local).unwrap();
         assert!(!env.contains_key("PHP_AUTOCONF"));
+    }
+
+    #[test]
+    fn go_cache_follows_policy_and_provider() {
+        use crate::config::GoCache;
+        use crate::tools::{Provider, ResolvedTool};
+
+        let mut product = product(&[]);
+        product
+            .profile
+            .env
+            .insert("GOCACHE".into(), "{go_cache}/gocache".into());
+        let ctx = Ctx {
+            tree: "/tree",
+            build: "/build".into(),
+            build_root: "/build".into(),
+            inputs: Default::default(),
+            prefix: "/tree".into(),
+        };
+        let mut node = external("frankenphp", &[], &["go"]);
+        let built = vec![ResolvedTool {
+            name: "go".into(),
+            version: "1.27.4".into(),
+            provider: Provider::Store,
+            prefix: Some("/build/tools/go-1.27.4".into()),
+        }];
+        let host = vec![ResolvedTool {
+            name: "go".into(),
+            version: "1.27.4".into(),
+            provider: Provider::Host,
+            prefix: None,
+        }];
+
+        // local：不管用的是哪个 Go，都放构建目录。
+        for tools in [&built, &host] {
+            let env = profile_env(&product, &node, &ctx, tools, GoCache::Local).unwrap();
+            assert_eq!(
+                env.get("GOCACHE").map(String::as_str),
+                Some("/build/goruntime/gocache")
+            );
+        }
+
+        // system：整项跳过，用构建环境自己的缓存。
+        for tools in [&built, &host] {
+            let env = profile_env(&product, &node, &ctx, tools, GoCache::System).unwrap();
+            assert!(!env.contains_key("GOCACHE"));
+        }
+
+        // auto：跟着实际解析到的 Go。
+        let env = profile_env(&product, &node, &ctx, &host, GoCache::Auto).unwrap();
+        assert!(!env.contains_key("GOCACHE"));
+        let env = profile_env(&product, &node, &ctx, &built, GoCache::Auto).unwrap();
+        assert_eq!(
+            env.get("GOCACHE").map(String::as_str),
+            Some("/build/goruntime/gocache")
+        );
+
+        // 节点没有 go 时不展开。
+        node.tools.clear();
+        let env = profile_env(&product, &node, &ctx, &built, GoCache::Local).unwrap();
+        assert!(!env.contains_key("GOCACHE"));
     }
 
     fn component_def(steps: &[&str]) -> crate::recipe::ProfileMode {

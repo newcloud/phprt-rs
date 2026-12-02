@@ -25,6 +25,13 @@ pub struct Config {
     /// 注入的 `GOPROXY` 值，原样使用，例如 `https://goproxy.cn,direct`。
     #[serde(default)]
     pub goproxy: String,
+    /// Go 运行时来源：auto（系统优先，不满足用本地）/ local（只用本地）/ system（只用系统）。
+    #[serde(default = "default_goruntime")]
+    pub goruntime: String,
+    /// Go 的三个缓存目录（GOCACHE / GOMODCACHE / GOPATH）的开关：
+    /// local（放 `<build>/goruntime/`，默认）/ system（用构建环境的）/ auto（跟随实际用的 Go）。
+    #[serde(default = "default_gocache")]
+    pub gocache: String,
     /// 本地模式的工具目录（状态、安装树、缓存、备份），相对项目根；空表示 `.phprt`。
     /// 例：项目根 `/www/blog`，空 → `/www/blog/.phprt`，`data` → `/www/blog/data`。
     #[serde(default)]
@@ -53,6 +60,67 @@ pub struct Config {
     /// 主线补丁检查的交互开关；不记录产品、版本或组件。
     #[serde(default)]
     pub catalog: CatalogConfig,
+}
+
+/// `goruntime`：用哪个 Go 二进制。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoRuntime {
+    /// 构建环境里有满足版本的 Go 就用它，否则用本地安装 / 下载的。
+    Auto,
+    /// 只用本地安装 / 下载的 Go，忽略构建环境里的。
+    Local,
+    /// 只用构建环境里的 Go，没有或不满足直接报错。
+    System,
+}
+
+/// `gocache`：Go 的三个缓存目录（`GOCACHE` / `GOMODCACHE` / `GOPATH`）放哪，
+/// 和选哪个 Go（`goruntime`）是两个独立开关。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoCache {
+    /// 跟随实际解析到的 Go：系统 Go 用构建环境的缓存，本地 Go 用 `<build>/goruntime`。
+    Auto,
+    /// 三个目录都放 `<build>/goruntime/`，跨产品和 Go 版本共享。
+    Local,
+    /// 三个变量都不注入，用构建环境自己的 `GOCACHE` / `GOMODCACHE` / `GOPATH`。
+    System,
+}
+
+impl GoRuntime {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Local => "local",
+            Self::System => "system",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self> {
+        match value.trim() {
+            "auto" => Ok(Self::Auto),
+            "local" => Ok(Self::Local),
+            "system" => Ok(Self::System),
+            other => bail!("{FILE_NAME}: goruntime 只能是 auto、local 或 system，实际是 {other}"),
+        }
+    }
+}
+
+impl GoCache {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Local => "local",
+            Self::System => "system",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self> {
+        match value.trim() {
+            "auto" => Ok(Self::Auto),
+            "local" => Ok(Self::Local),
+            "system" => Ok(Self::System),
+            other => bail!("{FILE_NAME}: gocache 只能是 auto、local 或 system，实际是 {other}"),
+        }
+    }
 }
 
 /// `[catalog]`：只放交互行为，不放数据源或组件选择。
@@ -107,6 +175,14 @@ fn default_goproxy_switch() -> String {
     "disable".to_owned()
 }
 
+fn default_goruntime() -> String {
+    "auto".to_owned()
+}
+
+fn default_gocache() -> String {
+    "local".to_owned()
+}
+
 /// 没配 `parallel` 时用 CPU 数 - 1，最少 1：留一个核给前台。
 pub fn default_parallel() -> usize {
     std::thread::available_parallelism()
@@ -126,6 +202,8 @@ impl Default for Config {
             proxy_urls: default_proxy_urls(),
             goproxy_enable: default_goproxy_switch(),
             goproxy: String::new(),
+            goruntime: default_goruntime(),
+            gocache: default_gocache(),
             local_internal_dir: String::new(),
             recipes: String::new(),
             local_build_dir: String::new(),
@@ -208,6 +286,8 @@ impl Config {
     fn validate(&self) -> Result<()> {
         self.github_proxy()?;
         self.goproxy()?;
+        self.goruntime()?;
+        self.gocache()?;
         self.local_internal_dir_name()?;
         self.local_build_dir_value()?;
         self.local_backup_dir_name()?;
@@ -317,6 +397,16 @@ impl Config {
             bail!("{FILE_NAME}: goproxy_enable = \"enable\" 时必须设置 goproxy");
         }
         Ok(Some(value.to_owned()))
+    }
+
+    /// Go 运行时来源策略；默认 auto。
+    pub fn goruntime(&self) -> Result<GoRuntime> {
+        GoRuntime::parse(&self.goruntime)
+    }
+
+    /// Go 缓存位置策略；默认 local。
+    pub fn gocache(&self) -> Result<GoCache> {
+        GoCache::parse(&self.gocache)
     }
 }
 
@@ -623,6 +713,33 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains(LOCAL_FILE_NAME), "{err}");
+    }
+
+    #[test]
+    fn go_policies_default_to_auto_and_local() {
+        let config = Config::load(Path::new("/nonexistent/phprt.toml")).unwrap();
+        assert_eq!(config.goruntime().unwrap(), GoRuntime::Auto);
+        assert_eq!(config.gocache().unwrap(), GoCache::Local);
+    }
+
+    #[test]
+    fn go_policies_accept_the_three_values() {
+        let config: Config =
+            toml::from_str("goruntime = \"system\"\ngocache = \"system\"\n").unwrap();
+        assert_eq!(config.goruntime().unwrap(), GoRuntime::System);
+        assert_eq!(config.gocache().unwrap(), GoCache::System);
+
+        let config: Config = toml::from_str("goruntime = \"local\"\ngocache = \"auto\"\n").unwrap();
+        assert_eq!(config.goruntime().unwrap(), GoRuntime::Local);
+        assert_eq!(config.gocache().unwrap(), GoCache::Auto);
+
+        let config: Config = toml::from_str("goruntime = \"path\"\n").unwrap();
+        let err = config.goruntime().unwrap_err().to_string();
+        assert!(err.contains("goruntime"), "{err}");
+
+        let config: Config = toml::from_str("gocache = \"off\"\n").unwrap();
+        let err = config.gocache().unwrap_err().to_string();
+        assert!(err.contains("gocache"), "{err}");
     }
 
     #[test]

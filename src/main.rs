@@ -623,6 +623,9 @@ fn run_body(
     let parallel = effective_parallel(cli.parallel, config)?;
     // 构建子进程要注入的 GOPROXY；disable 时为 None。
     let goproxy = config.goproxy()?;
+    // Go 的来源和三个缓存目录；两个开关互相独立。
+    let goruntime = config.goruntime()?;
+    let gocache = config.gocache()?;
     // 只有 install 判定“已装/中断/该升级”，update 的语义就是跟到最新补丁。
     let install_cmd = matches!(&cli.cmd, Cmd::Install { .. });
     let force = matches!(&cli.cmd, Cmd::Install { force: true, .. });
@@ -1319,6 +1322,7 @@ fn run_body(
                 true,
                 false,
                 false,
+                goruntime,
             )?;
             let sim = render::build(
                 &reg,
@@ -1372,7 +1376,13 @@ fn run_body(
             let command = command_prefix(cli);
             let order = plan::resolve(&reg, &product_id, &sel, &features)?;
             let resolution = marker::resolution_digest(&version, &order);
-            let inputs = marker::inputs_digest(&order, &sel, &buildenv::signature_key(&project));
+            let inputs = marker::inputs_digest(
+                &order,
+                &sel,
+                &buildenv::signature_key(&project),
+                goruntime,
+                gocache,
+            );
             let prepared = prepare_order(
                 &reg,
                 &sel,
@@ -1383,6 +1393,7 @@ fn run_body(
                 !download.downloads,
                 !download.downloads,
                 buildenv::in_container() && !download.offline && !download.downloads,
+                goruntime,
             )?;
 
             let sapi_scheme = sections::scheme_args("sapi", &selected_sapi);
@@ -1481,6 +1492,8 @@ fn run_body(
                     backup,
                     build: &build_key,
                     goproxy: goproxy.as_deref(),
+                    gocache,
+                    goruntime,
                 },
             )?;
 
@@ -1755,6 +1768,7 @@ fn run_body(
                 !download.downloads,
                 !download.downloads,
                 buildenv::in_container() && !download.offline && !download.downloads,
+                goruntime,
             )?;
             if fetch_sources(&cli.root, &reg, &prepared.order, &download, config)? {
                 return Ok(RunOutcome::Done);
@@ -1776,6 +1790,8 @@ fn run_body(
                     backup,
                     build: &build_key,
                     goproxy: goproxy.as_deref(),
+                    gocache,
+                    goruntime,
                 },
             )?;
 
@@ -1895,6 +1911,7 @@ fn run_body(
                     !download.downloads,
                     !download.downloads,
                     buildenv::in_container() && !download.offline && !download.downloads,
+                    goruntime,
                 )?;
                 if !fetch_sources(&cli.root, &reg, &prepared.order, &download, config)? {
                     let build_key = buildenv::signature_key(&project);
@@ -1914,6 +1931,8 @@ fn run_body(
                             backup,
                             build: &build_key,
                             goproxy: goproxy.as_deref(),
+                            gocache,
+                            goruntime,
                         },
                     )?;
                     project.set_tools(&prepared.tools);
@@ -1948,8 +1967,13 @@ fn run_body(
                 record.components.retain(|item| item.name != name);
                 record.scheme = scheme.digest.clone();
                 record.resolution = marker::resolution_digest(&version, &order);
-                record.inputs =
-                    marker::inputs_digest(&order, &sel, &buildenv::signature_key(&project));
+                record.inputs = marker::inputs_digest(
+                    &order,
+                    &sel,
+                    &buildenv::signature_key(&project),
+                    goruntime,
+                    gocache,
+                );
                 record.scheme_cmd = scheme.command.clone();
                 marker::write(&cli.root, &product_name, &tree_version, &record)?;
             }
@@ -1983,6 +2007,7 @@ fn prepare_order<'a>(
     check_host: bool,
     strict: bool,
     auto_install: bool,
+    goruntime: config::GoRuntime,
 ) -> Result<Prepared<'a>> {
     let product = reg.product_any()?;
     let locked = if lock {
@@ -2000,6 +2025,7 @@ fn prepare_order<'a>(
             locked,
             lock,
             lenient: true,
+            goruntime,
         },
     )?;
     let mut full: Vec<&Target> = Vec::new();
@@ -2059,7 +2085,7 @@ fn prepare_order<'a>(
             if auto_install && !report.missing.is_empty() {
                 buildenv::install_missing(report)?;
                 return prepare_order(
-                    reg, sel, order, root, project, lock, check_host, strict, false,
+                    reg, sel, order, root, project, lock, check_host, strict, false, goruntime,
                 );
             }
             bail!("{}", report.error_message());
