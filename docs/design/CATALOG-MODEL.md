@@ -8,7 +8,9 @@
 ## 摘要
 
 - catalog 只有一份文件：`recipes/catalog.toml`，随代码仓库或发行包交给用户。没有发布
-  服务器，也没有在线分片。
+  服务器，也没有在线分片。生效 `recipes/` 目录按 `--recipes` > 项目配置 `recipes` >
+  `<root>/recipes` > 可执行文件同级 `recipes/` 解析；在线更新写回这个目录下的
+  `catalog.toml`，不引入项目级 catalog 或 overlay。
 - 维护者用 `phprt catalog update` 做全量更新：扫全部组件、全部已有线，写回
   `recipes/catalog.toml`。
 - 用户在 `install` / `update` / `add` / `remove` 里触发的是**主线补丁检查**：只查本次

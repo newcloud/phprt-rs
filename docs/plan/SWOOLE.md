@@ -8,7 +8,7 @@ Swoole 有四条版本线（4.8 / 5.1 / 6.0 / 6.2），`config.m4` 的选项差�
 `recipes/components/php/swoole.star` 的盘点记录和改造方案：哪些开关做成 feature、哪些固定在
 `configure`、哪些进 `ignored`，默认值放在哪个 bundle。PHP 8.6 不提供 swoole。
 
-只覆盖 Swoole 自己的编译开关。PHP 扩展、依赖库的开关处置见 [FEATURES.md](../FEATURES.md)。
+只覆盖 Swoole 自己的编译开关。PHP 扩展、依赖库的开关处置见 [FEATURES.md](../design/FEATURES.md)。
 
 ## 1. 盘点方法
 
@@ -358,7 +358,7 @@ def target(ctx):
 - `libpq` 的消费者是 PHP 的 `pdo_pgsql`（§4.5），不是 swoole。libpq 构建会连带跑
   PG 的 perl 脚本生成 catalog 头，需要 `FindBin`、`File::Compare`、`Getopt::Long`
   等核心模块；宿主 perl 不全时按 tools 的 `perl` 预检提示装完整的 perl 包
-  （见 `docs/BUILD.md` §7）。
+  （见 `docs/manual/USER.md` §10.7）。
 
 ## 6. 默认值判据
 

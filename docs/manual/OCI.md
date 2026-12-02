@@ -1,10 +1,36 @@
-# OCI 构建环境（`phprt buildimages`）
+# OCI 构建环境手册
 
-状态：已实现。本文描述构建环境（用 OCI 镜像里的工具编译）；把安装树产出为运行镜像
-仍是方案，见 [plan/RUNTIME-IMAGE.md](plan/RUNTIME-IMAGE.md)。与代码冲突时以代码
-实际行为为准。
+## 适用范围
 
----
+本文面向在 Linux 上使用 OCI 镜像提供编译环境的 phprt 用户，说明镜像拉取、实例管理、
+自动装包、运行库差异和限制。通用安装、state、scheme 命令见 [USER.md](USER.md)；
+把安装树产出为运行镜像仍是方案，见 [../plan/RUNTIME-IMAGE.md](../plan/RUNTIME-IMAGE.md)。
+手册入口见同级的 [README.md](README.md)。
+
+## 目录
+
+- [1. 它解决什么](#1-它解决什么)
+- [2. 前置条件](#2-前置条件)
+- [3. 快速开始](#3-快速开始)
+- [4. 命令](#4-命令)
+  - [4.1 buildimages add](#41-buildimages-add)
+  - [4.2 buildimages list](#42-buildimages-list)
+  - [4.3 buildimages use](#43-buildimages-use)
+  - [4.4 install / add / update / plan](#44-install--add--update--plan)
+  - [4.5 buildimages rm / rm-instance](#45-buildimages-rm--rm-instance)
+- [5. 存储布局](#5-存储布局)
+- [6. 一次命令怎么执行](#6-一次命令怎么执行)
+  - [6.1 自动装包](#61-自动装包)
+- [7. 签名与 scheme 导出](#7-签名与-scheme-导出)
+- [8. 各情况的处理](#8-各情况的处理)
+- [9. 镜像家族与 apt 沙箱](#9-镜像家族与-apt-沙箱)
+  - [9.1 为什么 Debian / Ubuntu 需要 apt_sandbox = "root"](#91-为什么-debian--ubuntu-需要-apt_sandbox--root)
+  - [9.2 设置写在哪里](#92-设置写在哪里)
+  - [9.3 输出](#93-输出)
+- [10. 限制](#10-限制)
+  - [10.1 构建镜像决定产物的运行库](#101-构建镜像决定产物的运行库)
+- [11. 故障排查](#11-故障排查)
+- [12. 已验证的流程](#12-已验证的流程)
 
 ## 1. 它解决什么
 
@@ -13,13 +39,11 @@ OCI 构建环境把工具装进一个由 phprt 自己管理的 rootless 容器�
 `install` / `add` / `update` 中复用。
 
 - 镜像由 phprt 从 Registry 拉取，不依赖 podman / docker。
-- 容器由 Rust 的 `libcontainer`（youki 的库）管理。
+- 容器由 phprt 内部管理，不需要用户安装容器运行时。
 - 镜像缓存在用户级目录，同一台机器的多个项目共享。
 - 每个项目、每个产品系列有自己的可写实例，工具装一次后一直留在实例里。
 - 容器内执行的仍然是同一个 `phprt` 二进制，构建逻辑、recipe、catalog、下载、
   state 全部复用。
-
----
 
 ## 2. 前置条件
 
@@ -31,15 +55,13 @@ OCI 构建环境把工具装进一个由 phprt 自己管理的 rootless 容器�
   `newgidmap` 在 PATH 上。
 - 镜像必须是 Linux、与宿主同架构，并且带 `dnf` 或 `apt-get`；已实测 Fedora 43
   （`quay.io/fedora/fedora:43`，dnf5）和 Debian 13（`docker.io/library/debian:13`，apt）。
-- Debian / Ubuntu 需要 apt 沙箱设置；phprt 按镜像家族自动写进实例，见 §9。
+- Debian / Ubuntu 需要 apt 沙箱设置；phprt 按镜像家族自动写进实例，见
+  [§9](#9-镜像家族与-apt-沙箱)。
 - 宿主的 `phprt` 二进制要能在镜像里运行：宿主 glibc 不能比镜像新。宿主和镜像
   同为 Fedora 43 时可以直接跑；宿主比镜像新会报 `GLIBC_2.xx not found`。
-- 构建 `phprt` 本身不再依赖 libseccomp（已关闭该 feature），运行时也不要求镜像里
-  有 `libseccomp.so.2`。
+- 运行时不要求镜像里有 `libseccomp.so.2`。
 
 不需要：podman、docker、kiri、root 权限。
-
----
 
 ## 3. 快速开始
 
@@ -63,11 +85,9 @@ phprt install nginx@1.29 --instance fedora43mybuild_os
 时默认名是 `<产品>-<系列>-<项目hash8>`。换基础镜像必须新建实例。
 `phprt buildimages list` 同时列出镜像和实例。
 
----
-
 ## 4. 命令
 
-### 4.1 `phprt buildimages add`
+### 4.1 buildimages add
 
 ```text
 phprt buildimages add <镜像引用> [--name <别名>] [--offline]
@@ -85,11 +105,12 @@ phprt buildimages add <镜像引用> [--name <别名>] [--offline]
 - 解包时的 chmod 和 whiteout 删除会检查路径仍在 rootfs 内；通过符号链接逃出
   rootfs 的层会报错。
 - 会检查镜像里有 `/bin/sh` 和 `dnf` / `apt-get`。
-- 命中镜像家族时会显示家族、设置和原因；家族按镜像内容匹配，见 §9。
+- 命中镜像家族时会显示家族、设置和原因；家族按镜像内容匹配，见
+  [§9](#9-镜像家族与-apt-沙箱)。
 - 不创建容器实例；实例在第一次 `install` / `plan` 时创建。实例是全局对象，
   名字由 `--instance-name` 或默认规则决定；`--instance` 只选择已有实例。
 
-### 4.2 `phprt buildimages list`
+### 4.2 buildimages list
 
 列出本地缓存的镜像和全局实例，不联网。
 
@@ -98,7 +119,7 @@ phprt buildimages add <镜像引用> [--name <别名>] [--offline]
 - 实例表：name、image、owner、used_by、size、running/stopped。`used_by` 通过
   各项目 `.phprt/*/state.json` 汇总；owner 项目根不存在时标 `missing`。
 
-### 4.3 `phprt buildimages use`
+### 4.3 buildimages use
 
 ```text
 phprt buildimages use <产品>@<系列> --instance <名字>
@@ -117,7 +138,7 @@ phprt buildimages use <产品>@<系列> --host
 - 已经安装过的系列切换环境时，必须加 `--force`；否则报错，避免悄悄重编。
 - 只支持本地模式，不能和 `--global --prefix` 一起用。
 
-### 4.4 `phprt install` / `add` / `update` / `plan`
+### 4.4 install / add / update / plan
 
 ```text
 phprt install php@8.5 --image fedora43 --instance-name fedora43mybuild_os
@@ -145,7 +166,7 @@ phprt plan php@8.5 --instance fedora43mybuild_os
 - `install` / `update` / `add` 的 `--offline` 下不拉镜像、不装包；镜像和工具必须已经
   准备好。
 
-### 4.5 `phprt buildimages rm` / `rm-instance`
+### 4.5 buildimages rm / rm-instance
 
 ```text
 phprt buildimages rm <digest|digest前缀|别名|引用> [--force]
@@ -159,8 +180,6 @@ phprt buildimages rm-instance <名字> [--force]
   下次 install 会自动拉取。
 - 删除镜像只删镜像目录和索引条目；不会再出现“实例还引用已删镜像”的状态。
 - 没有 `gc`；孤儿实例和残留目录都通过显式 `rm-instance` / `rm` 处理。
-
----
 
 ## 5. 存储布局
 
@@ -184,12 +203,11 @@ phprt buildimages rm-instance <名字> [--force]
         └── rootfs/                        # 实例自己的可写 rootfs（含已装工具）
 ```
 
-新实例 id 是 `phprt-<名字>`；旧实例仍保留旧 id
-`phprt-<项目hash8>-<产品>-<系列>-<digest12>`，第一次使用时收编成用户可见名字。
+新实例 id 是 `phprt-<名字>`；旧实例保留旧 id，第一次使用时收编成用户可见名字。
 `instance.json` 里的二进制标识由 phprt 可执行文件的路径、大小和 mtime 组成；
 它或挂载列表变了，只重建运行时容器，rootfs 和已装工具保留。
 
-运行时状态（libcontainer 的容器状态、pid、notify socket）放在：
+运行时状态（容器状态、pid、notify socket）放在：
 
 ```text
 $XDG_RUNTIME_DIR/phprt/buildimages/state/<实例 id>/
@@ -217,7 +235,7 @@ rootfs 重新创建容器，工具不用重装。
 - 没有 `build` 字段表示宿主构建。
 - 实例绑定一个基础镜像 digest；同名实例不能换镜像，换镜像要新建名字。
 
----
+state 的通用字段见 [USER.md](USER.md)。
 
 ## 6. 一次命令怎么执行
 
@@ -240,11 +258,13 @@ rootfs 重新创建容器，工具不用重装。
 容器里的 phprt
  11. 正常执行 install / add / update / plan；看到 PHPRT_IN_CONTAINER 就不再转发
  12. 发现缺构建命令：读 plan 的 host_commands，把安装命令去掉 sudo、补 -y
-     （apt 先 apt-get update），在容器里执行；复检一次后继续
+      （apt 先 apt-get update），在容器里执行；复检一次后继续
  13. 编译、写 state、写入口
 ```
 
-`PHPRT_IN_CONTAINER` 是内部标记，不出现在帮助里，用户不需要手动设置。
+整条命令转发进容器，是为了让宿主和容器里的路径、属主和工具探测结果一致，
+catalog、下载、解压、编译仍然复用同一套代码。`PHPRT_IN_CONTAINER` 是内部标记，
+不出现在帮助里，用户不需要手动设置。
 
 ### 6.1 自动装包
 
@@ -260,21 +280,12 @@ rootfs 重新创建容器，工具不用重装。
 ```
 
 实际执行时变成 `dnf install -y gcc gcc-c++ make perl`（去掉 `sudo`，补 `-y`）；
-apt 镜像会先执行 `apt-get update`，并按 §9 的家族设置在实例里关掉 apt 的降权沙箱。
-装完仍然缺就报错，不循环安装。
+apt 镜像会先执行 `apt-get update`，并按 [§9](#9-镜像家族与-apt-沙箱) 的家族设置在
+实例里关掉 apt 的降权沙箱。装完仍然缺就报错，不循环安装。
 
 `--offline` 时不执行这一步，缺什么直接报错。
 
-### 6.2 为什么整条命令转发
-
-- 宿主和容器里是同一个二进制，容器里的 `ctx["host"]`、路径、属主天然一致。
-- 只有容器里的 `plan` 知道容器实际有哪些工具；宿主不用猜。
-- catalog、下载、解压、编译仍然用原来的代码，容器只是执行环境。
-- 入口不需要第二套协议或服务。
-
----
-
-## 7. 签名与 `scheme` 导出
+## 7. 签名与 scheme 导出
 
 镜像 digest 会进方案指纹和节点签名：切换镜像后，已有节点会按签名重编，不会复用
 另一套 libc 编出来的产物。实例名和容器 id 都不进指纹；同名实例换项目、容器重建都不
@@ -298,8 +309,6 @@ phprt install php@8.5.13 '...' --sapi 'cli' --image sha256:c9fbab…
 实例和已装工具不导出；导出的命令只带 `--image`，不带实例名。目标机器会按默认名
 新建实例并重新装工具。
 
----
-
 ## 8. 各情况的处理
 
 | 情况 | 行为 |
@@ -317,12 +326,10 @@ phprt install php@8.5.13 '...' --sapi 'cli' --image sha256:c9fbab…
 | `rm-instance` 时 state 仍引用 | 默认拒绝，`--force` 才删；下次命令按镜像重建 |
 | `phprt` 在镜像里跑不起来 | 报错并提示换 glibc 不低于宿主的镜像 |
 | 镜像没有 dnf / apt-get | `buildimages add` 时报错 |
-| apt 镜像（Debian / Ubuntu） | 按镜像家族写入 apt 沙箱设置，见 §9 |
+| apt 镜像（Debian / Ubuntu） | 按镜像家族写入 apt 沙箱设置，见 [§9](#9-镜像家族与-apt-沙箱) |
 | 镜像同时命中多个家族 | 报错，要求收紧 `id_like` |
 | `--offline` | 不拉镜像、不装包；已有镜像和工具可以离线构建 |
 | `--global --prefix` | 构建镜像只支持本地模式；`install` 会报错 |
-
----
 
 ## 9. 镜像家族与 apt 沙箱
 
@@ -352,7 +359,7 @@ apt_sandbox = "root"
 同时命中多个家族是配置错误，phprt 直接报错，不会按名字挑一个。未知字段、
 未知 `pm`、空 `id_like` 项、缺 `reason`、未知设置值都会让 recipe 加载失败。
 
-### 9.1 为什么 Debian / Ubuntu 需要 `apt_sandbox = "root"`
+### 9.1 为什么 Debian / Ubuntu 需要 apt_sandbox = "root"
 
 rootless 容器只有一个用户命名空间，libcontainer 只映射 uid/gid 0，并写入
 `setgroups=deny`。apt 默认把下载和校验降权到 `_apt`（uid 42）和 `nogroup`
@@ -420,8 +427,6 @@ family 显示 `-`。
 `phprt plan` 在文本输出第一行显示命中的家族和设置；`--json` 不输出这一行，
 保持 JSON 可解析。
 
----
-
 ## 10. 限制
 
 - 不是安全沙箱：容器共享宿主网络（否则 dnf 无法联网），rootless 用户命名空间
@@ -437,10 +442,10 @@ family 显示 `-`。
   rootfs 的层会被拒绝。
 - 解包跳过设备节点，不应用 xattr / file capability；Fedora 43 基础镜像实测可用。
 - 镜像里的 `/etc/resolv.conf` 由宿主只读挂入；镜像自带的会被覆盖。
-- dnf 与 apt 都已实测；Debian / Ubuntu 依赖 §9 的 apt 沙箱设置，没有该设置时
-  `apt-get update` 会在 `setgroups` / `setegid` 处失败。
+- dnf 与 apt 都已实测；Debian / Ubuntu 依赖 [§9](#9-镜像家族与-apt-沙箱) 的 apt
+  沙箱设置，没有该设置时 `apt-get update` 会在 `setgroups` / `setegid` 处失败。
 - 构建镜像决定产物的运行库；关掉 nginx 的 `xcrypt` 时，Debian 构建的 nginx 在
-  Fedora 宿主可能缺 `libcrypt.so.1`，见 §10.1。
+  Fedora 宿主可能缺 `libcrypt.so.1`，见 [§10.1](#101-构建镜像决定产物的运行库)。
 - rootless 用户命名空间只映射 uid/gid 0；容器内改不了 `_apt` / `nogroup` 的
   uid/gid，也不支持按 subuid 范围给单个用户做映射。
 - 删除镜像不会自动删除实例；只要还有实例使用该 digest，`rm` 就拒绝，必须先
@@ -533,8 +538,6 @@ libc.so.6       => /lib64/libc.so.6
    不高于镜像；**不代表构建出来的产品能在宿主上跑**。产品依赖的是构建镜像里的
    系统库，不是 phprt 二进制的依赖。
 
----
-
 ## 11. 故障排查
 
 **`error: phprt 在构建镜像里跑不起来`**
@@ -547,7 +550,8 @@ libc.so.6       => /lib64/libc.so.6
 这是构建镜像和宿主运行库不一致，不是实例本身坏了。用 `ldd <产物>` 确认缺哪个库；
 优先改用和宿主同族的镜像重新构建。Debian 构建物在 Fedora 上运行时，通常需要
 `sudo dnf install libxcrypt-compat`。这只影响关掉 nginx / PHP `xcrypt` feature 的
-产物；默认 `xcrypt` 已把 libxcrypt 静态链入。详见 §10.1。
+产物；默认 `xcrypt` 已把 libxcrypt 静态链入。详见
+[§10.1](#101-构建镜像决定产物的运行库)。
 
 **容器创建失败 / systemd scope 报错**
 
@@ -605,8 +609,6 @@ phprt buildimages rm <digest|别名|引用>   # 没有实例使用后才能删�
 
 删除镜像时如果还有实例使用，会直接拒绝，`--force` 也不能绕过；先删实例。
 实例正在被另一个 phprt 使用时，`rm-instance` 也会拒绝。
-
----
 
 ## 12. 已验证的流程
 
@@ -667,7 +669,7 @@ phprt install nginx@1.29 --instance php-8.5
   `LINES`、bundle `[deps]` 和 `--with-cc-opt` / `--with-ld-opt`。
 - 构建完成后 `buildimages list` 的 `used_by` 显示 `nginx@1.29,php@8.5`。
 - 在实例里执行 `nginx -V` 正常；关掉 `xcrypt` 时在 Fedora 宿主直接执行会缺
-  `libcrypt.so.1`，原因和处理见 §10.1。
+  `libcrypt.so.1`，原因和处理见 [§10.1](#101-构建镜像决定产物的运行库)。
 - 用 `plan --instance-name test-instance` 新建实例、再 `rm-instance test-instance`
   删除成功；`rm-instance` 在实例锁被占用时拒绝。
 

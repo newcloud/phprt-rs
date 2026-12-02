@@ -51,7 +51,7 @@ v3 把它们拆开，同时把“只服务 PHP”推广成“产品 / 组件 / �
 - 不做默认版本、当前产品、`phprt.toml` 项目清单；`phprt.toml` 不记录产品、版本或组件
   选择（catalog 交互开关见 [CATALOG-MODEL.md](CATALOG-MODEL.md)）。
 - 不做一条命令安装多个产品。
-- 不生成独立 lock 文件；补丁复用与 `--lock` 见 [LOCK.md](LOCK.md)。
+- 不生成独立 lock 文件；补丁复用与 `--lock` 见 [LOCK.md](../manual/USER.md)。
 - 不做交叉编译、LTO、`--static-all`。
 
 ## 3. 四层数据
@@ -69,10 +69,10 @@ v3 把它们拆开，同时把“只服务 PHP”推广成“产品 / 组件 / �
 Tool / Toolchain 不新增层：Tool 的 recipe 在 `recipes/tools/`、源码版本仍走
 `catalog.toml`，构建产物放在 `.phprt/build/tools/`（可重建缓存，不进 state 的产品身份）；
 Toolchain 是产品 recipe 的字段，只探测和合并参数。构建环境（`phprt buildimages`）
-是执行层，不进这四层，见 [BUILD-IMAGES.md](BUILD-IMAGES.md)；`recipes/images.toml`
+是执行层，不进这四层，见 [BUILD-IMAGES.md](../manual/OCI.md)；`recipes/images.toml`
 只放镜像家族 `[families.*]` 和包名映射 `[package_maps.*]`，后者同时服务宿主模式的
-安装提示，见 [HOST-COMMANDS.md](HOST-COMMANDS.md)。把安装树产出为运行镜像仍是方案，
-见 [plan/RUNTIME-IMAGE.md](plan/RUNTIME-IMAGE.md)。用户侧只查闭包组件主线的补丁，
+安装提示，见 [HOST-COMMANDS.md](../manual/USER.md)。把安装树产出为运行镜像仍是方案，
+见 [plan/RUNTIME-IMAGE.md](../plan/RUNTIME-IMAGE.md)。用户侧只查闭包组件主线的补丁，
 维护者做全量更新，见 [CATALOG-MODEL.md](CATALOG-MODEL.md) 和
 [CATALOG-UPDATE.md](CATALOG-UPDATE.md)。
 
@@ -129,9 +129,9 @@ nginx: modules = http_ssl / http_v2 / http_stub_status
 - 条目名、configure 参数、产物和可选配置项由产品系列自己的 recipe 声明；
   通用层不硬编码产品名或段里的名字，产品模块只写“怎么解读”。
 - PHP 的其余 configure 选项用 `--configure` 直接透传，追加在段参数之后；
-  这条入口属于产品能力，不是 domain 段，见 [PHP-CONFIGURE.md](PHP-CONFIGURE.md)。
+  这条入口属于产品能力，不是 domain 段，见 [PHP-CONFIGURE.md](../manual/PHP.md)。
 - FrankenPHP 的 `domain` 是产品输入表（`php_path` → `--php-path`），不是多选段；
-  校验和 PATH 注入由 `src/domain/frankenphp.rs` 负责，见 [FRANKENPHP.md](FRANKENPHP.md)。
+  校验和 PATH 注入由 `src/domain/frankenphp.rs` 负责，见 [FRANKENPHP.md](../manual/PHP.md)。
 - 默认选择只在 bundle 的 `[段名] default`；产品 recipe 不写默认值。
 - 实际选择按 `CLI --段名 > state.sections.段名 > bundle 默认值` 决定；三者都没有时
   报错，不擅自挑一个。
@@ -248,7 +248,7 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 - `state.thread_safety` 保存线程模型；为空时沿用 bundle 的 `[thread_safety] default`。
 - `state.inputs` 保存产品输入的实际路径（目前只有 FrankenPHP 的 `php_path`）。
 - 版本线记录在 state，补丁号记录实际装过的版本。
-- 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](LOCK.md)；
+- 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](../manual/USER.md)；
   state 是版本来源，不新增 lock 文件。
 - v3 读取时自动迁移成 v4（拆出 `package`）；更旧的 schema 报错要求重新安装。
 - 多产品各自一份 state；`list` 扫描 `.phprt/*/state.json` 汇总。
@@ -349,7 +349,7 @@ recipes/
   [CATALOG-MODEL.md](CATALOG-MODEL.md)）；
 - 一条命令构建多个产品；
 - 跨产品共享安装树；
-- 独立 lock 文件（精确版本复用见 [LOCK.md](LOCK.md)）；
+- 独立 lock 文件（精确版本复用见 [LOCK.md](../manual/USER.md)）；
 - 交叉编译、LTO、`--static-all`。
 
 ## 13. 走查：`install php@8.5 --component openssl` 为什么是 3.5.9
@@ -373,62 +373,30 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 显式 pin 4.0 也在 `PRODUCT_LINES["8.5"]` 里，于是选 4.0.0；如果写 7.4 系列，4.0 不在
 允许线里，直接报冲突。
 
-## 14. 子文档
+## 14. 架构子文档
 
-索引按状态分组。**现行文档只描述已经实现的行为，不得把 `plan/` 里的内容当作已实现
-引用**；方案文档在落地前只作设计依据。
-
-### 14.1 现行
+本文只保留架构总览。设计域入口是 [README.md](../README.md)，它按 recipes、catalog、
+bundle、domain、solver、architecture 分节指向详细文档；全局文档入口是
+[../README.md](../README.md)。
 
 | 文档 | 内容 |
 | --- | --- |
-| [CLI.md](CLI.md) | 子命令、`产品@系列`、`--component`、`--dep`、错误与退出码 |
+| [RECIPES.md](RECIPES.md) | recipes 四层模型、硬约束、扩展点 |
 | [CONTRACT.md](CONTRACT.md) | recipe 字段、ctx、`LINES`、`PRODUCT_LINES`、profile、bundle、domain |
 | [PRODUCT.md](PRODUCT.md) | 产品共享 profile、工具版本区间、toolchain 档位、安装后动作、入口模板 |
 | [TOOLS.md](TOOLS.md) | 构建期 Tool 与 Toolchain：host-first / .phprt/build/tools、同名工具多版本、tool-sig、toolchain 档位与构建镜像里的编译器 |
-| [HOST-COMMANDS.md](HOST-COMMANDS.md) | 宿主缺命令时的安装提示：包名映射、包管理器识别、聚合与输出 |
-| [BUILD-IMAGES.md](BUILD-IMAGES.md) | 用 OCI 镜像构建：`buildimages` 命令、镜像缓存、全局实例、锁与删除、运行库差异 |
 | [DOMAIN.md](DOMAIN.md) | `domain` 段、`--sapi` / `--thread-safety` / `--modules` / `--configure`、默认值、state/scheme 与构建身份 |
-| [PHP-CONFIGURE.md](PHP-CONFIGURE.md) | PHP configure 附加参数：`--configure`、state 持久化、构建顺序、scheme 导出与重编判定 |
-| [FRANKENPHP.md](FRANKENPHP.md) | FrankenPHP 产品：`--php-path` 输入、按需准备的 go / xcaddy、watcher / brotli 依赖、state 与 scheme |
 | [SOLVER.md](SOLVER.md) | 选线、依赖线交集、依赖边、feature 并集 |
 | [SOLVER-SCOPE.md](SOLVER-SCOPE.md) | 激活集合与四阶段职责：约束只来自已选组件、加载期校验范围、闭包缺绑定报错 |
-| [OUTPUT.md](OUTPUT.md) | 文本 / JSON 输出、路径、字段 |
-| [STATE.md](STATE.md) | state.json、bindings、line/version、构建环境记录 |
-| [LOCK.md](LOCK.md) | 解析顺序、`--lock`、`update`、`scheme --lock`、catalog 旧补丁保留 |
-| [PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md) | PHP 8.6.0 的扩展支持矩阵、RC 与正式版比较、ssh2 1.6 回加与验收 |
-| [DOWNLOAD.md](DOWNLOAD.md) | 下载、缓存、镜像、分片续传、进度 UI |
-| [CATALOG-UPDATE.md](CATALOG-UPDATE.md) | 上游版本查询、每组件 upstream star 脚本、catalog 写回与备份、sha256 获取 |
 | [CATALOG-MODEL.md](CATALOG-MODEL.md) | catalog 文件、两类使用者、用户侧主线补丁检查、交互与写回 |
-| [EXTRACT.md](EXTRACT.md) | 解压顺序、目录布局、格式、原子解压、安全与失败 |
+| [CATALOG-UPDATE.md](CATALOG-UPDATE.md) | 上游版本查询、每组件 upstream star 脚本、catalog 写回与备份、sha256 获取 |
 | [PROVIDER.md](PROVIDER.md) | 依赖提供者：源码段 / 具体包 / 依赖槽、`PROVIDES`、state v4、scheme / lock、补丁检查 |
-| [BUILD.md](BUILD.md) | 构建顺序、环境、签名跳过、日志、rpath、验证、入口 |
 | [FEATURES.md](FEATURES.md) | 上游开关盘点、feature 取舍、默认值判据、`audit` |
 | [ADD-RECIPE.md](ADD-RECIPE.md) | 新增产品 / 组件 / 版本线、catalog 地址判定 |
-| [FLOW.md](FLOW.md) | install / add / remove / scheme 的流程、判定矩阵、交互、`--force`、ini 备份 |
-| [GLOSSARY.md](GLOSSARY.md) | 名词字典：三层对象、line/补丁、mode / fold / standalone、闭包、构建环境、state 与标记 |
+| [PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md) | PHP 8.6.0 的扩展支持状态与设计理由 |
 
-### 14.2 方案（未实现）
-
-| 文档 | 内容 |
-| --- | --- |
-| [plan/RUNTIME-IMAGE.md](plan/RUNTIME-IMAGE.md) | 把安装树产出为运行镜像：入口、配置覆盖、文件清单、runtime base 同源、OCI 输出、compose、`phprt build` |
-| [plan/RPATH.md](plan/RPATH.md) | rpath 双后端（oxipatch 库 / patchelf 命令）、配置切换、差分验收 |
-| [plan/STATIC-LTO.md](plan/STATIC-LTO.md) | 依赖静态链接与 LTO：dep 的 modes / lto、全局开关、nginx 参数合成、切换清理 |
-| [plan/SWOOLE.md](plan/SWOOLE.md) | Swoole 各版本线的开关盘点、sockets / sqlite / brotli / zstd feature 与 bundle preset 的改造方案、验收 |
-| [plan/PHP-EXTENSIONS.md](plan/PHP-EXTENSIONS.md) | PHP 扩展逐项补全方案：intl 已落地（8.6 + ICU，见 [PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md)），opcache 已作为 8 系列默认组件接入，其余 gmp / pgsql / ldap / PECL 等仍待排期 |
-| [plan/THREAD-SAFETY.md](plan/THREAD-SAFETY.md) | PHP ZTS/NTs：产品侧已落地（`domain.thread_safety`），组件侧未实现；旧做法仅作背景 |
-| [plan/DOMAIN-BUILD-SEPARATION.md](plan/DOMAIN-BUILD-SEPARATION.md) | 分层：通用层与领域层边界；§11 的 `domain` 段方案已落地（见 [DOMAIN.md](DOMAIN.md)），其余方向仍在讨论 |
-| [plan/FRANKENPHP-DEFERRED.md](plan/FRANKENPHP-DEFERRED.md) | FrankenPHP 的后续开发：Go 最低版本与官方预编译包、自动安装 xcaddy、Go proxy 配置、源码改从 catalog 取 |
-| [plan/PHPRT Spec DSL 与 Bundle 配置设计.md](<plan/PHPRT Spec DSL 与 Bundle 配置设计.md>) | 早期 Spec DSL 草案：`--spec` / `--dep-spec`、扩展版本 / feature / 依赖 Slot 语法、scheme export；未实现 |
-| [plan/PACKAGING.md](plan/PACKAGING.md) | Linux x86_64 发行包：扁平布局、exe 同级 recipes 定位、`scripts/package.sh`、AlmaLinux 8（glibc 2.28）基线、tag 触发发布 |
-
-### 14.3 记录
-
-| 文档 | 内容 |
-| --- | --- |
-| [notes/GENERIC.md](notes/GENERIC.md) | 通用化设计的完整走查；与本文冲突时以本文和 CONTRACT.md 为准 |
-| [notes/BUILDIMAGES-SPIKE.md](notes/BUILDIMAGES-SPIKE.md) | youki / libcontainer 构建环境的一次性验证记录：方法、结果、踩坑与实现要求 |
+面向用户的命令、输出、state、构建和 OCI 说明在 `../manual/`；agent 定制步骤在
+`../agents/`；未实现方案在 `../plan/`；开发记录在 `../history/`。
 
 ## 15. 验收
 

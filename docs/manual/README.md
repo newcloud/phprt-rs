@@ -1,0 +1,77 @@
+# phprt 使用手册
+
+这是给使用者的手册入口。文档只描述已经实现的行为；设计模型看
+[../design/README.md](../design/README.md)，改 recipes 的约束看
+[../agents/README.md](../agents/README.md)。
+
+## 阅读顺序
+
+按下面顺序读，遇到需要的章节再跳到专用文档：
+
+1. **安装 phprt**：见本页「安装 phprt」。
+2. **通用操作**：[USER.md](USER.md)。命令、配置、流水线、输出、state、`--lock`、下载、宿主命令、catalog 更新、解压、全局安装都在这里。
+3. **recipes 快速入门**：[RECIPES.md](RECIPES.md)。改默认版本线、加组件、升补丁、加版本线时先看这篇。
+4. **PHP 专用**：[PHP.md](PHP.md)。`--configure`、扩展、FrankenPHP、xdebug、swoole、gd feature。
+5. **nginx 专用**：[NGINX.md](NGINX.md)。`--modules`、第三方模块、动态模块目录和验证。
+6. **OCI 构建**：[OCI.md](OCI.md)。用镜像里的工具链编译，以及实例和缓存的管理。
+
+`USER.md` 是通用参数的主文档。其它手册只写产品专用的命令，通用参数直接链回
+`USER.md`，不重复 CLI 全文。
+
+## 安装 phprt
+
+Linux x86_64 可以直接用预编译包：解压后把包目录加入 `PATH`。phprt 会自动使用包里的
+`recipes/`，不需要 `--recipes`，也不需要复制 `phprt.toml`。下载地址、校验和目录布局见
+[仓库 README 的「预编译包」](https://github.com/newcloud/phprt-rs/blob/main/README.md#预编译包linux-x86_64)。
+
+从源码构建：
+
+```bash
+cargo build --release
+cp target/release/phprt ~/.local/bin/      # 或者直接用 ./target/release/phprt
+```
+
+需要 Linux 和 Rust（只用于编译 phprt）。编译产品还需要 gcc / g++ / make / pkg-config /
+perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候一次列全，并在能识别 apt / dnf
+发行版时给出安装命令（只提示，不执行）。autoconf、patchelf 这类 catalog 里有源码的工具，
+宿主不满足时 phprt 会自己构建到 `.phprt/build/tools/`。
+
+不想在宿主装编译工具时，可以改用 OCI 构建环境，见 [OCI.md](OCI.md)。
+
+从源码运行、或把 `phprt` 单独拷到别的目录时，包目录旁边没有 `recipes/`。在别的项目里
+使用仓库里的 recipes，要在 `phprt.toml` 里配 `recipes`，或显式传
+`--recipes /path/to/phprtv3/recipes`；命令参数见 [USER.md](USER.md)。
+
+## 常见任务
+
+| 任务 | 命令 | 继续看 |
+| --- | --- | --- |
+| 装 PHP | `phprt install php@8.5` | [USER.md](USER.md)、[PHP.md](PHP.md) |
+| 装 nginx | `phprt install nginx@1.29` | [NGINX.md](NGINX.md) |
+| 加扩展 | `phprt add php@8.5 swoole` | [PHP.md](PHP.md) |
+| 本次方案临时加扩展 | `phprt install php@8.5 --component swoole` | [USER.md](USER.md) |
+| 本次换依赖线 | `phprt install php@8.5 --dep openssl=4.0` | [RECIPES.md](RECIPES.md) |
+| 换组件版本线 | `phprt install php@8.2 --component swoole=version:6.0` | [RECIPES.md](RECIPES.md) |
+| 升到该系列最新补丁 | `phprt update php@8.5` | [USER.md](USER.md) |
+| 改 recipes 默认值 | 编辑 `recipes/bundles/php/8.5.toml` 的 `[deps]` 或顶层组件线 | [RECIPES.md](RECIPES.md) |
+| 用 OCI 镜像编译 | `phprt install php@8.5 --image fedora43 --instance-name php-build` | [OCI.md](OCI.md) |
+| 全局安装 | `phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"` | [USER.md](USER.md) |
+| 导出重建方案 | `phprt scheme php@8.5` | [USER.md](USER.md) |
+| 配置代理 | `phprt install php@8.5 --proxy http://127.0.0.1:8080` | [USER.md](USER.md) |
+| 离线安装 | 先 `phprt install php@8.5 --downloads`，再 `phprt install php@8.5 --offline` | [USER.md](USER.md) |
+| 查看组件状态 | `phprt list php@8.5` | [USER.md](USER.md) |
+
+`--component`、`--dep`、`version:` 的作用范围不完全相同，尤其是会不会写进 state，
+见 [RECIPES.md](RECIPES.md) 的「命令行覆盖」。
+
+## 每篇手册负责什么
+
+| 文档 | 内容 |
+| --- | --- |
+| [USER.md](USER.md) | 子命令和通用参数、`phprt.toml`、安装/更新流程、输出、state、`--lock`、下载、解压、宿主命令、catalog 更新、全局安装 |
+| [RECIPES.md](RECIPES.md) | recipes 文件地图、PHP 8.5 的常见改法、命令行覆盖、加组件、升补丁、加版本线和验证 |
+| [PHP.md](PHP.md) | PHP 专用：`--sapi`、`--thread-safety`、`--configure`、扩展、FrankenPHP、xdebug、swoole、gd feature |
+| [NGINX.md](NGINX.md) | nginx 专用：安装、`--modules`、`lua-nginx-module`、`ngx-brotli`、动态模块目录和验证 |
+| [OCI.md](OCI.md) | OCI 构建环境：`buildimages`、镜像缓存、实例、切换回宿主和限制 |
+
+返回全局索引：[../README.md](../README.md)。

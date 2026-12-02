@@ -18,6 +18,41 @@ phprt 是一个开源（MIT 许可证）的声明式源码构建与包管理工�
 
 ## 安装 phprt
 
+### 预编译包（Linux x86_64）
+
+需要 Ubuntu 20.04+（glibc 2.31+）。从 Release 下载、校验、解压，把包目录加进 PATH：
+
+```bash
+V=0.1.0
+base=https://github.com/newcloud/phprt-rs/releases/download/v$V
+curl -LO $base/phprt-$V-x86_64-unknown-linux-gnu.tar.gz
+curl -LO $base/phprt-$V-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c phprt-$V-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf phprt-$V-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/phprt-$V-x86_64-unknown-linux-gnu:$PATH"
+phprt --version
+phprt list php@8.5
+```
+
+phprt 自动使用包里的 `recipes/`，不需要 `--recipes`，也不需要复制 `phprt.toml`；
+`recipes/` 可写，在线更新会改其中的 `catalog.toml`。
+需要固定本机路径或代理时，在项目根写 `phprt.toml`（相对路径按项目根解析，
+本机差异可写 `phprt.local.toml`）：
+
+```toml
+download_dir = "downloads"            # 相对路径；空时用 .phprt/downloads
+enable_github_proxy_download = "enable"
+# proxy_urls = ["https://gh-proxy.com/"]
+# goproxy_enable = "enable"
+# goproxy = "https://goproxy.cn,direct"
+```
+
+各键的完整含义见 [docs/manual/USER.md](docs/manual/USER.md) 的「项目配置」。
+想改 recipes（换依赖线、加扩展、升补丁）看
+[docs/manual/RECIPES.md](docs/manual/RECIPES.md)。
+
+### 从源码构建
+
 ```bash
 cargo build --release
 cp target/release/phprt ~/.local/bin/      # 或者直接用 ./target/release/phprt
@@ -28,8 +63,8 @@ cp target/release/phprt ~/.local/bin/      # 或者直接用 ./target/release/ph
   能识别出 apt / dnf 发行版时给出安装命令（只提示，不执行）。autoconf、patchelf
   这类 catalog 里有源码的工具，宿主不满足时 phprt 会自己构建到 `.phprt/build/tools/`。
 - 不想在宿主装编译工具，可以改用下面的 OCI 构建环境。
-- 在别的项目里使用，要把 recipe 目录指过来：在 `phprt.toml` 里配 `recipes`，或显式传
-  `--recipes /path/to/phprtv3/recipes`。
+- 从源码运行、或把 `phprt` 单独拷到别的目录时，包目录旁边没有 `recipes/`。这时在
+  `phprt.toml` 里配 `recipes`，或显式传 `--recipes /path/to/phprtv3/recipes`。
 
 ## 用法
 
@@ -46,6 +81,30 @@ phprt install php@8.5
 解压到 `.phprt/build/`。首次运行会下载并编译，不是秒装；中途失败或中断，重跑同一条命令会
 接着装。
 
+装 PHP 时可以直接指定扩展。下面一次装 PHP 8.6，并把 gd 的所有图片格式和静态 FFI
+一起编进去：
+
+```bash
+phprt install php@8.6 \
+  --component 'gd=feature:[jpeg,webp,freetype,tiff,heif,imagequant,uhdr]' \
+  --component 'ffi=mode:static'
+```
+
+- `gd=feature:[...]` 是扩展自己的编译开关；`tiff` / `heif` / `imagequant` / `uhdr`
+  只有 PHP 8.6 支持。
+- FFI 在 8.5 / 8.6 默认已装（shared）；写 `ffi=mode:static` 改成静态编进 PHP。
+- `--component` 只影响本次安装；要长期保留用 `phprt add`，见下方「管理扩展」。
+
+常见组合：
+
+```bash
+phprt install php@8.5 --component swoole
+phprt install php@8.5 --component 'swoole=version:6.2'
+phprt install php@8.5 --component 'curl=mode:shared,dep:libcurl[ssl,nghttp2]'
+phprt install php@8.5 --component 'gd=dep:jpeg[simd]'
+phprt install php@8.6 --dep zlib=zlib-ng-compat@2.3   # 依赖库版本线：槽=包@线
+```
+
 需要 FPM 时：
 
 ```bash
@@ -54,7 +113,7 @@ phprt install php@8.5 --sapi="cli,fpm"
 ```
 
 `--sapi` 会写进 state 的 `sections`，之后不用重复传；改目标或配置后重装需要 `--force`。见
-[docs/DOMAIN.md](docs/DOMAIN.md)。
+[docs/design/DOMAIN.md](docs/design/DOMAIN.md)。
 
 其余 PHP configure 选项用 `--configure` 追加（可重复）：
 
@@ -70,6 +129,23 @@ nginx 同理：
 phprt install nginx@1.29
 .phprt/nginx-1.29.8/sbin/nginx -V
 ```
+
+按需选本体模块和第三方模块：
+
+```bash
+# 只编指定的 nginx 本体模块（默认全选 ssl / http2 / stub_status）
+phprt install nginx@1.29 --modules="http_ssl,http_v2"
+
+# 首次加入 Lua 动态模块：先写方案，再编译
+phprt add nginx@1.29 lua-nginx-module
+phprt install nginx@1.29
+ls .phprt/nginx-1.29.8/modules/
+
+# 本次临时加 Brotli，不写进 state
+phprt install nginx@1.29 --component ngx-brotli
+```
+
+`--modules` 选 nginx 本体模块，`--component` 选第三方模块；只有 `add` 会长期保留。
 
 当前可装 PHP 7.4 / 8.0 ~ 8.6、nginx 1.29 ~ 1.31 和 FrankenPHP 1.14；
 PHP 8.6 用 8.6.0 构建。nginx 不生成入口，直接用安装树里的二进制。
@@ -93,12 +169,16 @@ phprt install frankenphp@1.14 --php-path=./.phprt/php-8.6.0
 
 `--configure=--disable-zend-signals` 是 FrankenPHP 文档推荐的 PHP 构建开关。
 `--php-path` 只接受已经装好的 PHP 树；没有 embed 或不是 ZTS 会被拒绝。
-见 [docs/FRANKENPHP.md](docs/FRANKENPHP.md)。
+见 [docs/manual/PHP.md](docs/manual/PHP.md)。
 
-PHP 7.4 ~ 8.6 和 nginx 1.29 ~ 1.31 默认都用 zlib-ng 的兼容构建替换上游 zlib：
+依赖库版本线用 `--dep <槽>=<包>@<线>`。PHP 7.4 ~ 8.6 和 nginx 1.29 ~ 1.31 默认
+已经把 `zlib` 槽换成树内的 zlib-ng 兼容构建；显式写或换回上游时：
 
 ```bash
-phprt install php@8.5 --dep zlib=1.3    # 退回上游 zlib
+phprt install php@8.6 --dep zlib=zlib-ng-compat@2.3   # 显式使用 zlib-ng 兼容构建（默认）
+phprt install php@8.6 --dep zlib=1.3                  # 退回上游 zlib
+phprt install nginx@1.29 --dep zlib=zlib-ng-compat@2.3
+phprt install php@8.5 --dep openssl=4.0               # 换 OpenSSL 线
 ```
 
 `zlib` 是依赖槽，`zlib-ng-compat@2.3` 表示用 zlib-ng 2.3 系列的兼容构建替换它；
@@ -120,7 +200,7 @@ phprt add php@8.5 'swoole=version:6.2'
 ```
 
 `add` 会改方案并立即编译；该系列还没装过时只记方案，提示先 `install`。带依赖 feature
-的组件写法、磁盘一致性检查和 ini 备份规则见 [docs/FLOW.md](docs/FLOW.md)。
+的组件写法、磁盘一致性检查和 ini 备份规则见 [docs/manual/USER.md](docs/manual/USER.md)。
 
 ### 升级、查看与复现
 
@@ -139,7 +219,7 @@ phprt scheme php@8.5 --lock     # 连产品补丁、组件版本和依赖补丁�
 不导出实例名和已装工具。
 
 `--lock` 在同一个项目里还会复用 state 记录中由 phprt 构建的工具版本；gcc 和宿主提供
-的工具不锁，换机器会重新探测。规则见 [docs/LOCK.md](docs/LOCK.md)。
+的工具不锁，换机器会重新探测。规则见 [docs/manual/USER.md](docs/manual/USER.md)。
 
 ### 使用 OCI 构建环境
 
@@ -155,7 +235,7 @@ phprt install php@8.5 --image fedora43 --instance-name php-build
 实例会保留已装工具，后续 `add` / `update` / `install` 沿用 state 里的选择。需要
 Linux + systemd、cgroup v2 和可用的 user namespace；实例共享宿主网络，只隔离编译
 工具，不是安全沙箱。只支持本地模式、Linux 同架构、gzip / 未压缩 tar 层；完整说明和
-限制见 [docs/BUILD-IMAGES.md](docs/BUILD-IMAGES.md)。
+限制见 [docs/manual/OCI.md](docs/manual/OCI.md)。
 
 ### 全局安装
 
@@ -176,41 +256,37 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `recipes` | `./recipes` | recipe 目录 |
+| `recipes` | `<root>/recipes`，其次可执行文件旁的 `recipes/` | recipe 目录；显式配置时必须存在且含 `catalog.toml` |
 | `download_dir` | 本地 `.phprt/downloads`，全局 `~/phprtdownloads` | 源码缓存 |
 | `local_internal_dir` | `.phprt` | 状态、安装树、缓存、备份的根目录 |
 | `local_build_dir` | `<local_internal_dir>/build`（默认 `.phprt/build`） | 源码解压目录；产品按 `build-<产品>@<系列>` 分目录 |
+| `goruntime` | `auto` | 用哪个 Go：`auto` 构建环境优先，`local` 只用本地，`system` 只用构建环境的 |
+| `gocache` | `local` | Go 的三个缓存目录：`local` 放 `<build>/goruntime/`，`system` 用构建环境的，`auto` 跟随实际用的 Go |
 | `parallel` | CPU 数 - 1（最少 1） | `make -j` / cmake 并行度 |
 
 文件里每个键都有注释和默认值。并行度只从这里和 `--parallel` 取；shell 里的
 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 不生效。完整参数见
-[docs/CLI.md](docs/CLI.md)。
+[docs/manual/USER.md](docs/manual/USER.md)。
 
 ## 目录
 
 项目模式：安装树 `.phprt/<产品>-<补丁>/`（PHP 8.5 当前是 `.phprt/php-8.5.13/`），
 方案 `.phprt/php-8.5/state.json`，源码缓存 `.phprt/downloads/`，ini 备份
 `.phprt/backup/`，解压目录 `.phprt/build/`（产品和依赖在 `build-php@8.5/` 下，工具跨产品
-共用），入口 `myphp-8.5`（选中 cli target 时生成）。
+共用，Go 缓存默认在 `goruntime/` 下），入口 `myphp-8.5`（选中 cli target 时生成）。
 
 全局模式下安装树就是 `--prefix`；源码解压、下载、备份默认在 `~/phprtbuild`、
-`~/phprtdownloads`、`~/phprtbackup`。各目录的配置项见 [docs/CLI.md](docs/CLI.md)，
-状态字段见 [docs/STATE.md](docs/STATE.md)。
+`~/phprtdownloads`、`~/phprtbackup`。各目录的配置项见 [docs/manual/USER.md](docs/manual/USER.md)，
+状态字段见 [docs/manual/USER.md](docs/manual/USER.md)。
 
 ## 文档
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/CLI.md](docs/CLI.md) | 完整命令、参数、错误和退出码 |
-| [docs/FLOW.md](docs/FLOW.md) | install / add / remove / scheme 的流程与判定 |
-| [docs/DOMAIN.md](docs/DOMAIN.md) | `--sapi` / `--thread-safety` / `--configure` / `--modules`、产品段声明 |
-| [docs/PHP-CONFIGURE.md](docs/PHP-CONFIGURE.md) | PHP configure 附加参数：`--configure`、state、scheme 与重编判定 |
-| [docs/BUILD.md](docs/BUILD.md) | 构建顺序、环境、签名、日志、运行库整理 |
-| [docs/LOCK.md](docs/LOCK.md) | `--lock`、`scheme --lock`、补丁复用 |
-| [docs/PROVIDER.md](docs/PROVIDER.md) | 依赖槽与具体包、`PROVIDES`、provider 的 state / scheme |
-| [docs/HOST-COMMANDS.md](docs/HOST-COMMANDS.md) | 宿主缺命令的检测、包名映射和安装提示 |
-| [docs/BUILD-IMAGES.md](docs/BUILD-IMAGES.md) | 用 OCI 镜像构建：缓存、实例、删除、运行库差异 |
-| [docs/DESIGN.md](docs/DESIGN.md) | 设计与全部子文档入口 |
+| [docs/manual/README.md](docs/manual/README.md) | 安装、命令、配置、recipes 快速入门 |
+| [docs/design/README.md](docs/design/README.md) | recipes 模型、bundle、catalog、domain、solver、架构 |
+| [docs/agents/README.md](docs/agents/README.md) | 用户项目里的 agent 改 recipes 的约束和步骤 |
+| [docs/plan/](docs/plan/) | 未实现方案 |
 
 ## 许可
 

@@ -1,7 +1,7 @@
 # 运行镜像（OCI 产出）
 
 状态：方案，未实现。**构建环境**（用 OCI 镜像里的工具编译）已经实现，见
-[BUILD-IMAGES.md](../BUILD-IMAGES.md)；本文只描述把装好的安装树产出为能直接运行的
+[BUILD-IMAGES.md](../manual/OCI.md)；本文只描述把装好的安装树产出为能直接运行的
 OCI 镜像。代码与本文冲突时以代码实际行为为准。
 
 ## 1. 目标
@@ -43,14 +43,14 @@ OCI Image
 
 | 环节 | 现在 |
 | --- | --- |
-| Builder image | 已实现：`phprt buildimages add` + `--image`，用 OCI 镜像里的工具编译（[BUILD-IMAGES.md](../BUILD-IMAGES.md)） |
+| Builder image | 已实现：`phprt buildimages add` + `--image`，用 OCI 镜像里的工具编译（[BUILD-IMAGES.md](../manual/OCI.md)） |
 | artifact | 产物就是 `.phprt/php-8.5.12/` 整棵树；搬走要连库一起拷，没有清单、没有校验 |
 | minimal runtime image | 用户手写 Dockerfile、裁库、试错缺哪个 `.so` |
 
 当前状态离这条判据还很远。本文写的是终点，不是现状说明，也不是已实现用法。
 
 现有的可搬移性是地基：运行时库已经收进 `lib/phprt`，rpath 全部是 `$ORIGIN` 相对路径
-（[BUILD.md](../BUILD.md) §6），树整体平移不用重编。另一个 rpath 后端仍是方案，见
+（[BUILD.md](../manual/USER.md) §6），树整体平移不用重编。另一个 rpath 后端仍是方案，见
 [plan/RPATH.md](RPATH.md)。
 
 ## 2. 边界：打包不需要 daemon
@@ -59,7 +59,7 @@ OCI Image
 `sha2` 算 digest。产物是一个自包含的 OCI layout 目录。
 
 首次出镜像仍要能读到 builder 镜像的内容，用来裁 runtime base。这一步读
-[BUILD-IMAGES.md](../BUILD-IMAGES.md) 已经缓存的实例 rootfs，或按 digest 从 registry 取；
+[BUILD-IMAGES.md](../manual/OCI.md) 已经缓存的实例 rootfs，或按 digest 从 registry 取；
 结果按 digest 缓存后，后续出镜像完全离线。所以准确的说法是：**不需要 daemon 来构建
 镜像，但第一次要能访问 builder 镜像**。
 
@@ -401,7 +401,7 @@ phprt plan php@8.5 --json
 - base 和 manifest 都命中缓存时，出镜像不需要网络，不需要重新访问 builder 镜像。
 - 默认 OCI tag 是 `<产品>:<补丁>`，例如 `php:8.5.12`；`--tag` 覆盖。
 - 构建环境（用哪个镜像编译、实例怎么复用）由 `install` / `add` / `update` 的
-  `--image` / `--instance` 决定，见 [BUILD-IMAGES.md](../BUILD-IMAGES.md)；
+  `--image` / `--instance` 决定，见 [BUILD-IMAGES.md](../manual/OCI.md)；
   `build` 沿用 state 里的选择。
 - 不加 `phprt image` / `phprt export` / `phprt run` 之类的第二条命令。
 
@@ -432,7 +432,7 @@ phprt plan php@8.5 --json
 ## 13. 不在范围
 
 - 推 registry（第一版只出 tar）；
-- 多架构、交叉编译（与 [DESIGN.md](../DESIGN.md) 的非目标一致）；
+- 多架构、交叉编译（与 [DESIGN.md](../design/DESIGN.md) 的非目标一致）；
 - 镜像分层缓存优化（先正确，层共享是后面的事）；
 - 「产物能在老系统跑」的兼容矩阵；
 - `cmd` / `stopsignal` / `healthcheck` 等镜像字段；
@@ -511,11 +511,11 @@ cargo run -- build php@8.5 --runtime-base scratch        # 报错：libc 不满�
 
 ## 17. 和现有文档的关系
 
-- [DESIGN.md](../DESIGN.md) 是设计主入口，本文挂「未实现方案」一栏。
-- [BUILD.md](../BUILD.md) 讲安装树怎么产出；本文只消费树。
-- [BUILD-IMAGES.md](../BUILD-IMAGES.md) 讲构建环境；runtime base 必须来自同一个
+- [DESIGN.md](../design/DESIGN.md) 是设计主入口，本文挂「未实现方案」一栏。
+- [BUILD.md](../manual/USER.md) 讲安装树怎么产出；本文只消费树。
+- [BUILD-IMAGES.md](../manual/OCI.md) 讲构建环境；runtime base 必须来自同一个
   builder 镜像 digest。
-- [BUILD.md](../BUILD.md) 的 `$ORIGIN` 相对 rpath 是镜像里整树平移的前提；
+- [BUILD.md](../manual/USER.md) 的 `$ORIGIN` 相对 rpath 是镜像里整树平移的前提；
   [RPATH.md](RPATH.md) 是同一个 rpath 的另一种后端方案，不是前提。
-- [CONTRACT.md](../CONTRACT.md) / [PRODUCT.md](../PRODUCT.md) 的 profile 字段表要加
+- [CONTRACT.md](../design/CONTRACT.md) / [PRODUCT.md](../design/PRODUCT.md) 的 profile 字段表要加
   `image`。

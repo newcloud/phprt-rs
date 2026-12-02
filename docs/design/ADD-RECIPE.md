@@ -20,7 +20,7 @@
 | 编译器版本档位 | 产品系列 recipe 的 `TOOLCHAIN` |
 
 补丁号只写在 `recipes/catalog.toml`。recipe、bundle 不写补丁号；state 只记录实际装过的
-`line` / `version`，作为 `--lock` 的版本来源，源码仍从 catalog 取（见 [LOCK.md](LOCK.md)）。
+`line` / `version`，作为 `--lock` 的版本来源，源码仍从 catalog 取（见 [LOCK.md](../manual/USER.md)）。
 例外：没有源码包的工具（如 xcaddy 的 `go install`）版本写在
 `recipes/tools/<名字>.star`，catalog 不建段；一旦建了同名段，recipe 就不能再写
 `version`，加载时报错。
@@ -147,7 +147,7 @@ sha256sum <下载缓存>/<项名>/<包名>
 - 不要在下载未完成时算哈希：半截文件会得到一个能写进 catalog、但每次下载都校验失败
   的错误值。先 `tar -tzf` 能完整列出，再算。
 - `sha256` 用于缓存校验，也用于下载完成后的校验。
-- 没有 `sha256` 时只能按远端大小校验，见 [DOWNLOAD.md](DOWNLOAD.md) 第 7 节。
+- 没有 `sha256` 时只能按远端大小校验，见 [DOWNLOAD.md](../manual/USER.md) 第 7 节。
 - 下载器直连失败会按 `phprt.toml` 的 `proxy_urls` 换镜像；外部下载器只作为缓存预热，
   不要用它拼 phprt 的分片缓存。
 
@@ -167,7 +167,7 @@ sha256sum <下载缓存>/<项名>/<包名>
 - 每个元素的 `url` 必须是该版本的真实地址；有 `sha256` 时要能通过校验；
 - 版本号在同一条线里不能重复；
 - 显式安装旧补丁、`--lock`、`scheme --lock` 都按版本在数组里精确查找；
-  找不到就报错，不会改用最大版本（见 [LOCK.md](LOCK.md)）。
+  找不到就报错，不会改用最大版本（见 [LOCK.md](../manual/USER.md)）。
 
 少了旧版本时 `install php@8.4.13` 报错并列出该线可用的版本。
 

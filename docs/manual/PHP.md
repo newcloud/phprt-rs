@@ -1,0 +1,768 @@
+# PHP 使用手册
+
+## 适用范围
+
+本文面向用 phprt 构建 PHP 产品的用户，说明：
+
+- PHP 的安装方式，以及 `--sapi` / `--thread-safety` 之外的 configure 附加参数（`--configure`）；
+- 用一棵已经装好的 PHP 树构建 FrankenPHP 的完整流程；
+- PHP 8.6 的扩展支持状态，包括 intl、opcache 和外部扩展。
+
+通用命令、项目配置、state、输出、锁和安装前置条件见 [USER.md](USER.md)；
+PHP 8.6 扩展矩阵的设计理由见 [../design/PHP-8.6-EXTENSIONS.md](../design/PHP-8.6-EXTENSIONS.md)。
+手册入口见同级的 [README.md](README.md)。
+
+## 目录
+
+- [1. 安装 PHP](#1-安装-php)
+- [2. configure 附加参数](#2-configure-附加参数)
+  - [2.1 归属与命令行](#21-归属与命令行)
+  - [2.2 生效与持久化](#22-生效与持久化)
+  - [2.3 构建顺序](#23-构建顺序)
+  - [2.4 state、scheme 与导入](#24-statescheme-与导入)
+  - [2.5 重编判定](#25-重编判定)
+  - [2.6 已知上游问题](#26-已知上游问题)
+  - [2.7 验收](#27-验收)
+- [3. FrankenPHP](#3-frankenphp)
+  - [3.1 边界](#31-边界)
+  - [3.2 用法](#32-用法)
+  - [3.3 --php-path 输入与校验](#33---php-path-输入与校验)
+  - [3.4 源码与版本](#34-源码与版本)
+  - [3.5 构建行为](#35-构建行为)
+  - [3.6 依赖](#36-依赖)
+  - [3.7 运行时](#37-运行时)
+  - [3.8 state 与 scheme](#38-state-与-scheme)
+  - [3.9 Go module 缓存与离线](#39-go-module-缓存与离线)
+  - [3.10 验收](#310-验收)
+- [4. 扩展](#4-扩展)
+  - [4.0 添加、移除和编译方式](#40-添加移除和编译方式)
+  - [4.1 PHP 8.6 扩展矩阵](#41-php-86-扩展矩阵)
+  - [4.2 内置扩展 intl（ICU）](#42-内置扩展-intlicu)
+  - [4.3 内置扩展 opcache](#43-内置扩展-opcache)
+
+## 1. 安装 PHP
+
+目标写成 `产品@系列`，例如：
+
+```bash
+phprt install php@8.5
+```
+
+- sapi 用 `--sapi` 选择，线程模型用 `--thread-safety` 选择。
+- 其余 configure 选项用 `--configure` 透传，见 [§2](#2-configure-附加参数)。
+- 安装树是 `.phprt/php-8.5.13/`（具体补丁按 `php@8.5` 解析），选中 cli 时生成入口
+  `myphp-8.5`。
+- PHP 已经装过、或要改 sapi / 线程模型时，用 `--force` 重建。
+- `install` / `update` / `plan` / `add` / `remove` 的通用语义见 [USER.md](USER.md)。
+
+PHP 的 sapi、线程模型这类常用配置有专用参数；其余 configure 选项不需要为每个选项
+增加 recipe 字段或 CLI 参数。
+
+## 2. configure 附加参数
+
+### 2.1 归属与命令行
+
+PHP configure 里有些选项不属于 sapi，也没有必要单独抽象。例如：
+
+```bash
+./configure \
+    --enable-embed \
+    --enable-zts \
+    --disable-zend-signals \
+    --enable-zend-max-execution-timers
+```
+
+- `--enable-embed` 属于 sapi，用 `--sapi cli,embed` 表达。
+- `--enable-zts` 属于线程模型，用 `--thread-safety zts` 表达。
+- `--disable-zend-signals`、`--enable-zend-max-execution-timers` 没有专用参数，
+  用 `--configure` 传给 configure。这两项在当前 PHP 8.6.0 源码上不能同时开启，
+  见 [§2.6](#26-已知上游问题)；这里只说明各自的归属。
+
+已经由 `--sapi` / `--thread-safety` 管理的选项继续用专用参数；`--configure` 是补充
+入口，不替代它们。
+
+命令行形式：
+
+```text
+--configure=ARG
+```
+
+```bash
+phprt install php@8.6 --configure=--disable-zend-signals
+```
+
+- 每次一个参数，可重复。
+- 值通常以 `-` 开头，必须写成 `--configure=ARG`；写成
+  `--configure --disable-zend-signals` 会被 clap 当成未知选项。
+- 只对 PHP 生效。其他产品使用时报错：
+
+  ```text
+  error: product:nginx@1.29.8 没有声明 configure 段，不能使用 --configure
+  ```
+
+- 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的参数。
+
+### 2.2 生效与持久化
+
+```text
+CLI --configure > state.configure > 空
+```
+
+- 本次给了就整体替换 state 里记录的列表，不在旧列表上追加。
+- 没给就沿用 state，所以后续 `install`、`update`、`add`、`remove` 都会继续使用。
+- 只传 `--configure=`（空值）表示清空之前记录。
+- 参数按给定顺序去重，保留第一次出现的位置；空值丢弃。
+
+state 按产品系列保存：
+
+```json
+{
+  "thread_safety": "nts",
+  "configure": ["--disable-zend-signals"]
+}
+```
+
+没有参数时不写这个字段。
+
+### 2.3 构建顺序
+
+用户的参数按顺序追加在以下内容之后：
+
+1. 产品 recipe 的 `configure`；
+2. `configure_options`；
+3. `--sapi` 生成的正向 / 禁用参数；
+4. `--thread-safety` 生成的参数。
+
+规则：
+
+- 原样作为独立 argv 元素传给 configure，不展开 `{tree}` 等模板，也不经过 shell。
+- 结果会去重，保留首次出现的参数。
+- 用户参数在最后，所以可以用反向开关覆盖前面的默认值，例如传
+  `--configure=--disable-filter` 覆盖 recipe 里的 `--enable-filter`。
+
+`plan` 里可以直接看到追加结果：
+
+```text
+configure  --enable-cli
+configure  --disable-cgi
+configure  --disable-zend-signals
+```
+
+### 2.4 state、scheme 与导入
+
+`scheme` / `scheme --lock` 都原样导出：
+
+```bash
+phprt install php@8.6 'curl=mode:static' --sapi 'cli' --thread-safety nts --configure=--disable-zend-signals
+```
+
+- 值含空格或引号时给值加 shell 引号：`--configure='--with-foo=a b'`。
+- `scheme --lock` 只额外锁版本，不锁 configure 参数。
+- 导出的命令可以原样粘贴执行；state 里已有同样的参数时，再执行会命中
+  “方案与本次一致，没有改动”。
+
+### 2.5 重编判定
+
+附加参数属于构建输入，不算方案指纹：
+
+```text
+inputs  = recipe 构建参数 + 选中项 + 附加 configure 参数
+scheme  = 组件选择 + 版本绑定 + 段选择
+```
+
+所以改 `--configure` 不会要求 `--force`，也不会备份整棵安装树，而是走增量重编：
+
+```text
+已装版本不变，构建参数有变化：按签名增量重编，不备份原安装树
+```
+
+产品节点的构建签名本来就包含 configure 命令，参数变化会让这个节点重编。
+
+### 2.6 已知上游问题
+
+以下组合在 PHP 8.6 上不能构建（当前 catalog 的 8.6.0）：
+
+```bash
+phprt install php@8.6 \
+  --configure=--disable-zend-signals \
+  --configure=--enable-zend-max-execution-timers
+```
+
+失败点在 PHP 8.6.0 上游源码：
+
+```text
+Zend/zend_globals.h:332:26: error: field 'oldact' has incomplete type
+  332 |         struct sigaction oldact;
+```
+
+原因：
+
+- `--disable-zend-signals` 关闭 `ZEND_SIGNALS` 后，`Zend/zend_signal.h` 不再包含
+  `<signal.h>`；
+- `--enable-zend-max-execution-timers` 打开 `ZEND_MAX_EXECUTION_TIMERS` 后，
+  `Zend/zend_globals.h` 仍然声明 `struct sigaction oldact`。
+
+phprt 已经把两个参数按顺序传进 configure；问题在 PHP 8.6 的源码组合，不是参数传递
+失败。需要这两个能力时，使用带修复的 PHP 8.6 源码或上游补丁。
+
+本次在 PHP 8.6 上完整构建验证的是单参数组合：
+
+```bash
+phprt install php@8.6 --configure=--disable-zend-signals
+```
+
+另一个参数没有单独做完整构建验证。
+
+### 2.7 验收
+
+```bash
+# 参数进入 php 的 configure，且排在段参数之后
+phprt plan php@8.6 --json --configure=--disable-zend-signals
+
+# 可重复
+phprt plan php@8.6 --configure=--disable-zend-signals \
+                   --configure=--disable-filter
+
+# 非 PHP 产品必须失败
+phprt plan nginx@1.29 --configure=--with-debug
+
+# 真实安装后检查 configure 命令和 state
+phprt install php@8.6 --configure=--disable-zend-signals
+./.phprt/php-8.6.0/bin/php -i | grep -i "signal"
+grep -A 2 '"configure"' .phprt/php-8.6/state.json
+
+# scheme 导出，scheme --lock 同样带 --configure
+phprt scheme php@8.6
+phprt scheme php@8.6 --lock
+
+# 不重复传参数，state 里的参数仍会生效
+phprt install php@8.6
+```
+
+## 3. FrankenPHP
+
+FrankenPHP 是 phprt 的产品：用户自己先装好带 embed 的 ZTS PHP，之后用
+`--php-path` 指向这棵 PHP 树，phprt 按 xcaddy 的方式编译 FrankenPHP。
+
+```bash
+phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+```
+
+phprt 不编译 PHP；xcaddy 和 Go 由 phprt 准备，`xcaddy build` 自己生成 Caddy 的 main
+包并取 Go 模块。
+
+### 3.1 边界
+
+做：
+
+- `frankenphp@1.14` 作为产品；一条版本线，对应
+  `github.com/dunglas/frankenphp/caddy@v1.14.0`（它再依赖 frankenphp 本体）。
+- 构建期工具 `go`、`xcaddy` 有最低版本要求：宿主满足就用宿主，否则 `go` 下载官方
+  预编译包、`xcaddy` 用 `go install` 装到 `<build-dir>/tools/`。
+- Go 固定 `GOTOOLCHAIN=local`，版本由工具解析决定，不让 go 自己再拉工具链。
+- 构建统一走 xcaddy，不用源码里的 `caddy/frankenphp` 直接 `go build`。
+- 每个 `--with` 都写死版本；FrankenPHP 本身和三个 Caddy 模块的版本写在产品
+  recipe 里，不经过 catalog。
+- phprt 额外处理的只有依赖：准备 `watcher-c` 和 `brotli` 的 include / lib /
+  pkg-config，让 xcaddy 的 cgo 编译能链接到它们，保留文件监听和 Brotli 压缩。
+- `--php-path` 只指向已经装好的 PHP；PHP 的编译、升级、重装都由用户自己执行。
+
+不做：
+
+- 不因为装 FrankenPHP 自动编译、下载或升级 PHP。
+- 不从 `php@8.5` 的 state 推断路径，不猜 `.phprt/php-*` 里哪一棵树。
+- 不生成 Caddyfile，不启服务，不做运行镜像（见
+  [../plan/RUNTIME-IMAGE.md](../plan/RUNTIME-IMAGE.md)）。
+- 不从 catalog 下载 FrankenPHP 源码；源码仍由 xcaddy 从 Go module proxy 取，
+  见 [../plan/FRANKENPHP-DEFERRED.md](../plan/FRANKENPHP-DEFERRED.md)。
+
+### 3.2 用法
+
+PHP 和 FrankenPHP 分两步：先编译带 embed 的 ZTS PHP，再把 PHP 树的路径交给
+FrankenPHP。
+
+#### 3.2.1 先编译 PHP
+
+按 [§1](#1-安装-php) 安装，并加上 FrankenPHP 需要的 sapi 和线程模型：
+
+```bash
+phprt install php@8.5 \
+  --configure=--disable-zend-signals \
+  --configure=--disable-filter \
+  --thread-safety 'zts' \
+  --sapi 'cli,embed' \
+  --force
+```
+
+装好后的树是 `.phprt/php-8.5.13/`（具体补丁按 `php@8.5` 解析）。
+
+- `--sapi 'cli,embed'`：FrankenPHP 需要 `lib/libphp.so`。
+- `--thread-safety 'zts'`：FrankenPHP 需要 ZTS。
+- `--configure=--disable-zend-signals`：FrankenPHP 文档推荐。
+- `--configure=--disable-filter`：本次 PHP 组合带的开关；filter 不是 FrankenPHP
+  必需项。
+- `--force`：PHP 已经装过、或要改 sapi / 线程模型时用它重建。
+
+> PHP 8.6.0 上 `--disable-zend-signals` 和 `--enable-zend-max-execution-timers`
+> 同时打开编不过，见 [§2.6](#26-已知上游问题)；本流程只用前者。
+
+#### 3.2.2 Go 与 xcaddy
+
+`go` 和 `xcaddy` 都由 phprt 准备，不需要宿主安装：
+
+- `go` 要求 `>= 1.27`。宿主满足就用宿主；否则按 catalog 的 `[go]` 下载官方预编译包，
+  解压到 `<build-dir>/tools/go-1.27.4/`，不再复制一份。
+- `xcaddy` 要求 `>= 0.4.7`。宿主满足就用宿主；否则用解析到的 Go 执行
+  `go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7`，装到
+  `<build-dir>/tools/xcaddy-0.4.7/`。
+
+两者都在工具解析阶段完成，`plan` 能看到实际版本：
+
+```bash
+phprt plan frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+# tools  go 1.27.4 (store) -> .../tools/go-1.27.4
+#        xcaddy 0.4.7 (store) -> .../tools/xcaddy-0.4.7
+```
+
+Go 的私有环境：
+
+- `goruntime` 决定用哪个 go：`auto`（默认）构建环境里有满足版本的就用，`local`
+  只用本地安装 / 下载的，`system` 只用构建环境里的、不满足直接报错。
+- `GOROOT` 只在用 phprt 装的 Go 时指向安装前缀；宿主 Go 时这一项跳过，保留宿主值。
+- `gocache` 决定三个缓存目录（`GOCACHE` / `GOMODCACHE` / `GOPATH`）：`local`（默认）
+  放 `<build-dir>/goruntime/`，`system` 用构建环境自己的，`auto` 跟随实际用的 Go。
+- `GOTOOLCHAIN=local` 固定用解析到的那一版工具链，不让 go 自己再下载。
+- `GOPROXY` 默认沿用宿主 go 的配置；要在构建时覆盖，在 `phprt.toml` 写（只在
+  本机生效可以写进 `phprt.local.toml`，见 [USER.md](USER.md) 的「项目配置」）：
+
+```toml
+goproxy_enable = "enable"
+goproxy = "https://goproxy.cn,direct"
+```
+
+`disable`（默认）时完全沿用宿主配置；`enable` 且 `goproxy` 为空时加载配置报错。
+注入只发生在构建子进程，不改 `go env -w`，不进签名。
+
+#### 3.2.3 再装 FrankenPHP
+
+```bash
+phprt plan    frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+```
+
+目标要写成 `产品@系列`，即 `frankenphp@1.14`；只写 `frankenphp` 会报
+「目标要写成 产品@系列」。
+
+结果：
+
+```text
+.phprt/frankenphp-1.14.0/bin/frankenphp
+```
+
+```bash
+./.phprt/frankenphp-1.14.0/bin/frankenphp version
+./.phprt/frankenphp-1.14.0/bin/frankenphp list-modules \
+  | grep -E 'frankenphp|http.handlers.mercure|http.handlers.vulcain|http.encoders.br'
+```
+
+`--php-path` 在 `install`、`update`、`plan` 上接收；`add` / `remove` 只改组件，
+沿用 state 里的值。首次安装（state 里还没有值）必须显式给；之后省略就沿用 state。
+相对路径按 `--root` 解析，写进 state 时存绝对路径。路径含空格时直接报错；
+`~` 不展开。
+
+### 3.3 --php-path 输入与校验
+
+`--php-path` 是 FrankenPHP 自己的 domain 声明，不是依赖，也不是通用产品输入：
+
+```python
+# recipes/products/frankenphp/1.14.star
+DOMAIN = {
+    "php_path": {
+        "flag": "php-path",
+        "required": True,
+        "kind": "dir",
+        "bin": True,
+        "desc": "已经装好的 PHP 树，需要 bin/php、bin/php-config 和 lib/libphp.so",
+        "hint": [
+            "先安装带 embed 的 ZTS PHP，例如：",
+            "phprt install php@8.5 --sapi cli,embed --thread-safety zts",
+        ],
+    },
+}
+TARGET = product(..., domain = DOMAIN)
+```
+
+- 输入由产品 recipe 的 domain 段声明并校验；bundle 不写 `[php_path]`。
+- 必填缺失时直接报错：
+
+  ```text
+  error: product:frankenphp@1.14.0 需要 --php-path
+          已经装好的 PHP 树，需要 bin/php、bin/php-config 和 lib/libphp.so
+          先安装带 embed 的 ZTS PHP，例如：
+          phprt install php@8.5 --sapi cli,embed --thread-safety zts
+  ```
+
+- 只接受声明过的输入：其他产品传 `--php-path` 报「没有声明 php_path 输入」。
+- `--php-path=` 空值视为缺失，不能用来清空必填输入。
+
+校验全部只读，不修改 PHP 树：
+
+| 检查 | 失败信息（要点） |
+| --- | --- |
+| `{php_path}/bin/php-config` 存在且可执行 | `php-path 下没有可执行的 .../bin/php-config` |
+| `{php_path}/bin/php` 存在且可执行 | `php-path 下没有可执行的 .../bin/php` |
+| `lib/libphp.so` 存在 | `PHP 没有 embed：缺 .../lib/libphp.so；用 --sapi cli,embed 重装` |
+| `php-config --version` >= 8.2 | `FrankenPHP 需要 PHP >= 8.2，当前是 8.1.x` |
+| `php -i` 里 `Thread Safety => enabled` | `FrankenPHP 需要 ZTS PHP；用 --thread-safety zts 重装` |
+
+`bin = True` 表示构建环境把这个输入下的 `bin` 前置到 `PATH`，排在安装树
+`{tree}/bin` 和工具 `bin` 之前；宿主 `PATH` 仍在最后兜底。FrankenPHP 里的
+`php-config` 因此只可能来自 `--php-path` 指定的树。
+
+### 3.4 源码与版本
+
+当前不往 catalog 加 `[frankenphp]` 条目：源码由 xcaddy 从 Go module proxy 拉取，
+版本写死在产品系列 recipe 里：
+
+```python
+SERIES = "1.14"
+VERSION = "1.14.0"
+```
+
+固定这些模块：
+
+| 模块 | 版本 |
+| --- | --- |
+| `github.com/dunglas/frankenphp/caddy` | `v1.14.0` |
+| `github.com/dunglas/mercure/caddy` | `v1.1.6` |
+| `github.com/dunglas/vulcain/caddy` | `v1.4.6` |
+| `github.com/dunglas/caddy-cbrotli` | `v1.0.1` |
+
+- `--with` 不带版本时会取最新，和 `1.14` 的组合可能漂移；每个模块都写死版本。
+- Caddy 本身由 xcaddy 的 `build` 选择（`frankenphp/caddy` 的 `go.mod` 要求
+  `github.com/caddyserver/caddy/v2`）；phprt 不写 Caddy 版本，也不下载 Caddy。
+- 升级补丁时改 `VERSION` 和四个 `--with` 版本，并跑一次完整构建。
+- catalog 只加依赖 `[watcher]` 和构建期工具 `[go]`（[§3.2.2](#322-go-与-xcaddy)）；
+  FrankenPHP 的版本不经过 catalog。
+- 第一次构建需要联网拉 Go 模块，缓存在 [§3.9](#39-go-module-缓存与离线) 的 module cache 里。
+
+### 3.5 构建行为
+
+产品 recipe 没有 `./configure`，也没有源码包；`make` 直接调用 `xcaddy build`，
+产物是 `bin/frankenphp`。
+
+- `CGO_CFLAGS` / `CGO_LDFLAGS` 从 `php-config --includes` / `--ldflags` / `--libs`
+  和 `{input:php_path}` 取；watcher、brotli 的 `-I`、`-L` 由依赖补上。
+- 构建标签是 `nobadger,nomysql,nopgx,deprecated_topic,deprecated_claim`，不额外加
+  `nowatcher` / `nobrotli`。
+- 链接时写绝对 rpath：xcaddy 编完会立刻执行 `frankenphp version` 验证，这时
+  `deploy_libs` 还没把依赖收进 `lib/phprt`；安装完成后再由 `runtime.rpath` 改成
+  `$ORIGIN` 相对路径。
+- Brotli 走 `#cgo pkg-config: libbrotlicommon libbrotlidec libbrotlienc`；
+  `PKG_CONFIG_PATH` 由依赖自动注入。
+- `toolchain` 声明 `gcc` 和 `gxx` 两个档位：watcher 的 C++ 和 C++ 写的 patchelf
+  都要 g++，干净镜像里只装 gcc 会在 patchelf 的 configure 阶段失败。
+- profile 的 `tools` 是宿主命令和 patchelf：
+
+  ```python
+  tools = [
+      "go",
+      "xcaddy",
+      tool("pkg-config", min = "0.29"),
+      tool("patchelf", min = "0.13"),
+      "sh",
+  ]
+  ```
+
+### 3.6 依赖
+
+FrankenPHP 1.14 依赖 `github.com/e-dant/watcher` 的 C 库。catalog 有 `[watcher]`
+`0.14` 线，源码按 C 库目录声明的 `release/0.14.5` 归档；`recipes/dep/watcher.star`
+不走上游 cmake，直接编 C 接口，产物是 `lib/libwatcher-c.so` 和
+`include/wtr/watcher-c.h`。
+
+brotli 复用 nginx 的 `[brotli]` 依赖；Caddy 的 `caddy-cbrotli` 通过 pkg-config
+找它。bundle 默认依赖：
+
+```toml
+# recipes/bundles/frankenphp/1.14.toml
+product = "frankenphp"
+
+[deps]
+watcher = "0.14"
+brotli = "1.2"
+```
+
+### 3.7 运行时
+
+FrankenPHP 链接**外部** PHP 树里的 `libphp.so`，不把 PHP 复制进自己的安装树：
+
+```python
+runtime = runtime(
+    lib_dir = "lib/phprt",
+    rpath = {
+        "bin/*": "$ORIGIN/../lib/phprt:{input:php_path}/lib:{input:php_path}/lib/phprt",
+    },
+)
+```
+
+- watcher / brotli 从各自 dep 收进 `lib/phprt`，用 `$ORIGIN` 相对路径。
+- `{input:php_path}/lib` 用来找 `libphp.so`；
+  `{input:php_path}/lib/phprt` 用来找 `php-config --libs` 带出的依赖。
+- PHP 树被删、搬家或重编到新版本后，FrankenPHP 需要重新链接；
+  重新执行 `install frankenphp@1.14 --php-path=<新路径> --force`。
+
+`deploy_libs` 的 rpath 模板支持 `{input:NAME}`，和 [§3.3](#33---php-path-输入与校验)
+的输入是同一份值。
+
+### 3.8 state 与 scheme
+
+state 示例：
+
+```json
+{
+  "product": "frankenphp",
+  "series": "1.14",
+  "installed_version": "1.14.0",
+  "inputs": {
+    "php_path": "/home/z/testphp/phprtv3/.phprt/php-8.5.13"
+  }
+}
+```
+
+- `add` / `remove` 不改 `inputs`。
+- `install` / `update` 显式给 `--php-path` 时覆盖；不给时沿用 state。
+- state 里出现产品没声明的输入时，加载报错，不静默忽略。
+
+`scheme` 和 `scheme --lock` 都导出输入：
+
+```bash
+phprt scheme frankenphp@1.14
+# phprt install frankenphp@1.14 --php-path=/home/z/testphp/phprtv3/.phprt/php-8.5.13
+```
+
+- 路径含空格时加 shell 引号；含空格的值在解析阶段就会被拒绝。
+- `--lock` 只额外锁版本，不改变输入。
+- 导出的命令可以原样执行；state 里已有同样的路径时命中
+  「方案与本次一致，没有改动」。
+
+`php_path` 是构建输入，不是方案指纹：
+
+```text
+inputs  = recipe 构建参数 + 选中项 + 产品输入 + 附加 configure 参数
+scheme  = 组件选择 + 版本绑定 + 段选择
+```
+
+所以改 `--php-path` 不会要求 `--force`，走增量重编；`marker` 记录的 inputs
+变化时按新签名重编。PHP 树的内容（换 PHP 补丁、重编扩展）不在签名里；用户重装
+PHP 后要显式 `--force`。
+
+通用 state 字段见 [USER.md](USER.md)。
+
+### 3.9 Go module 缓存与离线
+
+- Go 工具链由 phprt 管：`goruntime` 决定用构建环境里的 Go（`auto` / `system`）还是
+  本地安装 / 下载的（`local`）；本地没有时下载官方预编译包到
+  `<build-dir>/tools/go-<版本>/`，`GOROOT` 指向那里。
+- `gocache = "local"`（默认）时，`GOCACHE` / `GOMODCACHE` / `GOPATH` 在
+  `<build-dir>/goruntime/{gocache,gomodcache,gopath}`，跨产品和 Go 版本共享，
+  不写进产品树；`system` 时三项都不注入，用构建环境自己的；`auto` 跟随实际用的 Go。
+  xcaddy 自己编译时也用同一份。
+- `GOPROXY` 由配置文件的 `goproxy_enable` / `goproxy` 决定（`phprt.toml` 或本机覆盖的
+  `phprt.local.toml`）；`disable` 时沿用宿主 go 的配置。注入只发生在构建子进程，
+  不改 `go env -w`，不进签名。
+- 第一次构建（`go install` 装 xcaddy，xcaddy 再拉 Caddy / FrankenPHP / mercure /
+  vulcain / cbrotli）需要联网；之后用同一份 module cache，`--offline` 在缓存齐全
+  时可以重编。`--offline` 只约束 phprt 自己的下载器，不阻止 `go` / `xcaddy`
+  访问网络。
+- `--downloads` 只下载 watcher、brotli 和 Go 预编译包；xcaddy 与 Go 模块在第一次
+  `install` 时拉取。缓存为空时 `--offline` 报错，提示先联网装一次。
+
+### 3.10 验收
+
+工具由 phprt 准备；宿主有满足版本时优先用宿主：
+
+```bash
+phprt plan frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+# tools  go 1.27.4 (store) -> .../tools/go-1.27.4
+#        xcaddy 0.4.7 (store) -> .../tools/xcaddy-0.4.7
+```
+
+`plan` 只预览，不会因为缺 go / xcaddy 失败；缺的命令显示为待构建。
+
+强制走私有 Go 并自动装 xcaddy（`go`、`xcaddy` 都不在 PATH）：
+
+```bash
+env PATH=/home/z/.local/bin:/usr/bin:/bin \
+  phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+# [tool] go 1.27.4 下载中 / 解压 / 完成
+# [tool] xcaddy 0.4.7 命令（go install ...@v0.4.7）
+```
+
+解析与安装：
+
+```bash
+# 1. 先编译带 embed 的 ZTS PHP（同 §3.2.1）
+phprt install php@8.5 \
+  --configure=--disable-zend-signals \
+  --configure=--disable-filter \
+  --thread-safety 'zts' \
+  --sapi 'cli,embed' \
+  --force
+
+# 2. 再装 FrankenPHP，--php-path 指向上一步的 PHP 树
+phprt plan    frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13
+
+./.phprt/frankenphp-1.14.0/bin/frankenphp version
+./.phprt/frankenphp-1.14.0/bin/frankenphp list-modules \
+  | grep -E 'frankenphp|http.handlers.mercure|http.handlers.vulcain|http.encoders.br'
+```
+
+运行：
+
+```bash
+mkdir -p /tmp/fp-test
+printf '<?php echo "ok ", PHP_VERSION, " ZTS=", (int)ZEND_THREAD_SAFE;' > /tmp/fp-test/index.php
+./.phprt/frankenphp-1.14.0/bin/frankenphp php-server --listen 127.0.0.1:18080 --root /tmp/fp-test
+curl -s http://127.0.0.1:18080/
+```
+
+必须失败的情况：
+
+```bash
+phprt --root /tmp/fp-empty install frankenphp@1.14              # 空 state 缺 --php-path
+phprt install frankenphp@1.14 --php-path /nonexistent          # 路径不存在
+phprt install frankenphp@1.14 --php-path ./.phprt/php-8.5.13   # NTS PHP 应报错
+phprt install php@8.5 --php-path ./.phprt/php-8.5.13           # 产品没声明输入
+```
+
+状态与复现：
+
+```bash
+phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13   # 应提示没有改动
+phprt install frankenphp@1.14                                  # 沿用 state 的 php_path
+phprt scheme frankenphp@1.14
+phprt scheme frankenphp@1.14 --lock
+phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13 --offline
+```
+
+同时确认安装 FrankenPHP 时没有编译 PHP：构建日志里不出现 `product:php@...`，
+只出现 `dep:watcher` / `dep:brotli` / `product:frankenphp`；
+go 和 xcaddy 都是宿主工具，只出现在 tools 报告里，不产生构建节点。
+
+再确认没有走 catalog 下载 FrankenPHP 源码：
+
+```bash
+grep -n '^\[frankenphp\]' recipes/catalog.toml   # 应无输出
+```
+
+版本来自 recipe 的 `VERSION`，`list` 和 `scheme` 里应显示 `1.14.0`。
+
+## 4. 扩展
+
+### 4.0 添加、移除和编译方式
+
+持久加入当前项目用 `add`，它写进方案；只改本次方案用 `install --component`，它不写
+`state.components`：
+
+```bash
+phprt add php@8.5 swoole
+phprt add php@8.5 xdebug
+phprt install php@8.5
+phprt remove php@8.5 xdebug            # 只删 ini，.so 和 build/ 保留
+```
+
+内置扩展要写明 `static` 或 `shared`。`static` 编进 PHP 本体，加删都要重编；`shared`
+只多编一个 `.so` 和 ini：
+
+```bash
+phprt add php@8.5 'gd=mode:shared'
+phprt install php@8.5 --component 'curl=mode:shared,dep:libcurl[ssl,nghttp2]'
+```
+
+feature 和依赖转授写在组件选择里：
+
+```bash
+phprt install php@8.5 --component gd
+phprt install php@8.5 --component 'gd=dep:jpeg[simd]'
+phprt install php@8.5 --component 'gd=feature:[jpeg,webp,freetype,avif]'
+
+# 8.6 的 gd 新后端
+phprt install php@8.6 --component 'gd=feature:[jpeg,webp,freetype,tiff,heif,imagequant,uhdr]'
+```
+
+组件版本线用 `version:`，选的是线，不是补丁号：
+
+```bash
+phprt install php@7.4 --component swoole              # swoole 4.8 + openssl 1.1.1
+phprt install php@8.2 --component swoole=version:6.0
+phprt install php@8.5 --component swoole --dep openssl=4.0
+phprt install php@8.5 --component swoole=version:4.8  # 失败：4.8 不支持 8.5
+```
+
+`version:` 只用于有独立版本线的扩展；bundled 扩展没有自己的版本线，依赖库的线用
+`--dep`。显式传入的 `version:` / `--dep` 会写进 `state.bindings`，后续不带参数时仍沿用；
+只想本次生效、不改项目方案时，用 `install --component` 且不写 `version:`。
+
+### 4.1 PHP 8.6 扩展矩阵
+
+实测方法：用 `php-8.6.0` 正式版源码构建最小 CLI，安装头文件和 `phpize`，逐个执行
+`phpize`、`configure`、`make`。外部依赖扩展只做到编译阶段。「可编译」只表示
+`phpize` + `make` 通过，不代表运行时功能全部验收。
+
+| 扩展 | 最新版本 | 结果 | 处理 |
+| --- | --- | --- | --- |
+| opcache | 随 PHP 8.6.0 | 上游强制静态编入、总是加载；`phpize` 不产出 `opcache.so` | 已作为默认组件登记；不能 `remove` 扩展本身 |
+| ssh2 | 1.6.1 | 编译通过，模块可加载 | 已加入 `1.6` 线，并写入 8.6 bundle |
+| redis | 6.4.0RC1 | 6.3.0 编不过；6.4.0RC1 编译通过，但仍是 beta | 等 6.4.0 稳定版 |
+| xdebug | 3.5.3 | 3.5.3 的 `config.m4` 拒绝 `>= 8.6`；3.6.0alpha1 编译通过，但只是预发布 | 等 3.6.0 稳定版 |
+| swoole | 6.3.0 | 仍 `#error "require PHP version 8.5 or earlier"`；master README 也只写 8.2–8.5 | 不支持 8.6 |
+| apcu | 5.1.28 | 编译失败：`XtOffsetOf`、`php_verror` 签名 | 等新版本 |
+| msgpack | 3.0.1 | 编译失败：`zend_string` 比较不兼容 | 等新版本 |
+| igbinary | 3.2.17RC1 | 编译失败：`zval_dtor` | 等新版本 |
+| protobuf | 5.37.0RC3 | 编译失败：`zval_dtor` | 等新版本 |
+| imagick | 3.8.1 | 源码仍用 `zval_dtor` | 不支持 |
+| memcached | 3.4.0 | 源码仍用 `zval_dtor` | 不支持 |
+| yaml | 2.3.0 | 源码仍用 `zval_dtor` | 不支持 |
+| amqp | 2.2.0 | 源码仍用 `XtOffsetOf` / `INI_INT` | 不支持 |
+| rdkafka | 6.0.5 / 7.0.0alpha1 | 源码仍用 `XtOffsetOf` / `zval_dtor` | 不支持 |
+
+8.6 bundle 的顶层扩展默认线目前只有 `ssh2 = "1.6"`；其余扩展没有写入 `LINES`，
+显式选择会停在选线阶段，不会产出必失败的计划。
+
+完整矩阵、catalog 选择规则和设计理由见
+[../design/PHP-8.6-EXTENSIONS.md](../design/PHP-8.6-EXTENSIONS.md)。
+
+### 4.2 内置扩展 intl（ICU）
+
+`intl` 是 PHP 内置扩展，外部依赖 ICU。8.6 已加入组件和依赖：
+
+- `recipes/components/php/intl.star`、`recipes/dep/icu.star`、
+  `recipes/upstream/icu.star`；
+- bundle 的 `[deps]` 默认 ICU `79.1`，catalog 同时保留 `78.3` 替代线；
+- 8.6 的 `BUILTIN_DISABLE` 增加 `--disable-intl`，未选中或 shared 时关闭，
+  static 选中时改用组件的 `--enable-intl`；
+- 默认 `static`：`add php@8.6 'intl=mode:static'` 编进 `bin/php`；shared 生成
+  `intl.so` 和 `etc/conf.d/20-intl.ini`；
+- 实测 static / shared、remove → add、ICU `79.1` / `78.3` 都通过，脚本见
+  `tests/ci/history/20261129-1830-intl/`。
+- 7.4 ~ 8.5 的 ICU 线（7.4 / 8.0 用 73.2，8.1 ~ 8.5 用 77.1）和选择依据见
+  [../plan/PHP-EXTENSIONS.md](../plan/PHP-EXTENSIONS.md) §5.5；多版本矩阵脚本同样在
+  `tests/ci/history/20261129-1830-intl/`。
+
+### 4.3 内置扩展 opcache
+
+PHP 8.5 按 RFC「Make OPcache a non-optional part of PHP」把 opcache 改成始终编入
+PHP 二进制、始终加载；8.6 延续这一行为：
+
+- `ext/opcache/config.m4` 没有 `--enable-opcache/--disable-opcache`，
+  `PHP_NEW_EXTENSION(..., [no])` 强制 static，`phpize` 不产出 `opcache.so`；
+- `opcache.enable` / `opcache.enable_cli` 仍然生效，但不能把扩展从二进制里移除；
+- phprt 的 `opcache` 组件在 8.6 只做默认登记和 `php -m` 校验，不写 ini；
+  `remove opcache` / `--disable-default-component opcache` 不会让 `php -m`
+  不再显示 `Zend OPcache`；
+- 运行时调优（`enable_cli`、JIT、内存参数）目前仍需直接改 ini；静态组件不写 ini。
+
+参考：PHP 8.5 `UPGRADING` 的 Opcache 段和
+https://wiki.php.net/rfc/make_opcache_required 。

@@ -1,8 +1,7 @@
 # podman 容器里验证构建（FrankenPHP + Go 策略）
 
 一次性记录，不作实施依据；现行行为见 [USER.md](../../manual/USER.md)、
-[PHP.md](../../manual/PHP.md)、[TOOLS.md](../../design/TOOLS.md)、
-[FRANKENPHP.md](../../manual/FRANKENPHP.md)。
+[PHP.md](../../manual/PHP.md)、[TOOLS.md](../../design/TOOLS.md)。
 
 记录 2026-12-02 用 podman + Debian 13 从零验证 `goruntime` / `gocache` 的过程、
 踩到的坑，以及容器里跑构建的最快做法。脚本留在：

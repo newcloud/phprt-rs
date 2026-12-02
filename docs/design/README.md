@@ -1,0 +1,82 @@
+# 设计域索引
+
+本页是 `docs/design/` 的入口，不是全局文档索引。全局入口是
+[`docs/README.md`](../README.md)；使用手册从 [`manual/README.md`](../manual/README.md)
+开始；让 agent 改 recipes 的操作约束从 [`agents/README.md`](../agents/README.md) 开始。
+
+`design/` 说明项目的设计模型和实现约束，同时服务两类读者：
+
+- 仓库里开发 phprt 的 agent：用这些文档约束实现方向，避免代码偏离设计；
+- 用户项目里的 agent：用同一份文档判断 recipes 定制是否越界。
+
+发行包包含 `docs/design/`，供用户 agent 修改 `recipes/` 时对照；`plan/`、`history/`
+不随发行包分发。用户 agent 改 recipes 前先读
+[`design/RECIPES.md`](RECIPES.md) 和对应的字段文档，再动手改。
+
+建议阅读顺序：recipes → catalog → bundle → domain → solver → architecture。
+
+<a id="recipes"></a>
+## recipes
+
+recipes 是声明式模型：版本线、允许的依赖、构建参数、默认值分别放在不同层。硬约束是
+补丁只在 catalog、默认只在 bundle、组件只声明允许或不允许的线，不写具体补丁号。
+
+- 四层数据关系、硬约束、扩展点：[RECIPES.md](RECIPES.md)
+- recipe 字段、`ctx`、`LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES`、profile：
+  [CONTRACT.md](CONTRACT.md)
+- 新增或更新产品、组件、版本线、补丁，以及下载地址判定：[ADD-RECIPE.md](ADD-RECIPE.md)
+- 上游开关盘点、feature 取舍、默认值判据、`audit`：[FEATURES.md](FEATURES.md)
+- PHP 8.6 的扩展支持矩阵与设计理由：[PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md)
+
+<a id="catalog"></a>
+## catalog
+
+catalog 只有一份文件 `recipes/catalog.toml`，保存“组件 + 线 → 这条线的补丁数组”。
+默认取数组里版本最大的补丁，和顺序无关；旧补丁保留，不删除。
+
+- catalog 数据模型、维护者和用户两类使用路径、主线补丁检查：
+  [CATALOG-MODEL.md](CATALOG-MODEL.md)
+- 维护者全量更新、`recipes/upstream/<组件>.star` 查询脚本、写回与备份：
+  [CATALOG-UPDATE.md](CATALOG-UPDATE.md)
+
+<a id="bundle"></a>
+## bundle
+
+bundle 是 `bundles/<产品>/<系列>.toml`，只回答默认值：默认用哪条线、默认装哪些组件、
+默认选哪些 target。默认版本线只写在这里，不要在每个系列或组件 recipe 里重复。
+
+- 默认组件、`[deps]`、`[component_presets]`、`[default_components]`：
+  [RECIPES.md](RECIPES.md)；字段表见 [CONTRACT.md](CONTRACT.md) 第 3 节
+- 产品共享 profile、工具最低版本、安装后动作、入口模板：[PRODUCT.md](PRODUCT.md)
+
+<a id="domain"></a>
+## domain
+
+domain 是产品专属声明，按能力分段，段名就是命令行参数名：PHP 的 `sapi` /
+`thread_safety`，nginx 的 `modules`。它和依赖、feature 分开：domain 决定产品本次生成
+哪些目标、用哪种线程模型，不是组件内部的编译开关。
+
+- `domain` 段、`--sapi` / `--thread-safety` / `--modules` / `--configure`、默认值、
+  state / scheme 与构建身份：[DOMAIN.md](DOMAIN.md)
+- 系列差异和 `extend_profile`：[PRODUCT.md](PRODUCT.md) 第 3 节
+- 产品域声明字段：[CONTRACT.md](CONTRACT.md) 第 6 节
+
+<a id="solver"></a>
+## solver
+
+求解先解析版本线，再调用 recipe 得到具体 Target，最后展开依赖闭包和拓扑顺序。约束来自
+产品 recipe 和被选中的组件，不来自 dep；默认线冲突时直接报错，不会自动换线。
+
+- 选线、依赖线交集、依赖边、feature 并集：[SOLVER.md](SOLVER.md)
+- 激活集合与四阶段职责、加载期校验范围、闭包缺绑定报错：
+  [SOLVER-SCOPE.md](SOLVER-SCOPE.md)
+
+<a id="architecture"></a>
+## architecture
+
+architecture 说明分层、数据流、模块职责和仓库目录；具体字段仍以 recipes 各篇为准。
+
+- 框架总览、四层数据、求解流程、state、不变量、仓库落点：[DESIGN.md](DESIGN.md)
+- 构建期 Tool 与 Toolchain：宿主优先、`.phprt/build/tools`、编译器档位：
+  [TOOLS.md](TOOLS.md)
+- 依赖提供者、源码段 / 具体包 / 依赖槽、`PROVIDES`：[PROVIDER.md](PROVIDER.md)

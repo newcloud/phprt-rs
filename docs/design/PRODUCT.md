@@ -7,8 +7,8 @@
 - 系列 recipe 只写版本事实和差异（更高的工具要求、特殊 CFLAGS）；
 - Rust 只保留机制：探测版本、读写文件、复制 CA、写 ini、执行动作。
 
-字段总表在 [CONTRACT.md](CONTRACT.md)，命令在 [CLI.md](CLI.md)，构建执行细节在
-[BUILD.md](BUILD.md)。
+字段总表在 [CONTRACT.md](CONTRACT.md)，命令在 [CLI.md](../manual/USER.md)，构建执行细节在
+[BUILD.md](../manual/USER.md)。
 
 ## 1. 目录
 
@@ -216,7 +216,7 @@ catalog 里 autoconf 最高 2.72，不满足 >= 9.0
 ```
 
 宿主缺命令时一次收齐本次方案缺的全部命令，按发行版拼成安装命令；只提示，不执行，
-见 [HOST-COMMANDS.md](HOST-COMMANDS.md)：
+见 [HOST-COMMANDS.md](../manual/USER.md)：
 
 ```text
 error: 宿主缺少构建命令：gcc g++ cmake make m4
@@ -229,7 +229,7 @@ Fedora Linux 43（dnf）上执行：
 `--downloads` 只下载本次解析到、需要构建的工具源码，不检查、不构建。
 
 用构建镜像时，上面这些「宿主」指实例 rootfs；缺的命令由 phprt 按同一份映射直接
-装进实例，不是只提示，见 [BUILD-IMAGES.md](BUILD-IMAGES.md) §6.1。
+装进实例，不是只提示，见 [BUILD-IMAGES.md](../manual/OCI.md) §6.1。
 
 ### 4.1 检查的命令要和实际使用的一致
 
@@ -313,8 +313,8 @@ TARGET = product(
 - **gcc / g++ 的原始版本号不进节点签名**：同一档内换补丁版本不重编，跨档改变
   flags 才重编。Tool 节点另算：`tool-sig` 记实际编译器版本。
 - 用构建镜像时，在实例里探测 `gcc` / `g++`，套用同一套档位；`glibc` 只影响产物对
-  运行系统的要求，不参与构建判断。见 [BUILD-IMAGES.md](BUILD-IMAGES.md)；
-  运行镜像仍是方案，见 [plan/RUNTIME-IMAGE.md](plan/RUNTIME-IMAGE.md)。
+  运行系统的要求，不参与构建判断。见 [BUILD-IMAGES.md](../manual/OCI.md)；
+  运行镜像仍是方案，见 [plan/RUNTIME-IMAGE.md](../plan/RUNTIME-IMAGE.md)。
 - 编译器太新带来的 flags 只写在档位里，Rust 不按版本号推导。
 - dep / component 默认不写 gcc；确实有已知不兼容时写一条只收窄的约束，
   只求交、不带 flags。

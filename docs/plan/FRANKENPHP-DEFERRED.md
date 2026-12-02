@@ -2,7 +2,7 @@
 
 状态：方案，未实现。
 
-[FRANKENPHP.md](../FRANKENPHP.md) 描述当前已经落地的行为。本文只记还没做的
+[FRANKENPHP.md](../manual/PHP.md) 描述当前已经落地的行为。本文只记还没做的
 一项，开始开发前先提醒用户确认。
 
 ## FrankenPHP 源码改从 catalog 取

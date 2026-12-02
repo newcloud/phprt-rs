@@ -1,0 +1,75 @@
+# phprt 文档
+
+`docs/` 是 phprt 的唯一文档入口。先按你的身份选一条路，不要从文件列表里猜：
+
+| 你是 | 从这里开始 | 内容 |
+| --- | --- | --- |
+| 用户 | [manual/README.md](manual/README.md) | 安装、命令、配置、输出、recipes 快速入门、PHP / nginx / OCI 专用操作 |
+| 设计者 / 开发 agent | [design/README.md](design/README.md) | recipes 模型、bundle、catalog、domain、solver、架构 |
+| 用户项目里的 agent | [agents/README.md](agents/README.md) | 改 recipes 的硬规则、任务路由、执行步骤、验收和常见错误 |
+| 查历史 | [plan/](plan/) | 未实现方案，只作设计依据，不代表当前行为 |
+| 查历史 | [history/completed/](history/completed/) | 已完成方案，仅作历史；现行行为见 manual / design / agents |
+
+名词不确定时先查 [GLOSSARY.md](GLOSSARY.md)。
+
+## 常用直达
+
+| 想做的事 | 直接看 |
+| --- | --- |
+| 安装 PHP、nginx、FrankenPHP，执行命令 | [manual/USER.md](manual/USER.md) |
+| 改 recipes 的默认线、组件、补丁 | [manual/RECIPES.md](manual/RECIPES.md) |
+| 加 PHP 扩展、改 `./configure` | [manual/PHP.md](manual/PHP.md) |
+| 加 nginx 模块、改编译模块 | [manual/NGINX.md](manual/NGINX.md) |
+| 用 OCI 镜像编译 | [manual/OCI.md](manual/OCI.md) |
+| 看 recipes / bundle / catalog 的设计关系 | [design/README.md#recipes](design/README.md#recipes) |
+| 复制一个改 recipes 的完整流程 | [agents/EXAMPLES.md](agents/EXAMPLES.md) |
+
+## 目录含义
+
+```text
+docs/
+├── README.md              全局索引，只有这一份
+├── GLOSSARY.md            共享名词表
+├── manual/                使用手册：怎么用、怎么配、输出怎么读
+├── design/                设计文档：模型、约束、架构
+├── agents/                用户侧 agent 的操作约束和步骤
+├── plan/                  未实现方案
+└── history/
+    ├── completed/         已完成方案
+    └── notes/             一次性验证记录、设计走查
+```
+
+`docs/` 根目录只放 `README.md` 和 `GLOSSARY.md`。其它文档按状态放进对应目录，不要平铺在根目录。
+
+## 文档状态规则
+
+1. **`manual/`、`design/`、`agents/` 只写已实现的行为。** 命令、配置键、输出和错误信息必须和代码一致，示例要能直接复制执行。不得把 `plan/` 里的未实现内容当作现状引用。
+2. **`plan/` 只放未实现方案。** 每篇文首写明「状态：方案，未实现。」，并写清落地后要同步哪些现行文档。读它可以理解设计意图，但不能拿它判断当前命令会做什么。
+3. **`history/completed/` 放已经整篇落地的方案。** 文首写明完成状态、日期和 commit，并指向现行文档；只作历史，不再作为实施依据。
+4. **`history/notes/` 放一次性记录。** 文首写明「一次性记录，不作实施依据」并指向现行文档；只说明当时怎么验证、为什么这么定。
+5. **方案完成后的移动方式：**
+   - 整篇落地：从 `plan/` 移到 `history/completed/`，同时把行为写进 `manual/`、`design/` 或 `agents/`，并更新本索引。
+   - 只落地一部分：已落地部分并入现行文档，`plan/` 只保留未完成部分，不把过时做法留在方案正文里当现状。
+   - 放弃的方案：直接删除，不在 `plan/` 或 `history/` 保留「已废弃」说明。
+6. **新增文档必须在 `docs/README.md` 登记。** 只改现有文档时，同步它所在目录的子索引（`manual/README.md`、`design/README.md` 或 `agents/README.md`），不要只改正文。
+7. **链接用相对路径。** 指向设计章节时用显式锚点（如 `design/README.md#recipes`），不依赖中文标题自动生成锚点。移动文件后同步改链接，不保留旧路径副本。
+
+## 发行版包含哪些文档
+
+发行版只带下面这些文档，不带 `plan/` 和 `history/`：
+
+```text
+docs/README.md
+docs/GLOSSARY.md
+docs/manual/
+docs/design/
+docs/agents/
+```
+
+`design/` 是**刻意随发行包分发**的：用户会让自己项目里的 agent 修改 `recipes/` 做定制，agent 需要读设计文档判断改动是否违反 recipes、bundle、catalog 的约束。同一份设计文档也约束仓库里开发 phprt 的 agent，避免实现方向偏离设计。
+
+`plan/` 是未实现方案，`history/` 是开发记录，两者只服务仓库内的方案评审和开发历史，不发给用户。
+
+## 仓库开发文档
+
+`AGENTS.md` 是 phprt 仓库自己的开发约定，面向改 Rust 和 recipes 的开发者，不属于发行版用户手册。文档目录怎么分层、改功能要同步哪篇文档，以 `AGENTS.md` 第 1 节为准。

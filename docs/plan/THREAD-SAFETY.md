@@ -1,7 +1,8 @@
 # PHP 线程安全（ZTS/NTs）支持方案
 
-**状态：产品侧已实现（`domain.thread_safety` + `--thread-safety`，见 [DOMAIN.md](../DOMAIN.md)
-§4）；组件侧未实现。§3~§8 是重写前的旧做法，仅作背景，不再执行。**
+**状态：方案，未实现。产品侧 `domain.thread_safety` + `--thread-safety` 已落地，见
+[DOMAIN.md](../design/DOMAIN.md) §4；组件侧未实现。§3~§8 是重写前的旧做法，仅作历史
+背景，不再执行。**
 
 > 已落地的部分：
 > - 产品 recipe 用 `domain.thread_safety` 声明 `support` 和每个取值的 `flags`；
@@ -284,11 +285,11 @@ phprt install php@8.6 --targets="embed,cli" --thread-safety=zts
 
 | 文档 | 更新内容 |
 |------|----------|
-| `docs/CONTRACT.md` | product recipe 新增 `thread_safety` 字段；component recipe 新增 `thread_safety_support` / `thread_safety_configure` |
-| `docs/CLI.md` | 新增 `--thread-safety` 参数说明、报错示例 |
-| `docs/STATE.md` | state.json 新增 `thread_safety` 字段 |
-| `docs/DOMAIN.md` | PHP 8.6+ 新增 `embed` target 声明 |
-| `docs/FEATURES.md` | 记录 `thread_safety` 处置流程（类 feature 但属于产品级） |
+| `docs/design/CONTRACT.md` | product recipe 新增 `thread_safety` 字段；component recipe 新增 `thread_safety_support` / `thread_safety_configure` |
+| `docs/manual/USER.md` | 新增 `--thread-safety` 参数说明、报错示例 |
+| `docs/manual/USER.md` | state.json 新增 `thread_safety` 字段 |
+| `docs/design/DOMAIN.md` | PHP 8.6+ 新增 `embed` target 声明 |
+| `docs/design/FEATURES.md` | 记录 `thread_safety` 处置流程（类 feature 但属于产品级） |
 | `docs/ADD-RECIPE.md` | 新增 PHP 系列时同步声明 `thread_safety` 与 `embed` target |
 
 ---

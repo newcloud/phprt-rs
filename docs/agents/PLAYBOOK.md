@@ -1,0 +1,161 @@
+# 改 recipes 的执行步骤
+
+本页是 [README.md](README.md) 的操作版：先按标准流程走，再按任务查对应的分步 playbook。
+完整命令和预期输出见 [EXAMPLES.md](EXAMPLES.md)，验收标准见 [VALIDATION.md](VALIDATION.md)。
+
+## 1. 标准流程
+
+### 第 1 步：确认目标和生效 recipes
+
+先问清楚要改哪个产品、哪个系列、期望结果是什么。然后确认目录：
+
+```bash
+phprt list
+phprt list <产品>@<系列>
+phprt plan <产品>@<系列>
+```
+
+`plan` 会显示当前选中的版本线、具体补丁、依赖和构建参数。先看清现状，再决定改哪一层。
+同时按 [README.md](README.md) 第 1 节确认本次生效的 `recipes/`，不要改错副本。
+
+### 第 2 步：判断属于哪类改动
+
+| 现象 | 改动类型 | 主要文件 |
+| --- | --- | --- |
+| 要装一个还没选的组件 | 加组件 | `components/` + bundle preset |
+| 已选组件要开 / 关编译开关 | 改 feature | bundle preset 或组件 recipe |
+| 要换依赖库版本 | 换默认线 | bundle `[deps]` |
+| 要新增可选版本 | 加线 | `catalog.toml` + `LINES` |
+| 只是上游出了新补丁 | 升补丁 | `catalog.toml` |
+| 下载地址变了 | 换源码 | `catalog.toml` |
+| 首次安装就要带上某组件 | 改默认集 | `[component_presets]` + `[default_components]` |
+| 构建后要写文件、建目录 | 安装后动作 | 产品 `_profile.star` 的 `post_install` |
+
+一次只做一类改动。混着改会让失败时无法判断是哪一层的问题。
+
+### 第 3 步：只改对应文件
+
+按上表改，遵守 [README.md](README.md) 第 3 节的硬规则。改之前先看目标文件的现有写法，
+沿用同样的字段和注释风格，不要顺手重构无关部分。
+
+### 第 4 步：先跑 audit 和 plan
+
+```bash
+phprt audit <产品>@<系列>
+phprt plan <产品>@<系列>
+```
+
+- `audit` 必须清零；有未处理的上游选项就先处置，不要进入构建。
+- `plan` 必须能解析出预期版本线、补丁和依赖闭包；约束冲突、catalog 缺线在这里就会报。
+
+### 第 5 步：跑 install 验证
+
+```bash
+phprt install <产品>@<系列>
+```
+
+真正下载、解压、编译并写 state。失败时先看日志末尾和错误信息，不要改 `state.json` 绕过。
+只想验证下载时加 `--downloads`；缓存齐全时加 `--offline`。
+
+### 第 6 步：运行目标并汇报
+
+```bash
+phprt list <产品>@<系列> --installed
+./myphp-8.5 -m          # PHP
+./myphp-8.5 -v
+NGINX=$(ls -d .phprt/nginx-1.29.* | head -1)
+"$NGINX/sbin/nginx" -V  # nginx
+```
+
+汇报内容按 [README.md](README.md) 第 7 节：改了哪些文件、跑了哪些命令、实际输出是什么。
+没有实际输出就不要写“应该成功”。
+
+## 2. 分步 playbook
+
+### 2.1 加一个已有 recipe 的扩展
+
+对应 [EXAMPLES.md](EXAMPLES.md) 例 1。
+
+1. `phprt plan php@8.5`，确认当前组件集合和依赖。
+2. 确认组件 recipe 存在，且 `LINES` 覆盖当前系列。
+3. `phprt add php@8.5 <组件>`；只验证一次时用 `phprt install php@8.5 --component <组件>`。
+4. `phprt list php@8.5 --installed`。
+5. `./myphp-8.5 -m | grep -w <组件>`。
+
+不要用 `--component` 做长期配置；它不写 state，下次不带参数就没了。
+
+### 2.2 把 bundled 扩展改成 shared
+
+对应 [EXAMPLES.md](EXAMPLES.md) 例 2。
+
+1. `phprt plan php@8.5`，确认组件当前的 mode。
+2. 当前项目改：`phprt add php@8.5 '<组件>=mode:shared'`；要改默认集：在 bundle 的
+   `[default_components]` 写 `mode = "shared"`。
+3. `phprt install php@8.5`（如果只改了 bundle，且项目已有 state，需要 `add` 或重新建项目）。
+4. `phprt list php@8.5`，确认 mode。
+5. `./myphp-8.5 -m` 和安装树里的 `.so` 都要检查。
+
+bundled 组件没有独立版本线；不要在 bundle 顶层写它的版本。
+
+### 2.3 换依赖默认线
+
+对应 [EXAMPLES.md](EXAMPLES.md) 例 3。
+
+1. 确认新线在 `catalog.toml` 存在。
+2. 确认消费方 recipe 的 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 允许这条线。
+3. 改 bundle 的 `[deps]` 一行。
+4. `phprt plan php@8.5`，看选中的线和补丁。
+5. `phprt install php@8.5`，再运行二进制确认库版本。
+
+不要为了让冲突消失而删约束；冲突说明某条线本来就不该用。
+
+### 2.4 新增组件版本线
+
+对应 [EXAMPLES.md](EXAMPLES.md) 例 4。
+
+1. 在 `catalog.toml` 加这条线的补丁数组，填真实 `version` / `url` / `sha256`。
+2. 在组件 recipe 的 `LINES` 加线，写清支持的产品系列和需要的依赖线。
+3. 如果是 bundled 组件，改 `PRODUCT_LINES` 或 `PRODUCT_DEP_LINES`。
+4. 不设默认时不要动 bundle；要设默认才改 bundle。
+5. `phprt audit`、`phprt plan`，用 `--component <组件>=version:<线>` 验证。
+6. `phprt install` 通过后才算这条线可用；失败就回滚，不要留下未验证的线。
+
+新线必须有 catalog 地址并通过构建。不能只写 `LINES` 让 `plan` 通过。
+
+### 2.5 给 nginx 加模块
+
+对应 [EXAMPLES.md](EXAMPLES.md) 例 5。
+
+1. `phprt plan nginx@1.29`，确认现有模块和依赖。
+2. 已有 recipe：`phprt add nginx@1.29 <模块>`。
+3. 新模块：先写 `components/nginx/<名字>.star` 和 catalog 线，再 `add`。
+4. `phprt install nginx@1.29`。
+5. `ls .phprt/nginx-1.29.*/modules/`，再用安装树的 `sbin/nginx -V` 确认。
+
+动态模块不需要重编 nginx 本体；builtin 模块要，命令会提示重编代价。
+
+### 2.6 改下载源或代理
+
+对应 [EXAMPLES.md](EXAMPLES.md) 例 6。
+
+1. 先判断是单次网络问题还是源码地址变了。
+2. 单次：`phprt install ... --downloads --proxy <URL>`。
+3. 项目级镜像：改 `phprt.local.toml` 的 `enable_github_proxy_download` / `proxy_urls`。
+4. 源码地址：只改 `catalog.toml` 的 `url`，按跳转规则写最终地址；`sha256` 不变就不要动。
+5. `phprt install ... --downloads` 验证缓存和校验。
+6. `phprt plan` 确认选线没有变化。
+
+代理配置不改变版本和构建签名；不要为了换下载源去改 recipe 的构建参数。
+
+### 2.7 加默认组件并引用 preset
+
+对应 [EXAMPLES.md](EXAMPLES.md) 例 7。
+
+1. 在 `[component_presets]` 写组件被选中时的默认 feature / deps。
+2. 在 `[default_components]` 用 `ref = "component_presets.<同名组件>"` 引用，不要重复写。
+3. 确认 `[default_components]` 是文件最后一个表。
+4. 新项目：`phprt plan php@8.5`、`phprt install php@8.5`。
+5. 已有项目：`phprt add php@8.5 <组件>`，因为默认集只在首次安装时 seed。
+6. `phprt list` 和 `./myphp-8.5 -m` 验证。
+
+`[component_presets]` 本身不会让组件默认安装；只写 preset 不写 default，组件仍然不会出现。

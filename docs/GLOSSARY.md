@@ -1,7 +1,7 @@
 # 名词字典
 
-这份文档只解释词义，不讲流程。流程看 [DESIGN.md](DESIGN.md) 和 [FLOW.md](FLOW.md)；
-字段定义看 [CONTRACT.md](CONTRACT.md) 和 [STATE.md](STATE.md)。
+这份文档只解释词义，不讲流程。流程看 [DESIGN.md](design/DESIGN.md) 和 [FLOW.md](manual/USER.md)；
+字段定义看 [CONTRACT.md](design/CONTRACT.md) 和 [STATE.md](manual/USER.md)。
 
 ## 1. 三层对象
 
@@ -39,9 +39,9 @@ tarball 里），`dep:openssl` 是要单独下载编译的库。命令里靠前�
 - **line 不是 version**。`openssl=3.5` 是选线；`--dep openssl=3.5.9` 是钉补丁。
   换线时必须丢掉同名的旧补丁，不允许 `line=3.5` + `version=4.0.x`。
 - catalog 的一条线是一个补丁数组，默认取最大版本；旧补丁留在数组里，`--lock` 和
-  `scheme --lock` 按版本从数组里取源码（见 [LOCK.md](LOCK.md)）。
+  `scheme --lock` 按版本从数组里取源码（见 [LOCK.md](manual/USER.md)）。
 - `version` 不参与依赖闭包求解：它只影响最终选哪个 artifact（version / url /
-  sha256）和构建元数据，不改 `needs` / `features` / `tools`（契约见 [LOCK.md](LOCK.md) §3.2）。
+  sha256）和构建元数据，不改 `needs` / `features` / `tools`（契约见 [LOCK.md](manual/USER.md) §3.2）。
 
 ## 3. 挂载方式：mode / fold / standalone
 
@@ -82,7 +82,7 @@ configure 参数变了 → PHP 整个重编。`shared` → standalone → 只多
 | Effective Pins | 闭包 ∩ state 生成的 `lines` + `versions`，是 resolver 的锁定输入 |
 | pin | 对单个节点的锁定：line pin（选线）或 version pin（选补丁） |
 | stale binding | 已删除组件或闭包外节点留在 `state.bindings` 里的历史记录；解析时按闭包过滤，`remove` 时按闭包收窄 |
-| 两遍解析 | 第一遍按 CLI / bindings / bundle 取线算闭包；第二遍把 state 的 line / version 纳入 pins 重算（见 [LOCK.md](LOCK.md) §3.2） |
+| 两遍解析 | 第一遍按 CLI / bindings / bundle 取线算闭包；第二遍把 state 的 line / version 纳入 pins 重算（见 [LOCK.md](manual/USER.md) §3.2） |
 
 ## 6. 落盘
 

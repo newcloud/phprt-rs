@@ -1,0 +1,2522 @@
+# phprt 用户手册
+
+## 适用范围
+
+本手册说明 phprt 的通用操作：命令行、项目配置、子命令与组件、安装流程、编译、下载、解压、输出、状态文件、锁定、宿主缺命令和 catalog 检查。命令示例默认在项目根执行，`--root` 默认是当前目录。
+
+产品专用内容见 [PHP.md](PHP.md)、[NGINX.md](NGINX.md)、[OCI.md](OCI.md)；recipes 定制见 [RECIPES.md](RECIPES.md)；文档导航见 [README.md](README.md)。
+
+<a id="toc"></a>
+## 目录
+
+- [1. 安装与目标](#install-targets)
+- [2. 项目配置](#config)
+- [3. 子命令与组件](#commands)
+- [4. 使用流程](#flow)
+- [5. 状态文件](#state)
+- [6. 输出](#output)
+- [7. 锁定与旧补丁](#lock)
+- [8. 下载](#download)
+- [9. 解压](#extract)
+- [10. 编译与安装](#build)
+- [11. 宿主缺命令](#host-commands)
+- [12. catalog 更新](#catalog)
+- [13. 校验与退出码](#validation)
+
+<a id="install-targets"></a>
+## 1. 安装与目标
+
+<a id="cli-overview"></a>
+### 1.1 命令行总览
+
+```bash
+phprt [-c <配置>] [--recipes <目录>] [--root <目录>] [--global --prefix <目录>] \
+      <子命令> <产品>@<系列> [组件或目标] [选项]
+```
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `-c` / `--config` | `<root>/phprt.toml` + `<root>/phprt.local.toml` | 配置文件；指定后整体替换默认的两个配置文件，显式指定的文件不存在时报错 |
+| `--recipes` | `<root>/recipes` | recipe 目录；`catalog.toml`、`bundles/` 也在这里。空或未指定时按下一段的顺序回落；显式值必须存在且含 `catalog.toml` |
+| `--root` | `.` | 项目根目录；本地模式的工具目录默认 `<root>/.phprt` |
+| `--internal-dir` | 无 | 本地模式专用；覆盖 `local_internal_dir`，可绝对或相对 |
+| `--build-dir` | 无 | 覆盖 `local_build_dir`（本地）/ `global_build_dir`（全局）；可绝对或相对。本地默认 `<工具目录>/build`（即 `.phprt/build`），全局默认 `~/phprtbuild` |
+| `--backup-dir` | 无 | 覆盖 `local_backup_dir`（本地）/ `global_backup_dir`（全局）；可绝对或相对 |
+| `--download-dir` | 无 | 覆盖配置文件里的 `download_dir`；两种模式都可用 |
+| `--parallel` | CPU 数 - 1 | 编译并发数（`make -j` / cmake 并行度）；覆盖配置文件里的 `parallel`。所有子命令都接受。shell 里 export 的 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 不起作用 |
+| `--global` | 关 | 全局模式：产品直接装到 `--prefix`，不生成项目安装树和入口 |
+| `--prefix` | 无 | 全局模式的安装目录；`--global` 时必填，如 `/usr/local/php` |
+
+有两种安装模式：
+
+- **本地（默认）**：安装树、状态、入口都在项目里（`<root>/.phprt`；PHP 选中 `cli` 时还有 `<root>/myphp-<系列>`）。
+- **全局（`--global --prefix <目录>`）**：安装树就是 prefix，状态和完成标记在 prefix 里，不生成项目入口；下载、解压、备份默认在 `~/phprtdownloads`、`~/phprtbuild`、`~/phprtbackup`。判定逻辑相同，提示里用绝对路径并带上 `--global --prefix`。
+
+<a id="global-install"></a>
+### 1.2 全局安装
+
+把产品装到项目外的目录（如 `/opt`），状态和完成标记放在 prefix 里；不生成项目入口：
+
+```bash
+phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
+/usr/local/php/bin/php -v
+
+phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli,fpm"
+/usr/local/php/sbin/php-fpm -v
+
+phprt --global --prefix /usr/local/php add    php@8.5 swoole
+phprt --global --prefix /usr/local/php remove php@8.5 swoole
+phprt --global --prefix /usr/local/php list   php@8.5
+phprt --global --prefix /usr/local/php scheme php@8.5
+```
+
+| 内容 | 位置 |
+| --- | --- |
+| 安装树 | `--prefix` 指定的目录（如 `/usr/local/php`） |
+| 状态 / 完成标记 | `<prefix>/.phprt-state.json`、`<prefix>/.phprt-installed` |
+| 源码解压 | 默认 `~/phprtbuild`，`--build-dir` 或 `global_build_dir` 可改 |
+| 下载缓存 | 默认 `~/phprtdownloads`，`download_dir` 或 `--download-dir` 可改 |
+| ini 备份 | 默认 `~/phprtbackup`，`--backup-dir` 或 `global_backup_dir` 可改 |
+
+重复安装、`--force`、add/remove 的判定和本地一致；`--force` 会把 `<prefix>` 改名成 `<prefix>-backup-<日期>`，提示里会给出实际路径。
+
+<a id="targets"></a>
+### 1.3 目标
+
+所有涉及产品的命令都写 `产品@系列`：
+
+```bash
+phprt install php@8.5
+phprt install nginx@1.29
+phprt plan php@8.5
+```
+
+- `产品` 是 catalog 里的产品名：`php`、`nginx`。
+- `系列` 是产品版本线，如 `8.5`、`1.29`；也接受该线上的补丁号（如 `php@8.5.12`）。补丁必须出现在 catalog 里：该线数组中的某个版本。
+- 一条命令只处理一个产品。多产品就写多条命令：
+
+```bash
+phprt install php@8.5
+phprt install nginx@1.29
+phprt list
+```
+
+```text
+error: install 只接受一个产品，例如 phprt install php@8.5；多个产品请分多条命令
+```
+
+没有默认产品、默认版本或当前上下文；`phprt add swoole`、`phprt install 8.5`、`phprt --php 8.5 plan` 都直接报错。
+
+<a id="config"></a>
+## 2. 项目配置
+
+<a id="config-load"></a>
+### 2.1 加载顺序
+
+默认按顺序加载，后者覆盖前者，且只覆盖它写出的键：
+
+```text
+内置默认值
+    < <root>/phprt.toml        项目默认配置，随仓库提交
+    < <root>/phprt.local.toml  本机覆盖配置，进 .gitignore
+    < 命令行参数
+```
+
+`phprt.local.toml` 是可选的，通常只写本机不同的几项，例如：
+
+```toml
+# phprt.local.toml，不进 Git
+download_dir = "/data/downloads"
+local_build_dir = "/data/build"
+goproxy_enable = "enable"
+goproxy = "https://goproxy.cn,direct"
+```
+
+表（如 `[catalog]`）逐键合并，数组和标量整体替换。用 `-c/--config` 指定其他文件时整体替换上面两个文件，不自动叠加本地覆盖（显式指定但不存在会报错）。文件不存在时全部用默认值。
+
+recipe 目录单独解析，优先级是：
+
+```text
+1. --recipes <目录>
+2. phprt.toml / phprt.local.toml 的 recipes
+3. <root>/recipes
+4. 可执行文件同级的 recipes/
+```
+
+- 第 1、2 项是显式指定：路径不存在、或目录里没有 `catalog.toml` 时直接报错，并说明来源
+  （`--recipes` 还是配置文件），不向默认位置回落。
+- 第 3、4 项只在 `<候选>/catalog.toml` 是文件时才算命中，避免把无关的 `recipes/` 当成
+  recipe 目录。安装包解压后，从其他项目目录执行时会命中可执行文件同级的 `recipes/`。
+- 全部落空时报错并列出尝试过的路径。`--recipes ""` 和没写一样。
+- 本次命令的读取和写回都使用最终确定的目录；`catalog update` 和在线补丁检查写回该目录
+  下的 `catalog.toml`，不自动复制到项目，也不切换目录。写入失败时直接报错并给出路径。
+
+<a id="config-sample"></a>
+### 2.2 完整配置
+
+```toml
+# ---- 两种模式共用 ----
+# recipe 目录；空时按项目根、可执行文件旁的顺序回落，相对路径按项目根解析。
+recipes = ""
+
+# 下载缓存；空时本地用 local_internal_dir/downloads，全局用 ~/phprtdownloads。
+download_dir = ""
+
+# ---- 本地模式（默认）----
+# 工具目录（状态、安装树、缓存、备份）；空用 .phprt。可绝对或相对（相对项目根）。
+# 项目根是 /www/blog 时：空 → /www/blog/.phprt，data → /www/blog/data，/opt/php → /opt/php。
+local_internal_dir = ""
+
+# 源码解压目录；空用 local_internal_dir/build（默认 .phprt/build）。可绝对或相对（相对项目根）。
+# 产品在它下面按 build-<产品>@<系列> 分目录，如 build-php@8.5、build-nginx@1.30。
+local_build_dir = ""
+
+# 组件 ini 备份目录；空用产品 recipe 的默认位置（local_internal_dir/backup）。
+local_backup_dir = ""
+
+# ---- 全局模式（--global）----
+# 只在 --global 时使用；相对 $HOME，也可以写绝对路径。
+# 默认：~/phprtbuild、~/phprtbackup
+global_build_dir = ""
+global_backup_dir = ""
+
+# ---- 编译 ----
+# 编译并发数（make -j / cmake 并行度）；不写用 CPU 数 - 1，最少 1。--parallel 优先。
+# parallel = 8
+
+# 下载镜像，见本手册 §下载。
+enable_github_proxy_download = "enable"
+proxy_urls = ["https://gh-proxy.com/"]
+
+# Go 模块代理：enable 时注入构建子进程的 GOPROXY；disable（默认）沿用宿主 go 配置。
+goproxy_enable = "disable"
+goproxy = ""
+
+# Go 运行时来源：auto（构建环境里有满足版本的就用，否则用本地）/ local（只用本地）/
+# system（只用构建环境里的，没有或不满足直接报错）。
+goruntime = "auto"
+
+# Go 的三个缓存目录（GOCACHE / GOMODCACHE / GOPATH）：
+# local（放 <build>/goruntime/，默认）/ system（用构建环境自己的）/ auto（跟随实际用的 Go）。
+gocache = "local"
+
+# ---- 主线补丁检查 ----
+# install / update / add / remove 在真正下载或编译前是否询问检查上游最新补丁。
+# false = 不问、不查，直接用本地；default_answer 只能是 y / n。
+[catalog]
+ask_before_online_update = true
+default_answer = "y"
+```
+
+并发数不进构建签名：改配置、加 `--parallel`、换一台核数不同的机器，都不会触发重编。
+
+<a id="config-priority"></a>
+### 2.3 优先级与对应关系
+
+优先级：命令行参数 > `phprt.local.toml` > `phprt.toml` > 内置默认值；用 `-c` 时这两个文件换成指定的那一个。对应关系：`--recipes`/`recipes`、`--internal-dir`/`local_internal_dir`、`--build-dir`/`local_build_dir`、`--download-dir`/`download_dir`、`--backup-dir`/`local_backup_dir`、`--parallel`/`parallel`；全局模式对应 `--build-dir`/`global_build_dir`、`--backup-dir`/`global_backup_dir`。本地模式的相对路径按项目根解析；全局模式的相对路径按 `$HOME` 解析。
+
+<a id="commands"></a>
+## 3. 子命令与组件
+
+<a id="command-list"></a>
+### 3.1 子命令
+
+| 命令 | 说明 | 写状态 | 改方案 |
+| --- | --- | --- | --- |
+| `list` | 扫描 `.phprt/*/state.json`，列出已安装的产品 | 否 | 否 |
+| `list <产品>@<系列> [--installed\|--pending]` | 列出该产品的组件及状态 | 否 | 否 |
+| `graph <产品>@<系列>` | 按当前方案打印依赖边，只包含本次构建闭包内的节点 | 否 | 否 |
+| `plan <产品>@<系列> [目标] [--json] [--lock]` | 求解并输出构建计划 | 否 | 否 |
+| `install <产品>@<系列\|补丁> [--force] [--lock] [--downloads]` | 下载、解压、编译并安装；只接受一个产品 | 默认是，`--downloads` 否 | 否 |
+| `install <产品>@<系列> '组件列表' [目标]` | 用给定列表定义方案并构建（迁移 / 重建） | 是 | 替换 |
+| `update <产品>@<系列> [--downloads]` | 保持方案和版本线，在该产品线上重新解析补丁并构建 | 默认是，`--downloads` 否 | 否 |
+| `scheme <产品>@<系列> [--lock]` | 打印一条可复制执行的重建命令；`--lock` 附精确补丁 | 否 | 否 |
+| `add <产品>@<系列> <组件> [--force] [--lock]` | 把组件加入方案并立即增量构建 | 是 | 是 |
+| `remove <产品>@<系列> <组件> [--force] [--lock]` | 移出方案并删掉产物；静态组件重编 | 是 | 是 |
+| `audit <产品>@<系列> [--json]` | 对照上游选项清单检查 recipe 的处置 | 否 | 否 |
+| `catalog update [--dry-run] [--fill-sha256] [组件名...]` | 查上游最新补丁，写进 `catalog.toml`（写前备份） | 否（改 catalog.toml） | 否 |
+| `buildimages add <引用> [--name <名字>] [--offline]` | 拉取并缓存 OCI 构建镜像 | 否（用户级缓存） | 否 |
+| `buildimages list` | 列出本地缓存的镜像和实例 | 否 | 否 |
+| `buildimages use <产品>@<系列> --image <镜像> [--instance-name <名字>] [--force]` | 用指定镜像新建或复用实例 | 是 | 否 |
+| `buildimages use <产品>@<系列> --instance <名字> [--force]` | 复用已有实例 | 是 | 否 |
+| `buildimages use <产品>@<系列> --host [--force]` | 回到宿主构建 | 是 | 否 |
+| `buildimages rm <镜像> [--force]` | 删除镜像缓存；还有实例使用时拒绝 | 否 | 否 |
+| `buildimages rm-instance <实例> [--force]` | 删除构建实例 | 否 | 否 |
+
+<a id="command-args"></a>
+### 3.2 通用参数
+
+`install` / `update` / `plan` 另外支持：
+
+| 参数 | 说明 |
+| --- | --- |
+| `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
+| `--dep <SLOT=[PACKAGE@]LINE>` | 绑定依赖槽的版本线；可写成 `包@线`；可重复 |
+| `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
+| `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
+| `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
+| `--configure=ARG` | 追加给 PHP configure 的参数；每次一个，可重复。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
+| `--modules <SPEC>` | nginx 的编译模块；如 `http_ssl,http_v2` |
+| `--php-path <PATH>` | FrankenPHP 的 PHP 树；必须已经装好、带 embed 和 ZTS。见 [PHP.md](PHP.md) |
+
+持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。
+
+`--php-path` 只对声明了这个输入的 FrankenPHP 生效：相对路径按 `--root` 解析，写进 state 时存绝对路径；路径含空格或 `~` 直接报错。`--php-path=` 不能用来清空必填输入。
+
+`--configure` 只对 PHP 生效，其他产品使用会报错。参数必须写成 `--configure=--disable-zend-signals`；值以 `-` 开头，用空格分开会被 clap 当成新选项。本次给了就整体替换 state 里记录的参数，没给就沿用；只传 `--configure=` 表示清空。参数按给定顺序追加在 configure 末尾，按原样传递，不展开模板，也不经过 shell。
+
+`install` / `update` / `add` / `plan` 还接受构建环境参数：`--image <镜像>`、`--instance <名字>`、`--instance-name <名字>`。本地没有镜像时自动拉取，选择写进 state，后续命令沿用；`plan` 只预览不写 state。见本手册 §编译与安装的 buildimages 和 [OCI.md](OCI.md)。
+
+`install` / `plan` / `add` / `remove` 还支持 `--lock`：按 state 记录的实际补丁解析当前方案，只锁当前闭包里的节点，不写状态。`state.tools` 里记录过的 built 工具版本也参与锁定，优先于宿主；宿主工具不锁。CLI 显式选择会整体覆盖版本线 + 补丁；`update` 不接受 `--lock`，它就是升级入口。语义见本手册 §锁定与旧补丁。
+
+<a id="component-spec"></a>
+### 3.3 组件
+
+组件 spec 与 `add`、`--component` 共用：
+
+```bash
+phprt add php@8.5 swoole
+phprt add php@8.5 'swoole=version:6.2,dep:libcurl[ssl]'
+phprt remove php@8.5 swoole
+
+phprt install php@8.5 --component swoole
+phprt install nginx@1.29 --component lua-nginx-module
+phprt install nginx@1.30 --component ngx-brotli
+```
+
+```text
+spec := 名字
+      | 名字=mode:挂载方式
+      | 名字=dep:依赖
+      | 名字=dep:依赖[feature,...]
+      | 名字=feature:[名字,...]
+      | 名字=version:线
+      | 上述选项的任意组合，用逗号分隔
+```
+
+解析规则：
+
+1. 一次只写一个组件；多个组件分多条命令。`a,b` 会报“一次只能指定一个组件”。
+2. 按逗号切分，但 `[...]` 里的逗号不切；`mode:` / `dep:` / `feature:` / `version:` 开头的片段并入前一个组件。
+3. 名字后面的 `=` 和 `:` 等价：`curl=mode:shared` 和 `curl:mode:shared`。
+4. `mode:` 的取值由产品 profile 定义：PHP 是 `static` / `shared`，nginx 是 `builtin` / `dynamic`。不写时用组件的 `default_mode`；组件没写这个字段才按 source 取默认值（PHP：bundled→static、external→shared；nginx：bundled→builtin、external→dynamic）。
+5. `dep:依赖` 打开这个依赖的集成：按 recipe 的 `dep_configure` 给组件加参数，不向依赖传 feature。
+6. `dep:依赖[a,b]` 在打开集成的同时把 `a`、`b` 转给该依赖；feature 之间也可以用 `+`。
+7. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库（如 `swoole=feature:[cares]` 会编 `c-ares`）。必须带方括号；关闭全部 feature 写 `feature:[]`。
+8. `feature:` 可以出现多次，取并集；跨列表重复的 feature 会去重。
+9. 条件 feature（如 openssl 的 `argon2`）在产品系列或依赖线不满足时直接报错，并说明缺哪一条。
+10. 不写 `feature:` 时，首次选中的组件使用 bundle 的 `[component_presets]`；写了就覆盖 preset。
+11. `version:线` 指定组件自己的版本线；依赖库用 `--dep`。
+12. 同一个组件只能出现一次；同一个依赖、同一个 version 只能出现一次。
+
+示例：
+
+```bash
+# swoole 走 bundle 的 6.2 线
+phprt add php@8.5 swoole
+phprt install php@8.5
+
+# swoole 固定 6.0 线，并把 ssl/nghttp2 转给 libcurl
+phprt install php@8.2 --component swoole=version:6.0,dep:libcurl[ssl,nghttp2]
+
+# openssl 打开 argon2（需要 PHP 8.4+ 且 openssl 3.5/4.0）
+phprt install php@8.5 --component 'openssl=feature:[argon2]'
+
+# nginx 动态模块
+phprt add nginx@1.29 lua-nginx-module
+phprt install nginx@1.29
+
+# Brotli 压缩（ngx_http_brotli_filter_module / ngx_http_brotli_static_module）
+phprt install nginx@1.30 --component ngx-brotli
+```
+
+<a id="build-targets"></a>
+### 3.4 构建目标
+
+```bash
+phprt install php@8.5 --sapi="cli"
+phprt install php@8.5 --sapi="cli,fpm=user:www-data,group:www-data"
+phprt plan php@8.5 --sapi="fpm"
+```
+
+优先级：CLI `--段名` > `state.sections.段名` > bundle 的 `[段名] default`。语法复用 `--component` 的逗号/`[...]` 切分规则；target 名、配置项名排序后参与构建身份。细节见 [../design/DOMAIN.md](../design/DOMAIN.md)。
+
+<a id="scheme-plan"></a>
+### 3.5 构建方案
+
+```text
+无 state：
+    方案 = bundle 的 [default_components] - --disable-default-component + --component
+有 state：
+    方案 = state.components - --disable-default-component + --component
+```
+
+- `[default_components]` 在 `recipes/bundles/<产品>/<系列>.toml`：`mode` / `features` / `deps`；可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`。
+- `[default_components]` 只在首次安装（还没有 state）时 seed；已有 state 不会自动补新默认项。要把新默认组件加到已有树，用 `add <产品>@<系列> <组件>=mode:<方式>`。
+- `[component_presets]` 只提供选中组件时的默认 feature，不会默认安装组件。
+- `--disable-default-component openssl` 从本次方案扣除；首次 install 成功后落盘。
+- 8.5 起 PHP 的 opcache 强制静态编入：`remove opcache` 或 `--disable-default-component opcache` 只改方案 / state，`php -m` 仍然有 `Zend OPcache`；7.4~8.4 的 opcache 是 shared，可以真正移除。
+- 名字可以逗号分隔，逗号后的空格可写可不写：`openssl,curl`、`openssl, curl` 等价；连续逗号（`openssl,,curl`）、重复名字、不在默认集里的名字都直接报错。
+- 和 `--component` 同名同时出现 → 报错。
+- `install` / `update` 默认把方案写进状态；`--downloads` 不写。
+- `plan` / `graph` 只做本次预览，不写状态。
+- `add` 持久化添加并立即编译；`remove` 持久化移除并删产物。
+- 全新项目上 `add` / `remove` 会先把当前系列的默认集 seed 进 state；该版本还没装过时 `add` 只记方案，不代跑 `install`。
+
+```bash
+phprt install php@8.5 --disable-default-component openssl
+phprt install php@8.5 --disable-default-component "openssl, curl, libxml"
+phprt add php@8.5 xdebug
+phprt remove php@8.5 xdebug
+```
+
+phprt 不展开组件之间的依赖：需要 libxml 的扩展（如 DOM/SimpleXML）必须把 `libxml` 一起写进方案，漏写时 PHP configure 会报错。
+
+<a id="version-lines"></a>
+### 3.6 版本线
+
+`--component` / `add` 的 `version:` 选的是**版本线**，不是补丁号：
+
+```bash
+phprt install php@8.5 --component swoole=version:6.2
+phprt install php@8.5 --component swoole=mode:shared,version:6.0,dep:libcurl[ssl]
+```
+
+- `6.2` 会从 `recipes/catalog.toml` 查到当前最新补丁，如 `6.2.5`。
+- 不能写 `6.2.5`；补丁由 catalog 决定。
+- 不写 `version:` 时使用 bundle 默认线，如 php 8.5 的 swoole `6.2`。
+- `version:` 只作用于有独立版本线的组件；`openssl=version:4.0` 和 `curl=version:...` 都会报错：内置组件没有自己的版本线。
+
+依赖库的线用 `--dep`，它不会把组件加入方案：
+
+```bash
+phprt install php@8.5 --component swoole --dep openssl=4.0
+phprt install nginx@1.29 --dep openssl=3.5
+```
+
+`--dep` 只接受 `dep/*.star` 里的依赖库；给内置组件指库线时两个参数分开写：
+
+```bash
+phprt install php@8.5 --component openssl --dep openssl=4.0
+```
+
+依赖线还可以写成 `包@线`，用 provider 包填依赖槽：
+
+```bash
+phprt install php@8.5 --dep zlib=zlib-ng-compat@2.3
+phprt install php@8.5 --dep zlib=zlib-ng-compat@2.3.3   # 精确补丁
+phprt install php@8.5 --dep zlib=1.3                    # 省略包名 = 默认提供者（上游 zlib）
+```
+
+- 等号左边是依赖槽；右边是包名 + 源码段的线。省略包名时用同名包，没有同名包时要求只有一个候选。
+- provider 是替代品，不是附加库：`zlib=zlib-ng-compat@2.3` 用 zlib-ng 的 compat 构建替换依赖槽 `zlib`，产出的仍是 `zlib.h` / `libz.so`，依赖方不用改。
+- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 bundle 默认都写 `zlib = "zlib-ng-compat@2.3"`。
+- 选中结果写进 `state.deps`（`package` / `line` / `version`）；命令行显式传入时还会写进 `state.bindings`。`scheme --lock` 导出成 `--dep zlib=zlib-ng-compat@<补丁>`。
+- `--dep zlib=zlib-ng@2.3` 报错：`zlib-ng` 是源码段名，不是包。
+- `--dep zlib-ng-compat=2.3` 报错：provider 包不能直接当依赖槽选择。
+- `--dep zlib=openssl@3.5` 报错：openssl 没有声明能填 zlib。
+- provider 声明见 [../design/CONTRACT.md](../design/CONTRACT.md) §4.1，模型见 [../design/PROVIDER.md](../design/PROVIDER.md)。
+
+<a id="list-command"></a>
+### 3.7 list
+
+```bash
+phprt list                       # 所有已安装的产品
+phprt list php@8.5               # 该产品的组件
+phprt list php@8.5 --installed
+phprt list php@8.5 --pending
+```
+
+`--installed` 和 `--pending` 互斥；不带产品时两个参数都报错。输出格式和组件状态见本手册 §输出。
+
+<a id="audit-command"></a>
+### 3.8 audit
+
+`audit` 读已解压的上游源码，列出每个组件的上游 configure 选项，以及 recipe 的处置：
+
+```bash
+phprt audit php@8.5
+phprt audit php@8.5 --json
+phprt audit nginx@1.29
+```
+
+- 选项三态：`configure`（固定）、`feature 名字`（暴露）、`ignored: 理由`（不暴露）。
+- 组件有「未处理」或 `ignored` 写了上游不存在的选项 → 退出码 1。
+- 源码没解压 → 该组件算未审计，同样退出码 1，提示先安装一次。
+- 选项来源由产品 profile 的 `audit` 决定；`none` 的产品（如 nginx）不要求盘点组件选项。
+- 依赖库只给数量统计：库的选项大多由 recipe 固定，不要求全部做成 feature。
+- 详见 [../design/FEATURES.md](../design/FEATURES.md)。输出示例见本手册 §输出。
+
+<a id="flow"></a>
+## 4. 使用流程
+
+目标是把 `install` / `add` / `remove` 的职责分开，让“装好之后加扩展”变成一条命令，并且所有破坏性操作都先检查现场、可跳过、可回退。
+
+<a id="command-semantics"></a>
+### 4.1 命令语义
+
+- `install` 确保该系列当前目标版本存在（首次 / 继续中断的安装），或明确要求某个补丁（升级 / 降级）；用组件列表时替换当前方案。
+- `update` 保持方案和 version line，在线内跟随 catalog 最新补丁。
+- `add` 加组件并立即增量构建；`remove` 删组件并删产物，必要时重编产品。
+- `scheme` 导出一条可复制的重建命令。
+- `plan` / `graph` / `list` / `audit` 只读，不写状态。
+
+每个命令是否写状态、是否改方案的对照见本手册 §子命令与组件的表。
+
+<a id="install-flow"></a>
+### 4.2 install
+
+这次会下载或编译时，先询问是否检查上游主线补丁；`y` 只更新本次闭包用到的组件主线，写回 `recipes/catalog.toml` 后重新算方案。下面的判定矩阵和「catalog 里的目标补丁」都指检查后的结果；`n`、`--offline`、`--lock` 或非交互环境用本地 catalog。完整规则见本手册 §catalog 更新。
+
+state 里有 `build`（OCI 实例）时，整条命令转发进实例执行：判定矩阵、签名和 state 规则不变，只多一条“已安装时切换镜像要 `--force`”。流程和签名见 [OCI.md](OCI.md)。
+
+<a id="install-matrix"></a>
+#### 4.2.1 判定矩阵
+
+| 现状 | 命令 | 行为 |
+| --- | --- | --- |
+| 没装过 | `install php@8.5` | 按 catalog 里的目标补丁安装 |
+| 已装 8.5.12、完整，catalog 已升到 8.5.13 | `install php@8.5` | 仍按 8.5.12 解析；已装且方案一致时幂等成功（见 4.2.2） |
+| 已装 8.5.12、完整，依赖补丁已前进 | `install php@8.5` | **拒绝**：提示“本次解析出的版本与已装不同，没有改动任何文件” |
+| 已装 8.5.12、完整 | `update php@8.5` | 解析到 8.5.13 并构建，成功后 state 记录 8.5.13 |
+| 已装 8.5.12、完整 | `install php@8.5.12` | 方案一致时幂等成功；不一致时**拒绝**并给出 `--force` 和删掉重装两条命令 |
+| 已装 8.5.12、完整，recipe 的构建参数改了 | `install php@8.5` | **不拒绝**：提示构建参数有变化，保留安装树按签名增量重编 |
+| 已装 8.5.12、完整 | `install php@8.5.12 --sapi 'cli' --force` | 下载、解压成功后旧树改名 `<产品>-<补丁>-backup-<日期>`，再全新安装 |
+| 已装 8.5.12、完整，本次 `--sapi` 不同 | `install php@8.5 --sapi='cli,fpm'` | **拒绝**：已装方案与本次不同，提示 `--force` 或删掉重装 |
+| 已装 8.5.12、完整，只调整段条目配置或顺序 | `install php@8.5 --sapi='fpm=group:www-data,user:www-data,cli'` | 顺序不同不影响身份；配置值不同则拒绝并提示 `--force` |
+| 已装 8.5.12（无完成标记） | 任意 | 视为中断，继续安装 |
+| 已装 8.5.12、完整 | `install php@8.5.13` | 升级：构建新树 → 成功后才写 state |
+| 已装 8.5.13 | `install php@8.5.12` | 降级：重新走流水线，签名一致的节点跳过编译 |
+| state 说装过、目标补丁的树不存在 | 任意 | 直接装（树被删过，没有要保护的东西） |
+| `--downloads` | 任意 | 不判定，只取源码 |
+
+判定发生在打印计划、下载之前，被拒绝时不联网也不写文件。catalog 里的补丁号只代表“本次解析到的目标”，不代表上游最新。
+
+<a id="repeat-install"></a>
+#### 4.2.2 重复安装
+
+版本、方案、解析结果都一样时 `install` 是幂等的：不备份、不重编，打印现状后以 0 退出。`add` 之后顺手再跑一次 `install`、脚本里重复执行都不会报错。
+
+```text
+$ phprt install php@8.4.14
+php 8.4.14 已安装（.phprt/php-8.4.14），方案与本次一致，没有改动
+  要重装这个版本（旧树改名备份后全新安装）：
+    phprt install php@8.4.14 --sapi 'cli' --force
+```
+
+方案相同、只有解析出的版本不同（catalog 的依赖补丁已经前进）时拒绝：
+
+```text
+$ phprt install php@8.4            # 已装 8.4.12，catalog 的依赖补丁已前进
+error: php 8.4.12 已安装（.phprt/php-8.4.12），本次解析出的版本与已装不同，没有改动任何文件
+  用本次方案覆盖（旧树改名为 .phprt/php-8.4.12-backup-<日期> 保留）：
+    phprt install php@8.4.12 --force
+  旧树不要了（删掉后按本次方案全新安装）：
+    rm -rf .phprt/php-8.4.12 && phprt install php@8.4.12
+```
+
+已装方案和本次不同（`--component`、`--sapi`、feature 等）时拒绝，退出 1：先给两份方案，再给两条可直接复制的命令。
+
+```text
+$ phprt install php@8.4 'swoole=mode:shared,xdebug=mode:shared'
+error: php 8.4.14 已安装（.phprt/php-8.4.14），已装方案与本次不同，没有改动任何文件
+  已装方案: phprt install php@8.4 'swoole=mode:shared' --sapi 'cli'
+  本次方案: phprt install php@8.4 'swoole=mode:shared,xdebug=mode:shared' --sapi 'cli'
+  用本次方案覆盖（旧树改名为 .phprt/php-8.4.14-backup-<日期> 保留）：
+    phprt install php@8.4.14 --sapi 'cli' --force
+  旧树不要了（删掉后按本次方案全新安装）：
+    rm -rf .phprt/php-8.4.14 && phprt install php@8.4.14 --sapi 'cli'
+```
+
+两条方案命令写的是完整展开后的组件列表；示例为了可读做了省略。
+
+版本和方案都没变、只是 recipe 的构建参数改了（例如 `configure` 参数）时，不拒绝也不备份：
+
+```text
+$ phprt install php@8.5
+已装版本不变，构建参数有变化：按签名增量重编，不备份原安装树
+```
+
+`install --component` / `--dep` / `--disable-default-component` 与普通 `install` 走同一套判定，方案不同同样会先停下并打印两份方案。
+
+`--force` 的改名发生在下载和解压成功之后，中途失败不会让原来的安装不可用；备份目录不自动清理。
+
+完成标记是 `.phprt/<产品>-<补丁>/.phprt-installed`，最后一步原子写入，所以“目录在、标记不在”说明上次没装完；标记内容和写入时机见本手册 §编译与安装，与 state 的关系见本手册 §状态文件。
+
+<a id="product-domain"></a>
+#### 4.2.3 产品域
+
+`--sapi` / `--thread-safety` / `--modules` 的效果：
+
+```text
+CLI --段名 > state.sections.段名 > bundle 的 [段名] default
+CLI --thread-safety > state.thread_safety > bundle 的 [thread_safety] default
+```
+
+`--configure` 是 PHP 专用的追加入口：
+
+```text
+CLI --configure > state.configure > 空
+CLI --php-path > state.inputs.php_path（必填缺失报错）
+```
+
+- 参数按顺序追加在段参数之后，原样传给 configure，不展开、不经过 shell；
+- 本次给了就整体替换 state；只传 `--configure=` 清空；
+- 属于构建输入，变化后按 `inputs` 差异增量重编，不改变方案指纹。
+
+`--sapi` / `--modules` 的条目规则：
+
+- 选中的条目应用它的 `flags`，允许它的 `config`；
+- 未选中的条目应用 `disable_flags`，不接受 `config`；
+- 没有 `disable_flags` 的条目不自动生成禁用参数；
+- 条目的 `artifacts` / `verify` / `entry` / `post_install` 只在选中时生效；
+- `requires` 不满足时报错，不自动补。
+
+`install` 判定重复安装时比较方案指纹；段选择或线程模型变化会被视为“已装方案与本次不同”，需要 `--force` 或删掉旧树重装；附加 configure 参数变化按 `inputs` 差异增量重编。条目名和配置名按字典序规范化，列表值保留元素顺序，所以下面两条构建身份相同：
+
+```bash
+phprt install php@8.5 --sapi='cli,fpm=user:www-data,group:www-data'
+phprt install php@8.5 --sapi='fpm=group:www-data,user:www-data,cli'
+```
+
+`add` / `remove` 沿用 state 里的段选择；要改选择用 `install --sapi`。
+
+<a id="tool-resolution"></a>
+#### 4.2.4 工具解析
+
+下载之前按最终顺序解析构建期工具：
+
+```text
+对每个节点：合并产品 profile.tools 与节点 tools（同名求交）
+  --lock 且 state.tools 有满足区间的 built 版本 → 用锁定版本
+  宿主满足区间                                  → host
+  .phprt/build/tools 里已有满足区间的版本        → store（复用）
+  catalog 里满足区间的最高版本                   → store（需要构建）
+  都没有                                       → 记入缺失清单，最后汇总
+```
+
+- 缺失清单在解析阶段收齐再报，不只在第一个失败处停下；宿主缺命令、catalog 也没有可用 recipe 时，附上按发行版拼好的安装命令，见本手册 §宿主缺命令。
+- 需要构建的工具节点排在最前面；宿主工具不产生节点。
+- 工具源码和产品源码一起进入下载 / 解压清单，`--downloads` 也包含它们。
+- 工具构建失败不写 state，也不写完成标记。
+- gcc / g++ 不是工具：按产品的 `toolchain` 探测、选档、合并 CFLAGS，见 [../design/TOOLS.md](../design/TOOLS.md) §4。产品没有声明时跳过编译器版本检查；命令不存在时和工具缺失一起汇总。
+- `plan` 不因工具缺失失败，在 `tools` 段显示“无法解析”，并在 `host commands` 段给出安装命令（工具 recipe 写了 `reason` 时带一句人话说明）；`install` / `add` / `remove` 汇总后一次报错。
+
+<a id="add-flow"></a>
+### 4.3 add
+
+<a id="add-modes"></a>
+#### 4.3.1 编译方式
+
+- 组件的 `modes` 是契约，只能选其中列出的方式；违反时报支持列表。
+- 未写 `mode` 时：
+  - **bundled（内置）→ 报错，要求显式确认**，不静默取静态；
+  - external（pecl 等）→ 取产品 profile 的 `defaults["external"]`（shared）。
+- bundle 的 `[default_components].mode` 与 profile `defaults` 只约束 `install`，不替 `add` 做决定。
+
+```text
+$ phprt add php@8.5 gd
+error: gd 是内置组件，add 时必须显式选择编译方式：
+  phprt add php@8.5 'gd=mode:static'   # 编进产品，需要重编
+  phprt add php@8.5 'gd=mode:shared'   # 编成动态扩展，不重编产品
+
+$ phprt add php@8.5 'xdebug=mode:static'
+error: component:xdebug 契约不支持 mode:static（支持：shared）
+```
+
+- 已在方案里且方式相同 → “已在方案里”，退出 0；
+- 已在方案里但方式不同 → 拒绝，提示先 `remove` 再 `add`。
+
+<a id="add-check"></a>
+#### 4.3.2 磁盘一致性检查
+
+| 现场 | 行为 |
+| --- | --- |
+| 不在方案，目标 ini 不存在 | 正常添加并编译 |
+| 不在方案，目标 ini 已存在 | **拒绝**：可能是用户文件，不覆盖，`--force` 才覆盖 |
+| 在方案，产物 + ini + `php -m` 一致 | 提示已安装，退出 0 |
+| 在方案，缺 `.so` / ini / 模块未加载 | **拒绝**，列出差异，`--force` 重新编译登记 |
+
+```text
+$ phprt add php@8.5 swoole
+swoole 已在方案里（shared），磁盘不一致：
+  缺少 etc/conf.d/27-swoole.ini
+  缺少 …/swoole.so
+用 --force 重新编译并登记，或 phprt remove php@8.5 swoole
+```
+
+<a id="remove-flow"></a>
+### 4.4 remove
+
+<a id="remove-check"></a>
+#### 4.4.1 检查与交互
+
+| 现场 | 默认行为 |
+| --- | --- |
+| ini 在且未被修改，`.so` 在 | 备份 ini 后删除，打印删了哪些文件 |
+| ini 被修改过（与安装时记录的哈希不同） | **拒绝**；TTY 下给差异摘要并问 `y/N` |
+| ini 缺失 / `.so` 缺失 | **拒绝**，列出缺失项；`--force` 只更新方案 |
+| 组件是 static（fold） | 提示重编 PHP 与预计时间，TTY 确认后执行 |
+
+- 非 TTY 环境无法确认 → 一律拒绝并提示 `--force`；
+- `--force` 跳过检查与确认，但仍执行 ini 自动备份（见 4.5）。
+
+<a id="remove-static"></a>
+#### 4.4.2 静态删除
+
+静态扩展编进 PHP，删除需要原地重编，会覆盖 `.phprt/php-8.5.12/`：
+
+```text
+$ phprt remove php@8.5 gd
+gd（static）需要和 php 一起重新 configure/make（约 3 分钟），并覆盖 .phprt/php-8.5.12/ 里的文件
+建议先自行备份：
+  cp -a .phprt/php-8.5.12 .phprt/php-8.5.12.bak-$(date +%F-%H%M)
+继续？ [y/N]
+```
+
+- 只提示，不代做备份，不提供 `--backup`；
+- 同一提示适用于所有会重编已装版本的操作：`add 'xxx=mode:static'`、`install <补丁> --force`；
+- 动态删除（只删 ini 和 `.so`）不提示备份。
+
+<a id="remove-output-example"></a>
+#### 4.4.3 删除结果
+
+```text
+$ phprt remove php@8.5 swoole
+已备份 ini: .phprt/backup/20261117-163035_swoole.ini
+已移除 swoole（shared），删掉 2 个文件：
+  lib/php/extensions/no-debug-non-zts-20250925/swoole.so
+  etc/conf.d/27-swoole.ini
+已移除组件 swoole
+已写入 /path/to/project/.phprt/php-8.5/state.json
+```
+
+`remove` 删除的是这个版本里的 ini 和产物，不改 `state.json` 以外的文件。
+
+<a id="ini-backup"></a>
+### 4.5 ini 自动备份
+
+`add` / `remove` 改动 ini 之前默认先备份：
+
+| 项 | 规则 |
+| --- | --- |
+| 目录 | 产品 profile 声明，相对工具内部目录；PHP 声明为 `backup`，即默认 `.phprt/backup/` |
+| 文件名 | `<日期时间>_<组件名>.ini`，如 `20261117-163035_swoole.ini`；重名加 `-2` |
+| 范围 | 只备份 ini；不备份 `.so`、不备份已装版本 |
+| 时机 | `remove` 删 ini 前；`add` 会重写 ini 前 |
+| 不备份 | ini 不存在；内容与将要写入的一致 |
+| 失败 | 终止本次操作，提示可以加 `--no-backup-php-ext-ini` 跳过 |
+| 参数 | `--no-backup-php-ext-ini` 跳过本次备份；`--force` 不隐含跳过 |
+
+```text
+$ phprt add php@8.5 xdebug --force        # 手改过 30-xdebug.ini
+已备份 ini: .phprt/backup/20261117-163053_xdebug.ini
+```
+
+- 备份规则来自产品 profile 的 `backup(relative_dir, name)`；没声明的产品（如 nginx）不备份。
+- 备份目录不写 state，也不是安装版本，`list` 不会把它当成安装产品；不自动清理。
+- 只备份 ini，不备份 `.so`，也不备份安装版本本身。
+
+<a id="scheme-flow"></a>
+### 4.6 scheme
+
+```text
+$ phprt scheme php@8.5
+phprt install php@8.5 'curl=mode:static,dep:libcurl[ssl],gd=mode:static,feature:[jpeg],swoole=mode:shared,xdebug=mode:shared' --sapi 'cli'
+```
+
+导出内容：
+
+- 完整组件列表（含当时生效的默认组件）；
+- 每个组件的 `mode`、自己的 `feature`、依赖转授、用户钉的版本线；
+- 有效段选择，写成 `--sapi '...'` / `--modules '...'`，线程模型写成 `--thread-safety nts|zts`；产品没有这个段时不写；
+- 附加 configure 参数，写成 `--configure=ARG`；含空格或引号时给值加 shell 引号，如 `--configure='--with-foo=a b'`；
+- 产品输入，写成 `--php-path=PATH`；值来自 state，含空格时给值加 shell 引号；
+- 用户用 `--dep` 钉的依赖线，写成命令行上的 `--dep NAME=LINE`；
+- **不含**补丁号、解析出的依赖线交集、feature 并集、recipe 的 configure 参数（只导出选择和用户附加的参数，不展开 recipe flags）；要连补丁一起复制用 `scheme --lock`，见本手册 §锁定与旧补丁。
+- 构建环境是 OCI 实例时，命令末尾加 `--image <digest>`，并打印准备镜像的注释；实例名不导出。见 [OCI.md](OCI.md)。
+
+导入就是 `install` 的第二个位置参数，并带同样的 `--sapi`：
+
+```bash
+phprt install php@8.5 'curl=mode:static,swoole=mode:shared,xdebug=mode:shared' --sapi 'cli'
+```
+
+- 列表是**完整方案**：直接替换，不与 bundle 默认集合并。
+- 列表里的组件在 recipe 里找不到 → 报错并指出名字（`未知组件 component:xxx`）。
+- `scheme` 只导出已保存的方案：该系列没有构建过时直接报错（`当前没有构建过 php 8.2`），不会凭空展示默认集。
+- 同一份列表在别的机器上得到相同方案；补丁跟随 catalog。只在当前机器继续用已有选择时，导出命令里的段参数可以省略。
+- 方案列表不能和 `--component` / `--disable-default-component` 一起用。
+- 方案列表可以带 `--sapi` / `--configure`，和导出的命令一致。
+- 空列表 `''` 表示一个组件都不选。
+- 粘贴执行后如果和已装树一致，会按 4.2.2 的重复安装规则拒绝并说明配置一致。
+- `scheme` 只打印一条命令，不提供差异或展开开关。
+
+<a id="force-boundary"></a>
+### 4.7 `--force` 的边界
+
+- 只跳过一致性检查、覆盖确认、重复安装限制；
+- `install --force` 在“目标补丁已经装过”时，等下载和解压成功后把现有树改名 `<产品>-<补丁>-backup-<日期>`（重名加 `-2`），再全新安装；补丁不同时不改名；
+- 段选择或条目配置与已装方案不同时，同样要 `--force` 才能重建；
+- 不忽略下载失败、编译错误、校验失败；
+- 不替代 ini 备份（备份仍需 `--no-backup-php-ext-ini` 才跳过）；
+- 非 TTY 下所有需要确认的操作都必须靠它放行。
+
+<a id="flow-maintainer"></a>
+### 4.8 维护者备注
+
+设计目标：把 `install` / `add` / `remove` 的职责分开，所有破坏性操作都先检查现场、可跳过、可回退。
+
+手工验收：
+
+```bash
+phprt install php@8.5.12 --sapi 'cli'  # 第二次：拒绝
+phprt install php@8.5.12 --sapi 'cli' --force   # 允许重装
+phprt install php@8.5 --sapi 'cli,fpm' # 段选择变了：拒绝并提示 --force
+phprt install php@8.5                     # catalog 更新后：拒绝并提示 update
+
+phprt add php@8.5 gd                      # 拒绝：内置扩展必须写 mode
+phprt add php@8.5 'gd=mode:shared'        # 只编 gd，PHP 不动
+phprt add php@8.5 'gd=mode:static'        # 提示备份已装版本，确认后重编
+phprt add php@8.5 swoole                  # pecl：默认 shared；沿用 state 的段选择
+phprt remove php@8.5 swoole               # 备份 ini → 删 ini + .so
+phprt remove php@8.5 swoole --no-backup-php-ext-ini
+phprt remove php@8.5 gd                   # 静态：确认 + 重编
+
+phprt scheme php@8.5                      # 输出可直接执行的 install 命令（含 --sapi）
+phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
+```
+
+<a id="state"></a>
+## 5. 状态文件
+
+状态文件记录**当前构建方案、已编译产物的状态，以及每个节点实际使用的版本**。
+默认解析只复用版本线，补丁仍从 `recipes/catalog.toml` 取；`--lock` 时把这里的
+`version` 当作精确补丁，源码地址仍只从 catalog 取（见本手册 §锁定与旧补丁）。
+
+### 5.1 路径
+
+```text
+.phprt/<产品>-<系列>/state.json
+```
+
+下文用 `.phprt` 表示工具目录；实际名字由 `phprt.toml` 的 `local_internal_dir` 决定，
+它相对项目根（`--root`），留空时才是 `.phprt`。例如项目根是 `/www/blog`，
+默认状态文件就是 `/www/blog/.phprt/php-8.5/state.json`。
+
+全局模式（`--global --prefix /usr/local/php`）没有项目目录：状态写在
+`<prefix>/.phprt-state.json`，完成标记是 `<prefix>/.phprt-installed`。
+
+按产品系列存放：php 8.5 → `.phprt/php-8.5/`，nginx 1.29 → `.phprt/nginx-1.29/`。
+补丁从 8.5.12 升到 8.5.13 时，方案和记录不会丢；安装树仍然是
+`.phprt/php-8.5.13/`。不同产品、不同系列的 state 互不影响。
+
+### 5.2 格式
+
+当前 schema 版本是 4；`sections` / `thread_safety` / `tools` / `build` 是可选字段，
+旧文件没有它们时沿用 bundle 默认值 / 重新解析工具 / 按宿主构建：
+
+```json
+{
+  "version": 4,
+  "active": true,
+  "product": "php",
+  "series": "8.5",
+  "installed_version": "8.5.12",
+  "bindings": {
+    "swoole": { "line": "6.2" },
+    "zlib": { "package": "zlib-ng-compat", "line": "2.3" }
+  },
+  "sections": {
+    "sapi": {
+      "cli": {},
+      "fpm": {
+        "user": "www-data",
+        "group": "www-data"
+      }
+    }
+  },
+  "thread_safety": "nts",
+  "configure": ["--disable-zend-signals"],
+  "inputs": {
+    "php_path": "/home/z/testphp/phprtv3/.phprt/php-8.5.13"
+  },
+  "components": {
+    "swoole": {
+      "line": "6.2",
+      "version": "6.2.5",
+      "mode": "shared",
+      "installed": true,
+      "deps": { "libcurl": ["ssl"] },
+      "features": []
+    },
+    "openssl": {
+      "line": "",
+      "version": "8.5.12",
+      "mode": "static",
+      "installed": true,
+      "deps": {},
+      "features": ["argon2"]
+    }
+  },
+  "deps": {
+    "openssl": {
+      "package": "openssl",
+      "line": "3.5",
+      "version": "3.5.9",
+      "features": []
+    },
+    "zlib": {
+      "package": "zlib-ng-compat",
+      "line": "2.3",
+      "version": "2.3.3",
+      "features": []
+    }
+  },
+  "tools": [
+    { "name": "make", "version": "4.4.1", "provider": "host" },
+    { "name": "autoconf", "version": "2.72", "provider": "store" }
+  ]
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `version` | schema 版本，固定 4；v3 文件读取时自动迁移，更旧的直接报错 |
+| `active` | 是否已经写过方案。写过之后 `components` 就是权威列表，即使为空 |
+| `product` / `series` | 这份状态所属的产品和系列 |
+| `installed_version` | 最近一次成功安装的产品补丁版本；默认解析沿用它，`update` 才前进 |
+| `bindings` | 用户显式指定的版本线：`{line}` 或 `{package, line}`；bundle 默认线不写在这里 |
+| `sections` | 产品段选择：段名 → 条目名 → 配置名 → 值；空/缺失表示沿用 bundle 的 `[段名] default` |
+| `thread_safety` | 产品线程模型；空/缺失表示沿用 bundle 的 `[thread_safety] default` |
+| `configure` | 追加给 PHP configure 的参数；CLI 给了就整体替换，没给沿用；空/缺失表示没有 |
+| `inputs` | 产品输入的实际值：输入名 → 绝对路径。目前只有 FrankenPHP 的 `php_path`；CLI 给了就覆盖，没给沿用；空/缺失表示没有 |
+| 旧 `targets` / `sapi` 键 | 读取时按 `sections.sapi` 处理；写回只写 `sections` |
+| `components.<名字>.line` | 实际使用的版本线，如 6.2；bundled 组件为空 |
+| `components.<名字>.version` | 实际补丁，如 6.2.5；`--lock` 把它当作精确版本 |
+| `components.<名字>.mode` | 当前挂载方式，如 static / shared / dynamic；没显式选时写解析后的默认值 |
+| `components.<名字>.installed` | 是否已经编译安装并通过产品启动校验 |
+| `components.<名字>.deps` | 依赖名 → 转给它的 feature |
+| `components.<名字>.features` | 组件自己的 feature |
+| `deps.<名字>.package` | 具体包（recipe 名）；与依赖槽同名时也写出来，如 `zlib-ng-compat` |
+| `deps.<名字>.line` | 源码段的线，如 `2.3`；源码段由 recipe 的 `CATALOG` 决定，不进 state；逻辑线由解析时求交 |
+| `deps.<名字>.version` | 依赖实际补丁；`--lock` 把它当作精确版本，如 `2.3.3` |
+| `deps.<名字>.features` | 当前构建使用的 feature 并集 |
+| `tools` | 上次构建实际解析到的工具：`name` / `version` / `provider`（`host` / `store`）；旧文件没有这个字段 |
+| `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
+
+`build` 记录这次构建用的镜像和实例：
+
+```json
+"build": {
+  "mode": "oci",
+  "image": "sha256:...",
+  "image_ref": "quay.io/fedora/fedora:43",
+  "runtime": "youki",
+  "instance": "php-build"
+}
+```
+
+后续命令沿用 `instance`；实例是用户级全局对象，实例名和容器 id 不参与任何指纹，
+镜像 digest 同时进方案指纹和节点签名。`scheme` / `scheme --lock` 在导出的命令末尾加
+`--image <digest>`，目标机器按 digest 准备镜像；规则见 [OCI.md](OCI.md) §7、§8。
+
+`tools` 按版本列，不按名字做 key，同名工具可以有多条；它是上次构建的解析结果，
+不写进 `components` / `bindings`，也不参与方案指纹。`--lock` 复用其中
+`provider = "store"` 的 built 版本；宿主工具不锁版本，换机器时重新探测，
+详见本手册 §锁定与旧补丁。工具不再记在 `deps` 里。
+
+`bindings` 是“保留的显式选择”。例如：
+
+```bash
+phprt install php@8.5 --component swoole=version:6.2
+```
+
+之后不带 `version:` 再执行 install，仍会停在 6.2，因为 `bindings.swoole = "6.2"`。
+bundle 只影响没有显式选择的组件。
+
+`bindings` 的键是 catalog 组件名：有独立版本线的组件（如 `swoole`）或依赖库（如
+`openssl`）。内置组件没有自己的版本线，不会出现在这里；`bindings.openssl` 一定指
+OpenSSL 库。
+
+选择 provider 时，`bindings` / `deps` 的 key 仍是依赖槽，值里写具体包：
+
+```json
+"bindings": { "zlib": { "package": "zlib-ng-compat", "line": "2.3" } }
+```
+
+包名和槽名相同时省略 `package`，例如 `"openssl": { "line": "3.5" }`。组件自己的
+`line`（如 bundled `zlib` 的 `1.3`）仍然是逻辑线，和依赖包的 `2.3` 不同。
+
+v3 的 `deps.<名字>.line` 可能是编码值 `zlib-ng-compat@2.3`，`bindings` 也可能是字符串。
+读取 v3 时会在内存里改成 v4：拆出 `package: zlib-ng-compat` 和纯线 `2.3`，绑定的字符串
+改成对象。包名不变，已装项目的方案、前缀和构建签名都保持原样。写回就是 v4，块外字段不变。
+
+### 5.3 选线优先级
+
+```text
+CLI 显式 --component ...=version:线 / --dep NAME=线
+  > state.bindings
+  > bundle 默认线（组件写顶层，依赖库写 [deps]）
+  > 组件只有一条线时直接用
+```
+
+产品域的优先级独立于版本线：
+
+```text
+CLI --段名 > state.sections.段名 > bundle 的 [段名] default
+CLI --thread-safety > state.thread_safety > bundle 的 [thread_safety] default
+CLI --php-path > state.inputs.php_path（必填输入缺失直接报错）
+```
+
+如果某个依赖被多个组件或产品约束，取所有约束的交集：
+
+```text
+allowed = catalog 里该依赖的线
+        ∩ 产品 LINES[系列] 允许的线
+        ∩ 每个已选组件允许的线
+```
+
+- 显式 pin 不在交集里 → 报错。
+- bundle 默认线不在交集里 → 报错，不自动换线；要换必须用 `--dep` 显式指定。
+- 没有任何声明且交集只有一个 → 自动使用并打印提示；交集有多个或为空 → 报错并列出候选。
+
+`--lock` 在这之后再加一层：当前闭包内、且 state 有记录的节点改用 `state.*.version`。
+CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有当前闭包里的节点参与，
+已删除组件的残留不参与；详见本手册 §锁定与旧补丁。
+
+### 5.4 读写时机
+
+| 命令 | 读 | 写 | installed |
+| --- | --- | --- | --- |
+| `plan` / `graph` | 是 | 否 | 不变 |
+| `list` | 是 | 否 | 不变 |
+| `install` / `update` | 是 | 是 | 方案内全部设为 true |
+| `install` / `update --downloads` | 是 | 否 | 不变 |
+| `install --component` | 是 | 是 | 只写状态里已有的方案，不保留临时组件 |
+| `add` | 是 | 是 | 新组件 false，编译成功后全部 true |
+| `remove` | 是 | 是 | 删除条目 |
+
+第一次写状态时从当前产品系列的 `bundle.default_components` 补种；php 8.5 会写入
+默认内置扩展（openssl、curl、libxml、zlib、sqlite3 等）；nginx 默认不装第三方模块。
+补种只发生一次；之后 `default_components` 变化不影响已有 state。
+
+`add` / `--component` 首次把组件写进 state 时，会把
+`bundle.component_presets.<组件>` 的 features/deps 一起 materialize；之后即使 preset
+变化，已有 state 也不改。如果 state 里该组件的 features 已经为空，表示用户显式清空过，
+不再重新套 preset。
+
+`update` 保持当前方案和每条线，只为当前闭包重新取 catalog 的最新补丁，不自动换线；
+成功后新版本写进 state，成为下一次 `--lock` 的基准。catalog 删掉了这条线时直接报错，
+不静默迁移。
+
+`--lock` 只影响解析，不改 state：不把锁定的补丁写回 `line` / `version`。
+
+### 5.5 feature 规则
+
+- `add` / `install` / `update`：`deps.features` 取并集，只增不减。
+- 组件自己的 `features` 以显式选择为准：CLI 写了 `feature:[...]`（包括 `feature:[]`）
+  就覆盖 state 里的值，没写就沿用 state；没有 state 时用 `[component_presets]`。
+- `remove`：按剩余组件的 dep 重新计算，允许收窄。
+- 状态里记录了每个组件的 `deps` / `features`，所以 `add` 不会冲掉其他组件之前的选择。
+- 状态里有、recipe 里没有的组件或 feature → 报错，要求手工处理。
+- feature 的 `requires` 不满足（产品系列、依赖线或宿主机命令变了）→ 报错并提示改 state、
+  装缺少的命令或换依赖线。
+
+### 5.6 写入边界
+
+`install` / `update` 做：
+
+1. 解析版本线并查 catalog。
+2. 求解。
+3. 下载源码到 `.phprt/downloads/`（缓存命中跳过）。
+4. 按构建顺序解压到 `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>/`；工具跨产品共享，
+   仍在 `.phprt/build/tools/src/<名字>/<补丁>/`。
+5. 编译安装到 `.phprt/<产品>-<补丁>/`。
+6. 按产品 profile 做运行时整理和校验；PHP 再写 `myphp-<系列>`（只有一个 PHP 系列时
+   额外写 `myphp`）。
+7. 写完成标记 `.phprt/<产品>-<补丁>/.phprt-installed`。
+8. 更新 `state.json`。
+
+`add` 把组件写进方案并立即增量构建；`remove` 改状态并删掉该组件的产物和 `conf.d`
+ini（PHP），静态组件要和产品一起重编。全新项目上的 `add` / `remove` 会先把当前系列的
+默认集 seed 进 state。
+
+`remove` 会按剩余组件重新计算 deps 和 bindings：之前用 `--dep NAME=<线>` 显式建立的
+绑定可能被丢掉，重新 `add` 时要再给一次。
+
+`--disable-default-component` 从方案里扣除默认组件：首次 install 时影响
+`default_components`，已有 state 时从 `state.components` 移除。它不修改 bundle，也不做
+依赖展开。
+
+`--downloads` 只做第 1～3 步，不解压、不编译、不写状态；下载、解压或编译失败时
+命令直接退出，也不写状态文件。
+
+### 5.7 安装树与完成标记
+
+安装树目录和完成标记分工不同：
+
+| 目录 | 标记 | 结论 |
+| --- | --- | --- |
+| 没有 | 没有 | 没装过 |
+| 有 | 没有 | 上次失败或中断，可以继续 |
+| 有 | 有 | 装完，标记里是补丁号和方案指纹 |
+
+```text
+.phprt/php-8.5.12/.phprt-installed
+version=8.5.12
+scheme=a348356a…（sha256，方案指纹）
+resolution=5d1c9e47…（sha256，产品补丁 + 各节点版本）
+inputs=2f8a1b3c…（sha256，recipe 构建参数 + 选中项）
+scheme_cmd=phprt install php@8.5 'curl=mode:static,swoole=mode:shared' --sapi 'cli'（写标记时的方案）
+component=swoole mode=shared
+ini=swoole etc/conf.d/27-swoole.ini
+ini_hash=swoole 7397bc9b…（sha256）
+artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
+```
+
+- `version=` 是校验字段：和期望补丁不一致时按“没有标记”处理，不把错的树当成装完。
+- `resolution=` 是产品补丁和每个构建节点 `line` / `version` / `sha256` 的规范化哈希，
+  只用于判断“方案相同、解析出的补丁是否相同”，不参与解析。
+- `inputs=` 是构建参数指纹：recipe 的 `configure` / `make` / `mode` / feature 等、
+  用户附加的 `--configure` 参数，加本次选中项；占位符不展开、不含宿主路径和编译器
+  版本。版本相同而参数变了时，`install` 保留安装树、按签名增量重编，不备份也不拒绝。
+  旧标记没有这一行时只比较 `resolution`。
+- `component` 一行一个组件；`ini` / `ini_hash` / `artifact` 用组件名开头，可重复出现。
+- 产物写的是展开后的实际路径（recipe 里的 `*` 已经展开），删组件时按它删文件。
+- `ini_hash` 是安装时 ini 的内容指纹，`remove` 用它判断文件有没有被手改。
+- state 记录的是**方案**，并按系列存放；标记记录的是**这一棵安装树**，按补丁存放。
+- `state.installed_version` 指向当前生效的补丁。切回旧补丁仍会走一遍安装流水线，
+  已编译节点靠工作目录里的 `.phprt-sig` 签名一致来跳过，见本手册 §编译与安装；
+  marker 不承担编译缓存。
+- `install` 用标记判断“这个补丁装过没有”：装过且方案、解析结果都相同就是幂等成功
+  （不重编、退出 0）；方案不同或解析出的版本不同则拒绝，并给出覆盖和删掉重装两条命令；
+  构建参数变了则保留安装树增量重编。细节见本手册 §install。
+- 方案指纹和 `scheme_cmd` 都按解析后的 `mode` / `feature` 渲染，没显式选的组件也带上
+  默认值，所以首装后立刻重跑同一条 `install` 会判定为一致。
+- 默认只写系列时，产品补丁就是 `installed_version`，所以会命中上面的拒绝；
+  要换补丁用 `update` 或显式写补丁号。
+- `install --force` 在下载、解压成功后把已装的树改名 `<产品>-<补丁>-backup-<日期>`，
+  再全新安装；备份目录不是安装树，`list` 不会把它当成产品。
+- `remove` 按标记里的记录删 ini 和产物，删完把标记里的组件和方案指纹一起改掉；
+  静态组件走重编，标记由构建重新写。
+- 标记不写进 state，也不参与 `list`。
+- `.phprt/backup/` 存 `add` / `remove` 改动 ini 前的备份（可用 `local_backup_dir` /
+  `--backup-dir` 改位置），不写 state、不写标记，
+  `list` 不会把它当成安装产品。
+
+<a id="output"></a>
+## 6. 输出
+
+### 6.1 `plan` 的结构
+
+`plan` 的输出是 `Sim`：
+
+```text
+Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands, order: [Node] }
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `root` | `--root` 的展示值 |
+| `tree` | `.phprt/<产品>-<产品版本>` |
+| `sapi` / `modules`（按段名展开） | 本次段选择：条目名 → 配置名 → 值；没有这个段的产品不出现该字段 |
+| `toolchain` | 实际编译器档位；产品没有 `toolchain` 声明时为 `null` |
+| `tools` | 本次用到的构建工具（host + built）以及解析失败项 |
+| `host_commands` | 宿主缺少的构建命令、安装命令，以及工具 recipe 写的一句话说明（`reasons`）；没有缺失项时为 `null` |
+| `order` | 拓扑序节点数组；需要构建的工具节点排在最前面 |
+
+`Node` 字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 产品 `product:<名字>@<版本>`；工具 `tool:<名字>@<版本>`；组件 / 依赖 `component:<名字>` / `dep:<名字>` |
+| `kind` | `dep` / `component` / `product` / `tool` |
+| `name` / `version` | 目标名和版本（补丁默认来自 catalog；`--lock` 时用 state 指定、源码仍来自 catalog；没有 catalog 产品段的 FrankenPHP 用 recipe 里的版本） |
+| `line` | 选中的版本线，如 `6.2`；bundled 组件为空 |
+| `source` | 组件的来源 `bundled` / `external`；产品 / 依赖为空 |
+| `mode` | 组件挂载方式，如 `static` / `shared` / `dynamic`；其他为空 |
+| `strategy` | 挂载策略 `fold` / `standalone`；其他为空 |
+| `url` | 源码地址；bundled 组件为空 |
+| `source_path` | bundled 组件在产品源码树里的相对路径 |
+| `sha256` | catalog 里的校验和 |
+| `unpack` | 解压目录；bundled standalone 组件显示拷贝出来的构建目录；预编译工具显示安装前缀；无源码工具不输出 |
+| `prefix` | 安装前缀 |
+| `needs` | 实际依赖的 `dep:*` / 产品节点 |
+| `tools` | 本节点解析到的构建工具，如 `autoconf 2.72 (store)`、`make 4.4.1 (host)` |
+| `for` | 工具节点专用：哪些节点需要这一版，按名字去重，如 `["xdebug"]`；其他节点为空 |
+| `for_all` | 工具节点专用：`for` 覆盖本次全部非工具节点时为 `true`，文本显示 `all nodes` |
+| `modules` | 组件提供的模块 |
+| `deps` | 组件选中的依赖集成：`[{name, features}]` |
+| `features` | 该组件 / 依赖实际启用的 feature（含历史累计） |
+| `configure` | 展开后的 configure 参数；产品节点末尾包含 `--configure` 追加的参数 |
+| `inputs` | 产品输入：输入名 → 绝对路径；只有产品节点有，其他节点为空 |
+| `steps` | standalone 组件的构建步骤 |
+| `make` | dep / product 的 make 步骤 |
+| `artifacts` | 预期产物 |
+| `ini` / `ini_lines` | PHP shared 组件的 ini 文件和内容 |
+
+### 6.2 路径规则
+
+| 对象 | 值 |
+| --- | --- |
+| 安装树 | `.phprt/<产品>-<产品版本>` |
+| 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
+| 依赖库 | `{tree}/<产品 profile 的 runtime.lib_dir>`；PHP / nginx 当前是 `{tree}/lib/phprt` |
+| dep 前缀 | `{tree}/deps/<包名>-<version>`；provider 用具体包名 |
+| 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
+| 解压目录 | `.phprt/build/build-<产品>@<系列>/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |
+| 工具源码 / 安装根 | `.phprt/build/tools/src/<包名>/<源码目录名>`、`.phprt/build/tools/<名字>-<版本>`；跨产品共享 |
+| Go 缓存 | `.phprt/build/goruntime/{gocache,gomodcache,gopath}`；`gocache = "system"` 时不注入，用构建环境的 |
+| bundled standalone 组件源码 | `.phprt/build/build-<产品>@<系列>/<产品>/<产品源码目录名>/<source_path>` |
+| bundled standalone 组件构建目录 | `.phprt/build/build-<产品>@<系列>/<组件名>/<产品>-<产品版本>` |
+| external 组件源码 | 下载地址最后一段，解压到产品构建根下 |
+| ini | `{tree}/etc/conf.d/<ini>` |
+| `.so`（PHP） | `lib/php/extensions/*/<name>.so` |
+| `.so`（nginx dynamic） | `modules/*.so` |
+
+源码目录名取 URL 最后一段（去掉查询串）并去掉 `.tar.gz` / `.tgz` / `.tar.xz` / `.txz` /
+`.tar.bz2` / `.zip`。
+
+### 6.3 文本格式
+
+先打印头部、toolchain 段、tools 段、host commands 段和构建顺序，再逐节点输出：
+
+```text
+phprt plan
+  root    /home/z/project
+  tree    .phprt/php-7.4.33
+  sections sapi=cli
+
+toolchain
+  cc        gcc 15.3.1 (>= 14)
+  cxx       g++ 15.3.1 (>= 14)
+  triple    x86_64-redhat-linux / x86_64
+  cflags    -std=gnu17 -Wno-error=incompatible-pointer-types
+
+tools
+  ar  (host)
+  autoconf 2.71 (store) -> .phprt/build/tools/autoconf-2.71  for xdebug
+  autoconf 2.72 (store) -> .phprt/build/tools/autoconf-2.72  for zlib
+  make 4.4.1 (host)
+  patchelf 0.19.3 (store) -> .phprt/build/tools/patchelf-0.19.3  for all nodes
+  ...
+
+host commands
+  missing   cmake nasm
+  install   sudo dnf install cmake nasm
+
+build order
+   1. tool:autoconf@2.71        for xdebug
+   2. tool:autoconf@2.72        for zlib
+   3. dep:zlib                  2.3.3  package zlib-ng-compat
+   4. dep:openssl               3.5.9
+   5. component:curl            (bundled static)
+  ...
+  25. product:php@8.5.12
+  27. component:xdebug          (external shared, line 3.5)
+```
+
+每个节点一段：
+
+```text
+[4/27] component:curl 8.5.12
+  from       ext/curl
+  prefix     .phprt/php-8.5.12
+  needs      dep:libcurl
+  tools      autoconf 2.72 (store)
+  modules    curl
+  dep        libcurl [ssl]
+  features   ssl
+  flag       --with-curl=...
+```
+
+provider 节点的槽名不变，构建目录和前缀用包名：
+
+```text
+[3/27] dep:zlib 2.3.3
+  source     https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz
+  sha256     f9c65aa9...
+  unpack     .phprt/build/build-php@8.5/zlib-ng-compat/2.3.3
+  prefix     .phprt/php-8.5.13/deps/zlib-ng-compat-2.3.3
+  line       2.3
+  configure  ./configure
+  configure  --zlib-compat
+  configure  --prefix=...
+  make       make
+  make       make install
+  outputs    lib/libz.so
+```
+
+标签随节点变化：
+
+- fold 组件：每个 `configure` 正向参数一行 `flag`，以及 profile 追加的参数。
+- standalone 组件：每个构建步骤一行 `step`。
+- product / dep：`configure` 每个参数一行，`make` 每个步骤一行。
+- 组件选中的依赖集成输出一行 `dep        libcurl [ssl]`；选中的 feature 输出在
+  `features` 行（与 dep 的 feature 共用这个字段）。
+- product 的 `configure` 里每个 bundled 组件只出现正向参数或产品 recipe
+  `bundled_disable` 的关闭参数其中一组，不会同时出现 `--without-x` 和 `--with-x`。
+- 有值才输出：`source`、`from`、`sha256`、`unpack`、`needs`、`tools`、`modules`、`deps`、
+  `features`、`outputs`、`ini`。
+- `tools` 段在宿主工具名后不带版本时显示 `(host)`；built 工具显示 `(store) -> 前缀`；
+  解析不出来的显示 `名字 (无法解析: 原因)`。同名工具只要有一处解析不出，汇总列表就
+  只留“无法解析”那条（节点自己的 `tools` 行照旧）。`plan` 不因工具缺失失败。
+- `host commands` 段只在有缺失项时出现：`missing` 是命令名，`install` 是按发行版
+  拼好的安装命令；未映射的包名单独一行 `unmapped`。工具 recipe 写了
+  `need_packages(..., reason = ...)` 时，`missing` 后面每个命令一行
+  `reason  perl：当前 perl 模块不全，需要安装完整的 perl 包`。
+  识别不出包管理器时 `install` 写“未识别发行版，请用本机包管理器安装”。
+  规则见本手册 §宿主缺命令。
+- `toolchain` 段的编译器命令不存在时，该行显示 `gcc (缺少)`。
+- 首次项目会把 bundle 的 `default_components` 算进方案；`plan` 输出里能直接看到这些节点。
+- dep 的 `configure` 包含未启用 feature 的 `disable` 参数（如 `--without-ssl`）。
+
+`build order` 里组件显示 `(source mode, line X)`；产品不显示版本，dep 显示线对应的
+补丁；包名和槽名不同时追加 `package <包名>`。工具的 id 已带 `@版本`，不再重复版本号。
+built 工具后面加 `for 消费者`；消费者覆盖全部非工具节点时写 `for all nodes`。
+
+需要版本线的节点还会多一行：
+
+```text
+  line       6.2
+```
+
+### 6.4 JSON
+
+`plan --json` 输出 `Sim` 的序列化，字段与上表一致。示例：
+
+```json
+{
+  "root": ".",
+  "tree": ".phprt/php-8.5.12",
+  "sapi": {
+    "cli": {}
+  },
+  "toolchain": {
+    "cc": "gcc",
+    "gcc": "15.3.1",
+    "cxx": "g++",
+    "gxx": "15.3.1",
+    "triple": "x86_64-redhat-linux",
+    "arch": "x86_64",
+    "missing": [],
+    "gcc_band": ">= 9",
+    "gxx_band": ">= 9",
+    "cflags": "",
+    "cxxflags": ""
+  },
+  "tools": [
+    {"name": "make", "version": "4.4.1", "provider": "host", "prefix": ""},
+    {"name": "autoconf", "version": "2.72", "provider": "store", "prefix": ".phprt/build/tools/autoconf-2.72"}
+  ],
+  "host_commands": {
+    "pm": "dnf",
+    "missing": ["gcc", "g++", "cmake", "make", "m4"],
+    "reasons": {},
+    "unmapped": [],
+    "install": "sudo dnf install gcc gcc-c++ cmake make m4"
+  },
+  "order": [
+    {
+      "id": "component:curl",
+      "kind": "component",
+      "name": "curl",
+      "version": "8.5.12",
+      "line": "",
+      "source": "bundled",
+      "mode": "static",
+      "strategy": "fold",
+      "url": "",
+      "source_path": "ext/curl",
+      "needs": ["dep:libcurl"],
+      "deps": [
+        {"name": "libcurl", "features": ["ssl", "nghttp2"]}
+      ],
+      "features": [],
+      "configure": ["--with-curl=..."],
+      "ini": "",
+      "ini_lines": []
+    }
+  ]
+}
+```
+
+`list` 和 `graph` 只有文本输出。
+
+dep 节点有可选字段 `package`（具体包名）；`line` 是源码段的线，`unpack` / `prefix`
+使用包名。普通节点和槽名等于包名时不输出 `package`。
+
+`list` 不带参数：
+
+```text
+product        version      tree
+php@8.5        8.5.12       .phprt/php-8.5.12
+nginx@1.29     1.29.8       .phprt/nginx-1.29.8
+```
+
+`list <产品>@<系列>`：
+
+```text
+series 8.5（php 8.5.12）
+name             source    modes              version    status
+curl             bundled   static,shared      8.5.12     installed
+swoole           external  shared             6.2.5      pending
+xdebug           external  shared             3.5.3      available
+```
+
+版本列是当前系列下 recipe 解析出的版本；bundled 组件跟随产品补丁。
+没有 state 时，bundle `default_components` 里的组件显示为 `pending`，其他 recipe 显示
+`available`。
+
+### 6.5 下载、解压和编译输出
+
+`install` / `update` 在计划之后输出下载过程；`--downloads` 只输出到下载结束。
+所有下载日志走 stderr，stdout 仍然只有计划和结果行。
+
+```text
+源码缓存: .phprt/downloads
+并发: 10 个文件（每站点 2），单文件分片 4（≥8 MB 才启用）
+  [product] php 8.5.12             [██████████████████░░░░░░░░░░]  72%  10.04 MiB/13.94 MiB  3.41 MiB/s
+  [deps] openssl 3.5.9             ⠹ 1.20 MiB
+  [component] lua-nginx-module 0.10.31  ⠸ 等待
+  [product] php 8.5.12             ✓ 完成（13.9 MB）
+下载完成: 1 个，已存在 0 个
+```
+
+- 进度框只在终端里启用；其他情况逐行输出。
+- 还没轮到的行显示 `⠸ 等待`，不转圈，免得看起来在跑。
+- 长度未知的文件显示转圈和已下载字节数。
+- 缓存命中显示 `✓ 已存在（大小）`。
+- 单个文件失败显示 `✗ 失败: 原因`，末尾再汇总。
+- 失败汇总见本手册 §下载。
+
+下载之后按拓扑序逐个解压，和下载共用同一套进度框；非终端或 `--ui plain` 时逐行输出：
+
+```text
+解压源码（按构建顺序，3 个）
+[1/3] [product] php 8.5.12 解压 php-8.5.12.tar.xz → .phprt/build/build-php@8.5/php/php-8.5.12
+[product] php 8.5.12 ✓ 解压完成
+[deps] libcurl 8.23.0 ✓ 已解压
+解压完成: 1 个，已存在 1 个
+```
+
+- 已存在的解压目录显示 `✓ 已解压`，不再打印进度行。
+- 解压失败显示 `error: 解压 <文件>: 原因`，退出码 1，不写 state。
+- 解析细节见本手册 §解压。
+
+解压之后按拓扑序编译，和下载/解压共用进度框。终端里是这样：
+
+```text
+编译并安装（按构建顺序，9 个）
+  [deps] openssl 3.5.9             ✓ 已构建
+  [deps] libcurl 8.23.0            ✓ 已构建
+  [product] php 8.5.12 make        ⠹ 1m 20s
+  [component] swoole 6.2.5         ⠸ 等待
+```
+
+- 正在执行的节点显示转圈和这个节点的已用时间；时间在走，说明没卡住。
+- 同一节点从 `configure` 换到 `make`、`install` 时只换动词，秒表不回零。
+- 还没轮到的节点显示 `⠸ 等待`，不转圈，免得看起来在跑。
+- 已完成的节点显示 `✓ 已构建`，从进度框移出，固定成一行。
+- 标签跟节点类型走：`[deps]` / `[component]` / `[product]` / `[tool]`；工具节点的
+  下载、解压、编译都显示 `[tool]`，不是 `[deps]`。
+- `--ui plain` 时逐行输出：
+
+```text
+编译并安装（按构建顺序，9 个）
+[deps] openssl 3.5.9 ✓ 已构建
+[3/9] [product] php 8.5.12 configure
+[3/9] [product] php 8.5.12 make
+[product] php 8.5.12 ✓ 完成
+[component] swoole 6.2.5 ✓ 已构建
+编译完成: 2 个，已构建跳过 7 个
+```
+
+- 失败显示 `✗ 失败`，末尾打印日志路径和末尾 40 行，退出码 1，不写 state。
+- 细节见本手册 §编译与安装。
+
+### 6.6 状态文件输出
+
+`plan` 只打印计划，不写文件。
+
+`install` / `update` 打印同样的计划、下载、解压和编译输出，然后追加：
+
+```text
+已写入 ./.phprt/php-8.5/state.json
+```
+
+`--downloads` 不写状态，只追加：
+
+```text
+源码已下载到 ./.phprt/downloads（未解压）
+```
+
+`add` / `remove` 不打印计划，只输出结果行。
+
+`add`（该版本已装过，编译完成后）：
+
+```text
+已加入 xdebug（shared）并完成编译
+已写入 ./.phprt/php-8.5/state.json
+```
+
+`add`（该版本还没装过，只记方案）：
+
+```text
+已加入 swoole（shared）；这个版本还没装过，先 phprt install php@8.5
+已写入 ./.phprt/php-8.5/state.json
+```
+
+`add` 重复加、产物齐全：
+
+```text
+swoole 已在方案里（shared），产物齐全
+```
+
+`remove`（动态组件，先备份 ini）：
+
+```text
+已备份 ini: .phprt/backup/20261117-163035_swoole.ini
+已移除 swoole（shared），删掉 2 个文件：
+  lib/php/extensions/no-debug-non-zts-20250925/swoole.so
+  etc/conf.d/27-swoole.ini
+已移除组件 swoole
+已写入 ./.phprt/php-8.5/state.json
+```
+
+`remove`（磁盘上已经没有可删的文件）：
+
+```text
+已移除 swoole（shared），磁盘上没有可删的文件
+已移除组件 swoole
+已写入 ./.phprt/php-8.5/state.json
+```
+
+`add` / `remove` 静态组件会先打印重编代价并确认，确认后重编，编译输出同 `install`。
+
+文件格式见本手册 §状态文件。
+
+### 6.7 audit 输出
+
+```text
+audit php@8.5
+
+component:openssl
+  source  .phprt/build/build-php@8.5/php/php-8.5.12/ext/openssl
+  --with-openssl                     configure
+  --with-openssl-argon2              feature argon2
+  --with-openssl-legacy-provider     ignored: 会改变默认 TLS 行为，需要单独验证
+  feature argon2                   默认开  requires product 8.4/8.5/8.6，dep:openssl 3.5/4.0
+```
+
+- 每个组件 / 依赖一个段落；`source` 是源码目录，`note` 说明为什么拿不到清单。
+- 有 `state.tools` 时先输出 `build tools` 段，列出上次构建用到的工具和 provider；
+  工具没有上游选项，不出现在组件段落里。
+- `--json` 输出 `{product, series, components[], tools[]}`；每个组件的 `options[]` 是
+  `{option, state, detail?}`，`state` 为 `configure` / `feature` / `ignored` / `missing`。
+- `features[]` 带 `default_on`（当前系列 bundle 是否默认开）和 `available`（requires 是否满足）。
+- `audited=false` 的组件（产品 profile 的 `audit=none`）不要求处置选项。
+
+<a id="lock"></a>
+## 7. 锁定与旧补丁
+
+`--lock` 把 state 里记录的补丁当作精确版本；不带 `--lock` 时只复用版本线，补丁仍取
+catalog 当前值。state 是锁的唯一事实来源，没有独立 lock 文件。
+
+### 7.1 默认行为
+
+目标写 `<产品>@<系列>`（不是显式补丁），且 state 有 `installed_version` 时：
+
+1. 产品补丁 = `state.installed_version`；`update` 除外。
+2. 已有外部组件的 line = `state.components[].line`。
+3. 已有依赖的 line = `state.deps[].line`。
+4. bundled 组件的 line 不参与锁定；它的源码在产品 tarball 里，版本跟产品补丁。
+5. 没有 state 记录的新组件 / 新依赖，按 bundle 默认线或唯一可用线解析。
+6. 补丁仍按 catalog 当前值取。
+
+优先级：
+
+```text
+CLI 显式产品补丁 / --dep / version:
+  > state 记录的 line
+  > bundle 默认线
+  > 只有一条线时自动使用
+```
+
+示例：
+
+```bash
+# catalog 把 php 8.5 升到 8.5.13，state 里装的是 8.5.12
+phprt plan php@8.5
+# product:php@8.5.12；已有 openssl 仍走 state 的 3.5 线，补丁取 catalog 当前 3.5.x
+```
+
+`install php@8.5` 因此不会再提示“已存在旧版本”，也不会自动升级；升级统一走
+`phprt update php@8.5`。
+
+显式写产品补丁仍然是覆盖：
+
+```bash
+phprt install php@8.5.13        # 明确要 8.5.13
+phprt update php@8.5            # 跟随 catalog 升级到 8.5 线最新补丁
+```
+
+默认模式下，state 记录的产品补丁在 catalog 里不存在时直接报错，不回落最新版本：
+
+```text
+state 里的 php 8.5.12 不在 catalog（8.5 线可用：8.5.13, 8.5.12）；
+用 phprt update php@8.5 升级，或在 catalog 里保留旧版本
+```
+
+`install <产品>@<系列> '组件列表'` 会替换当前组件方案：
+
+- 不再使用旧 `state.components` / `state.deps` 的 line 作为 pin；
+- 列表里的 `version:` / `--dep` 和 bundle 默认线决定新方案；
+- 产品补丁仍按上一节处理（已有 `installed_version` 时保持）。
+
+### 7.2 `--lock`
+
+`--lock` 在默认行为上再锁补丁。支持的命名：
+
+```bash
+phprt plan    php@8.5 --lock [--json]
+phprt install php@8.5 --lock
+phprt add     php@8.5 swoole --lock
+phprt remove  php@8.5 swoole --lock
+phprt scheme  php@8.5 --lock
+```
+
+`update` 不接受 `--lock`；它就是升级入口。
+
+规则：
+
+1. 必须有 `installed_version`；没有安装完成的产品时报错：
+
+   ```text
+   当前没有安装完成的产品，--lock 没有可锁定的版本；
+   先 phprt install php@8.5，或用 phprt scheme php@8.5 --lock 导出源项目的精确方案
+   ```
+
+2. 只锁当前闭包内、且 state 里有 `version` 记录的节点。
+3. 新加入、state 里没有记录的节点仍取该线最大补丁；`--lock` 只锁已有记录。
+   `scheme --lock` 例外：它要导出可复现命令，闭包内没有 state 记录的节点会用本次
+   解析实际选中的 artifact version 补齐。
+4. 该线的补丁数组里找不到锁定版本时报错，不回落：
+
+   ```text
+   lock 里的 zlib 1.3.2 不在 catalog（线 1.3 可用：1.3.3）；
+   用 phprt update php@8.5 升级，或在 catalog 里保留旧版本
+   ```
+
+5. CLI 显式选择整体覆盖 binding（线 + 补丁一起换），不是只改补丁字段：
+
+   ```text
+   state:     openssl line=3.5 version=3.5.9
+   CLI:       --dep openssl=4.0
+   resolver:  openssl line=4.0 version=<4.0 线最大补丁>
+   ```
+
+   不允许出现 `line=3.5` 加 `version=4.0.x` 这种跨线组合。CLI 值先按 catalog 的
+   line 精确匹配；不匹配时在各线的补丁数组里按版本号反查所属线；都找不到就报错并
+   列出可用版本。组件用 `version:` 走同一套规则。
+
+   provider 的显式值写成 `--dep zlib=zlib-ng-compat@2.3` 或
+   `--dep zlib=zlib-ng-compat@2.3.3`：线是源码段的线，补丁是该段里的版本。
+   换回默认实现时写 `--dep zlib=1.3`，state 的 `package` 回到 `zlib`。
+
+6. 显式产品补丁：产品按显式补丁，其他已有节点仍按 lock。
+7. `--lock` 不改变构建必要性。static / fold 组件改 PHP configure 时，PHP 仍会重编；
+   `--lock` 只避免已有依赖被升级而多出的重编。
+8. 构建工具也按 `state.tools` 锁定：`provider = "store"` 的 built 版本优先于宿主，
+   保证“上次真的编过的 autoconf 版本”能被复现。同一名字有多个锁定版本时，取满足
+   当前区间的最高的那个；锁定版本不满足当前要求、或不在 catalog 里时直接报错，
+   不静默回退。宿主工具不锁版本，换机器重新探测。
+
+`--lock` 和完整方案列表不能一起用：
+
+```bash
+phprt install php@8.5 --lock 'curl=mode:static,...'   # 报错
+```
+
+方案列表已经可以带精确版本；两个来源同时决定版本会互相覆盖。换机器复现用
+`scheme --lock` 生成的命令。
+
+`--lock` 只锁“当前闭包 ∩ state”里已有的补丁；已删除组件和历史依赖的残留不会
+被带回解析。闭包外的旧补丁缺失不影响命令。两遍解析之间如果闭包发生变化，
+`--lock` 会报错，普通命令只打印注意。
+
+### 7.3 `update`
+
+```text
+update =
+  保持当前 Scheme
+  + 保持当前 version line
+  + 重新为当前 dependency closure 选择 catalog 中最新 patch
+```
+
+例如：
+
+```text
+before:
+php       8.5.12
+swoole    6.2.6
+openssl   3.5.9
+zlib      1.3.2
+
+catalog:
+php       8.5.13
+swoole    6.2.7
+openssl   3.5.10
+zlib      1.3.3
+
+phprt update php@8.5
+→ php       8.5.13
+  swoole    6.2.7
+  openssl   3.5.10
+  zlib      1.3.3
+```
+
+- line 不变：`swoole` 仍在 6.2，`openssl` 仍在 3.5，`zlib` 仍在 1.3；
+- 产品补丁取 catalog 当前（8.5 线 8.5.13）；
+- 成功后新版本写进 state，成为下一次 `--lock` 的精确基准；
+- catalog 删掉了 state 记录的线时直接报错，不静默换线；
+- `update` 不受旧 `installed_version` 约束，否则它就升不动了。
+
+### 7.4 `scheme --lock`
+
+普通 `scheme` 只导出方案；`scheme --lock` 导出当时的解析结果：
+
+```bash
+phprt install php@8.5.12 \
+  'openssl=mode:static,feature:[argon2],curl=mode:static,dep:libcurl[ssl],swoole=mode:shared,version:6.2.5,zlib=mode:static' \
+  --dep libcurl=8.23.0 --dep openssl=3.5.9 --dep zlib=zlib-ng-compat@2.3.3
+```
+
+| 对象 | 导出方式 |
+| --- | --- |
+| 产品 | 目标写成 `产品@补丁` |
+| 有自己版本线的外部组件 | `version:<补丁>`（catalog 里有旧补丁时写补丁） |
+| bundled 组件 | 不写 `version:`，源码在产品 tarball 里 |
+| 依赖库 | `--dep 名字=<补丁>` |
+| provider 依赖 | `--dep 槽=包@<补丁>`，包名前缀不能省 |
+| mode / feature / dep 转授 | 和普通 `scheme` 一样 |
+| 段选择 | `--sapi '...'` / `--thread-safety`，来自 state.sections / bundle 默认值 |
+| 附加 configure | `--configure=ARG`，来自 `state.configure`；只锁版本，不锁这些参数 |
+| 产品输入 | `--php-path=PATH`，来自 `state.inputs`；只锁版本，不锁这些参数 |
+| 构建环境 | state 有 `build`（OCI 实例）时，普通 `scheme` 和 `scheme --lock` 都在末尾加 `--image <digest>`，见 [OCI.md](OCI.md) §7；实例名不导出 |
+
+- 只导出当前闭包里的节点：已删除组件留在 `state.deps` / `state.bindings` 的历史记录
+  不写进命令；`bindings` 在渲染前按闭包过滤；
+- 要求 state 有 `installed_version`，否则报错；
+- 每个旧补丁都必须能在 catalog 里找到；找不到时直接报错，不生成一条执行会失败的假 lock；
+- 版本来源是 state 记录优先；闭包里 state 没有 `version` 记录的节点，用本次解析
+  实际选中的 artifact version 补齐；
+- 不导出 built 工具版本：`scheme --lock` 只写产品补丁、组件和依赖版本；目标机器没有
+  源项目的 `state.tools`，工具按当地宿主 / catalog 重新解析；
+- bundled 组件的 `version` 是产品补丁，永远不会被当成它自己的源码版本；同名依赖库
+  （如 dep openssl / dep zlib）仍按依赖导出；
+- 默认提供者的依赖也会导出成 `--dep zlib=zlib-ng-compat@2.3.3`。重放时它成为 CLI 显式线，
+  会写进 `state.bindings`；原项目只走 bundle 默认时 `bindings` 为空。
+
+### 7.5 catalog 的补丁数组
+
+适用于产品、组件和依赖库的所有版本线。
+
+每条线是一个数组，保存这条线发布过的所有补丁；默认选择取数组中版本最大的补丁，
+和数组顺序无关：
+
+```toml
+[zlib]
+"1.3" = [
+    { version = "1.3.3", url = "https://zlib.net/fossils/zlib-1.3.3.tar.gz", sha256 = "..." },
+    { version = "1.3.2", url = "https://zlib.net/fossils/zlib-1.3.2.tar.gz", sha256 = "..." },
+]
+```
+
+规则：
+
+- 新版本直接加进数组，旧版本保留不删除；
+- 每个元素的 `url` / `sha256` 必须是该版本的真实值，不能只写版本号；
+- 默认取最大版本；显式安装旧版本、`--lock`、`scheme --lock` 按版本精确查找；
+- state 只记版本，不复制 `url` / `sha256`；catalog 是唯一源码来源；
+- 旧版本缺失时命令直接报错，不自动改用最大版本。
+
+<a id="download"></a>
+## 8. 下载
+
+`install` / `update` 在求解完成、打印计划之后，先把本次方案需要的源码包下载到
+`.phprt/downloads/`，再交给解压阶段；`--downloads` 只做下载这一步。
+
+### 8.1 触发方式
+
+```bash
+phprt install 8.5                 # 下载（命中跳过）→ 解压 → 写 state
+phprt install 8.5 --downloads     # 只下载，不解压、不写 state
+phprt install php@8.5 --component swoole --downloads
+phprt install php@7.4 --component swoole --offline
+```
+
+- 方案 = state 里的组件 ∪ 本次 `--component` 点名的组件，和 `install` 完全一致。
+- 下载清单直接来自求解结果，不单独再算一遍；缓存命中就跳过。
+- 下载失败时命令退出 1，**不写 state**，也不会进入解压。
+- `--downloads` 成功时只打印缓存位置，不改 state。
+- 解压行为见本手册 §解压。
+
+### 8.2 下载清单
+
+| 节点 | 是否下载 | 缓存路径 |
+| --- | --- | --- |
+| `php` | 是 | `php/<URL 最后一段>`，如 `php/php-8.5.12.tar.xz` |
+| `dep` | 是 | `<项名>/<URL 最后一段>`，如 `openssl/openssl-3.5.9.tar.gz` |
+| `ext`（非内置 ext（origin 推导为 pecl）） | 是 | `<项名>/<URL 最后一段>`，如 `swoole/swoole-6.2.5.tgz` |
+| 内置 ext（origin 推导为 builtin） | 否 | 源码在 PHP tarball 里 |
+| 需要构建的工具 | 是 | `<项名>/<URL 最后一段>`，如 `autoconf/autoconf-2.72.tar.xz` |
+
+清单按拓扑序生成，顺序只影响开始顺序，实际执行受并发限制。
+每个源码包放在以项名（产品 / 依赖库 / 组件 / 工具名）命名的子目录里；不同项的压缩包
+即使同名也互不覆盖。同一个项目录里再出现同名文件（不同 URL）时直接报错，不静默覆盖。
+
+### 8.3 缓存布局
+
+工具目录默认 `<项目根>/.phprt`（如 `/www/blog/.phprt`），可用 `phprt.toml` 的
+`local_internal_dir` 改名；它相对项目根。
+
+```text
+.phprt/downloads/
+├── php/php-8.5.12.tar.xz
+├── openssl/openssl-3.5.9.tar.gz
+├── openssl/openssl-3.5.9.tar.gz.part          # 下载中的单流临时文件
+├── openssl/openssl-3.5.9.tar.gz.part.0        # 分片临时文件
+├── openssl/openssl-3.5.9.tar.gz.part.json     # 分片元数据
+└── swoole/swoole-6.2.5.tgz
+```
+
+- 子目录名是项名，压缩包文件名保持 URL 最后一段不变。
+- 缓存跨 PHP 系列共享；删除工具目录（默认 `.phprt`）即清空。
+- 下载完成后才把 `.part` 改名为最终文件；中途退出不会留下“看起来完整”的包。
+- `.part.json` 记录最终 URL、ETag、Last-Modified、总长和分片数。
+
+### 8.4 候选 URL 与镜像
+
+`<项目根>/phprt.toml` 控制 GitHub 镜像（同一个文件也配置 recipes 和工具目录）；
+本机差异写到同目录的 `phprt.local.toml`（不进 Git），它只覆盖写出的键，
+加载顺序见本手册 §项目配置：
+
+```toml
+# GitHub 直连失败后是否改用镜像下载：enable / disable
+enable_github_proxy_download = "enable"
+
+# 镜像前缀，按顺序尝试，只对 https://github.com/ 生效。
+proxy_urls = [
+    "https://gh-proxy.com/",
+    "https://ghfast.top/",
+    "https://ghproxy.net/",
+    "https://gh.llkk.cc/",
+]
+```
+
+```text
+原始 URL
+→ https://github.com/ 开头的地址追加镜像：
+  https://gh-proxy.com/
+  https://ghfast.top/
+  https://ghproxy.net/
+  https://gh.llkk.cc/
+```
+
+- 严格按顺序尝试；每个候选最多 2 次（GitHub 直连只试一次），失败才换下一个。
+- **连接被对方重置（RST）时额外重试 3 次**，不计入上面的 2 次；仍然失败才换下一个候选。
+  每次重试打印一行：`[deps] libcurl 8.23.0 连接被重置，重试（1/3）`
+- GitHub 直连单独给 30 秒预算，并且只试一次，超时就换镜像，避免慢连接把整个任务拖住；
+  `PHPRT_GITHUB_DIRECT_TIMEOUT` 可以改这个秒数。
+- 镜像规则只作用于 `https://github.com/`；php.net、pecl.php.net 不重写。
+  openssl.org 的地址会 301 到 GitHub，所以 catalog 直接写 GitHub 地址，见
+  [../design/ADD-RECIPE.md](../design/ADD-RECIPE.md)。
+- `enable_github_proxy_download = "disable"` 时只请求原始地址，不追加镜像。
+- 镜像顺序：`PHPRT_GITHUB_MIRRORS`（空格分隔）非空时用它，空字符串关闭；否则用
+  `proxy_urls`；项目根的 `phprt.toml` 和 `phprt.local.toml` 都不存在时 `proxy_urls` 用
+  内置 4 个镜像。
+- `enable_github_proxy_download` 只接受 `enable` / `disable`，写错直接报错。
+- Go 模块代理不走这里的下载器：配置文件的 `goproxy_enable` / `goproxy` 只在构建时
+  注入子进程的 `GOPROXY`，见 [PHP.md](PHP.md)。
+- 站点并发按桶计算：GitHub 主站、codeload、raw、objects 和所有镜像共用一个 `github` 桶，
+  避免直连失败后所有任务同时压到同一个镜像。
+
+### 8.5 并发与续传
+
+| 维度 | 默认 | 参数 |
+| --- | --- | --- |
+| 同时下载的文件数 | 10 | `--download-jobs` |
+| 同一站点同时下载的文件数 | 2 | `--download-host-jobs` |
+| 单个文件的分片数 | 4 | `--connections` |
+
+- 文件长度 ≥ 8 MiB 且服务端支持 Range 时才分片；单分片最小 1 MiB。
+- 服务端不支持 Range（返回 200）时自动降级为单流。
+- 小于 8 MiB 的文件不做分片。
+- `catalog update` 和用户命令里的主线补丁检查走同一个队列：补丁包按 install 的并发参数
+  下载（默认 10 个文件 / 每站点 2 个），只下载判定为新补丁的条目；维护者加
+  `--fill-sha256` 时才额外下载待回填的旧包。查询上游也按同样的 10 / 2 限制并发
+  （按站点分桶，GitHub 主站和镜像共用一个桶）。
+
+- 单流：接着 `.part` 的长度发 `Range: bytes=<已有>-`；服务端返回 200 时从头重下。
+- 分片：每个分片单独一个 `.part.<n>`，已完成的字节保留；重新运行时只补缺失区间。
+- 续传前比对 `.part.json` 里的 URL、ETag、Last-Modified、总长、分片数；
+  任意一项变化就丢弃旧临时文件，整包重下。
+- Ctrl-C 保留临时文件，光标恢复，退出码 130；下次运行继续。
+
+### 8.6 校验、代理与超时
+
+| 情况 | 行为 |
+| --- | --- |
+| 目标文件已存在，sha256 匹配 | 跳过，不联网 |
+| 目标文件已存在，sha256 不匹配 | 删除后重下 |
+| 没有 sha256，能探测到远端大小 | 大小一致就跳过，否则重下 |
+| 没有 sha256，探测不到大小 | 按已存在处理并提示 |
+| 下载完成，sha256 匹配 | `.part` 改名为最终文件 |
+| 下载完成，sha256 不匹配 | 删除并重试一次，仍失败则报错 |
+| `--offline` 且缓存里没有 | 报错，不联网 |
+
+目前 catalog 里部分条目没有 sha256，这些只能做大小校验。
+
+- 代理：`https_proxy` / `HTTPS_PROXY` / `http_proxy` / `HTTP_PROXY`，遵守 `NO_PROXY`。
+- `--proxy URL` 覆盖环境变量，本次所有请求都走它。
+- 连接超时 8s，单次读取 60s，单个请求总超时 `--timeout`（默认 900s）。
+- 连续 60 秒平均速度低于 1 KB/s 时放弃当前候选，换下一个。
+- 重定向手动跟随（最多 6 次），保证 Range 头不会被跳转丢掉。
+
+### 8.7 下载参数与失败
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `--downloads` | 关 | 只下载，不解压、不写 state |
+| `--download-jobs N` | 10 | 文件级并发 |
+| `--download-host-jobs N` | 2 | 同一站点并发 |
+| `--connections N` | 4 | 单文件分片数 |
+| `--timeout N` | 900 | 单个请求总超时（秒） |
+| `--proxy URL` | 无 | 覆盖环境里的代理 |
+| `--offline` | 关 | 只用缓存，不联网 |
+| `--ui auto\|plain\|progress` | auto | 进度显示方式 |
+
+失败时先按文件列出原因，末尾汇总：
+
+```text
+下载失败 2 个（文件保留，下次运行可继续）:
+  [deps] openssl 3.5.9
+    https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
+    原因: 连接超时
+    镜像: https://gh-proxy.com/https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
+  [component] swoole 6.2.5
+    https://pecl.php.net/get/swoole-6.2.5.tgz
+    原因: SHA256 不匹配（期望 ...，实际 ...）
+```
+
+镜像提示只对 GitHub 地址出现，方便手工下载。
+
+| 情况 | 退出码 | state |
+| --- | --- | --- |
+| 全部成功或跳过 | 0 | 写入 |
+| `--downloads` 成功 | 0 | 不写 |
+| 任意一个失败 | 1 | 不写 |
+| Ctrl-C | 130 | 不写，保留 `.part` |
+| `--offline` 缺包 | 1 | 不写 |
+
+<a id="extract"></a>
+## 9. 解压
+
+`install` / `update` 在下载阶段之后，把方案里的源码包按构建顺序解压到
+`.phprt/build/build-<产品>@<系列>/<组件>/<补丁>/`（默认构建目录，跟随
+`local_internal_dir`）。解压后的目录就是源码根，后面的 `phpize` / `./configure`
+都在这里执行。
+
+### 9.1 触发方式与顺序
+
+```bash
+phprt install 8.5                    # 下载 → 解压 → 编译 → 写 state
+phprt install php@8.5 --component swoole       # 组件和依赖一起下载、解压
+phprt install 8.5 --downloads        # 只下载，不解压
+phprt update --offline               # 用缓存下载，再解压
+```
+
+- 解压清单和下载清单是同一份：`php`、`dep`、非内置 ext（origin 推导为 pecl） 的 `ext`。
+- builtin 扩展的源码在 PHP tarball 里，不单独解压。
+- `--downloads` 在下载结束后就停止，不进入解压。
+- 解压失败时命令退出 1，不写 state；已经解压完的目录保留。
+- 解压完成后进入本手册 §编译与安装。
+
+按 `plan` 打印的拓扑序遍历，串行解压：
+
+```text
+依赖库 → 静态扩展 → PHP → 共享扩展
+```
+
+实际顺序由依赖边决定，不额外排序；解压本身不依赖前一个目录，但日志顺序和构建顺序一致。
+解压不在编译前按节点穿插；先全部解压能在花掉编译时间之前发现压缩包缺失、格式不认识
+或越界条目。
+
+### 9.2 目录布局
+
+```text
+<root>/
+└── .phprt/
+    ├── downloads/php/php-8.5.12.tar.xz     # 压缩包缓存，按源码段分目录
+    ├── downloads/zlib-ng/2.3.3.tar.gz      # 共用源码段只存一份
+    └── build/                              # 默认构建目录，跟随 local_internal_dir
+        ├── tools/                          # 工具根，跨产品共享
+        │   ├── src/autoconf/autoconf-2.72/ # 工具源码
+        │   └── autoconf-2.72/              # 工具安装前缀
+        ├── goruntime/                      # Go 缓存（gocache = "local"）
+        │   ├── gocache/
+        │   ├── gomodcache/
+        │   └── gopath/
+        └── build-php@8.5/                  # 产品系列构建根
+            ├── php/php-8.5.12/             # unpack
+            ├── libcurl/curl-8.23.0/
+            ├── nghttp2/nghttp2-1.64.0/
+            ├── zlib/1.3.2/                 # 上游 zlib
+            ├── zlib-ng-compat/2.3.3/       # provider 用具体包名
+            └── swoole/swoole-6.2.5/
+```
+
+- 产品构建根 = `build-<产品>@<系列>`；产品、依赖、外部组件都放在这个根下，
+  不同系列（`build-php@8.5` / `build-php@8.6`）互不共用。
+- 构建目录 = 包名 / 压缩包去后缀的 stem；provider 用具体包名（`zlib-ng-compat`）。
+- 工具跨产品共享，源码在 `<构建目录>/tools/src/<名字>/<stem>`，安装根在
+  `<构建目录>/tools/`。
+- 下载缓存按源码段（`downloads/zlib-ng/`）：共用同一个源码段的包只下一份，各自解压。
+  同一个 archive 只在清单里出现一次。
+- 解压目录由 `local_build_dir` 决定，默认是 `<local_internal_dir>/build`（即 `.phprt/build/`）；
+  删除它只会触发重新解压，不影响下载缓存。不要删整个 `.phprt`，安装树和 state 也在里面。
+- 预编译工具例外，解压目标就是安装前缀 `<构建目录>/tools/<名字>-<版本>`，不再占一份
+  `tools/src` 目录。
+
+### 9.3 格式、原子解压与安全
+
+| 后缀 | 解码 |
+| --- | --- |
+| `.tar.gz` / `.tgz` | gzip + tar |
+| `.tar.xz` / `.txz` | xz + tar |
+| `.tar.bz2` | bzip2 + tar |
+| `.zip` | zip |
+
+都是纯 Rust 解码，不依赖系统的 `tar` / `xz` / `unzip`。未知后缀直接报错并列出支持列表。
+
+1. 目标目录已有内容 → 跳过，输出 `✓ 已解压`。
+2. 目标目录存在但为空 → 删掉重解。
+3. 解压先写到同级临时目录 `.<stem>.tmp-<pid>`。
+4. 压缩包顶层只有一个目录时，把它提上来作为目标目录。
+5. PECL 包是 `package.xml` + 单个源码目录，只把源码目录提上来，`package.xml` 丢弃；
+   其他多条目布局按原样使用。
+6. 全部成功后再改名为目标目录；失败只删临时目录，不会留下半份源码。
+7. 开工前清理同一目标遗留的 `.<stem>.tmp-*`。
+
+这样中断或失败都不会让“目录存在但源码不完整”被误判为已完成。
+
+- tar：逐条 `Entry::unpack_in`；包含 `..` 的条目直接失败，父目录越界也会被拒绝。
+- zip：只用 `enclosed_name()`，拒绝绝对路径和 `..`；zip 内的符号链接直接报错。
+- 保留 tar 里的权限位（`configure` 等脚本仍可执行）。
+- 压缩包本身不重复校验；下载阶段已经做过 sha256 / 大小校验。
+
+### 9.4 失败与退出码
+
+| 情况 | 行为 |
+| --- | --- |
+| 源码包不在缓存 | 报错并提示先运行 `--downloads`（正常流程不会出现） |
+| 不认识的压缩格式 | 退出 1 |
+| 压缩包损坏 / 越界路径 | 退出 1，目标目录不产生 |
+| 目标已存在且不是目录 | 退出 1 |
+| Ctrl-C | 130，临时目录由下次运行清理 |
+
+解压失败不写 state；已经完成的目录保留，下次直接从失败的那个继续。
+
+<a id="build"></a>
+## 10. 编译与安装
+
+`install` / `update` 在解压之后按构建顺序编译源码，产物安装到
+`.phprt/<产品>-<产品版本>/`（工具目录默认 `<项目根>/.phprt`，名字可由 `phprt.toml`
+的 `local_internal_dir` 或 `--internal-dir` 改，可绝对或相对），最后按产品 profile
+和选中的段条目做运行时整理和验证；全局模式（`--global --prefix <目录>`）直接装到
+prefix，不生成项目入口。
+
+PHP 选中 `cli` sapi 时还会生成项目入口 `myphp-<系列>`；只选 `fpm` / `cgi` 时不生成。
+`--downloads` 在下载阶段结束，不进入本阶段。
+
+### 10.1 顺序
+
+```text
+tool（宿主不满足时） → dep → fold 组件（只贡献产品 configure 参数） → product
+  → standalone 组件 → runtime（收库、rpath）
+  → post_install（目录、文件、CA、ini）
+  → verify
+  → entry
+  → 完成标记 `.phprt/<产品>-<版本>/.phprt-installed`
+```
+
+- 拓扑序由求解器决定，构建阶段不再排序。
+- fold 组件不单独执行命令。选中的 fold 组件把 recipe 的 `configure` 和 profile
+  的 fold 模板交给产品的 `./configure`；没选中、或选中了 standalone 的 bundled
+  组件使用产品 recipe `bundled_disable` 里的关闭参数。同一个组件只出现一组参数。
+- standalone 组件在产品之后构建：PHP 需要 `php-config`、`phpize` 和产品源码里的组件目录；
+  nginx dynamic 模块是 fold，不单独构建。
+- 工具在下载前按节点解析：宿主满足就用宿主，否则才排一个 `tool:` 节点。需要构建的
+  工具节点统一排在最前面；它们只进 `PATH`，不参与链接和运行时收库。宿主工具不产生节点。
+
+完成标记是整条流水线（含产品校验和写入口）成功后的最后一步，用临时文件加改名
+原子写入，内容是补丁号、方案指纹、解析出的版本指纹与当时的方案命令（组件、mode、
+feature、依赖转授、版本线、绑定），以及每个组件在这棵树里留下的产物路径和 ini 指纹；
+`resolution=` 只用于比较。字段格式见本手册 §状态文件，语义见本手册 §锁定与旧补丁。
+中途失败不会留下标记，所以“目录在、标记不在”说明上次没装完。
+
+### 10.2 每个节点
+
+| 类型 | 工作目录 | 命令 |
+| --- | --- | --- |
+| tool | `.phprt/build/tools/src/<名字>/<补丁>`（跨产品共享） | recipe 的 configure + make，装到 `.phprt/build/tools/<名字>-<补丁>` |
+| dep | `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>` | recipe 的 configure + make |
+| provider dep | `.phprt/build/build-<产品>@<系列>/<包名>/<补丁>` | 同上；装到 `{tree}/deps/<包名>-<补丁>`，源码缓存在 `downloads/<包名>/` |
+| product | `.phprt/build/build-<产品>@<系列>/<产品>/<补丁>` | `./configure <全部参数>` + make |
+| bundled standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<产品>-<产品版本>` | 从产品源码的 `source_path` 拷贝 → 组件 `prepare` → profile 的 steps |
+| external standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>` | profile 的 steps |
+| fold 组件 | 不单独建节点 | 只贡献源码路径和 configure 参数；external 组件的 `prepare` 在产品 `./configure` 之前于组件源码目录执行 |
+
+表格里的路径相对项目根；本地默认构建目录是 `.phprt/build`（跟随 `local_internal_dir`），
+全局模式是 `~/phprtbuild`。产品、依赖和外部组件放在 `<构建目录>/build-<产品>@<系列>/`
+下，不同产品系列互不共用；工具跨产品共享，源码和安装前缀都在 `<构建目录>/tools/` 下。
+Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` 时）。
+
+- PHP standalone 组件的 steps 是 `phpize` → `configure --with-php-config=... {flags}` →
+  `make` → `make install`。
+- 编进产品的 fold 组件不写登记文件；PHP 的 shared 组件写 `{tree}/etc/conf.d/<ini>`。
+- 从 shared 切到 static 时，构建阶段会删掉该组件的旧 ini，避免重复加载。
+
+### 10.3 构建环境
+
+每个节点执行命令时注入以下变量：
+
+| 变量 | 内容 |
+| --- | --- |
+| `CPPFLAGS` | 当前节点依赖闭包的 `-I<dep>/include` |
+| `LDFLAGS` | 当前节点依赖闭包的 `-L<dep>/lib` |
+| `PKG_CONFIG_PATH` | 依赖的 `lib/pkgconfig` 和 `share/pkgconfig` |
+| `LD_LIBRARY_PATH` | 产品 profile 的 `runtime.lib_dir`（非空时）和依赖的 `lib` / `lib64` |
+| `PATH` | 产品输入的 `bin`（`bin = True` 时）、`{tree}/bin`、本节点解析到的 built 工具 `bin`，再接原有 PATH |
+| `CFLAGS` / `CXXFLAGS` | `-O2`，再接 recipe / env，最后追加选中的 toolchain 档位参数 |
+| `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml` |
+| `CMAKE_BUILD_PARALLEL_LEVEL` | 同上的并发数，给 `cmake --build` 用 |
+
+“再接原有 PATH”只发生在执行时；宿主的 `CFLAGS` / `CXXFLAGS` 也在执行时前置到工具
+生成的值前面，保证 toolchain 档位参数最后生效。宿主 `PATH` / `CPPFLAGS` / `LDFLAGS` /
+`CFLAGS` / `CXXFLAGS` 不参与签名，所以换 shell、上 CI、`.bashrc` 里多一条路径都不会让
+整棵树重编；反过来，改了这些值也不会自动触发重编，要重编用 `install --force` 或删
+`.phprt/build`。
+
+`MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 同样只用于执行，不进签名。并行度只有一个
+来源：`--parallel N`，或者 `phprt.toml` 的 `parallel`（CLI 优先，都没写用 CPU 数 - 1）。
+phprt 把它写成 `MAKEFLAGS` 和 `CMAKE_BUILD_PARALLEL_LEVEL` 传给子进程，所以 shell 里
+`export MAKEFLAGS=4` 不生效。`make -j1` 这类 recipe 里写死的参数仍然优先。
+
+宿主构建时，`PHPRT_SCCACHE=1` 会把每个节点的 `CC` / `CXX` 在执行期换成
+`sccache gcc` / `sccache g++`：已有值就包一层，dep / tool 节点本来没有就补上；
+`g++` 不在 PATH 时不补 `CXX`，已经包过 sccache 的值不再套一层。这层包装不进签名，
+也不参与编译器探测；`PHPRT_IN_CONTAINER=1` 的实例构建不生效。设了开关但 PATH 里找不到
+`sccache` 会直接报错。
+
+产品 profile 的 `env` 再追加产品专用变量（PHP 的 `CC` / `CXX`）。`{build_root}` 展开成
+`--build-dir` 的绝对路径，`{input:NAME}` 展开成产品输入的值（如 FrankenPHP 的
+`{input:php_path}`）；两者也支持 make 命令和 rpath 模板。`{tool:NAME}` 只在当前节点的
+`tools` 含该工具、且工具解析到 built 版本时展开成 `.phprt/build/tools/<名字>-<版本>`；
+宿主提供时跳过这个 env 项。`{go_cache}` 展开成 `<构建目录>/goruntime`，按 `gocache`
+策略决定是否生成该 env 项。fold 组件的 `env` 合并进产品节点。
+
+选中的 toolchain 档位把 `cflags` / `cxxflags` 追加进产品、依赖、组件节点的
+`CFLAGS` / `CXXFLAGS`；不作用于 tool 节点。工具节点只带 `{tool}` 依赖的 `bin`，不带
+产品树、`PKG_CONFIG_PATH` 和 `LD_LIBRARY_PATH`。
+
+构建阶段使用绝对路径；`plan` 的输出仍然用相对项目根的路径。`--root` 默认是 `.`，
+解析出的工具前缀和 `{tool:NAME}` 在注入子进程环境前会换成绝对路径：子进程的工作目录
+是解压目录，相对前缀在那里找不到。
+
+state 里有 `build`（OCI 实例）时，上面这些命令在实例里执行：变量、顺序、签名和路径
+规则都不变，源码和安装树用宿主绝对路径挂进实例。见 [OCI.md](OCI.md) §6。
+
+### 10.4 跳过与重编
+
+每个工作目录写 `.phprt-sig`，内容包含：
+
+- 节点 id、版本、源码 `url` / `sha256`、挂载策略；
+- 包名和槽名不同时，`package=<包名>` 进签名；
+- 本节点实际使用的工具：宿主写 `tool=NAME provider=host`，built 写
+  `tool=NAME provider=store:<版本> sig=<tool-sig>`；
+- 构建环境：OCI 实例写 `build=oci:<digest>`，宿主不写这一行；
+- configure 程序和全部参数；
+- 组件 `prepare` / profile mode 的 steps / make 命令（按声明顺序）；
+- 注入的环境变量（只算工具生成的部分；`MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL`
+  不算，`PHPRT_SCCACHE` 的包装也不算）；
+- 预期的产物路径；
+- `copy_from` 源码目录的内容指纹（相对路径 + 内容 hash，软链记目标）；
+- 依赖闭包里每个 dep 的名字、版本和它的构建签名。
+
+工具的签名 `tool-sig` 是单独一份：节点 id、版本、url / sha256、实际编译器的
+`cc + 版本 + triple`、configure / make 程序与参数、编译相关环境白名单，以及依赖工具的
+签名。`PATH` / `PKG_CONFIG_PATH` / `LD_LIBRARY_PATH` / `MAKEFLAGS` /
+`CMAKE_BUILD_PARALLEL_LEVEL` 和宿主执行时追加的值不进 `tool-sig`。工具签名变化只重编
+实际使用它的节点；工具不是版本解析的一部分，不进 `resolution=` 和方案指纹。
+
+依赖签名只按实际依赖闭包（`needs` / 已启用 feature 的 `needs`）计算，不把整个
+Registry 的 recipe 塞进签名；未选中的 feature 不进签名。签名不含时间戳、临时目录和
+随机数。
+
+签名一致且产物齐全时跳过。签名变化时先执行 `make distclean`（忽略失败），再重新
+configure / make。源码目录在 `.phprt/build/`，删除它即可强制重新开始。
+
+依赖的构建目录按产品系列分开：`<构建目录>/build-<产品>@<系列>/<名字>/<压缩包 stem>`。
+轮流给不同 PHP 系列补依赖时，各自命中自己的源码树和签名，不会互相 `make distclean`，
+也可以并发构建。工具仍是跨产品共享的单一源码树，见 [../design/TOOLS.md](../design/TOOLS.md)。
+
+### 10.5 日志与失败
+
+- 每个节点一份日志：`.phprt/build/logs/<kind>-<name>-<version>.log`；名字和版本相同时只写一次。
+- 命令失败时打印日志末尾 40 行，退出 1，不写 state。
+- 已经完成的节点、已解压的源码和已安装的树都会保留，重跑时按签名跳过。
+
+### 10.6 运行时整理
+
+所有构建完成后，按产品 profile 处理：
+
+1. `runtime.lib_dir` 非空时，把运行时依赖（`needs` / 已启用 feature 的 `needs` 闭包，
+   不含 `tools`）的 `lib/*.so*`（含软链）复制到 `{tree}/<runtime.lib_dir>`。
+   只编静态库的依赖没有 `.so` 可复制，靠产品自己的 `-l` 参数静态链进可执行文件；
+   系统库（glibc 等）不复制，由运行环境提供。
+2. 用 `patchelf --force-rpath` 按 `runtime.rpath` 设置安装树内的 rpath。patchelf 也是
+   构建期工具：本产品解析到 built 版本时用 `.phprt/build/tools/patchelf-<版本>/bin/patchelf`，
+   宿主满足时用宿主 PATH 里的 `patchelf`：
+   - PHP：`bin/*` / `sbin/*`（fpm）→ `$ORIGIN/../lib/phprt`；
+     `lib/*.so`（embed 产物）→ `$ORIGIN/phprt`；
+     `lib/php/extensions/*/*.so` → `$ORIGIN/../../../phprt`。
+   - nginx：`sbin/nginx` / `modules/*.so` → `$ORIGIN/../lib/phprt`。
+3. 按 profile 的 `post_install` 执行动作：`ensure_dir` / `write_file` /
+   `copy_ca_bundle` / `write_component_ini`。PHP 的 `php.ini`、`00-ssl.ini`、CA 和
+   shared 组件 ini 都在这里生成；动作内容见 [../design/PRODUCT.md](../design/PRODUCT.md)。
+   产品声明了段时，再按声明顺序执行选中条目的 `post_install`。
+4. 运行校验：产品没有段时用 profile 的 `verify`；有段时逐个运行选中条目的
+   `verify` / `verify_modules`。
+5. 写入入口：产品没有段时按 profile 的 `entry` / `entry_template`；有段时取选中条目
+   里声明了 `entry` 的那一个，多个同时声明则报错。PHP 的 `cli` 条目写
+   `myphp-<系列>`，项目里只有一个 PHP 系列时再写 `myphp`；只选 `fpm` 时不生成项目
+   入口。nginx 不生成入口。
+
+`myphp-<系列>` 会设置 `PHPRC`、`PHP_INI_SCAN_DIR`、`SSL_CERT_FILE`、`PATH` 和
+`extension_dir`，所以整棵树搬走后仍能用；入口里写死安装树目录，不需要 `.phprt/current`。
+
+### 10.7 构建工具
+
+工具清单来自 recipe，不写死在 Rust：
+
+| 来源 | 内容 |
+| --- | --- |
+| 产品 profile 的 `tools` | 产品 / 依赖 / 组件节点的基线，可带版本区间，如 `tool("make", min = "4.0")` |
+| dep / component / tool 的 `tools` | 该节点自己的构建期工具，如 cmake、nasm、autoconf |
+| feature 的 `requires.commands` | 选中 feature 时检查的宿主机命令（只做选择阶段门禁） |
+| `recipes/tools/*.star` | 可从源码构建的工具；catalog 里每条线都是可选版本 |
+
+解析按节点进行：同名要求取交集（`min` 取大、`max` 取小），宿主优先，其次复用
+`.phprt/build/tools`，最后从 catalog 取满足区间的最高版本构建。同名工具允许多版本并存，
+按 `(name, version)` 去重。工具节点不继承产品 profile 的 `tools`，否则无法跨产品共享。
+
+gcc / g++ 不在这里：它们是 toolchain，只探测、不下载；`tools` 里写编译器名会在加载时
+报错，见 [../design/TOOLS.md](../design/TOOLS.md) §4。
+
+解析在下载源码之前执行；`--downloads` 只把本次解析到、需要构建的工具源码加进下载，
+不检查、不构建。
+
+宿主缺命令时，`install` / `add` / `remove` 在下载源码之前一次列出本次方案缺的全部命令，
+并按发行版给出安装命令：
+
+```text
+error: 宿主缺少构建命令：gcc g++ cmake make m4
+这些命令 catalog 里没有可用的源码 recipe，phprt 不会自己编译；由系统包提供。
+Fedora Linux 43（dnf）上执行：
+  sudo dnf install gcc gcc-c++ cmake make m4
+```
+
+只提示，不执行；包名映射和发行版识别规则见本手册 §宿主缺命令。用构建镜像时，这段
+检查在实例里做，缺的工具按同一份映射直接装进实例，见 [OCI.md](OCI.md) §6.1。
+
+gd 的图片依赖靠 pkg-config 定位：PHP 8.5 的 `ext/gd/config.m4` 用
+`PKG_CHECK_MODULES` 查找 `libpng` / `libjpeg` / `libwebp` / `libavif` / `freetype2`，
+`zlib` 由 `PHP_SETUP_ZLIB` 要求 `>= 1.2.11`。v3 的 `PKG_CONFIG_PATH` 会按当前节点
+依赖闭包自动加上各 dep 的 `lib/pkgconfig` 和 `share/pkgconfig`。
+
+<a id="host-commands"></a>
+## 11. 宿主缺命令
+
+宿主缺少构建命令时，phprt 把本次方案缺的命令收齐，按发行版拼成一条可以直接复制的
+安装命令。只提示，不执行：不跑 `sudo`、不装包、不改 PATH。
+
+### 11.1 边界
+
+- **覆盖“命令不存在”和“命令在但检查不过”。** 后者指工具的 `feature_check` 失败
+  （如 Debian/Fedora 的 `perl` 缺 `FindBin`）。失败处理由工具 recipe 的 `on_fail`
+  决定：`need_packages` 和缺命令一样进安装提示，`error_msg` 只打印、不进命令。
+  `need_packages` 可以带一句 `reason`，这句话会打在安装命令前面。
+- **版本不满足、catalog 里没有可用版本、约束交集为空**仍按原错误报，不拼进安装命令：
+  装包不一定能解决，拼进去反而会误导。
+- **不推导库依赖。** 缺 `pkg-config` 是命令问题；缺 `libpng` 是依赖库问题，走 dep 解析。
+- **只覆盖本次方案用到的命令。** `cmake` 只在选了用 cmake 的依赖时出现。
+
+### 11.2 包名映射
+
+包名映射是数据，在 `recipes/images.toml` 的 `[package_maps.apt]` /
+`[package_maps.dnf]`：发行版改包名、拆包、EOL 都只改这里，不用重新编译 phprt。这张表
+和构建镜像实例里的自动装包共用一份，见 [OCI.md](OCI.md) §6.1。
+
+```toml
+[package_maps.dnf]
+gcc        = "gcc"
+"g++"      = "gcc-c++"
+make       = "make"
+pkg-config = "pkgconf"
+patchelf   = "patchelf"
+perl       = "perl"
+m4         = "m4"
+cmake      = "cmake"
+nasm       = "nasm"
+autoconf   = "autoconf"
+```
+
+- **键是命令名，不是声明名。** `toolchain` 的 `gxx` 归一成实际 CXX 命令名（`$CXX`，
+  缺省 `g++`）；`CC` / `CXX` 可以指向 clang，所以 clang 也有条目。
+- **未映射 = 不安装。** 不拼进安装命令，单列一行让用户自己确认包名。
+- `package_maps` 下只允许 `apt` / `dnf` 两张表；其它表名报错，不做通用抽象。
+  某张表可以不写，缺的表按全部未映射处理。
+- 文件不存在时映射为空，行为等同“全部未映射”，不报错（`--recipes` 指向别处时）。
+
+### 11.3 包管理器识别
+
+| 来源 | 匹配 | pm |
+| --- | --- | --- |
+| `/etc/os-release` 的 `ID` / `ID_LIKE` | `debian` `ubuntu` `linuxmint` `pop` `raspbian` | `apt` |
+| 同上 | `fedora` `rhel` `centos` `rocky` `almalinux` `ol` | `dnf` |
+| PATH | 有 `apt-get` | `apt` |
+| PATH | 有 `dnf` | `dnf` |
+| 都不匹配 | | 未知 |
+
+先读 `/etc/os-release`，没有就读 `/usr/lib/os-release`；`ID` 和 `ID_LIKE` 都按空格拆开
+逐个匹配，大小写不敏感，去掉引号再比较。os-release 得不出结论时才看 PATH；两处都不
+匹配就是未知。未知时不猜：只列命令名，不给安装命令。文本里显示的名字用 `NAME` +
+`VERSION_ID`（`Fedora Linux 43`）。
+
+### 11.4 收集与判定
+
+| 分类 | 判定 | 进安装命令 | 例子 |
+| --- | --- | --- | --- |
+| 缺命令，只能装包 | 命令不在 PATH，catalog 里没有这个工具的 recipe | 是 | `make`、`cmake`、`m4` |
+| 缺命令，可以自建 | 命令不在 PATH，catalog 有满足区间的 recipe | 否，直接构建 | `autoconf`、`patchelf` |
+| 命令在但检查不过，能装包 | 命令在、版本也满足，但 `feature_check` 失败，`on_fail = need_packages` | 是 | `perl` 缺 `FindBin` |
+| 命令在但检查不过，装包无用 | 同上，`on_fail = error_msg` | 否，直接打印 | 自编 perl 缺模块 |
+| 版本不满足 | 命令在，版本不在区间，catalog 也没有可用版本 | 否，单独列 | `make 3.8 < 4.0` |
+| 数据问题 | catalog 最高版本不满足区间、约束交集为空 | 否，保持原错误 | `catalog 里 autoconf 最高 2.72，不满足 >= 9.0` |
+
+收集时机：
+
+```text
+tools::resolve(..., lenient: true)   # 不在第一个失败处返回
+toolchain::check(...)                # 缺命令返回 missing；档位不匹配仍是错误
+汇总：Missing（进安装命令）+ Blocked（原错误）
+install / add / remove               # 有 Missing 或 Blocked 就返回聚合错误
+plan                                 # 不返回错误，把结果放进 Sim
+```
+
+- 收集范围 = 解析过程中每个节点实际的要求（非工具节点：`profile.tools` + 节点 `tools`；
+  工具节点：它自己的 `tools`），加上 `toolchain` 的 `gcc` / `gxx`。同名去重。
+- 顺序：`gcc` / `gxx` 的实际命令名在前（按 `toolchain` 声明顺序），其余按字典序。
+- 聚合只在解析阶段做；构建中途缺命令仍是原来的失败，那时环境不该再变。
+
+feature 的 `requires.commands` 在选择阶段单独检查命令，发生在解析之前，不进同一次聚合：
+
+```text
+error: dep:jpeg 的 feature simd 需要命令 nasm
+Fedora Linux 43（dnf）上执行：
+  sudo dnf install nasm
+```
+
+`--downloads` 只取源码，不检查环境，不输出提示。`plan` 的 toolchain 档位不匹配仍然报错，
+不降级成提示。
+
+### 11.5 输出
+
+`install` / `add` / `remove` 收集完再失败，一次给全：
+
+```text
+error: 宿主缺少构建命令：gcc g++ cmake make m4
+这些命令 catalog 里没有可用的源码 recipe，phprt 不会自己编译；由系统包提供。
+Fedora Linux 43（dnf）上执行：
+  sudo dnf install gcc gcc-c++ cmake make m4
+```
+
+工具 recipe 写了 `reason` 时，在“由系统包提供”那行后面多打一句：
+
+```text
+error: 宿主缺少构建命令：perl
+这些命令 catalog 里没有可用的源码 recipe，phprt 不会自己编译；由系统包提供。
+  perl：当前 perl 模块不全，需要安装完整的 perl 包
+Fedora Linux 43（dnf）上执行：
+  sudo dnf install perl
+```
+
+有未映射的名字时追加一行 `未映射：foo（请自行确认包名）`。同时有“版本不满足”时，
+安装命令在前，不能靠装包解决的项在后：
+
+```text
+error: 宿主缺少构建命令：gcc g++ make
+这些命令 catalog 里没有可用的源码 recipe，phprt 不会自己编译；由系统包提供。
+Fedora Linux 43（dnf）上执行：
+  sudo dnf install gcc gcc-c++ make
+另有 1 项不能靠装包解决：
+  cmake 3.10 不满足 >= 3.20，catalog 也没有可用版本
+```
+
+识别不出包管理器时不给命令：
+
+```text
+error: 宿主缺少构建命令：gcc g++ make
+这些命令 catalog 里没有可用的源码 recipe，phprt 不会自己编译；由系统包提供。
+未识别发行版，请用本机包管理器安装以上命令。
+```
+
+退出码仍是 1。
+
+`plan` 不失败，在 `tools` 段之后、`build order` 之前加一段，只在非空时输出：
+
+```text
+host commands
+  missing   gcc g++ cmake make m4
+  install   sudo dnf install gcc gcc-c++ cmake make m4
+```
+
+有 `reason` 时在 `missing` 后面每个命令一行 `reason`；未知 pm 时 `install` 写
+`未识别发行版，请用本机包管理器安装`；有未映射项时多一行
+`unmapped  foo bar（请自行确认包名）`。`toolchain` 段缺命令时显示 `gcc (缺少)`。
+
+`plan --json` 的 `host_commands` 在没有缺失项时为 `null`：
+
+```json
+"host_commands": {
+  "pm": "dnf",
+  "missing": ["gcc", "g++", "cmake", "make", "m4"],
+  "reasons": {},
+  "unmapped": [],
+  "install": "sudo dnf install gcc gcc-c++ cmake make m4"
+}
+```
+
+未知 pm 时 `"pm": ""`、`"install": ""`；`toolchain` 段加 `"missing": [...]`，为空数组
+表示编译器齐全。
+
+<a id="catalog"></a>
+## 12. catalog 更新
+
+### 12.1 用户命令的主线补丁检查
+
+`install` / `update` / `add` / `remove` 在本次会下载或编译时，先询问是否检查上游主线
+补丁；`y` 只更新本次闭包用到的组件主线，写回 `recipes/catalog.toml` 后重新算方案。
+`n`、`--offline`、`--lock` 或非交互环境用本地 catalog。
+
+### 12.2 `catalog update`
+
+维护者命令，查询上游最新补丁，把 url 和 sha256 写进 `recipes/catalog.toml`（写前备份）。
+只改 catalog，不改 recipe、bundle、state。查询规则在 `recipes/upstream/<组件名>.star`，
+同一组件的多条线共享一次查询；sha256 一律下载文件后计算；不新增版本线。完整方案见
+[../design/CATALOG-UPDATE.md](../design/CATALOG-UPDATE.md)。
+
+`install` / `update` / `add` / `remove` 不会调用这个命令，它们只有上面的主线补丁检查。
+维护者命令扫全部组件、每条已有线，适合发版前或定时任务；两者共用上游脚本和写回逻辑。
+分工见 [../design/CATALOG-MODEL.md](../design/CATALOG-MODEL.md)。
+
+```bash
+phprt catalog update                              # 全部有脚本的组件
+phprt catalog update openssl zlib                 # 只更新点名的组件
+phprt catalog update --dry-run                    # 只打印计划，不下载不写文件
+phprt catalog update --fill-sha256 xdebug         # 回填已有条目缺失的 sha256
+```
+
+- 默认只处理新补丁，不碰已有条目的 sha256；只有加 `--fill-sha256` 才下载旧包补齐。
+- 只在线内升补丁；候选版本不属于 catalog 已有线时不写入。
+- 查询阶段同样并发：同时 10 个组件、同一站点最多 2 个。开始时先把全部组件列成
+  「等待」，查到哪个就切到「查询中 / 检查 <线>」，完成后按组件标题加逐条线结果输出
+  （`6.2  6.2.6 → 6.2.7` / `6.0  无更新 6.0.2`），不汇总成「新增 n 条线」。
+- 需要下载的补丁包先收成一批，再交给下载器的并发队列（10 个文件 / 每站点 2 个），
+  分片数和超时沿用 install 的默认值（4 分片 / 900 秒），进度显示也和 install 一样。
+- GitHub 组件默认用 `git info/refs` 列 tag，不占 API 额度；release 资产地址按模板拼。
+  只有 openssl 还查 `api.github.com`，此时环境变量 `GITHUB_TOKEN` 存在就带 `Bearer`
+  鉴权（5000 次/小时，匿名只有 60 次）；token 只发给 `api.github.com`。
+- `github.com` 连接失败时按 `proxy_urls` 镜像列表重试（和下载同一份列表）；同一轮直连
+  失败过一次后，后续 GitHub 请求直接走镜像。
+- 403 错误的说明里带请求地址和上游返回的 `message`。GitHub 限流时还会写明恢复时间、
+  提示 `GITHUB_TOKEN`，本轮后续 GitHub 组件直接跳过。
+- 没有 upstream 脚本的组件：全量 sweep 记「跳过」，点名更新记「失败」。
+- 单个组件失败不中断其它组件；结束后的报告每行一条线，结果文字和进度明细一致
+  （`sqlite 3.54: 无更新 3.54.1`、`php 8.2: 8.2.29 → 8.2.36`），失败行下面再带原因。
+- 「无候选」表示上游返回里没有属于这条线的版本，不是失败，但需要人看。
+- 退出码：全部成功 0；备份、写入失败或缓存文件名冲突 1；有组件失败但其余成功 3。
+
+<a id="validation"></a>
+## 13. 校验与退出码
+
+| 情况 | 错误示例 |
+| --- | --- |
+| 目标没写 `@` | `目标要写成 产品@系列，例如 php@8.5；实际是 8.5` |
+| 一条命令多个产品 | `install 只接受一个产品，例如 phprt install php@8.5；多个产品请分多条命令` |
+| 未知产品系列 | `catalog 里没有 php 8.9（可用：7.4, 8.0, ...）` |
+| 未知组件 | `未知组件 component:nope` |
+| 契约不支持的挂载方式 | `component:xdebug 契约不支持 mode:static（支持：shared）` |
+| 组件没有这个依赖集成 | `component:curl 没有依赖集成 nope（可写：libcurl）；需要在 recipe 的 dep_configure 里声明` |
+| 组件没有这个 feature | `component:openssl 没有 feature nope（可用：argon2）` |
+| feature 写法不对 | `component:openssl 的 feature: 后面必须写方括号，例如 feature:[argon2]` |
+| feature 的产品条件不满足 | `component:openssl 的 feature argon2 需要产品系列 8.4, 8.5, 8.6，当前 8.2` |
+| feature 的依赖线条件不满足 | `component:openssl 的 feature argon2 需要 dep:openssl 3.5, 4.0，当前 3.0` |
+| feature 需要的命令不在 PATH | `dep:jpeg 的 feature simd 需要命令 nasm` + `sudo dnf install nasm` |
+| 宿主缺构建命令 | `宿主缺少构建命令：gcc g++ make` + 该发行版的 `sudo dnf install ...` 一行 |
+| 宿主命令版本不满足 | `宿主 make 3.8 不满足 >= 4.0，catalog 也没有可用版本` |
+| 内置组件写版本线 | `component:openssl 是内置组件，没有自己的版本线；依赖库 openssl 的版本请用 --dep openssl=<线>` |
+| `--dep` 写了组件名 | `--dep swoole 不是依赖库` |
+| `--dep` 写源码段名 | `「zlib-ng」是源码段名，不是包；填 zlib 请用 zlib-ng-compat` |
+| `--dep` 直接写 provider | `「zlib-ng-compat」是 provider 包，不能直接选择；请用 --dep zlib=zlib-ng-compat@<线> 通过依赖槽选择` |
+| 包不提供这个槽 | `openssl 的线 3.5 没有声明能填 zlib（PROVIDES）` |
+| 槽没有可用提供者 | `「zlib」没有可用的提供者（catalog 和 PROVIDES 里都没有）` |
+| 上游选项未处置 | `N 项没有通过 audit：...` |
+| 依赖没有这个 feature | `dep:libcurl 契约没有 feature brotli` |
+| 版本线不存在 | `「swoole」没有版本线 6.3（可用：4.8, 5.1, 6.0, 6.2）` |
+| 组件没有版本表 | `「nope」没有可选版本（catalog 里没有这个组件）` |
+| 版本线不支持当前产品 | `swoole 4.8 不支持产品 8.5（可用：6.2）` |
+| 显式 pin 冲突 | `openssl 3.5 与当前产品/组件选择冲突（可用：1.1.1）` |
+| 禁用非默认组件 | `--disable-default-component swoole 不是 php@8.5 的默认组件（默认：curl, ffi, gettext, libxml, mbstring, mysqli, opcache, openssl, pcntl, pdo_mysql, pdo_sqlite, shmop, sockets, sodium, sqlite3, sysvmsg, sysvsem, sysvshm, zip, zlib）` |
+| 禁用的名字有空片段 | `--disable-default-component openssl,,curl 里有空的片段` |
+| 禁用的名字重复 | `--disable-default-component 重复指定了 openssl` |
+| 同时启用和禁用 | `--component 和 --disable-default-component 同时指定了 openssl` |
+| `default_components` ref 写法不对 | `default_components.gd 的 ref 不合法：ref 必须是 "component_presets.<名字>"` |
+| 状态文件是旧格式 | `state.json 是旧格式（version=2）...` |
+| 移除不在方案里的组件 | `component:nope 不在构建方案里` |
+| add 内置组件没写 mode | `gd 是内置组件，add 时必须显式选择编译方式：...` |
+| add 已换方式 | `swoole 已经在方案里，挂载方式是 shared；要换成 static 先 phprt remove php@8.5 swoole` |
+| add 目标 ini 已存在 | `方案里没有 swoole，但已装版本里已经有 etc/conf.d/27-swoole.ini ...` |
+| add 产物缺失 | `swoole 在方案里（shared），磁盘不一致：缺少 ...` |
+| remove 产物缺失 | `swoole 的产物不全，不能直接删：...` |
+| remove ini 被改过 | `etc/conf.d/27-swoole.ini 被改过：+ ...；非交互环境用 --force 跳过检查` |
+| remove 需要重编产品没确认 | `zip（static）需要和 php 一起重新 configure/make：...非交互环境用 --force 确认重编` |
+| 离线且缓存里没有源码包 | `离线模式，缓存里没有这个文件` |
+| 源码包下载失败 | `N 个源码包下载失败`（退出码 1，不写状态） |
+| 解压时源码包不在缓存 | `源码包不在缓存: ...`（提示先 `--downloads`） |
+| 不认识的压缩格式 | `不认识的压缩格式: x.tar.zst（支持 ...）` |
+| 压缩包越界路径 | `压缩包里有越界路径: ../x` |
+| 解压失败 | `解压 <文件> 失败: ...`（退出码 1，不写状态） |
+
+| 情况 | 退出码 |
+| --- | --- |
+| 成功 / 无变化 | 0 |
+| 已装方案与本次不同、检查不通过、用户取消 | 1 |
+| 编译 / 下载 / 解压失败 | 1 |
+| Ctrl-C | 130 |
+| `catalog update` 有组件失败但其余成功 | 3 |
+
+除 Ctrl-C（130）外，任何错误都退出码 1。

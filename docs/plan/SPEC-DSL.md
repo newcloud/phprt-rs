@@ -1,7 +1,7 @@
 # PHPRT Spec DSL 与 Bundle 配置设计
 
 状态：方案，未实现。这里保留的是早期的 `--spec` / `--dep-spec` DSL 草案；现行实现用
-`--component` / `--dep`，见 [CLI.md](../CLI.md)。落地前以代码实际行为为准。
+`--component` / `--dep`，见 [CLI.md](../manual/USER.md)。落地前以代码实际行为为准。
 
 ## 1. 设计目标
 

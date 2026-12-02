@@ -652,7 +652,7 @@ TARGETS = {
 
 | 动作 | 声明位置 | 职责 | 执行顺序 | 变量解析 | 签名规则 |
 | --- | --- | --- | --- | --- | --- |
-| `env`（profile） | `product_profile(env=...)` | 产品专用环境变量，如 PHP 的 `CC` / `CXX` | 构建节点环境的一部分，先于命令执行 | `{tree}` / `{tool:NAME}`；只有节点 `tools` 含该工具且解析到 built 版本时展开，宿主提供时跳过该项 | 展开后的值进签名 |
+| `env`（profile） | `product_profile(env=...)` | 产品专用环境变量，如 PHP 的 `CC` / `CXX` | 构建节点环境的一部分，先于命令执行 | `{tree}` / `{tool:NAME}` / `{go_cache}`；只有节点 `tools` 含该工具且解析到 built 版本时展开，宿主提供时跳过该项 | 展开后的值进签名 |
 | `env`（component） | `component(env=...)` | 组件专用环境变量 | 在 profile env 之后合并 | `{tree}` / `{dep:}` / `{source:}` 等占位符 | 展开后的值进签名 |
 | `prepare` | `component(prepare=[...])` | 源码准备，如把 `config0.m4` 准备成 `config.m4`、打兼容补丁 | standalone 构建之前、源码拷贝之后、profile steps 之前；fold external 组件在产品 configure 之前，cwd 为组件源码 | 同 component env；fold 时 `{build}` 是组件源码目录 | 命令原文进签名 |
 | `configure` | `dep` / `component` / `product` 的 `configure` | 生成构建文件 | prepare 之后、make 之前 | 占位符展开；dep 追加 feature 参数 | 展开后的全部参数进签名 |
@@ -682,6 +682,7 @@ TARGETS = {
 | `{source:名字}` | 对应 dep / component 的解压源码根 |
 | `{component_source}` | 仅 fold 模板：组件源码根 |
 | `{tool:名字}` | built 工具的安装前缀 `.phprt/build/tools/<名字>-<版本>`；宿主提供时不生成该 env 项 |
+| `{go_cache}` | Go 三个缓存目录的根 `<build>/goruntime`；`gocache = "system"`（或 `auto` 且解析到系统 Go）时不生成该 env 项 |
 
 未知占位符在渲染阶段报错。`{source:名字}` 先找 dep，再找 component；找不到直接报错。
 

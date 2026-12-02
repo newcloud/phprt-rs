@@ -208,7 +208,7 @@ phprt install php@8.6 --configure=--disable-zend-signals
 - 已经由 `--sapi` / `--thread-safety` 管理的选项继续用专用参数；
   `--configure` 是补充入口，不替代它们。
 
-完整规则、state / scheme 和验收见 [PHP-CONFIGURE.md](PHP-CONFIGURE.md)。
+完整规则、state / scheme 和验收见 [PHP-CONFIGURE.md](../manual/PHP.md)。
 
 ## 6. nginx modules 段
 

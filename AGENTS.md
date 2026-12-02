@@ -2,21 +2,25 @@
 
 ## 1. 文档必须和代码同步
 
-文档入口是 [docs/DESIGN.md](docs/DESIGN.md)，它按状态链接所有子文档。README 只放使用
-示例，设计细节写进 `docs/`。
+文档入口是 [docs/README.md](docs/README.md)，它按读者链接 `manual/`、`design/`、
+`agents/`、`plan/` 和 `history/`。README 只放使用示例，设计细节写进 `docs/`。
 
-目录按状态分三层，新文档不要放错：
+目录按读者和状态分五类，新文档不要放错：
 
 | 目录 | 内容 | 规则 |
 | --- | --- | --- |
-| `docs/` | 已实现的行为 | 必须与代码一致，能被直接复制执行 |
+| `docs/manual/` | 使用手册：安装、命令、配置、输出、recipes 快速入门、产品专用说明 | 必须与代码一致，能被直接复制执行 |
+| `docs/design/` | 已实现的设计：recipes、bundle、catalog、domain、solver、架构 | 随发行包分发，供开发 agent 和用户 agent 共用 |
+| `docs/agents/` | 用户项目里的 agent 改 recipes 的约束、步骤、示例、验收 | 随发行包分发；不写 Rust 开发流程 |
 | `docs/plan/` | 未实现的方案 | 文首写「状态：方案，未实现」；现行文档不得把它当作已实现引用 |
-| `docs/notes/` | 一次性验证记录、设计走查 | 只说明当时怎么验证、为什么这么定，不作实施依据 |
+| `docs/history/` | `completed/` 已完成方案、`notes/` 一次性验证记录 | 只说明当时怎么做，不作实施依据 |
 
 - **新增功能**：改主文档的模块/决策/索引，再写对应子文档；新子文档必须在
-  `docs/DESIGN.md` 的索引表里加链接。
-- 方案落地或被放弃时，同步移动/删除文档：落地后从 `plan/` 移到 `docs/` 并改状态；
-  放弃后直接删，不保留「已废弃」说明。
+  `docs/README.md` 登记，并在所属子索引（`manual/README.md`、`design/README.md`、
+  `agents/README.md`）里加链接。
+- 方案落地或被放弃时，同步移动/删除文档：落地后从 `plan/` 移到
+  `history/completed/`，行为写进 `manual/`、`design/` 或 `agents/`；放弃后直接删，
+  不保留「已废弃」说明。
 - **修改功能**：同步更新字段表、示例、错误信息、输出格式，保证文档与
   `cargo run` 的实际输出一致。
 - **删除功能**：同时删除 README、主文档、子文档里所有相关段落和示例。
@@ -27,23 +31,25 @@
 
 | 改动 | 要更新的文档 |
 | --- | --- |
-| recipe 字段、ctx、LINES、catalog/bundle | `docs/CONTRACT.md` |
-| 新增/更新版本线、补丁号、catalog 下载地址、扩展默认规则 | `docs/ADD-RECIPE.md` |
-| 上游开关盘点、feature 取舍、默认值判据 | `docs/FEATURES.md` |
-| 子命令、`产品@系列`、`--component`、`--dep`、错误 | `docs/CLI.md` |
-| 选线、依赖线交集、依赖边、子功能传播 | `docs/SOLVER.md` |
-| 文本/JSON 输出、路径、字段 | `docs/OUTPUT.md` |
-| state.json、bindings、line/version | `docs/STATE.md` |
-| 默认版本复用、`--lock`、`scheme --lock`、catalog 旧版本保留 | `docs/LOCK.md` |
-| 下载、缓存、镜像、分片续传、进度 UI | `docs/DOWNLOAD.md` |
-| 解压顺序、目录、格式、跳过与安全 | `docs/EXTRACT.md` |
-| 构建顺序、环境、签名跳过、日志、rpath、ini、入口 | `docs/BUILD.md` |
-| 产品共享 profile、工具最低版本、安装后动作、入口模板 | `docs/PRODUCT.md` |
-| 宿主缺命令的安装提示、包名映射、发行版识别 | `docs/HOST-COMMANDS.md` |
-| 构建环境（`buildimages`）：镜像缓存、实例、锁、自动装包 | `docs/BUILD-IMAGES.md` |
-| 构建期工具与编译器档位 | `docs/TOOLS.md` |
-| 运行镜像（未实现） | `docs/plan/RUNTIME-IMAGE.md` + `docs/DESIGN.md` 索引 |
-| 模块职责、数据流、关键决策、目录 | `docs/DESIGN.md` |
+| 项目配置、子命令、`产品@系列`、`--component`、`--dep`、错误 | `docs/manual/USER.md` |
+| 安装 / add / remove 流程、输出、state、`--lock`、下载、解压 | `docs/manual/USER.md` |
+| 构建顺序、环境、签名跳过、日志、rpath、ini、入口 | `docs/manual/USER.md` |
+| recipes 文件地图和常见改法 | `docs/manual/RECIPES.md` |
+| PHP configure、扩展、FrankenPHP | `docs/manual/PHP.md` |
+| nginx 模块安装 / 配置 | `docs/manual/NGINX.md` |
+| 构建环境（`buildimages`）：镜像缓存、实例、锁、自动装包 | `docs/manual/OCI.md` |
+| recipe 字段、ctx、LINES、catalog/bundle | `docs/design/CONTRACT.md` |
+| recipes 四层模型和硬约束 | `docs/design/RECIPES.md` |
+| 新增/更新版本线、补丁号、catalog 下载地址、扩展默认规则 | `docs/design/ADD-RECIPE.md` |
+| 上游开关盘点、feature 取舍、默认值判据 | `docs/design/FEATURES.md` |
+| 选线、依赖线交集、依赖边、子功能传播 | `docs/design/SOLVER.md` |
+| 产品共享 profile、工具最低版本、安装后动作、入口模板 | `docs/design/PRODUCT.md` |
+| 构建期工具与编译器档位 | `docs/design/TOOLS.md` |
+| catalog 数据模型 | `docs/design/CATALOG-MODEL.md` |
+| catalog 自动更新（维护者） | `docs/design/CATALOG-UPDATE.md` |
+| 运行镜像（未实现） | `docs/plan/RUNTIME-IMAGE.md` + `docs/design/README.md` 索引 |
+| 模块职责、数据流、关键决策、目录 | `docs/design/DESIGN.md` |
+| 用户 agent 的操作步骤和验收 | `docs/agents/PLAYBOOK.md`、`docs/agents/VALIDATION.md` |
 
 ## 2. 不开发没明确要求的使用方式
 
@@ -60,7 +66,7 @@
 
 ## 4. 版本数据规则
 
-- 版本声明原则（详见 `docs/ADD-RECIPE.md` §2）：只声明“我们主动适配”的线。
+- 版本声明原则（详见 `docs/design/ADD-RECIPE.md` §2）：只声明“我们主动适配”的线。
   默认用最新、ABI 兼容的依赖不逐系列重复声明；不写就是沿用 bundle 默认 / 唯一可用线。
   例外（某系列与某线不兼容）必须写进约束并注明原因。主线默认只写一处（bundle 的
   `[deps]`），组件约束只写允许/不允许的事实。
@@ -74,14 +80,14 @@
     看到 `自动使用唯一可用线` 时，要么在 bundle 写明确默认，要么把约束收敛成只写例外。
 - 补丁号只写在 `recipes/catalog.toml`；recipe、bundle 不写补丁号。state 只记录实际装过的
   `line` / `version`，不复制 `url` / `sha256`；解析时 `--lock` 从 state 取版本、从 catalog
-  取源码，详见 `docs/LOCK.md`。
+  取源码，详见 `docs/manual/USER.md`。
 - bundle 顶层只写有独立版本线的组件；依赖库默认线写 `[deps]`。bundled 组件没有版本线，不能写顶层。
 - catalog 上的注释不删除。改地址、改版本时同步更新注释内容，保留原意。
 - catalog 的一条线是一个补丁数组：默认取数组中版本最大的补丁，和顺序无关。
   新补丁直接加进数组，旧补丁保留不删除。产品、组件、依赖库的所有线都适用；
   显式安装旧版本、`--lock`、`scheme --lock` 按版本从数组里取源码，缺失时报错，
   而不是改用最大版本。
-- 填 catalog 前先按 `docs/ADD-RECIPE.md` 判断下载地址是否跳转：跨站点跳转写跳转后的
+- 填 catalog 前先按 `docs/design/ADD-RECIPE.md` 判断下载地址是否跳转：跨站点跳转写跳转后的
   最终地址并注释说明；同一发布方的临时签名跳转写稳定发布地址。
 - dep recipe 不写产品关系；产品与库版本的对应写在消费组件或产品里。
 - 有自己版本线的组件用 `LINES`；bundled 组件用 `PRODUCT_LINES` 约束同名依赖库，
@@ -107,7 +113,7 @@
 - `requires` 只看同段内的条目，缺项时报错，不自动补；说明用 `on_fail = error_msg(...)`。
 - 组件被选中时的默认 feature 写在 `[component_presets]`；`[default_components]` 用
   `ref = "component_presets.<同名组件>"` 引用，写 ref 时不再重复 features/deps。
-- 新增或修改 component / dep recipe 时，必须按 `docs/FEATURES.md` 盘点上游选项：
+- 新增或修改 component / dep recipe 时，必须按 `docs/design/FEATURES.md` 盘点上游选项：
   跑 `phprt audit`，把每个选项处置成 `configure` / `features` / `ignored`（含理由），
   默认值按该文档的四条判据写进 bundle；`audit` 不通过不算做完。
 - 常用 / 有需求的开关要开发，不能一律记成 `ignored`：需要新库就加 dep recipe，
@@ -138,7 +144,7 @@
   （cmake、nasm）写在该 dep / component 的 `tools`。解析宿主优先，宿主不满足时
   复用 `.phprt/build/tools`，再否则从 `recipes/tools/<名字>.star` 构建；同名工具允许
   多版本并存。gcc / g++ 不写在 `tools` 里，由产品系列 recipe 的
-  `toolchain = TOOLCHAIN` 声明档位。详见 `docs/TOOLS.md`。
+  `toolchain = TOOLCHAIN` 声明档位。详见 `docs/design/TOOLS.md`。
 - 安装后行为写在产品 profile 的 `post_install`：`ensure_dir` / `write_file` /
   `copy_ca_bundle` / `write_component_ini`。不往 Rust 里加产品专用分支，也不使用
   任意 shell；需要改上游源码的命令仍写在组件的 `prepare`。组件 ini 的目录由

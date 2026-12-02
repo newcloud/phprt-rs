@@ -1,7 +1,7 @@
 # 构建工具与工具链（Tool / Toolchain）
 
 状态：已实现（Tool 与 Toolchain 的宿主模式；用 OCI 镜像执行见
-[BUILD-IMAGES.md](BUILD-IMAGES.md)）。
+[BUILD-IMAGES.md](../manual/OCI.md)）。
 本文定机制、字段和验收，与代码不一致时以代码实际行为为准。
 
 目标是把现在混在 `host_tools`、`profile.tools`、`Target.tools` 和普通 dep 里的
@@ -12,7 +12,7 @@
   时，下面的「宿主」都指实例 rootfs，见 §4.6。
 - **Toolchain**：gcc / g++ 这类基础编译环境。产品声明版本档位，每档可以带兼容
   CFLAGS；Rust 只探测、选档、记录，不下载 gcc；执行环境由构建环境决定
-  （[BUILD-IMAGES.md](BUILD-IMAGES.md)）。glibc / ld / binutils 不声明。
+  （[BUILD-IMAGES.md](../manual/OCI.md)）。glibc / ld / binutils 不声明。
 
 两者都不新建一套平行的构建管线：Tool 复用现有 dep 节点的下载、解压、构建、日志、
 签名和跳过逻辑；Toolchain 只做环境探测和参数合并。
@@ -176,9 +176,14 @@ TARGET = tool_target(
 `cargo test -p phprt-upstream` 的自检会报缺口。
 
 `tool_target(env = {...})` 是工具自己的构建环境，只在构建该工具节点时使用；
-支持 `{build_root}` 和 `{tool:NAME}`。`{tool:NAME}` 在宿主提供时整项跳过，
-交给宿主环境；否则展开成该工具的安装前缀。例：xcaddy 用
-`GOROOT = "{tool:go}"` 指向私有 Go，宿主 Go 时保留宿主 `GOROOT`。
+支持 `{build_root}`、`{go_cache}` 和 `{tool:NAME}`。`{tool:NAME}` 在宿主提供时整项跳过，
+交给宿主环境；否则展开成该工具的安装前缀。`{go_cache}` 是 Go 三个缓存目录的根
+`<build-dir>/goruntime`，`gocache = "system"`（或 `auto` 且用系统 Go）时整项跳过。
+例：xcaddy 用 `defs.star` 的 `go_env()` 生成 `GOROOT = "{tool:go}"` 和
+`{go_cache}/...` 三个缓存目录。
+
+`goruntime` 决定用哪个 go（`auto` / `local` / `system`），`gocache` 决定三个缓存目录
+（`local` / `system` / `auto`），两个开关互相独立，见 [BUILD.md](../manual/USER.md)。
 
 ### 3.3 声明：统一 `tools`
 
@@ -243,7 +248,7 @@ tools = [tool("nasm", min = "2.13"), "cmake"]
   `tool("go", min = "1.27", probe = ["version"])`、
   `tool("xcaddy", min = "0.4.7", probe = ["version"])`。宿主不满足时从 catalog
   下载预编译 Go，或用 Go 执行 `go install` 装 xcaddy；见
-  [FRANKENPHP.md](FRANKENPHP.md) §2.2。
+  [FRANKENPHP.md](../manual/PHP.md) §2.2。
 - `Target.tools` 类型从 `Vec<String>` 改成 `Vec<ToolSpec>`；`Profile.tools` 类型不变。
 - `host_tools` 字段删除；旧 recipe 的 `host_tools` 在加载时报未知字段。
 - `extend_profile(tools = ...)` 仍按名字合并：同名替换，新名字追加。
@@ -313,7 +318,7 @@ recipe 的 `env` 里。
   - `catalog 里 nasm 最高 2.16.03，不满足 >= 2.17`
   - `节点 openssl 要求 autoconf <= 2.69，Profile 要求 >= 2.70，交集为空`
 - 宿主缺命令、catalog 也没有可用 recipe 时，错误里附上按发行版拼好的安装命令；
-  同一次解析的缺失项收齐再报，不只报第一个，见 [HOST-COMMANDS.md](HOST-COMMANDS.md)。
+  同一次解析的缺失项收齐再报，不只报第一个，见 [HOST-COMMANDS.md](../manual/USER.md)。
 
 ### 3.6 构建
 
@@ -391,7 +396,7 @@ recipe 的 `env` 里。
   built 工具标出谁需要它：`autoconf 2.72 (store) -> ...  for xdebug`，`build order`
   和工具节点详情也带 `for`；覆盖全部非工具节点时写 `all nodes`。`plan` 不因工具
   缺失而失败，只显示将用 host / 将构建 / 无法解析；缺命令时另给安装提示，
-  见 [HOST-COMMANDS.md](HOST-COMMANDS.md)。
+  见 [HOST-COMMANDS.md](../manual/USER.md)。
 - `--downloads` 把本次解析到、需要构建的工具源码加入下载（含同名多版本）；宿主满足
   的工具不需要源码。预编译包按 catalog 地址下载；无源码工具（`go install` 那类）
   没有可预取的源码，模块依赖由 `GOPROXY` 在构建时拉取。它保持“不检查、不构建”的
@@ -421,9 +426,9 @@ glibc / ld / binutils **不声明**：它们跟随 gcc 所在的系统或镜像�
 - 把该档的兼容 CFLAGS/CXXFLAGS 合入构建环境；
 - 记录实际环境；
 - 不满足声明时报错（不下载、不安装、不回退）；命令不存在时附发行版安装命令，
-  见 [HOST-COMMANDS.md](HOST-COMMANDS.md)；
+  见 [HOST-COMMANDS.md](../manual/USER.md)；
 - 用构建镜像时，对实例里的编译器产出同一份 `ToolchainFacts`，见
-  [BUILD-IMAGES.md](BUILD-IMAGES.md)。
+  [BUILD-IMAGES.md](../manual/OCI.md)。
 
 Toolchain 不提供可执行文件，不进 PATH，不参与安装。
 
@@ -512,7 +517,7 @@ ToolchainFacts {
 - 只探测声明了的项；没声明 `gxx` 时不检查 g++，也不加 CXXFLAGS。
 - 对每个声明的项，找包含实际版本的档。
 - 选中的档提供 `cflags` / `cxxflags`。
-- 命令不存在时汇总成安装提示（[HOST-COMMANDS.md](HOST-COMMANDS.md)）；命令在但输出
+- 命令不存在时汇总成安装提示（[HOST-COMMANDS.md](../manual/USER.md)）；命令在但输出
   解析不出、或版本不在任何档位里，直接报错，不猜版本。
 - 宿主模式没有候选列表：不满足声明就是环境不可用，不下载、不安装。
 
@@ -565,15 +570,15 @@ toolchain = TOOLCHAIN,
   `resolution_digest`。
 - 工具的签名另行处理：`tool-sig` 包含实际编译器版本，见 §3.7。
 - 用构建镜像时，原镜像 digest 进节点签名；实例名不进，规则见
-  [BUILD-IMAGES.md](BUILD-IMAGES.md) §7。
+  [BUILD-IMAGES.md](../manual/OCI.md) §7。
 
 ### 4.6 构建镜像
 
 - 工具解析仍在同一份 plan 里完成；命令在实例内执行，环境变量和顺序不变。
-- 实例里缺 make / perl / patchelf 等工具时，按 [HOST-COMMANDS.md](HOST-COMMANDS.md)
+- 实例里缺 make / perl / patchelf 等工具时，按 [HOST-COMMANDS.md](../manual/USER.md)
   的包名映射生成安装命令，在实例里执行；装完照常跑 `tools` 检查和
   `feature_checks`，版本不满足按现有逻辑报错。规则见
-  [BUILD-IMAGES.md](BUILD-IMAGES.md) §6.1。
+  [BUILD-IMAGES.md](../manual/OCI.md) §6.1。
 - bundle 继续只约束依赖版本线，不声明 toolchain。
 - 产品声明的 gcc 范围覆盖整次构建；bundle 里选的依赖线必须在这个范围内可编，
   这是 recipe / bundle 的验收责任。
@@ -588,17 +593,17 @@ toolchain = TOOLCHAIN,
 
 | 文档 | 改动 |
 | --- | --- |
-| `docs/PRODUCT.md` | `tools` 统一、删除 `host_tools`；工具最低版本与 host-first；`toolchain` 档位表；把“不能根据版本号自动推导”改成“recipe 显式声明档位，Rust 只选档”；7.4 / 8.0 CFLAGS 示例改为 toolchain 表 |
-| `docs/CONTRACT.md` | `tool_target` 字段；`tools` 类型；`toolchain` / `toolchain_range`；删除 `host_tools` |
-| `docs/BUILD.md` | 工具步骤顺序、`build/tools` 前缀、`{tool:}` 展开、CFLAGS 合并、日志标签 |
-| `docs/CLI.md` | `--downloads` 包含工具源码；`plan` 的工具段；无新增 `--tool` 参数 |
-| `docs/STATE.md` | 可选 `tools` 字段；不写 components/bindings |
-| `docs/LOCK.md` | built 工具版本的 `--lock` 行为；host 工具不锁 |
-| `docs/OUTPUT.md` | `plan --json` 的 `tools` / `toolchain` 字段 |
-| `docs/FLOW.md` | 下载前解析工具；工具构建失败不写 state；add/remove 不接收工具参数 |
-| `docs/DESIGN.md` | 第 14 节登记本文；四层数据补充 Tool / Toolchain |
-| `docs/ADD-RECIPE.md` | 新增 Tool recipe、添加 toolchain 档位的步骤 |
-| `docs/HOST-COMMANDS.md` | 宿主缺命令时的安装提示、`[package_maps.*]`、包管理器识别、聚合与输出 |
+| `docs/design/PRODUCT.md` | `tools` 统一、删除 `host_tools`；工具最低版本与 host-first；`toolchain` 档位表；把“不能根据版本号自动推导”改成“recipe 显式声明档位，Rust 只选档”；7.4 / 8.0 CFLAGS 示例改为 toolchain 表 |
+| `docs/design/CONTRACT.md` | `tool_target` 字段；`tools` 类型；`toolchain` / `toolchain_range`；删除 `host_tools` |
+| `docs/manual/USER.md` | 工具步骤顺序、`build/tools` 前缀、`{tool:}` 展开、CFLAGS 合并、日志标签 |
+| `docs/manual/USER.md` | `--downloads` 包含工具源码；`plan` 的工具段；无新增 `--tool` 参数 |
+| `docs/manual/USER.md` | 可选 `tools` 字段；不写 components/bindings |
+| `docs/manual/USER.md` | built 工具版本的 `--lock` 行为；host 工具不锁 |
+| `docs/manual/USER.md` | `plan --json` 的 `tools` / `toolchain` 字段 |
+| `docs/manual/USER.md` | 下载前解析工具；工具构建失败不写 state；add/remove 不接收工具参数 |
+| `docs/design/DESIGN.md` | 第 14 节登记本文；四层数据补充 Tool / Toolchain |
+| `docs/design/ADD-RECIPE.md` | 新增 Tool recipe、添加 toolchain 档位的步骤 |
+| `docs/manual/USER.md` | 宿主缺命令时的安装提示、`[package_maps.*]`、包管理器识别、聚合与输出 |
 | `AGENTS.md` / `README.md` | 简要说明 `recipes/tools/`、`.phprt/build/tools/`、host-first、toolchain 档位 |
 
 ---
@@ -631,8 +636,8 @@ toolchain = TOOLCHAIN,
 
 ### 不在本文范围
 
-- 构建环境与运行镜像（见 [BUILD-IMAGES.md](BUILD-IMAGES.md)、
-  [plan/RUNTIME-IMAGE.md](plan/RUNTIME-IMAGE.md)）；
+- 构建环境与运行镜像（见 [BUILD-IMAGES.md](../manual/OCI.md)、
+  [plan/RUNTIME-IMAGE.md](../plan/RUNTIME-IMAGE.md)）；
 - 下载或编译 gcc；
 - cmake / nasm 的源码 recipe（autoconf、patchelf 已有 `recipes/tools/` 下的真实用户）；
 - 节点级 CFLAGS 档位；节点级 gcc 约束只做断言，不带 flags；
@@ -739,4 +744,4 @@ phprt audit php@8.5
 - Tool store 是否提供清理命令：当前不做 `phprt clean`，用户删 `.phprt/build` 即可。
 - patchelf 的源码 recipe：本次不写；等 rpath 后端确定后再决定是否需要。
 - 包名映射会随发行版漂移：只维护验证过的条目，映射错了由工具检查兜底，详见
-  [HOST-COMMANDS.md](HOST-COMMANDS.md) 和 [BUILD-IMAGES.md](BUILD-IMAGES.md) §6.1。
+  [HOST-COMMANDS.md](../manual/USER.md) 和 [BUILD-IMAGES.md](../manual/OCI.md) §6.1。

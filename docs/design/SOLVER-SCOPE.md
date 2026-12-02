@@ -246,7 +246,7 @@ error: component:swoole 的 needs 指向不存在的依赖 dep:libcurl2
 
 lock 的机制不变，但语义变了：闭包内的 dep 不再被「未选中组件」的约束否决。已装过
 旧线、后来禁用相关扩展的场景，以前被未激活组件否决的历史 pin 现在可能被接受，
-而不是报冲突。这是预期的语义变化，不是 bug；见 [LOCK.md](LOCK.md)。
+而不是报冲突。这是预期的语义变化，不是 bug；见 [LOCK.md](../manual/USER.md)。
 
 ### 5.5 ffi 与 libffi 的线
 
@@ -344,4 +344,4 @@ cargo run -- plan php@8.5 --disable-default-component libxml --dep libxml2=2.11
 - 约束来源和选线规则见 [SOLVER.md](SOLVER.md)；
 - `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 和 bundle 的 preset / default 范围见
   [CONTRACT.md](CONTRACT.md)；
-- lock 接受范围的变化见 [LOCK.md](LOCK.md)。
+- lock 接受范围的变化见 [LOCK.md](../manual/USER.md)。

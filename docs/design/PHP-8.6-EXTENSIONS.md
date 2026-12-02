@@ -29,26 +29,19 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 
 ## 3. 扩展矩阵
 
-实测方法：用 `php-8.6.0` 正式版源码构建最小 CLI，安装头文件和 `phpize`，逐个执行 `phpize`、`configure`、`make`。外部依赖扩展只做到编译阶段。
+面向用户的扩展状态表在 [../manual/PHP.md](../manual/PHP.md) §4.1；这里只保留判定依据。
 
-| 扩展 | 最新版本 | 结果 | 处理 |
-| --- | --- | --- | --- |
-| opcache | 随 PHP 8.6.0 | 上游强制静态编入、总是加载；`phpize` 不产出 `opcache.so` | 已作为默认组件登记；不能 `remove` 扩展本身 |
-| ssh2 | 1.6.1 | 编译通过，模块可加载 | 已加入 `1.6` 线，并写入 8.6 bundle |
-| redis | 6.4.0RC1 | 6.3.0 编不过；6.4.0RC1 编译通过，但仍是 beta | 等 6.4.0 稳定版 |
-| xdebug | 3.5.3 | 3.5.3 的 `config.m4` 拒绝 `>= 8.6`；3.6.0alpha1 编译通过，但只是预发布 | 等 3.6.0 稳定版 |
-| swoole | 6.3.0 | 仍 `#error "require PHP version 8.5 or earlier"`；master README 也只写 8.2–8.5 | 不支持 8.6 |
-| apcu | 5.1.28 | 编译失败：`XtOffsetOf`、`php_verror` 签名 | 等新版本 |
-| msgpack | 3.0.1 | 编译失败：`zend_string` 比较不兼容 | 等新版本 |
-| igbinary | 3.2.17RC1 | 编译失败：`zval_dtor` | 等新版本 |
-| protobuf | 5.37.0RC3 | 编译失败：`zval_dtor` | 等新版本 |
-| imagick | 3.8.1 | 源码仍用 `zval_dtor` | 不支持 |
-| memcached | 3.4.0 | 源码仍用 `zval_dtor` | 不支持 |
-| yaml | 2.3.0 | 源码仍用 `zval_dtor` | 不支持 |
-| amqp | 2.2.0 | 源码仍用 `XtOffsetOf` / `INI_INT` | 不支持 |
-| rdkafka | 6.0.5 / 7.0.0alpha1 | 源码仍用 `XtOffsetOf` / `zval_dtor` | 不支持 |
+实测方法：用 `php-8.6.0` 正式版源码构建最小 CLI，安装头文件和 `phpize`，逐个执行
+`phpize`、`configure`、`make`。外部依赖扩展只做到编译阶段。
 
-8.6 bundle 的顶层扩展默认线目前只有 `ssh2 = "1.6"`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出必失败的计划。
+判定规则：
+
+- 上游源码已不兼容 8.6（`zval_dtor` / `XtOffsetOf` / `php_verror`）的扩展，不写入
+  catalog 的 8.6 线，显式选择会在选线阶段失败。
+- 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
+- `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
+- 8.6 bundle 的顶层扩展默认线目前只有 `ssh2 = "1.6"`；其余扩展没有写入 `LINES`，
+  显式选择会停在选线阶段，不会产出必失败的计划。
 
 ### 3.1 内置扩展 intl（ICU）
 
@@ -90,7 +83,8 @@ https://wiki.php.net/rfc/make_opcache_required 。
 - `recipes/components/php/ssh2.star`：增加 `LINES["1.6"]`，产品范围 `8.6`。
 - `recipes/bundles/php/8.6.toml`：增加 `ssh2 = "1.6"`。
 - `recipes/products/php/8.6.star`：注释与核对依据改为 `php-8.6.0`。
-- 文档同步：`docs/ADD-RECIPE.md`、`docs/CATALOG-UPDATE.md`、`docs/TOOLS.md`、`docs/plan/SWOOLE.md`。
+- 文档同步：`docs/design/ADD-RECIPE.md`、`docs/design/CATALOG-UPDATE.md`、
+  `docs/design/TOOLS.md`、`docs/plan/SWOOLE.md`。
 
 ## 5. 不在本轮范围
 

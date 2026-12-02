@@ -1,0 +1,129 @@
+# nginx 手册
+
+这篇只写 nginx 专用的安装、编译模块和第三方模块。通用的下载、离线、代理、全局安装、
+输出和 `scheme` 参数见 [USER.md](USER.md)，不在这里重复。
+
+nginx 不生成项目入口。安装完成后直接使用安装树里的二进制：
+
+```bash
+phprt install nginx@1.29
+.phprt/nginx-1.29.8/sbin/nginx -V
+```
+
+当前 catalog 的 1.29、1.30、1.31 线分别对应 1.29.8、1.30.8、1.31.10。安装树按
+`.phprt/nginx-<补丁>/` 区分；同时装多个系列时各用各的树。
+
+## 1. 编译模块：`--modules`
+
+`--modules` 选的是 nginx 本体的上游编译模块，不是第三方动态模块。当前 1.29 系列
+声明了三个：
+
+| 条目 | configure 参数 |
+| --- | --- |
+| `http_ssl` | `--with-http_ssl_module` |
+| `http_v2` | `--with-http_v2_module` |
+| `http_stub_status` | `--with-http_stub_status_module` |
+
+bundle 默认全选：
+
+```toml
+# recipes/bundles/nginx/1.29.toml
+[modules]
+default = ["http_ssl", "http_v2", "http_stub_status"]
+```
+
+只编其中一部分：
+
+```bash
+phprt install nginx@1.29 --modules="http_ssl,http_v2"
+```
+
+- 列出的条目才会生成对应的 `--with-*`；nginx 上游没有对应的 `--without-*`，未列出的
+  条目不生成参数，也不会编译进去。
+- 选择优先级是 `--modules` > `state.sections.modules` > bundle 的 `[modules] default`。
+- `--modules` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的
+  选择。
+- 已装过再改模块选择时，按命令提示处理；需要覆盖已有安装树时加 `--force`。
+
+## 2. 第三方模块：`lua-nginx-module`
+
+`lua-nginx-module` 是 external 组件，默认用 `dynamic` 方式，产物是 `modules/*.so`。
+它依赖 LuaJIT，以及 lua-resty-core / lua-resty-lrucache；这些依赖由 recipe 声明，不需要
+手工安装。
+
+首次安装或当前项目还没装过 nginx 时，两步走：
+
+```bash
+phprt add nginx@1.29 lua-nginx-module     # 写进方案
+phprt install nginx@1.29                  # 编译 nginx 和模块
+```
+
+已经装过 nginx 时，`add` 会把组件写进方案并立即增量构建，不需要再跑 `install`。
+
+验证：
+
+```bash
+.phprt/nginx-1.29.8/sbin/nginx -V
+ls .phprt/nginx-1.29.8/modules/
+```
+
+`nginx -V` 会打印本体的版本、编译参数和 `--add-dynamic-module=...` 一类的路径；
+`modules/` 下应出现对应的 `.so`。
+
+## 3. Brotli：`ngx-brotli`
+
+`ngx-brotli` 提供 `ngx_http_brotli_filter_module` 和 `ngx_http_brotli_static_module`，
+支持 `builtin` 和 `dynamic` 两种方式；不写 `mode` 时按 external 组件的默认值走
+`dynamic`。它依赖 `brotli` 库，由 recipe 的 `needs` 引入。
+
+持久加入当前项目：
+
+```bash
+phprt add nginx@1.29 ngx-brotli
+phprt install nginx@1.29
+```
+
+只在本次方案里加入：
+
+```bash
+phprt install nginx@1.29 --component ngx-brotli
+```
+
+临时 `--component` 不写进 `state.components`，下次不带同样参数时回到 bundle 的方案；
+长期保留用 `add`。
+
+## 4. 模块产物与重编
+
+nginx 的 `dynamic` 模块虽然产出 `modules/*.so`，构建策略仍是 **fold**：它只给 nginx
+的 `./configure` 增加模块参数，不单独编译成独立节点。因此加或删第三方模块都要重编
+nginx 本体。
+
+```text
+.phprt/nginx-1.29.8/
+├── sbin/nginx
+├── modules/*.so
+├── etc/nginx.conf
+└── lib/phprt/...          # 依赖库，rpath 指向这里
+```
+
+- `add` / `remove` 遇到 fold 组件会提示重编代价；非交互环境需要 `--force` 确认。
+- `remove` 会删掉模块产物并重编 nginx：
+
+```bash
+phprt remove nginx@1.29 lua-nginx-module
+```
+
+- nginx 不生成项目入口，也没有 PHP 那样的扩展 ini 备份；运行时配置由使用者维护。
+  phprt 只负责把模块编进 nginx 或写到 `modules/`。
+
+## 5. `--modules` 和 `--component` 怎么选
+
+| 想改什么 | 用什么 | 是否持久 |
+| --- | --- | --- |
+| nginx 本体自带的 `http_ssl` / `http_v2` / `http_stub_status` | `--modules` | 写进 state 的段选择 |
+| 加第三方模块（如 lua、brotli） | `add` | 写进 `state.components`，立即构建 |
+| 只本次加第三方模块 | `install --component` | 不写组件方案，下次恢复默认 |
+
+通用参数、下载缓存、代理、离线模式和全局安装见 [USER.md](USER.md)；用 OCI 镜像编译
+见 [OCI.md](OCI.md)。recipes 里 nginx 的默认线、模块声明和版本线怎么改，见
+[RECIPES.md](RECIPES.md)；设计模型见 [../design/README.md#recipes](../design/README.md#recipes)。

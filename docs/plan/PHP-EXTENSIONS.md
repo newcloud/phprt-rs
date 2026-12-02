@@ -1,8 +1,8 @@
 # PHP 扩展补充方案：逐项开发
 
-状态：`intl` 已实现（PHP 8.6 + ICU，static / shared 实测通过）；`opcache` 已作为
-PHP 7.4 ~ 8.6 的默认组件接入（7.4~8.4 shared，8.5 起上游强制 static）；其余扩展只做
-初步分析，不表示已排期。
+状态：方案，未实现。`intl` 已实现（PHP 8.6 + ICU，static / shared 实测通过，见
+[../manual/PHP.md](../manual/PHP.md)）；`opcache` 已作为 PHP 7.4 ~ 8.6 的默认组件接入
+（7.4~8.4 shared，8.5 起上游强制 static）；其余扩展只做初步分析，不表示已排期。
 
 这份文档回答两件事：
 
@@ -177,7 +177,7 @@ PRODUCT_DEP_LINES = {
 | ABI/API 稳定，消费者只用稳定子集 | 可以共用一条线，但仍要在每个系列编译一次 | zlib 1.3；libffi 3.8；oniguruma 6.9；sqlite 3.54 |
 | 不确定 | 先按系列分，实测后再考虑合并 | libpq、OpenLDAP、ICU 老系列 |
 
-这条规则同时写进 [ADD-RECIPE.md](../ADD-RECIPE.md) §2，作为后续新增扩展的固定检查。
+这条规则同时写进 [ADD-RECIPE.md](../design/ADD-RECIPE.md) §2，作为后续新增扩展的固定检查。
 
 仓库里的现有判断：
 
@@ -762,7 +762,7 @@ intl
   - recipes/dep/icu.star、recipes/components/php/intl.star、
     recipes/upstream/icu.star、recipes/catalog.toml、bundles/php/8.6.toml、
     products/php/8.6.star、products/php/_profile.star（sbin/* rpath）；
-  - docs/BUILD.md、docs/PRODUCT.md 同步 rpath 表；
+  - docs/manual/USER.md、docs/design/PRODUCT.md 同步 rpath 表；
   - 测试：tests/ci/history/20261129-1830-intl/。
 ```
 
