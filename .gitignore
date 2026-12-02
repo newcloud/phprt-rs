@@ -11,3 +11,6 @@
 
 # 本机配置覆盖，不进 Git
 /phprt.local.toml
+
+# 本地打包产物
+/dist/

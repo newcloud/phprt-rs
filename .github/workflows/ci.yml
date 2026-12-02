@@ -13,6 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Docs links
+        run: python3 scripts/check-docs.py check
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -30,3 +33,44 @@ jobs:
 
       - name: Release Build
         run: cargo build --workspace --release
+
+  package:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 构建打包镜像
+        run: docker build -t phprt-package -f scripts/package.Containerfile scripts
+
+      - name: 校验 tag 与 Cargo 版本
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkgid=$(docker run --rm -e CARGO_TARGET_DIR=/tmp/target \
+            -v "$PWD":/src -w /src phprt-package cargo pkgid -p phprt)
+          ver="${pkgid##*@}"
+          test "$tag" = "$ver" || { echo "tag $tag != Cargo 版本 $ver"; exit 1; }
+
+      - name: 打包
+        run: |
+          docker run --rm -e CARGO_TARGET_DIR=/tmp/target \
+            -v "$PWD":/src -w /src phprt-package \
+            ./scripts/package.sh --output /src/dist
+          sudo chown -R "$(id -u):$(id -g)" dist
+
+      - name: 上传 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber \
+              dist/*.tar.gz dist/*.sha256
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag \
+              --title "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256
+          fi
