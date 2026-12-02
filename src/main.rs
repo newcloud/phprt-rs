@@ -538,7 +538,8 @@ fn run() -> Result<()> {
             layout::set_download_dir(dir);
         }
     }
-    let recipes = effective_recipes(cli.recipes.as_deref(), &cli.root, &config);
+    let exe = std::env::current_exe().ok();
+    let recipes = effective_recipes(cli.recipes.as_deref(), &cli.root, &config, exe.as_deref())?;
 
     if let Cmd::Buildimages { command } = &cli.cmd {
         buildenv::handle_buildimages(&cli, command, &recipes)?;
@@ -573,7 +574,7 @@ fn run() -> Result<()> {
                     recipes: recipes.clone(),
                     cache: layout::downloads_dir(&cli.root),
                     backup_dir: patch_check::backup_dir(&cli.root),
-                    // 并发 / 分片 / 超时和 install 的默认值一致（docs/DOWNLOAD.md 5）。
+                    // 并发 / 分片 / 超时和 install 的默认值一致（docs/manual/USER.md §8）。
                     download: phprt_download::Options {
                         jobs: 10,
                         host_jobs: 2,
@@ -2172,8 +2173,10 @@ fn install_target(target: &[String]) -> Result<(String, Option<String>)> {
     }
 }
 
-/// recipe 目录的优先级：`--recipes` > phprt.toml 的 `recipes` > `./recipes`。
-/// 配置里的相对路径按项目根解析；命令行和默认值按当前目录解析。
+/// recipe 目录的优先级：`--recipes` > phprt.toml 的 `recipes` > `<root>/recipes` >
+/// 可执行文件同级的 `recipes/`。
+/// 显式路径（`--recipes`、`phprt.toml`）必须存在且含 `catalog.toml`，不向默认位置回落；
+/// 候选路径只在含 `catalog.toml` 时命中。
 /// 允许 `--recipes ""`：空值按“没写”处理。
 fn path_value(value: &str) -> std::result::Result<PathBuf, String> {
     Ok(PathBuf::from(value))
@@ -2270,20 +2273,57 @@ fn effective_parallel(given: Option<usize>, config: &config::Config) -> Result<u
     }
 }
 
-fn effective_recipes(given: Option<&Path>, root: &Path, config: &config::Config) -> PathBuf {
+fn effective_recipes(
+    given: Option<&Path>,
+    root: &Path,
+    config: &config::Config,
+    exe: Option<&Path>,
+) -> Result<PathBuf> {
     if let Some(path) = given
         && !path.as_os_str().is_empty()
     {
-        return path.to_path_buf();
+        ensure_recipes_dir(path, "--recipes")?;
+        return Ok(path.to_path_buf());
     }
     if let Some(path) = config.recipes_path() {
-        return if path.is_absolute() {
+        let path = if path.is_absolute() {
             path
         } else {
             root.join(path)
         };
+        ensure_recipes_dir(&path, "phprt.toml 的 recipes")?;
+        return Ok(path);
     }
-    PathBuf::from("recipes")
+
+    let mut candidates = vec![root.join("recipes")];
+    if let Some(dir) = exe.and_then(Path::parent) {
+        candidates.push(dir.join("recipes"));
+    }
+    for candidate in &candidates {
+        if candidate.join("catalog.toml").is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+    let tried = candidates
+        .iter()
+        .map(|path| format!("  {}", path.display()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    bail!(
+        "找不到 recipes 目录：以下候选都没有 catalog.toml：\n{tried}\n用 --recipes 或 phprt.toml 的 recipes 指定"
+    );
+}
+
+fn ensure_recipes_dir(path: &Path, source: &str) -> Result<()> {
+    if path.join("catalog.toml").is_file() {
+        Ok(())
+    } else {
+        bail!(
+            "{} 指向的目录 {} 里没有 catalog.toml",
+            source,
+            path.display()
+        )
+    }
 }
 
 fn single_target(target: &[String], command: &str) -> Result<String> {
@@ -2940,26 +2980,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn touch_catalog(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("catalog.toml"), "").unwrap();
+    }
+
     #[test]
-    fn recipes_precedence_is_cli_then_config_then_default() {
-        let root = Path::new("/proj");
-        let cli = Path::new("/cli/recipes");
+    fn recipes_precedence_is_cli_then_config_then_root_then_exe() {
+        let base = std::env::temp_dir().join(format!("phprt-recipes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("proj");
+        let cli = base.join("cli");
+        let cfg = base.join("cfg");
+        let exe = base.join("bin");
+        for dir in [&root, &cli, &cfg, &exe] {
+            touch_catalog(&dir.join("recipes"));
+        }
+        let exe_dir = exe.join("phprt");
+
         assert_eq!(
-            effective_recipes(Some(cli), root, &config_with("/cfg/recipes")),
-            PathBuf::from("/cli/recipes")
+            effective_recipes(
+                Some(&cli.join("recipes")),
+                &root,
+                &config_with(""),
+                Some(&exe_dir)
+            )
+            .unwrap(),
+            cli.join("recipes")
         );
         assert_eq!(
-            effective_recipes(None, root, &config_with("/cfg/recipes")),
-            PathBuf::from("/cfg/recipes")
+            effective_recipes(
+                None,
+                &root,
+                &config_with(&cfg.join("recipes").display().to_string()),
+                Some(&exe_dir)
+            )
+            .unwrap(),
+            cfg.join("recipes")
         );
         assert_eq!(
-            effective_recipes(None, root, &config_with("recipes")),
-            PathBuf::from("/proj/recipes")
+            effective_recipes(None, &root, &config_with("recipes"), Some(&exe_dir)).unwrap(),
+            root.join("recipes")
+        );
+
+        let empty_root = base.join("empty");
+        std::fs::create_dir_all(&empty_root).unwrap();
+        assert_eq!(
+            effective_recipes(None, &empty_root, &config_with(""), Some(&exe_dir)).unwrap(),
+            exe.join("recipes")
         );
         assert_eq!(
-            effective_recipes(Some(Path::new("")), root, &config_with("")),
-            PathBuf::from("recipes")
+            effective_recipes(Some(Path::new("")), &root, &config_with(""), Some(&exe_dir))
+                .unwrap(),
+            root.join("recipes")
         );
+
+        let err = effective_recipes(
+            Some(&base.join("missing")),
+            &root,
+            &config_with(""),
+            Some(&exe_dir),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("--recipes"), "{err}");
+
+        let err = effective_recipes(None, &empty_root, &config_with(""), None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("找不到 recipes 目录"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn catalog() -> Catalog {
