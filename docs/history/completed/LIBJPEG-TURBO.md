@@ -1,6 +1,9 @@
 # libjpeg-turbo 替换 jpeg 槽（PHP 7.4–8.6）
 
-状态：方案，未实现。实现后按第 8 节同步现行文档；代码与本文冲突时以代码实际行为为准。
+状态：已完成（2026-12-03，未提交）。仅作历史；现行行为见
+[USER.md](../../manual/USER.md) §3.6 / §5.2、[PROVIDER.md](../../design/PROVIDER.md)、
+[CONTRACT.md](../../design/CONTRACT.md) §4.1 和 [SOLVER.md](../../design/SOLVER.md)。
+代码与本文冲突时以代码实际行为为准。
 
 ## 1. 目标与范围
 
@@ -47,7 +50,7 @@ jpeg = "libjpeg-turbo@3.1"
 
 ### 3.1 三个身份
 
-按 [PROVIDER.md](../design/PROVIDER.md) 的模型拆开：
+按 [PROVIDER.md](../../design/PROVIDER.md) 的模型拆开：
 
 | 身份 | 本次取值 | 用途 |
 | --- | --- | --- |
@@ -292,8 +295,25 @@ state 与文档：
   `cargo clippy --workspace --all-targets -- -D warnings`、
   `cargo build --workspace --release`。
 
-按 [tests/ci/README.md](../../tests/ci/README.md) 把这次验证落盘到
-`tests/ci/history/<时间戳>-libjpeg-turbo/`，包含 `test.sh` 和 `note.md`。
+按 [tests/ci/README.md](../../../tests/ci/README.md) 把这次验证落盘到
+`tests/ci/history/20261203-0055-libjpeg-turbo/`，包含 `test.sh` 和 `note.md`。
+
+本次验证结果（2026-12-03）：
+
+- 解析层脚本通过：8.5 / 7.4 的 gd / imagick 都绑定 `dep:jpeg` 到
+  `libjpeg-turbo`，`--dep jpeg=3.1` 和 `--dep jpeg=libjpeg-turbo@3.1` 可用，
+  provider 包和 3.2 线按预期报错，JSON 前缀是 `deps/libjpeg-turbo-3.1.4.1`。
+- `install php@8.5 --component 'gd=feature:[jpeg,webp,freetype]' --reinstall`
+  完成；`gd_info()` 的 JPEG / PNG / FreeType / WebP Support 都是 1，
+  `ldd` 的 `libjpeg.so.62` 来自安装树，SONAME 是 `libjpeg.so.62`；
+  `state.deps.jpeg` 是 `package: libjpeg-turbo`、`line: 3.1`、`version: 3.1.4.1`。
+- `install php@7.4 --component 'gd=mode:shared,feature:[jpeg]' --reinstall`
+  编出并加载了 gd，`gd_info()` 的 JPEG Support 是 1，`gd.so` 链接安装树的
+  `libjpeg.so.62`。
+- `install php@8.6 --component 'gd=mode:shared,feature:[jpeg]' --reinstall`
+  结果相同，JPEG Support 是 1。
+- `catalog update --dry-run libjpeg-turbo` 返回无更新；`catalog update --dry-run jpeg`
+  报 catalog 里没有这个组件。
 
 ## 6. 风险与处理
 
@@ -315,12 +335,3 @@ state 与文档：
 - 不改 `simd` 默认值，不引入 `WITH_12BIT` / `WITH_16BIT`。
 - 不改 gd 的 feature 名或 `dep:jpeg` 写法。
 - 不改 `docs/design/CATALOG-UPDATE.md` 的历史章节。
-
-## 8. 落地后的文档同步
-
-实现并验收通过后：
-
-1. 按第 4 节更新现行文档，删除文中「方案 / 未实现」的表述。
-2. 把本文移到 `docs/history/completed/LIBJPEG-TURBO.md`，文首改成完成状态，
-   写清日期和 commit，并指向 `manual/USER.md`、`design/PROVIDER.md`。
-3. 更新 `docs/history/completed/README.md` 的归档表。

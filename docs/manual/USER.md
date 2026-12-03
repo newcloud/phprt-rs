@@ -394,7 +394,8 @@ phprt install php@8.5 --component swoole --dep openssl=4.0
 phprt install nginx@1.29 --dep openssl=3.5
 ```
 
-`--dep` 只接受 `dep/*.star` 里的依赖库；给内置组件指库线时两个参数分开写：
+`--dep` 左边是依赖槽：同名依赖库，或 provider 声明能填的槽；给内置组件指库线时两个
+参数分开写：
 
 ```bash
 phprt install php@8.5 --component openssl --dep openssl=4.0
@@ -406,15 +407,20 @@ phprt install php@8.5 --component openssl --dep openssl=4.0
 phprt install php@8.5 --dep zlib=zlib-ng-compat@2.3
 phprt install php@8.5 --dep zlib=zlib-ng-compat@2.3.3   # 精确补丁
 phprt install php@8.5 --dep zlib=1.3                    # 省略包名 = 默认提供者（上游 zlib）
+
+phprt install php@8.5 --dep jpeg=libjpeg-turbo@3.1      # 槽 jpeg，包 libjpeg-turbo
+phprt install php@8.5 --dep jpeg=3.1                    # 唯一候选可省略包名
 ```
 
 - 等号左边是依赖槽；右边是包名 + 源码段的线。省略包名时用同名包，没有同名包时要求只有一个候选。
 - provider 是替代品，不是附加库：`zlib=zlib-ng-compat@2.3` 用 zlib-ng 的 compat 构建替换依赖槽 `zlib`，产出的仍是 `zlib.h` / `libz.so`，依赖方不用改。
-- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 bundle 默认都写 `zlib = "zlib-ng-compat@2.3"`。
+- `jpeg` 没有同名包和同名 catalog 段，只由 `libjpeg-turbo` 填充；包和源码段都叫 `libjpeg-turbo`，槽仍是 `jpeg`。
+- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 bundle 默认都写 `zlib = "zlib-ng-compat@2.3"`；PHP 7.4 ~ 8.6 还默认写 `jpeg = "libjpeg-turbo@3.1"`。
 - 选中结果写进 `state.deps`（`package` / `line` / `version`）；命令行显式传入时还会写进 `state.bindings`。`scheme --lock` 导出成 `--dep zlib=zlib-ng-compat@<补丁>`。
 - `--dep zlib=zlib-ng@2.3` 报错：`zlib-ng` 是源码段名，不是包。
 - `--dep zlib-ng-compat=2.3` 报错：provider 包不能直接当依赖槽选择。
 - `--dep zlib=openssl@3.5` 报错：openssl 没有声明能填 zlib。
+- `--dep libjpeg-turbo=3.1` 报错：provider 包不能直接当依赖槽选择，要写 `--dep jpeg=libjpeg-turbo@3.1`。
 - provider 声明见 [../design/CONTRACT.md](../design/CONTRACT.md) §4.1，模型见 [../design/PROVIDER.md](../design/PROVIDER.md)。
 
 <a id="list-command"></a>
@@ -895,7 +901,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，固定 4；v3 文件读取时自动迁移，更旧的直接报错 |
+| `version` | schema 版本，固定 4；v3 文件和旧 jpeg 包名读取时自动迁移，更旧的直接报错 |
 | `active` | 是否已经写过方案。写过之后 `components` 就是权威列表，即使为空 |
 | `product` / `series` | 这份状态所属的产品和系列 |
 | `installed_version` | 最近一次成功安装的产品补丁版本；默认解析沿用它，`update` 才前进 |
@@ -917,6 +923,12 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `deps.<名字>.features` | 当前构建使用的 feature 并集 |
 | `tools` | 上次构建实际解析到的工具：`name` / `version` / `provider`（`host` / `store`）；旧文件没有这个字段 |
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
+
+旧 v4 文件里的 `deps.jpeg.package` 为 `jpeg` 或空时，读取时改成 `libjpeg-turbo`；
+`bindings.jpeg.package` 只有显式写了 `jpeg` 才改，空值表示默认提供者，迁移后仍为空。
+`line` / `version` / `features` 不变。包名改变会改变安装前缀（`deps/jpeg-*` →
+`deps/libjpeg-turbo-*`）：有 `inputs` 的标记按新签名增量重编，没有的旧树无法判断，
+按提示 `--reinstall` 重装一次。
 
 `build` 记录这次构建用的镜像和实例：
 

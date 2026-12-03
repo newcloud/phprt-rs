@@ -82,7 +82,9 @@
 [libpng]
 "1.6" = [ { version = "1.6.59", url = "https://downloads.sourceforge.net/project/libpng/libpng16/1.6.59/libpng-1.6.59.tar.xz", sha256 = "d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389" } ]
 
-[jpeg]
+# 段名是上游源码名 libjpeg-turbo；依赖槽仍是 jpeg。
+# 默认保持 libjpeg v6b ABI（SONAME libjpeg.so.62），不打开 WITH_JPEG7 / WITH_JPEG8。
+[libjpeg-turbo]
 "3.1" = [ { version = "3.1.4.1", url = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.4.1/libjpeg-turbo-3.1.4.1.tar.gz", sha256 = "ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022" } ]
 
 [webp]

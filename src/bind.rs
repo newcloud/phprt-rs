@@ -216,8 +216,16 @@ pub fn usable_choice(
     resolve_choice(catalog, metas, slot, choice).is_ok()
 }
 
+/// 一个名字是不是依赖槽：同名 dep，或任意 provider 声明了这个槽。
+pub fn slot_exists(metas: &[RecipeMeta], slot: &str) -> bool {
+    metas.iter().any(|meta| {
+        meta.kind == Kind::Dep
+            && (meta.name == slot || meta.provides.values().any(|slots| slots.contains_key(slot)))
+    })
+}
+
 /// 一个依赖槽可能出现的逻辑线：同名包的 catalog 线，加上所有 provider 声明。
-fn slot_lines(catalog: &Catalog, metas: &[RecipeMeta], slot: &str) -> BTreeSet<String> {
+pub(crate) fn slot_lines(catalog: &Catalog, metas: &[RecipeMeta], slot: &str) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = catalog
         .lines(section_of(metas, slot))
         .map(|lines| lines.keys().cloned().collect())
@@ -278,16 +286,13 @@ pub fn resolve(
         }
     }
     for (name, value) in &bundle.dep_lines {
-        let is_dep = metas
-            .iter()
-            .any(|meta| meta.kind == Kind::Dep && meta.name == *name);
-        if !is_dep {
+        reject_provider_slot(metas, name)?;
+        if !slot_exists(metas, name) {
             if component_meta(metas, name).is_some() {
                 bail!("bundle [deps] 里的 {name} 是组件，默认线请写在顶层");
             }
-            bail!("bundle [deps] 里的 {name} 不是依赖库");
+            bail!("bundle [deps] 里的 {name} 不是依赖槽");
         }
-        reject_provider_slot(metas, name)?;
         let choice = parse_slot_value(value)
             .map_err(|err| anyhow::anyhow!("bundle [deps] 里的 {name} 不合法：{err}"))?;
         resolve_choice(catalog, metas, name, &choice)
@@ -314,13 +319,27 @@ pub fn resolve(
         .collect();
 
     // 2. 初始选择：pins > bundle > 唯一的线。
-    let mut choices: BTreeMap<String, Choice> = BTreeMap::new();
-    for name in catalog
+    //    槽集合 = catalog 段（排除产品段和只有源码的段）+ 所有 PROVIDES 声明的槽；
+    //    provider 包只通过槽进入方案，不把包名当成槽。
+    let mut slot_names: BTreeSet<String> = catalog
         .components
         .keys()
         .filter(|name| !product_names.contains(name.as_str()))
         .filter(|name| !only_source_section(metas, name))
-    {
+        .cloned()
+        .collect();
+    for meta in metas.iter().filter(|meta| meta.kind == Kind::Dep) {
+        for slots in meta.provides.values() {
+            slot_names.extend(
+                slots
+                    .keys()
+                    .filter(|slot| !product_names.contains(slot.as_str()))
+                    .cloned(),
+            );
+        }
+    }
+    let mut choices: BTreeMap<String, Choice> = BTreeMap::new();
+    for name in &slot_names {
         // provider 包只通过依赖槽进入方案，不自动绑定成自己的槽。
         if metas
             .iter()
@@ -434,8 +453,8 @@ pub fn resolve(
     // 产品自己的版本线可以约束依赖（如 nginx 1.29 允许哪些 OpenSSL / PCRE2）。
     if let Some(line_meta) = product_meta.lines.get(series) {
         for (dep, allowed) in &line_meta.deps {
-            if !catalog.components.contains_key(dep) {
-                bail!("产品 {product}@{series} 依赖 {dep}，但 catalog 没有这个组件");
+            if !slot_exists(metas, dep) {
+                bail!("产品 {product}@{series} 依赖 {dep}，但没有能填这个槽的 recipe");
             }
             constraints
                 .entry(dep.clone())
@@ -470,9 +489,9 @@ pub fn resolve(
                 bail!("component:{component_name} 没有声明产品 {series} 的依赖兼容线");
             };
             for (dep, allowed) in deps {
-                if !catalog.components.contains_key(dep) {
+                if !slot_exists(metas, dep) {
                     bail!(
-                        "component:{component_name} 的 PRODUCT_DEP_LINES 引用了 catalog 没有的 {dep}"
+                        "component:{component_name} 的 PRODUCT_DEP_LINES 引用了没有 recipe 的依赖槽 {dep}"
                     );
                 }
                 constraints
@@ -505,9 +524,9 @@ pub fn resolve(
             );
         };
         for (dep, allowed) in &line_meta.deps {
-            if !catalog.components.contains_key(dep) {
+            if !slot_exists(metas, dep) {
                 bail!(
-                    "component:{component_name} 的版本线 {} 依赖 {dep}，但 catalog 没有这个组件",
+                    "component:{component_name} 的版本线 {} 依赖 {dep}，但没有能填这个槽的 recipe",
                     choice.choice.line
                 );
             }
@@ -900,6 +919,161 @@ mod tests {
         assert_eq!(bound.package, "zlib");
         assert_eq!(bound.line, "1.3");
         assert_eq!(bound.virtual_line, "1.3");
+    }
+
+    fn add_provider_line(
+        catalog: &mut Catalog,
+        metas: &mut [RecipeMeta],
+        package: &str,
+        slot: &str,
+        line: &str,
+    ) {
+        catalog.components.get_mut(package).unwrap().insert(
+            line.to_owned(),
+            vec![Artifact {
+                version: format!("{line}.0"),
+                url: format!("https://example.com/{package}-{line}.tar.gz"),
+                sha256: String::new(),
+            }],
+        );
+        metas
+            .iter_mut()
+            .find(|meta| meta.kind == Kind::Dep && meta.name == package)
+            .unwrap()
+            .provides
+            .insert(
+                line.to_owned(),
+                BTreeMap::from([(slot.to_owned(), vec![line.to_owned()])]),
+            );
+    }
+
+    #[test]
+    fn provider_only_slot_uses_bundle_default() {
+        let (catalog, bundle, metas) = setup();
+        let bindings = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &EffectivePins::default(),
+        )
+        .unwrap();
+        let bound = &bindings.lines["jpeg"];
+        assert_eq!(bound.package, "libjpeg-turbo");
+        assert_eq!(bound.line, "3.1");
+        assert_eq!(bound.virtual_line, "3.1");
+        assert!(
+            !bindings.notes.iter().any(|note| note.contains("jpeg")),
+            "{:?}",
+            bindings.notes
+        );
+    }
+
+    #[test]
+    fn provider_only_slot_accepts_bare_and_named_lines() {
+        for choice in [
+            SlotChoice::bare("3.1"),
+            SlotChoice::named("libjpeg-turbo", "3.1"),
+        ] {
+            let (catalog, bundle, metas) = setup();
+            let pins = EffectivePins {
+                lines: BTreeMap::from([("jpeg".to_owned(), choice)]),
+                versions: BTreeMap::new(),
+            };
+            let bindings = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins).unwrap();
+            let bound = &bindings.lines["jpeg"];
+            assert_eq!(bound.package, "libjpeg-turbo");
+            assert_eq!(bound.line, "3.1");
+        }
+    }
+
+    #[test]
+    fn provider_package_cannot_fill_a_provider_only_slot() {
+        let (catalog, bundle, metas) = setup();
+        let pins = EffectivePins {
+            lines: BTreeMap::from([(
+                "libjpeg-turbo".to_owned(),
+                SlotChoice::named("libjpeg-turbo", "3.1"),
+            )]),
+            versions: BTreeMap::new(),
+        };
+        let err = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("provider 包"), "{err}");
+        assert!(err.contains("--dep jpeg=libjpeg-turbo@"), "{err}");
+    }
+
+    #[test]
+    fn provider_only_slot_prefers_bundle_default_over_other_lines() {
+        let (mut catalog, bundle, mut metas) = setup();
+        add_provider_line(&mut catalog, &mut metas, "libjpeg-turbo", "jpeg", "3.2");
+        let bindings = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &["gd".to_owned()],
+            &EffectivePins::default(),
+        )
+        .unwrap();
+        assert_eq!(bindings.lines["jpeg"].line, "3.1");
+    }
+
+    #[test]
+    fn provider_only_slot_without_default_asks_for_dep() {
+        let (mut catalog, mut bundle, mut metas) = setup();
+        add_provider_line(&mut catalog, &mut metas, "libjpeg-turbo", "jpeg", "3.2");
+        bundle.dep_lines.remove("jpeg");
+        metas
+            .iter_mut()
+            .find(|meta| meta.kind == Kind::Component && meta.name == "gd")
+            .unwrap()
+            .product_dep_lines
+            .get_mut("8.5")
+            .unwrap()
+            .insert("jpeg".to_owned(), vec!["3.1".to_owned(), "3.2".to_owned()]);
+        let err = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &["gd".to_owned()],
+            &EffectivePins::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("--dep jpeg"), "{err}");
+    }
+
+    #[test]
+    fn provider_only_slot_is_bound_without_product_dep_lines() {
+        let (catalog, mut bundle, mut metas) = setup();
+        bundle.dep_lines.remove("jpeg");
+        metas
+            .iter_mut()
+            .find(|meta| meta.kind == Kind::Component && meta.name == "gd")
+            .unwrap()
+            .product_dep_lines
+            .get_mut("8.5")
+            .unwrap()
+            .remove("jpeg");
+        let bindings = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &["gd".to_owned()],
+            &EffectivePins::default(),
+        )
+        .unwrap();
+        assert_eq!(bindings.lines["jpeg"].package, "libjpeg-turbo");
+        assert_eq!(bindings.lines["jpeg"].line, "3.1");
     }
 
     #[test]

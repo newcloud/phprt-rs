@@ -2162,13 +2162,9 @@ fn fetch_sources(
     Ok(false)
 }
 
-/// 判断一个绑定名是不是依赖库：是就走 `--dep`，不是就当组件版本线。
+/// 判断一个绑定名是不是依赖槽：是就走 `--dep`，不是就当组件版本线。
 fn is_dep_kind(metas: &[RecipeMeta]) -> impl Fn(&str) -> bool + '_ {
-    |name: &str| {
-        metas
-            .iter()
-            .any(|meta| meta.kind == Kind::Dep && meta.name == name)
-    }
+    |name: &str| bind::slot_exists(metas, name)
 }
 
 /// `install` 的位置参数：一个产品，后面可以再跟一份完整方案列表。
@@ -2480,18 +2476,19 @@ fn pins_from_cli(
         if name.is_empty() || value.is_empty() {
             bail!("--dep {spec} 写法不合法，应为 NAME=LINE");
         }
-        let Some(meta) = metas
+        if let Some(meta) = metas
             .iter()
             .find(|meta| meta.kind == Kind::Dep && meta.name == name)
-        else {
+        {
+            if meta.is_provider() {
+                bail!(
+                    "「{name}」是 provider 包，不能直接选择；\
+                     请用 --dep {}={name}@<线> 通过依赖槽选择",
+                    meta.provider_slot().unwrap_or("依赖名")
+                );
+            }
+        } else if !bind::slot_exists(metas, name) {
             bail!("--dep {name} 不是依赖库");
-        };
-        if meta.is_provider() {
-            bail!(
-                "「{name}」是 provider 包，不能直接选择；\
-                 请用 --dep {}={name}@<线> 通过依赖槽选择",
-                meta.provider_slot().unwrap_or("依赖名")
-            );
         }
         let pin = lock::cli_pin(catalog, metas, name, value)?;
         bind::resolve_choice(catalog, metas, name, &pin.choice)

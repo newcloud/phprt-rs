@@ -14,6 +14,8 @@
 - 包名 = recipe 文件名；源码段默认等于包名，写了 `CATALOG` 才指向别的段。
 - 普通依赖的包名、源码段、槽名三者相同（`openssl`）。
 - provider 是包名和槽名不同的 dep recipe，用 `PROVIDES` 声明自己能填哪个槽。
+- 槽可以没有同名包和同名 catalog 段，只由 provider 填充（`jpeg` -> `libjpeg-turbo`）；
+  这类 provider-only 槽和普通依赖槽按同一套规则选线。
 - 一个源码段可以被多个包共用（如 native 和 compat），补丁只写一处。
 - 一个 provider 只填一个槽；不允许链式 provider。
 - compat 是 compat 包唯一的构建方式（`--zlib-compat`），不暴露成 feature 或变体。
@@ -45,17 +47,33 @@ def target(ctx):
 - 版本、url、sha256 由 loader 按 `CATALOG` 段和绑定线注入 `self`；recipe 不写版本号。
 - `PROVIDES` 的 key 必须是该段里的线（这里是 `2.3`）；内层恰好一个依赖槽。
 
+包名和源码段同名时不用写 `CATALOG`，只写 `PROVIDES`：
+
+```python
+# recipes/dep/libjpeg-turbo.star：源码段 [libjpeg-turbo]，槽 jpeg
+PROVIDES = {
+    "3.1": {"jpeg": ["3.1"]},          # 包线 3.1 填 jpeg 槽时，声明逻辑线 3.1
+}
+```
+
+`jpeg` 没有同名包，也没有 `[jpeg]` 段；`catalog update jpeg` 会报 catalog 里没有
+这个组件，`catalog update libjpeg-turbo` 才查询上游源码段。
+
 ## 3. 写法
 
 ```toml
 [deps]
 zlib = "zlib-ng-compat@2.3"   # 槽 zlib，包 zlib-ng-compat，源码线 2.3
+jpeg = "libjpeg-turbo@3.1"    # 槽 jpeg，包 libjpeg-turbo，源码线 3.1
 ```
 
 ```bash
 phprt install php@8.5 --dep zlib=zlib-ng-compat@2.3
 phprt install php@8.5 --dep zlib=zlib-ng-compat@2.3.3   # 精确补丁
 phprt install php@8.5 --dep zlib=1.3                    # 省略包名 = 默认提供者
+
+phprt install php@8.5 --dep jpeg=libjpeg-turbo@3.1      # provider-only 槽
+phprt install php@8.5 --dep jpeg=3.1                    # 唯一候选可省略包名
 ```
 
 省略包名时用同名包；没有同名包时要求只有一个候选包。候选多于一个时报错，要求写成
@@ -65,9 +83,11 @@ phprt install php@8.5 --dep zlib=1.3                    # 省略包名 = 默认�
 --dep zlib=zlib-ng@2.3        → 「zlib-ng」是源码段名，不是包；填 zlib 请用 zlib-ng-compat
 --dep zlib-ng-compat=2.3      → provider 包不能直接选择；请用 --dep zlib=zlib-ng-compat@<线>
 --dep zlib=openssl@3.5        → openssl 的线 3.5 没有声明能填 zlib（PROVIDES）
+--dep libjpeg-turbo=3.1       → provider 包不能直接选择；请用 --dep jpeg=libjpeg-turbo@<线>
 ```
 
-PHP 7.4–8.6、nginx 1.29–1.31 的 bundle 默认写 `zlib = "zlib-ng-compat@2.3"`。
+PHP 7.4–8.6、nginx 1.29–1.31 的 bundle 默认写 `zlib = "zlib-ng-compat@2.3"`；
+PHP 7.4–8.6 的 bundle 默认写 `jpeg = "libjpeg-turbo@3.1"`。
 
 已安装项目切换提供者会改变方案绑定（命令行多了 `--dep`），`install` 会要求
 `--reinstall` 或 `--reset`；旧树改名备份后按新方案重装。`update` 保持 state 里的线和包，
@@ -80,6 +100,11 @@ PHP 7.4–8.6、nginx 1.29–1.31 的 bundle 默认写 `zlib = "zlib-ng-compat@2
 2. 选提供者，优先级：`CLI / state.bindings > bundle 默认 > 唯一候选`；
 3. 兼容性 = 消费者允许的逻辑线 ∩ `PROVIDES[包线][槽]`，为空报错；
 4. 每个槽解析出一个节点；同一个包只出现一次。
+
+槽集合由 catalog 段（排除产品段和只有源码的段）和所有 `PROVIDES` 声明的槽组成；
+provider 包名本身不是槽。没有同名包的 provider-only 槽也进入这个集合，所以 bundle
+默认、`--dep` 和 state 里的选择都会生效；只通过 `needs` 引入、没有
+`PRODUCT_DEP_LINES` 约束的槽同样能按唯一候选绑定。
 
 解析时同时持有两条线：
 
@@ -111,6 +136,12 @@ PHP 7.4–8.6、nginx 1.29–1.31 的 bundle 默认写 `zlib = "zlib-ng-compat@2
 v3 state 读取时自动迁移：`line` 里的 `zlib-ng-compat@2.3` 拆成
 `package: zlib-ng-compat, line: 2.3`，`bindings` 的字符串改成对象。写回就是 v4。
 包名不变，已发布项目加载后方案、前缀和构建签名都保持一致。
+
+仍然兼容旧 v4：`deps.jpeg.package` 为 `jpeg` 或空时改成 `libjpeg-turbo`；
+`bindings.jpeg.package` 只有显式写了 `jpeg` 才改，空值表示默认提供者，迁移后仍为空。
+`line` / `version` / `features` 不动。包名改变会让构建目录、安装前缀和签名从
+`deps/jpeg-*` 变成 `deps/libjpeg-turbo-*`：有 `inputs` 的标记按新签名增量重编，
+没有 `inputs` 的旧树无法判断，按提示 `--reinstall` 重装一次。
 
 ## 6. plan 与路径
 
@@ -148,8 +179,9 @@ v3 state 读取时自动迁移：`line` 里的 `zlib-ng-compat@2.3` 拆成
 补丁检查是 catalog 级操作：`dep:zlib` 的提示、检查和写回都用源码段 `zlib-ng` 和线
 `2.3`；包名 `zlib-ng-compat` 只出现在 plan / state / 安装前缀，槽 `zlib` 只出现在
 bundle、`needs`、`--dep` 和 state `deps` 的 key。`update` / `install` 会检查 zlib-ng
-的上游补丁。上游 zlib 项目用段和包都是 `zlib`、线 `1.3`。同一个名字同时是 bundled
-组件和依赖槽时只检查一次，dep 节点优先。
+的上游补丁。上游 zlib 项目用段和包都是 `zlib`、线 `1.3`。provider-only 槽同理：
+`dep:jpeg` 的检查用源码段 `libjpeg-turbo` 和包线 `3.1`，不用槽名 `jpeg`。同一个名字
+同时是 bundled 组件和依赖槽时只检查一次，dep 节点优先。
 
 ## 9. 验收
 
@@ -160,6 +192,12 @@ cargo run -- plan php@8.5 | grep dep:zlib                    # 2.3.3 package zli
 cargo run -- plan php@8.5 --dep zlib=1.3                     # 上游 zlib
 cargo run -- plan php@8.5 --dep zlib=zlib-ng-compat@2.3      # provider
 cargo run -- plan php@8.5 --dep zlib=zlib-ng@2.3             # 报错：源码段名
+
+cargo run -- plan php@8.5 | grep dep:jpeg                    # 3.1.4.1 package libjpeg-turbo
+cargo run -- plan php@7.4 --component gd | grep dep:jpeg
+cargo run -- plan php@8.5 --dep jpeg=3.1
+cargo run -- plan php@8.5 --dep jpeg=libjpeg-turbo@3.1
+cargo run -- plan php@8.5 --dep libjpeg-turbo=3.1            # 报错：provider 包
 
 phprt scheme nginx@1.29 --lock                               # --dep zlib=zlib-ng-compat@2.3.3
 # 另一目录重放：plan、state.deps、再次导出都一致

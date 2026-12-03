@@ -91,7 +91,7 @@
   最终地址并注释说明；同一发布方的临时签名跳转写稳定发布地址。
 - dep recipe 不写产品关系；产品与库版本的对应写在消费组件或产品里。
 - 有自己版本线的组件用 `LINES`；bundled 组件用 `PRODUCT_LINES` 约束同名依赖库，
-  用 `PRODUCT_DEP_LINES` 约束不同名依赖（如 gd 的 libpng/jpeg）。
+  用 `PRODUCT_DEP_LINES` 约束不同名依赖槽（如 gd 的 libpng/jpeg）。
 - `target(ctx)` 只写构建参数，不判断兼容性。
 - 是否 bundled、bundled 组件的关闭参数写在 `products/php/<系列>.star` 的
   `bundled` / `bundled_disable`；component recipe 不写 `origin`、`static_enable`、

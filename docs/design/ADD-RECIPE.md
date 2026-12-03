@@ -178,7 +178,7 @@ sha256sum <下载缓存>/<项名>/<包名>
 - 有自己版本线的组件：`recipes/components/<产品>/<名字>.star` 的 `LINES`，
   线集合必须和 catalog 一致
 - bundled 组件：`recipes/components/<产品>/<名字>.star` 的 `PRODUCT_LINES`（同名依赖）
-  或 `PRODUCT_DEP_LINES`（不同名依赖，如 gd 的 libpng/jpeg）
+  或 `PRODUCT_DEP_LINES`（不同名依赖槽，如 gd 的 libpng/jpeg）
 - 产品自己对依赖的约束：`recipes/products/<产品>/<系列>.star` 的 `LINES`
 - 默认线变化：`recipes/bundles/<产品>/<系列>.toml`
 - 新增产品系列：`recipes/products/<产品>/<系列>.star` +
@@ -208,7 +208,8 @@ TARGET = target
 
 - catalog 段 `[zlib-ng]` 和 `recipes/upstream/zlib-ng.star` 按上游项目命名；同一个段可以
   被多个包共用（native 包和 compat 包），补丁只写一处。
-- `CATALOG` 默认等于包名；只有共用源码段时才写。
+- `CATALOG` 默认等于包名；只有共用源码段时才写。包名和源码段相同、只填别的槽时
+  只写 `PROVIDES`，例如 `libjpeg-turbo` 填 `jpeg`；这时槽没有同名包和同名 catalog 段。
 - `PROVIDES` 的校验见 [CONTRACT.md](CONTRACT.md) §4.1。
 - 新包线必须同时写进 `PROVIDES`，否则这条线不能被选来填槽。
 - compat 只影响这个包的构建参数，不写进包名；不要再拆一个 `-compat` 源码段。
@@ -503,7 +504,7 @@ libxml = {}
 ### 7.5 PHP 8.5 当前默认
 
 PHP 7.4–8.6 的 `[deps]` 默认都用 `zlib = "zlib-ng-compat@2.3"`；消费者 recipe 的 zlib
-允许线仍是逻辑线 `1.3`。
+允许线仍是逻辑线 `1.3`。jpeg 槽同样只写逻辑线 `3.1`，包是 `libjpeg-turbo`。
 
 ```toml
 product = "php"
@@ -525,7 +526,7 @@ rdkafka = "6.0"
 openssl = "3.5"
 zlib = "zlib-ng-compat@2.3"
 libpng = "1.6"
-jpeg = "3.1"
+jpeg = "libjpeg-turbo@3.1"
 webp = "1.6"
 aom = "3.12"
 avif = "1.3"
@@ -589,7 +590,7 @@ libcurl = "8.23"
 libxml2 = "2.15"
 zlib = "zlib-ng-compat@2.3"
 libpng = "1.6"
-jpeg = "3.1"
+jpeg = "libjpeg-turbo@3.1"
 webp = "1.6"
 aom = "3.12"
 avif = "1.3"

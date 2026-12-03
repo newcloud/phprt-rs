@@ -1,8 +1,15 @@
+# 包名是源码名 libjpeg-turbo，依赖槽仍是 jpeg。
+# 默认保持 libjpeg v6b ABI（SONAME libjpeg.so.62），不打开 WITH_JPEG7 / WITH_JPEG8。
+PROVIDES = {
+    "3.1": {"jpeg": ["3.1"]},
+}
+
+
 def target(ctx):
     self = ctx["self"]
 
     return dep(
-        name = "jpeg",
+        name = "libjpeg-turbo",
         version = self["version"],
         url = self["url"],
         sha256 = self["sha256"],

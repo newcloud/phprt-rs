@@ -2727,6 +2727,17 @@ pub fn load_targets(
                 .map(|lines| (meta.name.clone(), lines.keys().cloned().collect()))
         })
         .collect();
+    // provider-only 槽没有同名包，提示里也要能列出它可用的逻辑线。
+    for meta in metas.iter().filter(|meta| meta.kind == Kind::Dep) {
+        for slots in meta.provides.values() {
+            for (slot, lines) in slots {
+                reg.dep_lines
+                    .entry(slot.clone())
+                    .or_default()
+                    .extend(lines.iter().cloned());
+            }
+        }
+    }
     Ok(reg)
 }
 
@@ -3545,25 +3556,17 @@ fn validate_meta_catalog(metas: &[RecipeMeta], catalog: &Catalog) -> Result<()> 
                         meta.name
                     );
                 }
-                let is_dep = metas
-                    .iter()
-                    .any(|m| m.kind == Kind::Dep && m.name == *dep_name);
-                if !is_dep {
+                if !crate::bind::slot_exists(metas, dep_name) {
                     bail!(
-                        "{} 的 PRODUCT_DEP_LINES.{series}.{dep_name} 不是 dep recipe",
+                        "{} 的 PRODUCT_DEP_LINES.{series}.{dep_name} 不是依赖槽（没有同名 dep，也没有 provider 声明能填它）",
                         meta.name
                     );
                 }
-                let Some(component) = catalog.lines(dep_name) else {
-                    bail!(
-                        "{} 的 PRODUCT_DEP_LINES 引用了 catalog 里不存在的 dep {dep_name}",
-                        meta.name
-                    );
-                };
+                let available = crate::bind::slot_lines(catalog, metas, dep_name);
                 for line in allowed {
-                    if !component.contains_key(line) {
+                    if !available.contains(line) {
                         bail!(
-                            "{} 的 PRODUCT_DEP_LINES.{series}.{dep_name} 引用了 catalog 里不存在的线 {line}",
+                            "{} 的 PRODUCT_DEP_LINES.{series}.{dep_name} 引用了依赖槽里不存在的线 {line}",
                             meta.name
                         );
                     }
@@ -4314,7 +4317,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
     fn gd_product_dep_lines_reject_other_lines() {
         let dir = dir();
         let mut catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
-        catalog.components.get_mut("jpeg").unwrap().insert(
+        catalog.components.get_mut("libjpeg-turbo").unwrap().insert(
             "4.0".into(),
             vec![crate::catalog::Artifact {
                 version: "4.0.0".into(),
@@ -4322,7 +4325,16 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                 sha256: String::new(),
             }],
         );
-        let metas = load_meta(&dir, &catalog).unwrap();
+        let mut metas = load_meta(&dir, &catalog).unwrap();
+        metas
+            .iter_mut()
+            .find(|m| m.kind == Kind::Dep && m.name == "libjpeg-turbo")
+            .unwrap()
+            .provides
+            .insert(
+                "4.0".into(),
+                BTreeMap::from([("jpeg".into(), vec!["4.0".into()])]),
+            );
         let bundle = Bundle::load(&dir.join("bundles/php/8.5.toml")).unwrap();
         let mut pins = BTreeMap::new();
         pins.insert("jpeg".to_owned(), bind::SlotChoice::bare("4.0"));
@@ -4346,6 +4358,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
     #[test]
     fn gd_dependencies_are_bound_and_ordered() {
         let (mut reg, bindings) = load("8.5", &["gd"], &[]).unwrap();
+        assert_eq!(bindings.lines["jpeg"].package, "libjpeg-turbo");
         assert_eq!(bindings.lines["jpeg"].line, "3.1");
         assert_eq!(bindings.lines["libpng"].line, "1.6");
         assert_eq!(bindings.lines["freetype"].line, "2.13");
@@ -4363,6 +4376,14 @@ gd = { ref = "component_presets.gd", mode = "shared" }
         assert!(pos("dep:libpng") < pos("dep:jpeg"));
         assert!(pos("component:gd") < pos(&product_id));
         assert!(pos("dep:jpeg") < pos("component:gd"));
+    }
+
+    #[test]
+    fn imagick_binds_the_provider_only_jpeg_slot() {
+        let (reg, bindings) = load("8.5", &["imagick"], &[]).unwrap();
+        assert_eq!(bindings.lines["jpeg"].package, "libjpeg-turbo");
+        assert_eq!(bindings.lines["jpeg"].line, "3.1");
+        assert!(reg.get("dep:jpeg").is_some());
     }
 
     #[test]

@@ -25,6 +25,8 @@ tarball 里），`dep:openssl` 是要单独下载编译的库。命令里靠前�
 包默认从同名源码段取版本，写 `CATALOG` 时共用别的段。
 **provider**：包名和依赖槽不同、用 `PROVIDES` 声明填槽的 dep 包，如 `zlib-ng-compat`
 填 `zlib`。
+**provider-only 槽**：没有同名包和同名 catalog 段、只由 provider 填充的依赖槽，如
+`jpeg` 由 `libjpeg-turbo` 填；包和源码段同名，槽仍是 `jpeg`。
 
 ## 2. 版本三件套
 

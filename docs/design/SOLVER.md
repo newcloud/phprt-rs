@@ -15,7 +15,7 @@ state.bindings   之前显式保存的线
 catalog          每条线的最新补丁
 recipe LINES          组件自己的线支持哪些产品、依赖约束；产品自己也可以约束依赖
 recipe PRODUCT_LINES  bundled 组件对同名依赖库的约束
-recipe PRODUCT_DEP_LINES bundled 组件对不同名依赖库的约束（如 gd）
+recipe PRODUCT_DEP_LINES bundled 组件对不同名依赖槽的约束（如 gd 的 jpeg）
 provider recipe      PROVIDES：某条包线能填哪个依赖槽、兼容哪些逻辑线
 product recipe        bundled / bundled_disable：该版本的内置组件事实
 ```
@@ -28,7 +28,9 @@ CLI 显式 > state.bindings > bundle 默认 > 单线组件自动
 
 依赖的选择值可以是裸线 `1.3`，也可以是 `包@线`（如 `zlib-ng-compat@2.3`）。后者仍绑定
 在依赖槽 `zlib` 上；包名是构建身份，版本来自它的源码段（`CATALOG`，默认同名）。
-省略包名时用同名包，没有同名包时要求只有一个候选。
+省略包名时用同名包，没有同名包时要求只有一个候选。槽集合由 catalog 段（排除产品段和
+只有源码的段）和所有 `PROVIDES` 声明的槽组成；`jpeg` 这类没有同名包的 provider-only
+槽也能使用 bundle 默认、`--dep` 和 state 里的选择。
 
 对每个组件：
 
@@ -76,7 +78,7 @@ PRODUCT_LINES = {
 }
 ```
 
-4. bundled 组件对不同名依赖的 `PRODUCT_DEP_LINES`：
+4. bundled 组件对不同名依赖槽的 `PRODUCT_DEP_LINES`：
 
 ```python
 # components/php/gd.star
@@ -94,7 +96,7 @@ PRODUCT_DEP_LINES = {
 对每个被约束的依赖：
 
 ```text
-allowed = catalog 里该依赖的所有线
+allowed = 该槽的可用线（同名包 catalog 线 ∪ provider 的 PROVIDES 逻辑线）
         ∩ 产品允许的线
         ∩ 每个已选组件允许的线
 ```
@@ -106,8 +108,10 @@ ok = PROVIDES[package_line][槽] ∩ allowed ≠ ∅
 ```
 
 `zlib-ng-compat@2.3` 的 `PROVIDES["2.3"]["zlib"]` 是 `["1.3"]`，所以消费者继续写
-zlib 1.3 也能通过。包线不在 `PROVIDES`、`PROVIDES` 不覆盖当前逻辑线、包不提供这个槽、
-把 provider 包或源码段名直接当槽选择，都会在求解阶段报错。
+zlib 1.3 也能通过。`libjpeg-turbo@3.1` 的 `PROVIDES["3.1"]["jpeg"]` 是 `["3.1"]`，
+消费者仍写 jpeg 3.1，包名只出现在 plan / state / 安装前缀。包线不在 `PROVIDES`、
+`PROVIDES` 不覆盖当前逻辑线、包不提供这个槽、把 provider 包或源码段名直接当槽选择，
+都会在求解阶段报错。
 
 `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 的含义是「该扩展被编译时允许哪些依赖线」；
 未选中时扩展由产品的 `bundled_disable` 关掉，这些事实不参与当前方案。

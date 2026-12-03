@@ -1,6 +1,6 @@
-# jpeg（libjpeg-turbo）的上游查询规则：git info/refs 列 tag + release 资产地址模板。
+# libjpeg-turbo 的上游查询规则：git info/refs 列 tag + release 资产地址模板。
 #
-# 契约见 docs/CATALOG-UPDATE.md 4.1：url / link / version / join 四个槽位。
+# 契约见 docs/design/CATALOG-UPDATE.md 4.1：url / link / version / join 四个槽位。
 # tag 是纯版本号（3.1.4.1）；发布页还有 .exe / .rpm / .deb / .dmg，
 # 源码包文件名前缀是 libjpeg-turbo-。3.1.90 这类 beta 版本号靠 Rust 侧
 # is_unstable 拦。写入前由 final_url 探测兜底。

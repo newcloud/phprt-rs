@@ -216,6 +216,41 @@ fn migrate_v3(value: &mut serde_json::Value) {
     value["version"] = serde_json::Value::from(state_version());
 }
 
+/// jpeg 槽的包名从 `jpeg` 改成 `libjpeg-turbo`；槽、线和版本不变。
+///
+/// 旧 state 的 `deps.jpeg.package` 可能为空或 `jpeg`；`bindings.jpeg.package`
+/// 为空表示“默认提供者”，迁移后仍然为空。
+fn migrate_jpeg_package(value: &mut serde_json::Value) {
+    let migrate = |entry: &mut serde_json::Map<String, serde_json::Value>, empty: bool| {
+        let package = entry
+            .get("package")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if package == "jpeg" || (empty && package.is_empty()) {
+            entry.insert(
+                "package".into(),
+                serde_json::Value::String("libjpeg-turbo".into()),
+            );
+        }
+    };
+    if let Some(dep) = value
+        .get_mut("deps")
+        .and_then(|deps| deps.as_object_mut())
+        .and_then(|deps| deps.get_mut("jpeg"))
+        .and_then(|dep| dep.as_object_mut())
+    {
+        migrate(dep, true);
+    }
+    if let Some(entry) = value
+        .get_mut("bindings")
+        .and_then(|bindings| bindings.as_object_mut())
+        .and_then(|bindings| bindings.get_mut("jpeg"))
+        .and_then(|entry| entry.as_object_mut())
+    {
+        migrate(entry, false);
+    }
+}
+
 fn split_legacy_line(slot: &str, line: &str) -> (String, String) {
     match line.split_once('@') {
         Some((package, line)) if !package.is_empty() && !line.is_empty() => {
@@ -241,6 +276,7 @@ impl ProjectState {
         if version == 3 {
             migrate_v3(&mut value);
         }
+        migrate_jpeg_package(&mut value);
         let mut state: Self = serde_json::from_value(value)
             .with_context(|| format!("{} 不是合法的 state.json", path.display()))?;
         let legacy = if state.legacy_sapi.is_empty() {
@@ -1149,6 +1185,63 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["version"], 4);
         assert_eq!(value["deps"]["zlib"]["package"], "zlib-ng-compat");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn jpeg_package_is_migrated_to_libjpeg_turbo() {
+        let path =
+            std::env::temp_dir().join(format!("phprt-state-jpeg-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 4, "active": true, "product": "php", "series": "8.5",
+              "installed_version": "8.5.13",
+              "bindings": {
+                "jpeg": { "package": "jpeg", "line": "3.1" },
+                "libpng": { "line": "1.6" }
+              },
+              "components": {},
+              "deps": {
+                "jpeg": { "package": "jpeg", "line": "3.1", "version": "3.1.4.1", "features": [] },
+                "webp": { "package": "webp", "line": "1.6", "version": "1.6.0", "features": [] }
+              }
+            }"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.deps["jpeg"].package, "libjpeg-turbo");
+        assert_eq!(state.deps["jpeg"].line, "3.1");
+        assert_eq!(state.deps["jpeg"].version, "3.1.4.1");
+        assert_eq!(state.bindings["jpeg"].package, "libjpeg-turbo");
+        assert_eq!(state.bindings["jpeg"].line, "3.1");
+        assert_eq!(state.deps["webp"].package, "webp");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn empty_jpeg_package_is_migrated_but_empty_binding_stays_empty() {
+        let path = std::env::temp_dir().join(format!(
+            "phprt-state-jpeg-empty-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 4, "active": true, "product": "php", "series": "8.5",
+              "installed_version": "8.5.13",
+              "bindings": { "jpeg": { "line": "3.1" } },
+              "components": {},
+              "deps": {
+                "jpeg": { "line": "3.1", "version": "3.1.4.1", "features": [] }
+              }
+            }"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.deps["jpeg"].package, "libjpeg-turbo");
+        assert_eq!(state.bindings["jpeg"].package, "");
+        assert_eq!(state.bindings["jpeg"].line, "3.1");
         let _ = std::fs::remove_file(&path);
     }
 

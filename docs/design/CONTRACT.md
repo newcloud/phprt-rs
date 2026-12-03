@@ -137,7 +137,8 @@ PRODUCT_DEP_LINES = {
 }
 ```
 
-- 内层 key 必须是 `dep/*.star` 里的依赖名；允许的线必须存在于 catalog。
+- 内层 key 是依赖槽：同名 `dep/*.star`，或 provider 声明能填的槽（如 `jpeg`）。
+  允许的线取同名包的 catalog 线与 provider 的 `PROVIDES` 逻辑线的并集。
 - 只在选中该组件时参与约束，和 `PRODUCT_LINES` 一样进入依赖线交集；未选中时
   `deps` 里的依赖不要求已经绑定。
 
@@ -219,12 +220,13 @@ libxml = {}
   bundled 组件（如 `openssl`、`curl`、`libxml`）没有自己的版本线，不能写在顶层。
 - `features = ["名字", ...]`：默认启用的**产品 feature**；名字必须是当前产品 recipe
   `features` 的键。不写就是一个都不开，和组件默认集合无关。
-- `[deps]` 只写依赖库，key 必须是 `dep/*.star` 里的目标；值是该库在 catalog 里的线。
-  bundled 组件的同名库版本写在这里，例如 `openssl = "3.5"` 指 OpenSSL 库，不是 PHP 的
-  openssl 组件。
+- `[deps]` 只写依赖槽，key 必须是同名 `dep/*.star` 或 provider 声明能填的槽；值是该槽
+  在 catalog 里的线。bundled 组件的同名库版本写在这里，例如 `openssl = "3.5"` 指
+  OpenSSL 库，不是 PHP 的 openssl 组件。
 - `[deps]` 的值可以写成 `包@线`，用 provider 包填依赖槽：
-  `zlib = "zlib-ng-compat@2.3"`。等号左边是依赖槽；省略包名时用同名包/唯一候选。
-  provider 包本身不能写在 `[deps]` 的 key 上，也不能写在顶层组件表里。
+  `zlib = "zlib-ng-compat@2.3"`、`jpeg = "libjpeg-turbo@3.1"`。等号左边是依赖槽；
+  省略包名时用同名包/唯一候选。provider 包本身不能写在 `[deps]` 的 key 上，也不能
+  写在顶层组件表里。
 - 同一个名字不能同时出现在顶层和 `[deps]`。
 - `[component_presets]` 和 `[default_components]` 都是表，key 是组件名；
   `[default_components]` 必须放在文件最后。
@@ -349,6 +351,17 @@ TARGET = target
 - 包名 = recipe 文件名；`TARGET.name` 必须等于包名，槽名在解析时绑定。
 - `CATALOG` 写源码段名，默认等于包名；该段必须存在，且不能是产品段。一个源码段可以
   被多个包共用（native 包和 compat 包共享 `[zlib-ng]`），补丁只写一处。
+- 包名和源码段相同、只填别的槽时不用写 `CATALOG`：
+
+  ```python
+  # recipes/dep/libjpeg-turbo.star：源码段 [libjpeg-turbo]，槽 jpeg
+  PROVIDES = {
+      "3.1": {"jpeg": ["3.1"]},
+  }
+  ```
+
+  这类槽没有同名包和同名 catalog 段，只由 provider 填充；bundle `[deps]`、`--dep`
+  和 state 都按依赖槽处理。
 - `PROVIDES` 的 key 必须是 `CATALOG` 段里的线；value 是「依赖槽 -> 能填的逻辑线」，
   一个 provider 只填一个槽，因此每行内层必须恰好一个 key。
 - `ctx["self"]["line"]` 是包线，也是源码段的线（`2.3`）；state 的 `line` 是同一条，
@@ -724,7 +737,9 @@ TARGETS = {
     `LINES` 时线集合必须一致。
 14. `LINES` 的每条线对组件必须有非空 `product` 数组；产品可以省略 `product`。
 15. dep / tool recipe 不声明 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES`。
-16. `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 只用于 component，引用的系列和线都在 catalog 里。
+16. `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 只用于 component；引用的系列必须存在，
+    `PRODUCT_DEP_LINES` 的 key 必须是依赖槽，允许的线必须在该槽的可用线里
+    （同名包 catalog 线 ∪ provider 的 `PROVIDES`）。
 17. 既不是当前产品 bundled、也没有 catalog 记录的 component recipe 不加载。
 18. `[component_presets]` 自己不能写 `ref`；`[default_components]` 的 `ref` 必须是
     `"component_presets.<同名组件>"`，指向存在的 preset，且不能和本地 `features`/`deps`
