@@ -35,6 +35,10 @@ fn product_series() -> Vec<String> {
                 .expect("bundle 有文件名")
                 .to_string_lossy()
                 .into_owned();
+            // 产品默认层不是系列。
+            if series == "defaults" {
+                continue;
+            }
             out.push(format!("{name}@{series}"));
         }
     }

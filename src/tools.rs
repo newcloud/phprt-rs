@@ -298,7 +298,7 @@ impl Resolver<'_, '_> {
             anyhow::bail!("工具依赖成环（{}）", spec.name);
         }
         let name = &spec.name;
-        let recipes = self.recipes(name);
+        let recipes = self.recipes(name)?;
         // `goruntime` 只作用于 Go；其它工具保持“宿主优先”。
         let runtime = if name == "go" {
             self.opts.goruntime
@@ -390,7 +390,7 @@ impl Resolver<'_, '_> {
         Err(self.no_candidate(spec, &recipes))
     }
 
-    fn recipes(&self, name: &str) -> Vec<Target> {
+    fn recipes(&self, name: &str) -> Result<Vec<Target>> {
         let mut out: Vec<Target> = self
             .opts
             .reg
@@ -399,7 +399,24 @@ impl Resolver<'_, '_> {
             .cloned()
             .collect();
         out.sort_by(|a, b| version_cmp(&a.version, &b.version));
-        out
+        // 工具实际被解析使用时才检查 PLATFORM；不支持的版本先排除，
+        // 全部不支持时把第一个平台错误报出来。
+        let mut blocked = None;
+        out.retain(
+            |recipe| match recipe.check_platform(&self.opts.reg.platform) {
+                Ok(()) => true,
+                Err(err) => {
+                    blocked.get_or_insert(err);
+                    false
+                }
+            },
+        );
+        if out.is_empty()
+            && let Some(err) = blocked
+        {
+            return Err(err);
+        }
+        Ok(out)
     }
 
     /// 锁定版本：有记录且满足区间时取最高；记录不满足区间时报错。

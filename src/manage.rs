@@ -488,6 +488,8 @@ mod tests {
             series: String::new(),
             package: String::new(),
             catalog: String::new(),
+            platform: String::new(),
+            recipe: String::new(),
         }
     }
 

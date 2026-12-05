@@ -15,6 +15,7 @@ mod manage;
 mod marker;
 mod patch_check;
 mod plan;
+mod platform;
 mod recipe;
 mod render;
 mod sections;
@@ -31,8 +32,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 
-use crate::bundle::Bundle;
+use crate::bundle::{BundleLayers, validate_product_defaults};
 use crate::catalog::Catalog;
+use crate::platform::PlatformContext;
 use crate::recipe::{Kind, RawComponent, RecipeMeta, Registry, Selection, Strategy, Target};
 use crate::state::ProjectState;
 use phprt_ui::Mode;
@@ -624,6 +626,9 @@ fn run_body(
     recipes: &Path,
     allow_online: bool,
 ) -> Result<RunOutcome> {
+    // 最终执行环境的唯一平台上下文：Bundle 平台条件、Recipe 平台能力、
+    // 默认组件初始化都用这一份（原生读宿主发行版，OCI 容器内读容器发行版）。
+    let platform = PlatformContext::current()?;
     let parallel = effective_parallel(cli.parallel, config)?;
     // 构建子进程要注入的 GOPROXY；disable 时为 None。
     let goproxy = config.goproxy()?;
@@ -826,6 +831,8 @@ fn run_body(
                 available_products(&metas, &product_name)
             )
         })?;
+    // 产品 recipe 的 PLATFORM 加载后立即检查；组件 / 依赖留到最终依赖图。
+    recipe::check_recipe_platform(product_meta, &platform)?;
     let state_file = state::state_path(&cli.root, &product_name, &series);
     let mut project = ProjectState::load(&state_file)?;
     project.check(&product_name, &series)?;
@@ -862,12 +869,12 @@ fn run_body(
         update_cmd,
     )?;
 
-    let bundle_path = recipes
-        .join("bundles")
-        .join(&product_name)
-        .join(format!("{series}.toml"));
-    let bundle = Bundle::load(&bundle_path)?;
+    // 三层 Bundle：全局 defaults → 产品 defaults → 系列文件，按当前平台合并。
+    let layers = BundleLayers::load(recipes, &product_name, &series, &metas, &platform)?;
+    let bundle = layers.effective(&platform)?;
     bundle.check_product(&product_name)?;
+    // 产品 defaults 存在时，按全部已发现系列逐个合并并校验（§10）。
+    validate_product_defaults(recipes, &product_name, &metas, &catalog, &platform)?;
 
     let bundled = product_meta.bundled.clone();
 
@@ -1011,7 +1018,10 @@ fn run_body(
             lines: prelim_lines,
             versions: BTreeMap::new(),
         },
+        &platform,
     )?;
+    // 三层 Bundle 的默认依赖 Feature：plan 只在真正访问 dep 节点时消费。
+    let mut dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
 
     let mut ctx = bind::context(&product_name, &series, &version, &bindings);
     let mut reg = recipe::load_targets(
@@ -1024,6 +1034,7 @@ fn run_body(
         &bindings,
         &bundle.features,
         &ctx,
+        &platform,
     )?;
 
     // 产品输入（目前是 FrankenPHP 的 --php-path）：CLI > state；
@@ -1124,7 +1135,7 @@ fn run_body(
         project.apply_scheme(&mut reg, &names)?;
         let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
         let features = reg_features(&reg, &sel, &project);
-        let order = plan::resolve(&reg, &product_id, &sel, &features)?;
+        let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
         let desired: BTreeSet<String> = order.iter().map(|target| target.name.clone()).collect();
         let bundled_set: BTreeSet<String> = bundled.iter().cloned().collect();
         let pins = lock::effective_pins(&project, &desired, &bundled_set, &cli_pins, lock);
@@ -1142,7 +1153,7 @@ fn run_body(
         if changed {
             // 第二遍换线可能改变 recipe 求值结果，从而改变依赖闭包。这里只记录
             // 第一遍的求解输入，第二遍结束后再算一次做比较；不再重新生成 pins。
-            let inputs_before = plan::inputs(&reg, &sel, &features, &order)?;
+            let inputs_before = plan::inputs(&reg, &sel, &features, &dep_defaults, &order)?;
             bindings = bind::resolve(
                 &catalog,
                 &bundle,
@@ -1151,8 +1162,10 @@ fn run_body(
                 &series,
                 &selected,
                 &pins,
+                &platform,
             )?;
             ctx = bind::context(&product_name, &series, &version, &bindings);
+            dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
             reg = recipe::load_targets(
                 recipes,
                 &catalog,
@@ -1163,6 +1176,7 @@ fn run_body(
                 &bindings,
                 &bundle.features,
                 &ctx,
+                &platform,
             )?;
             preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
             cli_sel = match &scheme_list {
@@ -1179,8 +1193,20 @@ fn run_body(
             project.apply_scheme(&mut reg, &names)?;
             let sel_after = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
             let features_after = reg_features(&reg, &sel_after, &project);
-            let order_after = plan::resolve(&reg, &product_id, &sel_after, &features_after)?;
-            let inputs_after = plan::inputs(&reg, &sel_after, &features_after, &order_after)?;
+            let order_after = plan::resolve(
+                &reg,
+                &product_id,
+                &sel_after,
+                &features_after,
+                &dep_defaults,
+            )?;
+            let inputs_after = plan::inputs(
+                &reg,
+                &sel_after,
+                &features_after,
+                &dep_defaults,
+                &order_after,
+            )?;
             check_closure_change(&inputs_before, &inputs_after, lock)?;
         }
     }
@@ -1205,7 +1231,7 @@ fn run_body(
         project.apply_scheme(&mut reg, &names)?;
         let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
         let features = reg_features(&reg, &sel, &project);
-        let order = plan::resolve(&reg, &product_id, &sel, &features)?;
+        let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
         let will_build = match &cli.cmd {
             Cmd::Install { .. } => {
                 install_would_build(
@@ -1313,8 +1339,12 @@ fn run_body(
             project.apply_scheme(&mut reg, &names)?;
             let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
             let features = reg_features(&reg, &sel, &project);
-            let order = plan::resolve(&reg, &product_id, &sel, &features)?;
-            print!("{}", render::graph_text(&reg, &order, &sel, &features)?);
+            let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
+            let build_features = plan::with_dep_defaults(&reg, &order, &features, &dep_defaults)?;
+            print!(
+                "{}",
+                render::graph_text(&reg, &order, &sel, &build_features)?
+            );
         }
         Cmd::Plan { .. } => {
             let names = scheme_names(&project, &raw, None);
@@ -1329,7 +1359,7 @@ fn run_body(
                 &version,
                 goal.as_deref(),
             )?;
-            let order = plan::resolve(&reg, &root, &sel, &features)?;
+            let order = plan::resolve(&reg, &root, &sel, &features, &dep_defaults)?;
             let prepared = prepare_order(
                 &reg,
                 &sel,
@@ -1347,7 +1377,7 @@ fn run_body(
                 &prepared.order,
                 &cli.root.display().to_string(),
                 &sel,
-                &features,
+                &plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?,
                 &prepared,
             )?;
             if json {
@@ -1392,7 +1422,7 @@ fn run_body(
                 )
             };
             let command = command_prefix(cli);
-            let order = plan::resolve(&reg, &product_id, &sel, &features)?;
+            let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
             let resolution = marker::resolution_digest(&version, &order);
             let inputs = marker::inputs_digest(
                 &order,
@@ -1468,12 +1498,15 @@ fn run_body(
                 }
             }
 
+            // 默认 Feature 只进入本次构建，不写回 State（避免默认值变成 sticky）。
+            let build_features =
+                plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
             let sim = render::build(
                 &reg,
                 &prepared.order,
                 &cli.root.display().to_string(),
                 &sel,
-                &features,
+                &build_features,
                 &prepared,
             )?;
             print!("{}", render::to_text(&sim));
@@ -1498,7 +1531,7 @@ fn run_body(
                 &reg,
                 &prepared.order,
                 &sel,
-                &features,
+                &build_features,
                 &build::Options {
                     root: &cli.root,
                     recipes,
@@ -1545,7 +1578,7 @@ fn run_body(
                 let names = project.scheme_with(&[]);
                 project.apply_scheme(&mut reg, &names)?;
                 let features = reg_features(&reg, &sel, &project);
-                let order = plan::resolve(&reg, &product_id, &sel, &features)?;
+                let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
                 let desired: BTreeSet<String> = order.iter().map(|t| t.name.clone()).collect();
                 let bundled_set: BTreeSet<String> = bundled.iter().cloned().collect();
                 let is_dep = is_dep_kind(&metas);
@@ -1760,7 +1793,7 @@ fn run_body(
                 &resolved_inputs,
                 &is_dep_kind(&metas),
             );
-            let order = plan::resolve(&reg, &product_id, &sel, &features)?;
+            let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
 
             // 没有安装树时不代跑 install，只记方案。
             if matches!(site, marker::Site::Absent) {
@@ -1791,12 +1824,14 @@ fn run_body(
             if fetch_sources(&cli.root, &reg, &prepared.order, &download, config)? {
                 return Ok(RunOutcome::Done);
             }
+            let build_features =
+                plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
             let build_key = buildenv::signature_key(&project);
             build::run(
                 &reg,
                 &prepared.order,
                 &sel,
-                &features,
+                &build_features,
                 &build::Options {
                     root: &cli.root,
                     recipes,
@@ -1837,7 +1872,7 @@ fn run_body(
             let mut sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
             sel.per_component.remove(&name);
             let features = reg_features(&reg, &sel, &project);
-            let order = plan::resolve(&reg, &product_id, &sel, &features)?;
+            let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
             // remove 已经得到最终闭包：闭包外的显式线不再有语义意义。
             // 必须在生成 Scheme 之前收窄，marker 里的指纹/命令才和 state 一致。
             project.bindings.extend(pin_lines(&cli_pins));
@@ -1932,12 +1967,14 @@ fn run_body(
                     goruntime,
                 )?;
                 if !fetch_sources(&cli.root, &reg, &prepared.order, &download, config)? {
+                    let build_features =
+                        plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
                     let build_key = buildenv::signature_key(&project);
                     build::run(
                         &reg,
                         &prepared.order,
                         &sel,
-                        &features,
+                        &build_features,
                         &build::Options {
                             root: &cli.root,
                             recipes,
@@ -2811,6 +2848,7 @@ fn patch_items(
         };
         items.push(patch_check::Item {
             name: section.to_owned(),
+            package: target.package.clone(),
             line,
             installed,
             local: artifact.version.clone(),
@@ -3452,6 +3490,7 @@ mod tests {
         let items = patch_items(&order, &catalog, &project, "php", "8.5");
         let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
         assert_eq!(names, ["php", "zlib-ng"]);
+        assert_eq!(items[1].package, "zlib-ng-compat");
         assert_eq!(items[1].line, "2.3");
         assert_eq!(items[1].local, "2.3.3");
         // 已装版本取依赖记录，不拿同名 bundled 组件的产品补丁。

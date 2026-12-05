@@ -217,7 +217,7 @@ features = {
 | gd `--with-imagequant` | 调色板量化，PHP 8.6 起才有 | feature `imagequant` + `needs=["libimagequant"]`，默认关，requires php 8.6 |
 | gd `--with-uhdr` | UltraHDR，PHP 8.6 起才有 | feature `uhdr` + `needs=["libultrahdr"]`，默认关，requires php 8.6 |
 | gd `--with-external-gd` / `--with-xpm` / `--enable-gd-jis-conv` | 少用 | ignored |
-| libjpeg-turbo `WITH_SIMD` | 常用（性能） | dep feature `simd`，默认关；`requires.commands=["nasm"]` |
+| libjpeg-turbo `WITH_SIMD` | 常用（性能） | dep feature `simd`；全局默认在 x86_64 开启，`requires.commands=["nasm"]` |
 | libzip `ENABLE_OPENSSL` | 常用（读写 AES 加密的 zip） | dep feature `encryption` + `needs=["openssl"]`，默认开（`[component_presets].zip`） |
 | sqlite `--column-metadata` | 常用（PDO `getColumnMeta()` 要这些 API） | dep feature `column_metadata`，默认开（`[component_presets].sqlite3` / `.pdo_sqlite`） |
 | redis `--enable-redis-{igbinary,msgpack}` | 少用：要对应序列化扩展 | ignored，序列化用 redis 自带实现 |
@@ -239,28 +239,59 @@ features = {
 
 PNG 不是 feature：PHP 8.5 / 8.6 gd 强制依赖 libpng，`--enable-gd` 就带上。
 
-### 3.2 宿主机命令条件
+### 3.2 宿主机命令与平台条件
 
-feature 可以要求 PATH 里存在某个命令：
+feature 可以要求 PATH 里存在某个命令，或限制原生平台：
 
 ```python
 "simd": feature(
     configure = ["-DWITH_SIMD=ON", "-DREQUIRE_SIMD=ON"],
     disable = ["-DWITH_SIMD=OFF"],
-    requires = {"commands": ["nasm"]},
+    requires = {
+        "commands": ["nasm"],
+        "platform": 'cfg(target_arch = "x86_64")',
+    },
 )
 ```
 
-- 显式选择不满足时在构建前报错，并提示安装哪个命令。
-- bundle 默认不满足时提示并丢弃，不中断安装。
+- `requires.platform` 只允许 Target 键（`target_arch` / `target_os` / `target_family` /
+  `target_pointer_width` / `target_endian` / `unix` / `windows`）；发行版条件只用于 Bundle。
+- 显式选择不满足时在构建前报错，并提示缺的命令或当前平台。
+- bundle 默认不满足时的处理按来源：全局默认提示并丢弃；产品 / 系列默认直接报错。
 - `needs` 只用于 dep recipe，不能把 `nasm` 写进 `needs`。
+- dep 的 feature 只允许 `requires.commands` 和 `requires.platform`。
 
 ## 4. 要不要默认开启
 
-默认值只写在 `bundles/<产品>/<系列>.toml`，不写进 recipe：
+默认值只写在三层 Bundle，不写进 recipe：
 
+- `recipes/bundles/defaults.toml`：跨产品共享的依赖默认（`[deps]` / `[dep_features]`）。
+- `recipes/bundles/<产品>/defaults.toml`：该产品所有系列共享的默认。
+- `recipes/bundles/<产品>/<系列>.toml`：系列默认和覆盖。
 - `[default_components]`：默认安装哪些扩展；
 - `[component_presets]`：扩展被选中时默认开哪些 feature，不决定是否默认安装。
+
+当前全局默认：
+
+```toml
+# recipes/bundles/defaults.toml
+[deps]
+zlib = "zlib-ng-compat@2.3"
+jpeg = "libjpeg-turbo@3.1"
+
+[target.'cfg(target_arch = "x86_64")'.dep_features]
+libjpeg-turbo = ["simd"]
+```
+
+依赖默认 Feature 的索引方式不同，不能混用：
+
+- 全局 `[dep_features]`：key 是具体 dep 包名，例如 `libjpeg-turbo = ["simd"]`。
+- 产品 / 系列 `[dep_features]`：key 是依赖槽，例如 `jpeg = ["simd"]`；实际应用时
+  通过本次绑定映射到具体包（`jpeg` → `libjpeg-turbo`）。
+
+同一个 Feature 出现在多层时只应用一次，按 **CLI / State 显式选择 > 系列 > 产品 > 全局**
+决定来源。全局默认不可用只 warning 并跳过；产品 / 系列默认和用户显式选择不可用都报错。
+默认 Feature 只在对应依赖真正进入最终依赖图时检查和应用，不会引入新依赖。
 
 四条判据，从强到弱：
 
@@ -277,8 +308,8 @@ feature 可以要求 PATH 里存在某个命令：
 补充规则：
 
 - 默认开启后用户无法直接“只关这一个”时，必须先确认 `feature:[]` 能清空（当前行为）。
-- 条件 feature 用 `requires` 声明；默认集里写了一条在某个 产品系列不满足的条件，
-  命令会提示并丢弃，不会中断。
+- 条件 feature 用 `requires` 声明；默认集里写了一条在当前产品系列 / 平台不满足的条件，
+  全局默认提示并丢弃，产品 / 系列默认直接报错。
 - 一件事只有一种判据：不要因为“可能有人要”就默认开。
 
 ## 5. 常见错误

@@ -1259,6 +1259,8 @@ mod tests {
             series: String::new(),
             package: String::new(),
             catalog: String::new(),
+            platform: String::new(),
+            recipe: String::new(),
         }
     }
 
@@ -1403,7 +1405,14 @@ mod tests {
                 .unwrap();
         let sel = Selection::default();
         let features = BTreeMap::new();
-        let order = crate::plan::resolve(&reg, "product:php@8.5.12", &sel, &features).unwrap();
+        let order = crate::plan::resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &features,
+            &BTreeMap::new(),
+        )
+        .unwrap();
         let text = graph_text(&reg, &order, &sel, &features).unwrap();
 
         assert!(text.contains("component:openssl -> dep:openssl"));

@@ -10,6 +10,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::platform::OsEnvironment;
 use crate::tools;
 
 /// 支持的两个包管理器；镜像模式也用这两个名字。
@@ -73,13 +74,19 @@ pub struct Env {
 }
 
 impl Env {
-    /// 读 `recipes/images.toml` 的 `[package_maps.*]`，并识别本机发行版。
+    /// 读 `recipes/images.toml` 的 `[package_maps.*]`，并结合当前进程已有的
+    /// `OsEnvironment` 识别包管理器。
     ///
     /// 文件不存在时映射为空，行为等同“全部未映射”，不报错。
-    pub fn load(recipes: &Path) -> Result<Self> {
-        let (pm, os, id) = detect();
+    pub fn load(recipes: &Path, os: &OsEnvironment) -> Result<Self> {
+        let (pm, label, id) = detect(os);
         let maps = load_maps(&recipes.join("images.toml"))?;
-        Ok(Self { pm, os, id, maps })
+        Ok(Self {
+            pm,
+            os: label,
+            id,
+            maps,
+        })
     }
 
     /// 发行版家族：只分 `rpm` / `deb`，认不出时为空。
@@ -310,44 +317,30 @@ struct ImagesFile {
     package_maps: BTreeMap<String, BTreeMap<String, String>>,
 }
 
-/// 先读 `/etc/os-release`（没有就读 `/usr/lib/os-release`），得不出结论时看 PATH。
+/// 先按已有 `OsEnvironment` 识别包管理器，得不出结论时看 PATH。
 ///
 /// 返回（包管理器、显示名、发行版 ID）。
-fn detect() -> (Option<Pm>, String, String) {
-    let text = fs::read_to_string("/etc/os-release")
-        .or_else(|_| fs::read_to_string("/usr/lib/os-release"))
-        .ok();
-    let fields = text.as_deref().map(parse_os_release).unwrap_or_default();
-    let os = display_name(&fields);
-    let id = release_id(&fields);
-    if let Some(pm) = pm_from_release(&fields) {
-        return (Some(pm), os, id);
+fn detect(os: &OsEnvironment) -> (Option<Pm>, String, String) {
+    let label = display_name(os);
+    let id = os.id.clone().unwrap_or_default();
+    if let Some(pm) = pm_from_release(os) {
+        return (Some(pm), label, id);
     }
     if tools::on_path("apt-get") {
-        return (Some(Pm::Apt), os, id);
+        return (Some(Pm::Apt), label, id);
     }
     if tools::on_path("dnf") {
-        return (Some(Pm::Dnf), os, id);
+        return (Some(Pm::Dnf), label, id);
     }
-    (None, os, id)
+    (None, label, id)
 }
 
-/// `ID=fedora` -> `fedora`；没有 ID 时为空。
-fn release_id(fields: &BTreeMap<String, String>) -> String {
-    fields
-        .get("ID")
-        .map(|value| value.trim().to_lowercase())
-        .unwrap_or_default()
-}
-
-fn pm_from_release(fields: &BTreeMap<String, String>) -> Option<Pm> {
+fn pm_from_release(os: &OsEnvironment) -> Option<Pm> {
     let mut tokens: Vec<String> = Vec::new();
-    if let Some(id) = fields.get("ID") {
+    if let Some(id) = os.id.as_deref() {
         tokens.push(id.to_lowercase());
     }
-    if let Some(like) = fields.get("ID_LIKE") {
-        tokens.extend(like.split_whitespace().map(str::to_lowercase));
-    }
+    tokens.extend(os.id_like.iter().map(|token| token.to_lowercase()));
     for token in &tokens {
         if matches!(
             token.as_str(),
@@ -365,38 +358,13 @@ fn pm_from_release(fields: &BTreeMap<String, String>) -> Option<Pm> {
     None
 }
 
-pub(crate) fn parse_os_release(text: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = value.trim();
-        let value = value
-            .strip_prefix('"')
-            .and_then(|value| value.strip_suffix('"'))
-            .or_else(|| {
-                value
-                    .strip_prefix('\'')
-                    .and_then(|value| value.strip_suffix('\''))
-            })
-            .unwrap_or(value);
-        out.insert(key.trim().to_owned(), value.to_owned());
-    }
-    out
-}
-
-fn display_name(fields: &BTreeMap<String, String>) -> String {
-    let name = fields
-        .get("NAME")
-        .or_else(|| fields.get("ID"))
-        .cloned()
+fn display_name(os: &OsEnvironment) -> String {
+    let name = os
+        .name
+        .clone()
+        .or_else(|| os.id.clone())
         .unwrap_or_default();
-    match fields.get("VERSION_ID") {
+    match os.version_id.as_deref() {
         Some(version) if !name.is_empty() => format!("{name} {version}"),
         _ => name,
     }
@@ -437,28 +405,31 @@ mod tests {
 
     #[test]
     fn release_picks_the_package_manager() {
-        let debian = parse_os_release("ID=ubuntu\nID_LIKE=debian\n");
+        let debian: OsEnvironment =
+            crate::platform::OsRelease::parse("ID=ubuntu\nID_LIKE=debian\n").into();
         assert_eq!(pm_from_release(&debian), Some(Pm::Apt));
-        assert_eq!(release_id(&debian), "ubuntu");
+        assert_eq!(debian.id.as_deref(), Some("ubuntu"));
 
-        let fedora = parse_os_release("ID=fedora\n");
+        let fedora: OsEnvironment = crate::platform::OsRelease::parse("ID=fedora\n").into();
         assert_eq!(pm_from_release(&fedora), Some(Pm::Dnf));
 
-        let rhel = parse_os_release("ID=\"rocky\"\nID_LIKE=\"rhel centos\"\n");
+        let rhel: OsEnvironment =
+            crate::platform::OsRelease::parse("ID=\"rocky\"\nID_LIKE=\"rhel centos\"\n").into();
         assert_eq!(pm_from_release(&rhel), Some(Pm::Dnf));
 
-        let unknown = parse_os_release("ID=arch\n");
+        let unknown: OsEnvironment = crate::platform::OsRelease::parse("ID=arch\n").into();
         assert_eq!(pm_from_release(&unknown), None);
     }
 
     #[test]
     fn release_values_are_unquoted_and_displayed_as_name_plus_version() {
-        let fields = parse_os_release(
+        let os: OsEnvironment = crate::platform::OsRelease::parse(
             "NAME=\"Fedora Linux\"\nVERSION_ID=\"43\"\nPRETTY_NAME=\"Fedora Linux 43 (Workstation)\"\n",
-        );
-        assert_eq!(fields["NAME"], "Fedora Linux");
-        assert_eq!(display_name(&fields), "Fedora Linux 43");
-        assert_eq!(release_id(&fields), "");
+        )
+        .into();
+        assert_eq!(os.name.as_deref(), Some("Fedora Linux"));
+        assert_eq!(display_name(&os), "Fedora Linux 43");
+        assert_eq!(os.id, None);
     }
 
     #[test]

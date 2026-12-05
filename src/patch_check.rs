@@ -23,8 +23,10 @@ pub enum Kind {
 /// 本次闭包里需要检查的一条主线。
 #[derive(Debug, Clone)]
 pub struct Item {
-    /// catalog 段名：提示、上游检查和写回都用它（provider 不是包名或槽名）。
+    /// catalog 段名：上游检查和写回都用它（provider 不是包名或槽名）。
     pub name: String,
+    /// 实际构建包名；为空或与 catalog 段同名时显示不重复。
+    pub package: String,
     pub line: String,
     pub installed: String,
     pub local: String,
@@ -150,9 +152,9 @@ fn print_list(request: &Request<'_>) {
                 .iter()
                 .map(|item| {
                     let first = if item.installed.is_empty() {
-                        format!("{} {}", item.name, item.line)
+                        item_label(item, &item.line)
                     } else {
-                        format!("{} {}", item.name, item.installed)
+                        item_label(item, &item.installed)
                     };
                     let mut status = format!("本地 {}", item.local);
                     if !item.installed.is_empty() {
@@ -179,7 +181,7 @@ fn print_list(request: &Request<'_>) {
                 .items
                 .iter()
                 .map(|item| {
-                    let first = format!("{} {}", item.name, item.line);
+                    let first = item_label(item, &item.line);
                     let status = if item.installed.is_empty() {
                         format!("本地 {}", item.local)
                     } else if item.installed == item.local {
@@ -199,6 +201,15 @@ fn print_list(request: &Request<'_>) {
     println!();
     println!("只查上面这些主线；有新补丁会下载源码包计算 sha256，写回 recipes/catalog.toml。");
     println!();
+}
+
+/// 清单里的显示名：provider 同时显示包名和 catalog 段名。
+fn item_label(item: &Item, version: &str) -> String {
+    if item.package.is_empty() || item.package == item.name {
+        format!("{} {}", item.name, version)
+    } else {
+        format!("{} ({}) {}", item.package, item.name, version)
+    }
 }
 
 fn header(request: &Request<'_>) -> String {
@@ -221,5 +232,36 @@ pub fn backup_dir(root: &Path) -> PathBuf {
     match crate::layout::backup_dir_name() {
         Some(name) => crate::layout::resolve(root, name),
         None => crate::layout::internal_dir(root).join("backup"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(name: &str, package: &str, line: &str) -> Item {
+        Item {
+            name: name.into(),
+            package: package.into(),
+            line: line.into(),
+            installed: String::new(),
+            local: String::new(),
+        }
+    }
+
+    #[test]
+    fn provider_is_shown_as_package_and_catalog_section() {
+        assert_eq!(
+            item_label(&item("zlib-ng", "zlib-ng-compat", "2.3"), "2.3"),
+            "zlib-ng-compat (zlib-ng) 2.3"
+        );
+        assert_eq!(
+            item_label(&item("libjpeg-turbo", "libjpeg-turbo", "3.1"), "3.1"),
+            "libjpeg-turbo 3.1"
+        );
+        assert_eq!(
+            item_label(&item("openssl", "", "3.5"), "3.5"),
+            "openssl 3.5"
+        );
     }
 }

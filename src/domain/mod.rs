@@ -189,6 +189,18 @@ pub fn effective_thread_safety(
     Ok(value)
 }
 
+/// 允许出现在 Bundle `[target...]` 覆盖里的 domain 段字段（`<段>.default`）。
+///
+/// 白名单由各 domain 模块声明；`bundle.rs` 解析 target 表时按产品查这张表，
+/// 没有 domain 段的产品返回空（target 里不允许任何段字段）。
+pub fn target_section_fields(product: &str) -> &'static [&'static str] {
+    match product {
+        "php" => php::TARGET_SECTION_FIELDS,
+        "nginx" => nginx::TARGET_SECTION_FIELDS,
+        _ => &[],
+    }
+}
+
 /// 按产品名选择领域层实现。
 pub fn for_product(product: &Target) -> Result<Domain<'_>> {
     match product.name.as_str() {

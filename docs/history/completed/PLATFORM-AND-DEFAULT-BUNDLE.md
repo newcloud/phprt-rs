@@ -1,6 +1,13 @@
 # phprt 全局 Bundle、产品默认 Bundle 与平台上下文方案 v6
 
-状态：方案，未实现。本方案只定义配置结构、平台事实、合并规则和代码改造范围；不在本次扩展 SPEC DSL、State sticky、`scheme` 导出或交叉编译能力。v6 在 v5 基础上补齐代码匹配点、实施顺序与风险处理，并统一风险建议与核心设计的约束。项目使用当前最新稳定 Rust 工具链，不为 cargo-platform 设置最低 Rust 版本约束。
+状态：已完成（2026-12-04，未提交）。仅作历史；现行行为见
+[CONTRACT.md](../../design/CONTRACT.md) §1 / §3、[FEATURES.md](../../design/FEATURES.md)
+§3.2 / §4、[DESIGN.md](../../design/DESIGN.md) §3 / §6、[PRODUCT.md](../../design/PRODUCT.md)
+§4.5、[RECIPES.md](../../manual/RECIPES.md) §1–§2、[USER.md](../../manual/USER.md) §3.5
+和 [OCI.md](../../manual/OCI.md) §6 / §9。代码与本文冲突时以代码实际行为为准。
+
+> 后续调整：全局层路径统一为 `recipes/bundles/defaults.toml`，三层配置都放在
+> `bundles/` 下；本文其余部分保留落地时的 `recipes/defaults.toml` 写法作为历史记录。
 
 本方案基于当前 `newcloud/phprt-rs` 的 `main` 分支调整。当前代码已有产品系列 Bundle（`src/bundle.rs`）、宿主发行版读取（`src/host_commands.rs`）、OCI 命令转发（`src/buildenv.rs`），以及镜像家族配置（`recipes/images.toml`、`src/image_family.rs`）。本方案新增统一的平台上下文和三层 Bundle，同时明确镜像家族配置与平台条件的关系。
 

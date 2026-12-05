@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::bundle::Bundle;
 use crate::layout;
-use crate::recipe::{Kind, Registry, Target, feature_available};
+use crate::recipe::{FeatureAvailability, Kind, Registry, Target, feature_available};
 
 /// 一个上游选项在当前 recipe 里的处置。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +62,8 @@ pub struct FeatureRow {
     pub preset_on: bool,
     /// 当前产品系列 / 依赖线是否满足 requires。
     pub available: bool,
+    /// 不可用原因；`available` 为 true 时为空。
+    pub unavailable: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -186,7 +188,14 @@ pub fn run(reg: &Registry, opts: &Options<'_>) -> Result<Report> {
                     .preset_features(&target.name)
                     .map(|features| features.contains(name))
                     .unwrap_or(false),
-                available: feature_available(reg, target, name).is_ok(),
+                available: feature_available(reg, target, name)
+                    .map(|availability| availability == FeatureAvailability::Available)
+                    .unwrap_or(false),
+                unavailable: match feature_available(reg, target, name) {
+                    Ok(FeatureAvailability::Unavailable { reason }) => reason,
+                    Err(err) => err.to_string(),
+                    Ok(FeatureAvailability::Available) => String::new(),
+                },
             });
         }
 
@@ -414,6 +423,9 @@ fn describe_requires(def: &crate::recipe::Feature) -> String {
     for command in &def.requires.commands {
         parts.push(format!("命令 {command}"));
     }
+    if let Some(platform) = &def.requires.platform {
+        parts.push(format!("平台 {platform}"));
+    }
     parts.join("，")
 }
 
@@ -470,13 +482,17 @@ pub fn text(report: &Report) -> String {
         }
         for feature in &component.features {
             let status = if !feature.available {
-                "不可用"
+                if feature.unavailable.is_empty() {
+                    "不可用".to_owned()
+                } else {
+                    format!("不可用（{}）", feature.unavailable)
+                }
             } else if feature.default_on {
-                "默认开"
+                "默认开".to_owned()
             } else if feature.preset_on {
-                "预设开"
+                "预设开".to_owned()
             } else {
-                "未默认"
+                "未默认".to_owned()
             };
             let flags = if feature.flags.is_empty() {
                 String::new()
@@ -601,6 +617,8 @@ mod tests {
             series: String::new(),
             package: String::new(),
             catalog: String::new(),
+            platform: String::new(),
+            recipe: String::new(),
         }
     }
 

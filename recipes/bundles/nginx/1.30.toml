@@ -1,23 +1,2 @@
-# nginx 1.30 的默认版本线；默认不装第三方模块。
+# nginx 1.30 系列；公共默认值见 ../defaults.toml。
 product = "nginx"
-lua-nginx-module = "0.10"
-# 默认把 libxcrypt 静态链进 nginx；去掉这一项就回退到镜像自带的系统 libcrypt。
-features = ["xcrypt"]
-
-# 默认编译的模块；由 --modules 覆盖。
-[modules]
-default = ["http_ssl", "http_v2", "http_stub_status"]
-
-[deps]
-openssl = "3.5"
-pcre2 = "10.49"
-zlib = "zlib-ng-compat@2.3"
-libxcrypt = "4.5"
-luajit = "2.1"
-brotli = "1.2"
-
-[component_presets]
-lua-nginx-module = {}
-ngx-brotli = {}
-
-[default_components]

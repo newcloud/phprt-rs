@@ -5,6 +5,7 @@ resolver = "3"
 [workspace.dependencies]
 anyhow = "1.0.104"
 bzip2 = "0.6"
+cargo-platform = "0.3.3"
 clap = { version = "4.6.7", features = ["derive"] }
 ctrlc = "3"
 filetime = "0.2"
@@ -43,6 +44,7 @@ edition = "2024"
 
 [dependencies]
 anyhow.workspace = true
+cargo-platform.workspace = true
 clap.workspace = true
 phprt-build.workspace = true
 phprt-buildimages.workspace = true

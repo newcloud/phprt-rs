@@ -2,7 +2,61 @@ use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, anyhow, bail};
 
-use crate::recipe::{Kind, Registry, Selection, Strategy, Target};
+use crate::bind::{BundleLayer, DepFeatureDefault};
+use crate::recipe::{
+    FeatureAvailability, Kind, Registry, Selection, Strategy, Target, feature_available,
+};
+
+/// `bind::resolve_dep_feature_defaults` 的结果：具体包名 -> Feature -> 来源。
+///
+/// 和 `features`（依赖槽 -> Feature）的 key 语义不同，不能合并。
+pub type DepFeatureDefaults = BTreeMap<String, BTreeMap<String, DepFeatureDefault>>;
+
+/// 默认 Feature 按来源决定不可用策略：全局只提示并跳过，产品 / 系列直接报错。
+///
+/// 配置错误（recipe 引用不存在的依赖等）始终报错。提示按内容去重：
+/// 同一条命令会多次求解闭包，不能刷屏。
+fn apply_default_feature(
+    reg: &Registry,
+    target: &Target,
+    name: &str,
+    def: &DepFeatureDefault,
+) -> Result<bool> {
+    let file = def.source_file.display();
+    let missing = || format!("{} 没有 feature {name}；该默认来自 {file}", target.id());
+    let unavailable = |reason: String| format!("{reason}；该默认来自 {file}");
+
+    if !target.features.contains_key(name) {
+        return match def.source {
+            BundleLayer::Global => {
+                warn_once(missing());
+                Ok(false)
+            }
+            _ => bail!(missing()),
+        };
+    }
+    match feature_available(reg, target, name)? {
+        FeatureAvailability::Available => Ok(true),
+        FeatureAvailability::Unavailable { reason } => match def.source {
+            BundleLayer::Global => {
+                warn_once(unavailable(reason));
+                Ok(false)
+            }
+            _ => bail!(unavailable(reason)),
+        },
+    }
+}
+
+/// 同一条提示在一次进程里只打一次。
+fn warn_once(text: String) {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<std::collections::BTreeSet<String>>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|err| err.into_inner());
+    let seen = seen.get_or_insert_with(Default::default);
+    if seen.insert(text.clone()) {
+        eprintln!("注意: {text}");
+    }
+}
 
 fn strategy(reg: &Registry, component: &Target, sel: &Selection) -> Result<Strategy> {
     let mode = sel.mode_of(component);
@@ -32,6 +86,7 @@ fn children(
     t: &Target,
     sel: &Selection,
     features: &BTreeMap<String, Vec<String>>,
+    dep_defaults: &DepFeatureDefaults,
 ) -> Result<Vec<String>> {
     let mut out = Vec::new();
     match t.kind {
@@ -39,12 +94,29 @@ fn children(
             for need in &t.needs {
                 out.push(dep_child(reg, t, need, "needs")?);
             }
-            if let Some(enabled) = features.get(&t.name) {
-                for name in enabled {
-                    if let Some(f) = t.features.get(name) {
-                        for need in &f.needs {
-                            out.push(dep_child(reg, t, need, &format!("feature {name}"))?);
-                        }
+            let mut enabled: Vec<String> = features.get(&t.name).cloned().unwrap_or_default();
+            // Bundle 默认 Feature 只在真正访问这个 dep 节点时消费；
+            // 没进最终依赖闭包的包不检查、不提示。
+            let package = if t.package.is_empty() {
+                t.name.as_str()
+            } else {
+                t.package.as_str()
+            };
+            if let Some(defaults) = dep_defaults.get(package) {
+                for def in defaults.values() {
+                    let name = &def.feature;
+                    if enabled.iter().any(|item| item == name) {
+                        continue; // 用户已明确选择，来源优先级更高，且已检查过。
+                    }
+                    if apply_default_feature(reg, t, name, def)? {
+                        enabled.push(name.clone());
+                    }
+                }
+            }
+            for name in &enabled {
+                if let Some(f) = t.features.get(name) {
+                    for need in &f.needs {
+                        out.push(dep_child(reg, t, need, &format!("feature {name}"))?);
                     }
                 }
             }
@@ -87,6 +159,7 @@ fn visit<'a>(
     reg: &'a Registry,
     sel: &Selection,
     features: &BTreeMap<String, Vec<String>>,
+    dep_defaults: &DepFeatureDefaults,
     id: &str,
     state: &mut HashMap<String, u8>,
     stack: &mut Vec<String>,
@@ -106,8 +179,8 @@ fn visit<'a>(
     let target = reg.get(id).ok_or_else(|| anyhow!("未知目标 {id}"))?;
     state.insert(id.to_owned(), 1);
     stack.push(id.to_owned());
-    for child in children(reg, target, sel, features)? {
-        visit(reg, sel, features, &child, state, stack, out)?;
+    for child in children(reg, target, sel, features, dep_defaults)? {
+        visit(reg, sel, features, dep_defaults, &child, state, stack, out)?;
     }
     stack.pop();
     state.insert(id.to_owned(), 2);
@@ -124,12 +197,22 @@ pub fn resolve<'a>(
     root: &str,
     sel: &Selection,
     features: &BTreeMap<String, Vec<String>>,
+    dep_defaults: &DepFeatureDefaults,
 ) -> Result<Vec<&'a Target>> {
     let id = reg.resolve_name(root)?;
     let mut out = Vec::new();
     let mut state = HashMap::new();
     let mut stack = Vec::new();
-    visit(reg, sel, features, &id, &mut state, &mut stack, &mut out)?;
+    visit(
+        reg,
+        sel,
+        features,
+        dep_defaults,
+        &id,
+        &mut state,
+        &mut stack,
+        &mut out,
+    )?;
 
     let root_target = reg.get(&id).ok_or_else(|| anyhow!("未知目标 {id}"))?;
     if root_target.kind == Kind::Product {
@@ -140,6 +223,7 @@ pub fn resolve<'a>(
                     reg,
                     sel,
                     features,
+                    dep_defaults,
                     &format!("component:{name}"),
                     &mut state,
                     &mut stack,
@@ -147,6 +231,11 @@ pub fn resolve<'a>(
                 )?;
             }
         }
+    }
+    // 平台检查放在最终依赖图形成之后：只检查真正进入依赖闭包的节点，
+    // 预加载的 recipe（未被选中的组件、catalog 里的其他工具版本）不触发错误。
+    for target in &out {
+        target.check_platform(&reg.platform)?;
     }
     // dep_configure 不参与遍历；激活组件声明了哪条依赖集成，就要求那条依赖已绑定。
     for target in &out {
@@ -175,11 +264,12 @@ pub fn inputs(
     reg: &Registry,
     sel: &Selection,
     features: &BTreeMap<String, Vec<String>>,
+    dep_defaults: &DepFeatureDefaults,
     order: &[&Target],
 ) -> Result<BTreeMap<String, NodeInputs>> {
     let mut out = BTreeMap::new();
     for target in order {
-        let mut children = children(reg, target, sel, features)?;
+        let mut children = children(reg, target, sel, features, dep_defaults)?;
         children.sort();
         out.insert(
             target.id(),
@@ -191,6 +281,47 @@ pub fn inputs(
                 children,
             },
         );
+    }
+    Ok(out)
+}
+
+/// 按最终依赖图把 Bundle 默认 Feature 并入构建用的 Feature 表。
+///
+/// `plan::resolve` 只负责在遍历依赖时消费默认 Feature（决定是否需要继续拉
+/// `needs`）；渲染和构建还要拿到同一份 Feature 集合，才能生成对应的 configure
+/// 参数。这里只处理已经进入 `order` 的依赖，不会因为某个包被绑定就应用默认值。
+/// 返回新的表，不写回 State：Bundle 默认值每次求解重新计算，删掉默认后不会
+/// 因为历史 state 继续生效。
+pub fn with_dep_defaults(
+    reg: &Registry,
+    order: &[&Target],
+    features: &BTreeMap<String, Vec<String>>,
+    dep_defaults: &DepFeatureDefaults,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut out = features.clone();
+    for target in order {
+        if target.kind != Kind::Dep {
+            continue;
+        }
+        let package = if target.package.is_empty() {
+            target.name.as_str()
+        } else {
+            target.package.as_str()
+        };
+        let Some(defaults) = dep_defaults.get(package) else {
+            continue;
+        };
+        let enabled = out.entry(target.name.clone()).or_default();
+        for def in defaults.values() {
+            if enabled.iter().any(|item| item == &def.feature) {
+                continue;
+            }
+            if apply_default_feature(reg, target, &def.feature, def)? {
+                enabled.push(def.feature.clone());
+            }
+        }
+        enabled.sort();
+        enabled.dedup();
     }
     Ok(out)
 }
@@ -335,6 +466,8 @@ mod tests {
             series: String::new(),
             package: String::new(),
             catalog: String::new(),
+            platform: String::new(),
+            recipe: String::new(),
         }
     }
 
@@ -385,7 +518,14 @@ mod tests {
         let reg = fixture();
         let sel = Selection::parse(&reg, &[]).unwrap();
         let features = sel.features(&reg);
-        let order = ids(&resolve(&reg, "product:php@8.5.12", &sel, &features).unwrap());
+        let order = ids(&resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &features,
+            &BTreeMap::new(),
+        )
+        .unwrap());
         assert!(pos(&order, "component:openssl") < pos(&order, "product:php@8.5.12"));
         assert!(pos(&order, "component:curl") < pos(&order, "product:php@8.5.12"));
         assert!(pos(&order, "product:php@8.5.12") < pos(&order, "component:swoole"));
@@ -397,7 +537,14 @@ mod tests {
         let reg = fixture();
         let sel = selection(&reg, &["openssl", "curl=mode:shared", "swoole=mode:shared"]);
         let features = sel.features(&reg);
-        let order = ids(&resolve(&reg, "product:php@8.5.12", &sel, &features).unwrap());
+        let order = ids(&resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &features,
+            &BTreeMap::new(),
+        )
+        .unwrap());
         assert!(pos(&order, "component:openssl") < pos(&order, "product:php@8.5.12"));
         assert!(pos(&order, "product:php@8.5.12") < pos(&order, "component:curl"));
         assert!(pos(&order, "product:php@8.5.12") < pos(&order, "component:swoole"));
@@ -426,7 +573,14 @@ mod tests {
         let features = sel.features(&reg);
         assert_eq!(features["libcurl"], vec!["nghttp2", "ssl"]);
 
-        let order = ids(&resolve(&reg, "product:php@8.5.12", &sel, &features).unwrap());
+        let order = ids(&resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &features,
+            &BTreeMap::new(),
+        )
+        .unwrap());
         assert!(pos(&order, "dep:nghttp2") < pos(&order, "dep:libcurl"));
         assert!(pos(&order, "dep:libcurl") < pos(&order, "component:curl"));
         assert!(pos(&order, "dep:libcurl") < pos(&order, "component:swoole"));
@@ -463,11 +617,25 @@ mod tests {
 
         let sel = selection(&reg, &["swoole=feature:[cares]"]);
         let features = sel.features(&reg);
-        let order = ids(&resolve(&reg, "product:php@8.5.12", &sel, &features).unwrap());
+        let order = ids(&resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &features,
+            &BTreeMap::new(),
+        )
+        .unwrap());
         assert!(pos(&order, "dep:c-ares") < pos(&order, "component:swoole"));
 
         let sel = selection(&reg, &["swoole=mode:shared"]);
-        let order = ids(&resolve(&reg, "product:php@8.5.12", &sel, &BTreeMap::new()).unwrap());
+        let order = ids(&resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap());
         assert!(!order.contains(&"dep:c-ares".to_owned()));
     }
 
@@ -490,7 +658,7 @@ mod tests {
         let reg =
             Registry::from_targets(vec![dep("a", &["b"]), dep("b", &["a"]), product(&[])]).unwrap();
         let sel = Selection::default();
-        let err = resolve(&reg, "dep:a", &sel, &BTreeMap::new())
+        let err = resolve(&reg, "dep:a", &sel, &BTreeMap::new(), &BTreeMap::new())
             .unwrap_err()
             .to_string();
         assert!(err.contains("依赖成环"), "{err}");
@@ -502,7 +670,16 @@ mod tests {
         // 未选中的内置组件只加载声明；它的 needs 不要求依赖已绑定。
         let reg = Registry::from_targets(vec![bundled("curl", &["nope"]), product(&[])]).unwrap();
         let sel = Selection::default();
-        assert!(resolve(&reg, "product:php@8.5.12", &sel, &BTreeMap::new()).is_ok());
+        assert!(
+            resolve(
+                &reg,
+                "product:php@8.5.12",
+                &sel,
+                &BTreeMap::new(),
+                &BTreeMap::new()
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -510,9 +687,15 @@ mod tests {
         let reg =
             Registry::from_targets(vec![bundled("curl", &["nope"]), product(&["curl"])]).unwrap();
         let sel = Selection::default();
-        let err = resolve(&reg, "product:php@8.5.12", &sel, &BTreeMap::new())
-            .unwrap_err()
-            .to_string();
+        let err = resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("component:curl"), "{err}");
         assert!(err.contains("dep:nope"), "{err}");
         assert!(err.contains("指向不存在的依赖"), "{err}");
@@ -528,9 +711,15 @@ mod tests {
             std::collections::BTreeSet::from(["7.88".into(), "8.23".into()]),
         );
         let sel = Selection::default();
-        let err = resolve(&reg, "product:php@8.5.12", &sel, &BTreeMap::new())
-            .unwrap_err()
-            .to_string();
+        let err = resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("--dep libcurl=<线>"), "{err}");
         assert!(err.contains("7.88, 8.23"), "{err}");
     }
@@ -545,9 +734,15 @@ mod tests {
             std::collections::BTreeSet::from(["7.88".into(), "8.23".into()]),
         );
         let sel = Selection::default();
-        let err = resolve(&reg, "product:php@8.5.12", &sel, &BTreeMap::new())
-            .unwrap_err()
-            .to_string();
+        let err = resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("dep_configure"), "{err}");
         assert!(err.contains("--dep libcurl=<线>"), "{err}");
     }
@@ -560,16 +755,31 @@ mod tests {
 
         let sel = selection(&reg, &["swoole=feature:[cares]"]);
         let features = sel.features(&reg);
-        let err = resolve(&reg, "product:php@8.5.12", &sel, &features)
-            .unwrap_err()
-            .to_string();
+        let err = resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &features,
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("feature cares"), "{err}");
         assert!(err.contains("dep:c-ares"), "{err}");
 
         // 不启用该 feature 时不做检查。
         let sel = selection(&reg, &["swoole"]);
         let features = sel.features(&reg);
-        assert!(resolve(&reg, "product:php@8.5.12", &sel, &features).is_ok());
+        assert!(
+            resolve(
+                &reg,
+                "product:php@8.5.12",
+                &sel,
+                &features,
+                &BTreeMap::new()
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -581,11 +791,261 @@ mod tests {
         ])
         .unwrap();
         let sel = Selection::default();
-        let err = resolve(&reg, "openssl", &sel, &BTreeMap::new())
+        let err = resolve(&reg, "openssl", &sel, &BTreeMap::new(), &BTreeMap::new())
             .unwrap_err()
             .to_string();
         assert!(err.contains("有歧义"), "{err}");
-        assert!(resolve(&reg, "dep:openssl", &sel, &BTreeMap::new()).is_ok());
-        assert!(resolve(&reg, "product:php@8.5.12", &sel, &BTreeMap::new()).is_ok());
+        assert!(
+            resolve(
+                &reg,
+                "dep:openssl",
+                &sel,
+                &BTreeMap::new(),
+                &BTreeMap::new()
+            )
+            .is_ok()
+        );
+        assert!(
+            resolve(
+                &reg,
+                "product:php@8.5.12",
+                &sel,
+                &BTreeMap::new(),
+                &BTreeMap::new()
+            )
+            .is_ok()
+        );
+    }
+
+    /// 造一个「当前环境不可用」的 feature：宿主没有这条命令（§14.3）。
+    fn unavailable_quantum(reg: &mut Registry) {
+        reg.targets.insert("dep:c-ares".into(), dep("c-ares", &[]));
+        reg.targets.get_mut("dep:openssl").unwrap().features.insert(
+            "quantum".into(),
+            Feature {
+                needs: vec!["c-ares".into()],
+                requires: crate::recipe::Requires {
+                    commands: vec!["definitely-not-a-phprt-command".into()],
+                    ..Default::default()
+                },
+                ..feature(&[])
+            },
+        );
+    }
+
+    fn one_default(
+        package: &str,
+        feature: &str,
+        source: BundleLayer,
+        file: &str,
+    ) -> DepFeatureDefaults {
+        BTreeMap::from([(
+            package.to_owned(),
+            BTreeMap::from([(
+                feature.to_owned(),
+                DepFeatureDefault {
+                    feature: feature.to_owned(),
+                    source,
+                    source_file: file.into(),
+                },
+            )]),
+        )])
+    }
+
+    /// 全局默认不可用：warning 并跳过，不把它的 needs 拉进闭包。
+    #[test]
+    fn global_default_feature_unavailable_warns_and_is_skipped() {
+        let mut reg = fixture();
+        unavailable_quantum(&mut reg);
+        let sel = Selection::default();
+        let defaults = one_default("openssl", "quantum", BundleLayer::Global, "global.toml");
+        let order = ids(&resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &defaults,
+        )
+        .unwrap());
+        assert!(
+            !order.contains(&"dep:c-ares".to_owned()),
+            "全局不可用默认必须跳过，不引入依赖: {order:?}"
+        );
+    }
+
+    /// 产品 / 系列默认不可用：error，并指出声明文件。
+    #[test]
+    fn product_and_series_default_feature_unavailable_are_errors() {
+        for (source, file) in [
+            (BundleLayer::Product, "bundles/php/defaults.toml"),
+            (BundleLayer::Series, "bundles/php/8.5.toml"),
+        ] {
+            let mut reg = fixture();
+            unavailable_quantum(&mut reg);
+            let sel = Selection::default();
+            let defaults = one_default("openssl", "quantum", source, file);
+            let err = resolve(
+                &reg,
+                "product:php@8.5.12",
+                &sel,
+                &BTreeMap::new(),
+                &defaults,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("definitely-not-a-phprt-command"), "{err}");
+            assert!(err.contains(file), "{err}");
+        }
+    }
+
+    /// 同一 Feature 同时来自全局和产品：经 `resolve_dep_feature_defaults` 合并后，
+    /// 按产品层处理（error），而不是按全局层 warning。
+    #[test]
+    fn stronger_source_decides_the_unavailable_policy() {
+        let mut reg = fixture();
+        unavailable_quantum(&mut reg);
+        let mut bundle = crate::bundle::Bundle::default();
+        let mk = |source: BundleLayer, file: &str| DepFeatureDefault {
+            feature: "quantum".into(),
+            source,
+            source_file: file.into(),
+        };
+        bundle.global_dep_features.insert(
+            "openssl".into(),
+            BTreeMap::from([("quantum".into(), mk(BundleLayer::Global, "global.toml"))]),
+        );
+        bundle.product_dep_features.insert(
+            "openssl".into(),
+            BTreeMap::from([(
+                "quantum".into(),
+                mk(BundleLayer::Product, "bundles/php/defaults.toml"),
+            )]),
+        );
+        let mut bindings = crate::bind::Bindings::default();
+        bindings.lines.insert(
+            "openssl".into(),
+            crate::bind::BoundLine {
+                package: "openssl".into(),
+                line: "3.5".into(),
+                virtual_line: "3.5".into(),
+            },
+        );
+        let defaults = crate::bind::resolve_dep_feature_defaults(&bundle, &bindings);
+
+        let sel = Selection::default();
+        let err = resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &defaults,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("bundles/php/defaults.toml"),
+            "产品层必须覆盖全局层: {err}"
+        );
+        assert!(!err.contains("global.toml"), "全局层不应成为来源: {err}");
+    }
+
+    /// 用户已明确选择的 Feature：Bundle 默认不再重复检查（用户来源优先级最高）。
+    #[test]
+    fn user_selection_outranks_bundle_default() {
+        let mut reg = fixture();
+        unavailable_quantum(&mut reg);
+        let sel = Selection::default();
+        // 用户显式选了 quantum（这里手工构造 features，绕过选择期的可用性检查）。
+        let mut features = BTreeMap::from([("openssl".into(), vec!["quantum".to_owned()])]);
+        // 产品默认也声明了 quantum；只应用一次，按用户来源不报错。
+        let defaults = one_default(
+            "openssl",
+            "quantum",
+            BundleLayer::Product,
+            "bundles/php/defaults.toml",
+        );
+        let order = ids(&resolve(&reg, "product:php@8.5.12", &sel, &features, &defaults).unwrap());
+        assert!(
+            order.contains(&"dep:c-ares".to_owned()),
+            "用户选择的 feature needs 仍要进闭包: {order:?}"
+        );
+        features.clear();
+        // 同一默认在没有用户选择时就是 error。
+        assert!(
+            resolve(&reg, "product:php@8.5.12", &sel, &features, &defaults).is_err(),
+            "没有用户选择时产品默认必须报错"
+        );
+    }
+
+    /// 构建用 Feature 表要带上已经进入最终依赖图的 Bundle 默认。
+    #[test]
+    fn build_features_include_defaults_for_deps_in_the_graph() {
+        let reg = fixture();
+        let sel = Selection::default();
+        let defaults = one_default(
+            "libcurl",
+            "ssl",
+            BundleLayer::Global,
+            "bundles/defaults.toml",
+        );
+        let features = BTreeMap::new();
+        let order = resolve(&reg, "dep:libcurl", &sel, &features, &defaults).unwrap();
+        let effective = with_dep_defaults(&reg, &order, &features, &defaults).unwrap();
+        assert_eq!(effective["libcurl"], vec!["ssl"]);
+        // 原始输入不被修改；State 不记录 Bundle 默认。
+        assert!(features.is_empty());
+    }
+
+    /// 未进入最终依赖闭包的 package 不消费默认，也不检查、不提示（§6）。
+    #[test]
+    fn default_for_package_outside_closure_is_not_consumed() {
+        let mut reg = fixture();
+        unavailable_quantum(&mut reg);
+        let sel = Selection::default();
+        // 空选择下 libcurl 的 nghttp2 feature 不启用，dep:nghttp2 不进闭包。
+        let defaults = one_default("nghttp2", "quantum", BundleLayer::Product, "defaults.toml");
+        assert!(
+            resolve(
+                &reg,
+                "product:php@8.5.12",
+                &sel,
+                &BTreeMap::new(),
+                &defaults
+            )
+            .is_ok(),
+            "闭包外的包不消费默认 Feature"
+        );
+    }
+
+    /// Recipe 顶层 PLATFORM 只在节点进入最终依赖图后检查（§9）。
+    #[test]
+    fn recipe_platform_is_checked_only_for_nodes_in_the_final_graph() {
+        let mut component = external("x");
+        component.platform = "cfg(target_os = \"macos\")".to_owned();
+
+        // 产品没有启用这个组件：预加载的 recipe 不触发平台错误。
+        let reg = Registry::from_targets([product(&[]), component.clone()]).unwrap();
+        let sel = Selection::default();
+        resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+
+        // 组件进入产品闭包后才检查。
+        let reg = Registry::from_targets([product(&["x"]), component]).unwrap();
+        let err = resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.starts_with("component:x 不支持当前平台"), "{err}");
     }
 }

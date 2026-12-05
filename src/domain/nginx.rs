@@ -14,6 +14,10 @@ pub struct NginxDomain {
     pub modules: BTreeMap<String, BuildTarget>,
 }
 
+/// 允许出现在 Bundle `[target...]` 覆盖里的 domain 段字段（`<段>.default`）。
+/// 与 `sections()` 对应；白名单在 bundle 解析期按产品静态声明。
+pub const TARGET_SECTION_FIELDS: &[&str] = &["modules"];
+
 pub struct Nginx<'a> {
     pub product: &'a Target,
     pub domain: NginxDomain,

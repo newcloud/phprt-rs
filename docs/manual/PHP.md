@@ -717,7 +717,7 @@ phprt install php@8.5 --component swoole=version:4.8  # 失败：4.8 不支持 8
 | ssh2 | 1.6.1 | 编译通过，模块可加载 | 已加入 `1.6` 线，并写入 8.6 bundle |
 | redis | 6.4.0RC1 | 6.3.0 编不过；6.4.0RC1 编译通过，但仍是 beta | 等 6.4.0 稳定版 |
 | xdebug | 3.5.3 | 3.5.3 的 `config.m4` 拒绝 `>= 8.6`；3.6.0alpha1 编译通过，但只是预发布 | 等 3.6.0 稳定版 |
-| swoole | 6.3.0 | 仍 `#error "require PHP version 8.5 or earlier"`；master README 也只写 8.2–8.5 | 不支持 8.6 |
+| swoole | 6.3.0 | 仍 `#error "require PHP version 8.5 or earlier"`；SUPPORTED.md 写 v6.3.x 支持 PHP 8.2–8.5 | 6.3 线已加入，支持 8.2–8.5；不支持 8.6 |
 | apcu | 5.1.28 | 编译失败：`XtOffsetOf`、`php_verror` 签名 | 等新版本 |
 | msgpack | 3.0.1 | 编译失败：`zend_string` 比较不兼容 | 等新版本 |
 | igbinary | 3.2.17RC1 | 编译失败：`zval_dtor` | 等新版本 |

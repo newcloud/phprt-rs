@@ -4,7 +4,7 @@
 brotli / zstd 和 bundle 里的 `swoole` preset 都还没落地；代码与本文冲突时以代码
 实际行为为准。
 
-Swoole 有四条版本线（4.8 / 5.1 / 6.0 / 6.2），`config.m4` 的选项差别很大。本文是
+Swoole 有五条版本线（4.8 / 5.1 / 6.0 / 6.2 / 6.3），`config.m4` 的选项差别很大。本文是
 `recipes/components/php/swoole.star` 的盘点记录和改造方案：哪些开关做成 feature、哪些固定在
 `configure`、哪些进 `ignored`，默认值放在哪个 bundle。PHP 8.6 不提供 swoole。
 
@@ -17,8 +17,9 @@ Swoole 有四条版本线（4.8 / 5.1 / 6.0 / 6.2），`config.m4` 的选项差�
 比对 recipe 的 `features`、`configure`、`ignored`。所以：
 
 - 每个 PHP 系列只盘点它自己绑定的那条线：7.4 → 4.8，8.0 → 5.1，8.1 ~ 8.3 → 6.0，
-  8.4 / 8.5 → 6.2；8.6 不提供 swoole。
-- 同一个 recipe 要同时满足四条线的选项清单，`ignored` 必须按线声明；否则 audit
+  8.4 / 8.5 → 6.2；8.6 不提供 swoole。6.3 支持 PHP 8.2 ~ 8.5，可显式选择，
+  bundle 默认线不变。
+- 同一个 recipe 要同时满足五条线的选项清单，`ignored` 必须按线声明；否则 audit
   会把「这条线没有的选项」报成 stale。
 - 上游某个开关在新线里删掉后，`ignored` 里的旧条目要从这条线上撤掉。
 
@@ -26,46 +27,46 @@ Swoole 有四条版本线（4.8 / 5.1 / 6.0 / 6.2），`config.m4` 的选项差�
 
 `●` 表示该线的 `config.m4` 有这个选项。
 
-| 上游选项 | 4.8 | 5.1 | 6.0 | 6.2 | 作用 |
-| --- | --- | --- | --- | --- | --- |
-| `--enable-swoole` | ● | ● | ● | ● | 扩展总开关（默认开） |
-| `--enable-openssl` | ● | ● | ● | | 启用 SSL |
-| `--with-openssl-dir` | ● | ● | ● | ● | 指定 OpenSSL 路径 |
-| `--enable-swoole-curl` | ● | ● | ● | ● | hook PHP curl |
-| `--enable-cares` | ● | ● | ● | ● | 异步 DNS（c-ares） |
-| `--enable-sockets` | ● | ● | ● | ● | hook PHP sockets，开 `Swoole\Client::getSocket()` |
-| `--enable-swoole-sqlite` | | ● | ● | ● | 协程 PDO SQLite |
-| `--enable-http2` | ● | | | | 编译 HTTP/2 支持（nghttp2 随包） |
-| `--enable-mysqlnd` | ● | ● | ● | ● | 声明 mysqlnd 依赖 |
-| `--enable-swoole-pgsql` | | ● | ● | ● | 协程 PDO PgSQL |
-| `--with-swoole-odbc` | | ● | ● | ● | 协程 PDO ODBC |
-| `--with-swoole-oracle` | | ● | ● | ● | 协程 PDO Oracle |
-| `--with-swoole-firebird` | | | | ● | 协程 PDO Firebird |
-| `--with-swoole-ssh2` | | | | ● | 协程 SSH2（捆绑 libssh2） |
-| `--enable-swoole-ftp` | | | | ● | 协程 FTP |
-| `--enable-brotli` | ● | ● | ● | ● | HTTP 压缩（探测系统库 / pkg-config） |
-| `--with-brotli-dir` | ● | ● | ● | ● | 指定 Brotli 路径 |
-| `--enable-zstd` | | | ● | ● | HTTP 压缩（pkg-config libzstd） |
-| `--with-nghttp2-dir` | ● | ● | ● | ● | 指定 nghttp2 路径 |
-| `--enable-iouring` | | | ● | ● | io_uring 事件循环 |
-| `--with-liburing-dir` | | | | ● | 指定 liburing 路径 |
-| `--enable-uring-socket` | | | | ● | io_uring socket |
-| `--enable-swoole-thread` | | | ● | ● | 线程模式 |
-| `--enable-thread-context` | ● | ● | ● | ● | 线程上下文 |
-| `--enable-swoole-coro-time` | | ● | ● | ● | 统计协程执行耗时 |
-| `--enable-swoole-stdext` | | | | ● | swoole-cli 专用（experimental） |
-| `--enable-swoole-json` | ● | | | | 只给 `swoole_substr_json_decode()` |
-| `--with-jemalloc-dir` | ● | ● | | | 换 jemalloc 分配器 |
-| `--enable-asan` / `--enable-debug` / `--enable-debug-log` / `--enable-trace-log` / `--enable-swoole-coverage` / `--enable-swoole-dev` | ● | ● | ● | ● | 调试、覆盖率、开发者模式 |
+| 上游选项 | 4.8 | 5.1 | 6.0 | 6.2 | 6.3 | 作用 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `--enable-swoole` | ● | ● | ● | ● | ● | 扩展总开关（默认开） |
+| `--enable-openssl` | ● | ● | ● | | | 启用 SSL |
+| `--with-openssl-dir` | ● | ● | ● | ● | ● | 指定 OpenSSL 路径 |
+| `--enable-swoole-curl` | ● | ● | ● | ● | ● | hook PHP curl |
+| `--enable-cares` | ● | ● | ● | ● | ● | 异步 DNS（c-ares） |
+| `--enable-sockets` | ● | ● | ● | ● | ● | hook PHP sockets，开 `Swoole\Client::getSocket()` |
+| `--enable-swoole-sqlite` | | ● | ● | ● | ● | 协程 PDO SQLite |
+| `--enable-http2` | ● | | | | | 编译 HTTP/2 支持（nghttp2 随包） |
+| `--enable-mysqlnd` | ● | ● | ● | ● | ● | 声明 mysqlnd 依赖 |
+| `--enable-swoole-pgsql` | | ● | ● | ● | ● | 协程 PDO PgSQL |
+| `--with-swoole-odbc` | | ● | ● | ● | ● | 协程 PDO ODBC |
+| `--with-swoole-oracle` | | ● | ● | ● | ● | 协程 PDO Oracle |
+| `--with-swoole-firebird` | | | | ● | ● | 协程 PDO Firebird |
+| `--with-swoole-ssh2` | | | | ● | ● | 协程 SSH2（捆绑 libssh2） |
+| `--enable-swoole-ftp` | | | | ● | ● | 协程 FTP |
+| `--enable-brotli` | ● | ● | ● | ● | ● | HTTP 压缩（探测系统库 / pkg-config） |
+| `--with-brotli-dir` | ● | ● | ● | ● | ● | 指定 Brotli 路径 |
+| `--enable-zstd` | | | ● | ● | ● | HTTP 压缩（pkg-config libzstd） |
+| `--with-nghttp2-dir` | ● | ● | ● | ● | ● | 指定 nghttp2 路径 |
+| `--enable-iouring` | | | ● | ● | ● | io_uring 事件循环 |
+| `--with-liburing-dir` | | | | ● | ● | 指定 liburing 路径 |
+| `--enable-uring-socket` | | | | ● | ● | io_uring socket |
+| `--enable-swoole-thread` | | | ● | ● | ● | 线程模式 |
+| `--enable-thread-context` | ● | ● | ● | ● | ● | 线程上下文 |
+| `--enable-swoole-coro-time` | | ● | ● | ● | ● | 统计协程执行耗时 |
+| `--enable-swoole-stdext` | | | | ● | | swoole-cli 专用（experimental） |
+| `--enable-swoole-json` | ● | | | | | 只给 `swoole_substr_json_decode()` |
+| `--with-jemalloc-dir` | ● | ● | | | | 换 jemalloc 分配器 |
+| `--enable-asan` / `--enable-debug` / `--enable-debug-log` / `--enable-trace-log` / `--enable-swoole-coverage` / `--enable-swoole-dev` | ● | ● | ● | ● | ● | 调试、覆盖率、开发者模式 |
 
 ## 3. 处置
 
 | 选项 | 处置 | 落地 |
 | --- | --- | --- |
-| `--enable-swoole` | 固定 | `configure`；4.8 / 5.1 补上，6.0 / 6.2 已有 |
+| `--enable-swoole` | 固定 | `configure`；4.8 / 5.1 补上，6.0 / 6.2 / 6.3 已有 |
 | `--enable-openssl` | 固定 | 4.8 / 5.1 的 `configure`；路径由 phprt 的 `CPPFLAGS` / `LDFLAGS` 提供 |
-| `--enable-openssl`（6.0） | ignored | 6.0 用 `--with-openssl-dir` 就够，6.2 已删除 |
-| `--with-openssl-dir` | 固定 / ignored | 6.0 / 6.2 的 `configure`；4.8 / 5.1 不用它，路径走环境变量 |
+| `--enable-openssl`（6.0） | ignored | 6.0 用 `--with-openssl-dir` 就够，6.2 起已删除 |
+| `--with-openssl-dir` | 固定 / ignored | 6.0 / 6.2 / 6.3 的 `configure`；4.8 / 5.1 不用它，路径走环境变量 |
 | `--enable-swoole-curl` | 固定 | `dep_configure = {"libcurl": [...]}` |
 | `--enable-cares` | feature `cares` | 已有；`needs=["c-ares"]`，默认关 |
 | `--enable-sockets` | feature `sockets` | 默认开（`[component_presets].swoole`） |
@@ -73,7 +74,7 @@ Swoole 有四条版本线（4.8 / 5.1 / 6.0 / 6.2），`config.m4` 的选项差�
 | `--enable-http2`（4.8） | 固定 | 4.8 的 `configure` |
 | `--enable-brotli` | feature `brotli` | `needs=["brotli"]`，默认关；未选中时基础 `configure` 的 `--disable-brotli` 关掉自动探测 |
 | `--with-brotli-dir` | ignored | `--enable-brotli` 走 pkg-config 就够，不需要单独指定目录 |
-| `--enable-zstd` | feature `zstd` | `needs=["zstd"]`，默认关；只 6.0 / 6.2 定义 |
+| `--enable-zstd` | feature `zstd` | `needs=["zstd"]`，默认关；只 6.0 / 6.2 / 6.3 定义 |
 | `--with-nghttp2-dir` | ignored | nghttp2 源码随包编，不需要外部路径 |
 | `--enable-mysqlnd` | ignored | 6.x 只加 `ZEND_MOD_REQUIRED("mysqlnd")`；`Coroutine\MySQL` 已移除 |
 | `--enable-swoole-pgsql` | ignored | 少用：`Swoole\Coroutine\PostgreSQL` 客户端 6.0 起已移除，官方建议改用协程化的 PDO；PG 走 PHP 自己的 `pdo_pgsql`（见 §4.5） |
@@ -85,7 +86,7 @@ Swoole 有四条版本线（4.8 / 5.1 / 6.0 / 6.2），`config.m4` 的选项差�
 | `--enable-iouring` / `--with-liburing-dir` / `--enable-uring-socket` | ignored | 少用：上游标注实验性，要 liburing 和较新内核 |
 | `--enable-swoole-thread` / `--enable-thread-context` | ignored | 少用：只在 ZTS 构建有意义，phprt 用 NTS |
 | `--enable-swoole-coro-time` | ignored | 少用：统计协程耗时，有额外开销 |
-| `--enable-swoole-stdext` | ignored | 调试用途：experimental，只给 swoole-cli |
+| `--enable-swoole-stdext` | ignored | 调试用途：experimental，只给 swoole-cli；6.3 已删除 |
 | `--enable-swoole-json` | ignored | 少用：只影响 `swoole_substr_json_decode()`，4.8 之后已删 |
 | `--with-jemalloc-dir` | ignored | 少用：换分配器要另编 jemalloc |
 | `--enable-asan` / `--enable-debug` / `--enable-debug-log` / `--enable-trace-log` / `--enable-swoole-coverage` / `--enable-swoole-dev` | ignored | 调试用途 |
@@ -95,11 +96,14 @@ Swoole 有四条版本线（4.8 / 5.1 / 6.0 / 6.2），`config.m4` 的选项差�
 ### 4.1 `recipes/components/php/swoole.star`
 
 ```python
+# 6.3.0 之前不支持 Windows；6.3.0 起上游提供原生 Windows 支持。
+# 平台条件按线声明，新增 6.3 线时不要带 windows 限制。
 LINES = {
-    "4.8": {"php": ["7.4", "8.0", "8.1", "8.2"], "openssl": ["1.1.1"]},
-    "5.1": {"php": ["8.0", "8.1", "8.2", "8.3"], "openssl": ["1.1.1", "3.0", "3.5"]},
-    "6.0": {"php": ["8.1", "8.2", "8.3", "8.4"], "openssl": ["1.1.1", "3.0", "3.5"]},
-    "6.2": {"php": ["8.4", "8.5"], "openssl": ["1.1.1", "3.0", "3.5", "4.0"]},
+    "4.8": {"platform": 'cfg(not(windows))', "php": ["7.4", "8.0", "8.1", "8.2"], "openssl": ["1.1.1"]},
+    "5.1": {"platform": 'cfg(not(windows))', "php": ["8.0", "8.1", "8.2", "8.3"], "openssl": ["1.1.1", "3.0", "3.5"]},
+    "6.0": {"platform": 'cfg(not(windows))', "php": ["8.1", "8.2", "8.3", "8.4"], "openssl": ["1.1.1", "3.0", "3.5"]},
+    "6.2": {"platform": 'cfg(not(windows))', "php": ["8.4", "8.5"], "openssl": ["1.1.1", "3.0", "3.5", "4.0"]},
+    "6.3": {"php": ["8.2", "8.3", "8.4", "8.5"], "openssl": ["1.1.1", "3.0", "3.5", "4.0"]},
 }
 
 
@@ -112,7 +116,7 @@ def target(ctx):
     configure = []
     if "openssl" in LINES[line]:
         needs = ["libcurl", "openssl"]
-        if line in ("6.0", "6.2"):
+        if line in ("6.0", "6.2", "6.3"):
             # 6.0 起用 --with-openssl-dir 启用 SSL；6.2 删掉了旧的 --enable-openssl。
             configure = [
                 "--enable-swoole",
@@ -144,13 +148,13 @@ def target(ctx):
             configure = ["--enable-brotli"],
         ),
     }
-    # 下面这个开关不是四条线都有；没有该开关的线上不定义 feature。
+    # 下面这个开关不是五条线都有；没有该开关的线上不定义 feature。
     if line != "4.8":
         features["sqlite"] = feature(
             needs = ["sqlite"],
             configure = ["--enable-swoole-sqlite"],
         )
-    if line in ("6.0", "6.2"):
+    if line in ("6.0", "6.2", "6.3"):
         features["zstd"] = feature(
             needs = ["zstd"],
             configure = ["--enable-zstd"],
@@ -179,21 +183,22 @@ def target(ctx):
     if line == "4.8":
         ignored["--enable-swoole-json"] = "少用：只影响 swoole_substr_json_decode()，后续线已删"
     if line == "6.0":
-        ignored["--enable-openssl"] = "旧开关：6.0 用 --with-openssl-dir 就够了，6.2 已删除"
-    if line in ("6.0", "6.2"):
+        ignored["--enable-openssl"] = "旧开关：6.0 用 --with-openssl-dir 就够了，6.2 起已删除"
+    if line in ("6.0", "6.2", "6.3"):
         ignored["--enable-iouring"] = "少用：上游标注实验性，要 liburing 和较新内核"
         ignored["--enable-swoole-thread"] = "少用：只在 ZTS 构建有意义，phprt 用 NTS"
         ignored["--enable-swoole-coro-time"] = "少用：统计协程耗时，有额外开销"
         ignored["--enable-swoole-pgsql"] = "少用：Swoole 的 PostgreSQL 客户端已移除，PG 走 PHP 的 pdo_pgsql"
         ignored["--with-swoole-odbc"] = "缺依赖（未排期）：unixODBC"
         ignored["--with-swoole-oracle"] = "少用：需要 Oracle 客户端"
-    if line == "6.2":
+    if line in ("6.2", "6.3"):
         ignored["--with-liburing-dir"] = "少用：随 iouring 一起不暴露"
         ignored["--enable-uring-socket"] = "少用：随 iouring 一起不暴露"
         ignored["--enable-swoole-ftp"] = "少用：与 PHP ftp 扩展冲突"
-        ignored["--enable-swoole-stdext"] = "调试用途：experimental，只给 swoole-cli"
         ignored["--with-swoole-firebird"] = "少用：需要 Firebird 客户端"
         ignored["--with-swoole-ssh2"] = "少用：与 PHP ssh2 扩展冲突"
+    if line == "6.2":
+        ignored["--enable-swoole-stdext"] = "调试用途：experimental，只给 swoole-cli"
 
     return component(
         name = "swoole",
@@ -211,7 +216,7 @@ def target(ctx):
 要点：
 
 - `features` 先写成公共部分，再按线补 `sqlite` / `zstd`。这两处是本文里仅有的
-  按线增删 feature 的地方：4.8 没有 `--enable-swoole-sqlite`，`zstd` 只有 6.0 / 6.2 有。
+  按线增删 feature 的地方：4.8 没有 `--enable-swoole-sqlite`，`zstd` 只有 6.0 / 6.2 / 6.3 有。
   `requires` 只能按 PHP 系列过滤，而 4.8 / 5.1 / 6.0 的 PHP 范围互相重叠，表达不了。
   `audit` 会按线检查，没有该开关的线上不会漏账。
   没定义 feature 的线上，CLI 会直接报「没有 feature <名字>」；用 `version:` 把 8.x 的
@@ -277,7 +282,8 @@ recipe 只写构建方式。
 并删掉 `bundles/php/8.6.toml` 里的 `swoole = "6.2"`；否则 bundle 的默认线会在
 `list php@8.6` 这类操作里被校验并直接报错。删掉后显式选 swoole 会停在选线阶段
 （不写版本线会要求指定，指定 6.2 会报不支持产品 8.6），而不是产出一个必失败的计划。
-6.3.0 已发布，但 README 仍写支持 PHP 8.2–8.5；等上游明确支持 8.6 后再加版本线。
+6.3.0 按 SUPPORTED.md 支持 PHP 8.2–8.5，`LINES["6.3"].product` 也只写这四个系列；
+8.6 仍需等上游解除版本上限。
 
 ### 4.5 pdo_pgsql（PG 的方向）
 
@@ -332,7 +338,7 @@ def target(ctx):
 - 编译期用 `PKG_CHECK_MODULES([SQLITE], [sqlite3 >= 3.7.7])`，`phprt` 会把依赖前缀
   加进 `PKG_CONFIG_PATH`。
 - 只要 PDO 本体（PHP 一直内置，`pdo` 扩展默认编入）。**不需要** PHP 的 `pdo_sqlite`
-  扩展：5.1 / 6.0 / 6.2 都自带一份 `pdo_sqlite` 驱动源码（`thirdparty/php*/pdo_sqlite`
+  扩展：5.1 / 6.0 / 6.2 / 6.3 都自带一份 `pdo_sqlite` 驱动源码（`thirdparty/php*/pdo_sqlite`
   或 `thirdparty/pdo_sqlite`），注册成 `sqlite` 驱动并走协程。
 - 可选：`sqlite3_column_table_name` 这类元数据 API 由依赖库的 `column_metadata`
   feature 提供。8.0 ~ 8.5 的 `sqlite3` / `pdo_sqlite` preset 已经打开它，同一次安装
@@ -343,7 +349,7 @@ def target(ctx):
 
 4.8 / 5.1 的 `--enable-brotli` 默认 `yes`，用 `AC_CHECK_LIB` 直接探测宿主机的
 `brotlienc` / `brotlidec`。4.8.13 的构建产物里 `ldd swoole.so` 会带出
-`/lib64/libbrotli*.so`，说明产物随宿主机变化。6.0 / 6.2 默认 `auto` + pkg-config，
+`/lib64/libbrotli*.so`，说明产物随宿主机变化。6.0 / 6.2 / 6.3 默认 `auto` + pkg-config，
 同样会探测。
 
 所以基础 `configure` 始终带 `--disable-brotli`；`brotli` feature 选中时追加
@@ -407,7 +413,7 @@ phprt audit php@8.6 --component swoole plan
 
 计划输出里应能看到 `--enable-sockets`、`--enable-swoole-sqlite`（8.0 及以上）、
 `--enable-http2`（7.4）、`dep:sqlite`；选中可选 feature 时还要有 `--enable-brotli`、
-`--enable-zstd`（6.0 / 6.2），以及 `dep:brotli`、`dep:zstd`。`pdo_pgsql` 方案里
+`--enable-zstd`（6.0 / 6.2 / 6.3），以及 `dep:brotli`、`dep:zstd`。`pdo_pgsql` 方案里
 出现 `dep:libpq` 和 `--with-pdo-pgsql=<libpq 前缀>`。真构建至少覆盖两条线：
 
 ```bash

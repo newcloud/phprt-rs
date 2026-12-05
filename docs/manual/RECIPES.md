@@ -9,7 +9,10 @@
 ```text
 recipes/
 ├── catalog.toml
-├── bundles/<产品>/<系列>.toml
+├── bundles/
+│   ├── defaults.toml
+│   ├── <产品>/defaults.toml
+│   └── <产品>/<系列>.toml
 ├── products/<产品>/<系列>.star
 ├── components/<产品>/<名字>.star
 └── dep/<名字>.star
@@ -18,9 +21,11 @@ recipes/
 | 文件 | 格式 | 放什么 | 谁用它 |
 | --- | --- | --- | --- |
 | `recipes/catalog.toml` | TOML | 版本线 → 补丁数组；每个补丁写 `version`、`url`、`sha256` | 所有产品、组件、依赖和工具只从这里取补丁号与下载地址 |
+| `recipes/bundles/defaults.toml` | TOML | 跨产品共享的 `[deps]` / `[dep_features]` / `[target...]` | 所有产品可继承的依赖默认 |
+| `recipes/bundles/<产品>/defaults.toml` | TOML | 该产品所有系列共享的默认值 | 系列没有覆盖时提供默认值 |
 | `recipes/bundles/<产品>/<系列>.toml` | TOML | 这个系列的默认值：顶层组件版本线、`[deps]` 依赖线、域默认值、`[component_presets]`、`[default_components]` | 首次安装和没有显式选择时提供默认值 |
-| `recipes/products/<产品>/<系列>.star` | Starlark | 产品怎么构建：`TARGET`、`bundled` / `bundled_disable`、`domain`、`TOOLCHAIN`、产品自己的 `LINES` | 构建产品本体，并声明产品支持哪些依赖线 |
-| `recipes/components/<产品>/<名字>.star` | Starlark | 组件怎么构建：`modes`、`needs`、`features`、`prepare`，以及 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES` | 选中该组件时参与方案和构建 |
+| `recipes/products/<产品>/<系列>.star` | Starlark | 产品怎么构建：`TARGET`、`bundled` / `bundled_disable`、`domain`、`TOOLCHAIN`、产品自己的 `LINES`、可选 `PLATFORM` | 构建产品本体，并声明产品支持哪些依赖线 / 平台 |
+| `recipes/components/<产品>/<名字>.star` | Starlark | 组件怎么构建：`modes`、`needs`、`features`、`prepare`，以及 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES` / `PLATFORM` | 选中该组件时参与方案和构建 |
 | `recipes/dep/<名字>.star` | Starlark | 依赖库怎么构建：源码、configure、make、产物 | 被产品 / 组件通过 `needs` 或 feature 引入 |
 
 几条容易混的规则：
@@ -29,9 +34,15 @@ recipes/
 - 默认版本线只写在 bundle：有独立版本线的组件写顶层，依赖线写 `[deps]`。bundled
   组件没有自己的版本线，不能写顶层；它的默认启用看 `[default_components]`。不要
   把默认线写进产品 recipe。
+- Bundle 三层：全局 `bundles/defaults.toml` → 产品 `bundles/<产品>/defaults.toml` → 系列
+  `bundles/<产品>/<系列>.toml`；优先级系列 > 产品 > 全局。nginx 三个系列已把公共配置
+  放进 `bundles/nginx/defaults.toml`，系列文件只剩 `product` 和版本注释。
 - 补丁号只写在 `catalog.toml`。recipe 和 bundle 都不写 `x.y.z` 这样的补丁号。
 - 有独立版本线的组件用 `LINES`；bundled 组件用 `PRODUCT_LINES`（同名依赖）或
   `PRODUCT_DEP_LINES`（不同名依赖）。
+- 平台条件：Recipe 用 `PLATFORM` / `LINES.<线>.platform` / `requires.platform`，
+  只允许 Target 键；Bundle 用 `[target...]`，允许再加 `distro` / `distro_version` /
+  `distro_like`。
 - 产品共享 profile 在 `recipes/products/<产品>/_profile.star`，只定义 `PROFILE`；
   系列 recipe 用 `profile = PROFILE`。构建期工具在 `recipes/tools/`，catalog 更新脚本
   在 `recipes/upstream/`。
@@ -75,9 +86,34 @@ libcurl = "8.23"
    `PRODUCT_DEP_LINES`；
 3. 产品自己的 `LINES[系列]` 也允许这条依赖线。
 
-按当前 recipes，PHP 8.5 的 swoole 只声明了 `6.2`；`6.0` 只支持到 PHP 8.4。直接写
-`swoole = "6.0"` 会在解析时报「不支持产品 8.5」。要加新线，先按第 5 节把 catalog 和
-组件的 `LINES` 都补齐。
+按当前 recipes，PHP 8.5 的 swoole 声明了 `6.2` / `6.3`，默认线是 `6.2`；`6.0` 只支持到
+PHP 8.4。直接写 `swoole = "6.0"` 会在解析时报「不支持产品 8.5」。要加新线，先按第 5 节把
+catalog 和组件的 `LINES` 都补齐。
+
+### 平台条件示例
+
+```toml
+# 只在 Fedora 上换 openssl 默认线；distro 键只允许在 Bundle 里用。
+[target.'cfg(all(target_os = "linux", distro = "fedora"))'.deps]
+openssl = "3.5"
+
+# 只在 x86_64 上增加一个默认组件。
+[target.'cfg(target_arch = "x86_64")'.default_components]
+openssl = { mode = "static" }
+```
+
+```python
+# Recipe 里限制整个文件或某条版本线；不能写 distro。
+PLATFORM = 'cfg(target_os = "linux")'
+LINES = {
+    "6.2": {
+        "platform": 'cfg(target_arch = "x86_64")',
+        "product": ["8.5", "8.6"],
+    },
+}
+```
+
+自动选线会跳过当前平台不支持的线；CLI / State / Bundle 显式指定时会直接报错。
 
 ## 3. 命令行覆盖
 

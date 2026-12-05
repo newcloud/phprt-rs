@@ -340,6 +340,46 @@ TARGET = product(
 
 多个选中条目同时声明 `entry` 时构建报错。完整规则见 [DOMAIN.md](DOMAIN.md)。
 
+### 4.5 产品默认 Bundle 与系列覆盖
+
+产品的默认值按三层 Bundle 合并：全局 `recipes/bundles/defaults.toml` → 产品
+`recipes/bundles/<产品>/defaults.toml` → 系列文件。优先级系列 > 产品 > 全局。
+
+- 产品默认文件可选；缺失时按空层处理，当前系列仍走正常的 EffectiveBundle 校验。
+- 产品默认文件存在时，loader 从 `RecipeMeta` 自动发现该产品全部系列，逐系列合并并
+  校验最终配置；不要在产品默认文件里写 `series = [...]`。
+- 产品层可以写顶层组件线、`features`、`[deps]`、`[dep_features]`、
+  `[component_presets]`、`[default_components]` 和 domain 段。
+- 系列层覆盖产品层的标量（组件线、`mode`、`thread_safety.default` 等）；
+  `features`、`dep_features`、`default_components` 的 Feature 集合取并集。
+- `default_components` 使用 `ref` 时，跨层必须指向同一个 `component_presets.<同名组件>`；
+  系列层可以覆盖 `mode`，但不能再写 inline `features` / `deps`。
+- `[target...]` 平台表只能覆盖 `deps` / `dep_features` / `default_components` 和
+  domain 明确开放的白名单字段（当前 `sapi.default`、`thread_safety.default`、
+  `modules.default`）；同层多个命中的标量冲突报错，跨层严格按优先级覆盖。
+- 产品层新增的默认组件必须在所有继承系列都有效；只对部分系列成立的默认值写进系列文件。
+
+nginx 已用产品默认层收掉三个系列的公共配置，系列文件只保留 `product` 和版本注释：
+
+```toml
+# recipes/bundles/nginx/defaults.toml
+product = "nginx"
+lua-nginx-module = "0.10"
+features = ["xcrypt"]
+
+[modules]
+default = ["http_ssl", "http_v2", "http_stub_status"]
+
+[deps]
+openssl = "3.5"
+pcre2 = "10.49"
+libxcrypt = "4.5"
+luajit = "2.1"
+brotli = "1.2"
+```
+
+zlib 由全局 `recipes/bundles/defaults.toml` 提供，产品层不再重复。
+
 ## 5. 安装后动作
 
 `post_install` 是动作列表，只允许以下四类：

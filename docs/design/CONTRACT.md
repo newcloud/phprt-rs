@@ -150,6 +150,41 @@ libcurl、nghttp2 与 PHP 没有直接关系；哪个 PHP 能用哪条 OpenSSL �
 
 `target(ctx)` 只负责构建参数，不判断能不能配。
 
+### 平台声明：`PLATFORM` / `LINES.platform` / `requires.platform`
+
+Recipe 可以声明上游软件或 Feature 的原生目标限制：
+
+```python
+# 整个 recipe
+PLATFORM = 'cfg(target_os = "linux")'
+
+LINES = {
+    "1.0": {
+        "platform": 'cfg(target_arch = "x86_64")',
+        "product": ["8.5", "8.6"],
+        "openssl": ["3.5", "4.0"],
+    },
+}
+
+feature(
+    configure = ["--enable-simd"],
+    requires = {
+        "product": ["8.5", "8.6"],
+        "platform": 'cfg(target_arch = "x86_64")',
+    },
+)
+```
+
+- 只允许 `target_arch`、`target_os`、`target_family`、`target_pointer_width`、
+  `target_endian`、`unix`、`windows`；发行版条件只用于 Bundle。
+- 产品 Recipe 的 `PLATFORM` 在产品 metadata 加载后立即检查。
+- 组件 / 依赖 Recipe 的 `PLATFORM` 只在节点进入最终依赖图后检查；预加载不报错。
+- 工具 Recipe 的 `PLATFORM` 在工具实际被解析使用时检查。
+- 自动选线先排除当前平台不支持的 `LINES.<线>`；CLI / State / Bundle 显式指定不支持
+  的线直接报错，不静默换线。
+- `Feature.requires.platform` 参与 Feature 可用性检查；dep 的 feature 只允许
+  `requires.commands` 和 `requires.platform`。
+
 ## 2. catalog
 
 `recipes/catalog.toml` 存“组件 + 线 → 这条线的全部补丁（version / url / sha256）”：
@@ -192,7 +227,77 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 
 ## 3. bundle
 
-`recipes/bundles/<产品>/<系列>.toml` 写默认线和默认组件：
+默认配置固定为三层，优先级 **系列 > 产品 > 全局**：
+
+| 层 | 文件 | 是否必需 | 作用 |
+|---|---|---:|---|
+| 全局 | `recipes/bundles/defaults.toml` | 否 | 跨产品共享的依赖默认 |
+| 产品 | `recipes/bundles/<产品>/defaults.toml` | 否 | 该产品所有系列共享的默认 |
+| 系列 | `recipes/bundles/<产品>/<系列>.toml` | 是 | 该系列的默认值和覆盖项 |
+
+- 缺失全局层 / 产品默认层按空配置处理；缺失系列文件仍然报错。
+- 产品默认文件存在时，按第一阶段 `RecipeMeta` 发现该产品的全部系列，逐系列合并
+  Global + Product + Series 后做只读校验；不扫描 Bundle 目录，也不维护手写系列列表。
+- 全局层只允许 `[deps]`、`[dep_features]` 和 `[target...]` 下的这两个表；
+  出现 `product`、组件线、产品 Feature、preset、default_components 或 domain 字段直接报错。
+- 全局 `dep_features` 的 key 是**具体 dep 包名**；产品 / 系列层的 key 是**依赖槽名**。
+  后者通过 `Bindings.lines[slot].package` 映射到实际包后再应用。
+- 默认值来源会保留：全局不可用的默认 Feature 只 warning 并跳过；产品 / 系列不可用
+  直接报错，并在信息里指出源文件。
+- 默认 Feature 只对进入最终依赖图的包生效，会参与本次构建的 configure；不会写入
+  `state.deps`，删掉 Bundle 默认后下一次求解就不再启用。
+
+```toml
+# recipes/bundles/defaults.toml：跨产品共享
+[deps]
+zlib = "zlib-ng-compat@2.3"
+jpeg = "libjpeg-turbo@3.1"
+
+# 只在 x86_64 开启 SIMD；缺 nasm 时全局默认提示并跳过。
+[target.'cfg(target_arch = "x86_64")'.dep_features]
+libjpeg-turbo = ["simd"]
+```
+
+产品 / 系列层示例：
+
+```toml
+# recipes/bundles/php/8.5.toml
+product = "php"
+swoole = "6.2"
+xdebug = "3.5"
+
+[deps]
+openssl = "3.5"
+
+# 产品 / 系列层按依赖槽索引。
+[dep_features]
+jpeg = ["simd"]
+
+# 组件被选中时的默认 feature；不决定是否默认安装
+[component_presets]
+openssl = { features = ["argon2"] }
+curl = { deps = { libcurl = ["ssl"] } }
+gd = { features = ["jpeg", "webp", "freetype"] }
+
+# 默认启用的组件；必须放在文件最后
+[default_components]
+openssl = { ref = "component_presets.openssl" }
+curl = { ref = "component_presets.curl" }
+libxml = {}
+```
+
+`[target."<triple>".<字段>]` / `[target.'cfg(...)'.<字段>]` 在同一层内按平台命中共存：
+
+- 允许覆盖的字段只有 `deps`、`dep_features`、`default_components`，以及产品 domain
+  明确列入白名单的 `sapi.default` / `thread_safety.default` / `modules.default`。
+- 条件里允许 Target 键和 `distro` / `distro_version` / `distro_like`；Recipe 的作用域
+  不允许发行版键。
+- 同层多个命中的平台表：集合字段取并集，标量不同则报错并列出各自来源；跨层不冲突，
+  严格按系列 > 产品 > 全局覆盖。
+- 非当前平台的表仍然校验语法、字段和引用；只是不参与合并。
+- `target` 是保留字段，不会进入产品 domain。
+
+`recipes/bundles/<产品>/<系列>.toml` 原有的系列写法：
 
 ```toml
 product = "php"
@@ -249,10 +354,13 @@ libxml = {}
 - 有依赖的 bundled 组件必须在 preset 或 `default_components` 里和依赖一起写，要转给依赖的
   feature 显式列在 `deps` 里（如 `[component_presets] curl = { deps = { libcurl = ["ssl"] } }`）；
   不做依赖展开或校验，漏写时产品 configure 会报错。
-- 默认 feature 在当前产品 / 依赖线下不可用时，提示并丢弃，不中断命令。
-- `[default_components]` 只在新项目（还没有 state）首次安装时 seed。已有 state 的项目
+- 默认 feature 在当前产品 / 依赖线下不可用时：全局默认提示并丢弃；产品 / 系列默认
+  直接报错。CLI / State 显式选择不可用时也报错。
+- `[default_components]` 只在首次初始化方案（`active=false`）时 seed。已有方案的项目
   不会因为 bundle 新增默认项而自动安装，需要用 `add <产品>@<系列> <组件>` 显式加入；
   bundled 组件还要带 `=mode:shared` / `=mode:static`，和普通 `add` 规则一致。
+- seed 只发生在最终执行环境的 `run_body`：OCI 的 `buildimages use` / 转发准备只写构建
+  环境和 rootfs 家族配置，不提前写入默认组件，也不把 State 标记为 active。
 - 选中组件时的 feature 优先级：CLI 显式 `feature:[...]`（含 `[]`） > state >
   `[component_presets]` > 空。preset 只在组件还没有 state 时生效。
 

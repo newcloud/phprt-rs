@@ -42,12 +42,18 @@ catalog 只有一份文件 `recipes/catalog.toml`，保存“组件 + 线 → �
 <a id="bundle"></a>
 ## bundle
 
-bundle 是 `bundles/<产品>/<系列>.toml`，只回答默认值：默认用哪条线、默认装哪些组件、
-默认选哪些 target。默认版本线只写在这里，不要在每个系列或组件 recipe 里重复。
+bundle 固定三层：全局 `bundles/defaults.toml`、产品 `bundles/<产品>/defaults.toml`、系列
+`bundles/<产品>/<系列>.toml`，只回答默认值：默认用哪条线、默认装哪些组件、默认选哪些
+target。优先级系列 > 产品 > 全局；前两层可选，系列文件必需。默认版本线只写在这里，
+不要在每个系列或组件 recipe 里重复。`[target...]` 平台表可以覆盖 `deps` /
+`dep_features` / `default_components` 和 domain 白名单字段。
 
 - 默认组件、`[deps]`、`[component_presets]`、`[default_components]`：
   [RECIPES.md](RECIPES.md)；字段表见 [CONTRACT.md](CONTRACT.md) 第 3 节
+- 产品默认层、系列覆盖、domain 合并：[PRODUCT.md](PRODUCT.md)
 - 产品共享 profile、工具最低版本、安装后动作、入口模板：[PRODUCT.md](PRODUCT.md)
+- 平台条件、`dep_features` 来源、`PLATFORM` / `requires.platform`：
+  [FEATURES.md](FEATURES.md)、[CONTRACT.md](CONTRACT.md) 第 1 节
 
 <a id="domain"></a>
 ## domain

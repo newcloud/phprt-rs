@@ -30,3 +30,4 @@
 | [DOCS-RESTRUCTURE.md](DOCS-RESTRUCTURE.md) | `docs/` 五类目录、发行包文档白名单、链接检查 |
 | [PACKAGING.md](PACKAGING.md) | Linux x86_64 预编译包、`scripts/package.sh`、recipes 自动定位 |
 | [LIBJPEG-TURBO.md](LIBJPEG-TURBO.md) | jpeg 槽改由 libjpeg-turbo 填充，保持 libjpeg v6b ABI |
+| [PLATFORM-AND-DEFAULT-BUNDLE.md](PLATFORM-AND-DEFAULT-BUNDLE.md) | 三层 Bundle、平台上下文、`target` 条件表、Recipe 平台声明、OCI 默认组件时序 |

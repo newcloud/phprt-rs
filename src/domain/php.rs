@@ -37,6 +37,12 @@ pub struct ThreadSafetyValue {
     pub flags: Vec<String>,
 }
 
+/// 允许出现在 Bundle `[target...]` 覆盖里的 domain 段字段（`<段>.default`）。
+///
+/// 平台覆盖的字段白名单在 bundle 解析期就要用，那时还没有具体 `Target`，
+/// 所以按产品静态声明；段语义仍由 `sections()` / `section_default` 解释。
+pub const TARGET_SECTION_FIELDS: &[&str] = &["sapi", "thread_safety"];
+
 /// 解析后的 php 领域层声明。
 pub struct Php<'a> {
     pub product: &'a Target,

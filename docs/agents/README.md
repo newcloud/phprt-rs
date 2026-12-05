@@ -37,7 +37,10 @@ recipes = "recipes"
 ```text
 recipes/
 ├── catalog.toml
-├── bundles/<产品>/<系列>.toml
+├── bundles/
+│   ├── defaults.toml
+│   ├── <产品>/defaults.toml
+│   └── <产品>/<系列>.toml
 ├── products/<产品>/<系列>.star
 ├── components/<产品>/<名字>.star
 ├── dep/<名字>.star
@@ -58,8 +61,10 @@ recipes/
 ## 3. 硬规则
 
 1. **补丁号只在 `catalog.toml`。** recipe 和 bundle 只写版本线，不写 `8.5.13` 这类补丁号。
-2. **默认线只在 bundle。** 组件线写 bundle 顶层，依赖线写 `[deps]`。不要在每个系列或组件
-   recipe 里重复默认值。
+2. **默认线只在 bundle。** 默认值按全局 `bundles/defaults.toml` → 产品 `bundles/<产品>/defaults.toml`
+   → 系列 `bundles/<产品>/<系列>.toml` 三层合并；系列 > 产品 > 全局。组件线写 bundle
+   顶层，依赖线写 `[deps]`。不要在每个系列或组件 recipe 里重复默认值。
+   平台差异写 `[target...]`，不要用 Recipe 平台声明表达发行版默认。
 3. **不造未验证的线。** 每条线都要有 catalog 地址，并且通过 `audit`、`plan`、`install`。
    “能写进 catalog”不等于“已验证”。
 4. **不新增没要求的参数。** 用户没说的 CLI 参数、domain 段、配置项不要顺手加。

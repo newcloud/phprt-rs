@@ -277,8 +277,12 @@ impl ProjectState {
             migrate_v3(&mut value);
         }
         migrate_jpeg_package(&mut value);
+        let had_active = value.get("active").is_some();
         let mut state: Self = serde_json::from_value(value)
             .with_context(|| format!("{} 不是合法的 state.json", path.display()))?;
+        // `active` 表示“方案已经初始化”，不是“state 文件存在”。新文件会显式写出
+        // 这个字段：`buildimages use` 只写构建环境时保存 active=false，之后由最终
+        // 执行环境的 run_body 初始化默认组件。旧文件没有这个字段，按已初始化处理。
         let legacy = if state.legacy_sapi.is_empty() {
             std::mem::take(&mut state.legacy_targets)
         } else {
@@ -296,7 +300,9 @@ impl ProjectState {
                 state_version()
             );
         }
-        state.active = true;
+        if !had_active {
+            state.active = true;
+        }
         Ok(state)
     }
 
@@ -391,7 +397,8 @@ impl ProjectState {
                     };
                     bail!("state.json 里 component:{name} 没有 feature {feature}（可用：{hint}）");
                 }
-                if let Err(err) = crate::recipe::feature_available(reg, component, feature) {
+                if let Err(err) = crate::recipe::require_feature_available(reg, component, feature)
+                {
                     bail!("state.json 里 {err}；改 state 或换依赖线后重试");
                 }
             }
@@ -407,7 +414,7 @@ impl ProjectState {
                 if !target.features.contains_key(f) {
                     bail!("state.json 里 dep:{name} 没有 feature {f}");
                 }
-                if let Err(err) = crate::recipe::feature_available(reg, target, f) {
+                if let Err(err) = crate::recipe::require_feature_available(reg, target, f) {
                     bail!("state.json 里 {err}；装上缺少的命令，或修改 state.json");
                 }
             }
@@ -812,6 +819,8 @@ mod tests {
             series: String::new(),
             package: String::new(),
             catalog: String::new(),
+            platform: String::new(),
+            recipe: String::new(),
         }
     }
 
@@ -1154,6 +1163,39 @@ mod tests {
         assert_eq!(state.component_status("curl"), "installed");
         state.remove_component("curl");
         assert_eq!(state.component_status("curl"), "available");
+    }
+
+    #[test]
+    fn inactive_state_stays_inactive_until_run_body_initializes_it() {
+        let path =
+            std::env::temp_dir().join(format!("phprt-state-inactive-{}.json", std::process::id()));
+        let mut state = ProjectState {
+            product: "php".to_owned(),
+            series: "8.5".to_owned(),
+            ..ProjectState::default()
+        };
+        state.build = Some(BuildState {
+            mode: "oci".to_owned(),
+            image: "sha256:abc".to_owned(),
+            image_ref: "fedora:43".to_owned(),
+            runtime: "youki".to_owned(),
+            instance: "php-8.5".to_owned(),
+        });
+        state.save(&path).unwrap();
+        let loaded = ProjectState::load(&path).unwrap();
+        assert!(!loaded.active);
+        assert!(loaded.components.is_empty());
+        assert!(loaded.build.is_some());
+        let _ = std::fs::remove_file(&path);
+
+        // 旧文件没有 active 字段时仍按已初始化处理。
+        std::fs::write(
+            &path,
+            r#"{"version": 4, "product": "php", "series": "8.5"}"#,
+        )
+        .unwrap();
+        assert!(ProjectState::load(&path).unwrap().active);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

@@ -413,6 +413,11 @@ TARGET = target
 - 组件自己的开关写 `features`；有条件的能力用 `requires` 声明，不要写成
   `target(ctx)` 里的 `if`。
 - 需要宿主机命令的 feature 用 `requires.commands`，不要塞进 `needs`。
+- 整个 recipe 或某条版本线只支持部分原生平台时，用顶层 `PLATFORM` 或
+  `LINES.<线>.platform`；feature 用 `requires.platform`。只允许
+  `target_arch` / `target_os` / `target_family` / `target_pointer_width` /
+  `target_endian` / `unix` / `windows`，发行版条件留给 bundle。
+  自动选线会跳过不支持的线；显式指定不支持的线直接报错。
 - 上游源码需要先改再编时，用 `prepare` 写 shell 命令；命令在构建前于源码目录执行，
   幂等（重复执行无副作用），会进构建签名。standalone 组件在自己的节点执行；fold 的
   external 组件在产品 `./configure` 之前执行，bundled fold 组件不执行。
@@ -472,7 +477,13 @@ PHP 升级时会把扩展移出核心或并入核心。7.4 ~ 8.6 范围内的例
 
 ### 7.4 默认启用
 
-默认集合写在 `recipes/bundles/<产品>/<系列>.toml` 的 `[default_components]` 表：
+默认集合可以写在三层 Bundle：
+
+- `recipes/bundles/defaults.toml`：跨产品共享的 `[deps]` / `[dep_features]`；
+- `recipes/bundles/<产品>/defaults.toml`：该产品所有系列共享的默认；
+- `recipes/bundles/<产品>/<系列>.toml`：系列默认和覆盖。
+
+`[default_components]` 只出现在产品 / 系列层：
 
 ```toml
 [component_presets]
@@ -499,12 +510,15 @@ libxml = {}
 - 有依赖的 bundled 组件必须和依赖一起写，要转给依赖的 feature 显式列在 `deps` 里。
 - 不做依赖展开、不做依赖校验；漏写时产品 configure 会报错。
 - 未适配的产品系列不写 `[default_components]`，等价于空表。
-- 条件 feature 在当前产品 / 依赖线下不可用时提示并丢弃。
+- 条件 feature 不可用时，全局默认提示并丢弃，产品 / 系列默认直接报错。
+- 全局 `[dep_features]` 用具体包名；产品 / 系列 `[dep_features]` 用依赖槽名。
+- 平台条件表写 `[target."<triple>"...]` 或 `[target.'cfg(...)'...]`；`target` 是保留字段。
 
 ### 7.5 PHP 8.5 当前默认
 
-PHP 7.4–8.6 的 `[deps]` 默认都用 `zlib = "zlib-ng-compat@2.3"`；消费者 recipe 的 zlib
-允许线仍是逻辑线 `1.3`。jpeg 槽同样只写逻辑线 `3.1`，包是 `libjpeg-turbo`。
+PHP 7.4–8.6 的 zlib / jpeg 依赖线在全局 `recipes/bundles/defaults.toml`：
+`zlib = "zlib-ng-compat@2.3"`、`jpeg = "libjpeg-turbo@3.1"`。各系列 `[deps]` 不再重复；
+消费者 recipe 的 zlib 允许线仍是逻辑线 `1.3`，jpeg 槽同样只写逻辑线 `3.1`。
 
 ```toml
 product = "php"
@@ -524,9 +538,7 @@ rdkafka = "6.0"
 
 [deps]
 openssl = "3.5"
-zlib = "zlib-ng-compat@2.3"
 libpng = "1.6"
-jpeg = "libjpeg-turbo@3.1"
 webp = "1.6"
 aom = "3.12"
 avif = "1.3"
@@ -588,9 +600,7 @@ ssh2 = "1.6"
 openssl = "3.5"
 libcurl = "8.23"
 libxml2 = "2.15"
-zlib = "zlib-ng-compat@2.3"
 libpng = "1.6"
-jpeg = "libjpeg-turbo@3.1"
 webp = "1.6"
 aom = "3.12"
 avif = "1.3"
@@ -652,6 +662,8 @@ loading 时会直接拒绝下列写法，不会静默忽略：
 | toolchain | 至少声明 `gcc` / `gxx` 之一；档位不能重叠；`gcc` 只写 `cflags`、`gxx` 只写 `cxxflags` |
 | component | `product` / `modes` 必须和产品 profile 对得上；默认 mode 必须在 `modes` 里，不写才按 profile 推导；bundled 必须出现在产品 `bundled` 里 |
 | bundle | 组件默认线必须在 `LINES[线].product` 里包含该系列，且线在 catalog 里；写错直接报错，不会自动改用唯一可用线 |
+| bundle 平台表 | 只允许 `[target...]` 覆盖 `deps` / `dep_features` / `default_components` 和白名单 domain 默认；未知键、越界 cfg key、同层标量冲突都直接报错；`target` 不进入 domain |
+| recipe 平台声明 | `PLATFORM` / `LINES.<线>.platform` / `requires.platform` 只允许 Target 键；产品平台不满足立即报错，组件 / 依赖只在进入最终依赖图后检查 |
 | dep | 必须有 version / url；不能写产品 / 组件字段、`prepare`、`dep_configure` |
 | 产品系列 | 必须同时有 `products/<产品>/<系列>.star` 和 `bundles/<产品>/<系列>.toml`；catalog 系列集合要和 recipe 一致；catalog 没有该产品段时 recipe 必须写 `version` |
 

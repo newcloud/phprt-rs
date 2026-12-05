@@ -97,31 +97,31 @@ impl Fixture {
         let _ = fs::remove_dir_all(self.root.join(".phprt/php-8.5"));
     }
 
-    /// 加一条按 line 改变 needs 的 swoole 线：6.3 的 `LINES` 里没有 openssl，
+    /// 加一条按 line 改变 needs 的 swoole 线：6.4 的 `LINES` 里没有 openssl，
     /// 因此它的 `needs` 只有 libcurl。用来验证两遍解析之间的闭包校验。
     fn add_openssl_free_swoole_line(&self) {
         let catalog = self.catalog();
         let text = fs::read_to_string(&catalog).unwrap();
-        // 6.2 的补丁号会随 catalog 更新，这里按行定位，不写死补丁。
+        // 6.3 的补丁号会随 catalog 更新，这里按行定位，不写死补丁。
         let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
         let index = lines
             .iter()
-            .position(|line| line.starts_with("\"6.2\" = ["))
-            .expect("catalog 里没有 swoole 6.2 线");
+            .position(|line| line.starts_with("\"6.3\" = ["))
+            .expect("catalog 里没有 swoole 6.3 线");
         lines.insert(
             index + 1,
-            "\"6.3\" = [ { version = \"6.3.0\", url = \"https://example.com/swoole-6.3.0.tgz\" } ]"
+            "\"6.4\" = [ { version = \"6.4.0\", url = \"https://example.com/swoole-6.4.0.tgz\" } ]"
                 .to_owned(),
         );
         fs::write(&catalog, format!("{}\n", lines.join("\n"))).unwrap();
 
         let recipe = self.recipes().join("components/php/swoole.star");
         let text = fs::read_to_string(&recipe).unwrap();
-        let old = "    \"6.2\": {\"product\": [\"8.4\", \"8.5\"], \"openssl\": [\"1.1.1\", \"3.0\", \"3.5\", \"4.0\"]},";
-        assert!(text.contains(old), "swoole.star 的 6.2 行变了");
+        let old = "    \"6.3\": {\"product\": [\"8.2\", \"8.3\", \"8.4\", \"8.5\"], \"openssl\": [\"1.1.1\", \"3.0\", \"3.5\", \"4.0\"]},";
+        assert!(text.contains(old), "swoole.star 的 6.3 行变了");
         let text = text.replace(
             old,
-            &format!("{old}\n    \"6.3\": {{\"product\": [\"8.4\", \"8.5\", \"8.6\"]}},"),
+            &format!("{old}\n    \"6.4\": {{\"product\": [\"8.4\", \"8.5\", \"8.6\"]}},"),
         );
         fs::write(&recipe, text).unwrap();
     }
@@ -883,8 +883,8 @@ fn second_pass_line_change_is_checked() {
         "8.5.12",
     );
     st["components"]["swoole"] = serde_json::json!({
-        "line": "6.3",
-        "version": "6.3.0",
+        "line": "6.4",
+        "version": "6.4.0",
         "mode": "shared",
         "installed": true,
         "deps": {},
@@ -892,7 +892,7 @@ fn second_pass_line_change_is_checked() {
     });
     f.write_state(st);
 
-    // 第一遍按 bundle 的 6.2 算闭包（含 openssl），第二遍换成 state 的 6.3（不含）。
+    // 第一遍按 bundle 的 6.2 算闭包（含 openssl），第二遍换成 state 的 6.4（不含）。
     let out = f.run(&["plan", "php@8.5"]);
     assert!(
         out.status.success(),

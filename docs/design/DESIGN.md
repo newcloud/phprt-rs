@@ -60,11 +60,22 @@ v3 把它们拆开，同时把“只服务 PHP”推广成“产品 / 组件 / �
 | --- | --- | --- |
 | catalog | `recipes/catalog.toml` | 这条线有哪些补丁、从哪下载 |
 | recipe | `recipes/products/**`、`components/**`、`dep/**`、`tools/**` | 怎么编译、允许哪些线、需要哪些依赖和构建期工具 |
-| bundle | `recipes/bundles/<产品>/<系列>.toml` | 默认用哪条线、默认装哪些组件、默认选哪些 target |
+| bundle | `recipes/bundles/defaults.toml`、`recipes/bundles/<产品>/defaults.toml`、`recipes/bundles/<产品>/<系列>.toml` | 默认用哪条线、默认装哪些组件、默认选哪些 target；按平台条件覆盖 |
 | state | `.phprt/<产品>-<系列>/state.json`（工具目录在项目根下，默认 `.phprt`，可配置） | 本机这次实际选了什么、装到哪一步 |
 
 优先级从低到高：catalog < recipe < bundle < state < CLI。用户命令里的主线补丁检查
 直接写回 `recipes/catalog.toml`（追加，不删除），见 [CATALOG-MODEL.md](CATALOG-MODEL.md)。
+
+Bundle 固定三层：全局 `recipes/bundles/defaults.toml` → 产品
+`recipes/bundles/<产品>/defaults.toml` → 系列 `recipes/bundles/<产品>/<系列>.toml`，
+优先级系列 > 产品 > 全局；前两层缺失按空层处理，系列文件必需。
+
+平台条件由 `src/platform.rs` 的 `PlatformContext` 统一判断：编译目标来自 `build.rs`
+生成的 `OUT_DIR/phprt_target.rs`，发行版事实来自当前执行环境的
+`/etc/os-release`（OCI 转发后就是容器自己的文件）。Bundle 的 `[target...]`、
+Recipe 的 `PLATFORM` / `LINES.<线>.platform` / `requires.platform` 都通过它匹配；
+`bundle.rs`、`bind.rs`、`recipe.rs` 不各自读取发行版文件。`images.toml` 的家族匹配
+复用同一套 os-release 解析，但读的是镜像 rootfs。
 
 Tool / Toolchain 不新增层：Tool 的 recipe 在 `recipes/tools/`、源码版本仍走
 `catalog.toml`，构建产物放在 `.phprt/build/tools/`（可重建缓存，不进 state 的产品身份）；
@@ -159,8 +170,11 @@ phprt install php@8.5 --sapi="cli"
 ```text
 CLI --component version: / --dep
   > state.bindings
-  > bundle 默认线（组件写顶层，依赖库写 [deps]）
+  > 系列 Bundle
+  > 产品默认 Bundle
+  > 全局 Bundle
   > 组件只有一条线时直接用
+  > 约束求交后唯一候选
 ```
 
 产品域独立选择：
@@ -177,6 +191,8 @@ CLI --php-path > state.inputs.php_path（必填缺失直接报错）
 
 - 组件的 `LINES[线].product` 必须包含当前系列；不满足时显式选择报错，bundle 默认在
   只有一个候选时自动切换。
+- 自动选线先排除当前平台不支持的 `LINES[线].platform`；CLI / State / Bundle 显式
+  指定不支持的线直接报错，不静默换线。
 - 产品 `LINES[系列]`、组件的 `LINES[线]`、`PRODUCT_LINES`、`PRODUCT_DEP_LINES`
   共同约束每条依赖线，取交集。
 - 选中 provider 时，`PROVIDES[包线][依赖槽]` 必须和这个交集有非空交集。
@@ -221,8 +237,11 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 ## 6. 两阶段加载
 
 1. **元数据阶段**：只读 recipe 顶层，拿到产品的系列 / bundled 事实、
-   组件的 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES`，用于选线和校验。
+   组件的 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES`、顶层 `PLATFORM` 和每条
+   `LINES.platform`，用于选线和校验。产品 `PLATFORM` 在这里立即检查；
+   组件 / 依赖的顶层平台限制留到最终依赖图形成后检查。
 2. **目标阶段**：带着 ctx 求值 `TARGET`，得到具体参数，再构造 `Registry`。
+   工具只在被实际解析使用时检查 `PLATFORM`。
 
 元数据阶段不做构建，不读 state；目标阶段不再改版本线。
 
@@ -299,7 +318,8 @@ src/
 ├── recipe.rs     两阶段加载、契约校验（含 PROVIDES）、Registry、Selection
 ├── sections.rs   段选择解析、校验、规范化、scheme/指纹文本
 ├── domain/       产品域：mod.rs 路由，php.rs / nginx.rs / frankenphp.rs 解释各自的声明
-├── bundle.rs     bundles/<产品>/<系列>.toml
+├── bundle.rs     三层 Bundle 解析 / 合并 / 平台表 / 跨系列校验
+├── platform.rs   PlatformContext：编译目标、OsRelease、cfg 匹配和统一诊断
 ├── bind.rs       版本线求解、依赖槽与 provider 选择
 ├── plan.rs       依赖边与拓扑
 ├── render.rs     plan 的文本 / JSON、占位符展开
@@ -310,9 +330,9 @@ src/
 ├── state.rs      state.json
 ├── tools.rs      构建期工具解析（宿主 / .phprt/build/tools / catalog）、版本探测
 ├── toolchain.rs  编译器探测、档位选择、CFLAGS 合并
-├── host_commands.rs  宿主识别（包管理器 / 发行版 id / family）、包名映射、缺命令提示；向 recipe 注入 host ctx
-├── buildenv.rs   构建环境调度：镜像选型、实例创建 / 复用 / 锁、命令转发进容器（BUILD-IMAGES.md）
-├── image_family.rs  按镜像内容识别发行版家族，套用构建环境设置（BUILD-IMAGES.md §9）
+├── host_commands.rs  宿主包管理器 / 缺命令提示；接收 PlatformContext 的 OsEnvironment，不重复读 os-release
+├── buildenv.rs   构建环境调度：镜像选型、实例创建 / 复用 / 锁、命令转发进容器（BUILD-IMAGES.md）；不提前 seed 默认组件
+├── image_family.rs  按镜像 rootfs 识别发行版家族，套用构建环境设置（BUILD-IMAGES.md §9）；复用 OsRelease 解析
 ├── version.rs    版本区间比较（tool / toolchain 共用）
 ├── layout.rs     源码 / 安装路径
 ├── sources.rs    下载清单

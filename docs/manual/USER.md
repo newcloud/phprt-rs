@@ -304,7 +304,7 @@ spec := 名字
 6. `dep:依赖[a,b]` 在打开集成的同时把 `a`、`b` 转给该依赖；feature 之间也可以用 `+`。
 7. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库（如 `swoole=feature:[cares]` 会编 `c-ares`）。必须带方括号；关闭全部 feature 写 `feature:[]`。
 8. `feature:` 可以出现多次，取并集；跨列表重复的 feature 会去重。
-9. 条件 feature（如 openssl 的 `argon2`）在产品系列或依赖线不满足时直接报错，并说明缺哪一条。
+9. 条件 feature（如 openssl 的 `argon2`）在产品系列、依赖线或原生平台不满足时直接报错，并说明缺哪一条；错误文本会带上 Recipe 文件、`requires` 字段和当前平台事实。
 10. 不写 `feature:` 时，首次选中的组件使用 bundle 的 `[component_presets]`；写了就覆盖 preset。
 11. `version:线` 指定组件自己的版本线；依赖库用 `--dep`。
 12. 同一个组件只能出现一次；同一个依赖、同一个 version 只能出现一次。
@@ -351,8 +351,8 @@ phprt plan php@8.5 --sapi="fpm"
     方案 = state.components - --disable-default-component + --component
 ```
 
-- `[default_components]` 在 `recipes/bundles/<产品>/<系列>.toml`：`mode` / `features` / `deps`；可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`。
-- `[default_components]` 只在首次安装（还没有 state）时 seed；已有 state 不会自动补新默认项。要把新默认组件加到已有树，用 `add <产品>@<系列> <组件>=mode:<方式>`。
+- 默认值来自三层 Bundle，优先级系列 > 产品 > 全局：`recipes/bundles/<产品>/<系列>.toml`、`recipes/bundles/<产品>/defaults.toml`、`recipes/bundles/defaults.toml`。`[default_components]` 只出现在产品 / 系列层，写 `mode` / `features` / `deps`，可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`；系列层可覆盖 `mode`。
+- `[default_components]` 只在首次初始化方案（`active=false`）时、由最终执行环境的 `run_body` seed；已有方案不会自动补新默认项。OCI 的 `buildimages use` / 命令转发只准备构建环境，不会提前 seed 或把 state 标记为 active。要把新默认组件加到已有树，用 `add <产品>@<系列> <组件>=mode:<方式>`。
 - `[component_presets]` 只提供选中组件时的默认 feature，不会默认安装组件。
 - `--disable-default-component openssl` 从本次方案扣除；首次 install 成功后落盘。
 - 8.5 起 PHP 的 opcache 强制静态编入：`remove opcache` 或 `--disable-default-component opcache` 只改方案 / state，`php -m` 仍然有 `Zend OPcache`；7.4~8.4 的 opcache 是 shared，可以真正移除。
@@ -386,6 +386,7 @@ phprt install php@8.5 --component swoole=mode:shared,version:6.0,dep:libcurl[ssl
 - 不能写 `6.2.5`；补丁由 catalog 决定。
 - 不写 `version:` 时使用 bundle 默认线，如 php 8.5 的 swoole `6.2`。
 - `version:` 只作用于有独立版本线的组件；`openssl=version:4.0` 和 `curl=version:...` 都会报错：内置组件没有自己的版本线。
+- 显式指定的线如果在 `LINES[线].platform` 里不支持当前平台，直接报错并显示声明来源；自动选线会先跳过这些线，不会静默换线。
 
 依赖库的线用 `--dep`，它不会把组件加入方案：
 
@@ -415,7 +416,7 @@ phprt install php@8.5 --dep jpeg=3.1                    # 唯一候选可省略�
 - 等号左边是依赖槽；右边是包名 + 源码段的线。省略包名时用同名包，没有同名包时要求只有一个候选。
 - provider 是替代品，不是附加库：`zlib=zlib-ng-compat@2.3` 用 zlib-ng 的 compat 构建替换依赖槽 `zlib`，产出的仍是 `zlib.h` / `libz.so`，依赖方不用改。
 - `jpeg` 没有同名包和同名 catalog 段，只由 `libjpeg-turbo` 填充；包和源码段都叫 `libjpeg-turbo`，槽仍是 `jpeg`。
-- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 bundle 默认都写 `zlib = "zlib-ng-compat@2.3"`；PHP 7.4 ~ 8.6 还默认写 `jpeg = "libjpeg-turbo@3.1"`。
+- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 `zlib = "zlib-ng-compat@2.3"` 和 PHP 7.4 ~ 8.6 的 `jpeg = "libjpeg-turbo@3.1"` 都在全局 `recipes/bundles/defaults.toml`，产品 / 系列 bundle 不再重复。
 - 选中结果写进 `state.deps`（`package` / `line` / `version`）；命令行显式传入时还会写进 `state.bindings`。`scheme --lock` 导出成 `--dep zlib=zlib-ng-compat@<补丁>`。
 - `--dep zlib=zlib-ng@2.3` 报错：`zlib-ng` 是源码段名，不是包。
 - `--dep zlib-ng-compat=2.3` 报错：provider 包不能直接当依赖槽选择。
@@ -902,7 +903,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | 字段 | 说明 |
 | --- | --- |
 | `version` | schema 版本，固定 4；v3 文件和旧 jpeg 包名读取时自动迁移，更旧的直接报错 |
-| `active` | 是否已经写过方案。写过之后 `components` 就是权威列表，即使为空 |
+| `active` | 方案是否已经初始化。false 时下次 `run_body` 按当前 EffectiveBundle seed 默认组件；写过方案（包括空方案）后 `components` 就是权威列表 |
 | `product` / `series` | 这份状态所属的产品和系列 |
 | `installed_version` | 最近一次成功安装的产品补丁版本；默认解析沿用它，`update` 才前进 |
 | `bindings` | 用户显式指定的版本线：`{line}` 或 `{package, line}`；bundle 默认线不写在这里 |
@@ -1540,7 +1541,9 @@ component:openssl
   工具没有上游选项，不出现在组件段落里。
 - `--json` 输出 `{product, series, components[], tools[]}`；每个组件的 `options[]` 是
   `{option, state, detail?}`，`state` 为 `configure` / `feature` / `ignored` / `missing`。
-- `features[]` 带 `default_on`（当前系列 bundle 是否默认开）和 `available`（requires 是否满足）。
+- `features[]` 带 `default_on`（当前系列 bundle 是否默认开）、`available`（requires 是否满足）
+  和 `unavailable`（不满足原因；平台条件不满足时用统一平台诊断文本）。
+- `requires` 文本会列出产品系列、依赖线、宿主机命令和 `requires.platform` 表达式。
 - `audited=false` 的组件（产品 profile 的 `audit=none`）不要求处置选项。
 
 <a id="lock"></a>
@@ -2242,6 +2245,7 @@ configure / make。源码目录在 `.phprt/build/`，删除它即可强制重新
 | 产品 profile 的 `tools` | 产品 / 依赖 / 组件节点的基线，可带版本区间，如 `tool("make", min = "4.0")` |
 | dep / component / tool 的 `tools` | 该节点自己的构建期工具，如 cmake、nasm、autoconf |
 | feature 的 `requires.commands` | 选中 feature 时检查的宿主机命令（只做选择阶段门禁） |
+| feature 的 `requires.platform` | 选中或默认启用 feature 时检查原生平台；不可用时按来源 warning / error |
 | `recipes/tools/*.star` | 可从源码构建的工具；catalog 里每条线都是可选版本 |
 
 解析按节点进行：同名要求取交集（`min` 取大、`max` 取小），宿主优先，其次复用
@@ -2511,7 +2515,7 @@ phprt catalog update --fill-sha256 xdebug         # 回填已有条目缺失的 
 | 槽没有可用提供者 | `「zlib」没有可用的提供者（catalog 和 PROVIDES 里都没有）` |
 | 上游选项未处置 | `N 项没有通过 audit：...` |
 | 依赖没有这个 feature | `dep:libcurl 契约没有 feature brotli` |
-| 版本线不存在 | `「swoole」没有版本线 6.3（可用：4.8, 5.1, 6.0, 6.2）` |
+| 版本线不存在 | `「swoole」没有版本线 6.4（可用：4.8, 5.1, 6.0, 6.2, 6.3）` |
 | 组件没有版本表 | `「nope」没有可选版本（catalog 里没有这个组件）` |
 | 版本线不支持当前产品 | `swoole 4.8 不支持产品 8.5（可用：6.2）` |
 | 显式 pin 冲突 | `openssl 3.5 与当前产品/组件选择冲突（可用：1.1.1）` |

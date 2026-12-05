@@ -1,11 +1,33 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 
-use crate::bundle::Bundle;
+use crate::bundle::{Bundle, EffectiveBundle};
 use crate::catalog::{Artifact, Catalog};
 use crate::lock::EffectivePins;
+use crate::platform::PlatformContext;
 use crate::recipe::{Kind, RecipeMeta};
+
+/// 三层 Bundle 的来源层；优先级永远是 Series > Product > Global。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BundleLayer {
+    Global,
+    Product,
+    Series,
+}
+
+/// 一条默认依赖 Feature 及其来源；`EffectiveBundle` 不只保留去重后的名字。
+#[derive(Debug, Clone)]
+pub struct DepFeatureDefault {
+    pub feature: String,
+    pub source: BundleLayer,
+    /// 声明这条默认的 Bundle 文件，用于错误信息指路。
+    pub source_file: PathBuf,
+}
+
+/// 包名或依赖槽 -> 该来源声明的默认 Feature 集合。
+pub type FeatureSet = BTreeMap<String, DepFeatureDefault>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -240,6 +262,52 @@ pub(crate) fn slot_lines(catalog: &Catalog, metas: &[RecipeMeta], slot: &str) ->
     out
 }
 
+/// 把三层 Bundle 的 `dep_features` 默认映射成「具体包名 -> Feature -> 来源」。
+///
+/// 第一层 key 是**具体 package 名**，第二层 key 是 Feature 名；`Bindings.lines`
+/// 的 key 是依赖槽，`BoundLine.package` 才是实际 Provider 包名，两层 key 语义
+/// 不同，必须在这里显式映射，不能靠 key 偶然相同：
+///
+/// 1. 全局默认按包名直接落；
+/// 2. 产品默认按槽经 `bindings.lines[slot].package` 映射；
+/// 3. 系列默认同样按槽映射；
+/// 4. 后写覆盖先写，同名 Feature 只保留优先级最高的来源
+///    （Series > Product > Global）；
+/// 5. 没有绑定的槽不产生默认。
+///
+/// 只负责 Bundle 默认，不接收 CLI / State；未进入最终依赖闭包的包由
+/// `plan::resolve` 在真正访问 `dep:<package>` 时跳过。
+pub fn resolve_dep_feature_defaults(
+    bundle: &EffectiveBundle,
+    bindings: &Bindings,
+) -> BTreeMap<String, BTreeMap<String, DepFeatureDefault>> {
+    let mut out: BTreeMap<String, BTreeMap<String, DepFeatureDefault>> = BTreeMap::new();
+
+    // 1. 全局默认：key 本来就是具体包名。
+    for (package, set) in &bundle.global_dep_features {
+        let entry = out.entry(package.clone()).or_default();
+        for (name, def) in set {
+            entry.insert(name.clone(), def.clone());
+        }
+    }
+
+    // 2、3. 产品与系列默认：key 是依赖槽，先映射到绑定的 Provider 包。
+    //       顺序固定 Product 在前、Series 在后，后写覆盖先写。
+    for set_by_slot in [&bundle.product_dep_features, &bundle.series_dep_features] {
+        for (slot, set) in set_by_slot {
+            let Some(bound) = bindings.lines.get(slot) else {
+                continue;
+            };
+            let entry = out.entry(bound.package.clone()).or_default();
+            for (name, def) in set {
+                entry.insert(name.clone(), def.clone());
+            }
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn resolve(
     catalog: &Catalog,
     bundle: &Bundle,
@@ -248,12 +316,14 @@ pub fn resolve(
     series: &str,
     selected_components: &[String],
     pins: &EffectivePins,
+    platform: &PlatformContext,
 ) -> Result<Bindings> {
     // 1. 显式指定的线必须存在；provider 包不能直接当依赖槽选择。
     for (name, choice) in &pins.lines {
         reject_provider_slot(metas, name)?;
-        resolve_choice(catalog, metas, name, choice)
+        let resolved = resolve_choice(catalog, metas, name, choice)
             .map_err(|err| anyhow::anyhow!("{name} 的显式版本线不合法：{err}"))?;
+        check_line_platform(metas, product, &resolved.package, &resolved.line, platform)?;
     }
 
     for (name, line) in &bundle.component_lines {
@@ -284,6 +354,9 @@ pub fn resolve(
                 lines.keys().cloned().collect::<Vec<_>>().join(", ")
             );
         }
+        if !crate::recipe::line_supported(meta, line, platform)? {
+            return Err(crate::recipe::line_unsupported(meta, line, platform));
+        }
     }
     for (name, value) in &bundle.dep_lines {
         reject_provider_slot(metas, name)?;
@@ -295,8 +368,9 @@ pub fn resolve(
         }
         let choice = parse_slot_value(value)
             .map_err(|err| anyhow::anyhow!("bundle [deps] 里的 {name} 不合法：{err}"))?;
-        resolve_choice(catalog, metas, name, &choice)
+        let resolved = resolve_choice(catalog, metas, name, &choice)
             .map_err(|err| anyhow::anyhow!("bundle [deps] 里的 {name} 不合法：{err}"))?;
+        check_line_platform(metas, product, &resolved.package, &resolved.line, platform)?;
     }
     for name in bundle.component_lines.keys() {
         if bundle.dep_lines.contains_key(name) {
@@ -339,6 +413,8 @@ pub fn resolve(
         }
     }
     let mut choices: BTreeMap<String, Choice> = BTreeMap::new();
+    // 只有一条线但平台不支持：留到第 4 步给准确的平台错误。
+    let mut platform_skipped: BTreeMap<String, String> = BTreeMap::new();
     for name in &slot_names {
         // provider 包只通过依赖槽进入方案，不自动绑定成自己的槽。
         if metas
@@ -377,7 +453,7 @@ pub fn resolve(
             }
         };
         if let Some(choice) = choice {
-            resolve_choice(catalog, metas, name, &choice.choice).map_err(|err| {
+            let resolved = resolve_choice(catalog, metas, name, &choice.choice).map_err(|err| {
                 let source = if choice.source == Source::Pinned {
                     "显式指定"
                 } else {
@@ -385,6 +461,24 @@ pub fn resolve(
                 };
                 anyhow::anyhow!("{name} 的{source}线不合法：{err}")
             })?;
+            if let Some(meta) = slot_meta(metas, product, name, &resolved.package)
+                && !meta.lines.is_empty()
+                && !crate::recipe::line_supported(meta, &resolved.line, platform)?
+            {
+                // 显式选择（CLI / state / bundle）不支持就直接报错；自动选线
+                // 先排除不支持的线，不静默换线。
+                if matches!(choice.source, Source::Pinned | Source::Bundle) {
+                    return Err(crate::recipe::line_unsupported(
+                        meta,
+                        &resolved.line,
+                        platform,
+                    ));
+                }
+                if choice.source == Source::Single {
+                    platform_skipped.insert(name.clone(), resolved.line.clone());
+                }
+                continue;
+            }
             choices.insert(name.clone(), choice);
         }
     }
@@ -401,7 +495,7 @@ pub fn resolve(
             if meta.lines.is_empty() {
                 continue;
             }
-            let allowed = allowed_lines(catalog, meta, series);
+            let allowed = allowed_lines(catalog, meta, series, platform)?;
             if allowed.contains(&choice.choice.line) {
                 continue;
             }
@@ -452,6 +546,13 @@ pub fn resolve(
 
     // 产品自己的版本线可以约束依赖（如 nginx 1.29 允许哪些 OpenSSL / PCRE2）。
     if let Some(line_meta) = product_meta.lines.get(series) {
+        if !crate::recipe::line_supported(product_meta, series, platform)? {
+            return Err(crate::recipe::line_unsupported(
+                product_meta,
+                series,
+                platform,
+            ));
+        }
         for (dep, allowed) in &line_meta.deps {
             if !slot_exists(metas, dep) {
                 bail!("产品 {product}@{series} 依赖 {dep}，但没有能填这个槽的 recipe");
@@ -511,6 +612,9 @@ pub fn resolve(
         if let Some(line) = skipped.get(component_name) {
             bail!("component:{component_name} {line} 不支持产品 {series}，该系列不加载这个组件");
         }
+        if let Some(line) = platform_skipped.get(component_name) {
+            return Err(crate::recipe::line_unsupported(meta, line, platform));
+        }
         let Some(choice) = choices.get(component_name) else {
             bail!(
                 "请为组件 {component_name} 指定版本线，例如 --component {component_name}=version:{}",
@@ -540,20 +644,29 @@ pub fn resolve(
     // 5. 对每个被约束的依赖求交集，按硬 pin / 软默认 / 唯一候选处理。
     let mut allowed_by_slot: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (dep, consumer_sets) in constraints {
-        let mut allowed: BTreeSet<String> = if let Some(meta) = component_meta(metas, &dep) {
-            if meta.lines.is_empty() {
-                slot_lines(catalog, metas, &dep)
-            } else {
-                let all = slot_lines(catalog, metas, &dep);
-                meta.lines
-                    .iter()
-                    .filter(|(line, lm)| all.contains(*line) && product_in(lm, series))
-                    .map(|(line, _)| line.clone())
-                    .collect()
+        let mut allowed: BTreeSet<String> = slot_lines(catalog, metas, &dep);
+        let mut platform_blocked: Option<String> = None;
+        if let Some(meta) = component_meta(metas, &dep)
+            && !meta.lines.is_empty()
+        {
+            let all = allowed.clone();
+            allowed.clear();
+            for (line, lm) in &meta.lines {
+                if !all.contains(line) || !product_in(lm, series) {
+                    continue;
+                }
+                if crate::recipe::line_supported(meta, line, platform)? {
+                    allowed.insert(line.clone());
+                } else if platform_blocked.is_none() {
+                    platform_blocked = Some(line.clone());
+                }
             }
-        } else {
-            slot_lines(catalog, metas, &dep)
-        };
+            if allowed.is_empty()
+                && let Some(line) = &platform_blocked
+            {
+                return Err(crate::recipe::line_unsupported(meta, line, platform));
+            }
+        }
         for set in consumer_sets {
             allowed.retain(|line| set.iter().any(|s| s == line));
         }
@@ -794,17 +907,62 @@ fn component_meta<'a>(metas: &'a [RecipeMeta], name: &str) -> Option<&'a RecipeM
         })
 }
 
+/// 一个槽（组件或依赖）对应的 recipe 元数据；用于平台线检查。
+fn slot_meta<'a>(
+    metas: &'a [RecipeMeta],
+    product: &str,
+    slot: &str,
+    package: &str,
+) -> Option<&'a RecipeMeta> {
+    metas
+        .iter()
+        .find(|meta| meta.kind == Kind::Dep && meta.name == package)
+        .or_else(|| component_meta_of(metas, product, slot))
+        .or_else(|| component_meta_of(metas, product, package))
+}
+
+/// 显式选择的版本线必须支持当前平台。
+fn check_line_platform(
+    metas: &[RecipeMeta],
+    product: &str,
+    package: &str,
+    line: &str,
+    platform: &PlatformContext,
+) -> Result<()> {
+    let Some(meta) = metas
+        .iter()
+        .find(|meta| meta.kind == Kind::Dep && meta.name == package)
+        .or_else(|| component_meta_of(metas, product, package))
+    else {
+        return Ok(());
+    };
+    if !crate::recipe::line_supported(meta, line, platform)? {
+        return Err(crate::recipe::line_unsupported(meta, line, platform));
+    }
+    Ok(())
+}
+
 fn product_in(line: &crate::recipe::LineMeta, series: &str) -> bool {
     line.product.iter().any(|p| p == series)
 }
 
-fn allowed_lines(catalog: &Catalog, meta: &RecipeMeta, series: &str) -> BTreeSet<String> {
+fn allowed_lines(
+    catalog: &Catalog,
+    meta: &RecipeMeta,
+    series: &str,
+    platform: &PlatformContext,
+) -> Result<BTreeSet<String>> {
     let lines = catalog.lines(&meta.name).cloned().unwrap_or_default();
-    meta.lines
-        .iter()
-        .filter(|(line, lm)| lines.contains_key(*line) && product_in(lm, series))
-        .map(|(line, _)| line.clone())
-        .collect()
+    let mut out = BTreeSet::new();
+    for (line, lm) in &meta.lines {
+        if lines.contains_key(line)
+            && product_in(lm, series)
+            && crate::recipe::line_supported(meta, line, platform)?
+        {
+            out.insert(line.clone());
+        }
+    }
+    Ok(out)
 }
 
 fn list(lines: &BTreeSet<String>) -> String {
@@ -842,6 +1000,7 @@ mod tests {
             "8.5",
             &[],
             &EffectivePins::default(),
+            &PlatformContext::default(),
         )
         .unwrap_err()
         .to_string();
@@ -870,6 +1029,7 @@ mod tests {
             "7.4",
             &["ssh2".to_owned()],
             &EffectivePins::default(),
+            &PlatformContext::default(),
         )
         .unwrap();
         assert!(!bindings.lines.contains_key("ssh2"));
@@ -885,7 +1045,17 @@ mod tests {
             )]),
             versions: BTreeMap::new(),
         };
-        let bindings = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins).unwrap();
+        let bindings = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &pins,
+            &PlatformContext::default(),
+        )
+        .unwrap();
         let bound = &bindings.lines["zlib"];
         assert_eq!(bound.package, "zlib-ng-compat");
         assert_eq!(bound.line, "2.3");
@@ -900,9 +1070,18 @@ mod tests {
             lines: BTreeMap::from([("zlib".to_owned(), SlotChoice::named("zlib-ng", "2.3"))]),
             versions: BTreeMap::new(),
         };
-        let err = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins)
-            .unwrap_err()
-            .to_string();
+        let err = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &pins,
+            &PlatformContext::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("源码段名"), "{err}");
         assert!(err.contains("zlib-ng-compat"), "{err}");
     }
@@ -914,7 +1093,17 @@ mod tests {
             lines: BTreeMap::from([("zlib".to_owned(), SlotChoice::bare("1.3"))]),
             versions: BTreeMap::new(),
         };
-        let bindings = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins).unwrap();
+        let bindings = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &pins,
+            &PlatformContext::default(),
+        )
+        .unwrap();
         let bound = &bindings.lines["zlib"];
         assert_eq!(bound.package, "zlib");
         assert_eq!(bound.line, "1.3");
@@ -958,6 +1147,7 @@ mod tests {
             "8.5",
             &[],
             &EffectivePins::default(),
+            &PlatformContext::default(),
         )
         .unwrap();
         let bound = &bindings.lines["jpeg"];
@@ -982,7 +1172,17 @@ mod tests {
                 lines: BTreeMap::from([("jpeg".to_owned(), choice)]),
                 versions: BTreeMap::new(),
             };
-            let bindings = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins).unwrap();
+            let bindings = resolve(
+                &catalog,
+                &bundle,
+                &metas,
+                "php",
+                "8.5",
+                &[],
+                &pins,
+                &PlatformContext::default(),
+            )
+            .unwrap();
             let bound = &bindings.lines["jpeg"];
             assert_eq!(bound.package, "libjpeg-turbo");
             assert_eq!(bound.line, "3.1");
@@ -999,9 +1199,18 @@ mod tests {
             )]),
             versions: BTreeMap::new(),
         };
-        let err = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins)
-            .unwrap_err()
-            .to_string();
+        let err = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &pins,
+            &PlatformContext::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("provider 包"), "{err}");
         assert!(err.contains("--dep jpeg=libjpeg-turbo@"), "{err}");
     }
@@ -1018,6 +1227,7 @@ mod tests {
             "8.5",
             &["gd".to_owned()],
             &EffectivePins::default(),
+            &PlatformContext::default(),
         )
         .unwrap();
         assert_eq!(bindings.lines["jpeg"].line, "3.1");
@@ -1044,6 +1254,7 @@ mod tests {
             "8.5",
             &["gd".to_owned()],
             &EffectivePins::default(),
+            &PlatformContext::default(),
         )
         .unwrap_err()
         .to_string();
@@ -1070,6 +1281,7 @@ mod tests {
             "8.5",
             &["gd".to_owned()],
             &EffectivePins::default(),
+            &PlatformContext::default(),
         )
         .unwrap();
         assert_eq!(bindings.lines["jpeg"].package, "libjpeg-turbo");
@@ -1086,9 +1298,18 @@ mod tests {
             )]),
             versions: BTreeMap::new(),
         };
-        let err = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins)
-            .unwrap_err()
-            .to_string();
+        let err = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &pins,
+            &PlatformContext::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("provider 包"), "{err}");
         assert!(err.contains("--dep zlib=zlib-ng-compat@"), "{err}");
     }
@@ -1100,9 +1321,18 @@ mod tests {
             lines: BTreeMap::from([("zlib".to_owned(), SlotChoice::named("openssl", "3.5"))]),
             versions: BTreeMap::new(),
         };
-        let err = resolve(&catalog, &bundle, &metas, "php", "8.5", &[], &pins)
-            .unwrap_err()
-            .to_string();
+        let err = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &pins,
+            &PlatformContext::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("没有声明能填 zlib"), "{err}");
     }
 
@@ -1120,6 +1350,7 @@ mod tests {
             "8.5",
             &[],
             &EffectivePins::default(),
+            &PlatformContext::default(),
         )
         .unwrap_err()
         .to_string();
@@ -1143,6 +1374,7 @@ mod tests {
             "7.4",
             &[],
             &EffectivePins::default(),
+            &PlatformContext::default(),
         )
         .unwrap_err()
         .to_string();
@@ -1167,6 +1399,7 @@ mod tests {
             "7.4",
             &[],
             &EffectivePins::default(),
+            &PlatformContext::default(),
         )
         .expect("7.4 加载成功，只是不绑定 protobuf");
         assert!(!bindings.lines.contains_key("protobuf"));
@@ -1179,11 +1412,197 @@ mod tests {
             "7.4",
             &["protobuf".to_owned()],
             &EffectivePins::default(),
+            &PlatformContext::default(),
         )
         .unwrap_err()
         .to_string();
         assert!(
             err.contains("component:protobuf 5.36 不支持产品 7.4"),
+            "{err}"
+        );
+    }
+
+    /// 三层 `dep_features` 的命名空间映射（§6 / §14.9）：
+    /// 全局按具体包名直接落，产品 / 系列按槽经 `BoundLine.package` 映射。
+    #[test]
+    fn dep_feature_defaults_map_namespaces_and_keep_strongest_source() {
+        let mut bundle = Bundle::default();
+        let def = |feature: &str, source: BundleLayer| DepFeatureDefault {
+            feature: feature.into(),
+            source,
+            source_file: PathBuf::from("bundle.toml"),
+        };
+        // 1. 全局按包名直接落，不需要同名槽，也不查 bindings。
+        bundle.global_dep_features.insert(
+            "zlib".into(),
+            BTreeMap::from([("compat".into(), def("compat", BundleLayer::Global))]),
+        );
+        bundle.global_dep_features.insert(
+            "libjpeg-turbo".into(),
+            BTreeMap::from([("turbo".into(), def("turbo", BundleLayer::Global))]),
+        );
+        // 全局与产品/系列同名 Feature：产品覆盖全局，系列覆盖产品。
+        bundle.global_dep_features.insert(
+            "libcurl".into(),
+            BTreeMap::from([("ssl".into(), def("ssl", BundleLayer::Global))]),
+        );
+        bundle.product_dep_features.insert(
+            "libcurl".into(),
+            BTreeMap::from([("ssl".into(), def("ssl", BundleLayer::Product))]),
+        );
+        bundle.series_dep_features.insert(
+            "libcurl".into(),
+            BTreeMap::from([("ssl".into(), def("ssl", BundleLayer::Series))]),
+        );
+        // 2. 产品 / 系列按槽映射：jpeg 槽绑定到 provider 包 libjpeg-turbo。
+        bundle.product_dep_features.insert(
+            "jpeg".into(),
+            BTreeMap::from([("turbo".into(), def("turbo", BundleLayer::Product))]),
+        );
+        // 4. 多个槽映射到同一 package：合并 Feature 集合。
+        bundle.series_dep_features.insert(
+            "jpeg2".into(),
+            BTreeMap::from([("extra".into(), def("extra", BundleLayer::Series))]),
+        );
+        // 5. 未绑定的槽不产生默认。
+        bundle.product_dep_features.insert(
+            "phantom".into(),
+            BTreeMap::from([("ghost".into(), def("ghost", BundleLayer::Product))]),
+        );
+
+        let mut bindings = Bindings::default();
+        bindings.lines.insert(
+            "libcurl".into(),
+            BoundLine {
+                package: "libcurl".into(),
+                line: "8.4".into(),
+                virtual_line: "8.4".into(),
+            },
+        );
+        bindings.lines.insert(
+            "jpeg".into(),
+            BoundLine {
+                package: "libjpeg-turbo".into(),
+                line: "3.1".into(),
+                virtual_line: "3.1".into(),
+            },
+        );
+        bindings.lines.insert(
+            "jpeg2".into(),
+            BoundLine {
+                package: "libjpeg-turbo".into(),
+                line: "3.1".into(),
+                virtual_line: "3.1".into(),
+            },
+        );
+
+        let out = resolve_dep_feature_defaults(&bundle, &bindings);
+
+        // 全局：包名 key 直接出现，即使该包没有同名绑定槽（zlib 槽未绑定）。
+        assert_eq!(out["zlib"]["compat"].source, BundleLayer::Global);
+        // 产品槽 jpeg -> provider 包 libjpeg-turbo，且同名 Feature 覆盖全局。
+        assert_eq!(out["libjpeg-turbo"]["turbo"].source, BundleLayer::Product);
+        // 同名 Feature 只保留最强来源：Series > Product > Global。
+        assert_eq!(out["libcurl"]["ssl"].source, BundleLayer::Series);
+        // 两个槽合并到同一 package。
+        assert_eq!(out["libjpeg-turbo"]["extra"].source, BundleLayer::Series);
+        // 未绑定槽不落任何 package。
+        assert!(out.values().all(|set| !set.contains_key("ghost")));
+    }
+
+    /// provider 包：产品层按槽声明，映射后落在 provider 包名下。
+    #[test]
+    fn dep_feature_defaults_map_provider_slot_to_package() {
+        let mut bundle = Bundle::default();
+        bundle.product_dep_features.insert(
+            "jpeg".into(),
+            BTreeMap::from([(
+                "turbo".into(),
+                DepFeatureDefault {
+                    feature: "turbo".into(),
+                    source: BundleLayer::Product,
+                    source_file: PathBuf::from("bundles/php/defaults.toml"),
+                },
+            )]),
+        );
+        let mut bindings = Bindings::default();
+        bindings.lines.insert(
+            "jpeg".into(),
+            BoundLine {
+                package: "libjpeg-turbo".into(),
+                line: "3.1".into(),
+                virtual_line: "3.1".into(),
+            },
+        );
+
+        let out = resolve_dep_feature_defaults(&bundle, &bindings);
+        assert!(out.contains_key("libjpeg-turbo"), "{out:?}");
+        assert_eq!(
+            out["libjpeg-turbo"]["turbo"].source_file,
+            PathBuf::from("bundles/php/defaults.toml")
+        );
+        // 槽名本身不是包名 key。
+        assert!(!out.contains_key("jpeg"));
+    }
+
+    fn platform_meta(line: &str, expr: &str) -> RecipeMeta {
+        let mut lines = BTreeMap::new();
+        lines.insert(
+            line.to_owned(),
+            crate::recipe::LineMeta {
+                product: vec!["8.5".to_owned()],
+                platform: Some(expr.to_owned()),
+                deps: BTreeMap::new(),
+            },
+        );
+        RecipeMeta {
+            kind: Kind::Component,
+            name: "swoole".to_owned(),
+            product: Some("php".to_owned()),
+            source: PathBuf::from("recipes/components/php/swoole.star"),
+            lines,
+            ..RecipeMeta::default()
+        }
+    }
+
+    /// 自动选线只保留当前平台支持的版本线（§9）。
+    #[test]
+    fn allowed_lines_filters_by_platform() {
+        let (catalog, _, _) = setup();
+        let ctx = PlatformContext::default();
+
+        let macos = platform_meta("6.0", "cfg(target_os = \"macos\")");
+        assert!(
+            allowed_lines(&catalog, &macos, "8.5", &ctx)
+                .unwrap()
+                .is_empty()
+        );
+
+        let linux = platform_meta("6.0", "cfg(target_os = \"linux\")");
+        assert!(
+            allowed_lines(&catalog, &linux, "8.5", &ctx)
+                .unwrap()
+                .contains("6.0")
+        );
+    }
+
+    /// 显式指定不支持的线直接报错，信息用 LINES 字段名（§9）。
+    #[test]
+    fn explicit_line_on_unsupported_platform_is_an_error() {
+        let (_, _, metas) = setup();
+        let mut metas = metas;
+        let meta = metas
+            .iter_mut()
+            .find(|meta| meta.kind == Kind::Component && meta.name == "swoole")
+            .unwrap();
+        meta.lines.get_mut("6.0").unwrap().platform = Some("cfg(target_os = \"macos\")".to_owned());
+
+        let err = check_line_platform(&metas, "php", "swoole", "6.0", &PlatformContext::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("component:swoole 不支持当前平台"), "{err}");
+        assert!(
+            err.contains("声明：LINES.6.0.platform = `cfg(target_os = \"macos\")`"),
             "{err}"
         );
     }

@@ -7,6 +7,15 @@
 
 构造函数只返回 dict，由 Rust 侧校验字段、注入版本并解析依赖。
 recipe 里不执行命令、不访问网络、不读写文件。
+
+可选的原生平台声明（不写就是不限制）：
+
+    PLATFORM = 'cfg(target_os = "linux")'          # 整个 recipe
+    LINES = {"1.0": {"platform": 'cfg(target_arch = "x86_64")', ...}}
+    feature(requires = {"platform": 'cfg(target_arch = "x86_64")'})
+
+只允许 target_arch / target_os / target_family / target_pointer_width /
+target_endian / unix / windows；发行版条件留给 bundle。
 """
 
 
@@ -28,9 +37,11 @@ def feature(needs = [], configure = [], configure_options = {}, disable = [], re
             "product": ["8.5", "8.6"],          # 允许的产品系列（只用于 component feature）
             "dep": {"openssl": ["3.5", "4.0"]},  # 允许的依赖线（只用于 component feature）
             "commands": ["nasm"],               # 需要出现在 PATH 里的命令
+            "platform": 'cfg(target_arch = "x86_64")',  # 原生平台条件
         }
 
     显式选择不满足时报错；bundle 默认不满足时提示并丢弃。
+    dep 的 feature 只允许 commands / platform。
     """
     return {
         "needs": needs,

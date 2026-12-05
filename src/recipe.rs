@@ -10,6 +10,7 @@ use starlark::syntax::{AstModule, Dialect};
 
 use crate::bind::Bindings;
 use crate::catalog::Catalog;
+use crate::platform::{PlatformContext, PlatformDecl, Scope, platform_false};
 
 /// 三层目标：产品、组件、依赖库。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -58,7 +59,7 @@ pub struct Feature {
     pub requires: Requires,
 }
 
-/// feature 的可用条件：允许的产品系列、允许的依赖线、宿主机命令。
+/// feature 的可用条件：允许的产品系列、允许的依赖线、宿主机命令、原生平台。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Requires {
     #[serde(default)]
@@ -68,6 +69,9 @@ pub struct Requires {
     /// 需要出现在 PATH 里的宿主机命令，如 `nasm`。
     #[serde(default)]
     pub commands: Vec<String>,
+    /// 原生平台条件，如 `cfg(target_arch = "x86_64")`；只用 Recipe 作用域的键。
+    #[serde(default)]
+    pub platform: Option<String>,
 }
 
 /// 产品的一种组件挂载方式。
@@ -909,6 +913,12 @@ pub struct Target {
     /// 由 loader 从 recipe 的 `CATALOG` 写入，recipe 的 `dep(...)` 不写这个键。
     #[serde(skip)]
     pub catalog: String,
+    /// recipe 顶层 `PLATFORM` 的表达式；由 loader 从 `RecipeMeta` 写入。
+    #[serde(skip)]
+    pub platform: String,
+    /// 来源 recipe 文件路径；平台诊断和错误信息用。
+    #[serde(skip)]
+    pub recipe: String,
 }
 
 impl Target {
@@ -918,6 +928,18 @@ impl Target {
             Kind::Tool => format!("tool:{}@{}", self.name, self.version),
             _ => format!("{}:{}", self.kind.as_str(), self.name),
         }
+    }
+
+    /// 检查 recipe 顶层 `PLATFORM`；不命中时用统一模板报错。
+    pub fn check_platform(&self, ctx: &PlatformContext) -> Result<()> {
+        if self.platform.is_empty() {
+            return Ok(());
+        }
+        let decl = PlatformDecl::new(self.recipe.clone(), "PLATFORM", self.platform.as_str());
+        if !ctx.eval(&decl, Scope::Recipe)? {
+            bail!("{}", platform_false(&self.id(), &decl, ctx));
+        }
+        Ok(())
     }
 
     /// 构建目录 / 安装前缀 / 签名使用的名字：具体包优先，否则是逻辑名。
@@ -970,7 +992,7 @@ impl Target {
                 for (name, f) in &self.features {
                     if !f.requires.product.is_empty() || !f.requires.dep.is_empty() {
                         bail!(
-                            "{at}: dep:{} 的 feature {name} 只允许 requires.commands",
+                            "{at}: dep:{} 的 feature {name} 只允许 requires.commands / requires.platform",
                             self.name
                         );
                     }
@@ -1386,14 +1408,20 @@ impl Target {
 #[derive(Debug, Clone, Default)]
 pub struct LineMeta {
     pub product: Vec<String>,
+    /// 这条版本线的原生平台条件；空表示不限制。
+    pub platform: Option<String>,
     pub deps: BTreeMap<String, Vec<String>>,
 }
 
 /// 第一阶段加载出来的 recipe 元数据，不需要构建上下文。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RecipeMeta {
     pub kind: Kind,
     pub name: String,
+    /// recipe 文件路径；平台诊断的来源字段。
+    pub source: PathBuf,
+    /// 顶层 `PLATFORM` 的表达式；空表示不限制。
+    pub platform: Option<String>,
     /// 产品的系列；组件为空。
     pub series: Option<String>,
     /// 产品的补丁号；只有 catalog 里没有该产品段时由 recipe 声明，其他为空。
@@ -1411,9 +1439,29 @@ pub struct RecipeMeta {
     pub provides: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// 版本的来源段（catalog.toml 的段名）；默认等于包名。
     pub catalog: String,
+    /// TARGET 声明的 Feature：名称 -> 需要绑定的依赖槽（feature 的 `needs`）。
+    /// 产品、组件、依赖各按自己的 `features` 填；给跨系列校验当声明索引用。
+    pub features: BTreeMap<String, Vec<String>>,
+    /// 组件 TARGET 的 `dep_configure` 键：这个组件可集成的依赖名。
+    pub dep_configure: Vec<String>,
+    /// 产品 TARGET 的 `domain` 段名；其他 recipe 为空。
+    pub domain_sections: Vec<String>,
 }
 
 impl RecipeMeta {
+    /// 平台诊断里的目标名：`component:swoole`、`product:php@8.5`。
+    pub fn id(&self) -> String {
+        match self.kind {
+            Kind::Product => format!(
+                "product:{}@{}",
+                self.name,
+                self.series.as_deref().unwrap_or_default()
+            ),
+            Kind::Tool => format!("tool:{}@{}", self.name, self.version),
+            _ => format!("{}:{}", self.kind.as_str(), self.name),
+        }
+    }
+
     /// 带 `PROVIDES` 的 dep recipe。
     pub fn is_provider(&self) -> bool {
         self.kind == Kind::Dep && !self.provides.is_empty()
@@ -1427,6 +1475,53 @@ impl RecipeMeta {
             .next()
             .map(String::as_str)
     }
+}
+
+/// 检查 Recipe 顶层 `PLATFORM`；不命中时用第 13 节模板报错。
+pub fn check_recipe_platform(meta: &RecipeMeta, ctx: &PlatformContext) -> Result<()> {
+    let Some(expr) = meta.platform.as_deref() else {
+        return Ok(());
+    };
+    let decl = PlatformDecl::new(meta.source.display().to_string(), "PLATFORM", expr);
+    if !ctx.eval(&decl, Scope::Recipe)? {
+        bail!("{}", platform_false(&meta.id(), &decl, ctx));
+    }
+    Ok(())
+}
+
+/// 一条版本线的 `platform` 声明；没有声明时返回 `None`。
+pub fn line_platform_decl(meta: &RecipeMeta, line: &str) -> Option<PlatformDecl> {
+    let expr = meta.lines.get(line)?.platform.as_deref()?;
+    Some(PlatformDecl::new(
+        meta.source.display().to_string(),
+        format!("LINES.{line}.platform"),
+        expr,
+    ))
+}
+
+/// 当前平台是否支持这条版本线。
+pub fn line_supported(meta: &RecipeMeta, line: &str, ctx: &PlatformContext) -> Result<bool> {
+    let Some(decl) = line_platform_decl(meta, line) else {
+        return Ok(true);
+    };
+    ctx.eval(&decl, Scope::Recipe)
+}
+
+/// 版本线不支持当前平台时的统一报错。
+pub fn line_unsupported(meta: &RecipeMeta, line: &str, ctx: &PlatformContext) -> anyhow::Error {
+    match line_platform_decl(meta, line) {
+        Some(decl) => anyhow::anyhow!(platform_false(&meta.id(), &decl, ctx)),
+        None => anyhow::anyhow!("{} 的版本线 {line} 不支持当前平台", meta.id()),
+    }
+}
+
+/// Feature 的 `requires.platform` 声明。
+pub fn feature_platform_decl(target: &Target, name: &str, expr: &str) -> PlatformDecl {
+    PlatformDecl::new(
+        target.recipe.clone(),
+        format!("features.{name}.requires.platform"),
+        expr,
+    )
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1773,7 +1868,7 @@ fn parse_dep(reg: &Registry, component: &Target, rest: &str) -> Result<(String, 
             if !dep.features.contains_key(f) {
                 bail!("dep:{} 契约没有 feature {f}", dep.name);
             }
-            feature_available(reg, dep, f)?;
+            require_feature_available(reg, dep, f)?;
             if !features.iter().any(|x| x == f) {
                 features.push(f.to_owned());
             }
@@ -1818,7 +1913,7 @@ fn parse_feature(reg: &Registry, component: &Target, rest: &str) -> Result<Vec<S
                 component.name
             );
         }
-        feature_available(reg, component, f)?;
+        require_feature_available(reg, component, f)?;
         if !features.iter().any(|x| x == f) {
             features.push(f.to_owned());
         }
@@ -1826,25 +1921,62 @@ fn parse_feature(reg: &Registry, component: &Target, rest: &str) -> Result<Vec<S
     Ok(features)
 }
 
+/// Feature 在当前环境的可用性。
+///
+/// 配置错误（recipe 引用了不存在的依赖、非法条件）走 `Err`；环境不满足走
+/// `Unavailable` 并带上原因，由调用方按来源决定报错还是跳过。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeatureAvailability {
+    Available,
+    Unavailable { reason: String },
+}
+
+/// 用户显式选择（CLI / state）时的可用性检查：不可用直接报错。
+pub(crate) fn require_feature_available(reg: &Registry, target: &Target, name: &str) -> Result<()> {
+    match feature_available(reg, target, name)? {
+        FeatureAvailability::Available => Ok(()),
+        FeatureAvailability::Unavailable { reason } => bail!("{reason}"),
+    }
+}
+
 /// 检查一个 feature 在当前产品系列和依赖线下是否可用。
-pub(crate) fn feature_available(reg: &Registry, target: &Target, name: &str) -> Result<()> {
+pub(crate) fn feature_available(
+    reg: &Registry,
+    target: &Target,
+    name: &str,
+) -> Result<FeatureAvailability> {
     let Some(def) = target.features.get(name) else {
-        return Ok(());
+        return Ok(FeatureAvailability::Available);
     };
     let req = &def.requires;
-    if req.product.is_empty() && req.dep.is_empty() && req.commands.is_empty() {
-        return Ok(());
+    if req.product.is_empty()
+        && req.dep.is_empty()
+        && req.commands.is_empty()
+        && req.platform.is_none()
+    {
+        return Ok(FeatureAvailability::Available);
+    }
+
+    if let Some(expr) = req.platform.as_deref() {
+        let decl = feature_platform_decl(target, name, expr);
+        if !reg.platform.eval(&decl, Scope::Recipe)? {
+            return Ok(FeatureAvailability::Unavailable {
+                reason: platform_false(&target.id(), &decl, &reg.platform),
+            });
+        }
     }
 
     if !req.product.is_empty() {
         let product = reg.product_any()?;
         if !req.product.iter().any(|s| s == &product.series) {
-            bail!(
-                "{} 的 feature {name} 需要产品系列 {}，当前 {}",
-                target.id(),
-                req.product.join(", "),
-                product.series
-            );
+            return Ok(FeatureAvailability::Unavailable {
+                reason: format!(
+                    "{} 的 feature {name} 需要产品系列 {}，当前 {}",
+                    target.id(),
+                    req.product.join(", "),
+                    product.series
+                ),
+            });
         }
     }
     for (dep_name, lines) in &req.dep {
@@ -1860,22 +1992,23 @@ pub(crate) fn feature_available(reg: &Registry, target: &Target, name: &str) -> 
             } else {
                 dep.line.clone()
             };
-            bail!(
-                "{} 的 feature {name} 需要 dep:{dep_name} {}，当前 {current}",
-                target.id(),
-                lines.join(", ")
-            );
+            return Ok(FeatureAvailability::Unavailable {
+                reason: format!(
+                    "{} 的 feature {name} 需要 dep:{dep_name} {}，当前 {current}",
+                    target.id(),
+                    lines.join(", ")
+                ),
+            });
         }
     }
     for command in &req.commands {
         if !crate::tools::on_path(command) {
-            bail!(
-                "{}",
-                crate::host_commands::feature_hint(&reg.host, &target.id(), name, command)
-            );
+            return Ok(FeatureAvailability::Unavailable {
+                reason: crate::host_commands::feature_hint(&reg.host, &target.id(), name, command),
+            });
         }
     }
-    Ok(())
+    Ok(FeatureAvailability::Available)
 }
 
 pub(crate) fn split_top(s: &str, sep: char) -> Result<Vec<&str>> {
@@ -1910,6 +2043,8 @@ pub struct Registry {
     pub targets: BTreeMap<String, Target>,
     /// 宿主环境：feature 的 `requires.commands` 用它生成安装提示。
     pub host: crate::host_commands::Env,
+    /// 当前平台的 Target + 发行版事实：recipe / feature 的平台条件都用它匹配。
+    pub platform: crate::platform::PlatformContext,
     /// 工具名 -> 具名检查；来自 `recipes/tools/<名字>.star`，含只能由系统提供的工具。
     pub host_tools: BTreeMap<String, BTreeMap<String, FeatureCheck>>,
     /// catalog 里每个依赖可用的版本线。只用于激活组件引用了未绑定依赖时的
@@ -1929,6 +2064,7 @@ impl Registry {
         let reg = Self {
             targets: map,
             host: crate::host_commands::Env::default(),
+            platform: PlatformContext::default(),
             host_tools: BTreeMap::new(),
             dep_lines: BTreeMap::new(),
         };
@@ -2107,6 +2243,49 @@ impl Registry {
 }
 
 /// 第一阶段：只读 recipe 顶层数据，建立版本关系，不需要 ctx。
+/// 从 `eval_meta()` 已经拿到的 TARGET JSON 提取跨系列校验要用的声明索引：
+/// Feature 名字（带 `needs` 依赖槽）、组件可集成的依赖名、产品 domain 段名。
+///
+/// 只读声明，不重新求值、不联网、不构建；没有 TARGET（函数 TARGET）返回空索引。
+fn target_index(
+    target: Option<&serde_json::Value>,
+) -> (BTreeMap<String, Vec<String>>, Vec<String>, Vec<String>) {
+    let Some(value) = target.and_then(|v| v.as_object()) else {
+        return (BTreeMap::new(), Vec::new(), Vec::new());
+    };
+
+    let mut features = BTreeMap::new();
+    if let Some(obj) = value.get("features").and_then(|v| v.as_object()) {
+        for (name, spec) in obj {
+            let needs = spec
+                .get("needs")
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            features.insert(name.clone(), needs);
+        }
+    }
+
+    let dep_configure = value
+        .get("dep_configure")
+        .and_then(|v| v.as_object())
+        .map(|obj| obj.keys().cloned().collect())
+        .unwrap_or_default();
+
+    let domain_sections = value
+        .get("domain")
+        .and_then(|v| v.as_object())
+        .map(|obj| obj.keys().cloned().collect())
+        .unwrap_or_default();
+
+    (features, dep_configure, domain_sections)
+}
+
 pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
     let defs = read_defs(dir)?;
     let globals = Globals::standard();
@@ -2129,6 +2308,15 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
             Some(value) => parse_lines(value)
                 .with_context(|| format!("{}: LINES 不合法", file.path.display()))?,
             None => BTreeMap::new(),
+        };
+        let platform = match raw.platform_json {
+            Some(value) => {
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| anyhow!("{}: PLATFORM 必须是字符串", file.path.display()))?;
+                Some(text.to_owned())
+            }
+            None => None,
         };
         let product_lines = match raw.product_lines_json {
             Some(value) => parse_product_lines(value)
@@ -2191,6 +2379,7 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
 
         let mut bundled = Vec::new();
         let mut version = String::new();
+        let (features, dep_configure, domain_sections) = target_index(raw.target_json.as_ref());
         if file.kind == Kind::Product {
             if raw.is_function {
                 bail!(
@@ -2266,6 +2455,8 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
         metas.push(RecipeMeta {
             kind: file.kind,
             name: file.name,
+            source: file.path.clone(),
+            platform,
             series: file.series,
             version,
             product: file.product,
@@ -2275,6 +2466,9 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
             bundled,
             provides,
             catalog: catalog_name,
+            features,
+            dep_configure,
+            domain_sections,
         });
     }
 
@@ -2321,6 +2515,33 @@ pub fn product_series(
     )
 }
 
+/// 枚举一个产品的全部系列；唯一发现来源是已加载的 `RecipeMeta`，不扫 Bundle 目录。
+///
+/// 产品默认 Bundle 的跨系列校验用它拿到要校验的系列集合；新增产品系列只要加
+/// `products/<产品>/<系列>.star`，就自动进入校验。
+pub fn all_product_series(metas: &[RecipeMeta], product: &str) -> Result<Vec<String>> {
+    let mut series: Vec<String> = Vec::new();
+    for meta in metas
+        .iter()
+        .filter(|m| m.kind == Kind::Product && m.name == product)
+    {
+        let name = meta
+            .series
+            .clone()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("产品 {product} 的 recipe 没有 series：{}", meta.name))?;
+        if series.contains(&name) {
+            bail!("产品 {product} 出现重复的 series {name}");
+        }
+        series.push(name);
+    }
+    if series.is_empty() {
+        bail!("没有找到产品 {product} 的 recipe");
+    }
+    series.sort();
+    Ok(series)
+}
+
 /// 产品补丁：catalog 有产品段时按 catalog；没有时取 recipe 的 version。
 pub fn product_version(
     metas: &[RecipeMeta],
@@ -2354,6 +2575,15 @@ pub fn product_version(
 
 /// 第二阶段：按 ctx 构造具体 Target。
 #[allow(clippy::too_many_arguments)]
+/// 把 recipe 第一阶段读到的顶层 `PLATFORM` 和来源文件带到 Target 上。
+fn apply_recipe_platform(target: &mut Target, metas: &[RecipeMeta], path: &Path) {
+    if let Some(meta) = metas.iter().find(|meta| meta.source.as_path() == path) {
+        target.platform = meta.platform.clone().unwrap_or_default();
+    }
+    target.recipe = path.display().to_string();
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn load_targets(
     dir: &Path,
     catalog: &Catalog,
@@ -2364,6 +2594,7 @@ pub fn load_targets(
     bindings: &Bindings,
     features: &[String],
     base_ctx: &serde_json::Value,
+    platform: &PlatformContext,
 ) -> Result<Registry> {
     let defs = read_defs(dir)?;
     let globals = Globals::standard();
@@ -2373,7 +2604,7 @@ pub fn load_targets(
     let mut host_tools: BTreeMap<String, BTreeMap<String, FeatureCheck>> = BTreeMap::new();
 
     // 宿主事实注入 ctx：recipe 据此选择跟系统路径有关的构建参数（如 --openssldir）。
-    let host = crate::host_commands::Env::load(dir)?;
+    let host = crate::host_commands::Env::load(dir, &platform.os)?;
     let mut base_ctx = base_ctx.clone();
     base_ctx["host"] = host.recipe_ctx();
 
@@ -2442,6 +2673,7 @@ pub fn load_targets(
         domain
             .validate()
             .with_context(|| format!("{}: TARGET.domain 不合法", file.path.display()))?;
+        apply_recipe_platform(&mut target, metas, &file.path);
         targets.push(target);
     }
     let product = targets
@@ -2507,6 +2739,7 @@ pub fn load_targets(
             .map(|meta| meta.catalog.clone())
             .unwrap_or_else(|| file.name.clone());
         target.validate(&file.path)?;
+        apply_recipe_platform(&mut target, metas, &file.path);
         targets.push(target);
     }
 
@@ -2559,6 +2792,7 @@ pub fn load_targets(
                 if !target.feature_checks.is_empty() {
                     host_tools.insert(target.name.clone(), target.feature_checks.clone());
                 }
+                apply_recipe_platform(&mut target, metas, &file.path);
                 targets.push(target);
                 continue;
             }
@@ -2642,6 +2876,7 @@ pub fn load_targets(
             if !target.feature_checks.is_empty() {
                 host_tools.insert(target.name.clone(), target.feature_checks.clone());
             }
+            apply_recipe_platform(&mut target, metas, &file.path);
             targets.push(target);
         }
     }
@@ -2708,6 +2943,7 @@ pub fn load_targets(
             .map(|bound| bound.virtual_line.clone())
             .unwrap_or_default();
         target.validate(&file.path)?;
+        apply_recipe_platform(&mut target, metas, &file.path);
         targets.push(target);
     }
 
@@ -2717,6 +2953,7 @@ pub fn load_targets(
     apply_product_features(&mut targets, product_name, series, features)?;
     let mut reg = Registry::from_targets(targets)?;
     reg.host = host;
+    reg.platform = platform.clone();
     reg.host_tools = host_tools;
     reg.dep_lines = metas
         .iter()
@@ -3061,6 +3298,7 @@ fn parse_prelude(
 
 struct MetaRaw {
     target_json: Option<serde_json::Value>,
+    platform_json: Option<serde_json::Value>,
     lines_json: Option<serde_json::Value>,
     product_lines_json: Option<serde_json::Value>,
     product_dep_lines_json: Option<serde_json::Value>,
@@ -3112,6 +3350,11 @@ fn eval_meta(
             .map(|value| value.to_json_value())
             .transpose()
             .with_context(|| format!("{name}: LINES 无法转成 JSON"))?;
+        let platform_json = module
+            .get("PLATFORM")
+            .map(|value| value.to_json_value())
+            .transpose()
+            .with_context(|| format!("{name}: PLATFORM 无法转成 JSON"))?;
         let product_lines_json = module
             .get("PRODUCT_LINES")
             .map(|value| value.to_json_value())
@@ -3134,6 +3377,7 @@ fn eval_meta(
             .with_context(|| format!("{name}: CATALOG 无法转成 JSON"))?;
         Ok(MetaRaw {
             target_json,
+            platform_json,
             lines_json,
             product_lines_json,
             product_dep_lines_json,
@@ -3329,7 +3573,7 @@ fn parse_lines(value: serde_json::Value) -> Result<BTreeMap<String, LineMeta>> {
             .unwrap_or_default();
         let mut deps = BTreeMap::new();
         for (key, value) in line_obj {
-            if key == "product" {
+            if key == "product" || key == "platform" {
                 continue;
             }
             let list = value
@@ -3345,7 +3589,22 @@ fn parse_lines(value: serde_json::Value) -> Result<BTreeMap<String, LineMeta>> {
                 .collect::<Result<_>>()?;
             deps.insert(key.clone(), list);
         }
-        out.insert(line.clone(), LineMeta { product, deps });
+        let platform = line_obj
+            .get("platform")
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow!("LINES.{line}.platform 必须是字符串"))
+            })
+            .transpose()?;
+        out.insert(
+            line.clone(),
+            LineMeta {
+                product,
+                platform,
+                deps,
+            },
+        );
     }
     Ok(out)
 }
@@ -3646,11 +3905,9 @@ mod tests {
         let dir = dir();
         let catalog = Catalog::load(&dir.join("catalog.toml"))?;
         let metas = load_meta(&dir, &catalog)?;
-        let bundle = Bundle::load(
-            &dir.join("bundles")
-                .join(product)
-                .join(format!("{series}.toml")),
-        )?;
+        let platform = crate::platform::PlatformContext::default();
+        let bundle = crate::bundle::BundleLayers::load(&dir, product, series, &metas, &platform)?
+            .effective(&platform)?;
         let mut pin_map = BTreeMap::new();
         for (name, line) in pins {
             pin_map.insert((*name).to_owned(), bind::SlotChoice::bare(line));
@@ -3673,6 +3930,7 @@ mod tests {
                 lines: pin_map,
                 versions: BTreeMap::new(),
             },
+            &platform,
         )?;
         let version = catalog.product_version_for(product, series, series)?;
         let ctx = bind::context(product, series, &version, &bindings);
@@ -3686,13 +3944,19 @@ mod tests {
             &bindings,
             &bundle.features,
             &ctx,
+            &crate::platform::PlatformContext::default(),
         )?;
         Ok((reg, bindings))
     }
 
     #[test]
     fn openssl_ssl_dir_follows_the_host_family() {
-        let family = crate::host_commands::Env::load(&dir()).unwrap().family();
+        let family = crate::host_commands::Env::load(
+            &dir(),
+            &crate::platform::PlatformContext::default().os,
+        )
+        .unwrap()
+        .family();
         let expected = match family {
             "rpm" => "--openssldir=/etc/pki/tls",
             "deb" => "--openssldir=/etc/ssl",
@@ -4349,6 +4613,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                 lines: pins,
                 versions: BTreeMap::new(),
             },
+            &crate::platform::PlatformContext::default(),
         )
         .unwrap_err()
         .to_string();
@@ -4368,7 +4633,8 @@ gd = { ref = "component_presets.gd", mode = "shared" }
         let product = reg.product_any().unwrap();
         let product_id = product.id();
         reg.targets.get_mut(&product_id).unwrap().components = vec!["gd".into()];
-        let order = crate::plan::resolve(&reg, &product_id, &sel, &features).unwrap();
+        let order =
+            crate::plan::resolve(&reg, &product_id, &sel, &features, &BTreeMap::new()).unwrap();
         let ids: Vec<String> = order.iter().map(|t| t.id()).collect();
         let pos = |id: &str| ids.iter().position(|x| x == id).unwrap();
         assert!(pos("dep:zlib") < pos("dep:libpng"));
@@ -4689,6 +4955,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             "8.5",
             &[],
             &crate::lock::EffectivePins::default(),
+            &crate::platform::PlatformContext::default(),
         )
         .unwrap();
         let version = catalog.product_version_for("php", "8.5", "8.5").unwrap();
@@ -4703,6 +4970,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             &bindings,
             &[],
             &ctx,
+            &crate::platform::PlatformContext::default(),
         )
         .unwrap();
         let id = "dep:jpeg".to_owned();
@@ -4717,12 +4985,13 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                 ..Default::default()
             },
         );
-        let err = feature_available(&reg, reg.get(&id).unwrap(), "missing")
-            .unwrap_err()
-            .to_string();
+        let availability = feature_available(&reg, reg.get(&id).unwrap(), "missing").unwrap();
+        let FeatureAvailability::Unavailable { reason } = availability else {
+            panic!("缺少命令时必须是 Unavailable");
+        };
         assert!(
-            err.contains("需要命令 definitely-not-a-phprt-command"),
-            "{err}"
+            reason.contains("需要命令 definitely-not-a-phprt-command"),
+            "{reason}"
         );
     }
 
@@ -4863,5 +5132,115 @@ TARGET = target
         // 单组件 spec 仍然只接受一个组件。
         let err = preparse(&["a,b".to_owned()]).unwrap_err().to_string();
         assert!(err.contains("一次只能指定一个组件"), "{err}");
+    }
+
+    #[test]
+    fn parse_lines_keeps_platform_out_of_dep_names() {
+        let value = serde_json::json!({
+            "1.0": {
+                "platform": "cfg(target_arch = \"x86_64\")",
+                "product": ["8.5", "8.6"],
+                "openssl": ["3.5", "4.0"],
+            }
+        });
+        let lines = parse_lines(value).unwrap();
+        let line = &lines["1.0"];
+        assert_eq!(
+            line.platform.as_deref(),
+            Some("cfg(target_arch = \"x86_64\")")
+        );
+        assert_eq!(line.product, vec!["8.5", "8.6"]);
+        assert_eq!(line.deps["openssl"], vec!["3.5", "4.0"]);
+        assert!(!line.deps.contains_key("platform"));
+    }
+
+    #[test]
+    fn recipe_platform_uses_the_unified_template() {
+        let meta = RecipeMeta {
+            kind: Kind::Component,
+            name: "demo".to_owned(),
+            source: PathBuf::from("recipes/components/demo.star"),
+            platform: Some("cfg(target_os = \"macos\")".to_owned()),
+            ..RecipeMeta::default()
+        };
+        let err = check_recipe_platform(&meta, &PlatformContext::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("component:demo 不支持当前平台"), "{err}");
+        assert!(
+            err.contains("声明：PLATFORM = `cfg(target_os = \"macos\")`"),
+            "{err}"
+        );
+        assert!(err.contains("来源：recipes/components/demo.star"), "{err}");
+    }
+
+    #[test]
+    fn line_platform_filters_lines_and_reports_the_line_field() {
+        let mut lines = BTreeMap::new();
+        lines.insert(
+            "6.0".to_owned(),
+            LineMeta {
+                product: vec!["8.5".to_owned()],
+                platform: Some("cfg(target_os = \"macos\")".to_owned()),
+                deps: BTreeMap::new(),
+            },
+        );
+        let meta = RecipeMeta {
+            kind: Kind::Component,
+            name: "demo".to_owned(),
+            source: PathBuf::from("recipes/components/demo.star"),
+            lines,
+            ..RecipeMeta::default()
+        };
+        let ctx = PlatformContext::default();
+        assert!(!line_supported(&meta, "6.0", &ctx).unwrap());
+        let err = line_unsupported(&meta, "6.0", &ctx).to_string();
+        assert!(
+            err.contains("声明：LINES.6.0.platform = `cfg(target_os = \"macos\")`"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn feature_platform_is_reported_as_unavailable() {
+        let mut target = Target {
+            kind: Kind::Component,
+            name: "demo".to_owned(),
+            product: "php".to_owned(),
+            recipe: "recipes/components/demo.star".to_owned(),
+            ..Target::default()
+        };
+        target.features.insert(
+            "simd".to_owned(),
+            Feature {
+                requires: Requires {
+                    platform: Some("cfg(target_os = \"macos\")".to_owned()),
+                    ..Requires::default()
+                },
+                ..Feature::default()
+            },
+        );
+        let product = Target {
+            kind: Kind::Product,
+            name: "php".to_owned(),
+            version: "8.5.12".to_owned(),
+            series: "8.5".to_owned(),
+            ..Target::default()
+        };
+        let reg = Registry::from_targets([product, target]).unwrap();
+        let demo = reg.get("component:demo").unwrap();
+        let availability = feature_available(&reg, demo, "simd").unwrap();
+        assert!(matches!(
+            availability,
+            FeatureAvailability::Unavailable { .. }
+        ));
+        let FeatureAvailability::Unavailable { reason } = availability else {
+            unreachable!();
+        };
+        assert!(reason.contains("不支持当前平台"), "{reason}");
+        assert!(
+            reason.contains("features.simd.requires.platform"),
+            "{reason}"
+        );
     }
 }

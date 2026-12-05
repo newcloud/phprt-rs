@@ -23,7 +23,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::host_commands::parse_os_release;
+use crate::platform::OsRelease;
 
 /// rootless 容器里给 apt 用的配置文件，位于实例 rootfs 内。
 pub const APT_SANDBOX_FILE: &str = "etc/apt/apt.conf.d/99phprt-rootless-sandbox";
@@ -72,18 +72,17 @@ impl Facts {
     /// 读镜像 rootfs：包管理器 + `/etc/os-release` 的 ID / ID_LIKE。
     pub fn detect(rootfs: &Path) -> Result<Self> {
         let pm = phprt_buildimages::detect_pm(rootfs)?.to_string();
-        let text = fs::read_to_string(rootfs.join("etc/os-release"))
-            .or_else(|_| fs::read_to_string(rootfs.join("usr/lib/os-release")))
-            .unwrap_or_default();
-        let fields = parse_os_release(&text);
+        let release = OsRelease::read_rootfs(rootfs)?.unwrap_or_default();
         let mut ids = BTreeSet::new();
-        for key in ["ID", "ID_LIKE"] {
-            if let Some(value) = fields.get(key) {
-                for token in value.split_whitespace() {
-                    ids.insert(token.to_ascii_lowercase());
-                }
-            }
+        if let Some(id) = release.id.as_deref() {
+            ids.insert(id.to_ascii_lowercase());
         }
+        ids.extend(
+            release
+                .id_like
+                .iter()
+                .map(|token| token.to_ascii_lowercase()),
+        );
         Ok(Self { pm, ids })
     }
 }

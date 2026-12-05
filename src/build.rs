@@ -323,12 +323,7 @@ pub fn run(
         }
 
         steps.push(Step {
-            tag: format!(
-                "[{}] {} {}",
-                layout::label(target.kind),
-                target.name,
-                target.version
-            ),
+            tag: step_tag(target),
             cwd: work.clone(),
             copy_from,
             commands,
@@ -419,6 +414,26 @@ pub fn run(
 
 /// 把产物模式（可含一个 `*`）展开成实际文件，相对安装树。
 /// 一个都没匹配到就保留模式本身，让“缺少产物”的检查能把它报出来。
+/// 构建进度行：依赖槽与实际 Provider 包不同时，把包名放在括号里。
+fn step_tag(target: &Target) -> String {
+    if target.kind == Kind::Dep && !target.package.is_empty() && target.package != target.name {
+        format!(
+            "[{}] {} ({}) {}",
+            layout::label(target.kind),
+            target.name,
+            target.package,
+            target.version
+        )
+    } else {
+        format!(
+            "[{}] {} {}",
+            layout::label(target.kind),
+            target.name,
+            target.version
+        )
+    }
+}
+
 fn concrete_artifacts(tree: &Path, patterns: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for pattern in patterns {
@@ -1690,6 +1705,8 @@ mod tests {
             series: String::new(),
             package: String::new(),
             catalog: String::new(),
+            platform: String::new(),
+            recipe: String::new(),
         }
     }
 
@@ -1703,6 +1720,22 @@ mod tests {
             needs: needs.iter().map(|s| s.to_string()).collect(),
             ..blank()
         }
+    }
+
+    #[test]
+    fn step_tag_shows_the_provider_package() {
+        let mut target = dep("jpeg", &[]);
+        target.package = "libjpeg-turbo".into();
+        target.version = "3.1.4.1".into();
+        assert_eq!(step_tag(&target), "[deps] jpeg (libjpeg-turbo) 3.1.4.1");
+
+        let mut zlib = dep("zlib", &[]);
+        zlib.package = "zlib-ng-compat".into();
+        zlib.version = "2.3.3".into();
+        assert_eq!(step_tag(&zlib), "[deps] zlib (zlib-ng-compat) 2.3.3");
+
+        let plain = dep("openssl", &[]);
+        assert_eq!(step_tag(&plain), "[deps] openssl 1");
     }
 
     fn bundled(name: &str, needs: &[&str], tools: &[&str]) -> Target {

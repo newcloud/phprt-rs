@@ -264,7 +264,13 @@ state 的通用字段见 [USER.md](USER.md)。
 
 整条命令转发进容器，是为了让宿主和容器里的路径、属主和工具探测结果一致，
 catalog、下载、解压、编译仍然复用同一套代码。`PHPRT_IN_CONTAINER` 是内部标记，
-不出现在帮助里，用户不需要手动设置。
+不出现在帮助里，用户不需要手动设置。平台条件（Bundle 的 `[target...]`、Recipe 的
+`PLATFORM` / `LINES.platform` / `requires.platform`）也在容器里的 phprt 进程读取容器
+自己的 `/etc/os-release` 后判断；宿主平台事实不会被带进容器结果。
+
+宿主侧的准备（`buildimages use`、`maybe_forward`）只写构建环境和镜像家族适配，
+不初始化默认组件、不把 State 标记为 active；默认组件只在最终执行环境的 `run_body`
+按当时的 EffectiveBundle seed。
 
 ### 6.1 自动装包
 
@@ -355,6 +361,11 @@ apt_sandbox = "root"
   表示只按 `pm` 匹配。大小写不敏感。
 - `reason`：有设置时必填，写在配置里；`buildimages add` / `use` 会原样显示。
 - `apt_sandbox`：目前只接受 `"root"`。
+
+家族匹配和 Bundle 的 `distro` / `distro_version` / `distro_like` 条件共用
+`platform::OsRelease` 解析器，但读取对象不同：家族读镜像 rootfs，Bundle 条件读当前
+执行环境。`apt_sandbox = "root"` 属于镜像 rootfs 适配，不是构建目标属性，也不会被
+Bundle 平台表取代；它仍由 `image_family::apply` 写进实例 rootfs。
 
 同时命中多个家族是配置错误，phprt 直接报错，不会按名字挑一个。未知字段、
 未知 `pm`、空 `id_like` 项、缺 `reason`、未知设置值都会让 recipe 加载失败。

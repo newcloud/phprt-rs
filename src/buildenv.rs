@@ -16,12 +16,11 @@ use phprt_buildimages::{
     short_digest, try_lock_instance, validate_instance_name,
 };
 
-use crate::bundle::Bundle;
 use crate::catalog::Catalog;
 use crate::host_commands;
 use crate::image_family;
 use crate::layout;
-use crate::state::{self, BuildState, ComponentState, ProjectState};
+use crate::state::{self, BuildState, ProjectState};
 use crate::{BuildimagesCmd, Cli, Cmd};
 
 pub const IN_CONTAINER: &str = "PHPRT_IN_CONTAINER";
@@ -258,11 +257,7 @@ pub fn handle_buildimages(cli: &Cli, command: &BuildimagesCmd, recipes: &Path) -
                     series
                 );
             }
-            if !project.active {
-                seed_default_components(&mut project, recipes, &product, &series)?;
-            }
-            project.build = selection;
-            project.save(&state_file)?;
+            record_build_selection(&mut project, &state_file, selection)?;
             println!(
                 "{}@{} 的构建环境：{}",
                 product,
@@ -361,6 +356,17 @@ pub fn handle_buildimages(cli: &Cli, command: &BuildimagesCmd, recipes: &Path) -
         }
     }
     Ok(())
+}
+
+/// 只记录构建环境选择；默认组件由最终执行环境的 `run_body` 初始化，
+/// 这里不写组件、也不把 state 标记为 active。
+fn record_build_selection(
+    project: &mut ProjectState,
+    state_file: &Path,
+    selection: Option<BuildState>,
+) -> Result<()> {
+    project.build = selection;
+    project.save(state_file)
 }
 
 /// 返回 true 表示命令已经转发进容器并处理完退出码。
@@ -511,17 +517,17 @@ pub fn maybe_forward(cli: &Cli, recipes: &Path) -> Result<bool> {
                 series
             );
         }
-        if !project.active {
-            seed_default_components(&mut project, recipes, &product, &series)?;
-        }
-        project.build = Some(BuildState {
-            mode: "oci".to_string(),
-            image: choice.image.clone(),
-            image_ref: choice.image_ref.clone(),
-            runtime: RUNTIME.to_string(),
-            instance: choice.name.clone(),
-        });
-        project.save(&state_file)?;
+        record_build_selection(
+            &mut project,
+            &state_file,
+            Some(BuildState {
+                mode: "oci".to_string(),
+                image: choice.image.clone(),
+                image_ref: choice.image_ref.clone(),
+                runtime: RUNTIME.to_string(),
+                instance: choice.name.clone(),
+            }),
+        )?;
     }
 
     let request = InstanceRequest {
@@ -549,8 +555,7 @@ pub fn maybe_forward(cli: &Cli, recipes: &Path) -> Result<bool> {
         build.image = instance.image.clone();
         build.image_ref = instance.image_ref.clone();
         build.instance = instance.name.clone();
-        project.build = Some(build);
-        project.save(&state_file)?;
+        record_build_selection(&mut project, &state_file, Some(build))?;
     }
 
     let paths = ForwardPaths {
@@ -944,27 +949,6 @@ fn resolve_target(target: &str, recipes: &Path) -> Result<(String, String)> {
     Ok((product.to_string(), series))
 }
 
-fn seed_default_components(
-    project: &mut ProjectState,
-    recipes: &Path,
-    product: &str,
-    series: &str,
-) -> Result<()> {
-    let path = recipes
-        .join("bundles")
-        .join(product)
-        .join(format!("{series}.toml"));
-    let bundle = Bundle::load(&path)?;
-    bundle.check_product(product)?;
-    for name in bundle.default_components.keys() {
-        project
-            .components
-            .insert(name.clone(), ComponentState::default());
-    }
-    project.active = true;
-    Ok(())
-}
-
 fn resolve_or_pull(store: &Store, query: &str, offline: bool) -> Result<ImageInfo> {
     match store.resolve(query) {
         Ok(image) => Ok(image),
@@ -1149,6 +1133,45 @@ pub fn install_missing(report: &host_commands::Report) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_selection_does_not_seed_components_or_activate_state() {
+        let dir = std::env::temp_dir().join(format!(
+            "phprt-buildenv-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+
+        let mut project = ProjectState {
+            product: "php".to_owned(),
+            series: "8.5".to_owned(),
+            ..ProjectState::default()
+        };
+        record_build_selection(
+            &mut project,
+            &path,
+            Some(BuildState {
+                mode: "oci".to_owned(),
+                image: "sha256:abc".to_owned(),
+                image_ref: "fedora:43".to_owned(),
+                runtime: RUNTIME.to_owned(),
+                instance: "php-8.5".to_owned(),
+            }),
+        )
+        .unwrap();
+
+        let loaded = ProjectState::load(&path).unwrap();
+        assert!(loaded.build.is_some());
+        assert!(!loaded.active, "只切构建环境不能把 state 标成 active");
+        assert!(loaded.components.is_empty(), "不能提前写入默认组件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn install_commands_become_non_interactive() {

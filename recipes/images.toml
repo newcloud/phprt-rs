@@ -1,6 +1,8 @@
 # 镜像家族与包名映射。
 # [families.*] 按镜像内容套用必要的环境设置；
 # [package_maps.*] 供宿主安装提示和构建实例自动装包共用（docs/HOST-COMMANDS.md §3）。
+# 家族匹配和 bundle 的 distro 条件共用同一套 os-release 解析，但读取对象不同：
+# 家族读镜像 rootfs，distro 条件读当前执行环境（容器里就是容器自己）。
 
 # ---- 镜像家族 ----
 # 按镜像内容（包管理器 + /etc/os-release 的 ID / ID_LIKE）匹配，不按引用或
