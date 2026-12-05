@@ -25,6 +25,12 @@
 | 看 recipes / bundle / catalog 的设计关系 | [design/README.md#recipes](design/README.md#recipes) |
 | 复制一个改 recipes 的完整流程 | [agents/EXAMPLES.md](agents/EXAMPLES.md) |
 
+## 未实现方案
+
+| 方案 | 说明 |
+| --- | --- |
+| [固定范式基础重构](plan/固定范式基础重构.md) | 当前基础重构的执行方案：固定范式、单一 Plan、执行边界和分阶段验收 |
+
 ## 目录含义
 
 ```text
