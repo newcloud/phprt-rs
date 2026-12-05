@@ -27,8 +27,8 @@ phprt 是一个开源（MIT 许可证）的声明式源码构建与包管理工�
 `phprt-<版本>-x86_64-unknown-linux-gnu.tar.gz`，解压后把目录加进 PATH：
 
 ```bash
-tar -xzf phprt-0.1.2-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/phprt-0.1.2-x86_64-unknown-linux-gnu:$PATH"
+tar -xzf phprt-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/phprt-0.2.0-x86_64-unknown-linux-gnu:$PATH"
 phprt --version
 phprt list php@8.5
 ```
