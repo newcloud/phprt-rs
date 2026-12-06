@@ -1,6 +1,8 @@
 # 构建方式选择与 PHP 静态编译支持方案
 
-状态：方案，未实现。
+状态：已完成（2026-12-07，24e910a）。仅作历史；现行行为见
+[manual/USER.md](../../manual/USER.md) §3.2、[design/CONTRACT.md](../../design/CONTRACT.md)
+§3 / §3.5、[design/DESIGN.md](../../design/DESIGN.md) 第 7 节。
 
 ## 一、问题
 
