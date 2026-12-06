@@ -890,8 +890,9 @@ pub struct Target {
     /// 产品 feature 按启用顺序追加；同一选项最终只生成一条参数。只有产品使用。
     #[serde(default)]
     pub configure_options: BTreeMap<String, Vec<String>>,
-    #[serde(default)]
-    pub make: Vec<String>,
+    /// 构建方式；Dep / Tool（非预编译）/ Product 必须声明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<crate::flow::BuildFlow>,
     #[serde(default)]
     pub artifacts: Vec<String>,
     #[serde(default)]
@@ -927,6 +928,22 @@ impl Target {
             Kind::Product => format!("product:{}@{}", self.name, self.version),
             Kind::Tool => format!("tool:{}@{}", self.name, self.version),
             _ => format!("{}:{}", self.kind.as_str(), self.name),
+        }
+    }
+
+    /// recipe 声明的 configure 参数：有 Build Flow 时取 Flow 的，否则是组件自己的。
+    pub fn declared_configure(&self) -> &[String] {
+        match &self.build {
+            Some(flow) => flow.configure(),
+            None => &self.configure,
+        }
+    }
+
+    /// 给产品 feature 追加 configure 参数；有 Build Flow 时写进 Flow。
+    pub fn declared_configure_mut(&mut self) -> &mut Vec<String> {
+        match &mut self.build {
+            Some(flow) => flow.configure_mut(),
+            None => &mut self.configure,
         }
     }
 
@@ -981,6 +998,13 @@ impl Target {
                 if self.url.is_empty() {
                     bail!("{at}: dep:{} 缺少 url", self.name);
                 }
+                self.require_build(&at)?;
+                if !self.configure.is_empty() {
+                    bail!(
+                        "{at}: dep:{} 的 configure 写进 build = autoconf(configure = [...])，不再用 configure 字段",
+                        self.name
+                    );
+                }
                 self.reject_product_fields(&at)?;
                 validate_tools(&self.tools, &at.to_string())?;
                 if !self.dep_configure.is_empty() {
@@ -1015,6 +1039,12 @@ impl Target {
                 self.check_ignored(&at)?;
             }
             Kind::Component => {
+                if self.build.is_some() {
+                    bail!(
+                        "{at}: component:{} 不允许 build；构建方式由产品 profile 的 steps 声明",
+                        self.name
+                    );
+                }
                 if self.product.is_empty() {
                     bail!("{at}: component:{} 缺少 product", self.name);
                 }
@@ -1171,17 +1201,20 @@ impl Target {
                     if self.url.is_empty() {
                         bail!("{at}: tool:{} 是预编译包，必须写 url", self.name);
                     }
-                    if !self.configure.is_empty() || !self.make.is_empty() {
+                    if self.build.is_some() || !self.configure.is_empty() {
                         bail!(
-                            "{at}: tool:{} 是预编译包，不写 configure / make（只解压到 {{prefix}}）",
+                            "{at}: tool:{} 是预编译包，不写 build / configure（只解压到 {{prefix}}）",
                             self.name
                         );
                     }
-                } else if self.url.is_empty() && self.make.is_empty() {
-                    bail!(
-                        "{at}: tool:{} 既没有源码地址也没有构建命令；没有源码的工具用 make 写安装命令",
-                        self.name
-                    );
+                } else {
+                    self.require_build(&at)?;
+                    if !self.configure.is_empty() {
+                        bail!(
+                            "{at}: tool:{} 的 configure 写进 build = autoconf(configure = [...])，不再用 configure 字段",
+                            self.name
+                        );
+                    }
                 }
                 self.reject_product_fields(&at)?;
                 if !self.needs.is_empty() {
@@ -1204,13 +1237,20 @@ impl Target {
                     || !self.ignored.is_empty()
                 {
                     bail!(
-                        "{at}: tool:{} 只允许 tools / configure / make / artifacts / env / prebuilt 这些构建字段",
+                        "{at}: tool:{} 只允许 tools / build / artifacts / env / prebuilt 这些构建字段",
                         self.name
                     );
                 }
                 validate_tools(&self.tools, &at.to_string())?;
             }
             Kind::Product => {
+                self.require_build(&at)?;
+                if !self.configure.is_empty() {
+                    bail!(
+                        "{at}: product:{} 的 configure 写进 build = autoconf(configure = [...])，不再用 configure 字段",
+                        self.name
+                    );
+                }
                 if !self.prepare.is_empty() {
                     bail!("{at}: product:{} 不允许 prepare", self.name);
                 }
@@ -1223,7 +1263,7 @@ impl Target {
                 validate_configure_options(
                     &at.to_string(),
                     &format!("product:{}", self.name),
-                    &self.configure,
+                    self.declared_configure(),
                     &self.configure_options,
                 )?;
                 for (dep, feats) in &self.deps {
@@ -1354,6 +1394,54 @@ impl Target {
             }
         }
         self.check_ignored(&at)?;
+        Ok(())
+    }
+
+    /// Dep / 非预编译 Tool / Product 必须有 Build Flow，并按 Flow 校验声明。
+    fn require_build(&self, at: &std::path::Display<'_>) -> Result<()> {
+        let Some(flow) = &self.build else {
+            bail!(
+                "{at}: {}:{} 缺少 build；用 autoconf(...) / cmake(...) / script(...) 声明构建方式",
+                self.kind.as_str(),
+                self.name
+            );
+        };
+        match flow {
+            crate::flow::BuildFlow::Autoconf(flow) => {
+                if flow.script.trim().is_empty() {
+                    bail!(
+                        "{at}: {}:{} 的 build.autoconf.script 不能为空",
+                        self.kind.as_str(),
+                        self.name
+                    );
+                }
+            }
+            crate::flow::BuildFlow::Cmake(flow) => {
+                if flow.build_dir.trim().is_empty() {
+                    bail!(
+                        "{at}: {}:{} 的 build.cmake.build_dir 不能为空",
+                        self.kind.as_str(),
+                        self.name
+                    );
+                }
+                if !flow.build_dir.starts_with("{build}/") {
+                    bail!(
+                        "{at}: {}:{} 的 build.cmake.build_dir={} 必须位于 {{build}} 下，且不能是源码目录本身",
+                        self.kind.as_str(),
+                        self.name,
+                        flow.build_dir
+                    );
+                }
+                if !self.tools.iter().any(|tool| tool.name == "cmake") {
+                    bail!(
+                        "{at}: {}:{} 使用 cmake flow，tools 里必须声明 \"cmake\"",
+                        self.kind.as_str(),
+                        self.name
+                    );
+                }
+            }
+            crate::flow::BuildFlow::Script(_) => {}
+        }
         Ok(())
     }
 
@@ -3026,7 +3114,7 @@ fn apply_product_features(
         // feature 的两种写法都不能和产品已有的同名选项撞车：撞了最终会生成两条
         // 同名参数，单值选项被后者覆盖。
         for key in def.configure_options.keys() {
-            if configure_has_option(&targets[index].configure, key) {
+            if configure_has_option(targets[index].declared_configure(), key) {
                 bail!(
                     "产品 {product}@{series} 的 feature {name} 的 configure_options[{key}] \
                      与产品的 configure 参数冲突；同一个选项只能选一种写法"
@@ -3042,7 +3130,7 @@ fn apply_product_features(
             }
         }
         targets[index]
-            .configure
+            .declared_configure_mut()
             .extend(def.configure.iter().cloned());
         for (key, values) in &def.configure_options {
             targets[index]
@@ -3966,9 +4054,12 @@ mod tests {
             let (reg, _) = load(series, &[], &[]).unwrap();
             let openssl = reg.get("dep:openssl").unwrap();
             assert!(
-                openssl.configure.iter().any(|arg| arg == expected),
+                openssl
+                    .declared_configure()
+                    .iter()
+                    .any(|arg| arg == expected),
                 "{series}: {:?}",
-                openssl.configure
+                openssl.declared_configure()
             );
         }
     }
@@ -4659,7 +4750,13 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             name: "demo".to_owned(),
             series: "1.0".to_owned(),
             needs: vec!["zlib".to_owned()],
-            configure: vec!["--prefix={tree}".to_owned()],
+            build: Some(crate::flow::BuildFlow::Autoconf(
+                crate::flow::AutoconfFlow {
+                    script: "./configure".to_owned(),
+                    configure: vec!["--prefix={tree}".to_owned()],
+                    make: vec![],
+                },
+            )),
             ..Target::default()
         };
         product.features.insert(
@@ -4687,7 +4784,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             ["zlib".to_owned(), "libxcrypt".to_owned()]
         );
         assert_eq!(
-            targets[0].configure,
+            targets[0].declared_configure(),
             [
                 "--prefix={tree}".to_owned(),
                 "--with-ld-opt=-L{dep:libxcrypt}/lib".to_owned()
@@ -4716,7 +4813,13 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             version: "1.0".to_owned(),
             url: "https://example.com/demo.tar.gz".to_owned(),
             profile,
-            configure: vec!["./configure".to_owned(), "--prefix={tree}".to_owned()],
+            build: Some(crate::flow::BuildFlow::Autoconf(
+                crate::flow::AutoconfFlow {
+                    script: "./configure".to_owned(),
+                    configure: vec!["--prefix={tree}".to_owned()],
+                    make: vec!["make".to_owned(), "make install".to_owned()],
+                },
+            )),
             ..Target::default()
         }
     }
@@ -4766,16 +4869,15 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             ["-Lbase", "-Lbase", "-Lb1", "-Lb2", "-La"]
         );
         assert_eq!(targets[0].configure_options["--with-cc-opt"], ["-Ibase"]);
-        assert_eq!(
-            targets[0].configure,
-            ["./configure".to_owned(), "--prefix={tree}".to_owned()]
-        );
+        assert_eq!(targets[0].declared_configure(), ["--prefix={tree}"]);
     }
 
     #[test]
     fn configure_options_reject_conflicting_configure_flag() {
         let mut product = demo_product();
-        product.configure.push("--with-ld-opt=-L/x/lib".to_owned());
+        product
+            .declared_configure_mut()
+            .push("--with-ld-opt=-L/x/lib".to_owned());
         product
             .configure_options
             .insert("--with-ld-opt".to_owned(), vec!["-L/y/lib".to_owned()]);
@@ -4789,7 +4891,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
         );
 
         // 只是前缀相似的另一选项不算冲突。
-        product.configure = vec!["--with-ld-opt-extra=1".to_owned()];
+        *product.declared_configure_mut() = vec!["--with-ld-opt-extra=1".to_owned()];
         product.validate(Path::new("demo.star")).unwrap();
 
         // feature 内部也不允许两种写法并存。
@@ -4846,6 +4948,13 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             name: "demo".to_owned(),
             version: "1.0".to_owned(),
             url: "https://example.com/demo.tar.gz".to_owned(),
+            build: Some(crate::flow::BuildFlow::Autoconf(
+                crate::flow::AutoconfFlow {
+                    script: "./configure".to_owned(),
+                    configure: vec![],
+                    make: vec![],
+                },
+            )),
             features: BTreeMap::from([(
                 "extra".to_owned(),
                 Feature {
@@ -4912,11 +5021,11 @@ gd = { ref = "component_presets.gd", mode = "shared" }
         // 单值选项不再出现在普通 configure 列表里。
         assert!(
             !product
-                .configure
+                .declared_configure()
                 .iter()
                 .any(|arg| arg.starts_with("--with-cc-opt") || arg.starts_with("--with-ld-opt")),
             "{:?}",
-            product.configure
+            product.declared_configure()
         );
     }
 

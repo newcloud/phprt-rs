@@ -171,52 +171,48 @@ pub fn run(
             append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
         }
 
-        let (commands, artifacts) = match target.kind {
+        let (commands, clean, artifacts) = match target.kind {
             Kind::Dep => {
-                let args =
+                let extra =
                     render::dep_configure(reg, target, features.get(&target.name), &node_ctx)?;
+                let flow = target
+                    .build
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("dep:{} 缺少 build", target.name))?;
+                let plan = crate::flow::explain(flow, &extra, &node_ctx, reg)?;
+                let (commands, clean) = flow_commands(plan);
                 (
-                    program_commands(args, &target.make, &node_ctx, reg)?,
+                    commands,
+                    clean,
                     artifacts_expanded(&target.artifacts, target),
                 )
             }
             Kind::Tool => {
-                let mut args = target
-                    .configure
-                    .iter()
-                    .map(|arg| render::expand(arg, &node_ctx, reg))
-                    .collect::<Result<Vec<_>>>()?;
-                let mut commands = Vec::new();
-                if !args.is_empty() {
-                    let program = if args[0] == "./configure" {
-                        args.remove(0)
-                    } else {
-                        "./configure".to_owned()
-                    };
-                    commands.push(Cmd::Program { program, args });
-                }
-                for line in &target.make {
-                    commands.push(Cmd::Shell(render::expand(line, &node_ctx, reg)?));
-                }
-                (commands, artifacts_expanded(&target.artifacts, target))
+                let (commands, clean) = match &target.build {
+                    Some(flow) => {
+                        let plan = crate::flow::explain(flow, &[], &node_ctx, reg)?;
+                        flow_commands(plan)
+                    }
+                    None => (Vec::new(), Vec::new()),
+                };
+                (
+                    commands,
+                    clean,
+                    artifacts_expanded(&target.artifacts, target),
+                )
             }
             Kind::Product => {
-                let mut args = product_configure_args(reg, target, sel, &node_ctx)?;
+                let extra = render::product_configure_extra(reg, target, sel, &node_ctx)?;
+                let flow = target
+                    .build
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("product:{} 缺少 build", target.name))?;
+                let mut plan = crate::flow::explain(flow, &extra, &node_ctx, reg)?;
+                plan.dedupe_configure_args();
+                let (flowed, clean) = flow_commands(plan);
                 let mut commands =
                     folded_prepare_commands(reg, target, sel, &root, &tree, &prefix)?;
-                if !args.is_empty() {
-                    // 产品 recipe 的 configure 可以写 "./configure" 作为第一项，
-                    // 也可以只写参数；两种情况都执行 ./configure。
-                    let program = if args[0] == "./configure" {
-                        args.remove(0)
-                    } else {
-                        "./configure".to_owned()
-                    };
-                    commands.push(Cmd::Program { program, args });
-                }
-                for line in &target.make {
-                    commands.push(Cmd::Shell(render::expand(line, &node_ctx, reg)?));
-                }
+                commands.extend(flowed);
                 let mut artifacts = artifacts_expanded(&target.artifacts, target);
                 for name in &target.components {
                     let component = reg.component(name)?;
@@ -240,7 +236,7 @@ pub fn run(
                 }
                 let mut seen = std::collections::BTreeSet::new();
                 artifacts.retain(|item| seen.insert(item.clone()));
-                (commands, artifacts)
+                (commands, clean, artifacts)
             }
             Kind::Component => {
                 let mode_name = mode.clone().unwrap_or_default();
@@ -253,7 +249,7 @@ pub fn run(
                     artifacts_expanded(&target.artifacts, target)
                 };
                 component_artifacts.insert(target.name.clone(), artifacts.clone());
-                (commands, artifacts)
+                (commands, Vec::new(), artifacts)
             }
         };
 
@@ -327,6 +323,7 @@ pub fn run(
             cwd: work.clone(),
             copy_from,
             commands,
+            clean,
             env,
             artifacts,
             sig,
@@ -588,43 +585,14 @@ fn component_commands(
     Ok(commands)
 }
 
-fn program_commands(
-    mut configure: Vec<String>,
-    make: &[String],
-    ctx: &Ctx<'_>,
-    reg: &Registry,
-) -> Result<Vec<Cmd>> {
+/// 把 FlowPlan 拆成 Executor 的命令列表和清理命令。
+fn flow_commands(plan: crate::flow::FlowPlan) -> (Vec<Cmd>, Vec<Cmd>) {
     let mut commands = Vec::new();
-    if !configure.is_empty() {
-        let program = configure.remove(0);
-        commands.push(Cmd::Program {
-            program,
-            args: configure,
-        });
+    if let Some(configure) = plan.configure {
+        commands.push(configure);
     }
-    for line in make {
-        commands.push(Cmd::Shell(render::expand(line, ctx, reg)?));
-    }
-    Ok(commands)
-}
-
-/// 产品构建命令里的 configure 参数：recipe 的 `configure`、合并后的
-/// `configure_options`、组件和 target 追加的参数，按这个顺序拼接后去重。
-fn product_configure_args(
-    reg: &Registry,
-    target: &Target,
-    sel: &Selection,
-    node_ctx: &Ctx<'_>,
-) -> Result<Vec<String>> {
-    let mut args = target
-        .configure
-        .iter()
-        .map(|arg| render::expand(arg, node_ctx, reg))
-        .collect::<Result<Vec<_>>>()?;
-    args.extend(render::product_configure_options(reg, target, node_ctx)?);
-    args.extend(render::product_configure_flags(reg, target, sel, node_ctx)?);
-    render::dedupe(&mut args);
-    Ok(args)
+    commands.extend(plan.commands);
+    (commands, plan.clean)
 }
 
 fn artifacts_expanded(patterns: &[String], target: &Target) -> Vec<String> {
@@ -1698,7 +1666,7 @@ mod tests {
             ignored: Default::default(),
             configure: vec![],
             configure_options: Default::default(),
-            make: vec![],
+            build: None,
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),
@@ -1710,6 +1678,16 @@ mod tests {
         }
     }
 
+    fn autoconf_flow(configure: &[&str]) -> Option<crate::flow::BuildFlow> {
+        Some(crate::flow::BuildFlow::Autoconf(
+            crate::flow::AutoconfFlow {
+                script: "./configure".into(),
+                configure: configure.iter().map(|s| s.to_string()).collect(),
+                make: vec!["make".into(), "make install".into()],
+            },
+        ))
+    }
+
     fn dep(name: &str, needs: &[&str]) -> Target {
         Target {
             prebuilt: false,
@@ -1718,6 +1696,7 @@ mod tests {
             version: "1".into(),
             url: format!("https://example.com/{name}.tar.gz"),
             needs: needs.iter().map(|s| s.to_string()).collect(),
+            build: autoconf_flow(&["--prefix={prefix}"]),
             ..blank()
         }
     }
@@ -1825,6 +1804,7 @@ mod tests {
             components: components.iter().map(|s| s.to_string()).collect(),
             profile: profile(),
             domain: Some(serde_json::json!({"sapi": {}})),
+            build: autoconf_flow(&["--prefix={tree}"]),
             ..blank()
         }
     }
@@ -2322,7 +2302,7 @@ mod tests {
     fn product_commands_use_merged_configure_options() {
         let mut prod = product(&[]);
         prod.bundled.clear();
-        prod.configure = vec!["./configure".to_owned(), "--prefix={tree}".to_owned()];
+        prod.build = autoconf_flow(&["--prefix={tree}"]);
         prod.configure_options.insert(
             "--with-ld-opt".to_owned(),
             vec![
@@ -2332,10 +2312,14 @@ mod tests {
         );
         let reg = Registry::from_targets(vec![dep("libssl", &[]), prod]).unwrap();
         let target = reg.product_any().unwrap();
-        let args =
-            product_configure_args(&reg, target, &Selection::default(), &node_ctx()).unwrap();
+        let ctx = node_ctx();
+        let extra =
+            render::product_configure_extra(&reg, target, &Selection::default(), &ctx).unwrap();
+        let mut plan =
+            crate::flow::explain(target.build.as_ref().unwrap(), &extra, &ctx, &reg).unwrap();
+        plan.dedupe_configure_args();
         assert_eq!(
-            args,
+            plan.configure_list(),
             [
                 "./configure".to_owned(),
                 "--prefix=/tree".to_owned(),

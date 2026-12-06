@@ -101,8 +101,7 @@ Recipe 形态：
 ```python
 TARGET = tool_target(
     name = "autoconf",
-    configure = ["./configure", "--prefix={prefix}"],
-    make = ["make", "make install"],
+    build = autoconf(configure = ["--prefix={prefix}"]),
     artifacts = ["bin/autoconf"],
     tools = [tool("m4", min = "1.4")],   # 工具依赖工具，可选
     desc = "构建期工具：phpize 需要 autoconf",

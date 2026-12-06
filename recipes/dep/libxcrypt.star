@@ -14,14 +14,14 @@ def target(ctx):
         # configure 用 build-aux/scripts/expand-selected-hashes（Perl）展开哈希列表；
         # Debian / Ubuntu 的 perl-base 缺 open.pm，必须要求完整 perl 包。
         tools = [tool("perl", min = "5.20", feature_checks = ["open"])],
-        configure = [
-            "./configure",
-            "--prefix={prefix}",
-            "--disable-shared",
-            "--enable-static",
-            "--enable-obsolete-api=no",
-        ],
-        make = ["make", "make install"],
+        build = autoconf(
+            configure = [
+                "--prefix={prefix}",
+                "--disable-shared",
+                "--enable-static",
+                "--enable-obsolete-api=no",
+            ],
+        ),
         artifacts = ["lib/libcrypt.a"],
         desc = "libxcrypt 静态库，供 nginx / PHP 的 crypt() 静态链接",
     )

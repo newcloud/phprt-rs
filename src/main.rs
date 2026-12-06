@@ -7,6 +7,7 @@ mod bundle;
 mod catalog;
 mod config;
 mod domain;
+mod flow;
 mod host_commands;
 mod image_family;
 mod layout;

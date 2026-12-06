@@ -229,6 +229,8 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 ### 5.8 编译与安装
 
 按拓扑序执行 recipe / profile 生成的步骤；每个节点一份日志、一份签名。
+每个 Dep / Tool / Product 用 `build = autoconf(...) / cmake(...) / script(...)` 声明构建方式，
+由 `src/flow/` 解释成 configure、构建和清理命令；Executor 不再按文件名猜清理方式。
 产品的 configure 参数包含选中 target 的 `flags` 和配置项，未选中 target 的
 `disable_flags`；产物、校验和入口只取选中的 target。
 安装树是 `.phprt/<产品>-<版本>/`；依赖库装在自己的 `deps/<名字>-<版本>/`。
@@ -323,6 +325,7 @@ src/
 ├── bind.rs       版本线求解、依赖槽与 provider 选择
 ├── plan.rs       依赖边与拓扑
 ├── render.rs     plan 的文本 / JSON、占位符展开
+├── flow/         Build Flow：autoconf / cmake / script 解释成 configure、构建、清理命令
 ├── build.rs      构建步骤、环境、运行时整理、验证、入口
 ├── marker.rs     完成标记、方案指纹、install 判定
 ├── manage.rs     add / remove 的现场检查、确认交互、ini 备份、产物删除

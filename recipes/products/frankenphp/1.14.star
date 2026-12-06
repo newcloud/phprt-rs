@@ -51,8 +51,10 @@ TARGET = product(
     series = SERIES,
     version = VERSION,
     needs = ["watcher", "brotli"],
-    configure = [],
-    make = MAKE,
+    build = script(
+        make = MAKE,
+        clean = [],
+    ),
     artifacts = ["bin/frankenphp"],
     domain = DOMAIN,
     profile = PROFILE,

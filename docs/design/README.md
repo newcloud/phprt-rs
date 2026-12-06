@@ -22,8 +22,8 @@ recipes 是声明式模型：版本线、允许的依赖、构建参数、默认
 补丁只在 catalog、默认只在 bundle、组件只声明允许或不允许的线，不写具体补丁号。
 
 - 四层数据关系、硬约束、扩展点：[RECIPES.md](RECIPES.md)
-- recipe 字段、`ctx`、`LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES`、profile：
-  [CONTRACT.md](CONTRACT.md)
+- recipe 字段、`ctx`、`LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES`、profile、
+  `build`（autoconf / cmake / script）：[CONTRACT.md](CONTRACT.md)
 - 新增或更新产品、组件、版本线、补丁，以及下载地址判定：[ADD-RECIPE.md](ADD-RECIPE.md)
 - 上游开关盘点、feature 取舍、默认值判据、`audit`：[FEATURES.md](FEATURES.md)
 - PHP 8.6 的扩展支持矩阵与设计理由：[PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md)

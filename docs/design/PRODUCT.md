@@ -119,8 +119,7 @@ TARGET = product(
     series = "8.5",
     bundled = BUILTIN_EXTS,
     bundled_disable = BUILTIN_DISABLE,
-    configure = [...],
-    make = ["make", "make install"],
+    build = autoconf(configure = [...]),
     artifacts = ["bin/php"],
     profile = PROFILE,
 )

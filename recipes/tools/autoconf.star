@@ -7,11 +7,11 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         tools = [tool("m4", min = "1.4")],
-        configure = [
-            "./configure",
-            "--prefix={prefix}",
-        ],
-        make = ["make", "make install"],
+        build = autoconf(
+            configure = [
+                "--prefix={prefix}",
+            ],
+        ),
         artifacts = ["bin/autoconf"],
         desc = "构建期工具：phpize 需要 autoconf",
     )

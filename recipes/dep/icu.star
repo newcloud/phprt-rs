@@ -14,18 +14,21 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         needs = [],
-        configure = [
-            "sh", "-c",
-            "cd source && exec ./configure " +
-            "--prefix={prefix} " +
-            "--with-data-packaging=library " +
-            "--disable-samples " +
-            "--disable-tests",
-        ],
-        make = [
-            "cd source && make",
-            "cd source && make install",
-        ],
+        build = script(
+            configure = [
+                "sh", "-c",
+                "cd source && exec ./configure " +
+                "--prefix={prefix} " +
+                "--with-data-packaging=library " +
+                "--disable-samples " +
+                "--disable-tests",
+            ],
+            make = [
+                "cd source && make",
+                "cd source && make install",
+            ],
+            clean = [],
+        ),
         artifacts = [
             "lib/libicuuc.so",
             "lib/libicui18n.so",

@@ -380,7 +380,7 @@ fn dispose(target: &Target, name: &str) -> Disposal {
 /// recipe 里写死的 configure 参数。
 fn declared(target: &Target) -> BTreeSet<String> {
     target
-        .configure
+        .declared_configure()
         .iter()
         .filter_map(|flag| option_name(flag))
         .collect()
@@ -610,7 +610,7 @@ mod tests {
             ignored: Default::default(),
             configure: vec![],
             configure_options: Default::default(),
-            make: vec![],
+            build: None,
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),

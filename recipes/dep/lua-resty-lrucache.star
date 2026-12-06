@@ -8,9 +8,12 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         needs = ["luajit"],
-        make = [
-            "make install PREFIX={dep:luajit} LUA_LIB_DIR={dep:luajit}/share/lua/5.1",
-        ],
+        build = script(
+            make = [
+                "make install PREFIX={dep:luajit} LUA_LIB_DIR={dep:luajit}/share/lua/5.1",
+            ],
+            clean = [],
+        ),
         desc = "lua-resty-lrucache，lua-resty-core 的运行时依赖",
     )
 

@@ -7,11 +7,11 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         needs = [],
-        configure = [
-            "./configure",
-            "--prefix={prefix}",
-        ],
-        make = ["make", "make install"],
+        build = autoconf(
+            configure = [
+                "--prefix={prefix}",
+            ],
+        ),
         artifacts = ["lib/libimagequant.so"],
         desc = "libimagequant 库，供 gd 的调色板量化支持使用",
     )

@@ -15,8 +15,8 @@ def target(ctx):
     openssldir = "--openssldir=" + ssl_dir(ctx)
 
     if line == "1.1.1":
+        script = "./config"
         configure = [
-            "./config",
             "--prefix={prefix}",
             openssldir,
             "--libdir=lib",
@@ -26,8 +26,8 @@ def target(ctx):
         artifacts = ["lib/libssl.so.1.1", "lib/libcrypto.so.1.1"]
     else:
         major = line.split(".")[0]
+        script = "./Configure"
         configure = [
-            "./Configure",
             "--prefix={prefix}",
             openssldir,
             "--libdir=lib",
@@ -47,8 +47,11 @@ def target(ctx):
         # 声明一个具名检查 findbin：检查怎么写、失败后装什么包，都定义在
         # recipes/tools/perl.star 里。check 不过时按"缺命令"提示装完整 perl。
         tools = [tool("perl", min = "5.20", feature_checks = ["findbin"])],
-        configure = configure,
-        make = ["make", "make install_sw"],
+        build = autoconf(
+            script = script,
+            configure = configure,
+            make = ["make", "make install_sw"],
+        ),
         artifacts = artifacts,
         desc = "OpenSSL 库，供 PHP openssl 扩展链接",
     )

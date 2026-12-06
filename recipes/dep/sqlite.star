@@ -13,12 +13,12 @@ def target(ctx):
                 disable = ["--disable-column-metadata"],
             ),
         },
-        configure = [
-            "./configure",
-            "--prefix={prefix}",
-            "--disable-static",
-        ],
-        make = ["make", "make install"],
+        build = autoconf(
+            configure = [
+                "--prefix={prefix}",
+                "--disable-static",
+            ],
+        ),
         artifacts = ["lib/libsqlite3.so"],
         desc = "SQLite 库，供 PHP sqlite3 / pdo_sqlite 扩展链接",
     )

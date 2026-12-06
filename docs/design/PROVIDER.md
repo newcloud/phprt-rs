@@ -37,8 +37,7 @@ def target(ctx):
         version=self["version"],
         url=self["url"],
         sha256=self["sha256"],
-        configure=["./configure", "--zlib-compat", "--prefix={prefix}"],
-        make=["make", "make install"],
+        build=autoconf(configure=["--zlib-compat", "--prefix={prefix}"]),
         artifacts=["lib/libz.so"],
     )
 ```

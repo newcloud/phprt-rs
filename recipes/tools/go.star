@@ -13,7 +13,6 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         prebuilt = True,
-        make = [],
         artifacts = [
             "bin/go",
             "pkg/tool/*/compile",

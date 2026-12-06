@@ -7,12 +7,12 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         needs = [],
-        configure = [
-            "./configure",
-            "--prefix={prefix}",
-            "--disable-tests",
-        ],
-        make = ["make", "make install"],
+        build = autoconf(
+            configure = [
+                "--prefix={prefix}",
+                "--disable-tests",
+            ],
+        ),
         artifacts = ["lib/libcares.so*"],
         desc = "c-ares 异步 DNS 库，供 swoole 的 cares feature 使用",
     )

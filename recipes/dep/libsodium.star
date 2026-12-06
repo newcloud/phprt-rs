@@ -7,12 +7,12 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         needs = [],
-        configure = [
-            "./configure",
-            "--prefix={prefix}",
-            "--disable-static",
-        ],
-        make = ["make", "make install"],
+        build = autoconf(
+            configure = [
+                "--prefix={prefix}",
+                "--disable-static",
+            ],
+        ),
         artifacts = ["lib/libsodium.so"],
         desc = "libsodium 库，供 PHP sodium 扩展链接",
     )

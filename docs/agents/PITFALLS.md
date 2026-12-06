@@ -170,3 +170,17 @@ recipes 的项目全部跟着变；用户不知道影响范围，换机器或升
 再用 `phprt list`、产品二进制、`-m` / `php -i` 或 `nginx -V` 验证实际结果。
 涉及下载或离线时补 `--downloads` / `--offline`。任何一步失败都写清命令和原始错误，
 不要跳过 `audit` 或把未验证的线说成可用。
+
+## 12. dep / tool / product 写旧的 configure / make
+
+**症状**
+
+在 `dep(...)`、`tool_target(...)` 或 `product(...)` 里写 `configure=[...]` / `make=[...]`，
+加载时报「不再用 configure 字段」或「缺少 build」。
+
+**正确做法**
+
+用 `build` 声明构建方式：`autoconf(script=..., configure=[...], make=[...])`、
+`cmake(configure=[...])` 或 `script(configure=[...], make=[...], clean=[...])`。
+cmake 的 `build_dir` 必须位于 `{build}` 下；script 的 `clean` 必须显式写。
+字段契约见 [../design/CONTRACT.md](../design/CONTRACT.md) §3.5。

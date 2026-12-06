@@ -26,7 +26,7 @@ recipes/
 | `recipes/bundles/<产品>/<系列>.toml` | TOML | 这个系列的默认值：顶层组件版本线、`[deps]` 依赖线、域默认值、`[component_presets]`、`[default_components]` | 首次安装和没有显式选择时提供默认值 |
 | `recipes/products/<产品>/<系列>.star` | Starlark | 产品怎么构建：`TARGET`、`bundled` / `bundled_disable`、`domain`、`TOOLCHAIN`、产品自己的 `LINES`、可选 `PLATFORM` | 构建产品本体，并声明产品支持哪些依赖线 / 平台 |
 | `recipes/components/<产品>/<名字>.star` | Starlark | 组件怎么构建：`modes`、`needs`、`features`、`prepare`，以及 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES` / `PLATFORM` | 选中该组件时参与方案和构建 |
-| `recipes/dep/<名字>.star` | Starlark | 依赖库怎么构建：源码、configure、make、产物 | 被产品 / 组件通过 `needs` 或 feature 引入 |
+| `recipes/dep/<名字>.star` | Starlark | 依赖库怎么构建：`build`（autoconf / cmake / script）、依赖、产物 | 被产品 / 组件通过 `needs` 或 feature 引入 |
 
 几条容易混的规则：
 

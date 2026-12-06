@@ -18,7 +18,8 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    fn display(&self) -> String {
+    /// 展示用的一行命令：参数逐个 shell 引用，不经过 shell 执行。
+    pub fn display(&self) -> String {
         match self {
             Cmd::Program { program, args } => {
                 let mut out = shell_quote(program);
@@ -41,10 +42,12 @@ pub struct Step {
     /// 工作目录不存在时，从这个源码目录拷到 cwd。
     pub copy_from: Option<PathBuf>,
     pub commands: Vec<Cmd>,
+    /// 签名变化时先执行的清理命令；空表示不清理。
+    pub clean: Vec<Cmd>,
     pub env: BTreeMap<String, String>,
     /// 相对安装前缀的产物模式，允许一个 `*` 组件（如 `lib/php/extensions/*/curl.so`）。
     pub artifacts: Vec<PathBuf>,
-    /// 构建签名内容；变化时先 make distclean。
+    /// 构建签名内容；变化时先执行 clean。
     pub sig: String,
     pub log: PathBuf,
 }
@@ -125,9 +128,9 @@ fn run_one(step: &Step, index: usize, ui: &Tracker) -> Result<bool> {
     let mut log = BufWriter::new(log);
     writeln!(log, "==> {}", step.tag)?;
 
-    if !sig_ok && step.cwd.join("Makefile").is_file() {
-        ui.start(index, "清理", Some("参数变化，make distclean"));
-        let _ = clear_make(&step.env, &step.cwd, &mut log);
+    if !sig_ok && !step.clean.is_empty() {
+        ui.start(index, "清理", Some("参数变化"));
+        let _ = run_clean(step, &mut log);
     }
 
     for cmd in &step.commands {
@@ -190,25 +193,31 @@ fn run_one(step: &Step, index: usize, ui: &Tracker) -> Result<bool> {
     Ok(true)
 }
 
-fn clear_make(env: &BTreeMap<String, String>, cwd: &Path, log: &mut BufWriter<File>) -> Result<()> {
-    writeln!(log, "$ make distclean")?;
-    let out = Command::new("sh")
-        .arg("-c")
-        .arg("make distclean")
-        .current_dir(cwd)
-        .envs(env)
-        .stdin(Stdio::null())
-        .output();
-    if let Ok(out) = out {
-        let _ = log.write_all(&out.stdout);
-        let _ = log.write_all(&out.stderr);
-    }
-    // CMake 没有 distclean；源码内构建的缓存会记住旧路径，换目录后必须清掉。
-    let cache = cwd.join("CMakeCache.txt");
-    if cache.is_file() {
-        writeln!(log, "$ rm -rf CMakeCache.txt CMakeFiles")?;
-        let _ = fs::remove_file(&cache);
-        let _ = fs::remove_dir_all(cwd.join("CMakeFiles"));
+/// 执行 Flow 声明的清理命令；失败只记录，保持尽力清理语义。
+fn run_clean(step: &Step, log: &mut BufWriter<File>) -> Result<()> {
+    for cmd in &step.clean {
+        let _ = writeln!(log, "$ {}", cmd.display());
+        let _ = log.flush();
+        let status = match cmd {
+            Cmd::Program { program, args } => Command::new(program)
+                .args(args)
+                .current_dir(&step.cwd)
+                .envs(&step.env)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(log.get_ref().try_clone()?))
+                .stderr(Stdio::from(log.get_ref().try_clone()?))
+                .status(),
+            Cmd::Shell(line) => Command::new("sh")
+                .arg("-c")
+                .arg(line)
+                .current_dir(&step.cwd)
+                .envs(&step.env)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(log.get_ref().try_clone()?))
+                .stderr(Stdio::from(log.get_ref().try_clone()?))
+                .status(),
+        };
+        let _ = status;
     }
     Ok(())
 }
@@ -385,6 +394,7 @@ mod tests {
             cwd: cwd.clone(),
             copy_from: Some(source),
             commands: Vec::new(),
+            clean: Vec::new(),
             env: BTreeMap::new(),
             artifacts: Vec::new(),
             sig: "demo".into(),

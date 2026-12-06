@@ -10,10 +10,13 @@ VERSION = "0.4.7"
 TARGET = tool_target(
     name = "xcaddy",
     version = VERSION,
-    make = [
-        "mkdir -p {prefix}/bin",
-        "GOBIN={prefix}/bin go install github.com/caddyserver/xcaddy/cmd/xcaddy@v" + VERSION,
-    ],
+    build = script(
+        make = [
+            "mkdir -p {prefix}/bin",
+            "GOBIN={prefix}/bin go install github.com/caddyserver/xcaddy/cmd/xcaddy@v" + VERSION,
+        ],
+        clean = [],
+    ),
     artifacts = ["bin/xcaddy"],
     tools = [tool("go", min = "1.27", probe = ["version"])],
     env = go_env(),

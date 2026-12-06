@@ -64,6 +64,9 @@ recipes/bundles/<产品>/<系列>.toml      默认方案
 7. **不新增没要求的参数和行为。** 只实现明确说出的用法；能由领域常识或现有契约推出的
    默认值，直接定下来并写进契约。
 8. **dep recipe 不写产品关系。** 产品与库版本的对应写在消费组件或产品 recipe。
+9. **Dep / Tool / Product 必须声明 `build`。** 用 `autoconf(...)` / `cmake(...)` /
+   `script(...)`；不再写旧的 `configure` / `make` 字段。预编译 Tool 和宿主专用 Tool
+   （catalog 没有同名条目）例外；Component 不允许 `build`。
 
 ## 3. 扩展点
 

@@ -7,7 +7,10 @@ def target(ctx):
         version = self["version"],
         url = self["url"],
         sha256 = self["sha256"],
-        make = ["make -j1 PREFIX={prefix} install"],
+        build = script(
+            make = ["make -j1 PREFIX={prefix} install"],
+            clean = [],
+        ),
         artifacts = ["lib/libluajit-5.1.so"],
         desc = "OpenResty LuaJIT2，供 lua-nginx-module 使用",
     )

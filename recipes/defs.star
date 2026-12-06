@@ -52,6 +52,49 @@ def feature(needs = [], configure = [], configure_options = {}, disable = [], re
     }
 
 
+def autoconf(script = "./configure", configure = [], make = ["make", "make install"]):
+    """标准 configure 脚本项目。
+
+    script 是 configure 脚本名；configure 是参数（不含程序名）；
+    make 是 configure 之后按顺序执行的命令。清理固定为 make distclean。
+    """
+    return {
+        "flow": "autoconf",
+        "script": script,
+        "configure": configure,
+        "make": make,
+    }
+
+
+def cmake(configure = [], build_dir = "{build}/cmake-build"):
+    """CMake 项目：源码目录外单独建构建目录。
+
+    configure 是额外的 -D 参数；build_dir 必须位于 {build} 下，
+    并同时用于 configure、build、install 和清理（rm -rf）。
+    """
+    return {
+        "flow": "cmake",
+        "configure": configure,
+        "build_dir": build_dir,
+    }
+
+
+def script(configure = [], make = [], clean = None):
+    """不符合固定骨架的项目：显式声明全部命令。
+
+    configure 是程序及参数（第一项是程序名）；make 是构建命令；
+    clean 必须显式声明，不清理就写 clean = []。
+    """
+    if clean == None:
+        fail("script(...) 必须显式声明 clean；不清理就写 clean = []")
+    return {
+        "flow": "script",
+        "configure": configure,
+        "make": make,
+        "clean": clean,
+    }
+
+
 def dep(
         name,
         version = "",
@@ -61,14 +104,14 @@ def dep(
         tools = [],
         features = {},
         ignored = {},
-        configure = [],
-        make = ["make"],
+        build = None,
         artifacts = [],
         desc = ""):
     """一个需要独立编译并安装到 deps/<name>-<version>/ 的 C 库。
 
     版本、下载地址由 catalog 和 ctx 注入；recipe 只写构建参数。
     tools 是构建期工具要求：宿主满足就用宿主，否则从 catalog 构建。
+    build 用 autoconf(...) / cmake(...) / script(...) 声明构建方式。
     """
     return {
         "kind": "dep",
@@ -80,8 +123,7 @@ def dep(
         "tools": tools,
         "features": features,
         "ignored": ignored,
-        "configure": configure,
-        "make": make,
+        "build": build,
         "artifacts": artifacts,
         "desc": desc,
     }
@@ -93,8 +135,7 @@ def tool_target(
         url = "",
         sha256 = "",
         tools = [],
-        configure = [],
-        make = ["make", "make install"],
+        build = None,
         artifacts = [],
         desc = "",
         feature_checks = {},
@@ -105,10 +146,10 @@ def tool_target(
     catalog 里有同名条目：按条目里的版本下载构建，装到 build/tools/<name>-<version>/。
     catalog 里没有条目：只由系统提供，不下载不构建，只读 feature_checks。
 
-    prebuilt = True：catalog 里是预编译包，解压后直接作为安装前缀，不跑 configure / make。
+    prebuilt = True：catalog 里是预编译包，解压后直接作为安装前缀，不跑构建命令。
 
     没有源码包的工具（例如用 `go install` 装的 xcaddy）：不给 url，版本写在
-    tool_target 的 version 里；make 里写安装命令，执行目录是安装前缀。
+    tool_target 的 version 里；build = script(...) 里写安装命令，执行目录是安装前缀。
 
     env 是这个工具自己的构建环境（如 go 的 GOMODCACHE / GOROOT），只在构建该工具
     时使用；支持 `{build_root}`、`{tool:NAME}` 占位符。
@@ -123,8 +164,7 @@ def tool_target(
         "url": url,
         "sha256": sha256,
         "tools": tools,
-        "configure": configure,
-        "make": make,
+        "build": build,
         "artifacts": artifacts,
         "desc": desc,
         "feature_checks": feature_checks,
@@ -482,10 +522,9 @@ def product(
         deps = {},
         bundled = [],
         bundled_disable = {},
-        configure = [],
+        build = None,
         configure_options = {},
         features = {},
-        make = ["make", "make install"],
         artifacts = ["bin/php"],
         profile = {},
         domain = None,
@@ -496,6 +535,7 @@ def product(
     series 是 8.5 这样的系列，补丁和下载地址由 catalog 注入。
     bundled / bundled_disable 是产品版本事实：源码包里自带哪些组件、
     没选中某个组件时用哪个 configure 参数关闭它。
+    build 用 autoconf(...) / cmake(...) / script(...) 声明构建方式。
     features 是产品自己的可选开关（needs / configure / configure_options）；默认启用
     集合写在 bundles/<产品>/<系列>.toml 的 features。
     configure_options 是产品的可组合选项：选项名 -> 参数值列表，同一选项只生成一条
@@ -517,10 +557,9 @@ def product(
         "deps": deps,
         "bundled": bundled,
         "bundled_disable": bundled_disable,
-        "configure": configure,
+        "build": build,
         "configure_options": configure_options,
         "features": features,
-        "make": make,
         "artifacts": artifacts,
         "profile": profile,
         "domain": domain,

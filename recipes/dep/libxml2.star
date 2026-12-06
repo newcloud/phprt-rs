@@ -18,16 +18,16 @@ def target(ctx):
         needs = [],
         # PHP 的 libxml 只用解析器和树模型，不遍历文档、也不需要 Python 绑定。
         # 可选外部库显式关闭，避免 configure 探测到系统里的同名库。
-        configure = [
-            "./configure",
-            "--prefix={prefix}",
-            "--disable-static",
-            "--without-zlib",
-            "--without-icu",
-            "--without-readline",
-            "--without-python",
-        ],
-        make = ["make", "make install"],
+        build = autoconf(
+            configure = [
+                "--prefix={prefix}",
+                "--disable-static",
+                "--without-zlib",
+                "--without-icu",
+                "--without-readline",
+                "--without-python",
+            ],
+        ),
         artifacts = artifacts,
         desc = "libxml2 库，供 PHP libxml 扩展链接",
     )

@@ -7,17 +7,17 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         needs = ["openssl", "zlib"],
-        configure = [
-            "./configure",
-            "--prefix={prefix}",
-            "--enable-ssl",
-            "--enable-zlib",
-            "--disable-gssapi",
-            "--disable-sasl",
-            "--disable-zstd",
-            "--disable-curl",
-        ],
-        make = ["make", "make install"],
+        build = autoconf(
+            configure = [
+                "--prefix={prefix}",
+                "--enable-ssl",
+                "--enable-zlib",
+                "--disable-gssapi",
+                "--disable-sasl",
+                "--disable-zstd",
+                "--disable-curl",
+            ],
+        ),
         artifacts = ["lib/librdkafka.so"],
         desc = "librdkafka 库，供 PHP rdkafka 扩展链接",
     )

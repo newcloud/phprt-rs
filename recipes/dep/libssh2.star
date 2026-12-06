@@ -7,14 +7,14 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         needs = ["openssl", "zlib"],
-        configure = [
-            "./configure",
-            "--prefix={prefix}",
-            "--disable-static",
-            "--with-crypto=openssl",
-            "--with-libz",
-        ],
-        make = ["make", "make install"],
+        build = autoconf(
+            configure = [
+                "--prefix={prefix}",
+                "--disable-static",
+                "--with-crypto=openssl",
+                "--with-libz",
+            ],
+        ),
         artifacts = ["lib/libssh2.so"],
         desc = "libssh2 库，供 PHP ssh2 扩展链接",
     )

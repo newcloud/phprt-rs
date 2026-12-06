@@ -812,7 +812,7 @@ mod tests {
             ignored: Default::default(),
             configure: vec![],
             configure_options: Default::default(),
-            make: vec![],
+            build: None,
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),

@@ -11,7 +11,8 @@ def target(ctx):
         version = self["version"],
         url = self["url"],
         sha256 = self["sha256"],
-        make = [
+        build = script(
+            make = [
             "mkdir -p {prefix}/lib",
             # dep 节点不接产品 profile 的 CC / CXX，这里直接写明 g++；
             # 产品的 gxx 档位负责保证它存在（宿主检查和镜像装包都按 g++ 走）。
@@ -20,7 +21,9 @@ def target(ctx):
              "watcher-c/src/watcher-c.cpp -Iwatcher-c/include -Iinclude -lpthread"),
             "install -D -m0644 include/wtr/watcher.hpp {prefix}/include/wtr/watcher.hpp",
             "install -D -m0644 watcher-c/include/wtr/watcher-c.h {prefix}/include/wtr/watcher-c.h",
-        ],
+            ],
+            clean = [],
+        ),
         artifacts = ["lib/libwatcher-c.so", "include/wtr/watcher-c.h"],
         desc = "watcher 的 C 接口，供 FrankenPHP 链接文件监听",
     )

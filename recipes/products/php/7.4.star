@@ -179,19 +179,20 @@ TARGET = product(
     # 该系列的内置扩展事实见文件顶部 BUILTIN_EXTS / BUILTIN_DISABLE。
     bundled = BUILTIN_EXTS,
     bundled_disable = BUILTIN_DISABLE,
-    configure = [
-        "--prefix={tree}",
-        "--with-config-file-path={tree}/etc",
-        "--with-config-file-scan-dir={tree}/etc/conf.d",
-        "--without-pear",
-        "--enable-filter",
-        "--enable-phar",
-        "--enable-fileinfo",
-        "--enable-bcmath",
-        "--enable-calendar",
-        "--enable-exif",
-    ],
-    make = ["make", "make install"],
+    build = autoconf(
+        configure = [
+            "--prefix={tree}",
+            "--with-config-file-path={tree}/etc",
+            "--with-config-file-scan-dir={tree}/etc/conf.d",
+            "--without-pear",
+            "--enable-filter",
+            "--enable-phar",
+            "--enable-fileinfo",
+            "--enable-bcmath",
+            "--enable-calendar",
+            "--enable-exif",
+        ],
+    ),
     artifacts = [],
     domain = {
         "sapi": TARGETS,

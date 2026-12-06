@@ -364,6 +364,31 @@ libxml = {}
 - 选中组件时的 feature 优先级：CLI 显式 `feature:[...]`（含 `[]`） > state >
   `[component_presets]` > 空。preset 只在组件还没有 state 时生效。
 
+## 3.5 Build Flow
+
+Dep / Tool（非预编译）/ Product 用 `build` 声明构建方式。三个构造函数：
+
+```python
+build = autoconf(script="./configure", configure=["--prefix={prefix}"], make=["make", "make install"])
+build = cmake(configure=["-DBUILD_SHARED_LIBS=ON"], build_dir="{build}/cmake-build")
+build = script(configure=[...], make=[...], clean=[...])
+```
+
+| Flow | 生成 | clean |
+| --- | --- | --- |
+| `autoconf` | `script + configure + feature/组件参数`，再按顺序执行 `make` | `make distclean` |
+| `cmake` | `cmake -S {build} -B <build_dir> -DCMAKE_INSTALL_PREFIX={prefix} + configure + 额外参数`，然后 `cmake --build` / `cmake --install` | `rm -rf <build_dir>` |
+| `script` | 声明的 configure 程序及参数、make 命令 | 声明的 `clean`，空列表表示不清理 |
+
+- `autoconf.script` 默认 `./configure`；`configure` 不含程序名。
+- `cmake.build_dir` 默认 `{build}/cmake-build`，必须位于 `{build}` 下，不能是源码目录本身；
+  同时用于 configure、build、install 和清理。使用 cmake flow 时 `tools` 必须声明 `"cmake"`。
+- `script.clean` 必须显式声明，不清理就写 `clean = []`。
+- Component 不允许声明 `build`；它的构建方式仍由产品 profile 的 `modes[].steps` 声明。
+- 预编译 Tool 不写 `build`；宿主专用工具（catalog 没有同名条目，如 perl）也不需要。
+
+Executor 只执行 Flow 生成的命令和清理命令，不再按 `Makefile` / `CMakeCache.txt` 猜清理方式。
+
 ## 4. dep
 
 ```python
@@ -382,8 +407,11 @@ def target(ctx):
                 disable=["--without-ssl"],
             ),
         },
-        configure=["./Configure", "--prefix={prefix}", "shared"],
-        make=["make", "make install_sw"],
+        build=autoconf(
+            script="./Configure",
+            configure=["--prefix={prefix}", "shared"],
+            make=["make", "make install_sw"],
+        ),
         artifacts=["lib/libssl.so.3"],
         desc="OpenSSL 库",
     )
@@ -414,10 +442,10 @@ TARGET = target
   }
   ```
 
-- dep 的 `configure` 第一个元素是程序，其余是参数；CMake 依赖写
-  `configure=["cmake", "-S", "{build}", ...]`，`make` 用
-  `cmake --build {build}` / `cmake --install {build}`。不要在 recipe 里写 `--parallel`：
-  并发数由 `phprt.toml` 的 `parallel` / `--parallel` 通过 `CMAKE_BUILD_PARALLEL_LEVEL` 给。
+- dep 的 `build` 决定 configure 与后续命令：autoconf 把 `configure` 交给 `script`，
+  cmake 使用独立构建目录，script 原样执行声明的命令；详见 §3.5。不要在 recipe 里写
+  `--parallel`：并发数由 `phprt.toml` 的 `parallel` / `--parallel` 通过
+  `CMAKE_BUILD_PARALLEL_LEVEL` 给。
 - `ignored` 是「看过但决定不暴露」的上游选项 -> 理由；`phprt audit` 会对照上游清单检查。
 
 ### 4.1 provider dep
@@ -448,8 +476,9 @@ def target(ctx):
         version=self["version"],
         url=self["url"],
         sha256=self["sha256"],
-        configure=["./configure", "--zlib-compat", "--prefix={prefix}"],
-        make=["make", "make install"],
+        build=autoconf(
+            configure=["--zlib-compat", "--prefix={prefix}"],
+        ),
         artifacts=["lib/libz.so"],
     )
 
@@ -590,8 +619,9 @@ def target(ctx):
         url=self["url"],
         sha256=self["sha256"],
         tools=[tool("m4", min="1.4")],
-        configure=["./configure", "--prefix={prefix}"],
-        make=["make", "make install"],
+        build=autoconf(
+            configure=["--prefix={prefix}"],
+        ),
         artifacts=["bin/autoconf"],
         desc="构建期工具：phpize 需要 autoconf",
     )
@@ -631,8 +661,9 @@ TARGET = product(
         "libxml": "--without-libxml",
         "dom": "--disable-dom",
     },
-    configure=["--prefix={tree}", "--with-config-file-scan-dir={tree}/etc/conf.d"],
-    make=["make", "make install"],
+    build=autoconf(
+        configure=["--prefix={tree}", "--with-config-file-scan-dir={tree}/etc/conf.d"],
+    ),
     artifacts=[],
     profile=PROFILE,
     domain={
@@ -813,6 +844,10 @@ TARGETS = {
 
 0. 未知字段直接报错；`host_tools` 已删除，写了会报未知字段。
 1. `name` 非空；dep 的 version/url；product 的 series/version/url。
+1.1 Dep / 非预编译 Tool / Product 必须有 `build`；Component 不允许 `build`；预编译 Tool
+   不写 `build`。`autoconf.script` 非空；`cmake.build_dir` 非空且位于 `{build}` 下，
+   同时 `tools` 必须声明 `"cmake"`；`script.clean` 在 Starlark 构造函数里必须显式传入。
+   Dep / Tool / Product 不能再写旧的 `configure` / `make` 字段。
 2. dep 不出现产品 / 组件字段。
 3. component 的 `product`、`source`、`modes`、默认 mode；external 必须有 version/url；
    component 不允许产品字段。

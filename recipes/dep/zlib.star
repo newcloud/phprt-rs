@@ -7,11 +7,11 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         needs = [],
-        configure = [
-            "./configure",
-            "--prefix={prefix}",
-        ],
-        make = ["make", "make install"],
+        build = autoconf(
+            configure = [
+                "--prefix={prefix}",
+            ],
+        ),
         artifacts = ["lib/libz.so"],
         desc = "zlib 压缩库，供 libpng/freetype 使用",
     )

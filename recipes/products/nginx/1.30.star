@@ -45,16 +45,17 @@ TARGET = product(
             },
         ),
     },
-    configure = [
-        "./configure",
-        "--prefix={tree}",
-        "--sbin-path={tree}/sbin/nginx",
-        "--conf-path={tree}/etc/nginx.conf",
-        "--pid-path={tree}/var/nginx.pid",
-        "--lock-path={tree}/var/nginx.lock",
-        "--http-log-path={tree}/var/log/access.log",
-        "--error-log-path={tree}/var/log/error.log",
-    ],
+    build = autoconf(
+        configure = [
+            "--prefix={tree}",
+            "--sbin-path={tree}/sbin/nginx",
+            "--conf-path={tree}/etc/nginx.conf",
+            "--pid-path={tree}/var/nginx.pid",
+            "--lock-path={tree}/var/nginx.lock",
+            "--http-log-path={tree}/var/log/access.log",
+            "--error-log-path={tree}/var/log/error.log",
+        ],
+    ),
     configure_options = {
         "--with-cc-opt": [
             "-I{dep:openssl}/include",
@@ -67,7 +68,6 @@ TARGET = product(
             "-L{dep:zlib}/lib",
         ],
     },
-    make = ["make", "make install"],
     artifacts = ["sbin/nginx"],
     domain = {"modules": MODULES},
     profile = PROFILE,

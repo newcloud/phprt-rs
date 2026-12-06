@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 
+use crate::flow;
 use crate::layout;
 use crate::recipe::{Kind, Registry, Selection, Strategy, Target, TargetSelection, TargetValue};
 use crate::state::ProjectState;
@@ -207,22 +208,9 @@ pub fn build(
                 out
             }
             Kind::Component => component_configure(reg, t, sel, &ctx)?,
-            Kind::Product => t
-                .configure
-                .iter()
-                .map(|s| expand(s, &ctx, reg))
-                .collect::<Result<Vec<_>>>()?,
-            Kind::Dep => t
-                .configure
-                .iter()
-                .map(|s| expand(s, &ctx, reg))
-                .collect::<Result<Vec<_>>>()?,
-            Kind::Tool => t
-                .configure
-                .iter()
-                .map(|s| expand(s, &ctx, reg))
-                .collect::<Result<Vec<_>>>()?,
+            _ => Vec::new(),
         };
+        let mut make = Vec::new();
 
         let mut needs: Vec<String> = t.needs.iter().map(|n| format!("dep:{n}")).collect();
         if t.kind == Kind::Component {
@@ -272,7 +260,22 @@ pub fn build(
                     }
                 }
             }
-            configure = dep_configure(reg, t, features.get(&t.name), &ctx)?;
+            let extra = dep_configure(reg, t, features.get(&t.name), &ctx)?;
+            let flow = t
+                .build
+                .as_ref()
+                .ok_or_else(|| anyhow!("dep:{} 缺少 build", t.name))?;
+            let plan = flow::explain(flow, &extra, &ctx, reg)?;
+            configure = plan.configure_list();
+            make = plan.make_lines();
+        }
+
+        if t.kind == Kind::Tool
+            && let Some(flow) = &t.build
+        {
+            let plan = flow::explain(flow, &[], &ctx, reg)?;
+            configure = plan.configure_list();
+            make = plan.make_lines();
         }
 
         // 产品的 configure 追加 fold 组件的参数和内置组件的关闭参数。
@@ -287,16 +290,16 @@ pub fn build(
                 prefix: tree.clone(),
                 inputs: product.inputs.clone(),
             };
-            configure.extend(product_configure_options(reg, t, &product_ctx)?);
-            configure.extend(product_configure_flags(reg, t, sel, &product_ctx)?);
-            dedupe(&mut configure);
+            let extra = product_configure_extra(reg, t, sel, &product_ctx)?;
+            let flow = t
+                .build
+                .as_ref()
+                .ok_or_else(|| anyhow!("product:{} 缺少 build", t.name))?;
+            let mut plan = flow::explain(flow, &extra, &product_ctx, reg)?;
+            plan.dedupe_configure_args();
+            configure = plan.configure_list();
+            make = plan.make_lines();
         }
-
-        let make = t
-            .make
-            .iter()
-            .map(|s| expand(s, &ctx, reg))
-            .collect::<Result<Vec<_>>>()?;
 
         let mut unpack = match t.kind {
             Kind::Component => String::new(),
@@ -547,18 +550,15 @@ pub fn build(
     })
 }
 
-/// dep 的 configure：基础参数 + 启用 feature 的参数 + 未启用 feature 的 disable 参数。
+/// dep 的额外 configure 参数：启用 feature 的参数 + 未启用 feature 的 disable 参数。
+/// recipe 自己的参数由 Build Flow 生成，这里不再拼。
 pub(crate) fn dep_configure(
     reg: &Registry,
     dep: &Target,
     enabled: Option<&Vec<String>>,
     ctx: &Ctx<'_>,
 ) -> Result<Vec<String>> {
-    let mut out = dep
-        .configure
-        .iter()
-        .map(|arg| expand(arg, ctx, reg))
-        .collect::<Result<Vec<_>>>()?;
+    let mut out = Vec::new();
     let empty = Vec::new();
     let enabled = enabled.unwrap_or(&empty);
     for (name, feature) in &dep.features {
@@ -665,6 +665,19 @@ pub(crate) fn product_configure_options(
         }
         out.push(format!("{key}={}", expanded.join(" ")));
     }
+    Ok(out)
+}
+
+/// 产品的额外 configure 参数：configure_options + 组件 / SAPI / thread_safety。
+/// 去重由调用方在 Flow 合并后统一做。
+pub(crate) fn product_configure_extra(
+    reg: &Registry,
+    product: &Target,
+    sel: &Selection,
+    ctx: &Ctx<'_>,
+) -> Result<Vec<String>> {
+    let mut out = product_configure_options(reg, product, ctx)?;
+    out.extend(product_configure_flags(reg, product, sel, ctx)?);
     Ok(out)
 }
 
@@ -1192,6 +1205,16 @@ mod tests {
     use super::*;
     use crate::recipe::{Feature, Profile, ProfileMode};
 
+    fn autoconf_flow(configure: &[&str]) -> Option<crate::flow::BuildFlow> {
+        Some(crate::flow::BuildFlow::Autoconf(
+            crate::flow::AutoconfFlow {
+                script: "./configure".into(),
+                configure: configure.iter().map(|s| s.to_string()).collect(),
+                make: vec!["make".into(), "make install".into()],
+            },
+        ))
+    }
+
     fn libcurl() -> Target {
         let mut target = Target {
             prebuilt: false,
@@ -1252,7 +1275,7 @@ mod tests {
             ignored: Default::default(),
             configure: vec![],
             configure_options: Default::default(),
-            make: vec![],
+            build: None,
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),
@@ -1454,7 +1477,7 @@ mod tests {
         };
         let mut prod = product(&[]);
         prod.bundled.clear();
-        prod.configure = vec!["./configure".into(), "--prefix={tree}".into()];
+        prod.build = autoconf_flow(&["--prefix={tree}"]);
         prod.configure_options = BTreeMap::from([
             (
                 "--with-cc-opt".to_owned(),
@@ -1492,10 +1515,7 @@ mod tests {
             ]
         );
         // 普通 configure 列表保持原样，合并只发生在 configure_options 里。
-        assert_eq!(
-            product.configure,
-            ["./configure".to_owned(), "--prefix={tree}".to_owned()]
-        );
+        assert_eq!(product.declared_configure(), ["--prefix={tree}"]);
     }
 
     #[test]

@@ -19,12 +19,12 @@ def target(ctx):
                 configure = ["-march=native"],
             ),
         },
-        configure = [
-            "./configure",
-            "--zlib-compat",
-            "--prefix={prefix}",
-        ],
-        make = ["make", "make install"],
+        build = autoconf(
+            configure = [
+                "--zlib-compat",
+                "--prefix={prefix}",
+            ],
+        ),
         artifacts = ["lib/libz.so"],
         desc = "zlib-ng 的 zlib 兼容构建，供 libpng/freetype 使用",
     )

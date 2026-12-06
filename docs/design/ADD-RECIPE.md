@@ -200,8 +200,8 @@ def target(ctx):
     self = ctx["self"]
     return dep(name="zlib-ng-compat", version=self["version"], url=self["url"],
                sha256=self["sha256"],
-               configure=["./configure", "--zlib-compat", "--prefix={prefix}"],
-               make=["make", "make install"], artifacts=["lib/libz.so"])
+               build=autoconf(configure=["--zlib-compat", "--prefix={prefix}"]),
+               artifacts=["lib/libz.so"])
 
 TARGET = target
 ```
@@ -231,8 +231,7 @@ TARGET = product(
     name = "nginx",
     series = "1.29",
     needs = ["pcre2", "openssl"],
-    configure = ["./configure", "--prefix={tree}", ...],
-    make = ["make", "make install"],
+    build = autoconf(configure = ["--prefix={tree}", ...]),
     artifacts = ["sbin/nginx"],
     profile = PROFILE,
     desc = "nginx 1.29 本体",
@@ -270,8 +269,7 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         tools = [tool("m4", min = "1.4")],
-        configure = ["./configure", "--prefix={prefix}"],
-        make = ["make", "make install"],
+        build = autoconf(configure = ["--prefix={prefix}"]),
         artifacts = ["bin/autoconf"],
         desc = "构建期工具：phpize 需要 autoconf",
     )
