@@ -193,8 +193,14 @@ pub fn run(
                     .build
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("dep:{} 缺少 build", target.name))?;
-                let plan = crate::flow::explain(flow, &extra, &node_ctx, reg)?;
-                let (commands, mut clean) = flow_commands(plan);
+                let plan = crate::flow::explain_selected(
+                    flow,
+                    &target.dep_build_type,
+                    &extra,
+                    &node_ctx,
+                    reg,
+                )?;
+                let (commands, mut clean) = flow_variant_commands(plan);
                 // 库形态（shared / static）切换后旧前缀里的 .so / .a 会干扰链接，
                 // 签名变化时连同源码目录一起清掉重新安装。
                 clean.push(Cmd::Shell(format!(
@@ -613,6 +619,27 @@ fn flow_commands(plan: crate::flow::FlowPlan) -> (Vec<Cmd>, Vec<Cmd>) {
     }
     commands.extend(plan.commands);
     (commands, plan.clean)
+}
+
+/// 把一组库形态变体展开成命令：中间插入上一变体的 clean。
+///
+/// `static+shared` 且 recipe 不支持一次产两种时，会得到 shared / static 两组命令；
+/// 两遍之间必须清掉源码构建目录（`make distclean` / `rm -rf cmake-build`），
+/// 但不清安装前缀，让两遍的产物都留在同一前缀里。
+fn flow_variant_commands(variants: Vec<crate::flow::ResolvedFlow>) -> (Vec<Cmd>, Vec<Cmd>) {
+    let mut commands = Vec::new();
+    let mut clean = Vec::new();
+    for (index, variant) in variants.into_iter().enumerate() {
+        let (mut variant_commands, variant_clean) = flow_commands(variant.plan);
+        if index == 0 {
+            // 签名变化时先清一次；第一变体的 clean 也用于第二变体之前。
+            clean = variant_clean;
+        } else {
+            commands.extend(clean.iter().cloned());
+        }
+        commands.append(&mut variant_commands);
+    }
+    (commands, clean)
 }
 
 fn artifacts_expanded(patterns: &[String], target: &Target) -> Vec<String> {

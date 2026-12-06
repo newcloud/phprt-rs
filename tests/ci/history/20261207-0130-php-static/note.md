@@ -25,7 +25,8 @@
 补充验证（新项目根 `/tmp/opencode/phprt-both-test`，全局 `dep_build_type = "static+shared"`）：
 - 声明 `both = True` 的 openssl / libcurl / libxml2 / sqlite / libsodium / zlib
   一次构建同时产出 `.so` 和 `.a`；state 里 `build_type = static+shared`。
-- libzip 没声明 `both`（CMake 的 `BUILD_SHARED_LIBS` 是单开关），退回 shared，只有 `.so`。
+- libzip 没声明 `both`（CMake 的 `BUILD_SHARED_LIBS` 是单开关），构建层跑两遍：
+  shared 变体后再跑 static 变体，前缀里同时有 `libzip.so` 和 `libzip.a`。
 - 两种产物都在时，PHP 默认链接 `.so`（`ldd` 显示 libssl/libcurl/libxml2/... 来自
   `lib/phprt`）；要静态链接仍需 `--static`。
 

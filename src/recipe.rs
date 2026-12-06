@@ -2226,11 +2226,12 @@ impl Registry {
         self.targets.get(id)
     }
 
-    /// 按全局偏好确定每个 dep 的库形态，并物化进 `build.configure`。
+    /// 按全局偏好确定每个 dep 的库形态。
     ///
     /// 偏好是 `shared` / `static` / `static+shared`。声明了对应能力的按偏好选；
-    /// 只声明一种就用它；`static+shared` 需要 recipe 显式声明 `both`，否则退回
-    /// shared（只声明 static 时退回 static），不报错。
+    /// 只声明一种就用它。`static+shared` 在没声明 `both` 的依赖上由构建层跑两遍。
+    /// 这里只记录选择，不改 recipe 的 configure；形态参数由 `flow::explain_selected`
+    /// 在解释时按变体追加，选择本身通过序列化后的 `dep_build_type` 进指纹。
     pub fn apply_dep_build_type(&mut self, preference: &str) -> Result<()> {
         if !matches!(preference, "shared" | "static" | "static+shared") {
             bail!("未知的依赖库构建方式 {preference}，只能是 shared、static 或 static+shared");
@@ -2239,12 +2240,11 @@ impl Registry {
             if target.kind != Kind::Dep || !target.dep_build_type.is_empty() {
                 continue;
             }
-            let Some(flow) = target.build.as_mut() else {
+            let Some(flow) = target.build.as_ref() else {
                 continue;
             };
             let has_shared = flow.build_type("shared").is_some();
             let has_static = flow.build_type("static").is_some();
-            let has_both = flow.can_build_both();
             let selected = match preference {
                 "shared" => match (has_shared, has_static) {
                     (true, _) => "shared",
@@ -2256,15 +2256,13 @@ impl Registry {
                     (true, false) => "shared",
                     (false, false) => continue,
                 },
-                _ => match (has_both, has_shared, has_static) {
-                    (true, _, _) => "static+shared",
-                    (false, true, _) => "shared",
-                    (false, false, true) => "static",
-                    (false, false, false) => continue,
+                _ => match (has_shared, has_static) {
+                    (true, true) => "static+shared",
+                    (true, false) => "shared",
+                    (false, true) => "static",
+                    (false, false) => continue,
                 },
             };
-            flow.apply_build_type(selected)
-                .with_context(|| format!("{} 无法按 {selected} 构建", target.id()))?;
             target.dep_build_type = selected.to_owned();
         }
         Ok(())
@@ -5519,10 +5517,6 @@ mod build_type_tests {
         // 只声明 shared 的依赖在 static 意向下退回 shared，不报错。
         assert_eq!(reg.get("dep:only-shared").unwrap().dep_build_type, "shared");
         let both = reg.get("dep:both").unwrap();
-        assert!(
-            both.declared_configure()
-                .contains(&"--enable-static".to_owned())
-        );
         assert_eq!(both.dep_artifacts(), ["lib/libdemo.a"]);
     }
 
@@ -5539,7 +5533,7 @@ mod build_type_tests {
         );
     }
     #[test]
-    fn static_shared_preference_uses_the_both_capability() {
+    fn static_shared_preference_selects_both_for_every_capable_dep() {
         let mut reg = Registry::from_targets([
             dep("both", true, true, true),
             dep("no-both", true, true, false),
@@ -5549,7 +5543,9 @@ mod build_type_tests {
         let both = reg.get("dep:both").unwrap();
         assert_eq!(both.dep_build_type, "static+shared");
         assert_eq!(both.dep_artifacts(), ["lib/libdemo.so", "lib/libdemo.a"]);
-        // 没声明 both 的依赖退回 shared，不报错。
-        assert_eq!(reg.get("dep:no-both").unwrap().dep_build_type, "shared");
+        // 没声明 both 的依赖也能按两种形态构建；构建层会跑两遍。
+        let no_both = reg.get("dep:no-both").unwrap();
+        assert_eq!(no_both.dep_build_type, "static+shared");
+        assert_eq!(no_both.dep_artifacts(), ["lib/libdemo.so", "lib/libdemo.a"]);
     }
 }

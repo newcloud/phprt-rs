@@ -276,8 +276,9 @@ phprt install php@8.5 --static
   `install --reset` 清掉记住的意向（全局 `dep_build_type` 仍然生效）。团队共享的默认可以写在
   `recipes/bundles/defaults.toml` 的 `dep_build_type`。
 - `dep_build_type` 可取 `shared`（默认）、`static` 或 `static+shared`。
-  `static+shared` 让声明了 `both` 能力的依赖一次构建同时产出 `.so` 和 `.a`；
-  两种都在时默认仍链 `.so`，要链 `.a` 用 `--static`。
+  `static+shared` 让依赖同时产出 `.so` 和 `.a`：声明了 `both` 的一次构建完成，
+  没声明的跑两遍（先 shared 后 static）。两种都在时默认仍链 `.so`，要链 `.a` 用
+  `--static`。plan 里会按变体列出两遍的 configure / make。
 - `plan` / `plan --json` 的 dep 节点会显示 `build static` / `build shared`，`outputs`
   只列本次形态的产物。
 

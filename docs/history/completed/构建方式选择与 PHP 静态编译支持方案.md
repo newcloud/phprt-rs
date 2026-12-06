@@ -261,7 +261,8 @@ PHP 依赖库用 static，不代表 PHP 自身要产 `libphp.a`。PHP 是否产�
 - static+shared：`shared.on + static.on`，不追加任何 `off`
 
 recipe 用 `both = True` 声明「两份 `on` 同时加是合法组合」，并且必须同时有 shared /
-static 声明。没声明 `both` 的依赖不支持一次产两种，偏好退回 shared，不报错。
+static 声明。没声明 `both` 的依赖用两遍构建（Gentoo MULTIBUILD_VARIANTS 的做法）：
+先 shared 变体，再 static 变体，中间执行 Flow 的 clean，安装前缀保留两遍的产物。
 
 产物取两种形态 artifacts 的并集。build_type 仍物化进 configure，所以切换形态会重编。
 
@@ -276,7 +277,8 @@ static 声明。没声明 `both` 的依赖不支持一次产两种，偏好退�
 
 `also_static` 只能表达「shared 构建顺手产 static」，但很多上游需要额外参数
 （如 libxml2 加 `--enable-static`），且 CMake 单开关项目（libzip）无法一次产两种。
-用 `both` 能力标记 + 两份 `on` 组合，参数和产物都由 recipe 自己写全。
+用 `both` 能力标记 + 两份 `on` 组合处理一次构建；能声明 both 就声明，不能的就按
+两遍构建跑，参数和产物都由 recipe 自己写全。
 
 ## 十一、改动范围
 
@@ -313,7 +315,7 @@ static 声明。没声明 `both` 的依赖不支持一次产两种，偏好退�
 4. state 里「结果」（`build_type` / `mode`）与「意向」（`default_static`）分离，意向不进 scheme。
 5. build_type 物化到 Target，进 `inputs_digest` 不进 `scheme`；变化必重编 + 清前缀。
 6. php 链接依赖靠 pkg-config 静态查询（按 dep 粒度），不手工拼 `-l`、不全局 `--static`。
-7. `static+shared` 用两份 `on` 组合，`both = True` 声明能力；默认链接仍是 `.so`。
+7. `static+shared` 用两份 `on` 组合；`both = True` 一次构建，否则跑两遍；默认链接仍是 `.so`。
 8. Build Flow 只产出命令；构建层合并最终 artifacts。
 9. PHP 自身的 `libphp.a` 由 SAPI 声明决定，与 dep 静态/共享选择独立。
 

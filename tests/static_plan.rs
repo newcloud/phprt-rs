@@ -170,8 +170,22 @@ fn bundle_dep_build_type_static_shared_builds_both() {
         outputs.iter().any(|path| path.contains("libssl.a")),
         "{outputs:?}"
     );
-    // CMake 单开关的 libzip 不支持一次产两种，退回 shared。
-    assert_eq!(node(&plan, "dep:libzip")["build_type"], "shared");
+    // CMake 单开关的 libzip 用两遍构建产两种库：plan 里有两组变体命令。
+    let libzip = node(&plan, "dep:libzip");
+    assert_eq!(libzip["build_type"], "static+shared");
+    let variants = libzip["variants"].as_array().unwrap();
+    assert_eq!(variants.len(), 2);
+    assert_eq!(variants[0]["name"], "shared");
+    assert_eq!(variants[1]["name"], "static");
+    let outputs = strings(libzip, "artifacts");
+    assert!(
+        outputs.iter().any(|path| path.contains("libzip.so")),
+        "{outputs:?}"
+    );
+    assert!(
+        outputs.iter().any(|path| path.contains("libzip.a")),
+        "{outputs:?}"
+    );
 }
 
 #[test]

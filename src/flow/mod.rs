@@ -362,6 +362,52 @@ fn expand_all(args: &[String], ctx: &Ctx<'_>, reg: &Registry) -> Result<Vec<Stri
         .collect()
 }
 
+/// 一种库形态解释后的一组命令。
+#[derive(Debug, Clone)]
+pub struct ResolvedFlow {
+    /// `shared` / `static` / `static+shared`；没有库形态时为空。
+    pub name: String,
+    pub plan: FlowPlan,
+}
+
+/// 按选中的库形态解释 Flow；`static+shared` 可能返回两组命令。
+///
+/// - 声明了 `both = True`：一次构建，`shared.on + static.on`。
+/// - 没声明 `both`：和 Gentoo 的 multibuild 一样跑两遍，先 shared 后 static；
+///   两组命令之间由调用方插入第一遍的 clean。
+pub fn explain_selected(
+    flow: &BuildFlow,
+    selection: &str,
+    configure_args: &[String],
+    ctx: &Ctx<'_>,
+    reg: &Registry,
+) -> Result<Vec<ResolvedFlow>> {
+    if selection.is_empty() {
+        return Ok(vec![ResolvedFlow {
+            name: String::new(),
+            plan: explain(flow, configure_args, ctx, reg)?,
+        }]);
+    }
+    if selection == "static+shared" && !flow.can_build_both() {
+        let mut out = Vec::with_capacity(2);
+        for name in ["shared", "static"] {
+            let mut variant = flow.clone();
+            variant.apply_build_type(name)?;
+            out.push(ResolvedFlow {
+                name: name.to_owned(),
+                plan: explain(&variant, configure_args, ctx, reg)?,
+            });
+        }
+        return Ok(out);
+    }
+    let mut variant = flow.clone();
+    variant.apply_build_type(selection)?;
+    Ok(vec![ResolvedFlow {
+        name: selection.to_owned(),
+        plan: explain(&variant, configure_args, ctx, reg)?,
+    }])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,5 +502,34 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("没有声明 static+shared"), "{err}");
+    }
+    #[test]
+    fn both_without_the_flag_runs_two_variants() {
+        let flow = typed();
+        let ctx = Ctx {
+            tree: "/t",
+            build: "/b".to_owned(),
+            build_root: "/r".to_owned(),
+            prefix: "/p".to_owned(),
+            inputs: Default::default(),
+        };
+        let reg = Registry::default();
+        let plans = explain_selected(&flow, "static+shared", &[], &ctx, &reg).unwrap();
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].name, "shared");
+        assert_eq!(plans[1].name, "static");
+        assert_eq!(
+            plans[0].plan.configure_list(),
+            ["./configure", "--prefix=/p", "--disable-static"]
+        );
+        assert_eq!(
+            plans[1].plan.configure_list(),
+            [
+                "./configure",
+                "--prefix=/p",
+                "--enable-static",
+                "--disable-shared"
+            ]
+        );
     }
 }

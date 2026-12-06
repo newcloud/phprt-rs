@@ -243,9 +243,9 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   domain 字段或把 `dep_build_type` 写进产品 / 系列层都直接报错。
 - `dep_build_type` 是依赖库的全局软偏好：`shared`（默认）、`static` 或
   `static+shared`。recipe 声明了对应能力时才生效；偏好与能力不一致时退回 recipe
-  支持的方式，不报错。`static+shared` 要求 recipe 显式声明 `both = True`（一次构建
-  同时产 `.so` 和 `.a`）；没声明的依赖退回 shared。它只决定 dep 的产物和默认链接
-  方式，不影响组件挂载方式，也不触发 PHP 的 embed SAPI。
+  支持的方式，不报错。`static+shared` 在声明了 `both = True` 的依赖上一次构建同时
+  产 `.so` 和 `.a`；没声明的依赖跑两遍（先 shared 后 static）。它只决定 dep 的产物
+  和默认链接方式，不影响组件挂载方式，也不触发 PHP 的 embed SAPI。
 - 全局 `dep_features` 的 key 是**具体 dep 包名**；产品 / 系列层的 key 是**依赖槽名**。
   后者通过 `Bindings.lines[slot].package` 映射到实际包后再应用。
 - 默认值来源会保留：全局不可用的默认 Feature 只 warning 并跳过；产品 / 系列不可用
@@ -408,7 +408,8 @@ build = autoconf(
   各自的 `on` / `off`，基础 `configure` 只放两种形态共用的参数，不要依赖重复选项
   的先后顺序。
 - 一次构建同时产两种库的能力用 `both = True` 声明，必须同时有 `shared` / `static`。
-  没声明 `both` 的依赖不支持 `static+shared`：偏好会退回 shared。
+  没声明 `both` 的依赖用两遍构建：先 shared 变体，再 static 变体；两遍之间执行该
+  Flow 的 clean（`make distclean` / `rm -rf build_dir`），安装前缀不清，两种产物都留下。
 - `static+shared` 只表示同一前缀里两种产物都有；默认链接仍走 pkg-config 的常规
   查询（`.so`）。要 PHP 链接 `.a` 用 `--static`（或 recipe 的静态态）。
 - 只有 dep 能声明 `both`；它和 `shared` / `static` 一样只声明能力，不决定用户选择。
