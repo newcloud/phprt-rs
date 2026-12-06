@@ -412,6 +412,50 @@ pub fn check_requires(
     Ok(())
 }
 
+/// 选中的条目不能同时包含彼此的 `conflicts`。
+///
+/// `section` 是段名（`sapi`），只用于错误信息里的命令行示例。
+pub fn check_conflicts(
+    product: &Target,
+    section: &str,
+    entries: &BTreeMap<String, BuildTarget>,
+    selected: &TargetSelection,
+) -> Result<()> {
+    for (name, entry) in entries {
+        if !selected.contains_key(name) {
+            continue;
+        }
+        for conflict in &entry.conflicts {
+            if !selected.contains_key(conflict) {
+                continue;
+            }
+            let current = crate::sections::canonical(selected);
+            bail!(
+                "{}@{} --{section}={current} 选择冲突：{name} 不能和 {conflict} 同时选中",
+                product.name,
+                product.series
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 选中条目的 `conflicts` 必须引用同一段里存在的条目。
+pub fn validate_conflict_refs(
+    entries: &BTreeMap<String, BuildTarget>,
+    at: &str,
+    section: &str,
+) -> Result<()> {
+    for (name, entry) in entries {
+        for conflict in &entry.conflicts {
+            if !entries.contains_key(conflict) {
+                bail!("{at}: {section} {name} 的 conflicts 引用了未声明的条目 {conflict}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// bundle 的段默认值必须对应产品声明过的段名。
 pub fn check_bundle(reg: &Registry, bundle: &Bundle) -> Result<()> {
     let product = reg.product_any()?;
@@ -537,5 +581,46 @@ mod tests {
         let values = BTreeMap::from([("php_path".to_owned(), "/php".to_owned())]);
         apply_inputs(&mut reg, &values).unwrap();
         assert_eq!(reg.product_any().unwrap().inputs["php_path"], "/php");
+    }
+
+    fn target_with_conflicts(conflicts: &[&str]) -> BuildTarget {
+        BuildTarget {
+            conflicts: conflicts.iter().map(|item| (*item).to_owned()).collect(),
+            ..BuildTarget::default()
+        }
+    }
+
+    #[test]
+    fn selected_conflicts_are_rejected() {
+        let product = Target {
+            name: "php".into(),
+            series: "8.6".into(),
+            ..Target::default()
+        };
+        let entries = BTreeMap::from([
+            ("embed".to_owned(), target_with_conflicts(&["embed-static"])),
+            ("embed-static".to_owned(), BuildTarget::default()),
+        ]);
+        let selected: TargetSelection = ["embed", "embed-static"]
+            .into_iter()
+            .map(|name| (name.to_owned(), BTreeMap::new()))
+            .collect();
+        let err = check_conflicts(&product, "sapi", &entries, &selected)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("选择冲突"), "{err}");
+        assert!(err.contains("embed-static"), "{err}");
+    }
+
+    #[test]
+    fn conflict_names_must_exist_in_the_same_section() {
+        let entries = BTreeMap::from([("embed".to_owned(), target_with_conflicts(&["missing"]))]);
+        let err = validate_conflict_refs(&entries, "product:php", "sapi")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("conflicts 引用了未声明的条目 missing"),
+            "{err}"
+        );
     }
 }

@@ -136,6 +136,11 @@ impl<'a> Php<'a> {
         if let Some(ts) = &self.domain.thread_safety {
             validate_thread_safety(ts, &format!("product:{}", self.product.name))?;
         }
+        crate::domain::validate_conflict_refs(
+            &self.domain.sapi,
+            &format!("product:{}", self.product.name),
+            "sapi",
+        )?;
         Ok(())
     }
 }

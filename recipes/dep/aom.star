@@ -15,7 +15,6 @@ def target(ctx):
                 "-DCMAKE_INSTALL_LIBDIR=lib",
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                "-DBUILD_SHARED_LIBS=ON",
                 "-DENABLE_TESTS=OFF",
                 "-DENABLE_EXAMPLES=OFF",
                 "-DENABLE_DOCS=OFF",
@@ -24,8 +23,16 @@ def target(ctx):
                 "-DCONFIG_AV1_DECODER=1",
                 "-DCONFIG_MULTITHREAD=1",
             ],
+            separate_builds = True,
+            shared = {
+                "on": ["-DBUILD_SHARED_LIBS=ON"],
+                "artifacts": ["lib/libaom.so"],
+            },
+            static = {
+                "on": ["-DBUILD_SHARED_LIBS=OFF"],
+                "artifacts": ["lib/libaom.a"],
+            },
         ),
-        artifacts = ["lib/libaom.so"],
         desc = "libaom AV1 编解码库，供 libavif 的 AVIF 支持使用",
     )
 

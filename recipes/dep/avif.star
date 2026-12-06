@@ -14,7 +14,6 @@ def target(ctx):
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
                 "-DCMAKE_PREFIX_PATH={dep:aom}",
-                "-DBUILD_SHARED_LIBS=ON",
                 "-DAVIF_CODEC_AOM=SYSTEM",
                 "-DAVIF_LIBYUV=OFF",
                 "-DAVIF_BUILD_APPS=OFF",
@@ -23,8 +22,16 @@ def target(ctx):
                 "-DAVIF_BUILD_MAN_PAGES=OFF",
                 "-DAVIF_ENABLE_WERROR=OFF",
             ],
+            separate_builds = True,
+            shared = {
+                "on": ["-DBUILD_SHARED_LIBS=ON"],
+                "artifacts": ["lib/libavif.so"],
+            },
+            static = {
+                "on": ["-DBUILD_SHARED_LIBS=OFF"],
+                "artifacts": ["lib/libavif.a"],
+            },
         ),
-        artifacts = ["lib/libavif.so"],
         desc = "libavif 库，供 gd 的 AVIF 支持使用；AOM 作为 AV1 后端",
     )
 

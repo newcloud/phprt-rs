@@ -27,9 +27,7 @@ def target(ctx):
                 "off": ["--disable-static"],
                 "artifacts": ["lib/libsqlite3.a"],
             },
-            both = True,
         ),
-        artifacts = [],
         desc = "SQLite 库，供 PHP sqlite3 / pdo_sqlite 扩展链接",
     )
 

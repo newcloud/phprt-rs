@@ -15,7 +15,6 @@ def target(ctx):
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
                 "-DCMAKE_PREFIX_PATH={dep:libde265}",
-                "-DBUILD_SHARED_LIBS=ON",
                 "-DENABLE_PLUGIN_LOADING=OFF",
                 "-DWITH_LIBDE265=ON",
                 "-DWITH_X265=OFF",
@@ -47,8 +46,16 @@ def target(ctx):
                 "-DBUILD_DEVELOPMENT_TOOLS=OFF",
                 "-DWITH_FUZZERS=OFF",
             ],
+            separate_builds = True,
+            shared = {
+                "on": ["-DBUILD_SHARED_LIBS=ON"],
+                "artifacts": ["lib/libheif.so"],
+            },
+            static = {
+                "on": ["-DBUILD_SHARED_LIBS=OFF"],
+                "artifacts": ["lib/libheif.a"],
+            },
         ),
-        artifacts = ["lib/libheif.so"],
         desc = "libheif 库，供 gd 的 HEIF 支持使用；HEVC 解码用树内 libde265",
     )
 

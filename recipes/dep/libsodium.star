@@ -10,6 +10,9 @@ def target(ctx):
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
+                # libsodium 默认给静态库追加 -fPIE；-fPIE 在 -fPIC 之后生效，
+                # 产出的 .a 不能链进共享库（PHP embed 的 libphp.so）。
+                "--disable-pie",
             ],
             shared = {
                 "on": [],
@@ -21,9 +24,7 @@ def target(ctx):
                 "off": ["--disable-static"],
                 "artifacts": ["lib/libsodium.a"],
             },
-            both = True,
         ),
-        artifacts = [],
         desc = "libsodium 库，供 PHP sodium 扩展链接",
     )
 

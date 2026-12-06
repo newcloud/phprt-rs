@@ -19,21 +19,37 @@ def target(ctx):
                 "sh", "-c",
                 "cd source && exec ./configure " +
                 "--prefix={prefix} " +
-                "--with-data-packaging=library " +
                 "--disable-samples " +
-                "--disable-tests",
+                "--disable-tests " +
+                "\"$@\"",
+                "sh",
             ],
             make = [
                 "cd source && make",
                 "cd source && make install",
             ],
             clean = [],
+            # 两遍构建：数据打包方式不同（library / static），不能用同一份 configure。
+            separate_builds = True,
+            shared = {
+                "on": ["--with-data-packaging=library"],
+                "off": ["--disable-shared"],
+                "artifacts": [
+                    "lib/libicuuc.so",
+                    "lib/libicui18n.so",
+                    "lib/libicudata.so",
+                ],
+            },
+            static = {
+                "on": ["--enable-static", "--with-data-packaging=static"],
+                "off": ["--disable-static"],
+                "artifacts": [
+                    "lib/libicuuc.a",
+                    "lib/libicui18n.a",
+                    "lib/libicudata.a",
+                ],
+            },
         ),
-        artifacts = [
-            "lib/libicuuc.so",
-            "lib/libicui18n.so",
-            "lib/libicudata.so",
-        ],
         desc = "ICU 库，供 PHP intl 扩展链接；数据打进 libicudata.so",
     )
 

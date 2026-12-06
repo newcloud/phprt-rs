@@ -16,8 +16,17 @@ def target(ctx):
                 "--with-brotli=no",
                 "--with-bzip2=no",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libfreetype.so"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libfreetype.a"],
+            },
         ),
-        artifacts = ["lib/libfreetype.so"],
         desc = "FreeType 字体库，供 gd 的 FreeType 支持使用",
     )
 

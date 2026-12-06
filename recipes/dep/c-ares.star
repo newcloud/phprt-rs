@@ -12,8 +12,17 @@ def target(ctx):
                 "--prefix={prefix}",
                 "--disable-tests",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libcares.so*"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libcares.a"],
+            },
         ),
-        artifacts = ["lib/libcares.so*"],
         desc = "c-ares 异步 DNS 库，供 swoole 的 cares feature 使用",
     )
 

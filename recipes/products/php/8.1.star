@@ -179,7 +179,6 @@ TARGET = product(
             "--enable-exif",
         ],
     ),
-    artifacts = [],
     domain = {
         "sapi": TARGETS,
         "thread_safety": {

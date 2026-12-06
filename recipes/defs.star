@@ -52,7 +52,7 @@ def feature(needs = [], configure = [], configure_options = {}, disable = [], re
     }
 
 
-def autoconf(script = "./configure", configure = [], make = ["make", "make install"], shared = None, static = None, both = False):
+def autoconf(script = "./configure", configure = [], make = ["make", "make install"], shared = None, static = None, separate_builds = False):
     """标准 configure 脚本项目。
 
     script 是 configure 脚本名；configure 是参数（不含程序名）；
@@ -60,8 +60,9 @@ def autoconf(script = "./configure", configure = [], make = ["make", "make insta
 
     shared / static 声明库形态能力：{on, off, artifacts}。on 是选中该形态时
     追加的参数，off 是选中另一形态时追加的参数，artifacts 是该形态的产物。
-    不写表示不支持按该形态选择。both = True 表示两份 on 可以同时生效，
-    用于 static+shared 一次产出两种库。
+    不写表示不支持按该形态选择。两者都声明时，static+shared 默认一次构建、
+    同时加两份 on；separate_builds = True 表示一次 configure 只能产一种库，
+    会按 shared / static 两个变体各跑一遍。
     """
     return {
         "flow": "autoconf",
@@ -70,15 +71,18 @@ def autoconf(script = "./configure", configure = [], make = ["make", "make insta
         "make": make,
         "shared": shared,
         "static": static,
-        "both": both,
+        "separate_builds": separate_builds,
     }
 
 
-def cmake(configure = [], build_dir = "{build}/cmake-build", shared = None, static = None, both = False):
+def cmake(configure = [], build_dir = "{build}/cmake-build", shared = None, static = None, separate_builds = False):
     """CMake 项目：源码目录外单独建构建目录。
 
     configure 是额外的 -D 参数；build_dir 必须位于 {build} 下，
     并同时用于 configure、build、install 和清理（rm -rf）。
+
+    build_dir 可以写 {variant}：展开成 shared / static / both / default；
+    separate_builds = True 时两遍各用独立目录，写 "{build}/<name>-{variant}"。
 
     shared / static 声明库形态能力，结构同 autoconf(...)。
     """
@@ -88,11 +92,11 @@ def cmake(configure = [], build_dir = "{build}/cmake-build", shared = None, stat
         "build_dir": build_dir,
         "shared": shared,
         "static": static,
-        "both": both,
+        "separate_builds": separate_builds,
     }
 
 
-def script(configure = [], make = [], clean = None, shared = None, static = None, both = False):
+def script(configure = [], make = [], clean = None, shared = None, static = None, separate_builds = False):
     """不符合固定骨架的项目：显式声明全部命令。
 
     configure 是程序及参数（第一项是程序名）；make 是构建命令；
@@ -109,7 +113,7 @@ def script(configure = [], make = [], clean = None, shared = None, static = None
         "clean": clean,
         "shared": shared,
         "static": static,
-        "both": both,
+        "separate_builds": separate_builds,
     }
 
 

@@ -21,9 +21,7 @@ def target(ctx):
                 "off": ["--disable-static"],
                 "artifacts": ["lib/libpng16.a"],
             },
-            both = True,
         ),
-        artifacts = [],
         desc = "libpng 库，PHP 8.5 gd 的 PNG 支持必需",
     )
 

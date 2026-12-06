@@ -138,8 +138,8 @@ enum Cmd {
         components: ComponentArgs,
         #[command(flatten)]
         domain: DomainArgs,
-        /// 产品输入目录，例如已经装好的 PHP 树；只有声明了该输入的产品接受
-        #[arg(long = "php-path", value_name = "PATH", value_parser = path_value)]
+        /// FrankenPHP 专用的 PHP 安装树路径（需要 embed + ZTS）
+        #[arg(long = "php-path", value_name = "PATH", value_parser = path_value, help_heading = "FrankenPHP 专用")]
         php_path: Option<PathBuf>,
     },
     /// 打印一条可复制执行的重建命令
@@ -185,8 +185,8 @@ enum Cmd {
             conflicts_with = "instance"
         )]
         instance_name: Option<String>,
-        /// 产品输入目录，例如已经装好的 PHP 树；只有声明了该输入的产品接受
-        #[arg(long = "php-path", value_name = "PATH", value_parser = path_value)]
+        /// FrankenPHP 专用的 PHP 安装树路径（需要 embed + ZTS）
+        #[arg(long = "php-path", value_name = "PATH", value_parser = path_value, help_heading = "FrankenPHP 专用")]
         php_path: Option<PathBuf>,
     },
     /// 更新：重新从 catalog 解析该产品线的最新补丁并构建
@@ -215,8 +215,8 @@ enum Cmd {
             conflicts_with = "instance"
         )]
         instance_name: Option<String>,
-        /// 产品输入目录，例如已经装好的 PHP 树；只有声明了该输入的产品接受
-        #[arg(long = "php-path", value_name = "PATH", value_parser = path_value)]
+        /// FrankenPHP 专用的 PHP 安装树路径（需要 embed + ZTS）
+        #[arg(long = "php-path", value_name = "PATH", value_parser = path_value, help_heading = "FrankenPHP 专用")]
         php_path: Option<PathBuf>,
     },
     /// 把组件加入方案并立即增量构建
@@ -390,21 +390,28 @@ struct ComponentArgs {
     /// 禁用产品的默认组件；逗号分隔或重复
     #[arg(long = "disable-default-component", value_name = "NAME[,NAME...]")]
     disable_default_component: Vec<String>,
+    /// 静态构建：能静态构建的依赖用静态库，能 fold 的组件编进产品本体
+    #[arg(long = "static")]
+    static_: bool,
 }
 
 #[derive(Args, Clone, Default)]
 struct DomainArgs {
     /// 构建的 SAPI：cli、cli,fpm、cli,fpm=user:www-data,group:www-data；可重复
-    #[arg(long = "sapi", value_name = "SPEC")]
+    #[arg(long = "sapi", value_name = "SPEC", help_heading = "PHP 专用")]
     sapi: Vec<String>,
     /// 线程模型：nts、zts
-    #[arg(long = "thread-safety", value_name = "VALUE")]
+    #[arg(
+        long = "thread-safety",
+        value_name = "VALUE",
+        help_heading = "PHP 专用"
+    )]
     thread_safety: Option<String>,
     /// 追加给 PHP configure 的参数；每次一个，可重复，如 --configure=--disable-zend-signals
-    #[arg(long = "configure", value_name = "ARG")]
+    #[arg(long = "configure", value_name = "ARG", help_heading = "PHP 专用")]
     configure: Vec<String>,
     /// 可选的编译模块：http_ssl,http_v2；可重复
-    #[arg(long = "modules", value_name = "SPEC")]
+    #[arg(long = "modules", value_name = "SPEC", help_heading = "nginx 专用")]
     modules: Vec<String>,
 }
 

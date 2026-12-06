@@ -10,10 +10,18 @@ def target(ctx):
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
-                "--disable-static",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libyaml.so"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libyaml.a"],
+            },
         ),
-        artifacts = ["lib/libyaml.so"],
         desc = "libyaml 库，供 PHP yaml 扩展链接",
     )
 

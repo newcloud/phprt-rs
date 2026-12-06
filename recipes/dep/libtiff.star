@@ -16,8 +16,6 @@ def target(ctx):
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
                 "-DCMAKE_PREFIX_PATH={dep:jpeg};{dep:zlib}",
-                "-DBUILD_SHARED_LIBS=ON",
-                "-Dtiff-static=OFF",
                 "-Dtiff-tools=OFF",
                 "-Dtiff-tests=OFF",
                 "-Dtiff-contrib=OFF",
@@ -33,8 +31,17 @@ def target(ctx):
                 "-Dzstd=OFF",
                 "-Djbig=OFF",
             ],
+            shared = {
+                "on": ["-DBUILD_SHARED_LIBS=ON"],
+                "off": ["-DBUILD_SHARED_LIBS=OFF"],
+                "artifacts": ["lib/libtiff.so"],
+            },
+            static = {
+                "on": ["-Dtiff-static=ON"],
+                "off": ["-Dtiff-static=OFF"],
+                "artifacts": ["lib/libtiff.a"],
+            },
         ),
-        artifacts = ["lib/libtiff.so"],
         desc = "libtiff 库，供 gd 的 TIFF 支持使用；JPEG / Deflate 用树内依赖",
     )
 

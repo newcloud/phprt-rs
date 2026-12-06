@@ -254,11 +254,11 @@ default_answer = "y"
 | `--dep <SLOT=[PACKAGE@]LINE>` | 绑定依赖槽的版本线；可写成 `包@线`；可重复 |
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
 | `--static` | 静态构建一次：能静态构建的依赖用 `.a`，能 fold 的组件编进产品本体；不触发 embed SAPI |
-| `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
+| `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`、`cli,embed-static`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
 | `--configure=ARG` | 追加给 PHP configure 的参数；每次一个，可重复。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--modules <SPEC>` | nginx 的编译模块；如 `http_ssl,http_v2` |
-| `--php-path <PATH>` | FrankenPHP 的 PHP 树；必须已经装好、带 embed 和 ZTS。见 [PHP.md](PHP.md) |
+| `--php-path <PATH>` | FrankenPHP 的 PHP 树；必须已经装好、带 embed（`libphp.so` 或 `libphp.a`）和 ZTS。见 [PHP.md](PHP.md) |
 
 持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。
 
@@ -269,16 +269,24 @@ phprt install php@8.5 --static
 ```
 
 - 声明了 `static` 能力的依赖库构建成静态库（只声明 shared 或没声明能力的保持原行为）。
+  `static` / `static+shared` 的 dep 在 `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`：静态库可能被
+  链进产品产出的共享库（PHP embed 的 `libphp.so`、共享扩展模块），不加会在链接时报
+  `R_X86_64_32 ... can not be used when making a shared object`。
 - 有 fold 能力的组件用 static 挂载方式；显式 `--component '名字=mode:shared'` 仍然优先。
 - 不产出 PHP 的 `libphp.a`。PHP 自身是否产出静态 embed 库由 SAPI 决定：
-  在对应版本的 recipe 里声明 `--enable-embed=static` + `lib/libphp.a`（以该版本上游为准）。
+  8.6 用 `--sapi cli,embed-static` 选 `--enable-embed=static` + `lib/libphp.a`；
+  它和 shared 的 `embed` 互斥。两者都受依赖构建意向 `--static` 影响，但 `--static`
+  本身不改 sapi。
 - 意向写进 `state.default_static`，后续 `add` / 不带 `--static` 的 `install` 沿用；
   `install --reset` 清掉记住的意向（全局 `dep_build_type` 仍然生效）。团队共享的默认可以写在
   `recipes/bundles/defaults.toml` 的 `dep_build_type`。
-- `dep_build_type` 可取 `shared`（默认）、`static` 或 `static+shared`。
-  `static+shared` 让依赖同时产出 `.so` 和 `.a`：声明了 `both` 的一次构建完成，
-  没声明的跑两遍（先 shared 后 static）。两种都在时默认仍链 `.so`，要链 `.a` 用
-  `--static`。plan 里会按变体列出两遍的 configure / make。
+- `dep_build_type` 可取 `shared`（未配置时的内置默认）、`static` 或 `static+shared`。
+  随包 `recipes/bundles/defaults.toml` 把全局默认设为 `static+shared`。
+  `static+shared` 让依赖同时产出 `.so` 和 `.a`：默认一次构建组合两份 `on`；
+  recipe 声明 `separate_builds = True` 时跑两遍（先 shared 后 static）。两种都在时
+  默认仍链 `.so`，要链 `.a` 用 `--static`。plan 里两遍构建会按变体列出 configure /
+  make（第二变体前还有 clean），并标出 `separate 两遍构建`；CMake 依赖可以把
+  `build_dir` 写成 `{build}/<name>-{variant}`，两遍各用独立构建目录。
 - `plan` / `plan --json` 的 dep 节点会显示 `build static` / `build shared`，`outputs`
   只列本次形态的产物。
 

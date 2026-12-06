@@ -106,12 +106,12 @@ fn static_plan_selects_static_deps_and_folds_components() {
 }
 
 #[test]
-fn default_plan_keeps_shared_deps() {
-    let fixture = Fixture::new("shared");
+fn default_plan_builds_static_and_shared() {
+    let fixture = Fixture::new("both-default");
     let plan = fixture.plan(&[]);
 
     let openssl = node(&plan, "dep:openssl");
-    assert_eq!(openssl["build_type"], "shared");
+    assert_eq!(openssl["build_type"], "static+shared");
     let configure = strings(openssl, "configure");
     assert!(configure.iter().any(|arg| arg == "shared"), "{configure:?}");
     assert!(
@@ -123,6 +123,10 @@ fn default_plan_keeps_shared_deps() {
         outputs.iter().any(|path| path.contains("libssl.so.")),
         "{outputs:?}"
     );
+    assert!(
+        outputs.iter().any(|path| path.contains("libssl.a")),
+        "{outputs:?}"
+    );
 
     let ffi = node(&plan, "component:ffi");
     assert_eq!(ffi["mode"], "shared");
@@ -132,35 +136,11 @@ fn default_plan_keeps_shared_deps() {
 #[test]
 fn bundle_dep_build_type_static_shared_builds_both() {
     let fixture = Fixture::new("both");
-    let recipes = fixture.root.join("recipes");
-    copy_dir(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes"),
-        &recipes,
-    );
-    let defaults = recipes.join("bundles/defaults.toml");
-    let text = fs::read_to_string(&defaults).unwrap();
-    fs::write(
-        &defaults,
-        format!("dep_build_type = \"static+shared\"\n{text}"),
-    )
-    .unwrap();
-
-    let output = Command::new(env!("CARGO_BIN_EXE_phprt"))
-        .args(["plan", "php@8.5", "--json"])
-        .arg("--root")
-        .arg(&fixture.root)
-        .arg("--recipes")
-        .arg(&recipes)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "plan 失败:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let plan = fixture.plan(&[]);
     let openssl = node(&plan, "dep:openssl");
     assert_eq!(openssl["build_type"], "static+shared");
+    // 没声明 separate_builds：一次构建组合两份 on，没有变体分组。
+    assert!(openssl.get("variants").is_none(), "{openssl}");
     let outputs = strings(openssl, "artifacts");
     assert!(
         outputs.iter().any(|path| path.contains("libssl.so")),
@@ -173,10 +153,25 @@ fn bundle_dep_build_type_static_shared_builds_both() {
     // CMake 单开关的 libzip 用两遍构建产两种库：plan 里有两组变体命令。
     let libzip = node(&plan, "dep:libzip");
     assert_eq!(libzip["build_type"], "static+shared");
+    assert_eq!(libzip["separate_builds"], true);
     let variants = libzip["variants"].as_array().unwrap();
     assert_eq!(variants.len(), 2);
     assert_eq!(variants[0]["name"], "shared");
     assert_eq!(variants[1]["name"], "static");
+    let shared_configure = strings(&variants[0], "configure");
+    assert!(
+        shared_configure
+            .iter()
+            .any(|arg| arg.ends_with("libzip-build-shared")),
+        "{shared_configure:?}"
+    );
+    let static_configure = strings(&variants[1], "configure");
+    assert!(
+        static_configure
+            .iter()
+            .any(|arg| arg.ends_with("libzip-build-static")),
+        "{static_configure:?}"
+    );
     let outputs = strings(libzip, "artifacts");
     assert!(
         outputs.iter().any(|path| path.contains("libzip.so")),
@@ -197,9 +192,7 @@ fn bundle_dep_build_type_static_works_without_the_flag() {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes"),
         &recipes,
     );
-    let defaults = recipes.join("bundles/defaults.toml");
-    let text = fs::read_to_string(&defaults).unwrap();
-    fs::write(&defaults, format!("dep_build_type = \"static\"\n{text}")).unwrap();
+    set_default_build_type(&recipes, "static");
 
     let output = Command::new(env!("CARGO_BIN_EXE_phprt"))
         .args(["plan", "php@8.5", "--json"])
@@ -216,6 +209,24 @@ fn bundle_dep_build_type_static_works_without_the_flag() {
     );
     let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(node(&plan, "dep:openssl")["build_type"], "static");
+}
+
+fn set_default_build_type(recipes: &Path, value: &str) {
+    let defaults = recipes.join("bundles/defaults.toml");
+    let text = fs::read_to_string(&defaults).unwrap();
+    let mut replaced = false;
+    let text: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if !replaced && line.trim_start().starts_with("dep_build_type") {
+                replaced = true;
+                format!("dep_build_type = \"{value}\"")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    fs::write(&defaults, format!("{}\n", text.join("\n"))).unwrap();
 }
 
 fn copy_dir(source: &Path, target: &Path) {

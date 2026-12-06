@@ -16,7 +16,6 @@ def target(ctx):
                 "-DCMAKE_INSTALL_LIBDIR=lib",
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                "-DBUILD_SHARED_LIBS=ON",
                 "-DBUILD_TESTING=OFF",
                 "-DBUILD_DOCS=OFF",
                 "-DBUILD_DOCS_MAN=OFF",
@@ -25,8 +24,16 @@ def target(ctx):
                 "-DENABLE_MEMASLAP=OFF",
                 "-DENABLE_OPENSSL_CRYPTO=OFF",
             ],
+            separate_builds = True,
+            shared = {
+                "on": ["-DBUILD_SHARED_LIBS=ON"],
+                "artifacts": ["lib/libmemcached.so"],
+            },
+            static = {
+                "on": ["-DBUILD_SHARED_LIBS=OFF"],
+                "artifacts": ["lib/libmemcached.a"],
+            },
         ),
-        artifacts = ["lib/libmemcached.so"],
         desc = "libmemcached 库（awesomized 分支），供 PHP memcached 扩展链接",
     )
 

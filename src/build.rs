@@ -184,6 +184,12 @@ pub fn run(
             append_env(&mut env, "CFLAGS", &selected.cflags);
             append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
         }
+        // 静态依赖可能被链进产品产出的共享库（PHP embed 的 libphp.so、
+        // 共享扩展模块），静态库必须按 PIC 编译，否则 ld 会报
+        // `relocation R_X86_64_32 ... can not be used when making a shared object`。
+        if target.kind == Kind::Dep {
+            add_static_pic(&mut env, &target.dep_build_type);
+        }
 
         let (commands, clean, artifacts) = match target.kind {
             Kind::Dep => {
@@ -621,24 +627,30 @@ fn flow_commands(plan: crate::flow::FlowPlan) -> (Vec<Cmd>, Vec<Cmd>) {
     (commands, plan.clean)
 }
 
-/// 把一组库形态变体展开成命令：中间插入上一变体的 clean。
+/// 把一组库形态变体展开成命令：每个变体构建前清它自己的构建目录。
 ///
-/// `static+shared` 且 recipe 不支持一次产两种时，会得到 shared / static 两组命令；
-/// 两遍之间必须清掉源码构建目录（`make distclean` / `rm -rf cmake-build`），
-/// 但不清安装前缀，让两遍的产物都留在同一前缀里。
+/// `static+shared` 会得到 shared / static 两组命令；
+/// 两遍之间清掉下一个变体的构建目录（`make distclean` / `rm -rf cmake-build-static`），
+/// 但不清安装前缀，让两遍的产物都留在同一前缀里。CMake 用 `{variant}` 写了独立
+/// 目录时，两个目录会同时保留。
+///
+/// 返回的 clean 是所有变体的并集，供签名变化时一次性清干净。
 fn flow_variant_commands(variants: Vec<crate::flow::ResolvedFlow>) -> (Vec<Cmd>, Vec<Cmd>) {
+    let prepared: Vec<(Vec<Cmd>, Vec<Cmd>)> = variants
+        .into_iter()
+        .map(|variant| flow_commands(variant.plan))
+        .collect();
     let mut commands = Vec::new();
     let mut clean = Vec::new();
-    for (index, variant) in variants.into_iter().enumerate() {
-        let (mut variant_commands, variant_clean) = flow_commands(variant.plan);
-        if index == 0 {
-            // 签名变化时先清一次；第一变体的 clean 也用于第二变体之前。
-            clean = variant_clean;
-        } else {
-            commands.extend(clean.iter().cloned());
+    for (index, (mut variant_commands, variant_clean)) in prepared.into_iter().enumerate() {
+        if index > 0 {
+            // 清即将使用的目录；autoconf 是 make distclean，CMake 是 rm -rf 自己的目录。
+            commands.extend(variant_clean.iter().cloned());
         }
+        clean.extend(variant_clean);
         commands.append(&mut variant_commands);
     }
+    clean.dedup_by(|left, right| left.display() == right.display());
     (commands, clean)
 }
 
@@ -824,6 +836,18 @@ fn append_env(env: &mut BTreeMap<String, String>, key: &str, extra: &str) {
         format!("{base} {extra}")
     };
     env.insert(key.to_owned(), value);
+}
+
+/// 静态库要能链进共享库，编译时必须带 `-fPIC`。
+///
+/// `static` / `static+shared` 的 dep 统一加上，纯静态可执行文件也能正常使用
+/// PIC 代码；shared-only 的 dep 继续交给各自的构建系统处理。
+fn add_static_pic(env: &mut BTreeMap<String, String>, build_type: &str) {
+    if !matches!(build_type, "static" | "static+shared") {
+        return;
+    }
+    append_env(env, "CFLAGS", "-fPIC");
+    append_env(env, "CXXFLAGS", "-fPIC");
 }
 
 /// 注入子进程的工具前缀统一换成绝对路径：子进程的工作目录是解压目录，
@@ -1814,7 +1838,7 @@ mod tests {
                 make: vec!["make".into(), "make install".into()],
                 shared: None,
                 static_: None,
-                both: false,
+                separate_builds: false,
             },
         ))
     }
@@ -2002,6 +2026,21 @@ mod tests {
         // 并行度是机器属性，不进签名：换机器、改 parallel 都不触发重编。
         assert!(!env.contains_key("MAKEFLAGS"));
         assert!(!env.contains_key("CMAKE_BUILD_PARALLEL_LEVEL"));
+    }
+
+    #[test]
+    fn static_deps_compile_with_pic() {
+        for build_type in ["static", "static+shared"] {
+            let mut env = build_env("/tree", "", &[], &[]);
+            add_static_pic(&mut env, build_type);
+            assert_eq!(env["CFLAGS"], "-O2 -fPIC", "{build_type}");
+            assert_eq!(env["CXXFLAGS"], "-O2 -fPIC", "{build_type}");
+        }
+
+        let mut env = build_env("/tree", "", &[], &[]);
+        add_static_pic(&mut env, "shared");
+        assert_eq!(env["CFLAGS"], "-O2");
+        assert_eq!(env["CXXFLAGS"], "-O2");
     }
 
     #[test]
@@ -2820,5 +2859,49 @@ mod tests {
         assert_ne!(sig_a, sig_b);
         assert!(sig_a.contains("shell=make"));
         assert!(sig_b.contains("shell=make check"));
+    }
+    #[test]
+    fn multiple_build_variants_run_clean_between_passes() {
+        let variant = |name: &str, build: &str| crate::flow::ResolvedFlow {
+            name: name.to_owned(),
+            plan: crate::flow::FlowPlan {
+                configure: None,
+                commands: vec![Cmd::Shell(build.to_owned())],
+                clean: vec![Cmd::Shell("make distclean".to_owned())],
+            },
+        };
+        let (commands, clean) = flow_variant_commands(vec![
+            variant("shared", "build-shared"),
+            variant("static", "build-static"),
+        ]);
+        let lines: Vec<String> = commands.iter().map(Cmd::display).collect();
+        assert_eq!(lines, ["build-shared", "make distclean", "build-static"]);
+        assert_eq!(clean.len(), 1);
+    }
+
+    #[test]
+    fn separate_variant_build_dirs_are_only_cleaned_before_their_pass() {
+        let variant = |name: &str, build: &str, dir: &str| crate::flow::ResolvedFlow {
+            name: name.to_owned(),
+            plan: crate::flow::FlowPlan {
+                configure: None,
+                commands: vec![Cmd::Shell(build.to_owned())],
+                clean: vec![Cmd::Shell(format!("rm -rf {dir}"))],
+            },
+        };
+        let (commands, clean) = flow_variant_commands(vec![
+            variant("shared", "build-shared", "cmake-build-shared"),
+            variant("static", "build-static", "cmake-build-static"),
+        ]);
+        let lines: Vec<String> = commands.iter().map(Cmd::display).collect();
+        assert_eq!(
+            lines,
+            ["build-shared", "rm -rf cmake-build-static", "build-static"]
+        );
+        let cleaned: Vec<String> = clean.iter().map(Cmd::display).collect();
+        assert_eq!(
+            cleaned,
+            ["rm -rf cmake-build-shared", "rm -rf cmake-build-static"]
+        );
     }
 }

@@ -14,11 +14,19 @@ def target(ctx):
             configure = [
                 "--prefix={prefix}",
                 "--disable-multi-os-directory",
-                "--disable-static",
                 "--disable-docs",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libffi.so"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libffi.a"],
+            },
         ),
-        artifacts = ["lib/libffi.so"],
         desc = "libffi 库，供 PHP ffi 扩展链接",
     )
 

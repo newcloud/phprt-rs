@@ -12,8 +12,17 @@ def target(ctx):
                 "--prefix={prefix}",
                 "--enable-lib-only",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libnghttp2.so.14"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libnghttp2.a"],
+            },
         ),
-        artifacts = ["lib/libnghttp2.so.14"],
         desc = "HTTP/2 库，供 libcurl 的 nghttp2 子功能使用",
     )
 

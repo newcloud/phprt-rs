@@ -75,6 +75,20 @@ fn product_configure(plan: &Value) -> Vec<String> {
         .collect()
 }
 
+fn product_artifacts(plan: &Value) -> Vec<String> {
+    plan["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["kind"] == "product")
+        .unwrap()["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap().to_owned())
+        .collect()
+}
+
 fn has(flags: &[String], flag: &str) -> bool {
     flags.iter().any(|item| item == flag)
 }
@@ -117,6 +131,34 @@ fn selected_and_unselected_sapis_apply_their_flags() {
     assert!(has(&flags, "--with-fpm-user=www-data"), "{flags:?}");
     assert!(has(&flags, "--with-fpm-group=www-data"), "{flags:?}");
     assert!(!has(&flags, "--disable-fpm"), "{flags:?}");
+    let _ = fs::remove_dir_all(&fixture.root);
+}
+
+#[test]
+fn php_embed_and_embed_static_are_mutually_exclusive() {
+    let fixture = Fixture::new("embed-conflict");
+    let out = fixture.run(&["plan", "php@8.6", "--sapi", "cli,embed,embed-static"]);
+    assert!(
+        !out.status.success(),
+        "同时选 embed 和 embed-static 应该失败"
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("选择冲突"), "{err}");
+    assert!(err.contains("embed-static"), "{err}");
+
+    let plan = fixture.plan_args(&["plan", "php@8.6", "--json", "--sapi", "cli,embed-static"]);
+    let flags = product_configure(&plan);
+    assert!(has(&flags, "--enable-embed=static"), "{flags:?}");
+    assert!(!has(&flags, "--enable-embed"), "{flags:?}");
+    let artifacts = product_artifacts(&plan);
+    assert!(
+        artifacts.iter().any(|path| path == "lib/libphp.a"),
+        "{artifacts:?}"
+    );
+    assert!(
+        !artifacts.iter().any(|path| path == "lib/libphp.so"),
+        "{artifacts:?}"
+    );
     let _ = fs::remove_dir_all(&fixture.root);
 }
 

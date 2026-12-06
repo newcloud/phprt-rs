@@ -30,6 +30,10 @@
 - 两种产物都在时，PHP 默认链接 `.so`（`ldd` 显示 libssl/libcurl/libxml2/... 来自
   `lib/phprt`）；要静态链接仍需 `--static`。
 
+> 后续简化（同日）：去掉 recipe 的 `both` capability；`static+shared` 默认组合两份
+> `on`，一次只能产一种库的 recipe 写 `separate_builds = True` 跑两遍。上面的“一次构建”
+> 记录的是当时行为。
+
 没测：
 - nginx / FrankenPHP 产品。
 - `shared+static`（方案里明确未实现）。

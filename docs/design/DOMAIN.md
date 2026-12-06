@@ -116,9 +116,17 @@ TARGETS = {
         "disable_flags": [],
         "artifacts": ["lib/libphp.so"],
         "requires": ["cli"],
+        "conflicts": ["embed-static"],
         "on_fail": error_msg(
             "--enable-embed requires the CLI SAPI；请同时添加 cli：--sapi=cli,embed"
         ),
+    },
+    "embed-static": {
+        "flags": ["--enable-embed=static"],
+        "disable_flags": [],
+        "artifacts": ["lib/libphp.a"],
+        "requires": ["cli"],
+        "conflicts": ["embed"],
     },
 }
 
@@ -136,6 +144,7 @@ TARGET = product(
 | `flags` | 选中时追加的 configure 参数 |
 | `disable_flags` | 未选中时追加的 configure 参数；不写就不生成 |
 | `requires` | 选中本条目时，同一段里还必须选上的名字 |
+| `conflicts` | 选中本条目时，同一段里不能同时选上的名字 |
 | `on_fail` | `requires` 不满足时的说明；用 `error_msg(...)` |
 | `artifacts` | 选中时追加的产物 |
 | `post_install` | 选中时追加的安装后动作 |
@@ -151,7 +160,9 @@ TARGET = product(
 - 没有声明 `disable_flags` 的条目不会自动生成禁用参数。
 - `disable_flags` 是构建参数，不是用户可选 feature。
 - `requires` 只看同一段里的选择；缺项时报错，不自动补。
-  校验顺序：段名 → 条目存在 → `requires` → 生成参数。
+- `conflicts` 只看同一段里的选择；列出的条目和本条目同时选中时报「选择冲突」，
+  不自动去掉其中一个。
+  校验顺序：段名 → 条目存在 → `conflicts` → `requires` → 生成参数。
 
 `artifacts` / `verify` / `entry` / `post_install` 是可选的。产品声明了段时：
 
@@ -241,8 +252,8 @@ DOMAIN = {
         "required": True,
         "kind": "dir",
         "bin": True,
-        "desc": "已经装好的 PHP 树，需要 bin/php、bin/php-config 和 lib/libphp.so",
-        "hint": ["先安装带 embed 的 ZTS PHP，例如：", "phprt install php@8.5 --sapi cli,embed --thread-safety zts"],
+        "desc": "已经装好的 PHP 树，需要 bin/php、bin/php-config 和 lib/libphp.so 或 lib/libphp.a",
+        "hint": ["先安装带 embed 的 ZTS PHP，例如：", "phprt install php@8.5 --sapi cli,embed --thread-safety zts", "静态 embed：phprt install php@8.6 --sapi cli,embed-static --thread-safety zts"],
     },
 }
 TARGET = product(..., domain = DOMAIN)
@@ -250,8 +261,9 @@ TARGET = product(..., domain = DOMAIN)
 
 - 命令行是 `--php-path`，值必须指向已经装好的 PHP 树；相对路径按 `--root` 解析，
   state 存绝对路径。
-- 校验在 `src/domain/frankenphp.rs`：`bin/php-config`、`bin/php`、`lib/libphp.so`、
-  PHP >= 8.2、`Thread Safety => enabled`。
+- 校验在 `src/domain/frankenphp.rs`：`bin/php-config`、`bin/php`、`lib/libphp.so`
+  或 `lib/libphp.a`、PHP >= 8.2、`Thread Safety => enabled`。两种 embed 都有时
+  构建按 shared 链接；只有 `.a` 时按 static 链接。
 - `bin = True` 时构建环境把 `<值>/bin` 前置到 PATH，`php-config` 不会被宿主或别的
   PHP 抢走。
 - 值进 state 的 `inputs`，也进构建签名；换路径会增量重编。
@@ -297,6 +309,8 @@ PHP 的 sapi 在每个 `products/php/<系列>.star` 里完整声明。已核对 
 - `--disable-fpm` 不存在。FPM 默认关闭，所以 fpm 的 `disable_flags` 为空；
 - `--enable-embed` 默认 shared，产物是 `lib/libphp.so`；7.4 的库名带主版本号，
   是 `lib/libphp7.so`；
+- `--enable-embed=static` 产出 `lib/libphp.a`。一次 configure 只能选一种 embed，
+  所以 `embed` 和 `embed-static` 在 8.6 的 recipe 里声明为互斥；
 - 7.4～8.5 的 embed 不要求同时启用 CLI；8.6 的 `sapi/cli/config.m4` 要求同时启用 CLI。
 
 结果：
@@ -307,11 +321,12 @@ PHP 的 sapi 在每个 `products/php/<系列>.star` 里完整声明。已核对 
 | `cli,fpm` | `--enable-cli --enable-fpm --disable-cgi` |
 | `cli,fpm=user:www-data,group:www-data` | 上面再加 `--with-fpm-group=www-data --with-fpm-user=www-data`（按配置名排序） |
 | `cli,embed` | `--enable-cli --enable-embed --disable-cgi`，产物含 `lib/libphp.so` |
+| `cli,embed-static` | `--enable-cli --enable-embed=static --disable-cgi`，产物含 `lib/libphp.a` |
 | `fpm` | `--disable-cli --enable-fpm --disable-cgi` |
 | `cgi` | `--disable-cli --enable-cgi` |
 
 未选中的 FPM 不生成任何参数，因为上游没有对应的禁用参数。7.4～8.5 可以只选 `embed`；
-8.6 必须和 `cli` 一起选。
+8.6 必须和 `cli` 一起选。8.6 的 `embed` / `embed-static` 不能同时选。
 
 ## 9. 错误
 
@@ -323,6 +338,7 @@ error: 本次选择里的 sapi 条目 fpm 配置项 user 的类型是 string，�
 error: product:nginx@1.29.8 没有声明 sapi 段，不能使用 --sapi
 error: php@8.6 --sapi=embed 不满足依赖：embed 需要 cli
         --enable-embed requires the CLI SAPI；请同时添加 cli：--sapi=cli,embed
+error: php@8.6 --sapi=cli,embed,embed-static 选择冲突：embed 不能和 embed-static 同时选中
 error: php@8.6 声明了 sapi，但 bundle 没有 [sapi] default
 error: product:php@8.6.0 的 --thread-safety=nope 不受支持（支持：nts, zts）
 error: product:nginx@1.29.8 没有声明 configure 段，不能使用 --configure
@@ -337,6 +353,8 @@ cargo run -- plan php@8.5 --sapi 'cli,fpm=user:www-data,group:www-data'
 cargo run -- plan php@8.5 --sapi 'fpm'
 cargo run -- plan php@8.6 --sapi 'embed'                # 必须失败：需要 cli
 cargo run -- plan php@8.6 --sapi 'cli,embed'
+cargo run -- plan php@8.6 --sapi 'cli,embed-static'     # lib/libphp.a
+cargo run -- plan php@8.6 --sapi 'cli,embed,embed-static'  # 必须失败：互斥
 cargo run -- plan php@8.5 --sapi 'cli,embed'            # 7.4～8.5 都支持，且不要求 embed 依赖 cli
 cargo run -- plan php@8.5 --thread-safety 'zts'
 cargo run -- plan php@8.6 --configure=--disable-zend-signals

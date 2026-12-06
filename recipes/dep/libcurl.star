@@ -33,8 +33,8 @@ def target(ctx):
                 "--without-nghttp3",
                 "--without-ngtcp2",
             ],
-            # 默认同时构建 .so / .a：shared / static 用对方的 off 关掉一边，
-            # both 两份 on 都为空，保留默认的两种产物。
+            # 默认同时构建 .so / .a：shared / static 用对方的 off 关掉一边；
+            # static+shared 分两遍构建。
             shared = {
                 "on": [],
                 "off": ["--disable-shared"],
@@ -45,9 +45,7 @@ def target(ctx):
                 "off": ["--disable-static"],
                 "artifacts": ["lib/libcurl.a"],
             },
-            both = True,
         ),
-        artifacts = [],
         desc = "libcurl 库，供 PHP curl 扩展链接",
     )
 

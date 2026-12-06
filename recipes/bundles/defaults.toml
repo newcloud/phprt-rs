@@ -1,3 +1,12 @@
+# 依赖库构建方式（全局软偏好）：
+# - shared        只构建共享库，链接 .so
+# - static        只构建静态库，链接 .a（通常配合 --static）
+# - static+shared 同时构建 .so 和 .a；默认仍链接 .so，--static 时链接 .a。
+#                 一次 configure 只能产一种库的 recipe（separate_builds = True）
+#                 会按 shared / static 跑两遍；其余 recipe 一次构建产两种。
+# recipe 没有声明对应形态时退回它支持的方式，不报错。
+dep_build_type = "static+shared"
+
 # 跨产品共享的依赖默认线；只在该产品依赖图需要这个槽时生效。
 [deps]
 zlib = "zlib-ng-compat@2.3"

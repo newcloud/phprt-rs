@@ -36,9 +36,7 @@ def target(ctx):
                 "off": ["--disable-static"],
                 "artifacts": ["lib/libxml2.a"],
             },
-            both = True,
         ),
-        artifacts = [],
         desc = "libxml2 库，供 PHP libxml 扩展链接",
     )
 

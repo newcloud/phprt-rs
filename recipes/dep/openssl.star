@@ -51,16 +51,14 @@ def target(ctx):
             script = script,
             configure = configure,
             make = ["make", "make install_sw"],
-            # 选 static 时用 shared.off 追加 no-shared；both = shared.on + static.on。
+            # 选 static 时用 shared.off 追加 no-shared；static+shared 分两遍构建。
             shared = {
                 "on": ["shared"],
                 "off": ["no-shared"],
                 "artifacts": shared_artifacts,
             },
             static = {"on": [], "artifacts": static_artifacts},
-            both = True,
         ),
-        artifacts = [],
         desc = "OpenSSL 库，供 PHP openssl 扩展链接",
     )
 

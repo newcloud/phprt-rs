@@ -248,7 +248,7 @@ PHP 依赖库用 static，不代表 PHP 自身要产 `libphp.a`。PHP 是否产�
 `--static` 不触发 embed；`phprt install php@8.5 --sapi cli,embed` 才显式产出。PHP 的
 `bin/php` 仍是产品基础 artifacts。
 
-## 十、static+shared（一次产两种库）
+## 十、static+shared（两遍产两种库）
 
 `dep_build_type = "static+shared"` 表示「同一前缀里同时产 `.so` 和 `.a`」。
 
@@ -258,13 +258,18 @@ PHP 依赖库用 static，不代表 PHP 自身要产 `libphp.a`。PHP 是否产�
 
 - shared：`shared.on + static.off`
 - static：`static.on + shared.off`
-- static+shared：`shared.on + static.on`，不追加任何 `off`
+- static+shared：默认 `shared.on + static.on`，一次构建
 
-recipe 用 `both = True` 声明「两份 `on` 同时加是合法组合」，并且必须同时有 shared /
-static 声明。没声明 `both` 的依赖用两遍构建（Gentoo MULTIBUILD_VARIANTS 的做法）：
-先 shared 变体，再 static 变体，中间执行 Flow 的 clean，安装前缀保留两遍的产物。
+是否支持 `static+shared` 只看是否同时声明了 shared / static。默认认为一份 configure
+可以同时产两种；一次只能产一种的 recipe 写 `separate_builds = True`，按 Gentoo
+MULTIBUILD_VARIANTS 的做法跑两遍：先 shared 变体，再 static 变体，每遍构建前执行该
+变体的 clean，安装前缀保留两遍的产物。
+CMake 的 `build_dir` 支持 `{variant}`，写成 `{build}/libzip-build-{variant}` 时两遍各用
+`libzip-build-shared` / `libzip-build-static`，不会让同一个 CMake 缓存目录在两种
+`BUILD_SHARED_LIBS` 之间复用；两遍的 `cmake --install` 都装进同一个 dep 前缀，依赖方
+只读这个前缀，不关心构建目录。
 
-产物取两种形态 artifacts 的并集。build_type 仍物化进 configure，所以切换形态会重编。
+产物取两种形态 artifacts 的并集。build_type 进签名，切换形态会重编。
 
 ### 链接语义
 
@@ -277,15 +282,15 @@ static 声明。没声明 `both` 的依赖用两遍构建（Gentoo MULTIBUILD_VA
 
 `also_static` 只能表达「shared 构建顺手产 static」，但很多上游需要额外参数
 （如 libxml2 加 `--enable-static`），且 CMake 单开关项目（libzip）无法一次产两种。
-用 `both` 能力标记 + 两份 `on` 组合处理一次构建；能声明 both 就声明，不能的就按
-两遍构建跑，参数和产物都由 recipe 自己写全。
+默认组合两份 `on`；单开关项目用 `separate_builds = True` 显式声明必须两遍，
+参数和产物都由 recipe 自己写全。
 
 ## 十一、改动范围
 
 1. `src/flow/mod.rs`：`AutoconfFlow` / `CmakeFlow` / `ScriptFlow` 增加
    `shared: Option<BuildType>`、`static_: Option<BuildType>`（Rust 用 `static_`，Starlark
-   仍写 `static`）和 `both: bool`。`BuildType { on, off, artifacts }`。`explain()` 接收
-   已解析的选择，组合 on / off 参数，只返回命令不返回 artifacts。
+   仍写 `static`）和 `separate_builds: bool`。`BuildType { on, off, artifacts }`。
+   `explain()` 接收已解析的选择，组合 on / off 参数，只返回命令不返回 artifacts。
 2. `recipes/defs.star`：`autoconf()` / `cmake()` / `script()` 接收 `shared` / `static`，
    不提供隐式参数。
 3. `src/recipe.rs`：声明结构 + 校验（参数/artifacts 合法性、能力检查）；解析阶段把选中
@@ -315,7 +320,7 @@ static 声明。没声明 `both` 的依赖用两遍构建（Gentoo MULTIBUILD_VA
 4. state 里「结果」（`build_type` / `mode`）与「意向」（`default_static`）分离，意向不进 scheme。
 5. build_type 物化到 Target，进 `inputs_digest` 不进 `scheme`；变化必重编 + 清前缀。
 6. php 链接依赖靠 pkg-config 静态查询（按 dep 粒度），不手工拼 `-l`、不全局 `--static`。
-7. `static+shared` 用两份 `on` 组合；`both = True` 一次构建，否则跑两遍；默认链接仍是 `.so`。
+7. `static+shared` 默认组合两份 `on`；`separate_builds` 的 recipe 按两个变体各跑一遍；默认链接仍是 `.so`。
 8. Build Flow 只产出命令；构建层合并最终 artifacts。
 9. PHP 自身的 `libphp.a` 由 SAPI 声明决定，与 dep 静态/共享选择独立。
 

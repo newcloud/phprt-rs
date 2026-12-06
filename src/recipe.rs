@@ -643,6 +643,9 @@ pub struct BuildTarget {
     /// 选中这个条目时，同一个段里还必须同时选上这些名字。
     #[serde(default)]
     pub requires: Vec<String>,
+    /// 选中这个条目时，同一个段里不能同时选上的名字。
+    #[serde(default)]
+    pub conflicts: Vec<String>,
     /// `requires` 不满足时的说明；用 `error_msg(...)`。
     #[serde(default)]
     pub on_fail: Option<CheckFail>,
@@ -712,6 +715,18 @@ impl BuildTarget {
         }
         if let Some(CheckFail::NeedPackages { .. }) = &self.on_fail {
             bail!("{at}: target:{name} 的 on_fail 只支持 error_msg");
+        }
+        let mut conflicts = BTreeSet::new();
+        for item in &self.conflicts {
+            if item.is_empty() {
+                bail!("{at}: target:{name} 的 conflicts 里有空值");
+            }
+            if item == name {
+                bail!("{at}: target:{name} 的 conflicts 不能包含自己");
+            }
+            if !conflicts.insert(item) {
+                bail!("{at}: target:{name} 的 conflicts 重复: {item}");
+            }
         }
         for action in &self.post_install {
             action.validate()?;
@@ -1467,17 +1482,17 @@ impl Target {
         flow: &crate::flow::BuildFlow,
         at: &std::path::Display<'_>,
     ) -> Result<()> {
-        if flow.declares_both() {
+        if flow.separate_builds() {
             if self.kind != Kind::Dep {
                 bail!(
-                    "{at}: {}:{} 不允许声明 both；同时产出两种库只用于 dep",
+                    "{at}: {}:{} 不允许声明 separate_builds；它只用于 dep",
                     self.kind.as_str(),
                     self.name
                 );
             }
             if flow.build_type("shared").is_none() || flow.build_type("static").is_none() {
                 bail!(
-                    "{at}: dep:{} 声明了 both，但缺少 shared 或 static 声明",
+                    "{at}: dep:{} 声明了 separate_builds，但缺少 shared 或 static 声明",
                     self.name
                 );
             }
@@ -2229,7 +2244,8 @@ impl Registry {
     /// 按全局偏好确定每个 dep 的库形态。
     ///
     /// 偏好是 `shared` / `static` / `static+shared`。声明了对应能力的按偏好选；
-    /// 只声明一种就用它。`static+shared` 在没声明 `both` 的依赖上由构建层跑两遍。
+    /// 只声明一种就用它。声明了 shared 和 static 的依赖才选 `static+shared`；
+    /// 是否拆成两遍由 recipe 的 `separate_builds` 决定。
     /// 这里只记录选择，不改 recipe 的 configure；形态参数由 `flow::explain_selected`
     /// 在解释时按变体追加，选择本身通过序列化后的 `dep_build_type` 进指纹。
     pub fn apply_dep_build_type(&mut self, preference: &str) -> Result<()> {
@@ -4861,7 +4877,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                     make: vec![],
                     shared: None,
                     static_: None,
-                    both: false,
+                    separate_builds: false,
                 },
             )),
             ..Target::default()
@@ -4927,7 +4943,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                     make: vec!["make".to_owned(), "make install".to_owned()],
                     shared: None,
                     static_: None,
-                    both: false,
+                    separate_builds: false,
                 },
             )),
             ..Target::default()
@@ -5065,7 +5081,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                     make: vec![],
                     shared: None,
                     static_: None,
-                    both: false,
+                    separate_builds: false,
                 },
             )),
             features: BTreeMap::from([(
@@ -5472,7 +5488,7 @@ mod build_type_tests {
     use super::*;
     use crate::flow::{AutoconfFlow, BuildFlow, BuildType};
 
-    fn dep(name: &str, shared: bool, static_: bool, both: bool) -> Target {
+    fn dep(name: &str, shared: bool, static_: bool) -> Target {
         let kind = |on: &[&str], artifacts: &[&str]| {
             Some(BuildType {
                 on: on.iter().map(|arg| (*arg).to_owned()).collect(),
@@ -5499,7 +5515,7 @@ mod build_type_tests {
                 } else {
                     None
                 },
-                both,
+                separate_builds: false,
             })),
             ..Target::default()
         }
@@ -5507,11 +5523,9 @@ mod build_type_tests {
 
     #[test]
     fn soft_preference_falls_back_to_the_declared_type() {
-        let mut reg = Registry::from_targets([
-            dep("both", true, true, false),
-            dep("only-shared", true, false, false),
-        ])
-        .unwrap();
+        let mut reg =
+            Registry::from_targets([dep("both", true, true), dep("only-shared", true, false)])
+                .unwrap();
         reg.apply_dep_build_type("static").unwrap();
         assert_eq!(reg.get("dep:both").unwrap().dep_build_type, "static");
         // 只声明 shared 的依赖在 static 意向下退回 shared，不报错。
@@ -5522,7 +5536,7 @@ mod build_type_tests {
 
     #[test]
     fn applying_twice_does_not_duplicate_configure_args() {
-        let mut reg = Registry::from_targets([dep("both", true, true, false)]).unwrap();
+        let mut reg = Registry::from_targets([dep("both", true, true)]).unwrap();
         reg.apply_dep_build_type("shared").unwrap();
         reg.apply_dep_build_type("static").unwrap();
         let target = reg.get("dep:both").unwrap();
@@ -5535,17 +5549,17 @@ mod build_type_tests {
     #[test]
     fn static_shared_preference_selects_both_for_every_capable_dep() {
         let mut reg = Registry::from_targets([
-            dep("both", true, true, true),
-            dep("no-both", true, true, false),
+            dep("both", true, true),
+            dep("only-shared", true, false),
+            dep("only-static", false, true),
         ])
         .unwrap();
         reg.apply_dep_build_type("static+shared").unwrap();
         let both = reg.get("dep:both").unwrap();
         assert_eq!(both.dep_build_type, "static+shared");
         assert_eq!(both.dep_artifacts(), ["lib/libdemo.so", "lib/libdemo.a"]);
-        // 没声明 both 的依赖也能按两种形态构建；构建层会跑两遍。
-        let no_both = reg.get("dep:no-both").unwrap();
-        assert_eq!(no_both.dep_build_type, "static+shared");
-        assert_eq!(no_both.dep_artifacts(), ["lib/libdemo.so", "lib/libdemo.a"]);
+        // 只声明一种形态的依赖退回声明的那种。
+        assert_eq!(reg.get("dep:only-shared").unwrap().dep_build_type, "shared");
+        assert_eq!(reg.get("dep:only-static").unwrap().dep_build_type, "static");
     }
 }

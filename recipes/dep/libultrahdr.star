@@ -16,7 +16,6 @@ def target(ctx):
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
                 "-DCMAKE_PREFIX_PATH={dep:jpeg}",
-                "-DBUILD_SHARED_LIBS=ON",
                 "-DUHDR_BUILD_EXAMPLES=OFF",
                 "-DUHDR_BUILD_TESTS=OFF",
                 "-DUHDR_BUILD_BENCHMARK=OFF",
@@ -29,8 +28,16 @@ def target(ctx):
                 "-DUHDR_ENABLE_WERROR=OFF",
                 "-DUHDR_WRITE_XMP=OFF",
             ],
+            separate_builds = True,
+            shared = {
+                "on": ["-DBUILD_SHARED_LIBS=ON"],
+                "artifacts": ["lib/libuhdr.so"],
+            },
+            static = {
+                "on": ["-DBUILD_SHARED_LIBS=OFF"],
+                "artifacts": ["lib/libuhdr.a"],
+            },
         ),
-        artifacts = ["lib/libuhdr.so"],
         desc = "libultrahdr 库，供 gd 的 UltraHDR 支持使用",
     )
 

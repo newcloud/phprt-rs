@@ -10,10 +10,18 @@ def target(ctx):
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
-                "--disable-static",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libonig.so"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libonig.a"],
+            },
         ),
-        artifacts = ["lib/libonig.so"],
         desc = "oniguruma 正则库，供 PHP mbstring 的 mbregex 使用",
     )
 

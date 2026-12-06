@@ -10,8 +10,18 @@ def target(ctx):
         build = script(
             make = ["make -j1 PREFIX={prefix} install"],
             clean = [],
+            # BUILDMODE=mixed（默认）同时安装 .so 和 .a，没有只产一种的开关。
+            shared = {
+                "on": [],
+                "off": [],
+                "artifacts": ["lib/libluajit-5.1.so"],
+            },
+            static = {
+                "on": [],
+                "off": [],
+                "artifacts": ["lib/libluajit-5.1.a"],
+            },
         ),
-        artifacts = ["lib/libluajit-5.1.so"],
         desc = "OpenResty LuaJIT2，供 lua-nginx-module 使用",
     )
 

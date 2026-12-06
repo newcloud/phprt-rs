@@ -13,7 +13,6 @@ def target(ctx):
                 "-DCMAKE_INSTALL_LIBDIR=lib",
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                "-DBUILD_SHARED_LIBS=ON",
                 "-DWEBP_BUILD_ANIM_UTILS=OFF",
                 "-DWEBP_BUILD_CWEBP=OFF",
                 "-DWEBP_BUILD_DWEBP=OFF",
@@ -24,8 +23,16 @@ def target(ctx):
                 "-DWEBP_BUILD_WEBPMUX=OFF",
                 "-DWEBP_BUILD_EXTRAS=OFF",
             ],
+            separate_builds = True,
+            shared = {
+                "on": ["-DBUILD_SHARED_LIBS=ON"],
+                "artifacts": ["lib/libwebp.so"],
+            },
+            static = {
+                "on": ["-DBUILD_SHARED_LIBS=OFF"],
+                "artifacts": ["lib/libwebp.a"],
+            },
         ),
-        artifacts = ["lib/libwebp.so"],
         desc = "libwebp 库，供 gd 的 WebP 支持使用",
     )
 

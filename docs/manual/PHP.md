@@ -72,10 +72,11 @@ PHP configure 里有些选项不属于 sapi，也没有必要单独抽象。例�
     --enable-zend-max-execution-timers
 ```
 
-- `--enable-embed` 属于 sapi，用 `--sapi cli,embed` 表达。
+- `--enable-embed` 属于 sapi，用 `--sapi cli,embed` 表达，产物是 `lib/libphp.so`。
+- `--enable-embed=static` 也用 sapi 表达：`--sapi cli,embed-static`，产物是
+  `lib/libphp.a`。一次 configure 只能产一种 embed，两个条目不能同时选（8.6）。
 - `--static` 是依赖库和组件的构建意向，不改变 sapi：它不会追加 `--enable-embed`，
-  也不产出 `lib/libphp.a`。需要静态 embed 库时，在对应系列 recipe 的 sapi 声明里
-  写该版本上游的真实参数和 `lib/libphp.a`。
+  也不产出 `lib/libphp.a`。要静态 embed 库用上面的 `embed-static`。
 - `--enable-zts` 属于线程模型，用 `--thread-safety zts` 表达。
 - `--disable-zend-signals`、`--enable-zend-max-execution-timers` 没有专用参数，
   用 `--configure` 传给 configure。这两项在当前 PHP 8.6.0 源码上不能同时开启，
@@ -299,7 +300,9 @@ phprt install php@8.5 \
 
 装好后的树是 `.phprt/php-8.5.13/`（具体补丁按 `php@8.5` 解析）。
 
-- `--sapi 'cli,embed'`：FrankenPHP 需要 `lib/libphp.so`。
+- `--sapi 'cli,embed'`：shared embed，FrankenPHP 链接 `lib/libphp.so`。
+- 或者 `--sapi 'cli,embed-static'`：static embed，FrankenPHP 链接 `lib/libphp.a`；
+  phprt 按 PHP 树里实际存在的库自动选择，两个 SAPI 不能同时选。
 - `--thread-safety 'zts'`：FrankenPHP 需要 ZTS。
 - `--configure=--disable-zend-signals`：FrankenPHP 文档推荐。
 - `--configure=--disable-filter`：本次 PHP 组合带的开关；filter 不是 FrankenPHP
@@ -385,10 +388,11 @@ DOMAIN = {
         "required": True,
         "kind": "dir",
         "bin": True,
-        "desc": "已经装好的 PHP 树，需要 bin/php、bin/php-config 和 lib/libphp.so",
+        "desc": "已经装好的 PHP 树，需要 bin/php、bin/php-config 和 lib/libphp.so 或 lib/libphp.a",
         "hint": [
             "先安装带 embed 的 ZTS PHP，例如：",
             "phprt install php@8.5 --sapi cli,embed --thread-safety zts",
+            "静态 embed：phprt install php@8.6 --sapi cli,embed-static --thread-safety zts",
         ],
     },
 }
@@ -400,9 +404,10 @@ TARGET = product(..., domain = DOMAIN)
 
   ```text
   error: product:frankenphp@1.14.0 需要 --php-path
-          已经装好的 PHP 树，需要 bin/php、bin/php-config 和 lib/libphp.so
+          已经装好的 PHP 树，需要 bin/php、bin/php-config 和 lib/libphp.so 或 lib/libphp.a
           先安装带 embed 的 ZTS PHP，例如：
           phprt install php@8.5 --sapi cli,embed --thread-safety zts
+          静态 embed：phprt install php@8.6 --sapi cli,embed-static --thread-safety zts
   ```
 
 - 只接受声明过的输入：其他产品传 `--php-path` 报「没有声明 php_path 输入」。
@@ -414,7 +419,7 @@ TARGET = product(..., domain = DOMAIN)
 | --- | --- |
 | `{php_path}/bin/php-config` 存在且可执行 | `php-path 下没有可执行的 .../bin/php-config` |
 | `{php_path}/bin/php` 存在且可执行 | `php-path 下没有可执行的 .../bin/php` |
-| `lib/libphp.so` 存在 | `PHP 没有 embed：缺 .../lib/libphp.so；用 --sapi cli,embed 重装` |
+| `lib/libphp.so` 或 `lib/libphp.a` 至少一个存在 | `PHP 没有 embed：缺 .../lib/libphp.so 或 .../lib/libphp.a；...` |
 | `php-config --version` >= 8.2 | `FrankenPHP 需要 PHP >= 8.2，当前是 8.1.x` |
 | `php -i` 里 `Thread Safety => enabled` | `FrankenPHP 需要 ZTS PHP；用 --thread-safety zts 重装` |
 
@@ -498,7 +503,9 @@ brotli = "1.2"
 
 ### 3.7 运行时
 
-FrankenPHP 链接**外部** PHP 树里的 `libphp.so`，不把 PHP 复制进自己的安装树：
+FrankenPHP 链接**外部** PHP 树里的 embed 库，不把 PHP 复制进自己的安装树。
+PHP 树里有 `lib/libphp.so` 时按 shared 链接，只有 `lib/libphp.a` 时按 static 链接；
+两者都有时优先 shared：
 
 ```python
 runtime = runtime(
@@ -510,10 +517,13 @@ runtime = runtime(
 ```
 
 - watcher / brotli 从各自 dep 收进 `lib/phprt`，用 `$ORIGIN` 相对路径。
-- `{input:php_path}/lib` 用来找 `libphp.so`；
-  `{input:php_path}/lib/phprt` 用来找 `php-config --libs` 带出的依赖。
+- `{input:php_path}/lib` 用来找 `libphp.so`；static embed 时用同一目录下的
+  `libphp.a`，依赖库路径由 `php-config --ldflags` 带出。
+- `{input:php_path}/lib/phprt` 用来找 shared embed 时 `php-config --libs` 带出的依赖。
 - PHP 树被删、搬家或重编到新版本后，FrankenPHP 需要重新链接；
   重新执行 `install frankenphp@1.14 --php-path=<新路径> --reinstall`。
+- 同一个路径下把 PHP 从 shared embed 换成 static embed（或反过来）也要
+  `--reinstall`；构建签名只记录 PHP 路径，不扫描树内容。
 
 `deploy_libs` 的 rpath 模板支持 `{input:NAME}`，和 [§3.3](#33---php-path-输入与校验)
 的输入是同一份值。

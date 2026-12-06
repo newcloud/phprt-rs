@@ -11,8 +11,6 @@ def target(ctx):
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
-                "--disable-static",
-                "--enable-shared",
                 "--without-magick-plus-plus",
                 "--disable-openmp",
                 "--without-x",
@@ -35,8 +33,20 @@ def target(ctx):
                 "--without-tiff",
                 "--without-xml",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libMagickWand-7.Q16HDRI.so"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": [
+                    "lib/libMagickWand-7.Q16HDRI.a",
+                    "lib/libMagickCore-7.Q16HDRI.a",
+                ],
+            },
         ),
-        artifacts = ["lib/libMagickWand-7.Q16HDRI.so"],
         desc = "ImageMagick 库，供 PHP imagick 扩展链接；只启用 PNG/JPEG/WebP/FreeType",
     )
 

@@ -155,6 +155,7 @@ pub fn effective_section(
     };
 
     validate_section(reg, section, &selection, "本次选择")?;
+    crate::domain::check_conflicts(product, section, entries, &selection)?;
     crate::domain::check_requires(product, section, entries, &selection)?;
     Ok(selection)
 }

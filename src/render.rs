@@ -67,6 +67,9 @@ pub struct Node {
     /// dep 的库形态：shared / static / static+shared；其他节点为空。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub build_type: String,
+    /// dep 的 recipe 是否声明了一次只能构建一种库（`separate_builds`）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub separate_builds: bool,
     /// `static+shared` 需要跑两遍时的命令组；单变体时为空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<BuildVariant>,
@@ -120,6 +123,8 @@ pub struct DepNode {
 pub struct BuildVariant {
     /// `shared` / `static`。
     pub name: String,
+    /// 这一遍开始前要执行的清理；第一遍为空。
+    pub clean: Vec<String>,
     pub configure: Vec<String>,
     pub make: Vec<String>,
 }
@@ -289,7 +294,13 @@ pub fn build(
             } else {
                 variants = plans
                     .into_iter()
-                    .map(|variant| BuildVariant {
+                    .enumerate()
+                    .map(|(index, variant)| BuildVariant {
+                        clean: if index == 0 {
+                            Vec::new()
+                        } else {
+                            variant.plan.clean.iter().map(|cmd| cmd.display()).collect()
+                        },
                         name: variant.name,
                         configure: variant.plan.configure_list(),
                         make: variant.plan.make_lines(),
@@ -443,6 +454,7 @@ pub fn build(
             version: t.version.clone(),
             line: t.line.clone(),
             build_type: t.dep_build_type.clone(),
+            separate_builds: t.build.as_ref().is_some_and(|flow| flow.separate_builds()),
             variants,
             package: if t.kind == Kind::Dep && t.package != t.name {
                 t.package.clone()
@@ -1018,6 +1030,9 @@ pub fn to_text(sim: &Sim) -> String {
         if !n.build_type.is_empty() {
             out.push_str(&format!("  build      {}\n", n.build_type));
         }
+        if n.separate_builds {
+            out.push_str("  separate   两遍构建\n");
+        }
         if !n.needs.is_empty() {
             out.push_str(&format!("  needs      {}\n", n.needs.join(", ")));
         }
@@ -1062,6 +1077,9 @@ pub fn to_text(sim: &Sim) -> String {
         } else {
             for variant in &n.variants {
                 out.push_str(&format!("  variant    {}\n", variant.name));
+                for step in &variant.clean {
+                    out.push_str(&format!("  clean      {step}\n"));
+                }
                 for arg in &variant.configure {
                     out.push_str(&format!("  configure  {}\n", arg));
                 }
@@ -1256,7 +1274,7 @@ mod tests {
                 make: vec!["make".into(), "make install".into()],
                 shared: None,
                 static_: None,
-                both: false,
+                separate_builds: false,
             },
         ))
     }

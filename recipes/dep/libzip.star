@@ -20,6 +20,9 @@ def target(ctx):
             ),
         },
         build = cmake(
+            # shared / static 各用一个构建目录；CMake 的 BUILD_SHARED_LIBS 是单开关，
+            # 同一目录切换会复用缓存，两遍构建必须分开。
+            build_dir = "{build}/libzip-build-{variant}",
             configure = [
                 "-DCMAKE_INSTALL_LIBDIR=lib",
                 "-DCMAKE_BUILD_TYPE=Release",
@@ -35,6 +38,7 @@ def target(ctx):
                 "-DBUILD_DOC=OFF",
                 "-DCMAKE_PREFIX_PATH={dep:zlib}",
             ],
+            separate_builds = True,
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
                 "artifacts": ["lib/libzip.so"],
@@ -44,7 +48,6 @@ def target(ctx):
                 "artifacts": ["lib/libzip.a"],
             },
         ),
-        artifacts = [],
         desc = "libzip 库，供 PHP zip 扩展链接",
     )
 

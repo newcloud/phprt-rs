@@ -55,6 +55,11 @@ impl<'a> Nginx<'a> {
             }
             target.validate(&format!("product:{}", self.product.name), name)?;
         }
+        crate::domain::validate_conflict_refs(
+            &self.domain.modules,
+            &format!("product:{}", self.product.name),
+            "modules",
+        )?;
         Ok(())
     }
 }

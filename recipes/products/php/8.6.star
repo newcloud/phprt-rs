@@ -146,12 +146,26 @@ TARGETS = {
     },
     "embed": {
         # 默认就是 shared，产物是 lib/libphp.so，没有 -v 可跑的独立程序。
+        # 一次 configure 只能产一种 embed 库，和 embed-static 互斥。
         "flags": ["--enable-embed"],
         "disable_flags": [],
         "artifacts": ["lib/libphp.so"],
         "requires": ["cli"],
+        "conflicts": ["embed-static"],
         "on_fail": error_msg(
             "--enable-embed requires the CLI SAPI；请同时添加 cli：--sapi=cli,embed"
+        ),
+    },
+    "embed-static": {
+        # PHP 的 --enable-embed=static 产出 lib/libphp.a，没有 -v 可跑的独立程序。
+        # 和 embed 互斥：同一个 configure 只能选 shared 或 static 一种 embed。
+        "flags": ["--enable-embed=static"],
+        "disable_flags": [],
+        "artifacts": ["lib/libphp.a"],
+        "requires": ["cli"],
+        "conflicts": ["embed"],
+        "on_fail": error_msg(
+            "--enable-embed=static requires the CLI SAPI；请同时添加 cli：--sapi=cli,embed-static"
         ),
     },
 }
@@ -182,7 +196,6 @@ TARGET = product(
             "--enable-exif",
         ],
     ),
-    artifacts = [],
     domain = {
         "sapi": TARGETS,
         "thread_safety": {

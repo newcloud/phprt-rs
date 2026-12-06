@@ -13,7 +13,6 @@ def target(ctx):
                 "-DCMAKE_INSTALL_LIBDIR=lib",
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                "-DBUILD_SHARED_LIBS=ON",
                 "-DBUILD_EXAMPLES=OFF",
                 "-DBUILD_TESTS=OFF",
                 "-DBUILD_TOOLS=OFF",
@@ -21,8 +20,16 @@ def target(ctx):
                 "-DENABLE_SSL_SUPPORT=ON",
                 "-DOPENSSL_ROOT_DIR={dep:openssl}",
             ],
+            separate_builds = True,
+            shared = {
+                "on": ["-DBUILD_SHARED_LIBS=ON"],
+                "artifacts": ["lib/librabbitmq.so"],
+            },
+            static = {
+                "on": ["-DBUILD_SHARED_LIBS=OFF"],
+                "artifacts": ["lib/librabbitmq.a"],
+            },
         ),
-        artifacts = ["lib/librabbitmq.so"],
         desc = "rabbitmq-c 库，供 PHP amqp 扩展链接",
     )
 

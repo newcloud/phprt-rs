@@ -13,7 +13,6 @@ def target(ctx):
                 "-DCMAKE_INSTALL_LIBDIR=lib",
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                "-DBUILD_SHARED_LIBS=ON",
                 "-DENABLE_DECODER=ON",
                 "-DENABLE_ENCODER=OFF",
                 "-DENABLE_SDL=OFF",
@@ -21,8 +20,16 @@ def target(ctx):
                 "-DENABLE_INTERNAL_DEVELOPMENT_TOOLS=OFF",
                 "-DWITH_FUZZERS=OFF",
             ],
+            separate_builds = True,
+            shared = {
+                "on": ["-DBUILD_SHARED_LIBS=ON"],
+                "artifacts": ["lib/libde265.so"],
+            },
+            static = {
+                "on": ["-DBUILD_SHARED_LIBS=OFF"],
+                "artifacts": ["lib/libde265.a"],
+            },
         ),
-        artifacts = ["lib/libde265.so"],
         desc = "libde265 HEVC 解码库，供 libheif 解码 HEIC 使用",
     )
 

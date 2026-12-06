@@ -10,12 +10,20 @@ def target(ctx):
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
-                "--disable-static",
                 "--with-crypto=openssl",
                 "--with-libz",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libssh2.so"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libssh2.a"],
+            },
         ),
-        artifacts = ["lib/libssh2.so"],
         desc = "libssh2 库，供 PHP ssh2 扩展链接",
     )
 

@@ -13,21 +13,33 @@ DOMAIN = {
         "required": True,
         "kind": "dir",
         "bin": True,
-        "desc": "已经装好的 PHP 树，需要 bin/php、bin/php-config 和 lib/libphp.so",
+        "desc": "已经装好的 PHP 树，需要 bin/php、bin/php-config 和 lib/libphp.so 或 lib/libphp.a",
         "hint": [
             "先安装带 embed 的 ZTS PHP，例如：",
             "phprt install php@8.5 --sapi cli,embed --thread-safety zts",
+            "静态 embed：phprt install php@8.6 --sapi cli,embed-static --thread-safety zts",
         ],
     },
 }
 
 # xcaddy 生成 Caddy 的 main 包再编译；FrankenPHP 和三个 Caddy 模块都写死版本，
 # 避免 `--with` 取最新导致漂移。
+#
+# PHP 树可能是 shared embed（lib/libphp.so）或 static embed（lib/libphp.a）：
+# 这里按文件存在性自动选择链接方式。static 用 --start-group 把 libphp.a 和
+# php-config 带出的静态依赖包在一起，避免静态库顺序导致符号解析不到。
 MAKE = [
-    ("CGO_ENABLED=1 " +
+    ("PHP={input:php_path}; " +
+     "if [ -f \"$PHP/lib/libphp.so\" ]; then " +
+     "  PHP_LDFLAGS=\"$(php-config --ldflags) $(php-config --libs) " +
+     "-L$PHP/lib -Wl,-rpath,$PHP/lib\"; " +
+     "else " +
+     "  PHP_LDFLAGS=\"$(php-config --ldflags) -L$PHP/lib " +
+     "-Wl,--start-group $PHP/lib/libphp.a $(php-config --libs) -Wl,--end-group\"; " +
+     "fi; " +
+     "CGO_ENABLED=1 " +
      "CGO_CFLAGS=\"$(php-config --includes) -I{dep:watcher}/include\" " +
-     "CGO_LDFLAGS=\"$(php-config --ldflags) $(php-config --libs) " +
-     "-L{input:php_path}/lib -Wl,-rpath,{input:php_path}/lib " +
+     "CGO_LDFLAGS=\"$PHP_LDFLAGS " +
      "-Wl,-rpath,{input:php_path}/lib/phprt " +
      "-L{dep:watcher}/lib -lwatcher-c " +
      "-Wl,-rpath,{dep:watcher}/lib -Wl,-rpath,{dep:brotli}/lib\" " +

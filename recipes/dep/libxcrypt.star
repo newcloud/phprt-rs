@@ -21,8 +21,8 @@ def target(ctx):
                 "--enable-static",
                 "--enable-obsolete-api=no",
             ],
+            static = {"on": [], "artifacts": ["lib/libcrypt.a"]},
         ),
-        artifacts = ["lib/libcrypt.a"],
         desc = "libxcrypt 静态库，供 nginx / PHP 的 crypt() 静态链接",
     )
 

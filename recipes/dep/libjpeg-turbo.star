@@ -31,12 +31,19 @@ def target(ctx):
                 "-DCMAKE_INSTALL_INCLUDEDIR=include",
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                "-DENABLE_SHARED=ON",
-                "-DENABLE_STATIC=OFF",
                 "-DWITH_TURBOJPEG=OFF",
             ],
+            shared = {
+                "on": ["-DENABLE_SHARED=ON"],
+                "off": ["-DENABLE_SHARED=OFF"],
+                "artifacts": ["lib/libjpeg.so"],
+            },
+            static = {
+                "on": ["-DENABLE_STATIC=ON"],
+                "off": ["-DENABLE_STATIC=OFF"],
+                "artifacts": ["lib/libjpeg.a"],
+            },
         ),
-        artifacts = ["lib/libjpeg.so"],
         desc = "libjpeg-turbo 库，供 gd 的 JPEG 支持使用；simd feature 打开 SIMD 加速",
     )
 

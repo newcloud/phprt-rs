@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -103,11 +103,12 @@ impl Frankenphp {
         let php = tree.join("bin/php");
         executable(&php).with_context(|| format!("php-path 下没有可执行的 {}", php.display()))?;
 
-        let libphp = tree.join("lib/libphp.so");
-        if !libphp.is_file() {
+        if embed_library(tree).is_none() {
             bail!(
-                "PHP 没有 embed：缺 {}；用 --sapi cli,embed 重装",
-                libphp.display()
+                "PHP 没有 embed：缺 {} 或 {}；用 --sapi cli,embed（shared）或 \
+                 cli,embed-static（static）重装",
+                tree.join("lib/libphp.so").display(),
+                tree.join("lib/libphp.a").display()
             );
         }
 
@@ -130,6 +131,16 @@ impl Frankenphp {
         }
         Ok(())
     }
+}
+
+/// PHP 树里的 embed 库：优先 shared，其次 static。
+fn embed_library(tree: &Path) -> Option<PathBuf> {
+    let shared = tree.join("lib/libphp.so");
+    if shared.is_file() {
+        return Some(shared);
+    }
+    let static_ = tree.join("lib/libphp.a");
+    static_.is_file().then_some(static_)
 }
 
 fn executable(path: &Path) -> Result<()> {
@@ -168,5 +179,22 @@ mod tests {
             inputs: BTreeMap::new(),
         };
         domain.validate_input("other", "/nonexistent").unwrap();
+    }
+
+    #[test]
+    fn embed_library_prefers_shared_then_static() {
+        let root = std::env::temp_dir().join(format!("phprt-embed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+
+        assert!(embed_library(&root).is_none());
+
+        std::fs::write(root.join("lib/libphp.a"), b"").unwrap();
+        assert_eq!(embed_library(&root), Some(root.join("lib/libphp.a")));
+
+        std::fs::write(root.join("lib/libphp.so"), b"").unwrap();
+        assert_eq!(embed_library(&root), Some(root.join("lib/libphp.so")));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

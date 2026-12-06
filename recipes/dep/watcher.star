@@ -23,8 +23,14 @@ def target(ctx):
             "install -D -m0644 watcher-c/include/wtr/watcher-c.h {prefix}/include/wtr/watcher-c.h",
             ],
             clean = [],
+            # 只编译共享库；上游 C 接口没有静态库产物。
+            shared = {
+                "on": [],
+                "off": [],
+                "artifacts": ["lib/libwatcher-c.so"],
+            },
         ),
-        artifacts = ["lib/libwatcher-c.so", "include/wtr/watcher-c.h"],
+        artifacts = ["include/wtr/watcher-c.h"],
         desc = "watcher 的 C 接口，供 FrankenPHP 链接文件监听",
     )
 

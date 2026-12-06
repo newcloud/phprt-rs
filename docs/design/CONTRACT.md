@@ -241,11 +241,15 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - 全局层只允许顶层 `dep_build_type`、`[deps]`、`[dep_features]` 和 `[target...]`
   下的这两个表；出现 `product`、组件线、产品 Feature、preset、default_components、
   domain 字段或把 `dep_build_type` 写进产品 / 系列层都直接报错。
-- `dep_build_type` 是依赖库的全局软偏好：`shared`（默认）、`static` 或
-  `static+shared`。recipe 声明了对应能力时才生效；偏好与能力不一致时退回 recipe
-  支持的方式，不报错。`static+shared` 在声明了 `both = True` 的依赖上一次构建同时
-  产 `.so` 和 `.a`；没声明的依赖跑两遍（先 shared 后 static）。它只决定 dep 的产物
-  和默认链接方式，不影响组件挂载方式，也不触发 PHP 的 embed SAPI。
+- `dep_build_type` 是依赖库的全局软偏好：`shared`（未配置时的内置默认）、`static` 或
+  `static+shared`。随包 `recipes/bundles/defaults.toml` 把全局默认设为 `static+shared`。
+  recipe 声明了对应能力时才生效；偏好与能力不一致时退回 recipe
+  支持的方式，不报错。`static+shared` 对同时声明了 shared / static 的依赖生效：
+  默认在一次 configure 里组合两份 `on`；recipe 声明 `separate_builds = True` 时
+  跑两遍（先 shared 后 static）。它只决定 dep 的产物和默认链接方式，不影响组件
+  挂载方式，也不触发 PHP 的 embed SAPI。`static` / `static+shared` 的 dep 在
+  `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`，保证产出的 `.a` 能链进共享库；shared-only
+  的 dep 不加。
 - 全局 `dep_features` 的 key 是**具体 dep 包名**；产品 / 系列层的 key 是**依赖槽名**。
   后者通过 `Bindings.lines[slot].package` 映射到实际包后再应用。
 - 默认值来源会保留：全局不可用的默认 Feature 只 warning 并跳过；产品 / 系列不可用
@@ -380,6 +384,7 @@ Dep / Tool（非预编译）/ Product 用 `build` 声明构建方式。三个构
 ```python
 build = autoconf(script="./configure", configure=["--prefix={prefix}"], make=["make", "make install"])
 build = cmake(configure=["-DBUILD_SHARED_LIBS=ON"], build_dir="{build}/cmake-build")
+build = cmake(configure=[...], build_dir="{build}/libzip-build-{variant}")
 build = script(configure=[...], make=[...], clean=[...])
 ```
 
@@ -392,7 +397,6 @@ build = autoconf(
     configure=["--prefix={prefix}"],
     shared={"on": ["shared"], "off": ["no-shared"], "artifacts": ["lib/libssl.so.3"]},
     static={"on": [], "artifacts": ["lib/libssl.a"]},
-    both=True,
 )
 ```
 
@@ -403,16 +407,22 @@ build = autoconf(
 | `artifacts` | 该形态的产物，相对安装前缀 |
 
 - 选择 shared 追加 `shared.on + static.off`；选择 static 追加 `static.on + shared.off`；
-  选择 `static+shared` 追加 `shared.on + static.on`，不追加任何 `off`。
+  选择 `static+shared` 默认追加 `shared.on + static.on`，不追加任何 `off`。
   `on` / `off` 空列表表示不追加参数，phprt 不自动生成上游参数。互斥的上游开关写进
   各自的 `on` / `off`，基础 `configure` 只放两种形态共用的参数，不要依赖重复选项
   的先后顺序。
-- 一次构建同时产两种库的能力用 `both = True` 声明，必须同时有 `shared` / `static`。
-  没声明 `both` 的依赖用两遍构建：先 shared 变体，再 static 变体；两遍之间执行该
-  Flow 的 clean（`make distclean` / `rm -rf build_dir`），安装前缀不清，两种产物都留下。
+- 是否支持 `static+shared` 只看是否同时声明了 `shared` 和 `static`。默认认为一份
+  configure 可以同时产两种库；一次只能产一种的 recipe（CMake 单开关、ICU 的数据
+  打包方式等）写 `separate_builds = True`。
+- `separate_builds = True` 时按 shared / static 两个变体各跑一遍，先 shared 后
+  static；每遍构建前执行该变体的 clean（`make distclean` / `rm -rf build_dir`），
+  安装前缀不清，两种产物都留下。CMake 的 recipe 可以在 `build_dir` 里写 `{variant}`
+  （如 `{build}/libzip-build-{variant}`），两遍各用 `<build_dir>-shared` /
+  `<build_dir>-static`，互不覆盖。plan 会标出 `separate 两遍构建`。
 - `static+shared` 只表示同一前缀里两种产物都有；默认链接仍走 pkg-config 的常规
   查询（`.so`）。要 PHP 链接 `.a` 用 `--static`（或 recipe 的静态态）。
-- 只有 dep 能声明 `both`；它和 `shared` / `static` 一样只声明能力，不决定用户选择。
+- 上游能区分 `.so` / `.a` 的 dep 都应声明 shared / static；脚本构建且没有开关
+  （纯 Lua 包、watcher 这类固定产物）不声明，保持现有产物。
 - `Target.artifacts` 只放不随形态变化的产物（头文件、pkg-config、bin）；`.so` / `.a`
   写进对应形态的 `artifacts`，最终产物 = 基础 artifacts ∪ 选中形态的 artifacts。
 - 只有 dep 能声明 shared / static；`on` / `off` 不能有空参数，`artifacts` 不能为空。
@@ -432,7 +442,8 @@ build = autoconf(
 
 - `autoconf.script` 默认 `./configure`；`configure` 不含程序名。
 - `cmake.build_dir` 默认 `{build}/cmake-build`，必须位于 `{build}` 下，不能是源码目录本身；
-  同时用于 configure、build、install 和清理。使用 cmake flow 时 `tools` 必须声明 `"cmake"`。
+  同时用于 configure、build、install 和清理。`{variant}` 会展开成 `shared` / `static` /
+  `both` / `default`，`separate_builds` 时两遍各用独立目录。使用 cmake flow 时 `tools` 必须声明 `"cmake"`。
 - `script.clean` 必须显式声明，不清理就写 `clean = []`。
 - Component 不允许声明 `build`；它的构建方式仍由产品 profile 的 `modes[].steps` 声明。
 - 预编译 Tool 不写 `build`；宿主专用工具（catalog 没有同名条目，如 perl）也不需要。
@@ -464,7 +475,6 @@ def target(ctx):
             shared={"on": ["shared"], "artifacts": ["lib/libssl.so.3"]},
             static={"on": ["no-shared"], "artifacts": ["lib/libssl.a"]},
         ),
-        artifacts=[],
         desc="OpenSSL 库",
     )
 
@@ -530,8 +540,9 @@ def target(ctx):
         sha256=self["sha256"],
         build=autoconf(
             configure=["--zlib-compat", "--prefix={prefix}"],
+            shared={"on": [], "off": ["--static"], "artifacts": ["lib/libz.so"]},
+            static={"on": [], "artifacts": ["lib/libz.a"]},
         ),
-        artifacts=["lib/libz.so"],
     )
 
 TARGET = target
@@ -716,7 +727,6 @@ TARGET = product(
     build=autoconf(
         configure=["--prefix={tree}", "--with-config-file-scan-dir={tree}/etc/conf.d"],
     ),
-    artifacts=[],
     profile=PROFILE,
     domain={
         "sapi": TARGETS,
@@ -753,16 +763,27 @@ TARGETS = {
         "disable_flags": [],
         "artifacts": ["lib/libphp.so"],
         "requires": ["cli"],
+        "conflicts": ["embed-static"],
         "on_fail": error_msg("--enable-embed requires the CLI SAPI"),
+    },
+    "embed-static": {
+        "flags": ["--enable-embed=static"],
+        "disable_flags": [],
+        "artifacts": ["lib/libphp.a"],
+        "requires": ["cli"],
+        "conflicts": ["embed"],
     },
 }
 ```
 
 - 段名、条目名和配置项名只允许字母、数字、`-`、`_`。
-- 条目支持 `flags` / `disable_flags` / `requires` / `on_fail` / `artifacts` /
-  `post_install` / `verify` / `verify_modules` / `entry` / `entry_template` / `config`。
+- 条目支持 `flags` / `disable_flags` / `requires` / `conflicts` / `on_fail` /
+  `artifacts` / `post_install` / `verify` / `verify_modules` / `entry` /
+  `entry_template` / `config`。
 - `type` 只支持 `string` / `list`；`flags` 必须包含 `{value}`。
 - `requires` 是同段内的条目名列表；不满足时用 `on_fail`（`error_msg(...)`）说明。
+- `conflicts` 是同段内的条目名列表；列出的条目不能同时选中，命中时报「选择冲突」。
+  与 `requires` 相反：`requires` 要求存在，`conflicts` 要求不存在。
 - 产品声明了段时，产物 / 校验 / 入口 / 安装后动作由选中条目提供，见
   [DOMAIN.md](DOMAIN.md)。
 - 默认选择只在 bundle 的 `[段名] default`，recipe 不写默认条目。
@@ -867,7 +888,7 @@ TARGETS = {
 | `post_install` | `product_profile(post_install=[...])` | 安装后整理：目录、文件、CA、组件 ini | 构建完成、收库之后，按声明顺序 | 固定原语，不执行任意 shell | 动作参数进 recipe 内容，间接进签名 |
 | `verify` / `verify_modules` | `product_profile(...)` | 安装后验证 | `post_install` 之后 | `{tree}` | 不进签名（只验证不重编） |
 | `entry` / `entry_template` | `product_profile(...)` | 项目入口 | 安装完成时 | `{series}` | 不进签名 |
-| `domain`（product） | `product(domain=...)` | 产品段声明：条目 / flags / disable_flags / requires / config / 可选产物与安装动作 | 产品 configure 和安装阶段 | 段名、条目名、配置名规范化为排序结构 | configure 参数和产物进签名；选择文本进方案指纹 |
+| `domain`（product） | `product(domain=...)` | 产品段声明：条目 / flags / disable_flags / requires / conflicts / config / 可选产物与安装动作 | 产品 configure 和安装阶段 | 段名、条目名、配置名规范化为排序结构 | configure 参数和产物进签名；选择文本进方案指纹 |
 | `[段名]`（bundle） | `[sapi] default` / `[thread_safety] default` / `[modules] default` | 该系列默认选哪些条目 / 哪个取值 | 没有 CLI / state 选择时 | 条目名或取值 | 不直接进签名 |
 
 边界：执行器只负责「按顺序展开占位符并执行」；选什么参数、什么步骤、什么环境，
@@ -889,6 +910,7 @@ TARGETS = {
 | `{go_cache}` | Go 三个缓存目录的根 `<build>/goruntime`；`gocache = "system"`（或 `auto` 且解析到系统 Go）时不生成该 env 项 |
 
 未知占位符在渲染阶段报错。`{source:名字}` 先找 dep，再找 component；找不到直接报错。
+`cmake.build_dir` 里的 `{variant}` 是特例，由 Flow 在选择变体时替换，不进入通用渲染。
 
 ## 8. 校验清单
 
@@ -900,8 +922,8 @@ TARGETS = {
    不写 `build`。`autoconf.script` 非空；`cmake.build_dir` 非空且位于 `{build}` 下，
    同时 `tools` 必须声明 `"cmake"`；`script.clean` 在 Starlark 构造函数里必须显式传入。
    Dep / Tool / Product 不能再写旧的 `configure` / `make` 字段。只有 dep 能声明
-   `shared` / `static` / `both`；每个声明的形态 `artifacts` 非空，`on` / `off` 里没有
-   空参数；`both = True` 必须同时声明 shared 和 static。
+   `shared` / `static`；`separate_builds = True` 必须同时声明 shared 和 static；每个
+   声明的形态 `artifacts` 非空，`on` / `off` 里没有空参数。
 2. dep 不出现产品 / 组件字段。
 3. component 的 `product`、`source`、`modes`、默认 mode；external 必须有 version/url；
    component 不允许产品字段。
@@ -922,9 +944,9 @@ TARGETS = {
    feature 都检查）；feature 的 `needs` 必须能在 bundle `[deps]` 里绑定到同名 dep，
    否则报错。
 9. product 的 `domain` 段名、条目名、配置项名、类型、`{value}` 模板必须合法；
-   `requires` 不能为空、不能重复、不能包含自己，`on_fail` 只支持 `error_msg`；
-   `thread_safety` 的 `support` 与同名条目必须一一对应。声明了段时，cli / state /
-   bundle 里的未知条目或未知配置项都直接报错，不静默丢弃。
+   `requires` / `conflicts` 不能为空、不能重复、不能包含自己，`on_fail` 只支持
+   `error_msg`；`thread_safety` 的 `support` 与同名条目必须一一对应。声明了段时，
+   cli / state / bundle 里的未知条目或未知配置项都直接报错，不静默丢弃。
 10. component 的 `modes` 必须在产品 profile 的 `modes` 里；默认 mode 也必须在 `modes` 里。
 11. product 的 `bundled` 无重复；`bundled_disable` 的 key 是其子集，值是单个
    `--without-*` / `--disable-*`；profile 的 `modes` 非空、`strategy` 合法。
