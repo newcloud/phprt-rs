@@ -238,8 +238,14 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - 缺失全局层 / 产品默认层按空配置处理；缺失系列文件仍然报错。
 - 产品默认文件存在时，按第一阶段 `RecipeMeta` 发现该产品的全部系列，逐系列合并
   Global + Product + Series 后做只读校验；不扫描 Bundle 目录，也不维护手写系列列表。
-- 全局层只允许 `[deps]`、`[dep_features]` 和 `[target...]` 下的这两个表；
-  出现 `product`、组件线、产品 Feature、preset、default_components 或 domain 字段直接报错。
+- 全局层只允许顶层 `dep_build_type`、`[deps]`、`[dep_features]` 和 `[target...]`
+  下的这两个表；出现 `product`、组件线、产品 Feature、preset、default_components、
+  domain 字段或把 `dep_build_type` 写进产品 / 系列层都直接报错。
+- `dep_build_type` 是依赖库的全局软偏好：`shared`（默认）、`static` 或
+  `static+shared`。recipe 声明了对应能力时才生效；偏好与能力不一致时退回 recipe
+  支持的方式，不报错。`static+shared` 要求 recipe 显式声明 `both = True`（一次构建
+  同时产 `.so` 和 `.a`）；没声明的依赖退回 shared。它只决定 dep 的产物和默认链接
+  方式，不影响组件挂载方式，也不触发 PHP 的 embed SAPI。
 - 全局 `dep_features` 的 key 是**具体 dep 包名**；产品 / 系列层的 key 是**依赖槽名**。
   后者通过 `Bindings.lines[slot].package` 映射到实际包后再应用。
 - 默认值来源会保留：全局不可用的默认 Feature 只 warning 并跳过；产品 / 系列不可用
@@ -249,6 +255,9 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 
 ```toml
 # recipes/bundles/defaults.toml：跨产品共享
+# 依赖库默认构建成静态库；没写的 recipe 或只声明 shared 的依赖退回 shared。
+dep_build_type = "static"
+
 [deps]
 zlib = "zlib-ng-compat@2.3"
 jpeg = "libjpeg-turbo@3.1"
@@ -374,6 +383,46 @@ build = cmake(configure=["-DBUILD_SHARED_LIBS=ON"], build_dir="{build}/cmake-bui
 build = script(configure=[...], make=[...], clean=[...])
 ```
 
+### shared / static 声明
+
+dep 的三种 Flow 都可以额外声明库形态能力；只声明能力，不决定用户选哪种：
+
+```python
+build = autoconf(
+    configure=["--prefix={prefix}"],
+    shared={"on": ["shared"], "off": ["no-shared"], "artifacts": ["lib/libssl.so.3"]},
+    static={"on": [], "artifacts": ["lib/libssl.a"]},
+    both=True,
+)
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `on` | 选中该形态时追加到 configure 的参数 |
+| `off` | 选中另一种形态时追加到 configure 的参数（如 `--disable-shared`） |
+| `artifacts` | 该形态的产物，相对安装前缀 |
+
+- 选择 shared 追加 `shared.on + static.off`；选择 static 追加 `static.on + shared.off`；
+  选择 `static+shared` 追加 `shared.on + static.on`，不追加任何 `off`。
+  `on` / `off` 空列表表示不追加参数，phprt 不自动生成上游参数。互斥的上游开关写进
+  各自的 `on` / `off`，基础 `configure` 只放两种形态共用的参数，不要依赖重复选项
+  的先后顺序。
+- 一次构建同时产两种库的能力用 `both = True` 声明，必须同时有 `shared` / `static`。
+  没声明 `both` 的依赖不支持 `static+shared`：偏好会退回 shared。
+- `static+shared` 只表示同一前缀里两种产物都有；默认链接仍走 pkg-config 的常规
+  查询（`.so`）。要 PHP 链接 `.a` 用 `--static`（或 recipe 的静态态）。
+- 只有 dep 能声明 `both`；它和 `shared` / `static` 一样只声明能力，不决定用户选择。
+- `Target.artifacts` 只放不随形态变化的产物（头文件、pkg-config、bin）；`.so` / `.a`
+  写进对应形态的 `artifacts`，最终产物 = 基础 artifacts ∪ 选中形态的 artifacts。
+- 只有 dep 能声明 shared / static；`on` / `off` 不能有空参数，`artifacts` 不能为空。
+- 全局偏好是 `dep_build_type`（见 §3）；逐条选择未声明的能力是错误，全局软偏好
+  不匹配时退回，不报错。
+- 静态 dep 在目标产品构建时通过 pkg-config 查询补 `--static`，拿到
+  `Requires.private` / `Libs.private` 的传递链接参数；dep 自己的构建不套这层包装。
+  静态 dep 的 `.pc` 文件必须写对私有依赖。
+- 形态物化进 `build.configure`，因此同时进入 `inputs_digest` 和 `signature()`；
+  切换形态时重编并清理 dep 前缀，避免旧 `.so` 继续被链接。
+
 | Flow | 生成 | clean |
 | --- | --- | --- |
 | `autoconf` | `script + configure + feature/组件参数`，再按顺序执行 `make` | `make distclean` |
@@ -409,10 +458,12 @@ def target(ctx):
         },
         build=autoconf(
             script="./Configure",
-            configure=["--prefix={prefix}", "shared"],
+            configure=["--prefix={prefix}"],
             make=["make", "make install_sw"],
+            shared={"on": ["shared"], "artifacts": ["lib/libssl.so.3"]},
+            static={"on": ["no-shared"], "artifacts": ["lib/libssl.a"]},
         ),
-        artifacts=["lib/libssl.so.3"],
+        artifacts=[],
         desc="OpenSSL 库",
     )
 
@@ -847,7 +898,9 @@ TARGETS = {
 1.1 Dep / 非预编译 Tool / Product 必须有 `build`；Component 不允许 `build`；预编译 Tool
    不写 `build`。`autoconf.script` 非空；`cmake.build_dir` 非空且位于 `{build}` 下，
    同时 `tools` 必须声明 `"cmake"`；`script.clean` 在 Starlark 构造函数里必须显式传入。
-   Dep / Tool / Product 不能再写旧的 `configure` / `make` 字段。
+   Dep / Tool / Product 不能再写旧的 `configure` / `make` 字段。只有 dep 能声明
+   `shared` / `static` / `both`；每个声明的形态 `artifacts` 非空，`on` / `off` 里没有
+   空参数；`both = True` 必须同时声明 shared 和 static。
 2. dep 不出现产品 / 组件字段。
 3. component 的 `product`、`source`、`modes`、默认 mode；external 必须有 version/url；
    component 不允许产品字段。

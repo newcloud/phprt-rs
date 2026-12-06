@@ -16,10 +16,20 @@ def target(ctx):
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
-                "--disable-static",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libsqlite3.so"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libsqlite3.a"],
+            },
+            both = True,
         ),
-        artifacts = ["lib/libsqlite3.so"],
+        artifacts = [],
         desc = "SQLite 库，供 PHP sqlite3 / pdo_sqlite 扩展链接",
     )
 

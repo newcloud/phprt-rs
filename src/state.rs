@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, product: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    4
+    5
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -47,6 +47,9 @@ pub struct DepState {
     pub version: String,
     #[serde(default)]
     pub features: Vec<String>,
+    /// 实际构建的库形态：`shared` / `static`；空表示没有声明 shared / static 能力。
+    #[serde(default)]
+    pub build_type: String,
 }
 
 impl DepState {
@@ -149,6 +152,10 @@ pub struct ProjectState {
     /// 上次构建实际用到的工具；`--lock` 复用其中的 built 版本。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolState>,
+    /// 上次构建设定的静态意向（`--static` 或全局 dep_build_type）。
+    /// 只影响后续增量构建和 add 的默认挂载方式，不是方案指纹的一部分。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default_static: bool,
     /// 构建环境；没有这个字段表示宿主构建。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<BuildState>,
@@ -172,9 +179,14 @@ impl Default for ProjectState {
             components: BTreeMap::new(),
             deps: BTreeMap::new(),
             tools: Vec::new(),
+            default_static: false,
             build: None,
         }
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// v3 -> v4：`line` 里的 `包@线` 拆成具体包 + 纯线，bindings 改成对象。
@@ -276,6 +288,11 @@ impl ProjectState {
         if version == 3 {
             migrate_v3(&mut value);
         }
+        if version == 4 {
+            // v4 -> v5：新增 DepState.build_type / ProjectState.default_static，
+            // 都按空 / false 兼容，不需要改现有字段。
+            value["version"] = serde_json::Value::from(state_version());
+        }
         migrate_jpeg_package(&mut value);
         let had_active = value.get("active").is_some();
         let mut state: Self = serde_json::from_value(value)
@@ -337,6 +354,7 @@ impl ProjectState {
         self.configure.clear();
         self.components.clear();
         self.deps.clear();
+        self.default_static = false;
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -410,6 +428,17 @@ impl ProjectState {
             let target = reg
                 .get(&format!("dep:{name}"))
                 .ok_or_else(|| anyhow::anyhow!("state.json 里的 dep:{name} 不存在"))?;
+            if !dep.build_type.is_empty()
+                && !matches!(
+                    dep.build_type.as_str(),
+                    "shared" | "static" | "static+shared"
+                )
+            {
+                bail!(
+                    "state.json 里 dep:{name} 的 build_type={} 不合法，只能是 shared、static 或 static+shared",
+                    dep.build_type
+                );
+            }
             for f in &dep.features {
                 if !target.features.contains_key(f) {
                     bail!("state.json 里 dep:{name} 没有 feature {f}");
@@ -655,6 +684,7 @@ impl ProjectState {
                         line: t.line.clone(),
                         version: t.version.clone(),
                         features: features.get(&t.name).cloned().unwrap_or_default(),
+                        build_type: t.dep_build_type.clone(),
                     },
                 )
             })
@@ -813,6 +843,7 @@ mod tests {
             configure: vec![],
             configure_options: Default::default(),
             build: None,
+            dep_build_type: String::new(),
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),
@@ -941,6 +972,7 @@ mod tests {
                 line: "8.23".into(),
                 version: "1.0".into(),
                 features: vec!["nghttp2".into()],
+                build_type: String::new(),
             },
         );
         let merged = state.merged_features(BTreeMap::from([(
@@ -1057,6 +1089,7 @@ mod tests {
                 line: "8.23".into(),
                 version: "8.23.0".into(),
                 features: vec!["ssl".into(), "nghttp2".into()],
+                build_type: String::new(),
             },
         );
         // 已删除组件留下的历史依赖，这次闭包里没有。
@@ -1067,6 +1100,7 @@ mod tests {
                 line: "3.5".into(),
                 version: "3.5.9".into(),
                 features: vec![],
+                build_type: String::new(),
             },
         );
 
@@ -1134,6 +1168,7 @@ mod tests {
                 line: "2.3".into(),
                 version: "2.3.3".into(),
                 features: Vec::new(),
+                build_type: String::new(),
             },
         );
         state.inputs.insert("php_path".into(), "/opt/php".into());
@@ -1216,7 +1251,7 @@ mod tests {
         )
         .unwrap();
         let state = ProjectState::load(&path).unwrap();
-        assert_eq!(state.version, 4);
+        assert_eq!(state.version, state_version());
         assert_eq!(state.deps["zlib"].package, "zlib-ng-compat");
         assert_eq!(state.deps["zlib"].line, "2.3");
         assert_eq!(state.deps["openssl"].package, "openssl");
@@ -1225,7 +1260,7 @@ mod tests {
         assert_eq!(state.bindings["zlib"].line, "2.3");
         let text = serde_json::to_string(&state).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["version"], 4);
+        assert_eq!(value["version"], serde_json::Value::from(state_version()));
         assert_eq!(value["deps"]["zlib"]["package"], "zlib-ng-compat");
         let _ = std::fs::remove_file(&path);
     }
@@ -1293,6 +1328,45 @@ mod tests {
         std::fs::write(&path, r#"{"version":2,"php":"8.5.12","ext":{}}"#).unwrap();
         let err = ProjectState::load(&path).unwrap_err().to_string();
         assert!(err.contains("旧格式"), "{err}");
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn dep_build_type_and_static_intent_are_recorded() {
+        let dep = Target {
+            kind: Kind::Dep,
+            name: "openssl".to_owned(),
+            version: "3.5.10".to_owned(),
+            dep_build_type: "static".to_owned(),
+            ..Target::default()
+        };
+        let mut state = ProjectState::default();
+        state.set_deps(&[&dep], &BTreeMap::new());
+        assert_eq!(state.deps["openssl"].build_type, "static");
+
+        state.default_static = true;
+        state.reset_to_defaults();
+        assert!(!state.default_static);
+    }
+    #[test]
+    fn v4_state_is_migrated_to_the_current_version() {
+        let path = std::env::temp_dir().join(format!(
+            "phprt-state-v4-migrate-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 4, "active": true, "product": "php", "series": "8.5",
+              "deps": {
+                "openssl": { "package": "openssl", "line": "3.5", "version": "3.5.9", "features": [] }
+              }
+            }"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.version, state_version());
+        assert_eq!(state.deps["openssl"].build_type, "");
+        assert!(!state.default_static);
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -54,6 +54,14 @@ pub fn run(
     let parallel = opts.parallel;
     let host = HostEnv::from_process();
     let sccache = Sccache::from_process(product)?;
+    // 静态构建的 dep：产品 configure 里 pkg-config 查询它们时要补 --static，
+    // 才能拿到 Requires.private / Libs.private 里的传递链接参数。
+    let static_deps: Vec<&Target> = order
+        .iter()
+        .copied()
+        .filter(|target| target.kind == Kind::Dep && target.dep_build_type == "static")
+        .collect();
+    let pkgconfig_dir = write_pkgconfig_wrapper(&root, product, &tree_path, &static_deps)?;
     let mut dep_sigs: BTreeMap<String, String> = BTreeMap::new();
     let mut tool_sigs: BTreeMap<(String, String), String> = BTreeMap::new();
     let tools_dir = layout::tools_dir(&root);
@@ -161,6 +169,12 @@ pub fn run(
             }
         }
 
+        if target.kind == Kind::Product
+            && let Some(dir) = &pkgconfig_dir
+        {
+            prepend_pkgconfig(&mut env, dir);
+        }
+
         // 档位参数永远在最后：宿主 CFLAGS 在执行时才前置，recipe 的 env 已经
         // 覆盖了 -O2 基础值，这里再追加保证 -std=gnu17 之类的参数不被顶掉。
         // 工具节点不加：工具跨产品共享，不能带某个产品的兼容参数。
@@ -180,11 +194,17 @@ pub fn run(
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("dep:{} 缺少 build", target.name))?;
                 let plan = crate::flow::explain(flow, &extra, &node_ctx, reg)?;
-                let (commands, clean) = flow_commands(plan);
+                let (commands, mut clean) = flow_commands(plan);
+                // 库形态（shared / static）切换后旧前缀里的 .so / .a 会干扰链接，
+                // 签名变化时连同源码目录一起清掉重新安装。
+                clean.push(Cmd::Shell(format!(
+                    "rm -rf {}",
+                    render::shell_quote(&prefix.display().to_string())
+                )));
                 (
                     commands,
                     clean,
-                    artifacts_expanded(&target.artifacts, target),
+                    artifacts_expanded(&target.dep_artifacts(), target),
                 )
             }
             Kind::Tool => {
@@ -948,6 +968,86 @@ fn prepend_input_bins(env: &mut BTreeMap<String, String>, bins: &[String]) {
     env.insert("PATH".to_owned(), path);
 }
 
+/// 生成只对静态 dep 生效的 pkg-config 包装脚本；没有静态 dep 时返回 None。
+///
+/// pkg-config 默认查询不带 `--static`，静态 `.a` 的传递依赖（`Requires.private` /
+/// `Libs.private`）拿不到。包装脚本按 `.pc` 文件实际所在的前缀判断，只对落在静态
+/// dep 前缀里的查询追加 `--static`，其它依赖照旧。
+fn write_pkgconfig_wrapper(
+    root: &Path,
+    product: &Target,
+    tree: &Path,
+    static_deps: &[&Target],
+) -> Result<Option<PathBuf>> {
+    if static_deps.is_empty() {
+        return Ok(None);
+    }
+    let dir = root
+        .join(layout::product_build_root(product))
+        .join("pkgconfig");
+    fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
+    let mut case = String::new();
+    for dep in static_deps {
+        let prefix = dep_prefix(tree, dep).display().to_string();
+        case.push_str(&format!(
+            "    {}/*) need_static=1 ;;\n",
+            render::shell_quote(&prefix)
+        ));
+    }
+    let script = format!(
+        r#"#!/bin/sh
+# 由 phprt 生成：只对静态构建的依赖包追加 pkg-config --static。
+self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+new_path=
+old_ifs=$IFS
+IFS=:
+for dir in $PATH; do
+    [ "$dir" = "$self_dir" ] && continue
+    new_path=${{new_path:+$new_path:}}$dir
+done
+IFS=$old_ifs
+PATH=$new_path
+export PATH
+
+already_static=0
+need_static=0
+for arg do
+    case "$arg" in
+        --static) already_static=1 ;;
+        -*) continue ;;
+    esac
+    module=${{arg%%[ <>=]*}}
+    filedir=$(pkg-config --variable=pcfiledir "$module" 2>/dev/null) || continue
+    case "$filedir" in
+{case}    esac
+done
+
+if [ "$need_static" = 1 ] && [ "$already_static" = 0 ]; then
+    exec pkg-config --static "$@"
+fi
+exec pkg-config "$@"
+"#
+    );
+    let path = dir.join("pkg-config");
+    fs::write(&path, script).with_context(|| format!("写不到 {}", path.display()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+        .with_context(|| format!("改不了 {} 的权限", path.display()))?;
+    Ok(Some(dir))
+}
+
+/// 让产品构建环境优先使用包装脚本：PATH 前置 + 显式 `PKG_CONFIG`。
+fn prepend_pkgconfig(env: &mut BTreeMap<String, String>, dir: &Path) {
+    let dir = dir.display().to_string();
+    let path = env.get("PATH").cloned().unwrap_or_default();
+    let value = if path.is_empty() {
+        dir.clone()
+    } else {
+        format!("{dir}:{path}")
+    };
+    env.insert("PATH".to_owned(), value);
+    env.insert("PKG_CONFIG".to_owned(), format!("{dir}/pkg-config"));
+}
+
 fn build_env(
     tree: &str,
     runtime_lib_dir: &str,
@@ -1667,6 +1767,7 @@ mod tests {
             configure: vec![],
             configure_options: Default::default(),
             build: None,
+            dep_build_type: String::new(),
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),
@@ -1684,6 +1785,9 @@ mod tests {
                 script: "./configure".into(),
                 configure: configure.iter().map(|s| s.to_string()).collect(),
                 make: vec!["make".into(), "make install".into()],
+                shared: None,
+                static_: None,
+                both: false,
             },
         ))
     }

@@ -24,8 +24,16 @@ def target(ctx):
                 "--zlib-compat",
                 "--prefix={prefix}",
             ],
+            # 默认同时编静态和共享库；--static 关掉共享库。
+            shared = {
+                "on": [],
+                "off": ["--static"],
+                "artifacts": ["lib/libz.so"],
+            },
+            static = {"on": [], "artifacts": ["lib/libz.a"]},
+            both = True,
         ),
-        artifacts = ["lib/libz.so"],
+        artifacts = [],
         desc = "zlib-ng 的 zlib 兼容构建，供 libpng/freetype 使用",
     )
 

@@ -251,7 +251,7 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "product": "php",
   "series": "8.5",
   "sections": { "sapi": { "cli": {}, "fpm": {} } },
@@ -268,6 +268,10 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 - `state.sections` 保存实际段选择；为空时沿用 bundle 的 `[段名] default`。
 - `state.thread_safety` 保存线程模型；为空时沿用 bundle 的 `[thread_safety] default`。
 - `state.inputs` 保存产品输入的实际路径（目前只有 FrankenPHP 的 `php_path`）。
+- `state.deps.<槽>.build_type` 保存依赖实际构建的库形态（shared / static /
+  static+shared）；`state.default_static` 保存上次构建设定的静态意向，只影响后续增量
+  构建和 `add` 的默认挂载方式，不进方案指纹。全局默认形态写在 bundle 的
+  `dep_build_type`。
 - 版本线记录在 state，补丁号记录实际装过的版本。
 - 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](../manual/USER.md)；
   state 是版本来源，不新增 lock 文件。
@@ -413,7 +417,7 @@ bundle、domain、solver、architecture 分节指向详细文档；全局文档�
 | [SOLVER-SCOPE.md](SOLVER-SCOPE.md) | 激活集合与四阶段职责：约束只来自已选组件、加载期校验范围、闭包缺绑定报错 |
 | [CATALOG-MODEL.md](CATALOG-MODEL.md) | catalog 文件、两类使用者、用户侧主线补丁检查、交互与写回 |
 | [CATALOG-UPDATE.md](CATALOG-UPDATE.md) | 上游版本查询、每组件 upstream star 脚本、catalog 写回与备份、sha256 获取 |
-| [PROVIDER.md](PROVIDER.md) | 依赖提供者：源码段 / 具体包 / 依赖槽、`PROVIDES`、state v4、scheme / lock、补丁检查 |
+| [PROVIDER.md](PROVIDER.md) | 依赖提供者：源码段 / 具体包 / 依赖槽、`PROVIDES`、state v5、scheme / lock、补丁检查 |
 | [FEATURES.md](FEATURES.md) | 上游开关盘点、feature 取舍、默认值判据、`audit` |
 | [ADD-RECIPE.md](ADD-RECIPE.md) | 新增产品 / 组件 / 版本线、catalog 地址判定 |
 | [PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md) | PHP 8.6.0 的扩展支持状态与设计理由 |

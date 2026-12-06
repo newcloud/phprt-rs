@@ -64,6 +64,9 @@ pub struct Node {
     pub name: String,
     pub version: String,
     pub line: String,
+    /// dep 的库形态：shared / static；其他节点为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub build_type: String,
     /// dep 的具体包；普通节点为空。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub package: String,
@@ -308,7 +311,11 @@ pub fn build(
             _ => build_dir.clone(),
         };
         let mut steps = Vec::new();
-        let mut artifacts = t.artifacts.clone();
+        let mut artifacts = if t.kind == Kind::Dep {
+            t.dep_artifacts()
+        } else {
+            t.artifacts.clone()
+        };
         let mut ini = String::new();
         let mut ini_dir = String::new();
         let mut ini_lines = t.ini_lines.clone();
@@ -410,6 +417,7 @@ pub fn build(
             name: t.name.clone(),
             version: t.version.clone(),
             line: t.line.clone(),
+            build_type: t.dep_build_type.clone(),
             package: if t.kind == Kind::Dep && t.package != t.name {
                 t.package.clone()
             } else {
@@ -981,6 +989,9 @@ pub fn to_text(sim: &Sim) -> String {
         if !n.line.is_empty() {
             out.push_str(&format!("  line       {}\n", n.line));
         }
+        if !n.build_type.is_empty() {
+            out.push_str(&format!("  build      {}\n", n.build_type));
+        }
         if !n.needs.is_empty() {
             out.push_str(&format!("  needs      {}\n", n.needs.join(", ")));
         }
@@ -1211,6 +1222,9 @@ mod tests {
                 script: "./configure".into(),
                 configure: configure.iter().map(|s| s.to_string()).collect(),
                 make: vec!["make".into(), "make install".into()],
+                shared: None,
+                static_: None,
+                both: false,
             },
         ))
     }
@@ -1276,6 +1290,7 @@ mod tests {
             configure: vec![],
             configure_options: Default::default(),
             build: None,
+            dep_build_type: String::new(),
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),

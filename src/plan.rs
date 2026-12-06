@@ -460,6 +460,7 @@ mod tests {
             configure: vec![],
             configure_options: Default::default(),
             build: None,
+            dep_build_type: String::new(),
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),

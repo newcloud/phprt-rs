@@ -19,6 +19,24 @@ pub enum BuildFlow {
     Script(ScriptFlow),
 }
 
+/// 一种库形态的声明：选择它时追加的参数和产出的产物。
+///
+/// `on` 是选中该形态时追加的参数，`off` 是选中另一种形态时追加的参数。
+/// 参数按上游真实选项填写，phprt 不自动生成。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildType {
+    /// 选中该形态时追加的 configure 参数。
+    #[serde(default)]
+    pub on: Vec<String>,
+    /// 选中另一种形态时追加的 configure 参数（如 `--disable-shared`）。
+    #[serde(default)]
+    pub off: Vec<String>,
+    /// 该形态的产物（相对安装前缀）。
+    #[serde(default)]
+    pub artifacts: Vec<String>,
+}
+
 /// 标准 configure 脚本项目。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +50,15 @@ pub struct AutoconfFlow {
     /// configure 之后需要执行的命令。
     #[serde(default)]
     pub make: Vec<String>,
+    /// shared 库形态声明；没写表示不支持按 shared 选择。
+    #[serde(default)]
+    pub shared: Option<BuildType>,
+    /// static 库形态声明；没写表示不支持按 static 选择。
+    #[serde(default, rename = "static")]
+    pub static_: Option<BuildType>,
+    /// 是否支持一次构建同时产出 shared 和 static。
+    #[serde(default)]
+    pub both: bool,
 }
 
 /// CMake 项目：源码目录外单独建构建目录。
@@ -44,6 +71,15 @@ pub struct CmakeFlow {
     /// 额外的 CMake 配置参数。
     #[serde(default)]
     pub configure: Vec<String>,
+    /// shared 库形态声明；没写表示不支持按 shared 选择。
+    #[serde(default)]
+    pub shared: Option<BuildType>,
+    /// static 库形态声明；没写表示不支持按 static 选择。
+    #[serde(default, rename = "static")]
+    pub static_: Option<BuildType>,
+    /// 是否支持一次构建同时产出 shared 和 static。
+    #[serde(default)]
+    pub both: bool,
 }
 
 /// 不符合前两种固定骨架的项目：显式声明全部命令。
@@ -59,6 +95,15 @@ pub struct ScriptFlow {
     /// 清理命令；空列表表示不清理。
     #[serde(default)]
     pub clean: Vec<String>,
+    /// shared 库形态声明；没写表示不支持按 shared 选择。
+    #[serde(default)]
+    pub shared: Option<BuildType>,
+    /// static 库形态声明；没写表示不支持按 static 选择。
+    #[serde(default, rename = "static")]
+    pub static_: Option<BuildType>,
+    /// 是否支持一次构建同时产出 shared 和 static。
+    #[serde(default)]
+    pub both: bool,
 }
 
 fn default_script() -> String {
@@ -94,6 +139,99 @@ impl BuildFlow {
             BuildFlow::Cmake(flow) => &mut flow.configure,
             BuildFlow::Script(flow) => &mut flow.configure,
         }
+    }
+
+    /// 某种库形态的声明；`name` 是 `shared` 或 `static`。
+    pub fn build_type(&self, name: &str) -> Option<&BuildType> {
+        match name {
+            "shared" => match self {
+                BuildFlow::Autoconf(flow) => flow.shared.as_ref(),
+                BuildFlow::Cmake(flow) => flow.shared.as_ref(),
+                BuildFlow::Script(flow) => flow.shared.as_ref(),
+            },
+            "static" => match self {
+                BuildFlow::Autoconf(flow) => flow.static_.as_ref(),
+                BuildFlow::Cmake(flow) => flow.static_.as_ref(),
+                BuildFlow::Script(flow) => flow.static_.as_ref(),
+            },
+            _ => None,
+        }
+    }
+
+    /// 该形态的产物；没声明时为空。`static+shared` 取两种形态的并集。
+    pub fn build_type_artifacts(&self, name: &str) -> &[String] {
+        self.build_type(name)
+            .map(|kind| kind.artifacts.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// 选中形态的产物列表，展开 `static+shared` 的并集。
+    pub fn artifacts_for(&self, name: &str) -> Vec<String> {
+        if name == "static+shared" {
+            let mut out = self.build_type_artifacts("shared").to_vec();
+            out.extend(self.build_type_artifacts("static").iter().cloned());
+            out
+        } else {
+            self.build_type_artifacts(name).to_vec()
+        }
+    }
+
+    /// 是否声明了同时产出两种库。
+    pub fn declares_both(&self) -> bool {
+        match self {
+            BuildFlow::Autoconf(flow) => flow.both,
+            BuildFlow::Cmake(flow) => flow.both,
+            BuildFlow::Script(flow) => flow.both,
+        }
+    }
+
+    /// 是否声明了同时产出两种库，且 shared / static 都写了。
+    pub fn can_build_both(&self) -> bool {
+        self.declares_both()
+            && self.build_type("shared").is_some()
+            && self.build_type("static").is_some()
+    }
+
+    /// 把选中的形态物化进 configure。
+    ///
+    /// - shared：`shared.on + static.off`
+    /// - static：`static.on + shared.off`
+    /// - static+shared：`shared.on + static.on`，不追加任何 off
+    ///
+    /// 只追加、不删除 recipe 的基础参数；基础参数只放两种形态共用的选项。
+    pub fn apply_build_type(&mut self, name: &str) -> Result<()> {
+        if name == "static+shared" {
+            if !self.can_build_both() {
+                anyhow::bail!("recipe 没有声明 static+shared 构建方式");
+            }
+            let mut args = self
+                .build_type("shared")
+                .map(|kind| kind.on.clone())
+                .unwrap_or_default();
+            args.extend(
+                self.build_type("static")
+                    .map(|kind| kind.on.clone())
+                    .unwrap_or_default(),
+            );
+            self.configure_mut().extend(args);
+            return Ok(());
+        }
+        if !matches!(name, "shared" | "static") {
+            anyhow::bail!("未知的构建方式 {name}，只能是 shared、static 或 static+shared");
+        }
+        let own = self
+            .build_type(name)
+            .ok_or_else(|| anyhow::anyhow!("recipe 没有声明 {name} 构建方式"))?
+            .on
+            .clone();
+        let other = if name == "shared" { "static" } else { "shared" };
+        let other_off = self
+            .build_type(other)
+            .map(|kind| kind.off.clone())
+            .unwrap_or_default();
+        self.configure_mut().extend(own);
+        self.configure_mut().extend(other_off);
+        Ok(())
     }
 }
 
@@ -222,4 +360,101 @@ fn expand_all(args: &[String], ctx: &Ctx<'_>, reg: &Registry) -> Result<Vec<Stri
     args.iter()
         .map(|arg| render::expand(arg, ctx, reg))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed() -> BuildFlow {
+        BuildFlow::Autoconf(AutoconfFlow {
+            script: "./configure".to_owned(),
+            configure: vec!["--prefix={prefix}".to_owned()],
+            make: vec![],
+            shared: Some(BuildType {
+                on: vec![],
+                off: vec!["--disable-shared".to_owned()],
+                artifacts: vec!["lib/libdemo.so".to_owned()],
+            }),
+            static_: Some(BuildType {
+                on: vec!["--enable-static".to_owned()],
+                off: vec!["--disable-static".to_owned()],
+                artifacts: vec!["lib/libdemo.a".to_owned()],
+            }),
+            both: false,
+        })
+    }
+
+    #[test]
+    fn shared_appends_the_other_types_off_args() {
+        let mut flow = typed();
+        flow.apply_build_type("shared").unwrap();
+        assert_eq!(
+            flow.configure(),
+            &[
+                "--prefix={prefix}".to_owned(),
+                "--disable-static".to_owned()
+            ]
+        );
+        assert_eq!(flow.build_type_artifacts("shared"), ["lib/libdemo.so"]);
+    }
+
+    #[test]
+    fn static_appends_on_args_and_shared_off_args() {
+        let mut flow = typed();
+        flow.apply_build_type("static").unwrap();
+        assert_eq!(
+            flow.configure(),
+            &[
+                "--prefix={prefix}".to_owned(),
+                "--enable-static".to_owned(),
+                "--disable-shared".to_owned(),
+            ]
+        );
+        assert_eq!(flow.build_type_artifacts("static"), ["lib/libdemo.a"]);
+    }
+
+    #[test]
+    fn an_undeclared_type_is_an_error() {
+        let mut flow = typed();
+        let err = flow.apply_build_type("both").unwrap_err().to_string();
+        assert!(err.contains("未知的构建方式"), "{err}");
+
+        let mut flow = BuildFlow::Script(ScriptFlow {
+            configure: vec![],
+            make: vec![],
+            clean: vec![],
+            shared: None,
+            static_: None,
+            both: false,
+        });
+        let err = flow.apply_build_type("static").unwrap_err().to_string();
+        assert!(err.contains("没有声明 static"), "{err}");
+    }
+    #[test]
+    fn both_appends_each_types_on_without_off_args() {
+        let mut flow = typed();
+        if let BuildFlow::Autoconf(f) = &mut flow {
+            f.both = true;
+        }
+        flow.apply_build_type("static+shared").unwrap();
+        assert_eq!(
+            flow.configure(),
+            &["--prefix={prefix}".to_owned(), "--enable-static".to_owned(),]
+        );
+        assert_eq!(
+            flow.artifacts_for("static+shared"),
+            ["lib/libdemo.so".to_owned(), "lib/libdemo.a".to_owned()]
+        );
+    }
+
+    #[test]
+    fn both_requires_the_capability_flag() {
+        let mut flow = typed();
+        let err = flow
+            .apply_build_type("static+shared")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("没有声明 static+shared"), "{err}");
+    }
 }

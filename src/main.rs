@@ -874,6 +874,16 @@ fn run_body(
     let layers = BundleLayers::load(recipes, &product_name, &series, &metas, &platform)?;
     let bundle = layers.effective(&platform)?;
     bundle.check_product(&product_name)?;
+    // 静态意向：命令行 > 全局 dep_build_type > state 记录的上次意向。
+    // state 参与是为了 add / remove 等增量命令不把上次的静态构建悄悄翻回动态。
+    let static_intent =
+        requested_static(&cli.cmd) || bundle.dep_build_type_is_static() || project.default_static;
+    // dep 的构建偏好：--static（或 state 记住的静态意向）优先，否则用全局 dep_build_type。
+    let dep_preference = if static_intent {
+        "static".to_owned()
+    } else {
+        bundle.dep_build_type_or_shared().to_owned()
+    };
     // 产品 defaults 存在时，按全部已发现系列逐个合并并校验（§10）。
     validate_product_defaults(recipes, &product_name, &metas, &catalog, &platform)?;
 
@@ -1037,6 +1047,7 @@ fn run_body(
         &ctx,
         &platform,
     )?;
+    reg.apply_dep_build_type(&dep_preference)?;
 
     // 产品输入（目前是 FrankenPHP 的 --php-path）：CLI > state；
     // 必填、路径和产品专属校验都在这里完成。
@@ -1127,6 +1138,9 @@ fn run_body(
         Some(list) => recipe::parse_scheme(&reg, list)?,
         None => Selection::parse(&reg, &components.component)?,
     };
+    if static_intent {
+        expand_static_modes(&reg, &mut cli_sel, &selected)?;
+    }
     let mut product_id = reg.product_any()?.id();
 
     // 第二遍：算出当前方案真正会用到的节点，再和 state 求交生成 EffectivePins。
@@ -1179,11 +1193,15 @@ fn run_body(
                 &ctx,
                 &platform,
             )?;
+            reg.apply_dep_build_type(&dep_preference)?;
             preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
             cli_sel = match &scheme_list {
                 Some(list) => recipe::parse_scheme(&reg, list)?,
                 None => Selection::parse(&reg, &components.component)?,
             };
+            if static_intent {
+                expand_static_modes(&reg, &mut cli_sel, &selected)?;
+            }
             product_id = reg.product_any()?.id();
             project.validate(&reg)?;
             sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
@@ -1396,7 +1414,7 @@ fn run_body(
             let download = download.expect("install/update 一定有下载参数");
             let mut scheme_bindings = project.bindings.clone();
             scheme_bindings.extend(pin_lines(&cli_pins));
-            let scheme = marker::Scheme::new(
+            let mut scheme = marker::Scheme::new(
                 &product_name,
                 &series,
                 &sel,
@@ -1407,6 +1425,10 @@ fn run_body(
                 &resolved_inputs,
                 &is_dep_kind(&metas),
             );
+            // 静态意向不进方案指纹，但导出的重建命令要能复现它。
+            if static_intent {
+                scheme.command.push_str(" --static");
+            }
 
             // 现场判定放在下载之前：拒绝或判定无需安装时不碰网络、不写文件。
             // `--downloads` 只取源码，不算安装，所以不判定。
@@ -1559,6 +1581,7 @@ fn run_body(
             project.set_deps(&prepared.order, &features);
             project.set_tools(&prepared.tools);
             project.set_installed_all();
+            project.default_static = static_intent;
             project.save(&state_file)?;
             println!();
             println!("已写入 {}", state_file.display());
@@ -1624,6 +1647,7 @@ fn run_body(
                     &exact,
                     &is_dep,
                 );
+                let command = with_static_intent(command, static_intent);
                 print!("{}", buildenv::scheme_text(&project, command));
             } else {
                 let command = marker::scheme_command(
@@ -1637,6 +1661,7 @@ fn run_body(
                     &project.inputs,
                     &is_dep_kind(&metas),
                 );
+                let command = with_static_intent(command, static_intent);
                 print!("{}", buildenv::scheme_text(&project, command));
             }
         }
@@ -1709,7 +1734,8 @@ fn run_body(
                 .per_component
                 .get(&name)
                 .and_then(|spec| spec.mode.as_deref());
-            let mode = manage::mode_for_add(&reg, &product, &series, &component, explicit)?;
+            let mode =
+                manage::mode_for_add(&reg, &product, &series, &component, explicit, static_intent)?;
 
             let tree_version = project.installed_version.clone();
             let tree = marker::tree_path(&cli.root, &product_name, &tree_version);
@@ -2556,6 +2582,45 @@ fn lock_requested(cmd: &Cmd) -> bool {
     }
 }
 
+/// 本次命令是否显式要求静态构建（`--static`）。
+fn requested_static(cmd: &Cmd) -> bool {
+    match cmd {
+        Cmd::Plan { components, .. }
+        | Cmd::Install { components, .. }
+        | Cmd::Update { components, .. } => components.static_,
+        _ => false,
+    }
+}
+
+/// 导出的重建命令带上静态意向；`--static` 是 CLI 参数，必须出现在命令里。
+fn with_static_intent(command: String, static_intent: bool) -> String {
+    if static_intent {
+        format!("{command} --static")
+    } else {
+        command
+    }
+}
+
+/// `--static` 展开成逐组件的挂载方式：能 fold 的组件才设成 static。
+///
+/// 显式写了 `mode:` 的保持用户选择；CLI 覆盖在展开之后按原优先级生效。
+fn expand_static_modes(reg: &Registry, sel: &mut Selection, names: &[String]) -> Result<()> {
+    for name in names {
+        let component = reg.component(name)?;
+        if !component.modes.iter().any(|mode| mode == "static") {
+            continue;
+        }
+        if reg.product_mode(component, "static")?.strategy_kind()? != Strategy::Fold {
+            continue;
+        }
+        let spec = sel.per_component.entry(name.clone()).or_default();
+        if spec.mode.is_none() {
+            spec.mode = Some("static".to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// 需要走 resolver 的命令才生成 EffectivePins；list / scheme / audit 不参与解析。
 /// 命令行显式给出的产品输入：输入名 -> 值。
 ///
@@ -3312,6 +3377,7 @@ mod tests {
                 line: "3.5".to_owned(),
                 version: "3.5.9".to_owned(),
                 features: Vec::new(),
+                build_type: String::new(),
             },
         );
 
@@ -3478,6 +3544,7 @@ mod tests {
                 line: "2.3".to_owned(),
                 version: "2.3.2".to_owned(),
                 features: Vec::new(),
+                build_type: String::new(),
             },
         );
         project.components.insert(

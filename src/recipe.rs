@@ -893,6 +893,10 @@ pub struct Target {
     /// 构建方式；Dep / Tool（非预编译）/ Product 必须声明。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<crate::flow::BuildFlow>,
+    /// dep 本次解析出的库形态（`shared` / `static`）；由选型注入，recipe 不写。
+    /// 空表示该 dep 没有声明 shared / static 能力。进构建参数指纹。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dep_build_type: String,
     #[serde(default)]
     pub artifacts: Vec<String>,
     #[serde(default)]
@@ -945,6 +949,17 @@ impl Target {
             Some(flow) => flow.configure_mut(),
             None => &mut self.configure,
         }
+    }
+
+    /// 基础产物 + 本次库形态的产物（去重）。
+    pub fn dep_artifacts(&self) -> Vec<String> {
+        let mut out = self.artifacts.clone();
+        if let Some(flow) = &self.build {
+            out.extend(flow.artifacts_for(&self.dep_build_type));
+        }
+        let mut seen = BTreeSet::new();
+        out.retain(|item| seen.insert(item.clone()));
+        out
     }
 
     /// 检查 recipe 顶层 `PLATFORM`；不命中时用统一模板报错。
@@ -1441,6 +1456,53 @@ impl Target {
                 }
             }
             crate::flow::BuildFlow::Script(_) => {}
+        }
+        self.validate_build_types(flow, at)?;
+        Ok(())
+    }
+
+    /// shared / static 声明只用于 dep；参数和产物不能为空。
+    fn validate_build_types(
+        &self,
+        flow: &crate::flow::BuildFlow,
+        at: &std::path::Display<'_>,
+    ) -> Result<()> {
+        if flow.declares_both() {
+            if self.kind != Kind::Dep {
+                bail!(
+                    "{at}: {}:{} 不允许声明 both；同时产出两种库只用于 dep",
+                    self.kind.as_str(),
+                    self.name
+                );
+            }
+            if flow.build_type("shared").is_none() || flow.build_type("static").is_none() {
+                bail!(
+                    "{at}: dep:{} 声明了 both，但缺少 shared 或 static 声明",
+                    self.name
+                );
+            }
+        }
+        for name in ["shared", "static"] {
+            let Some(kind) = flow.build_type(name) else {
+                continue;
+            };
+            if self.kind != Kind::Dep {
+                bail!(
+                    "{at}: {}:{} 不允许声明 build.{name}；库形态只用于 dep",
+                    self.kind.as_str(),
+                    self.name
+                );
+            }
+            if kind.artifacts.is_empty() {
+                bail!("{at}: dep:{} 的 build.{name} 没有声明 artifacts", self.name);
+            }
+            for (field, args) in [("on", &kind.on), ("off", &kind.off)] {
+                for arg in args {
+                    if arg.trim().is_empty() {
+                        bail!("{at}: dep:{} 的 build.{name}.{field} 里有空参数", self.name);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -2162,6 +2224,50 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Option<&Target> {
         self.targets.get(id)
+    }
+
+    /// 按全局偏好确定每个 dep 的库形态，并物化进 `build.configure`。
+    ///
+    /// 偏好是 `shared` / `static` / `static+shared`。声明了对应能力的按偏好选；
+    /// 只声明一种就用它；`static+shared` 需要 recipe 显式声明 `both`，否则退回
+    /// shared（只声明 static 时退回 static），不报错。
+    pub fn apply_dep_build_type(&mut self, preference: &str) -> Result<()> {
+        if !matches!(preference, "shared" | "static" | "static+shared") {
+            bail!("未知的依赖库构建方式 {preference}，只能是 shared、static 或 static+shared");
+        }
+        for target in self.targets.values_mut() {
+            if target.kind != Kind::Dep || !target.dep_build_type.is_empty() {
+                continue;
+            }
+            let Some(flow) = target.build.as_mut() else {
+                continue;
+            };
+            let has_shared = flow.build_type("shared").is_some();
+            let has_static = flow.build_type("static").is_some();
+            let has_both = flow.can_build_both();
+            let selected = match preference {
+                "shared" => match (has_shared, has_static) {
+                    (true, _) => "shared",
+                    (false, true) => "static",
+                    (false, false) => continue,
+                },
+                "static" => match (has_shared, has_static) {
+                    (_, true) => "static",
+                    (true, false) => "shared",
+                    (false, false) => continue,
+                },
+                _ => match (has_both, has_shared, has_static) {
+                    (true, _, _) => "static+shared",
+                    (false, true, _) => "shared",
+                    (false, false, true) => "static",
+                    (false, false, false) => continue,
+                },
+            };
+            flow.apply_build_type(selected)
+                .with_context(|| format!("{} 无法按 {selected} 构建", target.id()))?;
+            target.dep_build_type = selected.to_owned();
+        }
+        Ok(())
     }
 
     /// 激活节点引用了没有绑定的依赖时，给 `--dep` 提示。
@@ -4755,6 +4861,9 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                     script: "./configure".to_owned(),
                     configure: vec!["--prefix={tree}".to_owned()],
                     make: vec![],
+                    shared: None,
+                    static_: None,
+                    both: false,
                 },
             )),
             ..Target::default()
@@ -4818,6 +4927,9 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                     script: "./configure".to_owned(),
                     configure: vec!["--prefix={tree}".to_owned()],
                     make: vec!["make".to_owned(), "make install".to_owned()],
+                    shared: None,
+                    static_: None,
+                    both: false,
                 },
             )),
             ..Target::default()
@@ -4953,6 +5065,9 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                     script: "./configure".to_owned(),
                     configure: vec![],
                     make: vec![],
+                    shared: None,
+                    static_: None,
+                    both: false,
                 },
             )),
             features: BTreeMap::from([(
@@ -5351,5 +5466,90 @@ TARGET = target
             reason.contains("features.simd.requires.platform"),
             "{reason}"
         );
+    }
+}
+
+#[cfg(test)]
+mod build_type_tests {
+    use super::*;
+    use crate::flow::{AutoconfFlow, BuildFlow, BuildType};
+
+    fn dep(name: &str, shared: bool, static_: bool, both: bool) -> Target {
+        let kind = |on: &[&str], artifacts: &[&str]| {
+            Some(BuildType {
+                on: on.iter().map(|arg| (*arg).to_owned()).collect(),
+                off: vec![],
+                artifacts: artifacts.iter().map(|arg| (*arg).to_owned()).collect(),
+            })
+        };
+        Target {
+            kind: Kind::Dep,
+            name: name.to_owned(),
+            version: "1".to_owned(),
+            url: format!("https://example.com/{name}.tar.gz"),
+            build: Some(BuildFlow::Autoconf(AutoconfFlow {
+                script: "./configure".to_owned(),
+                configure: vec!["--prefix={prefix}".to_owned()],
+                make: vec![],
+                shared: if shared {
+                    kind(&[], &["lib/libdemo.so"])
+                } else {
+                    None
+                },
+                static_: if static_ {
+                    kind(&["--enable-static"], &["lib/libdemo.a"])
+                } else {
+                    None
+                },
+                both,
+            })),
+            ..Target::default()
+        }
+    }
+
+    #[test]
+    fn soft_preference_falls_back_to_the_declared_type() {
+        let mut reg = Registry::from_targets([
+            dep("both", true, true, false),
+            dep("only-shared", true, false, false),
+        ])
+        .unwrap();
+        reg.apply_dep_build_type("static").unwrap();
+        assert_eq!(reg.get("dep:both").unwrap().dep_build_type, "static");
+        // 只声明 shared 的依赖在 static 意向下退回 shared，不报错。
+        assert_eq!(reg.get("dep:only-shared").unwrap().dep_build_type, "shared");
+        let both = reg.get("dep:both").unwrap();
+        assert!(
+            both.declared_configure()
+                .contains(&"--enable-static".to_owned())
+        );
+        assert_eq!(both.dep_artifacts(), ["lib/libdemo.a"]);
+    }
+
+    #[test]
+    fn applying_twice_does_not_duplicate_configure_args() {
+        let mut reg = Registry::from_targets([dep("both", true, true, false)]).unwrap();
+        reg.apply_dep_build_type("shared").unwrap();
+        reg.apply_dep_build_type("static").unwrap();
+        let target = reg.get("dep:both").unwrap();
+        assert_eq!(target.dep_build_type, "shared");
+        assert_eq!(
+            target.declared_configure(),
+            &["--prefix={prefix}".to_owned()]
+        );
+    }
+    #[test]
+    fn static_shared_preference_uses_the_both_capability() {
+        let mut reg = Registry::from_targets([
+            dep("both", true, true, true),
+            dep("no-both", true, true, false),
+        ])
+        .unwrap();
+        reg.apply_dep_build_type("static+shared").unwrap();
+        let both = reg.get("dep:both").unwrap();
+        assert_eq!(both.dep_build_type, "static+shared");
+        assert_eq!(both.dep_artifacts(), ["lib/libdemo.so", "lib/libdemo.a"]);
+        // 没声明 both 的依赖退回 shared，不报错。
+        assert_eq!(reg.get("dep:no-both").unwrap().dep_build_type, "shared");
     }
 }

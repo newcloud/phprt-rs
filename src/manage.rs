@@ -16,18 +16,28 @@ use crate::marker::{self, ComponentFacts, InstalledTree};
 use crate::recipe::{BackupPolicy, Registry, Strategy, Target};
 
 /// add 时的编译方式：显式写了就用；没写时内置组件必须显式选，其他用产品默认。
+///
+/// `default_static` 是 state 记录的上次静态意向：为真时内置组件默认 fold，
+/// 避免 `install --static` 之后 add 又退回动态。
 pub fn mode_for_add(
     reg: &Registry,
     product: &Target,
     series: &str,
     component: &Target,
     explicit: Option<&str>,
+    default_static: bool,
 ) -> Result<String> {
     if let Some(mode) = explicit {
         return Ok(mode.to_owned());
     }
     if component.source != "bundled" {
         return reg.default_mode(component);
+    }
+    if default_static
+        && component.modes.iter().any(|mode| mode == "static")
+        && reg.product_mode(component, "static")?.strategy_kind()? == Strategy::Fold
+    {
+        return Ok("static".to_owned());
     }
     let mut lines = vec![format!(
         "{} 是内置组件，add 时必须显式选择编译方式：",
@@ -482,6 +492,7 @@ mod tests {
             configure: vec![],
             configure_options: Default::default(),
             build: None,
+            dep_build_type: String::new(),
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),
@@ -546,11 +557,22 @@ mod tests {
     }
 
     #[test]
+    fn bundled_defaults_to_fold_after_a_static_build() {
+        let product = product();
+        let gd = component("gd", "bundled", &["static", "shared"]);
+        let reg = registry(&product, &gd);
+        assert_eq!(
+            mode_for_add(&reg, &product, "8.5", &gd, None, true).unwrap(),
+            "static"
+        );
+    }
+
+    #[test]
     fn bundled_without_mode_lists_both_modes() {
         let product = product();
         let gd = component("gd", "bundled", &["static", "shared"]);
         let reg = registry(&product, &gd);
-        let err = mode_for_add(&reg, &product, "8.5", &gd, None)
+        let err = mode_for_add(&reg, &product, "8.5", &gd, None, false)
             .unwrap_err()
             .to_string();
         assert!(err.contains("必须显式选择编译方式"), "{err}");
@@ -565,11 +587,11 @@ mod tests {
         let swoole = component("swoole", "external", &["shared"]);
         let reg = registry(&product, &swoole);
         assert_eq!(
-            mode_for_add(&reg, &product, "8.5", &swoole, None).unwrap(),
+            mode_for_add(&reg, &product, "8.5", &swoole, None, false).unwrap(),
             "shared"
         );
         assert_eq!(
-            mode_for_add(&reg, &product, "8.5", &swoole, Some("shared")).unwrap(),
+            mode_for_add(&reg, &product, "8.5", &swoole, Some("shared"), false).unwrap(),
             "shared"
         );
     }

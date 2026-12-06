@@ -10,10 +10,20 @@ def target(ctx):
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
-                "--disable-static",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libsodium.so"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libsodium.a"],
+            },
+            both = True,
         ),
-        artifacts = ["lib/libsodium.so"],
+        artifacts = [],
         desc = "libsodium 库，供 PHP sodium 扩展链接",
     )
 

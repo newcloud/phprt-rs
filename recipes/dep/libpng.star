@@ -10,10 +10,20 @@ def target(ctx):
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
-                "--disable-static",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libpng16.so"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libpng16.a"],
+            },
+            both = True,
         ),
-        artifacts = ["lib/libpng16.so"],
+        artifacts = [],
         desc = "libpng 库，PHP 8.5 gd 的 PNG 支持必需",
     )
 

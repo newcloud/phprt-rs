@@ -73,6 +73,9 @@ PHP configure 里有些选项不属于 sapi，也没有必要单独抽象。例�
 ```
 
 - `--enable-embed` 属于 sapi，用 `--sapi cli,embed` 表达。
+- `--static` 是依赖库和组件的构建意向，不改变 sapi：它不会追加 `--enable-embed`，
+  也不产出 `lib/libphp.a`。需要静态 embed 库时，在对应系列 recipe 的 sapi 声明里
+  写该版本上游的真实参数和 `lib/libphp.a`。
 - `--enable-zts` 属于线程模型，用 `--thread-safety zts` 表达。
 - `--disable-zend-signals`、`--enable-zend-max-execution-timers` 没有专用参数，
   用 `--configure` 传给 configure。这两项在当前 PHP 8.6.0 源码上不能同时开启，

@@ -21,14 +21,24 @@ def target(ctx):
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
-                "--disable-static",
                 "--without-zlib",
                 "--without-icu",
                 "--without-readline",
                 "--without-python",
             ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": artifacts,
+            },
+            static = {
+                "on": ["--enable-static"],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libxml2.a"],
+            },
+            both = True,
         ),
-        artifacts = artifacts,
+        artifacts = [],
         desc = "libxml2 库，供 PHP libxml 扩展链接",
     )
 

@@ -113,11 +113,11 @@ provider 包名本身不是槽。没有同名包的 provider-only 槽也进入�
 
 补丁数组挂在源码段上：`@2.3` 取这条线的最大补丁，`@2.3.3` 精确取，缺失就报错。
 
-## 5. state（v4）
+## 5. state（v5）
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "bindings": {
     "zlib": { "package": "zlib-ng-compat", "line": "2.3" }
   },
@@ -131,10 +131,13 @@ provider 包名本身不是槽。没有同名包的 provider-only 槽也进入�
 - state 不记源码段：它由 recipe 的 `CATALOG` 决定；
 - `bindings` 只记用户显式选择；包名和槽名相同时省略 `package`；
 - `components[].line` 是逻辑线（provider 填槽时是 `1.3`，不是 `2.3`）；
-- `--lock` 用 `deps` 的 `package` / `line` / `version` 精确查找。
+- `--lock` 用 `deps` 的 `package` / `line` / `version` 精确查找；
+  `deps.<槽>.build_type` 记录实际库形态（shared / static）。
+- `state.default_static` 记录静态意向，不进方案指纹。
 
-v3 state 读取时自动迁移：`line` 里的 `zlib-ng-compat@2.3` 拆成
-`package: zlib-ng-compat, line: 2.3`，`bindings` 的字符串改成对象。写回就是 v4。
+v3 / v4 state 读取时自动迁移：v3 把 `line` 里的 `zlib-ng-compat@2.3` 拆成
+`package: zlib-ng-compat, line: 2.3`，`bindings` 的字符串改成对象；v4 升到 v5，
+新增字段按空 / false 兼容。写回就是当前 schema。
 包名不变，已发布项目加载后方案、前缀和构建签名都保持一致。
 
 仍然兼容旧 v4：`deps.jpeg.package` 为 `jpeg` 或空时改成 `libjpeg-turbo`；

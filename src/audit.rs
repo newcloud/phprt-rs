@@ -377,13 +377,25 @@ fn dispose(target: &Target, name: &str) -> Disposal {
     Disposal::Missing
 }
 
-/// recipe 里写死的 configure 参数。
+/// recipe 里写死的 configure 参数，含 shared / static 形态的 on / off。
 fn declared(target: &Target) -> BTreeSet<String> {
-    target
+    let mut out: BTreeSet<String> = target
         .declared_configure()
         .iter()
         .filter_map(|flag| option_name(flag))
-        .collect()
+        .collect();
+    if let Some(flow) = &target.build {
+        for name in ["shared", "static"] {
+            if let Some(kind) = flow.build_type(name) {
+                for flag in kind.on.iter().chain(kind.off.iter()) {
+                    if let Some(name) = option_name(flag) {
+                        out.insert(name);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn feature_using(target: &Target, name: &str) -> Option<String> {
@@ -611,6 +623,7 @@ mod tests {
             configure: vec![],
             configure_options: Default::default(),
             build: None,
+            dep_build_type: String::new(),
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),

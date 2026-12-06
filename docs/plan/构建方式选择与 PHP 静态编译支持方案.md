@@ -7,370 +7,316 @@
 当前 phprt 已经把构建流程声明为 Autoconf、CMake、Script 三种 Build Flow。
 
 但目前 `artifacts` 是 Target 级别的固定列表，没有表达不同构建方式对应不同产物的能力。
+例如 OpenSSL：动态库构建产 `libssl.so` / `libcrypto.so`，静态库构建产 `libssl.a` /
+`libcrypto.a`，两者是不同产物。
 
-例如 OpenSSL：
-
-- 动态库构建产生 `libssl.so`、`libcrypto.so`。
-- 静态库构建产生 `libssl.a`、`libcrypto.a`。
-
-为了支持 PHP 静态编译，需要区分「依赖库的构建方式」和「PHP 产品自身的构建目标」，
-不能把 PHP 依赖静态链接和 PHP 自身生成静态库混为一谈。
+为了支持 PHP 静态编译，必须先把三个含义不同的「static」拆开，否则 state 存什么、
+签名怎么算、CLI 怎么设计都会乱。
 
 ## 二、三个「static」拆开
 
-讨论里出现过三个含义不同的「static」，必须先拆开，否则 state 存什么、签名怎么算都会乱。
-
-| 维度 | 现状 | 回答的问题 |
+| 维度 | 含义 | 现状 |
 | --- | --- | --- |
-| ① 组件挂载方式 | `ComponentState.mode` 已有（`static`=fold 编进本体 / `shared`=standalone 独立 .so） | 扩展编进 php 本体，还是独立 `.so` |
-| ② dep 构建方式 | `DepState` 没有这个字段，本方案新增 | dep 产 `.a` 还是 `.so`（还是 both） |
-| ③ php 链接方式 | 全新，目前不存在 | php 二进制链接某个 dep 时静态链还是动态链 |
+| ① 组件挂载方式 | 扩展 fold 编进 PHP 本体，还是 standalone 独立 `.so` | 已有 `ComponentState.mode`（`static`=fold / `shared`=standalone） |
+| ② dep 构建方式 | 依赖库构建为 `.a` 还是 `.so` | 本方案新增 `DepState.build_type` |
+| ③ php 链接方式 | PHP 二进制链接某个 dep 时静态链还是动态链 | 全新，本方案通过 dep 静态构建 + pkg-config 静态查询实现 |
 
-维度③才是「PHP 静态编译」真正的落点。本方案对它的实现方式是：**让相关 dep 静态构建
-（只产/只装 `.a`），链接层不改**。php 链接 dep 靠 `dep_configure` 传的 `--with-xxx={dep:xxx}`
-前缀，只要 `prefix/lib` 里只有 `libxxx.a`，php 的 configure 脚本生成的 `-lxxx` 自然命中
-`.a`，不需要在链接层注入 `-Wl,-Bstatic`。
+要点：
 
-刻意**不**做 `-Bstatic` / `-Bdynamic` 自动包裹：它影响后面所有 `-l`、配对位置脆弱，
-而且需要 phprt 感知「php 链接了哪些 dep、哪些要静态」，复杂度和出错面远高于「dep 静态构建」。
+- PHP 的 `--enable-xxx` vs `--enable-xxx=shared` 是**维度①**（扩展 fold 还是 standalone），
+  phprt 已经用组件 `mode` 建模。
+- 依赖库（libcurl、openssl…）产 `.a` 还是 `.so` 是**维度②**，由依赖库自己怎么编决定，
+  和扩展是否 fold 无关。
+- 维度③才是「PHP 静态编译」真正的落点，但它**不通过链接层注入 `-Bstatic` 实现**，
+  而是让相关 dep 静态构建（只产/只装 `.a`）+ pkg-config 静态查询（见第八节）。
 
-## 三、Recipe 声明构建方式
+## 三、Recipe 声明 shared / static 能力
 
-在现有 Autoconf、CMake、Script Build Flow 中增加 `shared` 和 `static` 两种构建方式声明。
-
-不提供隐式默认参数。每个 Build Flow 显式声明项目支持的构建方式及其参数和产物；不同
-项目的参数可能不同，因此不由 phprt 自动猜测。
-
-### 产物分成两层：基础产物 + 按方式的产物
-
-`artifacts` 目前是 Target 级别的固定列表，用于构建后的产物存在性检查，也承载了
-「头文件、pkg-config、bin」这类**不随构建方式变**的产物。这些不能塞进 shared / static，
-否则会丢掉模式无关产物的表达能力。
-
-因此保留 Target 级的 `artifacts` 作为**基础产物**——它就是
-`dep(...)` / `tool_target(...)` / `product(...)` 上现有的 `artifacts` 参数，不搬进
-`build = autoconf(...)` 声明里；shared / static 在 `build` 声明里各自写**按方式的额外
-产物**。最终产物 = 基础产物 ∪ 选中方式的产物。不参与 shared / static 选择的依赖
-（纯静态库、纯 header 依赖、工具）继续用基础 `artifacts`，零迁移负担。
-
-### 1. Autoconf
+在 Autoconf、CMake、Script 三种 Build Flow 中增加 `shared`、`static` 两个可选声明。
+Recipe 只声明能力，不决定用户用哪种；参数必须按上游真实选项填写，phprt 不猜测。
 
 ```python
 build = autoconf(
-    script = "./configure",
-    configure = [
-        "--prefix={prefix}",
-        "--libdir={prefix}/lib",
-    ],
-    make = [
-        "make",
-        "make install",
-    ],
-
-    # 基础产物（如头文件）不在 build 里，写在 dep(...) 的 artifacts 参数上
+    configure = ["--prefix={prefix}"],
+    make = ["make", "make install"],
 
     shared = {
-        "on": ["--enable-shared"],
-        "off": ["--disable-shared"],
-        "artifacts": [
-            "lib/libssl.so",
-            "lib/libcrypto.so",
-        ],
+        "on":  ["--enable-shared"],       # 选 shared 时追加
+        "off": ["--disable-shared"],      # 选 static 时追加（若写了）
+        "artifacts": ["lib/libssl.so", "lib/libcrypto.so"],
     },
-
     static = {
-        "on": ["--enable-static"],
+        "on":  ["--enable-static"],
         "off": ["--disable-static"],
-        "artifacts": [
-            "lib/libssl.a",
-            "lib/libcrypto.a",
-        ],
+        "artifacts": ["lib/libssl.a", "lib/libcrypto.a"],
     },
 )
 ```
 
-`on` 和 `off` 都是 Recipe 主动声明的参数列表。空列表（或没写该字段，二者等价）表示
-「不追加任何参数」；`off` 为空表示该方式不选时不追加关闭参数。
+CMake、Script 同结构。CMake 的 `BUILD_SHARED_LIBS` 是互斥开关，`shared.on` 和
+`static.on` 天然二选一，不能同时注入。
 
-### 2. CMake
+### 参数组合
 
-CMake 同样主动声明：
+- 选 `shared`：追加 `shared.on` + `static.off`（若写了）。
+- 选 `static`：追加 `static.on` + `shared.off`（若写了）。
+- `on` / `off` 为空（或没写，等价）表示「不追加参数」。
 
-```python
-build = cmake(
-    configure = [
-        "-DCMAKE_BUILD_TYPE=Release",
-        "-DCMAKE_INSTALL_LIBDIR=lib",
-    ],
+### 能力声明约束
 
-    shared = {
-        "on": ["-DBUILD_SHARED_LIBS=ON"],
-        "off": ["-DBUILD_SHARED_LIBS=OFF"],
-        "artifacts": ["lib/libfoo.so"],
-    },
+- 声明了 `shared` 才支持 shared；声明了 `static` 才支持 static。
+- 两种都没声明：保持现有 Flow 行为，不由全局偏好接管（纯 header、永远静态库、Tool）。
+- 不允许 phprt 自动生成上游参数。
+- 显式选择未声明的能力时报错（见第四节软偏好与显式选择的区别）。
 
-    static = {
-        "on": ["-DBUILD_SHARED_LIBS=OFF"],
-        "off": ["-DBUILD_SHARED_LIBS=ON"],
-        "artifacts": ["lib/libfoo.a"],
-    },
-)
+### 产物分层
+
+保留 `dep(...)` / `tool_target(...)` / `product(...)` 上的 `Target.artifacts` 作为**基础产物**
+（头文件、pkg-config 文件、bin 等不随方式变的产物），不搬进 `build = autoconf(...)` 声明里。
+
+```text
+最终 artifacts = Target.artifacts ∪ 选中方式的 artifacts（去重）
 ```
 
-注意：`BUILD_SHARED_LIBS` 是**互斥开关**，shared / static 二选一。要同时产两种库的
-CMake 项目通常需要两个独立开关或分两次 configure，这属于第六节的 `shared+static`
-（待定）范畴，第一阶段不涉及。
+不参与 shared / static 选择的依赖继续用基础 `artifacts`，零迁移。
 
-### 3. Script
+## 四、全局 dep_build_type（软偏好）
 
-Script 没有统一的构建系统，完全由 Recipe 声明：
+Recipe 声明的是「能做什么」，用户还需要一个入口表达「这次整体想用哪种」。这两者职责
+不同，`dep_build_type` 就是后者——这是本方案的核心设计之一。
 
-```python
-build = script(
-    configure = [
-        "./configure",
-        "--prefix={prefix}",
-    ],
-    make = [
-        "make",
-        "make install",
-    ],
-    clean = [],
+### 配置位置
 
-    shared = {
-        "on": ["--enable-shared"],
-        "off": ["--disable-shared"],
-        "artifacts": ["lib/libfoo.so"],
-    },
+继续用全局 bundle `recipes/bundles/defaults.toml`，增加顶层键：
 
-    static = {
-        "on": ["--enable-static"],
-        "off": ["--disable-static"],
-        "artifacts": ["lib/libfoo.a"],
-    },
-)
+```toml
+# 依赖库默认构建方式：shared（默认，兼容现有行为）或 static
+dep_build_type = "static"
 ```
 
-Script 的 `on` / `off` 参数用于其 configure 命令。没有 configure 阶段的特殊 Script 流程，
-构建方式参数应由该流程自己的命令声明消费。
+只在全局层实现，不增加产品级 / 系列级同名键。省略时默认 `shared`，保持现有动态库行为。
 
-### 4. 声明约束
+### 偏好语义：软偏好，不是强制
 
-- `shared`、`static` 分别代表两种独立的构建能力。
-- Recipe 只声明项目实际支持的能力；不支持某种方式就不声明该字段。
-- 用户选择了未声明的构建方式，解析阶段必须报错。
-- 不提供 Autoconf、CMake 的隐式参数。
-- 基础 `artifacts` 始终存在；shared / static 的 `artifacts` 是选中后的追加产物。
+`dep_build_type` 是**软偏好**，与 Recipe 能力不一致时退回 Recipe 实际支持的方式，
+不让整个求解失败：
 
-## 四、构建方式的选择权：bundle / CLI / state
+| Recipe 声明 | 全局偏好 | 实际选择 |
+| --- | --- | --- |
+| shared + static | shared | shared |
+| shared + static | static | static |
+| 只有 shared | static | shared（退回） |
+| 只有 static | shared | static |
+| 都没声明 | 任意 | 保持现有行为 |
 
-Recipe 只声明能力，不决定用户使用哪种方式。构建方式由使用层决定，并按
-「结果」和「意向」分开记录。
+Plan 展示中应能看出每个 Dep 最终采用的方式，避免用户误以为所有依赖都按全局偏好构建。
 
-### dep_build_type 的取值
+**软偏好 vs 显式选择**：全局 `dep_build_type` 是软偏好，能力不匹配就退回、不报错；
+而显式逐条选择（未来 CLI 的逐 dep 覆盖）是硬要求，选了未声明的能力要报错。两者分开。
 
-| 取值 | 含义 |
-| --- | --- |
-| `shared` | 动态库（默认） |
-| `static` | 静态库 |
-| `shared+static` | shared 构建时同时产 static 库（**待定**，见第六节） |
+## 五、--static CLI 开关
 
-### bundle：静态默认值（可提交）
+`--static` 是**独立 flag**，不复用 `--dep` / `--component` 语法——用户要的是「一句话把
+PHP 静态编译」，不是逐条拼。
 
-- 组件：`[default_components]` / `[component_presets]` 里写 `mode = "static"`，逐组件。
-  麻烦，但 bundle 是「团队共享的显式默认」，显式就该麻烦。
-- dep：新增 bundle 键 `dep_build_type = "static"`，作为 dep 的全局默认。
+```bash
+phprt install php@8.5 --static
+```
 
-### CLI：一次性意向 + 逐条覆盖
+### 展开语义：能力感知的全局意向
 
-- `--static`：能力感知的全局意向，见第五节。
-- 逐条覆盖（如 `--component 'curl=mode:shared'`）在 `--static` 展开之后生效。
-
-### state：结果与意向分离
-
-- **结果**：`DepState` 增加 `build_type` 字段（实际装成什么），`ComponentState.mode` 已有。
-  供 `--lock` 精确复现，参与构建签名。
-- **意向**：state 顶层增加 `default_static = true` 之类的标记，记录「上次 install 用了
-  `--static`」，只用于后续 `add` / `remove` 的默认 mode。
-
-意向**不是硬约束**：`add php@8.5 ffi` 默认 static，`add php@8.5 ffi=mode:shared` 显式覆盖。
-它和现有 `default_mode` 是同一种东西——「默认值的又一个来源」。意向**不进 scheme 指纹**
-（只影响未来 add 的默认，不描述「已装内容是什么」），否则 `add` 一个新组件就让整个
-scheme 变，触发不必要的重装判断。
-
-## 五、`--static` 的展开语义
-
-`--static` 是一个「能力感知的全局意向」，解析时**展开成逐条选择**，不作为一个 token
-到处传：
+`--static` 解析时展开成逐条选择，不作为一个 token 到处传：
 
 1. 有 `static` 能力的 dep → `build_type = static`（static-only，只产/只装 `.a`）。
-2. 有 fold（static）能力的组件 → `mode = static`（fold 编进本体）。
+2. 有 fold 能力的组件 → `mode = static`（fold 编进本体）。
 3. 没声明 static / fold 能力的，保持现状（动态）。
-4. **不碰 php 自身的 `libphp.a`**：embed SAPI 仍由第八节显式声明决定，`--static` 不触发它。
+4. **不碰 PHP 自身的 `libphp.a`**：embed SAPI 仍由第九节显式声明决定。
 
-展开后逐条覆盖（`--component ...=mode:shared`）再套用，走现有 `default_mode` 优先级，
-不引入新的优先级层。
+展开之后，逐条覆盖（`--component 'curl=mode:shared'`）再套用，走现有 `default_mode`
+优先级，不引入新的优先级层。
 
-## 六、同时产出两种库：`shared+static`（待定）
+`--static` 等价于「把全局 `dep_build_type` 本次设为 static + 把可 fold 组件本次设为
+fold」，是一次性意向，不回写 bundle 文件；但会作为意向记进 state（见第六节）。
 
-`dep_build_type = "shared+static"` 表示「shared 构建时同时产 static 库」。它的配套机制是
-在 `shared` 声明里写 `also_static = True` 表示项目支持这种同时产出。
+## 六、state：结果与意向分离
 
-```python
-shared = {
-    "on": ["--enable-shared"],
-    "off": ["--disable-shared"],
-    "artifacts": ["lib/libssl.so", "lib/libcrypto.so"],
-    "also_static": True,   # 选 shared 时也同时产 static 库（OpenSSL 支持）
-},
-static = {
-    "on": ["--enable-static"],
-    "off": ["--disable-static"],
-    "artifacts": ["lib/libssl.a", "lib/libcrypto.a"],
-},
-```
+### 结果（记「实际装成什么」）
 
-规则：`shared+static` 只对声明了 `also_static` 的项目生效，否则解析阶段报错。
+- `DepState` 增加 `build_type: String`（`shared` / `static`），记录实际构建结果。
+- `ComponentState.mode` 已有，记录组件实际挂载方式。
+- 用途：`--lock` 精确复现、`list --installed` 展示。
 
-**权衡（当前不做决策）：**
+旧 state 没有 `build_type` 时用 serde default 兼容，正常解析时按当前偏好重新确定并回写。
 
-- 砍掉的理由：dep 装在 `.phprt/<产品>-<版本>/deps/` 是**产品私有**的，没有跨产品共享；
-  产品内「同一 dep 同时被 fold 组件和 standalone 组件消费」罕见，且 php 本体静态链
-  某库的符号、standalone .so 又动态链同一库会**符号重复/冲突**；「预先产 both 避免重编」
-  也不成立（build_type 变化本来就必须重编 + 清前缀）。所以它在当前模型下接近鸡肋。
-- 保留的理由：它保留了「用户主动选择 both」的灵活性，是将来**跨产品共享 dep**
-  （同一份 openssl 同时给 php 和 nginx）时的答案。
+### 意向（记「上次用了 --static」）
 
-**结论：本节暂不做砍 / 留的决策。** 第一阶段只实现 `shared` / `static` 两值；`shared+static`
-连同 `also_static` 留在方案里，标注待定，进入第一阶段实现。将来做跨产品共享 dep 时再定。
+state 顶层增加 `default_static`，记录「上次 install 用了 `--static`」。它**不是硬约束**，
+只作为后续 `add` / `remove` 的默认 mode 来源：
 
-## 七、解析阶段：参数、产物与构建签名
+- `add php@8.5 ffi` → 默认 static。
+- `add php@8.5 ffi=mode:shared` → 显式覆盖。
 
-解析阶段（版本线求解在 `src/bind.rs`、依赖边与拓扑在 `src/plan.rs`，即本文里的
-「Resolver」这一职责）根据以下信息确定最终构建结果：
+意向**不进 scheme 指纹**：它只影响未来 add 的默认值，不描述「已装内容是什么」。
+否则 `add` 一个新组件就让整个 scheme 变，触发不必要的重装判断。
 
-1. Recipe 声明的 shared / static 能力。
-2. Bundle、CLI、State 最终选择的 `dep_build_type`。
+为什么需要它：`dep_build_type` 在 bundle 文件里（要提交、团队共享），但 `--static` 是
+CLI 一次性意向，没有任何文件持有它；state 是唯一能记住「这个项目上次用了 --static」的
+地方。没有 `--static` CLI 才不需要这个字段，有就必须要。
 
-例如 OpenSSL 选择 `shared`：configure 参数 `--enable-shared --disable-static`，产物 =
-基础 + `libssl.so`、`libcrypto.so`；选择 `static`：`--disable-shared --enable-static`，
-产物 = 基础 + `libssl.a`、`libcrypto.a`。
+## 七、构建签名：两层，物化 build_type
 
-最终生成的 FlowPlan 只包含已经确定的构建参数和命令；artifacts 由构建层（`src/build.rs`）
-按「基础 ∪ 选中方式」合并。Executor 不需要知道 shared / static，只负责执行命令和检查产物。
+build_type 变化必须触发重编。当前签名有两层，都在，都要覆盖到：
 
-### 构建签名：build_type 必须「物化」到 Target
+| 层 | 位置 | 算的是什么 |
+| --- | --- | --- |
+| `inputs_digest` | `src/marker.rs` | recipe 构建参数 + 选中项，序列化整个 `Target` |
+| `signature()` | `src/build.rs` | 实际构建输入：命令、env、artifacts、dep 版本 + dep 签名 |
 
-`build_type` 的变化必须触发重编，不能只靠「configure 参数恰好不同」间接推导，更不能靠
-「产物已有」跳过。
+机制：解析阶段把选中的 on / off 参数**物化写回 `Target.build.xxx.configure`**。于是
+build_type 一变，configure 参数变，`inputs_digest`（序列化 Target）和 `signature()`
+（commands 变）都会变 → 重编。不需要单独加签名分支，也不需要另建签名系统。
 
-机制：解析阶段把选中的 on / off 参数**写回 `Target.build.xxx.configure`**。现有的
-`inputs_digest` 会序列化整个 Target（`serde_json::to_string(Target)`），于是 build_type
-一变，configure 参数变，`inputs_digest` 自动变 → 重编。不需要单独加签名分支。
+`build_type` 进 `inputs_digest`（构建参数指纹），**不进 `scheme`**（scheme 是纯用户输入）。
 
-`build_type` 进 `inputs_digest`（构建参数指纹），**不进 `scheme`**（scheme 是纯用户输入，
-build_type 是展开后的结果）。
+### 前缀清理
 
-必须重编的边界：`build_type` 从 shared → static 时，prefix 里残留的 `.so` 会让 php 链接
-时 `-lcurl` 优先命中动态库，导致「看起来静态编译、实际链的还是 .so」。所以 build_type
-变化一律重编 + 清理 dep 前缀，没有「产物已有就跳过」的空间（见 `STATIC-LTO.md` §9）。
+build_type 从 shared 切到 static 时，旧前缀里的 `.so` 残留会让 php 链接时 `-lcurl`
+优先命中动态库，导致「看起来静态、实际链的还是 .so」。所以 build_type 变化一律重编 +
+清理 dep 前缀，没有「产物已有就跳过」的空间（见 `STATIC-LTO.md` §9）。
 
-## 八、PHP 自身的 libphp.a 单独处理
+Flow 的 clean 只清源码构建目录（如 `make distclean`），不清安装前缀；前缀清理是构建层
+职责，不放进 Executor。
 
-PHP 依赖使用静态库，不代表 PHP 自身一定要生成 `libphp.a`。PHP 自身是否生成静态 Embed
-库，属于 PHP 的 SAPI 构建目标。
+## 八、pkg-config 静态查询（链接期传递依赖）
 
-当前 PHP 已经使用 `domain = { "sapi": { ... } }`，`BuildTarget`（`src/recipe.rs`）已支持
-`flags` / `disable_flags` / `artifacts` / `requires` / `on_fail` / `post_install` /
-`verify` / `verify_modules` / `entry` / `entry_template` / `config`。
+dep 编成 `.a` 只是第一步，不等于 PHP 链接成功。
 
-因此不需要把 PHP 的 `libphp.a` 塞进依赖库的 Build Flow。例如：
+### 问题
 
-```python
-domain = {
-    "sapi": {
-        "embed": {
-            "flags": ["--enable-embed=static"],   # 概念示例，以 PHP 上游为准
-            "artifacts": ["lib/libphp.a"],
-        },
-    },
-}
-```
+PHP 的 curl 走 `--with-curl={dep:libcurl}`，`ext/curl/config.m4` 内部用
+`PKG_CHECK_MODULES([CURL], [libcurl ...])` 通过 pkg-config 拿链接参数；openssl 7.4 那行
+也注释了「走 pkg-config；路径由构建环境注入」。`build_env()` 已经往 `PKG_CONFIG_PATH`
+塞每个 dep 的 `lib/pkgconfig` / `share/pkgconfig`。
 
-`--static` 不触发 embed SAPI；`phprt install php@8.5 --sapi cli,embed` 才显式产出 `libphp.a`。
-PHP 本身的 `bin/php` 仍属于产品基础 artifacts。
+但 pkg-config 默认查询**不带 `--static`**：
 
-## 九、对现有代码的修改范围
+- `pkg-config --libs libcurl` → `-lcurl`。
+- `pkg-config --static --libs libcurl` → `-lcurl -lssl -lcrypto -lz`（`Requires.private` /
+  `Libs.private`）。
 
-### 1. `src/flow/mod.rs`
+静态 `.a` 不自带依赖，少了后面那串，链接就 undefined symbol。
 
-扩展现有 `AutoconfFlow` / `CmakeFlow` / `ScriptFlow`，增加统一的构建方式声明结构：
+### 机制：按 dep 粒度的 --static，不是全局
 
-```rust
-pub struct BuildType {
-    pub on: Vec<String>,
-    pub off: Vec<String>,
-    pub artifacts: Vec<String>,
-    /// 仅 shared 有意义；随 `shared+static` 一起待定，第一阶段不实现。
-    pub also_static: bool,
-}
-```
+两个方案都被排除：
 
-三个 Flow 分别保存 `shared: Option<BuildType>`、`static: Option<BuildType>`。
+- ❌ phprt 手工拼 `-lcurl -lssl -lcrypto -lz`：链接顺序、传递依赖一拼就错。
+- ❌ 全局把 `PKG_CONFIG` 换成 `pkg-config --static`：把仍是动态的 dep 也错拉进私有依赖。
 
-Starlark 里仍用 `static` 作为字段名，Rust 侧通过 serde rename 处理关键字。
+正确做法：phprt 在 plan 阶段已知道哪些 dep 选了 static，据此给**产品构建**生成一个
+pkg-config 包装脚本（放产品构建环境 PATH 里，领先系统 pkg-config），只对 static dep 的
+查询注入 `--static`，其它照旧：
 
-`explain()` 接收解析阶段确定的选择，把 on / off 参数追加到 configure；`explain()` 只返回
-命令（configure / commands / clean），**不返回 artifacts**——artifacts 的合并（基础 ∪ 选中
-方式）在构建层做。
+- 查询 `libcurl`（static 列表内）→ 加 `--static` → 拿全传递依赖。
+- 查询 `libxml2`（动态）→ 原样 → 不受影响。
 
-### 2. `recipes/defs.star`
+包装脚本只注入产品构建环境，**不注入 dep 自身构建环境**（dep 构建不需要 --static 作用域）。
 
-`autoconf()`、`cmake()`、`script()` 接收 `shared`、`static` 参数。不提供默认参数。
+### dep recipe 的责任
 
-### 3. `src/recipe.rs`
+静态构建的 dep recipe 要保证其 `.pc` 文件 `Requires.private` / `Libs.private` 写对
+（上游基本都对；个别不对的由 recipe 声明/修正，和工作 on / off 参数同类）。不能假设
+phprt 能自动推导所有传递链接参数。
 
-- 检查 on / off、artifacts 合法性。
-- 对用户选择的构建方式进行能力检查（选了未声明的就报错）。
-- 解析阶段把选中的 on / off 物化到 `Target.build`。
+### 刻意不做的事
 
-### 4. `src/build.rs`
+- 不搞通用 `-Wl,-Bstatic` / `-Wl,-Bdynamic` 参数生成器。
+- 不手工拼接 `-l` 参数。
+- 不做「完全静态链接 libc」的 PHP 可执行文件。
 
-- Dep 最终 artifacts = 基础 `target.artifacts` ∪ 选中方式的 artifacts。
-- Product 仍合并：产品基础 artifacts + Fold Component artifacts + 已选 SAPI artifacts。
-- build_type 变化时清理 dep 前缀（删旧 `.so`），再重编。
+## 九、PHP 自身的 libphp.a 单独处理
 
-### 5. Bundle / CLI / State
+PHP 依赖库用 static，不代表 PHP 自身要产 `libphp.a`。PHP 是否产静态 Embed 库属于 SAPI
+构建目标，继续走现有 `domain.sapi` + `BuildTarget` 机制。
 
-- Bundle：`dep_build_type` 默认值。
-- CLI：`--static` 展开 + 逐条覆盖。
-- State：`DepState.build_type`（结果）+ 顶层 `default_static`（意向，不进 scheme）。
+当前 8.5 的 embed 是 `flags = ["--enable-embed"]`、`artifacts = ["lib/libphp.so"]`
+（动态）。要静态 Embed 就在对应版本 recipe 里显式声明，例如概念上的
+`--enable-embed=static` + `lib/libphp.a`，实际参数以该版本上游为准。
 
-## 十、迁移现有 Recipes
+`--static` 不触发 embed；`phprt install php@8.5 --sapi cli,embed` 才显式产出。PHP 的
+`bin/php` 仍是产品基础 artifacts。
 
-按实际项目能力迁移构建参数和 artifacts。
+## 十、static+shared（一次产两种库）
 
-- OpenSSL：保留 `make install_sw`，分别声明动态和静态产物。
-- libzip：检查实际 CMake 选项，不要直接假设 `BUILD_SHARED_LIBS` 能控制静态库产物。
-- ICU、zlib、curl 等：按上游真实构建选项声明。
-- 不支持静态构建的依赖不声明 static。
-- 不参与选择的依赖（纯 header、永远静态库、Tool）保留现有基础 `artifacts`，零迁移。
-- Tool 和 Product 的现有构建流程不因 Dep 的构建方式选择而改变。
-- PHP SAPI 的 flags / artifacts 机制继续保留，单独声明 Embed 静态库产物。
+`dep_build_type = "static+shared"` 表示「同一前缀里同时产 `.so` 和 `.a`」。
 
-## 十一、最终设计边界
+### 物化规则
 
-1. 三个「static」分开：组件挂载方式（已有）、dep 构建方式（新增）、php 链接方式（
-   dep 静态构建实现，不碰链接层）。
-2. Recipe 声明支持的构建方式、参数和产物；基础产物与按方式的产物分开。
-3. Bundle、CLI、State 决定 dep 构建方式；state 里「结果」与「意向」分离。
-4. `--static` 是能力感知的全局意向，展开成逐条选择，不碰 `libphp.a`。
-5. 解析阶段把选择物化到 Target；build_type 进 `inputs_digest`、不进 `scheme`。
-6. Build Flow 只产出命令；构建层合并最终 artifacts。
-7. Executor 只执行命令和检查最终产物。
-8. PHP 自身的 `libphp.a` 由 PHP SAPI 声明决定，与依赖库的 static / shared 选择独立。
+复用 on / off 的组合，不引入第三套参数：
 
-## 十二、待定决策点
+- shared：`shared.on + static.off`
+- static：`static.on + shared.off`
+- static+shared：`shared.on + static.on`，不追加任何 `off`
 
-1. **`shared+static` 砍还是留**：见第六节。第一阶段只做 `shared` / `static` 两值；
-   砍掉省复杂度，留着保留「主动选 both」的灵活性。留到「跨产品共享 dep」时再定。
+recipe 用 `both = True` 声明「两份 `on` 同时加是合法组合」，并且必须同时有 shared /
+static 声明。没声明 `both` 的依赖不支持一次产两种，偏好退回 shared，不报错。
+
+产物取两种形态 artifacts 的并集。build_type 仍物化进 configure，所以切换形态会重编。
+
+### 链接语义
+
+两种库都在同一前缀时，PHP 默认的 pkg-config 查询不带 `--static`，**默认仍链 `.so`**。
+`static+shared` 只解决「两种产物都有」，不表示 PHP 静态链接；要链 `.a` 仍用 `--static`
+（它会选 static-only 并清理 `.so`）。pkg-config 包装脚本只把 `build_type = static`
+的依赖算进强制 `--static` 集合。
+
+### 为什么不做在 shared 里加 also_static
+
+`also_static` 只能表达「shared 构建顺手产 static」，但很多上游需要额外参数
+（如 libxml2 加 `--enable-static`），且 CMake 单开关项目（libzip）无法一次产两种。
+用 `both` 能力标记 + 两份 `on` 组合，参数和产物都由 recipe 自己写全。
+
+## 十一、改动范围
+
+1. `src/flow/mod.rs`：`AutoconfFlow` / `CmakeFlow` / `ScriptFlow` 增加
+   `shared: Option<BuildType>`、`static_: Option<BuildType>`（Rust 用 `static_`，Starlark
+   仍写 `static`）和 `both: bool`。`BuildType { on, off, artifacts }`。`explain()` 接收
+   已解析的选择，组合 on / off 参数，只返回命令不返回 artifacts。
+2. `recipes/defs.star`：`autoconf()` / `cmake()` / `script()` 接收 `shared` / `static`，
+   不提供隐式参数。
+3. `src/recipe.rs`：声明结构 + 校验（参数/artifacts 合法性、能力检查）；解析阶段把选中
+   的 on / off 物化到 `Target.build`。
+4. `src/bundle.rs`：`GlobalBundle` / `parse_layer` / 全局层字段白名单增加
+   `dep_build_type`。
+5. `src/state.rs`：`DepState.build_type`（结果）+ 顶层 `default_static`（意向）。
+6. `src/build.rs`：Dep 分支按已解析方式生成 FlowPlan、合并基础 + 方式 artifacts、
+   build_type 变化时清理 dep 前缀；产品构建时按 static 依赖集合生成 pkg-config 包装脚本。
+7. PHP recipe：按各版本真实参数迁移 shared / static 声明（OpenSSL、libcurl、zlib、
+   libxml2、sqlite、ICU 等）；不支持的依赖不声明 static；embed 静态产物按 SAPI 单独声明。
+8. `src/main.rs`：新增 `--static` CLI flag。
+
+## 十二、迁移现有 Recipes
+
+- OpenSSL：保留 `make install_sw`，分别声明动态/静态产物。
+- libzip：核实实际 CMake 选项，不假设 `BUILD_SHARED_LIBS` 能控制静态产物。
+- 其余依赖按上游真实选项声明；不支持的依赖不声明 static。
+- 纯 header、永远静态库、Tool：保留现有基础 `artifacts`，不声明 shared / static。
+- PHP SAPI 的 flags / artifacts 机制继续保留，embed 静态产物单独声明。
+
+## 十三、最终设计边界
+
+1. 三个「static」分开：组件挂载（已有）、dep 构建（新增）、php 链接（dep 静态 + pkg-config）。
+2. Recipe 声明能力与参数；`dep_build_type` 表达全局软偏好，两者职责不同。
+3. `--static` 是独立 flag，能力感知，一次展开 dep 静态 + 组件 fold，不碰 `libphp.a`。
+4. state 里「结果」（`build_type` / `mode`）与「意向」（`default_static`）分离，意向不进 scheme。
+5. build_type 物化到 Target，进 `inputs_digest` 不进 `scheme`；变化必重编 + 清前缀。
+6. php 链接依赖靠 pkg-config 静态查询（按 dep 粒度），不手工拼 `-l`、不全局 `--static`。
+7. `static+shared` 用两份 `on` 组合，`both = True` 声明能力；默认链接仍是 `.so`。
+8. Build Flow 只产出命令；构建层合并最终 artifacts。
+9. PHP 自身的 `libphp.a` 由 SAPI 声明决定，与 dep 静态/共享选择独立。
+
+## 十四、待定决策点
+
+1. **pkg-config 包装脚本的具体实现**：按 dep 粒度注入 `--static` 的方向已定（第八节），
+   包装脚本的生成方式与匹配逻辑是实现期细节。
+2. **`dep_build_type` 是否下放到产品级 / 系列级 bundle**：目前只做全局层。

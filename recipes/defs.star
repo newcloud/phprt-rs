@@ -52,38 +52,53 @@ def feature(needs = [], configure = [], configure_options = {}, disable = [], re
     }
 
 
-def autoconf(script = "./configure", configure = [], make = ["make", "make install"]):
+def autoconf(script = "./configure", configure = [], make = ["make", "make install"], shared = None, static = None, both = False):
     """标准 configure 脚本项目。
 
     script 是 configure 脚本名；configure 是参数（不含程序名）；
     make 是 configure 之后按顺序执行的命令。清理固定为 make distclean。
+
+    shared / static 声明库形态能力：{on, off, artifacts}。on 是选中该形态时
+    追加的参数，off 是选中另一形态时追加的参数，artifacts 是该形态的产物。
+    不写表示不支持按该形态选择。both = True 表示两份 on 可以同时生效，
+    用于 static+shared 一次产出两种库。
     """
     return {
         "flow": "autoconf",
         "script": script,
         "configure": configure,
         "make": make,
+        "shared": shared,
+        "static": static,
+        "both": both,
     }
 
 
-def cmake(configure = [], build_dir = "{build}/cmake-build"):
+def cmake(configure = [], build_dir = "{build}/cmake-build", shared = None, static = None, both = False):
     """CMake 项目：源码目录外单独建构建目录。
 
     configure 是额外的 -D 参数；build_dir 必须位于 {build} 下，
     并同时用于 configure、build、install 和清理（rm -rf）。
+
+    shared / static 声明库形态能力，结构同 autoconf(...)。
     """
     return {
         "flow": "cmake",
         "configure": configure,
         "build_dir": build_dir,
+        "shared": shared,
+        "static": static,
+        "both": both,
     }
 
 
-def script(configure = [], make = [], clean = None):
+def script(configure = [], make = [], clean = None, shared = None, static = None, both = False):
     """不符合固定骨架的项目：显式声明全部命令。
 
     configure 是程序及参数（第一项是程序名）；make 是构建命令；
     clean 必须显式声明，不清理就写 clean = []。
+
+    shared / static 声明库形态能力，结构同 autoconf(...)。
     """
     if clean == None:
         fail("script(...) 必须显式声明 clean；不清理就写 clean = []")
@@ -92,6 +107,9 @@ def script(configure = [], make = [], clean = None):
         "configure": configure,
         "make": make,
         "clean": clean,
+        "shared": shared,
+        "static": static,
+        "both": both,
     }
 
 

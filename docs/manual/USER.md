@@ -253,6 +253,7 @@ default_answer = "y"
 | `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
 | `--dep <SLOT=[PACKAGE@]LINE>` | 绑定依赖槽的版本线；可写成 `包@线`；可重复 |
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
+| `--static` | 静态构建一次：能静态构建的依赖用 `.a`，能 fold 的组件编进产品本体；不触发 embed SAPI |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
 | `--configure=ARG` | 追加给 PHP configure 的参数；每次一个，可重复。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
@@ -260,6 +261,25 @@ default_answer = "y"
 | `--php-path <PATH>` | FrankenPHP 的 PHP 树；必须已经装好、带 embed 和 ZTS。见 [PHP.md](PHP.md) |
 
 持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。
+
+`--static` 是一次性的静态构建意向：
+
+```bash
+phprt install php@8.5 --static
+```
+
+- 声明了 `static` 能力的依赖库构建成静态库（只声明 shared 或没声明能力的保持原行为）。
+- 有 fold 能力的组件用 static 挂载方式；显式 `--component '名字=mode:shared'` 仍然优先。
+- 不产出 PHP 的 `libphp.a`。PHP 自身是否产出静态 embed 库由 SAPI 决定：
+  在对应版本的 recipe 里声明 `--enable-embed=static` + `lib/libphp.a`（以该版本上游为准）。
+- 意向写进 `state.default_static`，后续 `add` / 不带 `--static` 的 `install` 沿用；
+  `install --reset` 清掉记住的意向（全局 `dep_build_type` 仍然生效）。团队共享的默认可以写在
+  `recipes/bundles/defaults.toml` 的 `dep_build_type`。
+- `dep_build_type` 可取 `shared`（默认）、`static` 或 `static+shared`。
+  `static+shared` 让声明了 `both` 能力的依赖一次构建同时产出 `.so` 和 `.a`；
+  两种都在时默认仍链 `.so`，要链 `.a` 用 `--static`。
+- `plan` / `plan --json` 的 dep 节点会显示 `build static` / `build shared`，`outputs`
+  只列本次形态的产物。
 
 `--php-path` 只对声明了这个输入的 FrankenPHP 生效：相对路径按 `--root` 解析，写进 state 时存绝对路径；路径含空格或 `~` 直接报错。`--php-path=` 不能用来清空必填输入。
 
@@ -833,12 +853,12 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 ### 5.2 格式
 
-当前 schema 版本是 4；`sections` / `thread_safety` / `tools` / `build` 是可选字段，
-旧文件没有它们时沿用 bundle 默认值 / 重新解析工具 / 按宿主构建：
+当前 schema 版本是 5；`sections` / `thread_safety` / `tools` / `build` / `default_static`
+是可选字段，旧文件没有它们时沿用 bundle 默认值 / 重新解析工具 / 按宿主构建：
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "active": true,
   "product": "php",
   "series": "8.5",
@@ -884,13 +904,15 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
       "package": "openssl",
       "line": "3.5",
       "version": "3.5.9",
-      "features": []
+      "features": [],
+      "build_type": "shared"
     },
     "zlib": {
       "package": "zlib-ng-compat",
       "line": "2.3",
       "version": "2.3.3",
-      "features": []
+      "features": [],
+      "build_type": "shared"
     }
   },
   "tools": [
@@ -902,7 +924,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，固定 4；v3 文件和旧 jpeg 包名读取时自动迁移，更旧的直接报错 |
+| `version` | schema 版本，固定 5；v3 / v4 文件和旧 jpeg 包名读取时自动迁移，更旧的直接报错 |
 | `active` | 方案是否已经初始化。false 时下次 `run_body` 按当前 EffectiveBundle seed 默认组件；写过方案（包括空方案）后 `components` 就是权威列表 |
 | `product` / `series` | 这份状态所属的产品和系列 |
 | `installed_version` | 最近一次成功安装的产品补丁版本；默认解析沿用它，`update` 才前进 |
@@ -922,7 +944,9 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `deps.<名字>.line` | 源码段的线，如 `2.3`；源码段由 recipe 的 `CATALOG` 决定，不进 state；逻辑线由解析时求交 |
 | `deps.<名字>.version` | 依赖实际补丁；`--lock` 把它当作精确版本，如 `2.3.3` |
 | `deps.<名字>.features` | 当前构建使用的 feature 并集 |
+| `deps.<名字>.build_type` | 实际构建的库形态：`shared` / `static` / `static+shared`；空表示该依赖没有声明 shared / static 能力 |
 | `tools` | 上次构建实际解析到的工具：`name` / `version` / `provider`（`host` / `store`）；旧文件没有这个字段 |
+| `default_static` | 上次构建设定的静态意向；`--static` 或全局 `dep_build_type = "static"` 时为 true。只影响后续增量构建和 `add` 的默认挂载方式 |
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
 
 旧 v4 文件里的 `deps.jpeg.package` 为 `jpeg` 或空时，读取时改成 `libjpeg-turbo`；

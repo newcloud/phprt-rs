@@ -20,10 +20,10 @@ def target(ctx):
             "--prefix={prefix}",
             openssldir,
             "--libdir=lib",
-            "shared",
             "no-tests",
         ]
-        artifacts = ["lib/libssl.so.1.1", "lib/libcrypto.so.1.1"]
+        shared_artifacts = ["lib/libssl.so.1.1", "lib/libcrypto.so.1.1"]
+        static_artifacts = ["lib/libssl.a", "lib/libcrypto.a"]
     else:
         major = line.split(".")[0]
         script = "./Configure"
@@ -31,10 +31,10 @@ def target(ctx):
             "--prefix={prefix}",
             openssldir,
             "--libdir=lib",
-            "shared",
             "no-tests",
         ]
-        artifacts = ["lib/libssl.so." + major, "lib/libcrypto.so." + major]
+        shared_artifacts = ["lib/libssl.so." + major, "lib/libcrypto.so." + major]
+        static_artifacts = ["lib/libssl.a", "lib/libcrypto.a"]
 
     return dep(
         name = "openssl",
@@ -51,8 +51,16 @@ def target(ctx):
             script = script,
             configure = configure,
             make = ["make", "make install_sw"],
+            # 选 static 时用 shared.off 追加 no-shared；both = shared.on + static.on。
+            shared = {
+                "on": ["shared"],
+                "off": ["no-shared"],
+                "artifacts": shared_artifacts,
+            },
+            static = {"on": [], "artifacts": static_artifacts},
+            both = True,
         ),
-        artifacts = artifacts,
+        artifacts = [],
         desc = "OpenSSL 库，供 PHP openssl 扩展链接",
     )
 

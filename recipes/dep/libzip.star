@@ -23,7 +23,6 @@ def target(ctx):
             configure = [
                 "-DCMAKE_INSTALL_LIBDIR=lib",
                 "-DCMAKE_BUILD_TYPE=Release",
-                "-DBUILD_SHARED_LIBS=ON",
                 "-DENABLE_LZMA=OFF",
                 "-DENABLE_ZSTD=OFF",
                 "-DENABLE_BZIP2=OFF",
@@ -36,8 +35,16 @@ def target(ctx):
                 "-DBUILD_DOC=OFF",
                 "-DCMAKE_PREFIX_PATH={dep:zlib}",
             ],
+            shared = {
+                "on": ["-DBUILD_SHARED_LIBS=ON"],
+                "artifacts": ["lib/libzip.so"],
+            },
+            static = {
+                "on": ["-DBUILD_SHARED_LIBS=OFF"],
+                "artifacts": ["lib/libzip.a"],
+            },
         ),
-        artifacts = ["lib/libzip.so"],
+        artifacts = [],
         desc = "libzip 库，供 PHP zip 扩展链接",
     )
 
