@@ -162,7 +162,8 @@ pub fn archive_stem(name: &str) -> String {
 }
 
 /// 产品构建根的名字：`build-<产品>@<系列>`，如 `build-php@8.5`、`build-nginx@1.30`。
-/// 不同产品系列各用一份，避免共用依赖源码树让签名反复变化。
+/// 只放产品和组件；依赖、工具按包共享，另放在 `<build-dir>/deps/src`、
+/// `<build-dir>/tools/src` 下。
 pub fn product_build_root_name(product: &Target) -> String {
     format!("build-{}@{}", product.name, product.series)
 }
@@ -173,16 +174,32 @@ pub fn product_build_root(product: &Target) -> String {
     format!("{}/{}", build_dir_name(), product_build_root_name(product))
 }
 
-/// 解压目录，相对项目根：`<产品构建根>/<名字>/<压缩包 stem>`。
-/// 产品和它的依赖、外部组件都在产品构建根下，不跨产品共用；工具跨产品共享，
-/// 源码在 `<build-dir>/tools/src/<名字>/<stem>`，和安装前缀一起放在 tools 下。
+/// 依赖源码的共享根：`<build-dir>/deps/src`。
+pub fn deps_src_dir() -> String {
+    format!("{}/deps/src", build_dir_name())
+}
+
+/// 依赖的源码 / 构建目录，跨产品共享：`<build-dir>/deps/src/<包名>/<stem>`。
+///
+/// 依赖的构建身份是 opt 条目的 `build_id`，和源码目录路径无关；所以两个产品系列
+/// 用各自的 build_id 也能共用同一棵源码树，需要重编时先按现有 clean 规则清理。
+pub fn dep_build_dir(target: &Target) -> String {
+    build_dir_with(&deps_src_dir(), target.build_key(), &target.url)
+}
+
+/// 解压目录，相对项目根：`<构建目录>/<名字>/<压缩包 stem>`。
+/// 依赖和工具跨产品共享，源码分别在 `deps/src`、`tools/src` 下；产品和外部组件
+/// 在产品构建根下，不同系列各用一份。
 pub fn build_dir_of(product: &Target, target: &Target) -> String {
-    let base = if target.kind == Kind::Tool {
-        tools_src_dir()
-    } else {
-        product_build_root(product)
-    };
-    build_dir_with(&base, target.build_key(), &target.url)
+    match target.kind {
+        Kind::Tool => build_dir_with(&tools_src_dir(), target.build_key(), &target.url),
+        Kind::Dep => dep_build_dir(target),
+        _ => build_dir_with(
+            &product_build_root(product),
+            target.build_key(),
+            &target.url,
+        ),
+    }
 }
 
 /// bundled standalone 组件的源码目录：从产品源码拷贝出来，名字用产品-版本，
@@ -370,19 +387,20 @@ mod tests {
     }
 
     #[test]
-    fn build_dir_is_per_product_and_component() {
+    fn build_dir_is_shared_by_deps_and_split_by_product_for_components() {
         let php = product("php", "8.5.12", "8.5");
         assert_eq!(product_build_root(&php), ".phprt/build/build-php@8.5");
         assert_eq!(
             build_dir_of(&php, &php),
             ".phprt/build/build-php@8.5/php/php-8.5.12"
         );
+        // 依赖按包共享，产品系列不进路径。
         assert_eq!(
             build_dir_of(
                 &php,
                 &target(Kind::Dep, "libcurl", "https://curl.se/curl-8.23.0.tar.xz")
             ),
-            ".phprt/build/build-php@8.5/libcurl/curl-8.23.0"
+            ".phprt/build/deps/src/libcurl/curl-8.23.0"
         );
         assert_eq!(
             build_dir_of(
@@ -407,6 +425,38 @@ mod tests {
         assert_eq!(
             component_build_dir(&php, "openssl"),
             ".phprt/build/build-php@8.5/openssl/php-8.5.12"
+        );
+    }
+
+    #[test]
+    fn deps_share_one_source_tree_across_products() {
+        let php85 = product("php", "8.5.12", "8.5");
+        let php86 = product("php", "8.6.0", "8.6");
+        let nginx = product("nginx", "1.30.0", "1.30");
+        let libcurl = target(Kind::Dep, "libcurl", "https://curl.se/curl-8.23.0.tar.xz");
+        assert_eq!(
+            build_dir_of(&php85, &libcurl),
+            ".phprt/build/deps/src/libcurl/curl-8.23.0"
+        );
+        assert_eq!(
+            build_dir_of(&php85, &libcurl),
+            build_dir_of(&php86, &libcurl)
+        );
+        assert_eq!(
+            build_dir_of(&php85, &libcurl),
+            build_dir_of(&nginx, &libcurl)
+        );
+
+        // provider 用具体包名当目录，和 opt 条目、构建身份一致。
+        let mut zlib = target(
+            Kind::Dep,
+            "zlib",
+            "https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz",
+        );
+        zlib.package = "zlib-ng-compat".into();
+        assert_eq!(
+            build_dir_of(&php85, &zlib),
+            ".phprt/build/deps/src/zlib-ng-compat/2.3.3"
         );
     }
 

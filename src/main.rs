@@ -1590,6 +1590,12 @@ fn run_body(
                 &prepared,
             )?;
             print!("{}", render::to_text(&sim));
+            // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
+            let _build_lock = if download.downloads {
+                None
+            } else {
+                Some(lock_build_dir(&cli.root)?)
+            };
             if fetch_sources(&cli.root, &reg, &prepared.order, &download, config)? {
                 return Ok(RunOutcome::Done);
             }
@@ -1906,6 +1912,12 @@ fn run_body(
                 buildenv::in_container() && !download.offline && !download.downloads,
                 goruntime,
             )?;
+            // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
+            let _build_lock = if download.downloads {
+                None
+            } else {
+                Some(lock_build_dir(&cli.root)?)
+            };
             if fetch_sources(&cli.root, &reg, &prepared.order, &download, config)? {
                 return Ok(RunOutcome::Done);
             }
@@ -2052,6 +2064,12 @@ fn run_body(
                     buildenv::in_container() && !download.offline && !download.downloads,
                     goruntime,
                 )?;
+                // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
+                let _build_lock = if download.downloads {
+                    None
+                } else {
+                    Some(lock_build_dir(&cli.root)?)
+                };
                 if !fetch_sources(&cli.root, &reg, &prepared.order, &download, config)? {
                     let build_features =
                         plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
@@ -2243,6 +2261,34 @@ fn prepare_order<'a>(
         toolchain,
         host,
     })
+}
+
+/// 构建目录的排它锁：解压和编译都会写共享的依赖源码树
+/// （`<build-dir>/deps/src`），同一时刻只允许一个 phprt 进程动它。
+///
+/// `--downloads` 不解压、不编译，调用方不要拿锁。
+fn lock_build_dir(root: &Path) -> Result<fs::File> {
+    let dir = root.join(layout::build_dir_name());
+    fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
+    let path = dir.join(".lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("打不开 {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            println!("构建目录正被另一个 phprt 占用，等它结束后继续…");
+            file.lock()
+                .with_context(|| format!("锁不住 {}", path.display()))?;
+        }
+        Err(std::fs::TryLockError::Error(err)) => {
+            return Err(err).with_context(|| format!("锁不住 {}", path.display()));
+        }
+    }
+    Ok(file)
 }
 
 /// 下载并解压；返回 true 表示这次只下载（`--downloads`），不继续编译。

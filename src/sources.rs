@@ -108,7 +108,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_shares_the_archive_but_builds_in_its_own_dir() {
+    fn provider_uses_its_package_name_for_the_shared_source_dir() {
         let root = Path::new("/root");
         let cache = Path::new("/cache");
         let mut zlib = target(
@@ -120,15 +120,15 @@ mod tests {
         zlib.catalog = "zlib-ng".into();
 
         let sources = collect(&product(), &[&zlib], root, cache).unwrap();
-        // 缓存和版本按源码段，构建目录按包。
+        // 缓存和版本按源码段，构建目录按包，且跨产品共享。
         assert_eq!(sources[0].archive, cache.join("zlib-ng/2.3.3.tar.gz"));
         assert_eq!(
             sources[0].unpack,
-            root.join(".phprt/build/build-php@8.5/zlib-ng-compat/2.3.3")
+            root.join(".phprt/build/deps/src/zlib-ng-compat/2.3.3")
         );
         assert_eq!(
             sources[0].unpack_display,
-            ".phprt/build/build-php@8.5/zlib-ng-compat/2.3.3"
+            ".phprt/build/deps/src/zlib-ng-compat/2.3.3"
         );
     }
 
