@@ -326,6 +326,42 @@ fn embed_is_available_before_86_without_cli() {
 }
 
 #[test]
+fn embed_static_is_available_before_86() {
+    let fixture = Fixture::new("embed-static-old-series");
+    for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"] {
+        let target = format!("php@{series}");
+        let plan = fixture.plan_args(&["plan", &target, "--json", "--sapi", "cli,embed-static"]);
+        let flags = product_configure(&plan);
+        assert!(has(&flags, "--enable-embed=static"), "{series}: {flags:?}");
+        let artifacts = product_artifacts(&plan);
+        let artifact = if series == "7.4" {
+            "lib/libphp7.a"
+        } else {
+            "lib/libphp.a"
+        };
+        assert!(
+            artifacts.iter().any(|path| path == artifact),
+            "{series}: {artifacts:?}"
+        );
+        assert!(
+            !artifacts.iter().any(|path| path.ends_with(".so")),
+            "{series}: {artifacts:?}"
+        );
+    }
+
+    // 7.4～8.5 的静态 embed 不依赖 cli，可以单独选。
+    let plan = fixture.plan_args(&["plan", "php@8.5", "--json", "--sapi", "embed-static"]);
+    assert!(has(&product_configure(&plan), "--enable-embed=static"));
+
+    // 互斥在所有版本都生效，不只是 8.6。
+    let out = fixture.run(&["plan", "php@8.5", "--sapi", "cli,embed,embed-static"]);
+    assert!(!out.status.success(), "8.5 同时选两种 embed 应该失败");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("选择冲突"), "{err}");
+    let _ = fs::remove_dir_all(&fixture.root);
+}
+
+#[test]
 fn embed_requires_cli() {
     let fixture = Fixture::new("embed-needs-cli");
     let out = fixture.run(&["plan", "php@8.6", "--sapi", "embed"]);

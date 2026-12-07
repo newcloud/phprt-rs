@@ -397,7 +397,7 @@ struct ComponentArgs {
 
 #[derive(Args, Clone, Default)]
 struct DomainArgs {
-    /// 构建的 SAPI：cli、cli,fpm、cli,fpm=user:www-data,group:www-data；可重复
+    /// 构建的 SAPI：cli、cli,fpm、cli,fpm=user:www-data,group:www-data、cli,embed（lib/libphp.so）、cli,embed-static（lib/libphp.a，与 embed 互斥）；可重复
     #[arg(long = "sapi", value_name = "SPEC", help_heading = "PHP 专用")]
     sapi: Vec<String>,
     /// 线程模型：nts、zts

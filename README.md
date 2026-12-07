@@ -85,7 +85,11 @@ phprt install php@8.5 --component 'swoole=version:6.2'
 phprt install php@8.5 --component 'curl=mode:shared,dep:libcurl[ssl,nghttp2]'
 phprt install php@8.5 --component 'gd=dep:jpeg[simd]'
 phprt install php@8.6 --dep zlib=zlib-ng-compat@2.3   # 依赖库版本线：槽=包@线
+phprt install php@8.6 --static   # 能静态构建的依赖用 .a，能 fold 的组件编进本体
 ```
+
+`--static` 只改变依赖和组件的构建方式，不改变 SAPI：需要静态 embed 库
+（`lib/libphp.a`）时另外选 `--sapi cli,embed-static`。
 
 需要 FPM 时：
 
@@ -133,8 +137,8 @@ phprt install nginx@1.29 --component ngx-brotli
 PHP 8.6 用 8.6.0 构建。nginx 不生成入口，直接用安装树里的二进制。
 
 FrankenPHP 不单独编译 PHP，它链接一棵已经装好的 PHP 树；这棵树必须带 `embed`
-（`lib/libphp.so`）并且是 ZTS。默认安装是 NTS，不能直接用；按新目标重装一次
-（旧树改名备份）：
+（`lib/libphp.so` 或 `lib/libphp.a`）并且是 ZTS。默认安装是 NTS，不能直接用；
+按新目标重装一次（旧树改名备份）：
 
 ```bash
 # 1. PHP 8.6 换成 embed + ZTS；全新项目可以去掉 --reinstall

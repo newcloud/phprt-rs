@@ -309,9 +309,10 @@ PHP 的 sapi 在每个 `products/php/<系列>.star` 里完整声明。已核对 
 - `--disable-fpm` 不存在。FPM 默认关闭，所以 fpm 的 `disable_flags` 为空；
 - `--enable-embed` 默认 shared，产物是 `lib/libphp.so`；7.4 的库名带主版本号，
   是 `lib/libphp7.so`；
-- `--enable-embed=static` 产出 `lib/libphp.a`。一次 configure 只能选一种 embed，
-  所以 `embed` 和 `embed-static` 在 8.6 的 recipe 里声明为互斥；
-- 7.4～8.5 的 embed 不要求同时启用 CLI；8.6 的 `sapi/cli/config.m4` 要求同时启用 CLI。
+- `--enable-embed=static` 产出 `lib/libphp.a`（7.4 为 `lib/libphp7.a`）。一次 configure
+  只能选一种 embed，所以每个版本的 recipe 都把 `embed` 和 `embed-static` 声明为互斥；
+- 7.4～8.5 的 embed / embed-static 不要求同时启用 CLI；8.6 的 `sapi/cli/config.m4`
+  要求同时启用 CLI。
 
 结果：
 
@@ -321,12 +322,12 @@ PHP 的 sapi 在每个 `products/php/<系列>.star` 里完整声明。已核对 
 | `cli,fpm` | `--enable-cli --enable-fpm --disable-cgi` |
 | `cli,fpm=user:www-data,group:www-data` | 上面再加 `--with-fpm-group=www-data --with-fpm-user=www-data`（按配置名排序） |
 | `cli,embed` | `--enable-cli --enable-embed --disable-cgi`，产物含 `lib/libphp.so` |
-| `cli,embed-static` | `--enable-cli --enable-embed=static --disable-cgi`，产物含 `lib/libphp.a` |
+| `cli,embed-static` | `--enable-cli --enable-embed=static --disable-cgi`，产物含 `lib/libphp.a`（7.4 为 `lib/libphp7.a`） |
 | `fpm` | `--disable-cli --enable-fpm --disable-cgi` |
 | `cgi` | `--disable-cli --enable-cgi` |
 
-未选中的 FPM 不生成任何参数，因为上游没有对应的禁用参数。7.4～8.5 可以只选 `embed`；
-8.6 必须和 `cli` 一起选。8.6 的 `embed` / `embed-static` 不能同时选。
+未选中的 FPM 不生成任何参数，因为上游没有对应的禁用参数。7.4～8.5 可以只选 `embed`
+或 `embed-static`；8.6 的两者都必须和 `cli` 一起选。两种 embed 在所有版本都不能同时选。
 
 ## 9. 错误
 

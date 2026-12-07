@@ -5,6 +5,9 @@
 #                 一次 configure 只能产一种库的 recipe（separate_builds = True）
 #                 会按 shared / static 跑两遍；其余 recipe 一次构建产两种。
 # recipe 没有声明对应形态时退回它支持的方式，不报错。
+# 优先级：plan / install / update 的 --static 和 state 记住的静态意向优先；命中时依赖
+# 一律按 static 构建（只支持 shared 的退回 shared），这里写 shared 或 static+shared 都
+# 不改变结果。本项写 static 时本身也会触发静态意向。install --reset 清掉 state 里的意向。
 dep_build_type = "static+shared"
 
 # 跨产品共享的依赖默认线；只在该产品依赖图需要这个槽时生效。

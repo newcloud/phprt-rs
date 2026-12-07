@@ -74,7 +74,8 @@ PHP configure 里有些选项不属于 sapi，也没有必要单独抽象。例�
 
 - `--enable-embed` 属于 sapi，用 `--sapi cli,embed` 表达，产物是 `lib/libphp.so`。
 - `--enable-embed=static` 也用 sapi 表达：`--sapi cli,embed-static`，产物是
-  `lib/libphp.a`。一次 configure 只能产一种 embed，两个条目不能同时选（8.6）。
+  `lib/libphp.a`（7.4 为 `lib/libphp7.a`）。一次 configure 只能产一种 embed，
+  两个条目不能同时选。
 - `--static` 是依赖库和组件的构建意向，不改变 sapi：它不会追加 `--enable-embed`，
   也不产出 `lib/libphp.a`。要静态 embed 库用上面的 `embed-static`。
 - `--enable-zts` 属于线程模型，用 `--thread-safety zts` 表达。

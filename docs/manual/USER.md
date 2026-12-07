@@ -274,9 +274,9 @@ phprt install php@8.5 --static
   `R_X86_64_32 ... can not be used when making a shared object`。
 - 有 fold 能力的组件用 static 挂载方式；显式 `--component '名字=mode:shared'` 仍然优先。
 - 不产出 PHP 的 `libphp.a`。PHP 自身是否产出静态 embed 库由 SAPI 决定：
-  8.6 用 `--sapi cli,embed-static` 选 `--enable-embed=static` + `lib/libphp.a`；
-  它和 shared 的 `embed` 互斥。两者都受依赖构建意向 `--static` 影响，但 `--static`
-  本身不改 sapi。
+  7.4～8.6 都可以用 `--sapi cli,embed-static` 选 `--enable-embed=static` +
+  `lib/libphp.a`（7.4 为 `lib/libphp7.a`）；它和 shared 的 `embed` 互斥。
+  两者都受依赖构建意向 `--static` 影响，但 `--static` 本身不改 sapi。
 - 意向写进 `state.default_static`，后续 `add` / 不带 `--static` 的 `install` 沿用；
   `install --reset` 清掉记住的意向（全局 `dep_build_type` 仍然生效）。团队共享的默认可以写在
   `recipes/bundles/defaults.toml` 的 `dep_build_type`。
