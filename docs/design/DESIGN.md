@@ -233,8 +233,10 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 由 `src/flow/` 解释成 configure、构建和清理命令；Executor 不再按文件名猜清理方式。
 产品的 configure 参数包含选中 target 的 `flags` 和配置项，未选中 target 的
 `disable_flags`；产物、校验和入口只取选中的 target。
-安装树是 `.phprt/<产品>-<版本>/`；依赖库装在自己的 `deps/<名字>-<版本>/`。
-全局模式（`--global --prefix <目录>`）下安装树就是 prefix，状态和完成标记也放在里面。
+安装树是 `.phprt/<产品>-<版本>/`；依赖库不装在产品树里，而是装进内容寻址的
+依赖共享存储 `<opt>/<包名>-<版本>/<build_id>/`，跨产品复用，详见
+[DEP-STORE.md](DEP-STORE.md)。全局模式（`--global --prefix <目录>`）下安装树就是
+prefix，状态和完成标记也放在里面。
 
 ## 6. 两阶段加载
 
@@ -269,9 +271,10 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 - `state.thread_safety` 保存线程模型；为空时沿用 bundle 的 `[thread_safety] default`。
 - `state.inputs` 保存产品输入的实际路径（目前只有 FrankenPHP 的 `php_path`）。
 - `state.deps.<槽>.build_type` 保存依赖实际构建的库形态（shared / static /
-  static+shared）；`state.default_static` 保存上次构建设定的静态意向，只影响后续增量
-  构建和 `add` 的默认挂载方式，不进方案指纹。全局默认形态写在 bundle 的
-  `dep_build_type`。
+  static+shared）；`state.default_static` 保存上次构建设定的静态意向（`--static`），
+  只影响后续增量构建、`add` 的默认挂载方式和链接偏好，不进方案指纹。全局默认形态写在
+  bundle 的 `dep_build_type`；链接偏好不改构建形态，见 [DEP-STORE.md](DEP-STORE.md)
+  第 6 节。
 - 版本线记录在 state，补丁号记录实际装过的版本。
 - 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](../manual/USER.md)；
   state 是版本来源，不新增 lock 文件。
@@ -288,8 +291,9 @@ bundled 组件不单独下载，源码在产品 tarball 里。
 6. 同一个产品的多个系列并存，互不影响；不同产品不共享安装树。
 7. 失败不写 state；写入是最后一步。
 8. 产品 profile 只声明步骤模板、路径和验证命令，不写条件分支。
-9. 同一次产品构建里，每个依赖库（dep）只能有一个版本：整个闭包共用
-   `deps/<名字>-<版本>/` 这一份库，不允许同名 dep 按节点出现多个版本。
+9. 同一次产品构建里，每个依赖库（dep）只能有一个版本：整个闭包共用同一份
+   opt 条目（`<opt>/<包名>-<版本>/<build_id>/`），不允许同名 dep 按节点出现多个
+   版本；不同产品可以复用同一个条目。
    这跟 Tool 不同：Tool 是构建期辅助程序，按节点解析，允许同名多版本并存
    （`.phprt/build/tools/<名字>-<版本>/`）。
 

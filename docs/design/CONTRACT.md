@@ -484,7 +484,8 @@ TARGET = target
 字段：
 
 - `version` / `url` / `sha256` 由 ctx 注入。
-- 安装前缀是 `.phprt/<产品>-<产品版本>/deps/<name>-<version>`。
+- 安装前缀是依赖共享存储里的条目：`<opt>/<包名>-<版本>/<build_id>`；本地默认
+  `.phprt/opt`，全局默认 `~/phprtopt`。详见 [DEP-STORE.md](DEP-STORE.md)。
 - 禁止产品 / 组件字段。
 - `tools` 是这个依赖构建时需要的工具，如 `["cmake"]` 或
   `[tool("nasm", min = "2.13")]`；宿主满足就用宿主，否则从 catalog 构建到
@@ -566,9 +567,9 @@ TARGET = target
   一个 provider 只填一个槽，因此每行内层必须恰好一个 key。
 - `ctx["self"]["line"]` 是包线，也是源码段的线（`2.3`）；state 的 `line` 是同一条，
   逻辑线（`1.3`）单独算。
-- 构建目录、安装前缀、构建签名用包名：`build-<产品>@<系列>/zlib-ng-compat/<stem>`、
-  `deps/zlib-ng-compat-2.3.3`。下载缓存用源码段：`downloads/zlib-ng/<archive>`，
-  同一份源码只存一份。
+- 构建目录、安装前缀、构建身份用包名：`build-<产品>@<系列>/zlib-ng-compat/<stem>`、
+  `opt/zlib-ng-compat-2.3.3/<build_id>`。下载缓存用源码段：
+  `downloads/zlib-ng/<archive>`，同一份源码只存一份。
 - 默认提供者是依赖槽的同名包；没有同名包时要求只有一个候选。显式写 `包@线` 才能换成
   provider。源码段名不是包：`--dep zlib=zlib-ng@2.3` 报错，要写
   `--dep zlib=zlib-ng-compat@2.3`；provider 包也不能直接当槽选择。
@@ -900,10 +901,10 @@ TARGETS = {
 | 占位符 | 展开为 |
 | --- | --- |
 | `{tree}` / `{product}` | `.phprt/<产品>-<产品版本>` |
-| `{deps}` | `{tree}/deps` |
+| `{deps}` | 依赖共享存储的根（本地 `.phprt/opt`，全局 `~/phprtopt`） |
 | `{build}` | 当前节点的解包/构建目录 |
 | `{prefix}` | 当前节点的安装前缀 |
-| `{dep:名字}` | `{tree}/deps/<名字>-<版本>` |
+| `{dep:名字}` | 依赖条目前缀 `<opt>/<包名>-<版本>/<build_id>`；静态链接时是只含 `.a` 的视图 |
 | `{source:名字}` | 对应 dep / component 的解压源码根 |
 | `{component_source}` | 仅 fold 模板：组件源码根 |
 | `{tool:名字}` | built 工具的安装前缀 `.phprt/build/tools/<名字>-<版本>`；宿主提供时不生成该 env 项 |

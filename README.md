@@ -246,6 +246,7 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 | `download_dir` | 本地 `.phprt/downloads`，全局 `~/phprtdownloads` | 源码缓存 |
 | `local_internal_dir` | `.phprt` | 状态、安装树、缓存、备份的根目录 |
 | `local_build_dir` | `<local_internal_dir>/build`（默认 `.phprt/build`） | 源码解压目录；产品按 `build-<产品>@<系列>` 分目录 |
+| `opt_dir` | `<local_internal_dir>/opt`（默认 `.phprt/opt`） | 依赖共享存储：`<包名>-<版本>/<build_id>/`，跨产品复用；全局默认 `~/phprtopt` |
 | `goruntime` | `auto` | 用哪个 Go：`auto` 构建环境优先，`local` 只用本地，`system` 只用构建环境的 |
 | `gocache` | `local` | Go 的三个缓存目录：`local` 放 `<build>/goruntime/`，`system` 用构建环境的，`auto` 跟随实际用的 Go |
 | `parallel` | CPU 数 - 1（最少 1） | `make -j` / cmake 并行度 |
@@ -258,12 +259,14 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 
 项目模式：安装树 `.phprt/<产品>-<补丁>/`（PHP 8.5 当前是 `.phprt/php-8.5.13/`），
 方案 `.phprt/php-8.5/state.json`，源码缓存 `.phprt/downloads/`，ini 备份
-`.phprt/backup/`，解压目录 `.phprt/build/`（产品和依赖在 `build-php@8.5/` 下，工具跨产品
-共用，Go 缓存默认在 `goruntime/` 下），入口 `myphp-8.5`（选中 cli target 时生成）。
+`.phprt/backup/`，解压目录 `.phprt/build/`（产品和组件在 `build-php@8.5/` 下，工具跨产品
+共用，Go 缓存默认在 `goruntime/` 下），依赖库在共享存储 `.phprt/opt/`，入口 `myphp-8.5`
+（选中 cli target 时生成）。依赖条目不可变，删产品不会连带删除，需要时用 `phprt opt gc`
+清理孤儿。
 
 全局模式下安装树就是 `--prefix`；源码解压、下载、备份默认在 `~/phprtbuild`、
-`~/phprtdownloads`、`~/phprtbackup`。各目录的配置项见 [docs/manual/USER.md](docs/manual/USER.md)，
-状态字段见 [docs/manual/USER.md](docs/manual/USER.md)。
+`~/phprtdownloads`、`~/phprtbackup`，依赖共享存储在 `~/phprtopt`。各目录的配置项见
+[docs/manual/USER.md](docs/manual/USER.md)，状态字段见 [docs/manual/USER.md](docs/manual/USER.md)。
 
 ## 文档
 

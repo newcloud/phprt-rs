@@ -41,6 +41,7 @@ phprt [-c <配置>] [--recipes <目录>] [--root <目录>] [--global --prefix <�
 | `--root` | `.` | 项目根目录；本地模式的工具目录默认 `<root>/.phprt` |
 | `--internal-dir` | 无 | 本地模式专用；覆盖 `local_internal_dir`，可绝对或相对 |
 | `--build-dir` | 无 | 覆盖 `local_build_dir`（本地）/ `global_build_dir`（全局）；可绝对或相对。本地默认 `<工具目录>/build`（即 `.phprt/build`），全局默认 `~/phprtbuild` |
+| `--opt-dir` | 无 | 覆盖 `opt_dir`（本地）/ `global_opt_dir`（全局）；依赖库的共享存储。本地默认 `<工具目录>/opt`（即 `.phprt/opt`），全局默认 `~/phprtopt` |
 | `--backup-dir` | 无 | 覆盖 `local_backup_dir`（本地）/ `global_backup_dir`（全局）；可绝对或相对 |
 | `--download-dir` | 无 | 覆盖配置文件里的 `download_dir`；两种模式都可用 |
 | `--parallel` | CPU 数 - 1 | 编译并发数（`make -j` / cmake 并行度）；覆盖配置文件里的 `parallel`。所有子命令都接受。shell 里 export 的 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 不起作用 |
@@ -75,6 +76,7 @@ phprt --global --prefix /usr/local/php scheme php@8.5
 | 安装树 | `--prefix` 指定的目录（如 `/usr/local/php`） |
 | 状态 / 完成标记 | `<prefix>/.phprt-state.json`、`<prefix>/.phprt-installed` |
 | 源码解压 | 默认 `~/phprtbuild`，`--build-dir` 或 `global_build_dir` 可改 |
+| 依赖共享存储 | 默认 `~/phprtopt`，`--opt-dir` 或 `global_opt_dir` 可改 |
 | 下载缓存 | 默认 `~/phprtdownloads`，`download_dir` 或 `--download-dir` 可改 |
 | ini 备份 | 默认 `~/phprtbackup`，`--backup-dir` 或 `global_backup_dir` 可改 |
 
@@ -171,13 +173,18 @@ local_internal_dir = ""
 # 产品在它下面按 build-<产品>@<系列> 分目录，如 build-php@8.5、build-nginx@1.30。
 local_build_dir = ""
 
+# 依赖库的共享存储；空用 local_internal_dir/opt（默认 .phprt/opt）。可绝对或相对。
+# 依赖按 <包名>-<版本>/<build_id>/ 存放，跨产品复用。
+opt_dir = ""
+
 # 组件 ini 备份目录；空用产品 recipe 的默认位置（local_internal_dir/backup）。
 local_backup_dir = ""
 
 # ---- 全局模式（--global）----
 # 只在 --global 时使用；相对 $HOME，也可以写绝对路径。
-# 默认：~/phprtbuild、~/phprtbackup
+# 默认：~/phprtbuild、~/phprtopt、~/phprtbackup
 global_build_dir = ""
+global_opt_dir = ""
 global_backup_dir = ""
 
 # ---- 编译 ----
@@ -213,7 +220,7 @@ default_answer = "y"
 <a id="config-priority"></a>
 ### 2.3 优先级与对应关系
 
-优先级：命令行参数 > `phprt.local.toml` > `phprt.toml` > 内置默认值；用 `-c` 时这两个文件换成指定的那一个。对应关系：`--recipes`/`recipes`、`--internal-dir`/`local_internal_dir`、`--build-dir`/`local_build_dir`、`--download-dir`/`download_dir`、`--backup-dir`/`local_backup_dir`、`--parallel`/`parallel`；全局模式对应 `--build-dir`/`global_build_dir`、`--backup-dir`/`global_backup_dir`。本地模式的相对路径按项目根解析；全局模式的相对路径按 `$HOME` 解析。
+优先级：命令行参数 > `phprt.local.toml` > `phprt.toml` > 内置默认值；用 `-c` 时这两个文件换成指定的那一个。对应关系：`--recipes`/`recipes`、`--internal-dir`/`local_internal_dir`、`--build-dir`/`local_build_dir`、`--opt-dir`/`opt_dir`、`--download-dir`/`download_dir`、`--backup-dir`/`local_backup_dir`、`--parallel`/`parallel`；全局模式对应 `--build-dir`/`global_build_dir`、`--opt-dir`/`global_opt_dir`、`--backup-dir`/`global_backup_dir`。本地模式的相对路径按项目根解析；全局模式的相对路径按 `$HOME` 解析。
 
 <a id="commands"></a>
 ## 3. 子命令与组件
@@ -235,6 +242,7 @@ default_answer = "y"
 | `remove <产品>@<系列> <组件> [--force] [--lock]` | 移出方案并删掉产物；静态组件重编 | 是 | 是 |
 | `audit <产品>@<系列> [--json]` | 对照上游选项清单检查 recipe 的处置 | 否 | 否 |
 | `catalog update [--dry-run] [--fill-sha256] [组件名...]` | 查上游最新补丁，写进 `catalog.toml`（写前备份） | 否（改 catalog.toml） | 否 |
+| `opt gc` | 删除没有被任何已安装产品引用的依赖共享存储条目 | 否 | 否 |
 | `buildimages add <引用> [--name <名字>] [--offline]` | 拉取并缓存 OCI 构建镜像 | 否（用户级缓存） | 否 |
 | `buildimages list` | 列出本地缓存的镜像和实例 | 否 | 否 |
 | `buildimages use <产品>@<系列> --image <镜像> [--instance-name <名字>] [--force]` | 用指定镜像新建或复用实例 | 是 | 否 |
@@ -482,6 +490,28 @@ phprt audit nginx@1.29
 - 选项来源由产品 profile 的 `audit` 决定；`none` 的产品（如 nginx）不要求盘点组件选项。
 - 依赖库只给数量统计：库的选项大多由 recipe 固定，不要求全部做成 feature。
 - 详见 [../design/FEATURES.md](../design/FEATURES.md)。输出示例见本手册 §输出。
+
+<a id="opt-gc"></a>
+### 3.9 opt gc
+
+依赖库装在共享存储里（本地 `.phprt/opt`，全局 `~/phprtopt`），按
+`<包名>-<版本>/<build_id>/` 存放，跨产品复用。条目不可变，删产品不会连带删除；
+孤儿只占磁盘，不影响正确性。清理是显式动作：
+
+```bash
+phprt opt gc
+```
+
+它扫描当前模式的产物关系文件（本地 `<工具目录>/*/.phprt-deps.json`，含备份树；
+全局 `<prefix>/.phprt-deps.json`），保留被引用的 `build_id` 和它的静态链接视图，
+删掉其余条目；版本组空了整组删除。输出形如：
+
+```text
+删除 .phprt/opt/zlib-ng-compat-2.3.3/b660c6… 
+opt gc: 删除 1 个条目，保留 16 个
+```
+
+设计细节见 [../design/DEP-STORE.md](../design/DEP-STORE.md)。
 
 <a id="flow"></a>
 ## 4. 使用流程
@@ -955,13 +985,13 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `deps.<名字>.features` | 当前构建使用的 feature 并集 |
 | `deps.<名字>.build_type` | 实际构建的库形态：`shared` / `static` / `static+shared`；空表示该依赖没有声明 shared / static 能力 |
 | `tools` | 上次构建实际解析到的工具：`name` / `version` / `provider`（`host` / `store`）；旧文件没有这个字段 |
-| `default_static` | 上次构建设定的静态意向；`--static` 或全局 `dep_build_type = "static"` 时为 true。只影响后续增量构建和 `add` 的默认挂载方式 |
+| `default_static` | 上次构建设定的静态意向；`--static` 或全局 `dep_build_type = "static"` 时为 true。只影响后续增量构建、`add` 的默认挂载方式和链接偏好；不改依赖的构建形态 |
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
 
 旧 v4 文件里的 `deps.jpeg.package` 为 `jpeg` 或空时，读取时改成 `libjpeg-turbo`；
 `bindings.jpeg.package` 只有显式写了 `jpeg` 才改，空值表示默认提供者，迁移后仍为空。
-`line` / `version` / `features` 不变。包名改变会改变安装前缀（`deps/jpeg-*` →
-`deps/libjpeg-turbo-*`）：有 `inputs` 的标记按新签名增量重编，没有的旧树无法判断，
+`line` / `version` / `features` 不变。包名改变会改变 opt 条目（`opt/jpeg-*` →
+`opt/libjpeg-turbo-*`）：有 `inputs` 的标记按新签名增量重编，没有的旧树无法判断，
 按提示 `--reinstall` 重装一次。
 
 `build` 记录这次构建用的镜像和实例：
@@ -1094,7 +1124,8 @@ CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有�
 5. 编译安装到 `.phprt/<产品>-<补丁>/`。
 6. 按产品 profile 做运行时整理和校验；PHP 再写 `myphp-<系列>`（只有一个 PHP 系列时
    额外写 `myphp`）。
-7. 写完成标记 `.phprt/<产品>-<补丁>/.phprt-installed`。
+7. 写完成标记 `.phprt/<产品>-<补丁>/.phprt-installed` 和产品关系文件
+   `.phprt-deps.json`。
 8. 更新 `state.json`。
 
 `add` 把组件写进方案并立即增量构建；`remove` 改状态并删掉该组件的产物和 `conf.d`
@@ -1144,6 +1175,9 @@ artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
 - `component` 一行一个组件；`ini` / `ini_hash` / `artifact` 用组件名开头，可重复出现。
 - 产物写的是展开后的实际路径（recipe 里的 `*` 已经展开），删组件时按它删文件。
 - `ini_hash` 是安装时 ini 的内容指纹，`remove` 用它判断文件有没有被手改。
+- `.phprt-deps.json` 记录这棵树链接了哪些 opt 条目（槽 → 包名 / 版本 / `build_id`），
+  只用于 `opt gc` 判断引用和增量重建；它不参与 `state`、`scheme` 和 `--lock`，
+  手删只会让 `opt gc` 把条目当孤儿，下次 `install` 重编。
 - state 记录的是**方案**，并按系列存放；标记记录的是**这一棵安装树**，按补丁存放。
 - `state.installed_version` 指向当前生效的补丁。切回旧补丁仍会走一遍安装流水线，
   已编译节点靠工作目录里的 `.phprt-sig` 签名一致来跳过，见本手册 §编译与安装；
@@ -1222,7 +1256,8 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | 安装树 | `.phprt/<产品>-<产品版本>` |
 | 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
 | 依赖库 | `{tree}/<产品 profile 的 runtime.lib_dir>`；PHP / nginx 当前是 `{tree}/lib/phprt` |
-| dep 前缀 | `{tree}/deps/<包名>-<version>`；provider 用具体包名 |
+| dep 前缀 | `<opt>/<包名>-<版本>/<build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
+| 产品关系文件 | `{tree}/.phprt-deps.json`（全局模式在 `<prefix>/.phprt-deps.json`）；记录产品引用的 dep `build_id`，与 state 无关 |
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
 | 解压目录 | `.phprt/build/build-<产品>@<系列>/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |
 | 工具源码 / 安装根 | `.phprt/build/tools/src/<包名>/<源码目录名>`、`.phprt/build/tools/<名字>-<版本>`；跨产品共享 |
@@ -1236,6 +1271,9 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 
 源码目录名取 URL 最后一段（去掉查询串）并去掉 `.tar.gz` / `.tgz` / `.tar.xz` / `.txz` /
 `.tar.bz2` / `.zip`。
+
+`plan` 是只读预览，不复现构建环境，所以 dep 前缀里的 `<build_id>` 显示成占位；
+真实值在 `install` 时算。
 
 ### 6.3 文本格式
 
@@ -1297,7 +1335,7 @@ provider 节点的槽名不变，构建目录和前缀用包名：
   source     https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz
   sha256     f9c65aa9...
   unpack     .phprt/build/build-php@8.5/zlib-ng-compat/2.3.3
-  prefix     .phprt/php-8.5.13/deps/zlib-ng-compat-2.3.3
+  prefix     .phprt/opt/zlib-ng-compat-2.3.3/<build_id>
   line       2.3
   configure  ./configure
   configure  --zlib-compat
@@ -2133,8 +2171,8 @@ feature、依赖转授、版本线、绑定），以及每个组件在这棵树�
 | 类型 | 工作目录 | 命令 |
 | --- | --- | --- |
 | tool | `.phprt/build/tools/src/<名字>/<补丁>`（跨产品共享） | recipe 的 configure + make，装到 `.phprt/build/tools/<名字>-<补丁>` |
-| dep | `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>` | recipe 的 configure + make |
-| provider dep | `.phprt/build/build-<产品>@<系列>/<包名>/<补丁>` | 同上；装到 `{tree}/deps/<包名>-<补丁>`，源码缓存在 `downloads/<包名>/` |
+| dep | `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>` | recipe 的 configure + make；装到 `<opt>/<包名>-<补丁>/<build_id>`，条目完整时直接复用 |
+| provider dep | `.phprt/build/build-<产品>@<系列>/<包名>/<补丁>` | 同上；源码缓存在 `downloads/<包名>/` |
 | product | `.phprt/build/build-<产品>@<系列>/<产品>/<补丁>` | `./configure <全部参数>` + make |
 | bundled standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<产品>-<产品版本>` | 从产品源码的 `source_path` 拷贝 → 组件 `prepare` → profile 的 steps |
 | external standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>` | profile 的 steps |

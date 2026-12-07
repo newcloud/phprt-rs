@@ -27,6 +27,12 @@ tarball 里），`dep:openssl` 是要单独下载编译的库。命令里靠前�
 填 `zlib`。
 **provider-only 槽**：没有同名包和同名 catalog 段、只由 provider 填充的依赖槽，如
 `jpeg` 由 `libjpeg-turbo` 填；包和源码段同名，槽仍是 `jpeg`。
+**opt 条目**：依赖库在共享存储里的一份构建产物，路径
+`<opt>/<包名>-<版本>/<build_id>/`；条目按 `build_id` 内容寻址，跨产品复用。
+**build_id**：`build.json` 内容的 sha256，标识一次依赖构建的输入（形态、命令、环境、
+工具和依赖的 build_id）；是本地产物引用，不进 state / scheme。
+**静态链接视图**：`<build_id>-static` 目录，只暴露 `.a` 的派生前缀；`--static` 链接时
+用它，条目本身不重编。详见 [design/DEP-STORE.md](design/DEP-STORE.md)。
 
 ## 2. 版本三件套
 

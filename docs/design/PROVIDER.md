@@ -142,8 +142,8 @@ v3 / v4 state 读取时自动迁移：v3 把 `line` 里的 `zlib-ng-compat@2.3` 
 
 仍然兼容旧 v4：`deps.jpeg.package` 为 `jpeg` 或空时改成 `libjpeg-turbo`；
 `bindings.jpeg.package` 只有显式写了 `jpeg` 才改，空值表示默认提供者，迁移后仍为空。
-`line` / `version` / `features` 不动。包名改变会让构建目录、安装前缀和签名从
-`deps/jpeg-*` 变成 `deps/libjpeg-turbo-*`：有 `inputs` 的标记按新签名增量重编，
+`line` / `version` / `features` 不动。包名改变会让构建目录和 opt 条目从
+`opt/jpeg-*` 变成 `opt/libjpeg-turbo-*`：有 `inputs` 的标记按新签名增量重编，
 没有 `inputs` 的旧树无法判断，按提示 `--reinstall` 重装一次。
 
 ## 6. plan 与路径
@@ -155,12 +155,13 @@ v3 / v4 state 读取时自动迁移：v3 把 `line` 里的 `zlib-ng-compat@2.3` 
   "line": "2.3",
   "version": "2.3.3",
   "unpack": ".phprt/build/build-php@8.5/zlib-ng-compat/2.3.3",
-  "prefix": ".phprt/php-8.5.13/deps/zlib-ng-compat-2.3.3"
+  "prefix": ".phprt/opt/zlib-ng-compat-2.3.3/<build_id>"
 }
 ```
 
-- 构建目录、安装前缀、构建签名按包名：`build-<产品>@<系列>/<包>/<stem>`、
-  `deps/<包>-<版本>`；
+- 构建目录、安装前缀、构建身份按包名：`build-<产品>@<系列>/<包>/<stem>`、
+  `opt/<包>-<版本>/<build_id>`；预览里 `build_id` 显示成 `<build_id>` 占位，
+  真实值在构建时算；
 - 下载缓存按源码段：`downloads/zlib-ng/2.3.3.tar.gz`，同一份源码只存一份；
 - 共用源码段的两个变体各解压一份，因为 `configure` / `make` 会改源码树；
 - 签名里只有 `package != name` 才写 `package=`，上游依赖的签名保持不变；

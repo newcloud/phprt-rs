@@ -699,7 +699,7 @@ readelf -d .phprt/nginx-1.29.8/sbin/nginx | grep NEEDED
 # 回到 [libcrypt.so.1] + 其他，和关掉开关前一致
 ```
 
-- 关掉 feature 时 `deps/` 里还留着上次编的 `libcrypt.a`，也不会被悄悄链进去：
+- 关掉 feature 时 opt 条目里还留着上次编的 `libcrypt.a`，也不会被悄悄链进去：
   feature 关闭后 nginx 的 `--with-ld-opt` 里没有 libxcrypt 的 `-L`。
 - `plan` 的构建顺序里，feature 打开时是 6 个节点（含 `dep:libxcrypt 4.5.2`），
   关闭时是 5 个。

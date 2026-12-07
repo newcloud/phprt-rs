@@ -1,241 +1,207 @@
-# 依赖共享存储（opt store）：把 dep 编译与产品编译拆开
+# 依赖共享存储（opt store）
 
-状态：方案，未实现。实施后按「§12 落地后同步」更新 `design/CONTRACT.md`、
-`design/DESIGN.md` 等现行文档，并把本篇移到 `design/DEP-STORE.md` 定稿；文档与代码
-冲突时以代码实际行为为准。
+依赖库不再装在产品树里，而是装到一个**按内容寻址、跨产品共享**的 opt 目录，用
+`build_id` 标识一次构建；产品只引用它需要的条目，运行时仍然自包含。
 
-## 1. 目标与动机
+## 1. 目标与边界
 
-今天依赖库装在**产品树内部**：
+改动前依赖装在**产品树内部**：
 
 ```text
-.phprt/<产品>-<补丁>/deps/<name>-<version>/   # 头文件 / .a / .so / .pc / *-config
+.phprt/<产品>-<补丁>/deps/<包名>-<版本>/   # 头文件 / .a / .so / .pc / *-config
 ```
 
 它只是构建期缓存：产品运行时靠 `deploy_libs()` 把 `.so` 复制到 `lib/phprt`，
-`deps/` 本身对运行时是冗余的。代价是：
+`deps/` 对运行时是冗余的。代价是 php@8.5 和 php@8.6 各编一份 openssl / curl /
+zlib，换一个产品就重编一遍。
 
-- php@8.5 和 php@8.6 各自编译一份 openssl / curl / zlib / libxml2，互相不共享。
-- dep 前缀绑定产品树，换一个产品/补丁就重编一遍。
+opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级共享、跨产品复用、
+签名里记实际工具版本而不是安装路径。
 
-目标：把 dep 从产品树里拆出去，装到一个**按内容寻址、跨产品共享的 opt 目录**，用
-`build_id` 标识一次构建；产品只引用它需要的 `build_id`，运行时仍然自包含。
+- **共享范围**：同一个 opt 目录内跨产品复用；本地模式默认在项目里，全局模式默认
+  `~/phprtopt`。
+- **不要求跨机器稳定**：`build_id` 是本地产物引用，换机器工具链不同就是另一个 id；
+  跨机器复现靠 `--lock` 的源码版本，不靠 build_id。
+- **运行时不依赖 opt**：`deploy_libs()` 仍然把 `.so` 复制进产品的 `lib/phprt`，
+  整棵树可移动。
 
-这跟代码库里已有的 tool 前缀同构：`layout::tools_dir(root)` 是项目级共享、跨产品
-复用，签名里记「实际编译器 + 版本」而不是安装路径。dep 只是把同一套模式套用过来。
-
-## 2. 核心概念：build_id
-
-`build_id = H(build.json 内容)`。条目路径 `opt/<name>-<version>/<build_id>/`：
-`<name>-<version>` 是版本组，下面挂多个 `build_id`（同一版本、不同工具链 / 形态 /
-依赖闭包各一个）。`name` 用 `build_key()`（具体包名优先，见 `src/recipe.rs`），
-`version` 是源码版本。
-
-- **递归**：叶子 dep 的 build_id 只由自身 env + config 决定；内部 dep 的 build_id
-  引用其依赖的 build_id（curl 探测 zlib、libzip 探测 zstd，依赖一变它必须重编）。
-  依赖关系直接写在 build.json 里：`"zstd": "<zstd-build_id>"`（依赖由 build_id 唯一
-  定位，版本在依赖自己的路径组里）。
-- **可搬迁**：渲染 build.json 时把 prefix / source / build / tree 换成占位符，artifact
-  记相对路径，host 工具补上版本，store 工具带 version + sig。因此 build_id 与物理
-  路径无关，同一构建环境下的不同产品得到同一个 build_id。
-- **本地引用**：build_id 只要求在同一构建环境内确定，**不要求跨机器稳定**。跨机器
-  复现靠 `--lock`（源码版本），build_id 只影响「本地有没有现成产物可复用」。
-- **install path 是 build_id 的函数**：最终前缀 `opt/<name>-<version>/<build_id>` 由
-  `(name, version, build_id)` 唯一决定，`.pc` 的 `prefix=`、ELF rpath、`config.h` 里的
-  `PREFIX` 宏都嵌入这个稳定路径，所以「身份里排除路径」不丢信息，产物字节确定、
-  可复现。
-- **可提前算**：`order` 拓扑有序、依赖先构建，build_id 可在 plan 阶段自底向上算完，
-  `plan --json` 能显示每个条目命中缓存还是需构建。
-
-## 3. 目录布局
+## 2. 目录布局
 
 ```text
 # 本地模式（项目级）
-<root>/.phprt/                       # local_internal_dir
-  opt/                               # opt_dir 默认
-    libzip-1.12.1/                   # 版本组（<name>-<version>）
-      <build_id>/build.json       # 一个构建变体：build_id = hash(它)
-      <build_id>/include|lib|lib/pkgconfig|share
-      <build_id-2>/build.json     # 同版本另一种变体（工具链/形态不同）
-    libzip-1.13.0/
-      <build_id>/build.json
-  php-8.5.13/                        # 安装树（每补丁一个）
-    lib/phprt/                       # 运行时 .so（deploy_libs 从 opt 复制）
-    .phprt-deps.json                 # 产品关系文件
-    .phprt-installed
-  php-8.5/                           # 系列目录
-    state.json                       # 方案 + 版本（可移植，不含 build_id）
+<root>/.phprt/                        # local_internal_dir
+  opt/                                # opt_dir 默认
+    .lock                             # 构建排它锁
+    libzip-1.12.1/                    # 版本组：<包名>-<版本>
+      <build_id>/                     # 一个构建变体
+        build.json                    # 构建记录，build_id = hash(它)
+        include/ lib/ lib/pkgconfig/ share/
+      <build_id>-static/              # 静态链接视图（按需生成，见第 6 节）
+    zlib-ng-compat-2.3.3/<build_id>/…
+  php-8.5.13/                         # 安装树（每补丁一个）
+    lib/phprt/                        # 运行时 .so（从 opt 复制）
+    .phprt-deps.json                  # 产品关系文件
+  php-8.5/state.json                  # 方案 + 版本（不含 build_id）
   build/  downloads/
 
 # 全局模式
-~/phprtopt/                          # global_opt_dir 默认（与 ~/phprtbuild 同风格）
-  libzip-1.12.1/<build_id>/build.json ...
-<prefix>/
-  .phprt-state.json
-  .phprt-deps.json
-  .phprt-installed
+~/phprtopt/                           # global_opt_dir 默认
+  libzip-1.12.1/<build_id>/build.json …
+<prefix>/                             # --global --prefix 的目标
+  .phprt-state.json  .phprt-deps.json
 ```
 
-配置走现有 `dir_value()` + `resolve_home()` 机制，与 `local_build_dir` /
-`global_build_dir` 同款：
+配置与 `local_build_dir` / `global_build_dir` 同款（`config::dir_value()` 校验，
+本地相对项目根、全局相对 `$HOME`）：
 
-```toml
-opt_dir = ""          # 本地，空 → <local_internal_dir>/opt；可绝对或相对项目根
-global_opt_dir = ""   # 全局，空 → ~/phprtopt；可绝对或相对 $HOME
-```
+| 配置键 | 默认 | 命令行 |
+| --- | --- | --- |
+| `opt_dir` | 空 → `<local_internal_dir>/opt`（`.phprt/opt`） | `--opt-dir` |
+| `global_opt_dir` | 空 → `~/phprtopt` | `--opt-dir` |
 
-加 `--opt-dir` CLI 覆盖（对应关系同 `--build-dir`：本地覆盖 `opt_dir`、全局覆盖
-`global_opt_dir`）。
+`<包名>` 用 `Target::build_key()`（具体包名优先，如 zlib 槽的
+`zlib-ng-compat`）。同名多版本各占一个版本组；组内每个 `build_id` 是一种构建变体
+（工具链、构建形态或依赖闭包不同）。
 
-## 4. dep 构建记录 build.json（每条目一份）
+## 3. build.json 与 build_id
 
-`opt/<name>-<version>/<build_id>/build.json`，是 `build_id` 的「输入明文」。内容：
+`build_id = sha256(build.json 的字节)`，条目路径
+`<opt>/<包名>-<版本>/<build_id>/`。`build.json` 是 JSON，内容：
 
 ```json
 {
   "name": "libzip",
+  "package": "libzip",
   "version": "1.12.1",
+  "version_line": "1.12",
+  "url": "https://…/libzip-1.12.1.tar.gz",
   "sha256": "…",
-  "build_form": "static+shared",
-  "configure": ["--prefix={prefix}", "-DBUILD_SHARED_LIBS=ON", "…"],
-  "tools": { "cc": "gcc 13.2.0", "c++": "g++ 13.2.0", "cmake": "3.28", "nasm": "2.16" },
-  "toolchain_cflags": "-O2",
-  "deps": { "zstd": "<zstd-build_id>", "openssl": "<openssl-build_id>" },
-  "artifacts": ["lib/libzip.so", "lib/libzip.a", "lib/pkgconfig/libzip.pc"]
+  "build": "host",
+  "build_type": "static+shared",
+  "compiler": "gcc 15.3.1 triple=x86_64-redhat-linux",
+  "tools": [{ "name": "cmake", "version": "3.31", "provider": "host" }],
+  "commands": ["cmake -S {build} -B {build}/libzip-build-shared … -DCMAKE_INSTALL_PREFIX={prefix} …"],
+  "env": { "CPPFLAGS": "-I{dep:openssl}/include …" },
+  "artifacts": ["{prefix}/lib/libzip.so", "{prefix}/lib/libzip.a"],
+  "deps": {
+    "openssl": { "version": "3.5.10", "build_id": "661f…" }
+  }
 }
 ```
 
-- `<build_id>` 是哈希，**不是版本号**；`<name>-<version>` 是版本组，把同名的多个
-  版本（php 7.4 / 8.5 依赖的 libzip 可能不同）隔开。组内每个 `build_id` 对应一种
-  构建变体：工具链、static/shared 形态或依赖闭包不同，各占一个子目录。
-- 完整性校验：重新 hash build.json == build_id，且目录名与之自洽。
-- `separate_builds`（如 libzip 跑两遍）仍装进**同一个**前缀、同一份 build.json，
-  artifacts 是两种形态的并集。
+规则：
 
-## 5. 产品关系文件
+- **递归**：`deps` 里引用依赖自己的 `build_id`，不嵌套整段签名。依赖一变，上层
+  `build_id` 必然变。
+- **路径规范化**：写记录前把条目自己的前缀、依赖前缀、产品树、源码目录、项目根
+  依次替换成 `{prefix}` / `{dep:名字}` / `{tree}` / `{build}` / `{root}`
+  （按路径长度从长到短替换）。因此同一个依赖在两个产品、两个项目里得到同一个
+  `build_id`。
+- **编译器版本进记录**：hybrid（host）构建记 `compiler=`，换编译器必须重编，不能
+  假命中；OCI 构建的编译器由镜像摘要（`build=oci:…`）决定，不记宿主探测值。
+- **host 工具版本进记录**：`tools` 里 host 工具也带 `version`，store 工具额外带
+  `sig`。
+- **完整性**：复用前重新读 `build.json`，要求内容逐字相同且
+  `sha256(内容) == build_id`，产物也存在；不满足就重建。
+- **不可变**：条目一旦写成就只读；换任何输入都是另一个 `build_id`、另一个目录。
 
-`.phprt-deps.json`（本地装树）/ `<prefix>/.phprt-deps.json`（全局），放在**安装目标
-目录**，记录本产品这次构建链接了哪些 opt 条目：
+## 4. 产品关系文件
+
+`.phprt-deps.json` 放在**安装目标目录**（本地安装树 / 全局 prefix），记录本次构建
+用到的 opt 条目：
 
 ```json
 {
-  "libzip":   { "name": "libzip",   "version": "1.12.1", "build_id": "<id>" },
-  "openssl":  { "name": "openssl",  "version": "3.4.1",  "build_id": "<id>" }
+  "zlib": { "package": "zlib-ng-compat", "version": "2.3.3", "build_id": "8b64…" },
+  "openssl": { "package": "openssl", "version": "3.5.10", "build_id": "661f…" }
 }
 ```
 
-它和 `state.json`、`scheme` 导出完全无关，是本地产物引用，只服务两件事：GC 知道哪些
-opt 条目还被引用、增量重建知道上次链的是哪个 build_id。build_id 不写进 `state.json`。
+键是依赖槽（`--dep` / `features` 用的名字），`package` 是实际包名。它和
+`state.json`、`scheme` 导出无关，只服务两件事：`opt gc` 判断哪些条目还被引用、
+增量重建知道上次链的是哪个 `build_id`。`build_id` 不写进 `state.json`。
 
-## 6. 构建流程
+## 5. 构建流程
 
-1. plan 阶段自底向上算 build_id，标记 opt 命中 / 待建。
-2. dep 构建：configure 到**真实终路径** `opt/<name>-<version>/<build_id>`，构建到
-   临时目录，完成后原子 rename + 写 `build.json` + 写完成标记。
-3. 产品构建：`build_env()` 的 `-I/-L/PKG_CONFIG_PATH/LD_LIBRARY_PATH` 指向
-   `opt/<name>-<version>/<build_id>`；静态 dep 的 pkg-config `--static` 包装不变。
-4. `deploy_libs()` 从 opt 读 `.so` 复制到 `lib/phprt`，`patchelf` 不变——运行时仍
-   自包含，不依赖 opt。
-5. 产品安装完成写 `.phprt-deps.json`。
+1. 规划：按拓扑顺序逐个依赖算 `build_id`。
+2. 渲染：先用占位前缀
+   `<opt>/<包名>-<版本>/__build_id__` 渲染一遍命令，规范化后得到 `build.json`；
+   算出 `build_id` 后换成真实前缀再渲染一遍要执行的命令。两次渲染只差前缀路径。
+3. 复用：条目存在且 `build.json` 自洽、产物齐全 → 直接记 `build_id` 并跳过该节点，
+   不执行任何命令。
+4. 构建：否则清理该前缀的半成品并编译；构建本身仍用现有的源码目录与
+   `.phprt-sig` 机制。
+5. 落盘：全部构建成功后写每条目的 `build.json`，再写产品的 `.phprt-deps.json`。
+6. 运行时：`deploy_libs()` 从条目真实前缀复制 `.so` 到 `lib/phprt`，再用
+   `patchelf` 设 `$ORIGIN`。
 
-## 7. 构建形态与链接偏好（形态复用）
+构建环境（`-I` / `-L` / `PKG_CONFIG_PATH` / `LD_LIBRARY_PATH`）和 `{dep:名字}` 都
+指向 opt 条目前缀，不再指向 `<tree>/deps`。产品构建时 pkg-config 的 `--static`
+包装脚本按静态依赖前缀匹配，脚本内容在前缀算完后、执行前写入。
 
-`build.json` 的 `build_form`（shared / static / static+shared）描述**这次构建产出哪些
-产物**，与产品**链接时选 `.so` 还是 `.a`** 是两个正交的轴：
+整个 `build::run` 期间持有 `<opt>/.lock` 的排它锁（`File::lock`），同一份存储上的
+两个进程不会同时改同一条目。
 
-| 轴 | 取值 | 决定什么 | 记在哪 |
+## 6. 构建形态与链接偏好
+
+`build_type`（`shared` / `static` / `static+shared`）描述**条目产出哪些产物**；
+`--static` 是**产品链接时用 `.so` 还是 `.a`**。两者正交：
+
+| 轴 | 取值 | 决定什么 | 进不进 build_id |
 | --- | --- | --- | --- |
-| build_form | shared / static / static+shared | 产出 `.so` / `.a` / 两者 | `build.json` 的 `build_form` + `artifacts` |
-| 链接偏好 | shared（链 `.so`）/ static（链 `.a`） | 产品链接用哪种 | `--static` / `default_static`，不进 build_id |
+| 构建形态 `dep_build_type` | shared / static / static+shared | 产出 `.so` / `.a` / 两者 | 进 |
+| 链接偏好 `--static` | 动态 / 静态 | 产品链接选哪种 | 不进 |
 
-复用规则（产物超集）：
+- 构建形态只由全局 `dep_build_type` 决定。`--static` 不会把形态改成 `static`，
+  所以 `static+shared` 条目能同时服务两种链接，**静态构建不重编依赖**。
+- 例外：全局 `dep_build_type = "shared"` 时静态链接没有 `.a`，只能退回 `static`
+  形态构建。
+- 静态链接时给每个 `static+shared` 条目生成 `<build_id>-static` 视图：`include` /
+  `bin` 软链到真实前缀，`lib` 里只放 `.a` 软链，`lib/pkgconfig` 与
+  `share/pkgconfig` 软链到真实目录。视图是派生物、可随时重建，不进 `build_id`；
+  `.so` 不在查找路径里，`-lfoo` 才会命中静态库。
+- 依赖之间互相构建时固定用真实前缀（shared 优先），产物不随产品的链接偏好变化，
+  `build_id` 才诚实地只由构建形态决定。
+- 静态形态强制 `-fPIC`（`add_static_pic`），静态库可以直接链进共享库。
+- 只声明一种形态的依赖（如只有 `shared`）按声明走，不报错。
 
-- 需要链 `.a`（`--static`）：由 `static` 或 `static+shared` 条目满足。
-- 需要链 `.so`（默认）：由 `shared` 或 `static+shared` 条目满足。
-- `static+shared` 是两者的超集：默认 `dep_build_type = "static+shared"` 一次构建产两种，
-  `install --static` 只把该 dep 算进 pkg-config `--static` 包装、链已有 `.a`，**不重编**。
-
-因此：
-
-- `build_id` 只由 build_form + env + config + dep 闭包决定，**不随链接偏好变**；同一
-  `static+shared` 条目同时服务 shared / static 两种链接。
-- `static_deps`（`src/build.rs` 里强制 pkg-config `--static` 的集合）按**链接偏好**
-  判定，不按 `build_form == "static"` 判定——这是「构建形态 vs 链接形态」的拆分。
-- 只有确实要独立形态（生产 `dep_build_type = "static"` 只留 `.a`、或 `shared` 只留
-  `.so`）时才另建条目。
-- 复用前提是两种形态的 `.a` 逐字节一致；当前由 `add_static_pic` 对 static 形态强制
-  `-fPIC` 保证。recipe 若出现形态相关的静态产物差异，单独评估。
-
-## 8. 与 state / lock / scheme 的边界
+## 7. 与 state / lock / scheme 的边界
 
 | | 源码身份 | 构建身份 |
 | --- | --- | --- |
 | 是什么 | `package / line / version / features` | `build_id` |
-| 谁用它 | `scheme --lock` 导出、跨机器复现**选择** | opt store 缓存 key、本地复用**产物** |
+| 谁用它 | `scheme --lock` 导出、跨机器复现**选择** | opt 缓存 key、本地复用**产物** |
 | 可移植 | 可移植 | 本地、随环境变 |
-| 记录在哪 | `state.deps.*`（已有）+ lock 导出 | `build.json` + `.phprt-deps.json` |
+| 记录在哪 | `state.deps.*` + lock 导出 | `build.json` + `.phprt-deps.json` |
 
-- `--lock` / `scheme --lock` 只锁源码版本（`src/lock.rs` 的 `exact_versions` 只导出
-  `line` + `version`），**永不导出 build_id**。
-- build_id 是事后记录，不参与跨机器复现；两台机器工具链不同 → build_id 不同 →
-  各自建自己的 opt 条目，互不干扰。
+`--lock` / `scheme --lock` 只锁源码版本（`src/lock.rs` 的 `exact_versions` 导出
+`line` + `version`），**永不导出 build_id**。
 
-## 9. 现有代码触点与改动清单
+## 8. 回收与并发
 
-| 文件 | 改动 |
+- 条目不可变，产品删除时不跟着删；孤儿只占磁盘，不影响正确性。
+- `phprt opt gc` 扫描当前模式能看到的产品关系文件（本地：`<internal>/*/.phprt-deps.json`，
+  含备份树；全局：`<prefix>/.phprt-deps.json`），保留被引用的 `build_id` 及其
+  `-static` 视图，删掉其余条目；版本组空了整组删除。`.lock` 是文件，GC 不碰。
+- 并发：整份存储一把排它锁，构建串行；不做条目级细粒度锁。
+
+## 9. 代码触点
+
+| 文件 | 内容 |
 | --- | --- |
-| `src/layout.rs` | 新增 `opt_dir()` / `opt_prefix()`，复用 `dir_value`/`resolve_home` 语义 |
-| `src/config.rs` | `opt_dir` / `global_opt_dir` 两字段 + 校验 |
-| `src/main.rs` | `--opt-dir` CLI 覆盖 |
-| `src/build.rs` | `dep_prefix()` 改指 opt；`build_env()` / `write_pkgconfig_wrapper()` 的 dep 路径来源；`signature()` 拆出 `dep_build_id()` 规范化渲染；`deploy_libs()` 从 opt 读 |
-| `src/flow/mod.rs` | （若需要）build_id 渲染复用现有 Flow 生成物 |
-| `src/state.rs` | `.phprt-deps.json` 的写读；`DepState` 不含 build_id（关系文件独立） |
-| `src/plan.rs` | plan 阶段自底向上算 build_id、输出命中/待建 |
-| 新增 `opt gc` | 扫描所有 `.phprt-deps.json`，保留被引用 build_id，删孤儿 |
-| 迁移 | 旧产品树的 `deps/` 保留只读兼容，新安装走 opt |
+| `src/layout.rs` | `opt_dir()` / `opt_prefix()` / `local_opt_dir_for()` |
+| `src/config.rs` | `opt_dir` / `global_opt_dir` |
+| `src/main.rs` | `--opt-dir`、`opt gc` 分发、构建形态与静态意图的拆分 |
+| `src/build.rs` | `DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、静态视图、`deploy_libs()` |
+| `src/opt.rs` | `opt gc` |
+| `src/render.rs` | `Ctx.deps` / `deps_dir`，`{dep:名字}` 指向 opt，预览用 `<build_id>` 占位 |
 
-`dep_build_id()` 复用现有 `signature()`（`src/build.rs:681`）的 `SigInputs`，只加一层
-路径规范化，不新造签名系统：
+## 10. 未做的部分
 
-- prefix / source / build / tree → 占位符
-- 传递 dep 路径 → 该 dep 的 build_id
-- artifact → 相对前缀的路径
-- host 工具 → name + **version**（见 §10）
-- store 工具 → name + version + sig（不变）
-
-## 10. 工程问题
-
-1. **host 工具版本必须进 build.json**：现在 `signature()` 的 host 工具分支只写
-   `tool={name} provider=host`，**没记版本**（`src/build.rs:705` 附近）。build_id 要
-   正确区分「gcc 13 编的」和「gcc 14 编的」，否则换编译器不重编 = 假命中、跨版本
-   混用。这跟「gcc wrapper 先不做」不冲突——wrapper 解决 hermetic，记录版本是另一件
-   事，后者现在就必须有。
-2. **GC**：opt 条目不可变、不随产品删除；显式 `opt gc` 扫描关系文件，孤儿只占磁盘
-   不破坏正确性。按 build_id 删，也可以整组删版本（组内所有 build_id 都无引用时）。
-3. **并发锁**：临时目录 + 原子 rename + 标记；已存在的 key 永不原地改；先建标记再
-   对外可见。
-4. **Hermeticity（暂缓）**：不做 gcc wrapper 前，宿主 CFLAGS/LDFLAGS/环境必须纳入
-   build_id（规范化时只抽走路径、保留宿主标志），否则同 build_id 在不同宿主下产出
-   不同字节 = 假命中。做 wrapper 后再把宿主项从 key 里清掉、提高共享度。
-5. **形态复用**：见 §7——`static+shared` 是 shared / static 的超集，`--static` 复用
-   已有 `.a` 不重编；前提是 `.a` 逐字节一致（`-fPIC` 已保证）。
-
-## 11. 落地顺序
-
-1. `dep_prefix` 换 opt 路径 + build_id 身份（叶子先通，内部递归 build_id）。
-2. 形态复用：链接偏好驱动 `static_deps`，`--static` 复用 `static+shared` 条目的 `.a`
-   不重编（§7）。
-3. `.phprt-deps.json` + `deploy_libs` 从 opt 读，验证 php@8.5 / 8.6 复用同一 opt 条目、
-   运行时仍自带库。
-4. GC + 并发锁 + build.json 完整性校验（重 hash == build_id）。
-5. 最后才碰用户级 store、二进制缓存、gcc wrapper（hermetic）。
-
-## 12. 落地后同步
-
-整篇落地后把本篇移到 `design/DEP-STORE.md`，并更新：
-
-- `design/CONTRACT.md`：dep 前缀、build 目录、signature 规范化、build_id 规则。
-- `design/DESIGN.md`：架构层（dep 不再随产品树）。
-- `design/TOOLS.md`：dep store 与 tool store 的并列关系（如适用）。
-- `manual/USER.md`：`opt_dir` / `global_opt_dir` / `--opt-dir`、`opt gc`、`.phprt-deps.json`。
-- `docs/README.md`：索引。
+- **plan 预览里的真实 build_id**：`plan --json` 目前用 `<build_id>` 占位，因为预览
+  不复现构建环境；真实 id 只在构建时算。
+- **原子 staging**：当前直接在前缀里构建，失败留下半成品（没有 `build.json` 就不会
+  被复用，下次重建）。真正的 `DESTDIR` 暂存 + 原子 rename 需要 recipe 配合。
+- **跨机器共享 / 二进制缓存**：不做，`build_id` 只在本机有意义。
+- **gcc wrapper（hermetic）**：宿主 CFLAGS / 环境不参与 `build_id`；要做 hermetic
+  构建时再收敛。
