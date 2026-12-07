@@ -94,7 +94,9 @@ fn children(
             for need in &t.needs {
                 out.push(dep_child(reg, t, need, "needs")?);
             }
-            let mut enabled: Vec<String> = features.get(&t.name).cloned().unwrap_or_default();
+            let raw = features.get(&t.name).cloned().unwrap_or_default();
+            // `-名字` 是显式关闭：不参与 needs，也不许 bundle 默认值重新打开。
+            let (mut enabled, disabled) = crate::recipe::split_dep_features(&raw);
             // Bundle 默认 Feature 只在真正访问这个 dep 节点时消费；
             // 没进最终依赖闭包的包不检查、不提示。
             let package = if t.package.is_empty() {
@@ -105,6 +107,9 @@ fn children(
             if let Some(defaults) = dep_defaults.get(package) {
                 for def in defaults.values() {
                     let name = &def.feature;
+                    if disabled.contains(name) {
+                        continue; // 用户显式关闭优先于任何默认值。
+                    }
                     if enabled.iter().any(|item| item == name) {
                         continue; // 用户已明确选择，来源优先级更高，且已检查过。
                     }
@@ -311,8 +316,16 @@ pub fn with_dep_defaults(
         let Some(defaults) = dep_defaults.get(package) else {
             continue;
         };
+        // 显式关闭的 feature 不铺默认值；这里只处理启用集合。
+        let disabled = out
+            .get(&target.name)
+            .map(|list| crate::recipe::split_dep_features(list).1)
+            .unwrap_or_default();
         let enabled = out.entry(target.name.clone()).or_default();
         for def in defaults.values() {
+            if disabled.contains(&def.feature) {
+                continue;
+            }
             if enabled.iter().any(|item| item == &def.feature) {
                 continue;
             }
@@ -320,8 +333,12 @@ pub fn with_dep_defaults(
                 enabled.push(def.feature.clone());
             }
         }
-        enabled.sort();
-        enabled.dedup();
+    }
+    // 下游（render / build）只接受真正的 feature 名，`-名字` 到此为止。
+    for feats in out.values_mut() {
+        feats.retain(|item| !item.starts_with('-'));
+        feats.sort();
+        feats.dedup();
     }
     Ok(out)
 }
@@ -585,6 +602,53 @@ mod tests {
         assert!(pos(&order, "dep:nghttp2") < pos(&order, "dep:libcurl"));
         assert!(pos(&order, "dep:libcurl") < pos(&order, "component:curl"));
         assert!(pos(&order, "dep:libcurl") < pos(&order, "component:swoole"));
+    }
+
+    /// `dep:x[-f]` 显式关闭依赖 feature；同一列表里开和关同名 feature 直接报错。
+    #[test]
+    fn dep_features_can_be_explicitly_disabled() {
+        let reg = fixture();
+        let sel = selection(&reg, &["curl=dep:libcurl[-ssl]"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["-ssl"]);
+
+        let err = Selection::parse(&reg, &["curl=dep:libcurl[ssl,-ssl]".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("同时启用了 feature ssl"), "{err}");
+    }
+
+    /// 多个组件对同一依赖给出相反请求：关闭优先，并集不能把它吃掉。
+    #[test]
+    fn dep_feature_disable_wins_across_components() {
+        let reg = fixture();
+        let sel = selection(&reg, &["curl=dep:libcurl[ssl]", "swoole=dep:libcurl[-ssl]"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["-ssl"]);
+    }
+
+    /// 显式关闭的 feature 不铺默认值；build_features 里也不保留 `-名字`。
+    #[test]
+    fn disabled_feature_suppresses_bundle_default() {
+        let reg = fixture();
+        let sel = Selection::default();
+        let defaults = one_default(
+            "libcurl",
+            "ssl",
+            BundleLayer::Global,
+            "bundles/defaults.toml",
+        );
+        let features = BTreeMap::from([("libcurl".to_string(), vec!["-ssl".to_string()])]);
+        let order = resolve(&reg, "dep:libcurl", &sel, &features, &defaults).unwrap();
+        let order_ids = ids(&order);
+        assert!(
+            !order_ids.contains(&"dep:openssl".to_owned()),
+            "关闭 ssl 后不应再拉 openssl: {order_ids:?}"
+        );
+        let effective = with_dep_defaults(&reg, &order, &features, &defaults).unwrap();
+        assert!(
+            effective["libcurl"].is_empty(),
+            "{:?}",
+            effective["libcurl"]
+        );
     }
 
     #[test]

@@ -344,12 +344,13 @@ spec := 名字
 4. `mode:` 的取值由产品 profile 定义：PHP 是 `static` / `shared`，nginx 是 `builtin` / `dynamic`。不写时用组件的 `default_mode`；组件没写这个字段才按 source 取默认值（PHP：bundled→static、external→shared；nginx：bundled→builtin、external→dynamic）。
 5. `dep:依赖` 打开这个依赖的集成：按 recipe 的 `dep_configure` 给组件加参数，不向依赖传 feature。
 6. `dep:依赖[a,b]` 在打开集成的同时把 `a`、`b` 转给该依赖；feature 之间也可以用 `+`。
-7. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库（如 `swoole=feature:[cares]` 会编 `c-ares`）。必须带方括号；关闭全部 feature 写 `feature:[]`。
-8. `feature:` 可以出现多次，取并集；跨列表重复的 feature 会去重。
-9. 条件 feature（如 openssl 的 `argon2`）在产品系列、依赖线或原生平台不满足时直接报错，并说明缺哪一条；错误文本会带上 Recipe 文件、`requires` 字段和当前平台事实。
-10. 不写 `feature:` 时，首次选中的组件使用 bundle 的 `[component_presets]`；写了就覆盖 preset。
-11. `version:线` 指定组件自己的版本线；依赖库用 `--dep`。
-12. 同一个组件只能出现一次；同一个依赖、同一个 version 只能出现一次。
+7. `dep:依赖[-a]` 显式关闭依赖 feature `a`，包括 bundle 里的默认值（例如关掉 x86_64 默认开的 libjpeg-turbo `simd`）。关闭项会写进 state，后续命令继续生效；再写 `dep:依赖[a]` 会重新打开。同一个方括号里同时开和关 `a` 直接报错。
+8. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库（如 `swoole=feature:[cares]` 会编 `c-ares`）。必须带方括号；关闭全部 feature 写 `feature:[]`。
+9. `feature:` 可以出现多次，取并集；跨列表重复的 feature 会去重。
+10. 条件 feature（如 openssl 的 `argon2`）在产品系列、依赖线或原生平台不满足时直接报错，并说明缺哪一条；错误文本会带上 Recipe 文件、`requires` 字段和当前平台事实。
+11. 不写 `feature:` 时，首次选中的组件使用 bundle 的 `[component_presets]`；写了就覆盖 preset。
+12. `version:线` 指定组件自己的版本线；依赖库用 `--dep`。
+13. 同一个组件只能出现一次；同一个依赖、同一个 version 只能出现一次。
 
 示例：
 
@@ -360,6 +361,9 @@ phprt install php@8.5
 
 # swoole 固定 6.0 线，并把 ssl/nghttp2 转给 libcurl
 phprt install php@8.2 --component swoole=version:6.0,dep:libcurl[ssl,nghttp2]
+
+# 关掉 bundle 默认的 libjpeg-turbo SIMD，让 gd 链接非 simd 的依赖条目
+phprt add php@8.6 'gd=mode:shared,dep:jpeg[-simd]'
 
 # openssl 打开 argon2（需要 PHP 8.4+ 且 openssl 3.5/4.0）
 phprt install php@8.5 --component 'openssl=feature:[argon2]'
@@ -1113,6 +1117,9 @@ CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有�
 ### 5.5 feature 规则
 
 - `add` / `install` / `update`：`deps.features` 取并集，只增不减。
+- `dep:依赖[-名字]` 是显式关闭：以 `-名字` 记进 state，抵消历史选择与 bundle 默认值；
+  之后写 `dep:依赖[名字]` 会去掉这个关闭项。
+- 多个组件对同一个依赖给出相反请求时，关闭优先。
 - 组件自己的 `features` 以显式选择为准：CLI 写了 `feature:[...]`（包括 `feature:[]`）
   就覆盖 state 里的值，没写就沿用 state；没有 state 时用 `[component_presets]`。
 - `remove`：按剩余组件的 dep 重新计算，允许收窄。
@@ -2634,6 +2641,7 @@ phprt catalog update --fill-sha256 xdebug         # 回填已有条目缺失的 
 | 槽没有可用提供者 | `「zlib」没有可用的提供者（catalog 和 PROVIDES 里都没有）` |
 | 上游选项未处置 | `N 项没有通过 audit：...` |
 | 依赖没有这个 feature | `dep:libcurl 契约没有 feature brotli` |
+| 同一依赖的 feature 既开又关 | `component:gd 的 dep:jpeg 同时启用了 feature simd 和关闭了它；二选一` |
 | 版本线不存在 | `「swoole」没有版本线 6.4（可用：4.8, 5.1, 6.0, 6.2, 6.3）` |
 | 组件没有版本表 | `「nope」没有可选版本（catalog 里没有这个组件）` |
 | 版本线不支持当前产品 | `swoole 4.8 不支持产品 8.5（可用：6.2）` |

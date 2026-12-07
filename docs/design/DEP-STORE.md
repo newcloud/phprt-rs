@@ -208,7 +208,9 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 | 记录在哪 | `state.deps.*` + lock 导出 | `build.json` + `.phprt-deps.json` |
 
 `--lock` / `scheme --lock` 只锁源码版本（`src/lock.rs` 的 `exact_versions` 导出
-`line` + `version`），**永不导出 build_id**。
+`line` + `version`），**永不导出 build_id**。`features` 里可带 `-名字`（显式关闭
+bundle 默认值）；它参与求解和 state 记录，但不进 `build_id`，`build_id` 只看实际生效的
+feature 集合。
 
 ## 8. 回收与并发
 

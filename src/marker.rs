@@ -1238,6 +1238,46 @@ mod tests {
     }
 
     #[test]
+    fn scheme_command_renders_disabled_dep_feature() {
+        let mut sel = Selection::default();
+        sel.per_component.insert(
+            "gd".into(),
+            ComponentSpec {
+                deps: BTreeMap::from([("jpeg".into(), vec!["-simd".into()])]),
+                ..Default::default()
+            },
+        );
+        let bindings: BTreeMap<String, crate::bind::SlotChoice> = BTreeMap::new();
+        let empty_sections: BTreeMap<String, TargetSelection> = BTreeMap::new();
+        let command = scheme_command(
+            "php",
+            "8.6",
+            &sel,
+            &bindings,
+            &empty_sections,
+            "",
+            &[],
+            &BTreeMap::new(),
+            &|_| false,
+        );
+        assert!(command.contains("'gd,dep:jpeg[-simd]'"), "{command}");
+
+        let mut enabled = Selection::default();
+        enabled.per_component.insert(
+            "gd".into(),
+            ComponentSpec {
+                deps: BTreeMap::from([("jpeg".into(), vec!["simd".into()])]),
+                ..Default::default()
+            },
+        );
+        assert_ne!(
+            scheme_digest(&sel, &bindings, &empty_sections, ""),
+            scheme_digest(&enabled, &bindings, &empty_sections, ""),
+            "开/关同一个依赖 feature 必须得到不同指纹"
+        );
+    }
+
+    #[test]
     fn scheme_command_exports_configure_arguments() {
         let sel = Selection::default();
         let bindings: BTreeMap<String, crate::bind::SlotChoice> = BTreeMap::new();

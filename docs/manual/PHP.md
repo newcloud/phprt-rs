@@ -700,6 +700,8 @@ feature 和依赖转授写在组件选择里：
 ```bash
 phprt install php@8.5 --component gd
 phprt install php@8.5 --component 'gd=dep:jpeg[simd]'
+# x86_64 的 bundle 默认开 SIMD；`-simd` 显式关掉，得到非 simd 的 libjpeg-turbo 条目
+phprt install php@8.6 --component 'gd=mode:shared,dep:jpeg[-simd]'
 phprt install php@8.5 --component 'gd=feature:[jpeg,webp,freetype,avif]'
 
 # 8.6 的 gd 新后端

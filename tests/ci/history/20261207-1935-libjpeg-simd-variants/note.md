@@ -31,3 +31,6 @@ libjpeg-turbo = ["simd"]
 
 日志：`/tmp/opencode/gd-simd.log`、`/tmp/opencode/gd-nosimd.log`（复用）、
 `/tmp/opencode/gd-nosimd2.log`（生成第二个条目）。
+
+后续：同一天的 `20261207-1937-dep-feature-disable/` 实现了 `dep:依赖[-名字]`，
+现在可以直接用 CLI 关掉 bundle 默认的 simd，不需要改 recipes 副本。

@@ -77,7 +77,7 @@ configure 参数变了 → PHP 整个重编。`shared` → standalone → 只多
 | 选择（Selection） | 一次解析用的方案视图：CLI 方案列表 / `--component` 与 state、preset 合并后的结果 |
 | preset | bundle 里 `[component_presets]` 的默认 mode / feature / dep 转授 |
 | 默认组件 | bundle 里 `[default_components]` 的集合；首次安装时铺进方案 |
-| feature | 组件自己的编译开关（如 openssl 的 `argon2`）；dep 的 feature 通过 `dep:NAME[feature]` 转授 |
+| feature | 组件自己的编译开关（如 openssl 的 `argon2`）；dep 的 feature 通过 `dep:NAME[feature]` 转授，`dep:NAME[-feature]` 显式关闭 |
 | 完整方案列表 | `install` 的第二个位置参数，**替换**整个方案，不与默认集合并 |
 
 ## 5. 闭包与求解

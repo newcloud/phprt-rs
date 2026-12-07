@@ -172,6 +172,7 @@ cargo run -- remove php@8.5 xdebug
 cargo run -- install php@8.5 --component 'curl=mode:shared,dep:libcurl[ssl,nghttp2]'
 cargo run -- install php@8.5 --component gd
 cargo run -- install php@8.5 --component 'gd=dep:jpeg[simd]'
+cargo run -- install php@8.6 --component 'gd=mode:shared,dep:jpeg[-simd]'  # 显式关闭默认 SIMD
 cargo run -- install php@8.5 --component 'gd=feature:[jpeg,webp,freetype,avif]'
 cargo run -- install php@8.6 --component 'gd=feature:[jpeg,webp,freetype,tiff,heif,imagequant,uhdr]'  # 8.6 的 gd 新后端
 cargo run -- install php@7.4 --component swoole # swoole 4.8 + openssl 1.1.1

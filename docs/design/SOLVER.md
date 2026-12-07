@@ -243,18 +243,20 @@ standalone 组件不进入产品的子节点，改为在产品之后单独展开
 本次选择算出的集合：
 
 ```text
-current(dep) = ∪ { 每个 component 的被选中 dep 方括号里的 feature }
+current(dep) = ∪ { 每个 component 的被选中 dep 方括号里的正向 feature }
              ∪ 产品 deps 里声明的 feature
+               - 被选中的 dep 方括号里的 `-名字`
 ```
 
 最终构建集合：
 
 ```text
-build(dep) = current(dep) ∪ state.json 里的历史集合
+build(dep) = (current(dep) ∪ state.json 里的历史集合) - 显式关闭集合
 ```
 
-- 同一次求解内，多个消费者的请求自动取并集。
-- 跨命令用 state 累计；`add` / `install` / `update` 只增不减。
+- 同一次求解内，多个消费者的请求自动取并集；对同一依赖同时开启和关闭时关闭优先。
+- 跨命令用 state 累计；`add` / `install` / `update` 只增不减。`-名字` 以带符号的形式
+  记进 state，用来抵消历史选择和 bundle 默认值；后来显式写正向 feature 会去掉它。
 - `remove` 按剩余组件重算，是唯一允许收窄的动作。
 - `plan` / `graph` 读取并展示并集，但不写。
 

@@ -399,8 +399,9 @@ impl ProjectState {
                     anyhow::anyhow!("state.json 里 component:{name} 的 dep:{dep_name} 不存在")
                 })?;
                 for f in feats {
-                    if !dep.features.contains_key(f) {
-                        bail!("state.json 里 dep:{} 没有 feature {f}", dep.name);
+                    let name = f.strip_prefix('-').unwrap_or(f);
+                    if !dep.features.contains_key(name) {
+                        bail!("state.json 里 dep:{} 没有 feature {name}", dep.name);
                     }
                 }
             }
@@ -440,10 +441,15 @@ impl ProjectState {
                 );
             }
             for f in &dep.features {
-                if !target.features.contains_key(f) {
-                    bail!("state.json 里 dep:{name} 没有 feature {f}");
+                let feature = f.strip_prefix('-').unwrap_or(f);
+                if !target.features.contains_key(feature) {
+                    bail!("state.json 里 dep:{name} 没有 feature {feature}");
                 }
-                if let Err(err) = crate::recipe::require_feature_available(reg, target, f) {
+                if f.starts_with('-') {
+                    // 关闭项只抵消默认值，不要求宿主命令。
+                    continue;
+                }
+                if let Err(err) = crate::recipe::require_feature_available(reg, target, feature) {
                     bail!("state.json 里 {err}；装上缺少的命令，或修改 state.json");
                 }
             }
@@ -501,14 +507,14 @@ impl ProjectState {
                 if spec.mode.is_none() && !state.mode.is_empty() {
                     spec.mode = Some(state.mode.clone());
                 }
-                for (dep, feats) in &state.deps {
-                    let entry = spec.deps.entry(dep.clone()).or_default();
-                    for f in feats {
-                        if !entry.contains(f) {
-                            entry.push(f.clone());
-                        }
-                    }
+                // 先铺 state，再让 CLI 覆盖：显式 `dep:x[-f]` 要去掉历史的 `f`，
+                // 显式 `dep:x[f]` 也要能去掉历史的 `-f`。
+                let mut deps = state.deps.clone();
+                for (dep, feats) in &spec.deps {
+                    let entry = deps.entry(dep.clone()).or_default();
+                    crate::recipe::merge_dep_features(entry, feats);
                 }
+                spec.deps = deps;
                 // feature 只增不减会让默认值关不掉；CLI 显式写了就以 CLI 为准。
                 if spec.features.is_none() {
                     spec.features = Some(state.features.iter().cloned().collect());
@@ -657,11 +663,9 @@ impl ProjectState {
             .collect();
         for (name, feats) in current {
             let entry = out.entry(name).or_default();
-            for f in feats {
-                if !entry.contains(&f) {
-                    entry.push(f);
-                }
-            }
+            // current 是本次选择的计算结果，同一 feature 的开关以它为准：
+            // `add dep:x[-f]` 能关掉 state 里历史开启的 f，反之亦然。
+            crate::recipe::merge_dep_features(entry, &feats);
         }
         for feats in out.values_mut() {
             feats.sort();
@@ -980,6 +984,32 @@ mod tests {
             vec!["ssl".to_string()],
         )]));
         assert_eq!(merged["libcurl"], vec!["nghttp2", "ssl"]);
+    }
+
+    #[test]
+    fn explicit_disable_overrides_state_and_can_be_re_enabled() {
+        let reg = registry();
+        let mut state = ProjectState::default();
+        state.add_component_with_preset(&reg, "curl", None).unwrap();
+        state
+            .components
+            .get_mut("curl")
+            .unwrap()
+            .deps
+            .insert("libcurl".into(), vec!["ssl".into()]);
+        let names = vec!["curl".to_owned()];
+
+        let cli = Selection::parse(&reg, &["curl=dep:libcurl[-ssl]".into()]).unwrap();
+        let sel = state
+            .effective_selection(&reg, &cli, &Selection::default(), &names)
+            .unwrap();
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["-ssl"]);
+
+        let cli = Selection::parse(&reg, &["curl=dep:libcurl[ssl]".into()]).unwrap();
+        let sel = state
+            .effective_selection(&reg, &cli, &Selection::default(), &names)
+            .unwrap();
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["ssl"]);
     }
 
     #[test]

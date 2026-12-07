@@ -1692,7 +1692,7 @@ pub fn feature_platform_decl(target: &Target, name: &str, expr: &str) -> Platfor
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ComponentSpec {
     pub mode: Option<String>,
-    /// 依赖名 -> 转给该依赖的 feature 列表
+    /// 依赖名 -> 转给该依赖的 feature 列表；`-名字` 表示显式关闭。
     pub deps: BTreeMap<String, Vec<String>>,
     /// `feature:[...]` 选中的组件自己的 feature；None 表示没写，
     /// Some(空) 表示显式关闭（用于关掉 bundle 默认值）。
@@ -1955,6 +1955,9 @@ impl Selection {
     }
 
     /// 本次选择给各 dep 带来的 feature 并集。
+    ///
+    /// `-名字` 表示显式关闭；同一依赖被多个组件同时开启和关闭时以关闭为准，
+    /// 避免并集把关闭请求静默吃掉。
     pub fn features(&self, reg: &Registry) -> BTreeMap<String, Vec<String>> {
         let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for component in reg.of_kind(Kind::Component) {
@@ -1971,13 +1974,51 @@ impl Selection {
             }
         }
         for feats in out.values_mut() {
+            let (on, off) = split_dep_features(feats);
+            feats.clear();
+            feats.extend(on.into_iter().filter(|name| !off.contains(name)));
+            feats.extend(off.into_iter().map(|name| format!("-{name}")));
             feats.sort();
         }
         out
     }
 }
 
-/// `dep:NAME` 或 `dep:NAME[f1,f2]`；名字是依赖名，方括号里的 feature 转给该依赖。
+/// 依赖 feature 列表里的符号：`名字` 表示启用，`-名字` 表示显式关闭。
+///
+/// 返回（启用的名字, 关闭的名字）。同名项两边都有时按关闭处理——正常解析会拒绝
+/// 这种写法，这里兜底手改过的 state。
+pub fn split_dep_features(list: &[String]) -> (Vec<String>, BTreeSet<String>) {
+    let mut on = Vec::new();
+    let mut off = BTreeSet::new();
+    for item in list {
+        match item.strip_prefix('-') {
+            Some(name) if !name.is_empty() => {
+                off.insert(name.to_owned());
+            }
+            _ => on.push(item.clone()),
+        }
+    }
+    on.retain(|name| !off.contains(name));
+    (on, off)
+}
+
+/// 把 `incoming` 合并进 `base`，同名项以后写的符号为准。
+///
+/// 用于 CLI 覆盖 state：显式 `[simd]` 去掉历史 `-simd`，显式 `[-simd]` 去掉历史
+/// `simd`。`base` 保持排序，便于 state 和方案文本稳定。
+pub fn merge_dep_features(base: &mut Vec<String>, incoming: &[String]) {
+    for item in incoming {
+        let name = item.strip_prefix('-').unwrap_or(item);
+        base.retain(|existing| existing.strip_prefix('-').unwrap_or(existing) != name);
+        base.push(item.clone());
+    }
+    base.sort();
+    base.dedup();
+}
+
+/// `dep:NAME` 或 `dep:NAME[f1,-f2]`；名字是依赖名，方括号里的 feature 转给该依赖，
+/// 前缀 `-` 表示把这个 feature 关掉（包括 bundle 默认值）。
 fn parse_dep(reg: &Registry, component: &Target, rest: &str) -> Result<(String, Vec<String>)> {
     let (name, list) = match rest.find('[') {
         Some(i) => {
@@ -2021,23 +2062,49 @@ fn parse_dep(reg: &Registry, component: &Target, rest: &str) -> Result<(String, 
         })?;
 
     let mut features = Vec::new();
+    let mut enabled = BTreeSet::new();
+    let mut disabled = BTreeSet::new();
     if let Some(list) = list {
-        for f in list.split([',', '+']) {
-            let f = f.trim();
-            if f.is_empty() {
+        for raw in list.split([',', '+']) {
+            let raw = raw.trim();
+            if raw.is_empty() {
                 bail!(
                     "component:{} 的 dep:{name} 的 feature 列表里有空项",
+                    component.name
+                );
+            }
+            let (off, f) = match raw.strip_prefix('-') {
+                Some(rest) => (true, rest),
+                None => (false, raw),
+            };
+            if f.is_empty() {
+                bail!(
+                    "component:{} 的 dep:{name} 的 feature 列表里有空的关闭项",
                     component.name
                 );
             }
             if !dep.features.contains_key(f) {
                 bail!("dep:{} 契约没有 feature {f}", dep.name);
             }
-            require_feature_available(reg, dep, f)?;
-            if !features.iter().any(|x| x == f) {
-                features.push(f.to_owned());
+            // 关闭一个本来就不选的 feature 不需要它的宿主命令；
+            // 只有真正启用时才检查 requires.commands。
+            if !off {
+                require_feature_available(reg, dep, f)?;
+                enabled.insert(f.to_owned());
+            } else {
+                disabled.insert(f.to_owned());
+            }
+            let entry = if off { format!("-{f}") } else { f.to_owned() };
+            if !features.iter().any(|x| x == &entry) {
+                features.push(entry);
             }
         }
+    }
+    if let Some(feature) = enabled.intersection(&disabled).next() {
+        bail!(
+            "component:{} 的 dep:{name} 同时启用了 feature {feature} 和关闭了它；二选一",
+            component.name
+        );
     }
     Ok((name.to_owned(), features))
 }
