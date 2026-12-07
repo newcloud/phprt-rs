@@ -174,7 +174,7 @@ local_internal_dir = ""
 local_build_dir = ""
 
 # 依赖库的共享存储；空用 local_internal_dir/opt（默认 .phprt/opt）。可绝对或相对。
-# 依赖按 <包名>-<版本>/<build_id>/ 存放，跨产品复用。
+# 依赖按 <包名>-<8 位 build_id> 存放，跨产品复用。
 opt_dir = ""
 
 # 组件 ini 备份目录；空用产品 recipe 的默认位置（local_internal_dir/backup）。
@@ -504,7 +504,7 @@ phprt audit nginx@1.29
 ### 3.9 opt gc
 
 依赖库装在共享存储里（本地 `.phprt/opt`，全局 `~/phprtopt`），按
-`<包名>-<版本>/<build_id>/` 存放，跨产品复用。条目不可变，删产品不会连带删除；
+`<包名>-<8 位 build_id>` 存放，跨产品复用。条目不可变，删产品不会连带删除；
 孤儿只占磁盘，不影响正确性。清理是显式动作：
 
 ```bash
@@ -512,11 +512,11 @@ phprt opt gc
 ```
 
 它扫描当前模式的产物关系文件（本地 `<工具目录>/*/.phprt-deps.json`，含备份树；
-全局 `<prefix>/.phprt-deps.json`），保留被引用的 `build_id` 和它的静态链接视图，
-删掉其余条目；版本组空了整组删除。输出形如：
+全局 `<prefix>/.phprt-deps.json`），保留被引用的条目和它的静态链接视图，
+删掉其余条目。条目平铺在 `opt/` 下，没有版本组。输出形如：
 
 ```text
-删除 .phprt/opt/zlib-ng-compat-2.3.3/b660c6… 
+删除 .phprt/opt/zlib-ng-compat-b660c6a1
 opt gc: 删除 1 个条目，保留 16 个
 ```
 
@@ -1273,7 +1273,7 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | 安装树 | `.phprt/<产品>-<产品版本>` |
 | 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
 | 依赖库 | `{tree}/<产品 profile 的 runtime.lib_dir>`；PHP / nginx 当前是 `{tree}/lib/phprt` |
-| dep 前缀 | `<opt>/<包名>-<版本>/<build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
+| dep 前缀 | `<opt>/<包名>-<8 位 build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
 | 产品关系文件 | `{tree}/.phprt-deps.json`（全局模式在 `<prefix>/.phprt-deps.json`）；记录产品引用的 dep `build_id`，与 state 无关 |
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
 | 解压目录（依赖） | `.phprt/build/deps/src/<包名>/<源码目录名>`；跨产品共享 |
@@ -1352,7 +1352,7 @@ provider 节点的槽名不变，构建目录和前缀用包名：
   source     https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz
   sha256     f9c65aa9...
   unpack     .phprt/build/deps/src/zlib-ng-compat/2.3.3
-  prefix     .phprt/opt/zlib-ng-compat-2.3.3/<build_id>
+  prefix     .phprt/opt/zlib-ng-compat-<build_id>
   line       2.3
   configure  ./configure
   configure  --zlib-compat
@@ -2206,7 +2206,7 @@ feature、依赖转授、版本线、绑定），以及每个组件在这棵树�
 | 类型 | 工作目录 | 命令 |
 | --- | --- | --- |
 | tool | `.phprt/build/tools/src/<名字>/<补丁>`（跨产品共享） | recipe 的 configure + make，装到 `.phprt/build/tools/<名字>-<补丁>` |
-| dep | `.phprt/build/deps/src/<名字>/<补丁>`（跨产品共享） | recipe 的 configure + make；装到 `<opt>/<包名>-<补丁>/<build_id>`，条目完整时直接复用 |
+| dep | `.phprt/build/deps/src/<名字>/<补丁>`（跨产品共享） | recipe 的 configure + make；装到 `<opt>/<包名>-<8 位 build_id>`，条目完整时直接复用 |
 | provider dep | `.phprt/build/deps/src/<包名>/<补丁>` | 同上；源码缓存在 `downloads/<包名>/` |
 | product | `.phprt/build/build-<产品>@<系列>/<产品>/<补丁>` | `./configure <全部参数>` + make |
 | bundled standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<产品>-<产品版本>` | 从产品源码的 `source_path` 拷贝 → 组件 `prepare` → profile 的 steps |
@@ -2239,8 +2239,8 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml` |
 | `CMAKE_BUILD_PARALLEL_LEVEL` | 同上的并发数，给 `cmake --build` 用 |
 
-依赖前缀指向 opt 条目：动态构建是条目的真实前缀（`<opt>/<包名>-<版本>/<build_id>`）；
-`--static` 时是静态链接视图（同目录的 `<build_id>-static`），`-L` 里只有 `.a`，
+依赖前缀指向 opt 条目：动态构建是条目的真实前缀（`<opt>/<包名>-<8 位 build_id>`）；
+`--static` 时是静态链接视图（同目录的 `<条目名>-static`），`-L` 里只有 `.a`，
 pkg-config 仍然读真实目录里的 `.pc`。条目的 `build.json` 用
 `{prefix}` / `{dep:名字}` 占位，不写死路径。
 

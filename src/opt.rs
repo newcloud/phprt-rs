@@ -17,9 +17,16 @@ pub struct Report {
     pub kept: usize,
 }
 
-/// 删除没有被任何已安装产品引用的条目；版本组空了也一起删。
+/// 删除没有被任何已安装产品引用的条目。
 pub fn gc(root: &Path) -> Result<Report> {
     gc_in(&layout::opt_dir(root), &relation_files(root)?)
+}
+
+/// 一条产品关系：包名和完整 build_id。版本已经包含在 build_id 里。
+#[derive(Debug)]
+struct Relation {
+    package: String,
+    build_id: String,
 }
 
 /// GC 的主体：`opt` 是共享存储根，`relations` 是产品关系文件。
@@ -31,35 +38,31 @@ fn gc_in(opt: &Path, relations: &[PathBuf]) -> Result<Report> {
     let _lock = crate::build::lock_opt_store(opt)?;
     let mut referenced: BTreeSet<String> = BTreeSet::new();
     for path in relations {
-        referenced.extend(read_relations(path)?);
+        for relation in read_relations(path)? {
+            referenced.insert(format!(
+                "{}-{}",
+                relation.package,
+                layout::short_build_id(&relation.build_id)
+            ));
+        }
     }
 
     let mut report = Report::default();
-    for group in fs::read_dir(opt).with_context(|| format!("读不到 {}", opt.display()))? {
-        let group = group?;
-        if !group.file_type()?.is_dir() {
+    for entry in fs::read_dir(opt).with_context(|| format!("读不到 {}", opt.display()))? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
             continue;
         }
-        for entry in fs::read_dir(group.path())? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // 静态链接视图 `<build_id>-static` 跟着它引用的条目走。
-            let build_id = name.strip_suffix("-static").unwrap_or(&name);
-            if referenced.contains(build_id) {
-                report.kept += 1;
-                continue;
-            }
-            fs::remove_dir_all(entry.path())
-                .with_context(|| format!("删不掉 {}", entry.path().display()))?;
-            report.removed.push(entry.path());
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // 静态链接视图 `<条目名>-static` 跟着它引用的条目走。
+        let base = name.strip_suffix("-static").unwrap_or(&name);
+        if referenced.contains(base) {
+            report.kept += 1;
+            continue;
         }
-        if fs::read_dir(group.path())?.next().is_none() {
-            fs::remove_dir(group.path())
-                .with_context(|| format!("删不掉 {}", group.path().display()))?;
-        }
+        fs::remove_dir_all(entry.path())
+            .with_context(|| format!("删不掉 {}", entry.path().display()))?;
+        report.removed.push(entry.path());
     }
     Ok(report)
 }
@@ -88,8 +91,8 @@ fn relation_files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// 关系文件里的 build_id 集合。
-fn read_relations(path: &Path) -> Result<Vec<String>> {
+/// 关系文件里的构建记录。
+fn read_relations(path: &Path) -> Result<Vec<Relation>> {
     let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
     let value: serde_json::Value = serde_json::from_str(&text)
         .with_context(|| format!("{} 不是合法的 JSON", path.display()))?;
@@ -98,7 +101,12 @@ fn read_relations(path: &Path) -> Result<Vec<String>> {
     };
     Ok(map
         .values()
-        .filter_map(|entry| entry.get("build_id")?.as_str().map(str::to_owned))
+        .filter_map(|entry| {
+            Some(Relation {
+                package: entry.get("package")?.as_str()?.to_owned(),
+                build_id: entry.get("build_id")?.as_str()?.to_owned(),
+            })
+        })
         .collect())
 }
 
@@ -112,16 +120,15 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let opt = root.join("opt");
         for entry in [
-            "zlib-1.3/keep",
-            "zlib-1.3/keep-static",
-            "zlib-1.3/orphan",
-            "zlib-1.3/orphan-static",
-            "openssl-3.5/orphan",
+            "zlib-keep",
+            "zlib-keep-static",
+            "zlib-orphan",
+            "zlib-orphan-static",
+            "openssl-orphan",
+            "libzip-only",
         ] {
             fs::create_dir_all(opt.join(entry)).unwrap();
         }
-        // 空版本组：所有条目删掉后整组一起删。
-        fs::create_dir_all(opt.join("libzip-1.12/only")).unwrap();
         // 锁文件在存储根，不是条目，GC 不碰。
         fs::write(opt.join(".lock"), b"").unwrap();
 
@@ -142,17 +149,44 @@ mod tests {
         assert_eq!(
             removed,
             [
-                "libzip-1.12/only",
-                "openssl-3.5/orphan",
-                "zlib-1.3/orphan",
-                "zlib-1.3/orphan-static",
+                "libzip-only",
+                "openssl-orphan",
+                "zlib-orphan",
+                "zlib-orphan-static",
             ]
         );
-        assert!(opt.join("zlib-1.3/keep").is_dir());
-        assert!(opt.join("zlib-1.3/keep-static").is_dir());
-        assert!(!opt.join("libzip-1.12").exists());
+        assert!(opt.join("zlib-keep").is_dir());
+        assert!(opt.join("zlib-keep-static").is_dir());
+        assert!(!opt.join("libzip-only").exists());
         assert!(opt.join(".lock").is_file());
         assert_eq!(report.kept, 2);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn gc_matches_the_short_prefix_of_a_full_build_id() {
+        let root = std::env::temp_dir().join(format!("phprt-opt-gc-short-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let opt = root.join("opt");
+        for entry in ["zlib-4af25fb8", "zlib-4af25fb8-static", "zlib-deadbeef"] {
+            fs::create_dir_all(opt.join(entry)).unwrap();
+        }
+
+        let full = "4af25fb8904b91eaf76434809b0d4b4d080bf8421bcbef8ea52e505b9ea8072a";
+        let relations = root.join("relations.json");
+        fs::write(
+            &relations,
+            format!(r#"{{"zlib": {{"package": "zlib", "version": "1.3", "build_id": "{full}"}}}}"#),
+        )
+        .unwrap();
+
+        let report = gc_in(&opt, std::slice::from_ref(&relations)).unwrap();
+        assert!(opt.join("zlib-4af25fb8").is_dir());
+        assert!(opt.join("zlib-4af25fb8-static").is_dir());
+        assert!(!opt.join("zlib-deadbeef").exists());
+        assert_eq!(report.kept, 2);
+        assert_eq!(report.removed.len(), 1);
 
         fs::remove_dir_all(&root).unwrap();
     }

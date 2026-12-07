@@ -135,7 +135,7 @@ pub fn run(
         .filter(|target| target.kind == Kind::Dep && link_static(target, opts.static_link))
         .collect();
     let pkgconfig_dir = pkgconfig_wrapper_dir(&root, product, &static_deps)?;
-    // 依赖共享存储：<root>/<opt>/<包名>-<版本>/<build_id>，跨产品复用。
+    // 依赖共享存储：<root>/<opt>/<包名>-<build_id 前 8 位>，跨产品复用。
     let opt_dir = paths.opt.clone();
     // 同一份存储上的构建串行执行：两个进程不会同时改同一条目。
     let _store_lock = lock_opt_store(&opt_dir)?;
@@ -250,6 +250,8 @@ pub fn run(
                     target.name
                 );
             }
+            // 计划后到拿锁之间，别的进程可能用同一个短名建了另一个变体。
+            ensure_short_id_free(entry)?;
             let mut env = planned.env.clone();
             add_host_env(&mut env, &host, parallel);
             if let Some(sccache) = &sccache {
@@ -275,12 +277,7 @@ pub fn run(
 
         // dep 的前缀由 build_id 决定；先用占位符渲染一次，算出 build_id 后再换成真路径。
         let prefix = match target.kind {
-            Kind::Dep => layout::opt_prefix(
-                &opt_dir,
-                target.build_key(),
-                &target.version,
-                BUILD_ID_PLACEHOLDER,
-            ),
+            Kind::Dep => layout::opt_prefix(&opt_dir, target.build_key(), BUILD_ID_PLACEHOLDER),
             Kind::Tool => layout::tool_prefix(&tools_dir, &target.name, &target.version),
             _ => tree_path.clone(),
         };
@@ -679,12 +676,8 @@ pub fn plan(
             Kind::Dep => {
                 // 先用占位前缀渲染一次，规范化后得到 build.json；再按 build_id
                 // 换成真实前缀。这里只做判定，真正的命令由 run 按这份结果执行。
-                let mut prefix = layout::opt_prefix(
-                    &paths.opt,
-                    target.build_key(),
-                    &target.version,
-                    BUILD_ID_PLACEHOLDER,
-                );
+                let mut prefix =
+                    layout::opt_prefix(&paths.opt, target.build_key(), BUILD_ID_PLACEHOLDER);
                 let work = work_dir(&paths.root, target, product, None, None);
                 let closure = link_closure(reg, sel, features, target)?;
                 let link_prefixes: Vec<PathBuf> = closure
@@ -745,8 +738,7 @@ pub fn plan(
                     &norm,
                 )?;
                 let build_id = sig_hash(&record);
-                prefix =
-                    layout::opt_prefix(&paths.opt, target.build_key(), &target.version, &build_id);
+                prefix = layout::opt_prefix(&paths.opt, target.build_key(), &build_id);
                 let artifacts_abs: Vec<PathBuf> =
                     artifacts.iter().map(|item| prefix.join(item)).collect();
                 let mut entry = DepEntry {
@@ -763,6 +755,9 @@ pub fn plan(
                     entry.static_view = Some(static_view_path(&entry));
                 }
                 let ready = opt_entry_ready(&entry, &artifacts_abs);
+                if !ready {
+                    ensure_short_id_free(&entry)?;
+                }
                 let (commands, clean) = if ready {
                     (Vec::new(), Vec::new())
                 } else {
@@ -1322,12 +1317,12 @@ fn sig_hash(text: &str) -> String {
 }
 
 /// 目录名里的 build_id 占位：先用它渲染一次，hash 出来后再换成真值。
-const BUILD_ID_PLACEHOLDER: &str = "__build_id__";
+const BUILD_ID_PLACEHOLDER: &str = "build_id";
 
 /// 一个依赖条目：安装前缀和构建身份。
 #[derive(Clone)]
 struct DepEntry {
-    /// 具体包名（`build_key()`），目录段 `<包名>-<版本>` 用它。
+    /// 具体包名（`build_key()`），目录名 `<包名>-<8 位 build_id>` 用它。
     package: String,
     version: String,
     /// 真实安装前缀：头文件、`.so`、`.a` 都在这里。
@@ -1359,10 +1354,15 @@ fn link_static(target: &Target, static_link: bool) -> bool {
     }
 }
 
-/// 静态链接视图的路径：与条目同组，名字带 `-static` 后缀。
+/// 静态链接视图的路径：与条目同级，名字带 `-static` 后缀。
 fn static_view_path(entry: &DepEntry) -> PathBuf {
-    let group = entry.prefix.parent().expect("opt 条目前缀至少有两级");
-    group.join(format!("{}-static", entry.build_id))
+    let parent = entry.prefix.parent().expect("opt 条目前缀至少有一级目录");
+    let name = entry
+        .prefix
+        .file_name()
+        .expect("opt 条目前缀有目录名")
+        .to_string_lossy();
+    parent.join(format!("{name}-static"))
 }
 
 /// 视图里需要真实目录的位置：如果旧视图留下的是软链（目标不存在），先删掉再建。
@@ -1599,6 +1599,27 @@ fn opt_entry_ready(entry: &DepEntry, artifacts: &[PathBuf]) -> bool {
     existing == entry.record
         && sig_hash(&existing) == entry.build_id
         && artifacts.iter().all(|path| path_exists(path))
+}
+
+/// 短目录名冲突保护：目标目录里已有**另一份完整记录**时不能直接重建覆盖。
+///
+/// 8 位短名在同一个包的所有构建之间碰撞概率极低；半成品或损坏的 `build.json`
+/// 仍按可重建处理，只有合法 JSON 且 sha256 不是本次 `build_id` 才报错。
+fn ensure_short_id_free(entry: &DepEntry) -> Result<()> {
+    let path = entry.prefix.join("build.json");
+    let Ok(existing) = fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    if serde_json::from_str::<serde_json::Value>(&existing).is_err()
+        || sig_hash(&existing) == entry.build_id
+    {
+        return Ok(());
+    }
+    bail!(
+        "opt 目录名冲突：{} 已属于另一个 build_id（8 位短名相同）；\
+         先运行 `phprt opt gc` 或手动移走该目录",
+        entry.prefix.display()
+    )
 }
 
 /// 产物存在性检查；模式里允许一个 `*`。
@@ -3400,10 +3421,63 @@ mod tests {
     }
 
     #[test]
+    fn static_view_is_a_sibling_of_the_flat_entry() {
+        let entry = DepEntry {
+            package: "libzip".into(),
+            version: "1.12.1".into(),
+            prefix: PathBuf::from("/proj/.phprt/opt/libzip-4af25fb8"),
+            build_id: "4af25fb8904b91eaf76434809b0d4b4d080bf8421bcbef8ea52e505b9ea8072a".into(),
+            record: String::new(),
+            static_view: None,
+        };
+        assert_eq!(
+            static_view_path(&entry),
+            PathBuf::from("/proj/.phprt/opt/libzip-4af25fb8-static")
+        );
+    }
+
+    #[test]
+    fn short_id_collision_is_rejected_only_for_a_complete_other_record() {
+        let root = std::env::temp_dir().join(format!("phprt-short-id-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let entry = DepEntry {
+            package: "foo".into(),
+            version: "1".into(),
+            prefix: root.clone(),
+            build_id: "deadbeef".into(),
+            record: "{\"name\":\"foo\"}".into(),
+            static_view: None,
+        };
+
+        // 合法 JSON，但内容不是本次 build_id：属于另一个条目，不能覆盖。
+        fs::write(root.join("build.json"), "{\"name\":\"other\"}").unwrap();
+        let err = ensure_short_id_free(&entry).unwrap_err().to_string();
+        assert!(err.contains("opt 目录名冲突"), "{err}");
+
+        // 损坏的 build.json 视为半成品，允许重建。
+        fs::write(root.join("build.json"), "not json").unwrap();
+        ensure_short_id_free(&entry).unwrap();
+
+        // 内容就是本次记录：放行。
+        let record = "{\"name\":\"foo\"}";
+        fs::write(root.join("build.json"), record).unwrap();
+        let entry = DepEntry {
+            build_id: sig_hash(record),
+            record: record.into(),
+            ..entry
+        };
+        ensure_short_id_free(&entry).unwrap();
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn static_view_hides_shared_objects() {
         let root = std::env::temp_dir().join(format!("phprt-static-view-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let real = root.join("opt/foo-1/id");
+        let real = root.join("opt/foo-abcdef01");
         for dir in ["lib/pkgconfig", "include", "share/pkgconfig"] {
             fs::create_dir_all(real.join(dir)).unwrap();
         }
@@ -3419,7 +3493,7 @@ mod tests {
             prefix: real.clone(),
             build_id: "id".into(),
             record: String::new(),
-            static_view: Some(root.join("opt/foo-1/id-static")),
+            static_view: Some(root.join("opt/foo-abcdef01-static")),
         };
         write_static_view(
             &entry,

@@ -155,12 +155,12 @@ v3 / v4 state 读取时自动迁移：v3 把 `line` 里的 `zlib-ng-compat@2.3` 
   "line": "2.3",
   "version": "2.3.3",
   "unpack": ".phprt/build/build-php@8.5/zlib-ng-compat/2.3.3",
-  "prefix": ".phprt/opt/zlib-ng-compat-2.3.3/<build_id>"
+  "prefix": ".phprt/opt/zlib-ng-compat-<build_id>"
 }
 ```
 
 - 构建目录、安装前缀、构建身份按包名：`deps/src/<包>/<stem>`（跨产品共享）、
-  `opt/<包>-<版本>/<build_id>`；预览里 `build_id` 显示成 `<build_id>` 占位，
+  `opt/<包>-<8 位 build_id>`；预览里 `build_id` 显示成 `<build_id>` 占位，
   真实值在构建时算；
 - 下载缓存按源码段：`downloads/zlib-ng/2.3.3.tar.gz`，同一份源码只存一份；
 - 共用源码段的两个变体各解压一份，因为 `configure` / `make` 会改源码树；

@@ -238,9 +238,27 @@ pub fn local_opt_dir_for(internal: &str) -> String {
     format!("{internal}/opt")
 }
 
-/// 一个依赖条目的安装前缀：`<opt>/<包名>-<版本>/<build_id>`。
-pub fn opt_prefix(opt: &Path, name: &str, version: &str, build_id: &str) -> PathBuf {
-    opt.join(format!("{name}-{version}")).join(build_id)
+/// opt 条目目录名里使用的 `build_id` 前缀长度。
+///
+/// 完整 `build_id` 仍是 `build.json` 的 sha256；目录名只取前 8 个十六进制字符
+/// （32 bit）。碰撞只会发生在同一个包的不同构建之间，实际条目数很少。
+pub const SHORT_BUILD_ID_LEN: usize = 8;
+
+/// 目录名里的短 `build_id`。传入的串比 8 位短时原样返回（测试和占位符）。
+pub fn short_build_id(build_id: &str) -> &str {
+    let end = build_id
+        .char_indices()
+        .nth(SHORT_BUILD_ID_LEN)
+        .map(|(index, _)| index)
+        .unwrap_or(build_id.len());
+    &build_id[..end]
+}
+
+/// 一个依赖条目的安装前缀：`<opt>/<包名>-<build_id 前 8 位>`。
+///
+/// 版本已经在 `build.json` 里，并参与 `build_id` 计算，目录名不再重复。
+pub fn opt_prefix(opt: &Path, name: &str, build_id: &str) -> PathBuf {
+    opt.join(format!("{name}-{}", short_build_id(build_id)))
 }
 
 /// 构建期工具的源码根：`<build-dir>/tools/src`。
@@ -352,6 +370,24 @@ mod tests {
             resolve(Path::new("/proj"), "/tmp/build"),
             PathBuf::from("/tmp/build")
         );
+    }
+
+    #[test]
+    fn opt_prefix_is_flat_and_uses_short_build_id() {
+        let opt = Path::new("/proj/.phprt/opt");
+        assert_eq!(
+            opt_prefix(
+                opt,
+                "libzip",
+                "4af25fb8904b91eaf76434809b0d4b4d080bf8421bcbef8ea52e505b9ea8072a"
+            ),
+            PathBuf::from("/proj/.phprt/opt/libzip-4af25fb8")
+        );
+        // 短串（测试、占位符）原样保留，便于人工识别。
+        assert_eq!(short_build_id("keep"), "keep");
+        assert_eq!(short_build_id("build_id"), "build_id");
+        // 真 build_id 是 ASCII；这里只确认按字符边界截断不会 panic。
+        assert_eq!(short_build_id("一二三四五六七八九十"), "一二三四五六七八");
     }
 
     #[test]

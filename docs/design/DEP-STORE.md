@@ -32,12 +32,11 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 <root>/.phprt/                        # local_internal_dir
   opt/                                # opt_dir 默认
     .lock                             # 构建排它锁
-    libzip-1.12.1/                    # 版本组：<包名>-<版本>
-      <build_id>/                     # 一个构建变体
-        build.json                    # 构建记录，build_id = hash(它)
-        include/ lib/ lib/pkgconfig/ share/
-      <build_id>-static/              # 静态链接视图（按需生成，见第 6 节）
-    zlib-ng-compat-2.3.3/<build_id>/…
+    libzip-4af25fb8/                  # 条目：<包名>-<build_id 前 8 位>
+      build.json                      # 构建记录，build_id = hash(它)
+      include/ lib/ lib/pkgconfig/ share/
+    libzip-4af25fb8-static/           # 静态链接视图（按需生成，见第 6 节）
+    zlib-ng-compat-b660c6a1/…
   php-8.5.13/                         # 安装树（每补丁一个）
     lib/phprt/                        # 运行时 .so（从 opt 复制）
     .phprt-deps.json                  # 产品关系文件
@@ -46,7 +45,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 
 # 全局模式
 ~/phprtopt/                           # global_opt_dir 默认
-  libzip-1.12.1/<build_id>/build.json …
+  libzip-4af25fb8/build.json …
 <prefix>/                             # --global --prefix 的目标
   .phprt-state.json  .phprt-deps.json
 ```
@@ -60,9 +59,10 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 | `global_opt_dir` | 空 → `~/phprtopt` | `--opt-dir` |
 
 `<包名>` 用 `Target::build_key()`（具体包名优先，如 zlib 槽的
-`zlib-ng-compat`）。同名多版本各占一个版本组；组内每个 `build_id` 是一种构建变体
-（feature、构建形态、编译器、依赖闭包或依赖自己声明的工具不同）。产品 profile 的
-工具不下发到依赖，所以同一个依赖在不同产品下是同一个变体。
+`zlib-ng-compat`）。每个条目是一种构建变体：版本、feature、构建形态、编译器、
+依赖闭包或依赖自己声明的工具不同，`build_id` 就不同。版本不写进目录名，它已经在
+`build.json` 里并参与 `build_id` 计算；目录名只保留包名和 8 位短 id。产品 profile
+的工具不下发到依赖，所以同一个依赖在不同产品下是同一个变体。
 
 ### 2.1 源码与构建目录
 
@@ -91,7 +91,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 ## 3. build.json 与 build_id
 
 `build_id = sha256(build.json 的字节)`，条目路径
-`<opt>/<包名>-<版本>/<build_id>/`。`build.json` 是 JSON，内容：
+`<opt>/<包名>-<build_id 前 8 位>/`。`build.json` 是 JSON，内容：
 
 ```json
 {
@@ -128,6 +128,9 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   `sig`。
 - **完整性**：复用前重新读 `build.json`，要求内容逐字相同且
   `sha256(内容) == build_id`，产物也存在；不满足就重建。
+- **目录名用短 id**：完整 64 位 `build_id` 由 `build.json` 内容决定，写在
+  `.phprt-deps.json` 里；目录只取前 8 位十六进制字符。目录已存在但里面是一份
+  属于另一个 `build_id` 的完整记录时，构建报错而不是覆盖。
 - **不可变**：条目一旦写成就只读；换任何输入都是另一个 `build_id`、另一个目录。
 
 ## 4. 产品关系文件
@@ -156,7 +159,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 2. 下载 / 解压：`DepPlan` 里 ready 的依赖不下载、不解压；`--downloads` 不参与判定，
    仍全量下载。
 3. 渲染：对不复用的依赖，先用占位前缀
-   `<opt>/<包名>-<版本>/__build_id__` 渲染一遍命令，规范化后得到 `build.json`；
+   `<opt>/<包名>-build_id` 渲染一遍命令，规范化后得到 `build.json`；
    算出 `build_id` 后换成真实前缀再渲染一遍要执行的命令。两次渲染只差前缀路径。
 4. 复用：`DepPlan` 说 ready、执行前复核仍完整的条目压一条只显示状态的步骤，不执行
    命令，需要时补建静态视图。
@@ -189,7 +192,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   所以 `static+shared` 条目能同时服务两种链接，**静态构建不重编依赖**。
 - 例外：全局 `dep_build_type = "shared"` 时静态链接没有 `.a`，只能退回 `static`
   形态构建。
-- 静态链接时给每个 `static+shared` 条目生成 `<build_id>-static` 视图：`include` /
+- 静态链接时给每个 `static+shared` 条目生成 `<条目名>-static` 视图：`include` /
   `bin` 软链到真实前缀，`lib` 里只放 `.a` 软链，`lib/pkgconfig` 与
   `share/pkgconfig` 软链到真实目录。视图是派生物、可随时重建，不进 `build_id`；
   `.so` 不在查找路径里，`-lfoo` 才会命中静态库。
@@ -216,8 +219,9 @@ feature 集合。
 
 - 条目不可变，产品删除时不跟着删；孤儿只占磁盘，不影响正确性。
 - `phprt opt gc` 扫描当前模式能看到的产品关系文件（本地：`<internal>/*/.phprt-deps.json`，
-  含备份树；全局：`<prefix>/.phprt-deps.json`），保留被引用的 `build_id` 及其
-  `-static` 视图，删掉其余条目；版本组空了整组删除。`.lock` 是文件，GC 不碰。
+  含备份树；全局：`<prefix>/.phprt-deps.json`），保留被引用的条目及其
+  `-static` 视图，删掉其余条目。条目平铺在 `opt/` 下，没有版本组目录。`.lock`
+  是文件，GC 不碰。
 - gc 也拿 `<opt>/.lock`：构建写前缀时不会删条目。但“判定 → 下载/解压”这段不持锁，
   gc 仍可能删掉还没有被任何已装树引用的 planned 条目；执行前复核会报错兜底。
   文档不承诺 `opt gc` 可以和 `install` 随意并发。
