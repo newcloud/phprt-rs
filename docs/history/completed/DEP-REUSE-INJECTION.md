@@ -1,6 +1,6 @@
 # 依赖复用状态注入：下载、解压、编译
 
-状态：已完成（2026-12-07）。仅作历史，不再作为实施依据；现行行为见
+状态：已完成（2026-12-07，34f13f8）。仅作历史，不再作为实施依据；现行行为见
 [manual/USER.md](../../manual/USER.md) §4.2 / §6.5 / §8.1 / §9.1 / §10.4、
 [design/DESIGN.md](../../design/DESIGN.md) §5.6–5.8、
 [design/DEP-STORE.md](../../design/DEP-STORE.md) §5 / §8。
