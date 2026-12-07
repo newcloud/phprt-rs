@@ -35,17 +35,23 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
     libzip-4af25fb8/                  # 条目：<包名>-<build_id 前 8 位>
       build.json                      # 构建记录，build_id = hash(它)
       include/ lib/ lib/pkgconfig/ share/
-    libzip-4af25fb8-static/           # 静态链接视图（按需生成，见第 6 节）
     zlib-ng-compat-b660c6a1/…
   php-8.5.13/                         # 安装树（每补丁一个）
     lib/phprt/                        # 运行时 .so（从 opt 复制）
     .phprt-deps.json                  # 依赖记录（只写不读）
   php-8.5/state.json                  # 方案 + 版本（不含 build_id）
-  build/  downloads/
+  build/
+    build-php@8.5/
+      views/static/deps/libzip-4af25fb8/  # 静态链接视图（按需生成，见第 6 节）
+      php/php-8.5.13/
+    deps/ tools/
+  downloads/
 
 # 全局模式
 ~/phprtopt/                           # global_opt_dir 默认
   libzip-4af25fb8/build.json …
+~/phprtbuild/                         # global_build_dir 默认
+  build-php@8.5/views/static/deps/…
 <prefix>/                             # --global --prefix 的目标
   .phprt-state.json  .phprt-deps.json
 ```
@@ -73,6 +79,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   deps/src/<包名>/<stem>/      # 依赖源码与就地构建，跨产品共享
   tools/src/<名字>/<stem>/     # 工具源码，跨产品共享
   build-<产品>@<系列>/         # 产品和组件，按系列分开
+    views/static/deps/         # 静态链接视图，按系列生成
   .lock                        # 解压 + 编译的排它锁
   logs/  goruntime/
 ```
@@ -162,16 +169,20 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
    `<opt>/<包名>-build_id` 渲染一遍命令，规范化后得到 `build.json`；
    算出 `build_id` 后换成真实前缀再渲染一遍要执行的命令。两次渲染只差前缀路径。
 4. 复用：`DepPlan` 说 ready、执行前复核仍完整的条目压一条只显示状态的步骤，不执行
-   命令，需要时补建静态视图。
+   命令。
 5. 构建：其余依赖清理该前缀的半成品并编译；构建本身仍用现有的源码目录与
    `.phprt-sig` 机制。
 6. 落盘：全部构建成功后写每条目的 `build.json`，再写产品的 `.phprt-deps.json`。
 7. 运行时：`deploy_libs()` 从条目真实前缀复制 `.so` 到 `lib/phprt`，再用
    `patchelf` 设 `$ORIGIN`。
 
-构建环境（`-I` / `-L` / `PKG_CONFIG_PATH` / `LD_LIBRARY_PATH`）和 `{dep:名字}` 都
-指向 opt 条目前缀，不再指向 `<tree>/deps`。产品构建时 pkg-config 的 `--static`
-包装脚本按静态依赖前缀匹配，脚本内容在前缀算完后、执行前写入。
+静态链接时，`build::run` 在执行步骤之前按本次依赖集合准备产品构建视图
+`<build-dir>/build-<产品>@<系列>/views/static/deps/`；依赖升级或集合变化后下一次
+构建会删掉不属于本次集合的旧视图。
+
+构建环境和 `{dep:名字}`：动态链接指向 opt 条目的真实前缀；静态链接时，产品和组件用
+产品构建视图里的前缀，依赖自身构建仍用真实前缀。产品构建时 pkg-config 的 `--static`
+包装脚本按静态依赖前缀匹配，脚本内容在执行前写入。
 
 整个 `build::run` 期间持有 `<opt>/.lock` 的排它锁（`File::lock`），同一份存储上的
 两个进程不会同时改同一条目。下载之前的 `build::plan` 不持这把锁（下载可能很久，
@@ -192,9 +203,10 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   所以 `static+shared` 条目能同时服务两种链接，**静态构建不重编依赖**。
 - 例外：全局 `dep_build_type = "shared"` 时静态链接没有 `.a`，只能退回 `static`
   形态构建。
-- 静态链接时给每个 `static+shared` 条目生成 `<条目名>-static` 视图：`include` /
-  `bin` 软链到真实前缀，`lib` 里只放 `.a` 软链，`lib/pkgconfig` 与
-  `share/pkgconfig` 软链到真实目录。视图是派生物、可随时重建，不进 `build_id`；
+- 静态链接时给每个 `static+shared` 条目生成视图：
+  `<build-dir>/build-<产品>@<系列>/views/static/deps/<条目名>`。`include` / `bin`
+  软链到真实前缀，`lib` 里只放 `.a` 软链，`lib/pkgconfig` 与 `share/pkgconfig`
+  软链到真实目录。视图是产品构建的派生物、每次构建重新准备，不进 `build_id`；
   `.so` 不在查找路径里，`-lfoo` 才会命中静态库。
 - 依赖之间互相构建时固定用真实前缀（shared 优先），产物不随产品的链接偏好变化，
   `build_id` 才诚实地只由构建形态决定。
@@ -218,6 +230,7 @@ feature 集合。
 ## 8. 回收与并发
 
 - 条目不可变，产品删除时不跟着删；`opt` 只增不减，**不提供自动回收**。
+- 旧版本留在 `opt/*-static` 的视图不再读取，也不会自动删除；需要时手工删除。
 - 孤儿条目只占磁盘，不影响正确性。需要回收空间时手工删除整个 `opt`（下次构建
   重编依赖）或按目录删；删条目不影响已安装产品的运行，因为运行时 `.so` 已经复制到
   产品树的 `lib/phprt`。
@@ -228,10 +241,10 @@ feature 集合。
 
 | 文件 | 内容 |
 | --- | --- |
-| `src/layout.rs` | `opt_dir()` / `opt_prefix()` / `local_opt_dir_for()` |
+| `src/layout.rs` | `opt_dir()` / `opt_prefix()` / `product_view_root()` / `local_opt_dir_for()` |
 | `src/config.rs` | `opt_dir` / `global_opt_dir` |
 | `src/main.rs` | `--opt-dir`、构建形态与静态意图的拆分 |
-| `src/build.rs` | `DepPlan` / `build::plan()`、`DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、静态视图、`write_dep_relations()`、`deploy_libs()` |
+| `src/build.rs` | `DepPlan` / `build::plan()`、`DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、`ViewPlan` / `prepare_views()`、`write_dep_relations()`、`deploy_libs()` |
 | `crates/download/src/lib.rs` | 复用集合：命中的压缩包不下载，计入 `复用（跳过下载）` |
 | `crates/extract/src/lib.rs` | 复用集合（`unpack_display`）：命中不解压，计入 `复用（跳过解压）` |
 | `crates/build/src/lib.rs` | `Step.reuse`：只显示状态，不执行命令、不写签名 |

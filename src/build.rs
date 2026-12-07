@@ -53,6 +53,8 @@ pub struct Paths {
     pub tools: PathBuf,
     pub build_dir: PathBuf,
     pub product_build: PathBuf,
+    /// 产品构建视图根：`<build-dir>/build-<产品>@<系列>/views`。
+    pub product_views: PathBuf,
 }
 
 impl Paths {
@@ -67,6 +69,7 @@ impl Paths {
             tools: layout::tools_dir(&root),
             build_dir: root.join(layout::build_dir_name()),
             product_build: root.join(layout::build_dir_of(product, product)),
+            product_views: root.join(layout::product_view_root(product)),
             root,
         })
     }
@@ -145,6 +148,9 @@ pub fn run(
         .iter()
         .map(|(name, dep)| (name.clone(), dep.entry.clone()))
         .collect();
+    // 静态链接视图按产品系列准备；依赖自己构建仍用真实前缀。
+    let views = build_views(order, plan, opts.static_link, &paths.product_views);
+    prepare_views(&views)?;
     let mut dep_sigs: BTreeMap<String, String> = dep_builds
         .iter()
         .map(|(name, entry)| (name.clone(), entry.build_id.clone()))
@@ -221,11 +227,9 @@ pub fn run(
                 .iter()
                 .map(|item| entry.prefix.join(item))
                 .collect();
-            // 静态视图是派生产物：跳过编译也要补建，否则首次静态复用会缺它。
-            write_static_view(entry, &planned.artifacts)?;
             // 执行前复验：只允许“升级”（期间被别的进程建好），不允许降级重编。
             if opt_entry_ready(entry, &artifacts_abs) {
-                let detail = if entry.static_view.is_some() {
+                let detail = if views.prefix_for(&target.name).is_some() {
                     "已复用（静态视图）"
                 } else {
                     "已复用"
@@ -292,10 +296,13 @@ pub fn run(
         let use_views = target.kind != Kind::Dep && opts.static_link;
         let link_prefixes: Vec<PathBuf> = deps
             .iter()
-            .filter_map(|name| dep_builds.get(name))
-            .map(|entry| {
+            .filter_map(|name| dep_builds.get(name).map(|entry| (name, entry)))
+            .map(|(name, entry)| {
                 if use_views {
-                    entry.link_prefix().to_path_buf()
+                    views
+                        .prefix_for(name)
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| entry.prefix.clone())
                 } else {
                     entry.prefix.clone()
                 }
@@ -324,7 +331,7 @@ pub fn run(
             &work,
             &prefix,
             product,
-            &ctx_deps(&dep_builds, use_views),
+            &ctx_deps(&dep_builds, if use_views { Some(&views) } else { None }),
             &opt_dir,
         );
         if !matches!(target.kind, Kind::Dep | Kind::Tool) {
@@ -397,7 +404,10 @@ pub fn run(
                     &root,
                     &tree,
                     &prefix,
-                    &ctx_deps(&dep_builds, opts.static_link),
+                    &ctx_deps(
+                        &dep_builds,
+                        if opts.static_link { Some(&views) } else { None },
+                    ),
                     &opt_dir,
                 )?;
                 commands.extend(flowed);
@@ -504,7 +514,7 @@ pub fn run(
 
     // pkg-config 包装脚本只用前缀判断哪些依赖是静态形态，必须在执行前写好。
     if let Some(dir) = &pkgconfig_dir {
-        write_pkgconfig_wrapper(dir, &static_deps, &dep_builds)?;
+        write_pkgconfig_wrapper(dir, &static_deps, &dep_builds, &views)?;
     }
 
     phprt_build::run(&steps, &phprt_build::Options { ui: opts.ui })?;
@@ -631,7 +641,7 @@ pub fn plan(
                     &work,
                     &prefix,
                     product,
-                    &ctx_deps(&dep_builds, false),
+                    &ctx_deps(&dep_builds, None),
                     &paths.opt,
                 );
                 env.extend(tool_env(
@@ -700,7 +710,7 @@ pub fn plan(
                     &work,
                     &prefix,
                     product,
-                    &ctx_deps(&dep_builds, false),
+                    &ctx_deps(&dep_builds, None),
                     &paths.opt,
                 );
                 if let Some(selected) = opts.toolchain {
@@ -741,19 +751,13 @@ pub fn plan(
                 prefix = layout::opt_prefix(&paths.opt, target.build_key(), &build_id);
                 let artifacts_abs: Vec<PathBuf> =
                     artifacts.iter().map(|item| prefix.join(item)).collect();
-                let mut entry = DepEntry {
+                let entry = DepEntry {
                     package: target.build_key().to_owned(),
                     version: target.version.clone(),
                     prefix: prefix.clone(),
                     build_id,
                     record,
-                    static_view: None,
                 };
-                // 同时支持两种形态的条目，静态链接时走一个只暴露 `.a` 的视图。
-                // 这里只算路径；视图由 run 统一补建。
-                if opts.static_link && target.dep_build_type == "static+shared" {
-                    entry.static_view = Some(static_view_path(&entry));
-                }
                 let ready = opt_entry_ready(&entry, &artifacts_abs);
                 if !ready {
                     ensure_short_id_free(&entry)?;
@@ -767,7 +771,7 @@ pub fn plan(
                         &work,
                         &prefix,
                         product,
-                        &ctx_deps(&dep_builds, false),
+                        &ctx_deps(&dep_builds, None),
                         &paths.opt,
                     );
                     let (commands, mut clean) =
@@ -904,15 +908,16 @@ fn component_facts(
     Ok(out)
 }
 
-/// `{dep:名字}` 展开成哪个前缀：静态链接时是只含 `.a` 的视图。
-fn ctx_deps(deps: &BTreeMap<String, DepEntry>, static_link: bool) -> BTreeMap<String, String> {
+/// `{dep:名字}` 展开成哪个前缀：静态链接时优先用本次构建的视图。
+fn ctx_deps(
+    deps: &BTreeMap<String, DepEntry>,
+    views: Option<&ViewPlan>,
+) -> BTreeMap<String, String> {
     deps.iter()
         .map(|(name, entry)| {
-            let prefix = if static_link {
-                entry.link_prefix()
-            } else {
-                entry.prefix.as_path()
-            };
+            let prefix = views
+                .and_then(|views| views.prefix_for(name))
+                .unwrap_or(&entry.prefix);
             (name.clone(), prefix.display().to_string())
         })
         .collect()
@@ -1331,15 +1336,6 @@ struct DepEntry {
     build_id: String,
     /// 规范化的构建记录，原样写进 `build.json`。
     record: String,
-    /// 静态链接视图：只暴露 `.a` 的前缀，仅 `static+shared` 且静态链接时存在。
-    static_view: Option<PathBuf>,
-}
-
-impl DepEntry {
-    /// 构建环境 / `{dep:名字}` 用的前缀：静态链接时是只含 `.a` 的视图。
-    fn link_prefix(&self) -> &Path {
-        self.static_view.as_deref().unwrap_or(&self.prefix)
-    }
 }
 
 /// 这个依赖在产品链接时是否用静态库。
@@ -1354,15 +1350,91 @@ fn link_static(target: &Target, static_link: bool) -> bool {
     }
 }
 
-/// 静态链接视图的路径：与条目同级，名字带 `-static` 后缀。
-fn static_view_path(entry: &DepEntry) -> PathBuf {
-    let parent = entry.prefix.parent().expect("opt 条目前缀至少有一级目录");
-    let name = entry
-        .prefix
-        .file_name()
-        .expect("opt 条目前缀有目录名")
-        .to_string_lossy();
-    parent.join(format!("{name}-static"))
+/// 本次产品构建要准备的静态链接视图。
+struct ViewPlan {
+    /// 产品构建视图根：`<build-dir>/build-<产品>@<系列>/views`。
+    root: PathBuf,
+    /// 依赖槽 -> 视图。
+    deps: BTreeMap<String, ViewEntry>,
+}
+
+struct ViewEntry {
+    /// 视图里的依赖前缀。
+    prefix: PathBuf,
+    /// 对应的真实 opt 条目。
+    real: PathBuf,
+    /// 相对前缀的产物模式。
+    artifacts: Vec<String>,
+}
+
+impl ViewPlan {
+    fn prefix_for(&self, name: &str) -> Option<&Path> {
+        self.deps.get(name).map(|view| view.prefix.as_path())
+    }
+}
+
+/// 按本次依赖集合算静态链接视图：只有 `static+shared` 且静态链接时才需要。
+fn build_views(order: &[&Target], plan: &DepPlan, static_link: bool, root: &Path) -> ViewPlan {
+    let mut deps = BTreeMap::new();
+    if static_link {
+        for target in order
+            .iter()
+            .copied()
+            .filter(|target| target.kind == Kind::Dep && target.dep_build_type == "static+shared")
+        {
+            let Some(planned) = plan.deps.get(&target.name) else {
+                continue;
+            };
+            let name = planned
+                .entry
+                .prefix
+                .file_name()
+                .expect("opt 条目前缀有目录名")
+                .to_os_string();
+            deps.insert(
+                target.name.clone(),
+                ViewEntry {
+                    prefix: root.join("static").join("deps").join(name),
+                    real: planned.entry.prefix.clone(),
+                    artifacts: planned.artifacts.clone(),
+                },
+            );
+        }
+    }
+    ViewPlan {
+        root: root.to_path_buf(),
+        deps,
+    }
+}
+
+/// 准备本次构建的视图：删掉不属于本次依赖集合的旧条目，补齐缺失的软链。
+fn prepare_views(views: &ViewPlan) -> Result<()> {
+    if views.deps.is_empty() {
+        return Ok(());
+    }
+    let deps_dir = views.root.join("static").join("deps");
+    fs::create_dir_all(&deps_dir).with_context(|| format!("建不了 {}", deps_dir.display()))?;
+    for entry in
+        fs::read_dir(&deps_dir).with_context(|| format!("读不到 {}", deps_dir.display()))?
+    {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let keep = views
+            .deps
+            .values()
+            .any(|view| view.prefix.file_name() == Some(name.as_os_str()));
+        if !keep {
+            fs::remove_dir_all(entry.path())
+                .with_context(|| format!("删不掉 {}", entry.path().display()))?;
+        }
+    }
+    for view in views.deps.values() {
+        write_static_view(&view.prefix, &view.real, &view.artifacts)?;
+    }
+    Ok(())
 }
 
 /// 视图里需要真实目录的位置：如果旧视图留下的是软链（目标不存在），先删掉再建。
@@ -1378,13 +1450,9 @@ fn make_real_dir(path: &Path) -> Result<()> {
 
 /// 建静态链接视图：头文件 / 工具 / pkg-config 指向真实前缀，`lib` 里只放 `.a`。
 ///
-/// 视图是条目的派生物，随时可重建；不进 build_id，也不影响条目内容。
-fn write_static_view(entry: &DepEntry, artifacts: &[String]) -> Result<()> {
+/// 视图是产品构建的派生物，随时可重建；不进 build_id，也不影响条目内容。
+fn write_static_view(view: &Path, real: &Path, artifacts: &[String]) -> Result<()> {
     use std::os::unix::fs::symlink;
-    let Some(view) = &entry.static_view else {
-        return Ok(());
-    };
-    let real = &entry.prefix;
     make_real_dir(&view.join("lib"))?;
     for dir in ["include", "bin"] {
         let link = view.join(dir);
@@ -1799,13 +1867,18 @@ fn write_pkgconfig_wrapper(
     dir: &Path,
     static_deps: &[&Target],
     deps: &BTreeMap<String, DepEntry>,
+    views: &ViewPlan,
 ) -> Result<()> {
     let mut case = String::new();
     for dep in static_deps {
         let entry = deps
             .get(&dep.name)
             .with_context(|| format!("静态依赖 {} 没有构建前缀", dep.name))?;
-        let prefix = entry.link_prefix().display().to_string();
+        let prefix = views
+            .prefix_for(&dep.name)
+            .unwrap_or(&entry.prefix)
+            .display()
+            .to_string();
         case.push_str(&format!(
             "    {}/*) need_static=1 ;;\n",
             render::shell_quote(&prefix)
@@ -3060,7 +3133,6 @@ mod tests {
                     prefix: demo_prefix.clone(),
                     build_id: "demo-id".to_owned(),
                     record: String::new(),
-                    static_view: None,
                 },
             ),
             (
@@ -3071,7 +3143,6 @@ mod tests {
                     prefix: opt.join("toolonly-1/tool-id"),
                     build_id: "tool-id".to_owned(),
                     record: String::new(),
-                    static_view: None,
                 },
             ),
         ]
@@ -3420,22 +3491,6 @@ mod tests {
     }
 
     #[test]
-    fn static_view_is_a_sibling_of_the_flat_entry() {
-        let entry = DepEntry {
-            package: "libzip".into(),
-            version: "1.12.1".into(),
-            prefix: PathBuf::from("/proj/.phprt/opt/libzip-4af25fb8"),
-            build_id: "4af25fb8904b91eaf76434809b0d4b4d080bf8421bcbef8ea52e505b9ea8072a".into(),
-            record: String::new(),
-            static_view: None,
-        };
-        assert_eq!(
-            static_view_path(&entry),
-            PathBuf::from("/proj/.phprt/opt/libzip-4af25fb8-static")
-        );
-    }
-
-    #[test]
     fn short_id_collision_is_rejected_only_for_a_complete_other_record() {
         let root = std::env::temp_dir().join(format!("phprt-short-id-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -3447,7 +3502,6 @@ mod tests {
             prefix: root.clone(),
             build_id: "deadbeef".into(),
             record: "{\"name\":\"foo\"}".into(),
-            static_view: None,
         };
 
         // 合法 JSON，但内容不是本次 build_id：属于另一个条目，不能覆盖。
@@ -3486,21 +3540,14 @@ mod tests {
         fs::write(real.join("share/pkgconfig/foo-extra.pc"), b"").unwrap();
         fs::write(real.join("include/foo.h"), b"").unwrap();
 
-        let entry = DepEntry {
-            package: "foo".into(),
-            version: "1".into(),
-            prefix: real.clone(),
-            build_id: "id".into(),
-            record: String::new(),
-            static_view: Some(root.join("opt/foo-abcdef01-static")),
-        };
+        let view = root.join("build-php@8.5/views/static/deps/foo-abcdef01");
         write_static_view(
-            &entry,
+            &view,
+            &real,
             &["lib/libfoo.a".to_owned(), "lib/libfoo.so.1".to_owned()],
         )
         .unwrap();
 
-        let view = entry.static_view.as_ref().unwrap();
         assert!(view.join("lib/libfoo.a").exists());
         assert!(!view.join("lib/libfoo.so.1").exists());
         assert!(view.join("lib/pkgconfig/foo.pc").exists());
@@ -3509,10 +3556,137 @@ mod tests {
             "prefix=/x\n"
         );
         assert!(view.join("include/foo.h").exists());
-        assert_eq!(entry.link_prefix(), view);
 
         // 反复执行是幂等的：第二次不能因为已有软链报错。
-        write_static_view(&entry, &["lib/libfoo.a".to_owned()]).unwrap();
+        write_static_view(&view, &real, &["lib/libfoo.a".to_owned()]).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn prepare_views_removes_stale_dependencies() {
+        let root = std::env::temp_dir().join(format!("phprt-views-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let real = root.join("opt/foo-abcdef01");
+        fs::create_dir_all(real.join("lib")).unwrap();
+        fs::create_dir_all(real.join("include")).unwrap();
+        fs::write(real.join("lib/libfoo.a"), b"archive").unwrap();
+
+        let views_root = root.join("build-php@8.5/views");
+        let stale = views_root.join("static/deps/old-deadbeef");
+        fs::create_dir_all(&stale).unwrap();
+
+        let mut deps = BTreeMap::new();
+        deps.insert(
+            "foo".to_owned(),
+            ViewEntry {
+                prefix: views_root.join("static/deps/foo-abcdef01"),
+                real: real.clone(),
+                artifacts: vec!["lib/libfoo.a".to_owned()],
+            },
+        );
+        let views = ViewPlan {
+            root: views_root,
+            deps,
+        };
+        prepare_views(&views).unwrap();
+
+        assert!(!stale.exists());
+        assert!(
+            root.join("build-php@8.5/views/static/deps/foo-abcdef01/lib/libfoo.a")
+                .exists()
+        );
+        assert!(
+            root.join("build-php@8.5/views/static/deps/foo-abcdef01/include")
+                .exists()
+        );
+
+        // 再跑一次也只补缺失项，不报错。
+        prepare_views(&views).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn ctx_deps_uses_views_only_when_asked() {
+        let mut deps = BTreeMap::new();
+        deps.insert(
+            "foo".to_owned(),
+            DepEntry {
+                package: "foo".into(),
+                version: "1".into(),
+                prefix: PathBuf::from("/opt/foo-abcdef01"),
+                build_id: "abcdef01".into(),
+                record: String::new(),
+            },
+        );
+        assert_eq!(ctx_deps(&deps, None)["foo"], "/opt/foo-abcdef01");
+
+        let mut view_deps = BTreeMap::new();
+        view_deps.insert(
+            "foo".to_owned(),
+            ViewEntry {
+                prefix: PathBuf::from("/build/views/static/deps/foo-abcdef01"),
+                real: PathBuf::from("/opt/foo-abcdef01"),
+                artifacts: Vec::new(),
+            },
+        );
+        let views = ViewPlan {
+            root: PathBuf::from("/build/views"),
+            deps: view_deps,
+        };
+        assert_eq!(
+            ctx_deps(&deps, Some(&views))["foo"],
+            "/build/views/static/deps/foo-abcdef01"
+        );
+    }
+
+    #[test]
+    fn pkgconfig_wrapper_matches_the_view_prefix() {
+        let root =
+            std::env::temp_dir().join(format!("phprt-pkgconfig-view-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("pkgconfig");
+        fs::create_dir_all(&dir).unwrap();
+
+        let dep_target = Target {
+            kind: Kind::Dep,
+            name: "foo".into(),
+            ..Target::default()
+        };
+        let real = root.join("opt/foo-abcdef01");
+        let view = root.join("build-php@8.5/views/static/deps/foo-abcdef01");
+        let mut deps = BTreeMap::new();
+        deps.insert(
+            "foo".to_owned(),
+            DepEntry {
+                package: "foo".into(),
+                version: "1".into(),
+                prefix: real.clone(),
+                build_id: "abc".into(),
+                record: String::new(),
+            },
+        );
+        let mut view_deps = BTreeMap::new();
+        view_deps.insert(
+            "foo".to_owned(),
+            ViewEntry {
+                prefix: view.clone(),
+                real,
+                artifacts: Vec::new(),
+            },
+        );
+        let views = ViewPlan {
+            root: root.join("build-php@8.5/views"),
+            deps: view_deps,
+        };
+
+        write_pkgconfig_wrapper(&dir, &[&dep_target], &deps, &views).unwrap();
+        let text = fs::read_to_string(dir.join("pkg-config")).unwrap();
+        assert!(
+            text.contains(&format!("{}/*)", view.display())),
+            "包装脚本应该匹配视图前缀:\n{text}"
+        );
+        assert!(!text.contains("opt/foo-abcdef01/*)"), "{text}");
+
         fs::remove_dir_all(&root).unwrap();
     }
 

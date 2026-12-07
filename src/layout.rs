@@ -174,6 +174,13 @@ pub fn product_build_root(product: &Target) -> String {
     format!("{}/{}", build_dir_name(), product_build_root_name(product))
 }
 
+/// 产品构建视图根：`<build-dir>/build-<产品>@<系列>/views`。
+///
+/// 静态链接视图按产品系列存放，和产品构建树同级；不放进 opt。
+pub fn product_view_root(product: &Target) -> String {
+    format!("{}/views", product_build_root(product))
+}
+
 /// 依赖源码的共享根：`<build-dir>/deps/src`。
 pub fn deps_src_dir() -> String {
     format!("{}/deps/src", build_dir_name())
@@ -504,5 +511,9 @@ mod tests {
         assert_eq!(product_build_root(&php85), ".phprt/build/build-php@8.5");
         assert_eq!(product_build_root(&php86), ".phprt/build/build-php@8.6");
         assert_eq!(product_build_root(&nginx), ".phprt/build/build-nginx@1.30");
+        assert_eq!(
+            product_view_root(&php85),
+            ".phprt/build/build-php@8.5/views"
+        );
     }
 }

@@ -1251,6 +1251,7 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
 | 依赖库 | `{tree}/<产品 profile 的 runtime.lib_dir>`；PHP / nginx 当前是 `{tree}/lib/phprt` |
 | dep 前缀 | `<opt>/<包名>-<8 位 build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
+| 静态链接视图 | `.phprt/build/build-<产品>@<系列>/views/static/deps/<条目名>`；仅 `--static` 且条目是 `static+shared` 时生成 |
 | 依赖记录 | `{tree}/.phprt-deps.json`（全局模式在 `<prefix>/.phprt-deps.json`）；记录本树链接的 dep `build_id`，只写不读，与 state 无关 |
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
 | 解压目录（依赖） | `.phprt/build/deps/src/<包名>/<源码目录名>`；跨产品共享 |
@@ -1533,7 +1534,7 @@ xdebug           external  shared             3.5.3      available
 
 - 复用依赖显示 `✓ 已复用`，不执行命令、不写 `.phprt-sig`、不查产物。
 - `--static` 且该条目有静态链接视图时显示 `✓ 已复用（静态视图）`；视图是派生产物，
-  复用条目也会补建，不需要源码。
+  复用条目时也会准备，不需要源码。
 - 失败显示 `✗ 失败`，末尾打印日志路径和末尾 40 行，退出码 1，不写 state。
 - 细节见本手册 §编译与安装。
 
@@ -2217,7 +2218,8 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | `CMAKE_BUILD_PARALLEL_LEVEL` | 同上的并发数，给 `cmake --build` 用 |
 
 依赖前缀指向 opt 条目：动态构建是条目的真实前缀（`<opt>/<包名>-<8 位 build_id>`）；
-`--static` 时是静态链接视图（同目录的 `<条目名>-static`），`-L` 里只有 `.a`，
+`--static` 时是构建视图里的静态前缀
+（`<build-dir>/build-<产品>@<系列>/views/static/deps/<条目名>`），`-L` 里只有 `.a`，
 pkg-config 仍然读真实目录里的 `.pc`。条目的 `build.json` 用
 `{prefix}` / `{dep:名字}` 占位，不写死路径。
 
@@ -2292,7 +2294,7 @@ clean 规则清理（autoconf `make distclean`、cmake 删自己的构建子目�
 不同 PHP 系列补依赖，只在两个变体都还没建过时各多编一次。
 
 复用判定在下载之前做一次，编译阶段用同一份结果：条目完整就显示 `已复用`，
-`--static` 时有静态链接视图的显示 `已复用（静态视图）`，并补建视图。进入编译前会在
+`--static` 时有静态链接视图的显示 `已复用（静态视图）`，并准备视图。进入编译前会在
 opt 存储锁内再核对一次：期间被别的进程建好就直接复用；判定说完整、现在被删掉则报错，
 提示重新运行命令，不会静默改去编译（源码已经跳过了）。
 
