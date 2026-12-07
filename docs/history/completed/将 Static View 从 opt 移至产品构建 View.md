@@ -1,8 +1,8 @@
 # 将 Static View 从 opt 移至产品构建 View
 
-状态：方案，未实现。
+状态：已完成（2026-12-07，a3ea11c）。仅作历史；现行行为见 design/DEP-STORE.md 和 manual/USER.md。
 
-前置：`phprt opt gc` 已移除，`opt` 只增不减；本方案不再依赖 GC，旧视图需要手工清理。
+前置：`phprt opt gc` 已移除（95fa0a9），`opt` 只增不减；旧视图需要手工清理。
 移除 GC 的理由：`opt` 没有统一的安装 / 删除 / 所有权模型，不做引用计数；条目只增
 不减，需要回收空间时手工删除。
 
@@ -200,7 +200,7 @@ build 锁，`build::run` 自己持有 opt 锁，沿用现有锁顺序，不与�
 
 ## 7. 文档同步
 
-实现时更新：
+实现时更新的文档：
 
 - `docs/design/DEP-STORE.md`
   - 目录布局示例：`opt` 只留真实条目，View 放到产品构建根下。
@@ -215,7 +215,7 @@ build 锁，`build::run` 自己持有 opt 锁，沿用现有锁顺序，不与�
 - `docs/GLOSSARY.md`
   - 更新“静态链接视图”的定义，不再写 `<条目名>-static`。
 - `docs/README.md`
-  - 在本方案实现后按约定从 `plan/` 移到 `history/completed/`，并更新索引。
+  - 本方案已从 `plan/` 移到 `history/completed/`，并更新索引。
 
 ## 8. 本次不修改的内容
 

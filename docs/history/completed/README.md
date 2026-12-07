@@ -33,3 +33,4 @@
 | [PLATFORM-AND-DEFAULT-BUNDLE.md](PLATFORM-AND-DEFAULT-BUNDLE.md) | 三层 Bundle、平台上下文、`target` 条件表、Recipe 平台声明、OCI 默认组件时序 |
 | [BUILD-FLOW.md](BUILD-FLOW.md) | Build Flow（autoconf / cmake / script）与 Kind 分离；Executor 只执行声明的命令和清理 |
 | [DEP-REUSE-INJECTION.md](DEP-REUSE-INJECTION.md) | 下载前判定一次复用；复用依赖跳过下载、解压、编译并显示状态 |
+| [将 Static View 从 opt 移至产品构建 View](<将 Static View 从 opt 移至产品构建 View.md>) | 静态链接视图移出 opt，按产品系列放到构建根 `views/`；opt 只保留真实条目，不提供自动回收 |
