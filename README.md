@@ -1,8 +1,8 @@
 # phprt
 
-**Declarative source builder for PHP, nginx and FrankenPHP.**
+**Declarative source builder for PHP, nginx, GreatSQL and FrankenPHP.**
 
-phprt 是一个开源（MIT 许可证）的声明式源码构建与包管理工具，面向 PHP、Nginx 和 FrankenPHP。它通过 recipes 统一管理软件产品、组件、依赖和构建工具链，自动解析兼容的版本与构建计划。支持原生环境和 OCI 容器构建、依赖隔离，以及项目本地或全局安装，让用户无需手动处理复杂的编译流程，即可轻松构建、管理和复现 PHP 运行环境。
+phprt 是一个开源（MIT 许可证）的声明式源码构建与包管理工具，面向 PHP、Nginx、GreatSQL 和 FrankenPHP。它通过 recipes 统一管理软件产品、组件、依赖和构建工具链，自动解析兼容的版本与构建计划。支持原生环境和 OCI 容器构建、依赖隔离，以及项目本地或全局安装，让用户无需手动处理复杂的编译流程，即可轻松构建、管理和复现 PHP 运行环境。
 
 
 ## 特点
@@ -11,7 +11,7 @@ phprt 是一个开源（MIT 许可证）的声明式源码构建与包管理工�
 - **统一的组件管理** — 将 PHP 扩展、PECL 扩展和 nginx 模块作为产品组件管理，支持添加、移除、版本选择、编译方式和 feature 配置。
 - **灵活的依赖管理** — 通过依赖槽（Dependency Slot）解耦上层组件与底层依赖的具体实现，可以替换 Provider、指定版本和启用依赖特性，而不必修改依赖方的构建配置。
 - **依赖隔离** — 将非系统运行库集中管理在安装树中，通过 `$ORIGIN` RPATH 定位动态库，避免依赖宿主机安装特定版本的 OpenSSL、curl、ICU 等运行库。
-- **多产品构建支持** — 不只面向 PHP，也支持 nginx 和 FrankenPHP；通过复用产品、组件和依赖的构建描述，管理不同产品之间的构建关系。
+- **多产品构建支持** — 不只面向 PHP，也支持 nginx、GreatSQL 和 FrankenPHP；通过复用产品、组件和依赖的构建描述，管理不同产品之间的构建关系。
 - **原生与 OCI 构建** — 可以直接使用宿主机工具链构建，也可以在 OCI 镜像环境中使用独立的构建工具和依赖，减少对宿主机开发环境的要求。
 - **版本锁定与方案复现** — 记录产品、组件和依赖的版本及构建状态；通过 `scheme --lock` 导出精确版本的重建方案，方便在其他机器或项目中复现。
 - **项目本地与全局安装** — 默认将运行环境安装在当前项目中，也支持指定全局安装目录；不同项目可以拥有独立的产品版本和依赖环境。
@@ -50,7 +50,7 @@ cp target/release/phprt ~/.local/bin/      # 或者直接用 ./target/release/ph
 
 ## 用法
 
-### 安装 PHP / nginx / FrankenPHP
+### 安装 PHP / nginx / GreatSQL / FrankenPHP
 
 ```bash
 phprt install php@8.5
@@ -133,8 +133,17 @@ phprt install nginx@1.29 --component ngx-brotli
 
 `--modules` 选 nginx 本体模块，`--component` 选第三方模块；只有 `add` 会长期保留。
 
-当前可装 PHP 7.4 / 8.0 ~ 8.6、nginx 1.29 ~ 1.31 和 FrankenPHP 1.14；
-PHP 8.6 用 8.6.0 构建。nginx 不生成入口，直接用安装树里的二进制。
+GreatSQL 是数据库产品，不带组件；安装后直接使用安装树里的二进制：
+
+```bash
+phprt install greatsql@8.4
+.phprt/greatsql-8.4.4-5/bin/mysqld --version
+```
+
+初始化数据目录和启动方式见 [docs/manual/GREATSQL.md](docs/manual/GREATSQL.md)。
+
+当前可装 PHP 7.4 / 8.0 ~ 8.6、nginx 1.29 ~ 1.31、GreatSQL 8.4 和 FrankenPHP 1.14；
+PHP 8.6 用 8.6.0 构建。nginx 和 GreatSQL 不生成入口，直接用安装树里的二进制。
 
 FrankenPHP 不单独编译 PHP，它链接一棵已经装好的 PHP 树；这棵树必须带 `embed`
 （`lib/libphp.so` 或 `lib/libphp.a`）并且是 ZTS。默认安装是 NTS，不能直接用；

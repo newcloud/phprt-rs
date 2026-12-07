@@ -4,7 +4,7 @@
 
 本手册说明 phprt 的通用操作：命令行、项目配置、子命令与组件、安装流程、编译、下载、解压、输出、状态文件、锁定、宿主缺命令和 catalog 检查。命令示例默认在项目根执行，`--root` 默认是当前目录。
 
-产品专用内容见 [PHP.md](PHP.md)、[NGINX.md](NGINX.md)、[OCI.md](OCI.md)；recipes 定制见 [RECIPES.md](RECIPES.md)；文档导航见 [README.md](README.md)。
+产品专用内容见 [PHP.md](PHP.md)、[NGINX.md](NGINX.md)、[GREATSQL.md](GREATSQL.md)、[OCI.md](OCI.md)；recipes 定制见 [RECIPES.md](RECIPES.md)；文档导航见 [README.md](README.md)。
 
 <a id="toc"></a>
 ## 目录
@@ -93,7 +93,7 @@ phprt install nginx@1.29
 phprt plan php@8.5
 ```
 
-- `产品` 是 catalog 里的产品名：`php`、`nginx`。
+- `产品` 是 catalog 里的产品名：`php`、`nginx`、`greatsql`。
 - `系列` 是产品版本线，如 `8.5`、`1.29`；也接受该线上的补丁号（如 `php@8.5.12`）。补丁必须出现在 catalog 里：该线数组中的某个版本。
 - 一条命令只处理一个产品。多产品就写多条命令：
 

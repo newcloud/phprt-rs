@@ -1462,7 +1462,9 @@ impl Target {
                         flow.build_dir
                     );
                 }
-                if !self.tools.iter().any(|tool| tool.name == "cmake") {
+                if !self.tools.iter().any(|tool| tool.name == "cmake")
+                    && !self.profile.tools.iter().any(|tool| tool.name == "cmake")
+                {
                     bail!(
                         "{at}: {}:{} 使用 cmake flow，tools 里必须声明 \"cmake\"",
                         self.kind.as_str(),

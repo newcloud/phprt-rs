@@ -387,7 +387,7 @@ pub fn run(
             append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
         }
 
-        let (commands, clean, artifacts) = match target.kind {
+        let (mut commands, clean, artifacts) = match target.kind {
             Kind::Product => {
                 let extra = render::product_configure_extra(reg, target, sel, &node_ctx)?;
                 let flow = target
@@ -480,11 +480,19 @@ pub fn run(
         dep_sigs.insert(target.name.clone(), sig.clone());
 
         // 签名只用工具生成的确定性环境；宿主的 PATH / CFLAGS 和并行度在这里才接上，
-        // 换 shell、上 CI、机器核数不同都不会让整棵树重编。sccache 包装同理：
-        // 只改执行用的 CC / CXX，签名里仍然是真实编译器名。
+        // 换 shell、上 CI、机器核数不同都不会让整棵树重编。sccache 同理：
+        // 只改执行用的 CC / CXX 或 cmake launcher，签名里仍然是真实编译器名。
         add_host_env(&mut env, &host, parallel);
         if let Some(sccache) = &sccache {
-            sccache.apply(&mut env);
+            // CMake 里 CC="sccache gcc" 会被当成"编译器是 sccache、gcc 是第一个参数"，
+            // bundled 项目的 autoconf / ASM 步骤会直接跑 `sccache -D...` 失败；
+            // cmake 自己的编译走 CMAKE_*_COMPILER_LAUNCHER，环境里的 CC / CXX
+            // 保持真实编译器。
+            if matches!(target.build, Some(crate::flow::BuildFlow::Cmake(_))) {
+                sccache.apply_launcher(&mut commands);
+            } else {
+                sccache.apply(&mut env);
+            }
         }
         // Go 模块代理只影响这次执行，不进签名；disable 时保持宿主 go 的配置。
         if let Some(value) = opts.goproxy {
@@ -2097,6 +2105,23 @@ impl Sccache {
             wrap_sccache(env, "CXX", cxx);
         }
     }
+
+    /// cmake 节点用 launcher，不把 sccache 塞进 CC / CXX。
+    ///
+    /// CMake 会把 `CC="sccache gcc"` 拆成“编译器 sccache + 参数 gcc”，普通的
+    /// C / C++ 编译还能过，但 bundled 子项目自己的 configure 和 ASM 规则会拿
+    /// 到未拆开的 `sccache`，执行 `sccache -D...` 失败。launcher 只作用于 cmake
+    /// 生成的编译命令，子项目 configure 仍能看到真实的 gcc。
+    fn apply_launcher(&self, commands: &mut [Cmd]) {
+        let Some(Cmd::Program { program, args }) = commands.first_mut() else {
+            return;
+        };
+        if program != "cmake" {
+            return;
+        }
+        args.push("-DCMAKE_C_COMPILER_LAUNCHER=sccache".to_owned());
+        args.push("-DCMAKE_CXX_COMPILER_LAUNCHER=sccache".to_owned());
+    }
 }
 
 fn wrap_sccache(env: &mut BTreeMap<String, String>, key: &str, fallback: &str) {
@@ -2930,6 +2955,24 @@ mod tests {
             assert_eq!(env.get(key), Some(value), "{key} 只应在执行时追加");
         }
         assert_eq!(env.len(), before.len() + 2);
+    }
+
+    #[test]
+    fn sccache_uses_launcher_for_cmake_instead_of_cc_env() {
+        let mut commands = vec![Cmd::Program {
+            program: "cmake".to_owned(),
+            args: vec!["-S".to_owned(), "/src".to_owned()],
+        }];
+        Sccache {
+            cc: "gcc".to_owned(),
+            cxx: Some("g++".to_owned()),
+        }
+        .apply_launcher(&mut commands);
+        let Cmd::Program { args, .. } = &commands[0] else {
+            panic!("expected cmake program");
+        };
+        assert!(args.contains(&"-DCMAKE_C_COMPILER_LAUNCHER=sccache".to_owned()));
+        assert!(args.contains(&"-DCMAKE_CXX_COMPILER_LAUNCHER=sccache".to_owned()));
     }
 
     #[test]

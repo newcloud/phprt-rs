@@ -1,0 +1,7 @@
+# GreatSQL 8.4 系列的默认依赖线。
+product = "greatsql"
+
+[deps]
+openssl = "3.5"
+libaio = "0.3"
+ncurses = "6.5"

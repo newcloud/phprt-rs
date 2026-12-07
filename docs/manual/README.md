@@ -13,7 +13,8 @@
 3. **recipes 快速入门**：[RECIPES.md](RECIPES.md)。改默认版本线、加组件、升补丁、加版本线时先看这篇。
 4. **PHP 专用**：[PHP.md](PHP.md)。`--configure`、扩展、FrankenPHP、xdebug、swoole、gd feature。
 5. **nginx 专用**：[NGINX.md](NGINX.md)。`--modules`、第三方模块、动态模块目录和验证。
-6. **OCI 构建**：[OCI.md](OCI.md)。用镜像里的工具链编译，以及实例和缓存的管理。
+6. **GreatSQL 专用**：[GREATSQL.md](GREATSQL.md)。安装、数据目录初始化、启动和连接。
+7. **OCI 构建**：[OCI.md](OCI.md)。用镜像里的工具链编译，以及实例和缓存的管理。
 
 `USER.md` 是通用参数的主文档。其它手册只写产品专用的命令，通用参数直接链回
 `USER.md`，不重复 CLI 全文。
@@ -48,6 +49,7 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | --- | --- | --- |
 | 装 PHP | `phprt install php@8.5` | [USER.md](USER.md)、[PHP.md](PHP.md) |
 | 装 nginx | `phprt install nginx@1.29` | [NGINX.md](NGINX.md) |
+| 装 GreatSQL | `phprt install greatsql@8.4` | [GREATSQL.md](GREATSQL.md) |
 | 加扩展 | `phprt add php@8.5 swoole` | [PHP.md](PHP.md) |
 | 本次方案临时加扩展 | `phprt install php@8.5 --component swoole` | [USER.md](USER.md) |
 | 本次换依赖线 | `phprt install php@8.5 --dep openssl=4.0` | [RECIPES.md](RECIPES.md) |
@@ -72,6 +74,7 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | [RECIPES.md](RECIPES.md) | recipes 文件地图、PHP 8.5 的常见改法、命令行覆盖、加组件、升补丁、加版本线和验证 |
 | [PHP.md](PHP.md) | PHP 专用：`--sapi`、`--thread-safety`、`--configure`、扩展、FrankenPHP、xdebug、swoole、gd feature |
 | [NGINX.md](NGINX.md) | nginx 专用：安装、`--modules`、`lua-nginx-module`、`ngx-brotli`、动态模块目录和验证 |
+| [GREATSQL.md](GREATSQL.md) | GreatSQL 专用：安装、数据目录初始化、启动和连接 |
 | [OCI.md](OCI.md) | OCI 构建环境：`buildimages`、镜像缓存、实例、切换回宿主和限制 |
 
 返回全局索引：[../README.md](../README.md)。

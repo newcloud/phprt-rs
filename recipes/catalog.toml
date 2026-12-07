@@ -27,6 +27,11 @@
 # 8.6.0 于 2026-11-19 正式发布。
 "8.6" = [ { version = "8.6.0", url = "https://www.php.net/distributions/php-8.6.0.tar.gz", sha256 = "62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1" } ]
 
+# GreatSQL 是 MySQL 8.4 LTS 的分支；源码包直接放在 product.greatdb.com，
+# 不做跳转。同一发布页上的 “Source code” 归档不是完整源码，不要用它。
+[greatsql]
+"8.4" = [ { version = "8.4.4-5", url = "https://product.greatdb.com/GreatSQL-8.4.4-5/greatsql-8.4.4-5.tar.xz", sha256 = "a1d300e01c13d41b3f53890b7d4cde5e0e4cae10bf42a684d182f0964e69464f" } ]
+
 # OpenSSL 官方发布页只做跳转：https://www.openssl.org/source/openssl-<版本>.tar.gz
 # 会 301 到 GitHub Releases，所以这里直接写跳转后的最终地址。下载器按 catalog
 # 里的原始主机决定是否套用 GitHub 镜像、30s 短超时和站点并发桶。
@@ -80,6 +85,13 @@
 # libpng 1.7 还是 beta，稳定线锁 1.6。
 # download.sourceforge.net 会 301 到 downloads.sourceforge.net，再 302 到带临时
 # 签名的镜像；这里写稳定的发布路径。
+# libaio 的 Pagure 发布页已随 pagure.io 下线，用 Debian 打包的原始源码。
+[libaio]
+"0.3" = [ { version = "0.3.113", url = "https://deb.debian.org/debian/pool/main/liba/libaio/libaio_0.3.113.orig.tar.gz", sha256 = "2c44d1c5fd0d43752287c9ae1eb9c023f04ef848ea8d4aafa46e9aedb678200b" } ]
+
+[ncurses]
+"6.5" = [ { version = "6.5", url = "https://ftp.gnu.org/gnu/ncurses/ncurses-6.5.tar.gz", sha256 = "136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6" } ]
+
 [libpng]
 "1.6" = [ { version = "1.6.59", url = "https://downloads.sourceforge.net/project/libpng/libpng16/1.6.59/libpng-1.6.59.tar.xz", sha256 = "d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389" } ]
 
@@ -144,6 +156,10 @@
 # 构建期工具：设置 ELF 的 rpath。GitHub Releases 的源码包（含 configure）。
 [patchelf]
 "0.19" = [ { version = "0.19.3", url = "https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3.tar.gz", sha256 = "fac76a3c0b730e8d53ea1d10cd6015322d78c9900af91736f2cca51d5837b612" } ]
+
+# 构建期工具：rpcgen（rpcsvc-proto 提供），MySQL group_replication 生成 RPC 桩代码。
+[rpcgen]
+"1.4" = [ { version = "1.4.4", url = "https://github.com/thkukuk/rpcsvc-proto/releases/download/v1.4.4/rpcsvc-proto-1.4.4.tar.xz", sha256 = "81c3aa27edb5d8a18ef027081ebb984234d5b5860c65bd99d4ac8f03145a558b" } ]
 
 # 构建期工具：Go 官方预编译包（xcaddy / FrankenPHP 需要 >= 1.27）。
 # go.dev/dl 只做跳转，这里写 dl.google.com 的最终地址。只声明 linux-amd64；
