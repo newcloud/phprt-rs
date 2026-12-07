@@ -276,10 +276,15 @@ default_answer = "y"
 phprt install php@8.5 --static
 ```
 
-- 声明了 `static` 能力的依赖库构建成静态库（只声明 shared 或没声明能力的保持原行为）。
-  `static` / `static+shared` 的 dep 在 `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`：静态库可能被
+- 它是**链接偏好**，不改依赖的构建形态：声明了 `static` 能力的依赖按 `.a` 链接；
+  `static+shared` 的条目直接复用，不重编——构建时生成只暴露 `.a` 的静态链接视图，
+  `.so` 不在查找路径里，`-lfoo` 才命中静态库。只有全局 `dep_build_type = "shared"`
+  （没有 `.a`）时才退回按 static 形态构建。
+- `static` / `static+shared` 的 dep 在 `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`：静态库可能被
   链进产品产出的共享库（PHP embed 的 `libphp.so`、共享扩展模块），不加会在链接时报
   `R_X86_64_32 ... can not be used when making a shared object`。
+- `--static` 不进依赖的 `build.json` / `build_id`：同一个 `static+shared` 条目服务动态和
+  静态两种构建，换偏好不会让依赖重编。
 - 有 fold 能力的组件用 static 挂载方式；显式 `--component '名字=mode:shared'` 仍然优先。
 - 不产出 PHP 的 `libphp.a`。PHP 自身是否产出静态 embed 库由 SAPI 决定：
   7.4～8.6 都可以用 `--sapi cli,embed-static` 选 `--enable-embed=static` +
@@ -292,7 +297,7 @@ phprt install php@8.5 --static
   随包 `recipes/bundles/defaults.toml` 把全局默认设为 `static+shared`。
   `static+shared` 让依赖同时产出 `.so` 和 `.a`：默认一次构建组合两份 `on`；
   recipe 声明 `separate_builds = True` 时跑两遍（先 shared 后 static）。两种都在时
-  默认仍链 `.so`，要链 `.a` 用 `--static`。plan 里两遍构建会按变体列出 configure /
+  默认仍链 `.so`，要链 `.a` 用 `--static`（复用同一条目，见上）。plan 里两遍构建会按变体列出 configure /
   make（第二变体前还有 clean），并标出 `separate 两遍构建`；CMake 依赖可以把
   `build_dir` 写成 `{build}/<name>-{variant}`，两遍各用独立构建目录。
 - `plan` / `plan --json` 的 dep 节点会显示 `build static` / `build shared`，`outputs`
@@ -2202,6 +2207,11 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | `CFLAGS` / `CXXFLAGS` | `-O2`，再接 recipe / env，最后追加选中的 toolchain 档位参数 |
 | `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml` |
 | `CMAKE_BUILD_PARALLEL_LEVEL` | 同上的并发数，给 `cmake --build` 用 |
+
+依赖前缀指向 opt 条目：动态构建是条目的真实前缀（`<opt>/<包名>-<版本>/<build_id>`）；
+`--static` 时是静态链接视图（同目录的 `<build_id>-static`），`-L` 里只有 `.a`，
+pkg-config 仍然读真实目录里的 `.pc`。条目的 `build.json` 用
+`{prefix}` / `{dep:名字}` 占位，不写死路径。
 
 “再接原有 PATH”只发生在执行时；宿主的 `CFLAGS` / `CXXFLAGS` 也在执行时前置到工具
 生成的值前面，保证 toolchain 档位参数最后生效。宿主 `PATH` / `CPPFLAGS` / `LDFLAGS` /

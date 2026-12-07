@@ -57,6 +57,7 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | 用 OCI 镜像编译 | `phprt install php@8.5 --image fedora43 --instance-name php-build` | [OCI.md](OCI.md) |
 | 全局安装 | `phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"` | [USER.md](USER.md) |
 | 导出重建方案 | `phprt scheme php@8.5` | [USER.md](USER.md) |
+| 清理没被引用的依赖条目 | `phprt opt gc` | [USER.md](USER.md#opt-gc) |
 | 配置代理 | `phprt install php@8.5 --proxy http://127.0.0.1:8080` | [USER.md](USER.md) |
 | 离线安装 | 先 `phprt install php@8.5 --downloads`，再 `phprt install php@8.5 --offline` | [USER.md](USER.md) |
 | 查看组件状态 | `phprt list php@8.5` | [USER.md](USER.md) |

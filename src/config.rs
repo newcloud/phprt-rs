@@ -499,12 +499,17 @@ mod tests {
             assert!(config.local_internal_dir_name().is_err(), "{bad}");
         }
 
-        let config: Config =
-            toml::from_str("local_build_dir = '/tmp/phprt-build'\nlocal_backup_dir = 'backups'\n")
-                .unwrap();
+        let config: Config = toml::from_str(
+            "local_build_dir = '/tmp/phprt-build'\nopt_dir = 'shared-opt'\nlocal_backup_dir = 'backups'\n",
+        )
+        .unwrap();
         assert_eq!(
             config.local_build_dir_value().unwrap().as_deref(),
             Some("/tmp/phprt-build")
+        );
+        assert_eq!(
+            config.local_opt_dir_value().unwrap().as_deref(),
+            Some("shared-opt")
         );
         assert_eq!(
             config.local_backup_dir_name().unwrap().as_deref(),
@@ -512,6 +517,7 @@ mod tests {
         );
         assert_eq!(Config::default().local_backup_dir_name().unwrap(), None);
         assert_eq!(Config::default().local_build_dir_value().unwrap(), None);
+        assert_eq!(Config::default().local_opt_dir_value().unwrap(), None);
 
         // 没配 local_build_dir 时跟随工具目录。
         let internal = Config::default().local_internal_dir_name().unwrap();
@@ -529,10 +535,11 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.download_dir_name().unwrap(), None);
         assert_eq!(config.global_build_dir_name().unwrap(), "~/phprtbuild");
+        assert_eq!(config.global_opt_dir_name().unwrap(), "~/phprtopt");
         assert_eq!(config.global_backup_dir_name().unwrap(), "~/phprtbackup");
 
         let config: Config = toml::from_str(
-            "download_dir = '/data/downloads'\nglobal_build_dir = '/data/build'\nglobal_backup_dir = 'backups'\n",
+            "download_dir = '/data/downloads'\nglobal_build_dir = '/data/build'\nglobal_opt_dir = '/data/opt'\nglobal_backup_dir = 'backups'\n",
         )
         .unwrap();
         assert_eq!(
@@ -540,6 +547,7 @@ mod tests {
             Some("/data/downloads")
         );
         assert_eq!(config.global_build_dir_name().unwrap(), "/data/build");
+        assert_eq!(config.global_opt_dir_name().unwrap(), "/data/opt");
         assert_eq!(config.global_backup_dir_name().unwrap(), "backups");
     }
 
