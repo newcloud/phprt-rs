@@ -245,7 +245,7 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 | `recipes` | `<root>/recipes`，其次可执行文件旁的 `recipes/` | recipe 目录；显式配置时必须存在且含 `catalog.toml` |
 | `download_dir` | 本地 `.phprt/downloads`，全局 `~/phprtdownloads` | 源码缓存 |
 | `local_internal_dir` | `.phprt` | 状态、安装树、缓存、备份的根目录 |
-| `local_build_dir` | `<local_internal_dir>/build`（默认 `.phprt/build`） | 源码解压目录；产品按 `build-<产品>@<系列>` 分目录 |
+| `local_build_dir` | `<local_internal_dir>/build`（默认 `.phprt/build`） | 源码解压目录；依赖和工具跨产品共享（`deps/src`、`tools/src`），产品和组件按 `build-<产品>@<系列>` 分目录 |
 | `opt_dir` | `<local_internal_dir>/opt`（默认 `.phprt/opt`） | 依赖共享存储：`<包名>-<版本>/<build_id>/`，跨产品复用；全局默认 `~/phprtopt` |
 | `goruntime` | `auto` | 用哪个 Go：`auto` 构建环境优先，`local` 只用本地，`system` 只用构建环境的 |
 | `gocache` | `local` | Go 的三个缓存目录：`local` 放 `<build>/goruntime/`，`system` 用构建环境的，`auto` 跟随实际用的 Go |

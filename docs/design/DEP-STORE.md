@@ -63,6 +63,29 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 `zlib-ng-compat`）。同名多版本各占一个版本组；组内每个 `build_id` 是一种构建变体
 （工具链、构建形态或依赖闭包不同）。
 
+### 2.1 源码与构建目录
+
+`<build-dir>`（本地默认 `.phprt/build`，全局 `~/phprtbuild`）按共享范围分开：
+
+```text
+<build-dir>/
+  deps/src/<包名>/<stem>/      # 依赖源码与就地构建，跨产品共享
+  tools/src/<名字>/<stem>/     # 工具源码，跨产品共享
+  build-<产品>@<系列>/         # 产品和组件，按系列分开
+  .lock                        # 解压 + 编译的排它锁
+  logs/  goruntime/
+```
+
+- 依赖和工具一样按包共享：同一版本被多个产品使用时只解压一份、只保留一棵源码树。
+- 构建身份是 opt 条目的 `build_id`，与源码路径无关：`build.json` 里的 `{build}` 是
+  占位符，所以改构建目录不会让已有条目失效。
+- 不同 `build_id` 复用同一棵源码树时，按现有 clean 规则清理（autoconf
+  `make distclean`，cmake 删自己的构建子目录）；opt 条目完整时根本不进入源码树。
+- 解压和编译都会写这棵共享树，所以 `<build-dir>/.lock` 在整个「解压 + 构建」期间持有；
+  全局模式下这个目录跨项目共享，锁也跨项目生效。锁顺序固定为 build 锁 → opt 锁。
+- 产品、组件的源码仍按系列分开（`build-<产品>@<系列>/`）：它们和具体产品绑定，
+  共享没有收益。
+
 ## 3. build.json 与 build_id
 
 `build_id = sha256(build.json 的字节)`，条目路径
@@ -183,7 +206,8 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 - `phprt opt gc` 扫描当前模式能看到的产品关系文件（本地：`<internal>/*/.phprt-deps.json`，
   含备份树；全局：`<prefix>/.phprt-deps.json`），保留被引用的 `build_id` 及其
   `-static` 视图，删掉其余条目；版本组空了整组删除。`.lock` 是文件，GC 不碰。
-- 并发：整份存储一把排它锁，构建串行；不做条目级细粒度锁。
+- 并发：opt 存储一把排它锁，构建串行；不做条目级细粒度锁。解压和编译另外持有
+  `<build-dir>/.lock`（见 2.1），两者顺序固定。
 
 ## 9. 代码触点
 

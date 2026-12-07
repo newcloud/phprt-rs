@@ -170,7 +170,7 @@ download_dir = ""
 local_internal_dir = ""
 
 # 源码解压目录；空用 local_internal_dir/build（默认 .phprt/build）。可绝对或相对（相对项目根）。
-# 产品在它下面按 build-<产品>@<系列> 分目录，如 build-php@8.5、build-nginx@1.30。
+# 依赖和工具跨产品共享（deps/src、tools/src）；产品和组件按 build-<产品>@<系列> 分目录。
 local_build_dir = ""
 
 # 依赖库的共享存储；空用 local_internal_dir/opt（默认 .phprt/opt）。可绝对或相对。
@@ -1124,8 +1124,9 @@ CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有�
 1. 解析版本线并查 catalog。
 2. 求解。
 3. 下载源码到 `.phprt/downloads/`（缓存命中跳过）。
-4. 按构建顺序解压到 `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>/`；工具跨产品共享，
-   仍在 `.phprt/build/tools/src/<名字>/<补丁>/`。
+4. 按构建顺序解压：依赖在 `.phprt/build/deps/src/<包名>/<补丁>/`，工具在
+   `.phprt/build/tools/src/<名字>/<补丁>/`，两者跨产品共享；产品和组件的源码在
+   `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>/`。
 5. 编译安装到 `.phprt/<产品>-<补丁>/`。
 6. 按产品 profile 做运行时整理和校验；PHP 再写 `myphp-<系列>`（只有一个 PHP 系列时
    额外写 `myphp`）。
@@ -1264,7 +1265,8 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | dep 前缀 | `<opt>/<包名>-<版本>/<build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
 | 产品关系文件 | `{tree}/.phprt-deps.json`（全局模式在 `<prefix>/.phprt-deps.json`）；记录产品引用的 dep `build_id`，与 state 无关 |
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
-| 解压目录 | `.phprt/build/build-<产品>@<系列>/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |
+| 解压目录（依赖） | `.phprt/build/deps/src/<包名>/<源码目录名>`；跨产品共享 |
+| 解压目录（产品或组件） | `.phprt/build/build-<产品>@<系列>/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |
 | 工具源码 / 安装根 | `.phprt/build/tools/src/<包名>/<源码目录名>`、`.phprt/build/tools/<名字>-<版本>`；跨产品共享 |
 | Go 缓存 | `.phprt/build/goruntime/{gocache,gomodcache,gopath}`；`gocache = "system"` 时不注入，用构建环境的 |
 | bundled standalone 组件源码 | `.phprt/build/build-<产品>@<系列>/<产品>/<产品源码目录名>/<source_path>` |
@@ -1339,7 +1341,7 @@ provider 节点的槽名不变，构建目录和前缀用包名：
 [3/27] dep:zlib 2.3.3
   source     https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz
   sha256     f9c65aa9...
-  unpack     .phprt/build/build-php@8.5/zlib-ng-compat/2.3.3
+  unpack     .phprt/build/deps/src/zlib-ng-compat/2.3.3
   prefix     .phprt/opt/zlib-ng-compat-2.3.3/<build_id>
   line       2.3
   configure  ./configure
@@ -2028,10 +2030,10 @@ proxy_urls = [
 <a id="extract"></a>
 ## 9. 解压
 
-`install` / `update` 在下载阶段之后，把方案里的源码包按构建顺序解压到
-`.phprt/build/build-<产品>@<系列>/<组件>/<补丁>/`（默认构建目录，跟随
-`local_internal_dir`）。解压后的目录就是源码根，后面的 `phpize` / `./configure`
-都在这里执行。
+`install` / `update` 在下载阶段之后，把方案里的源码包按构建顺序解压到构建目录（默认
+`.phprt/build`，跟随 `local_internal_dir`）：依赖在 `deps/src/<包名>/<补丁>/`，工具在
+`tools/src/<名字>/<补丁>/`，产品和组件在 `build-<产品>@<系列>/<名字>/<补丁>/`。
+解压后的目录就是源码根，后面的 `phpize` / `./configure` 都在这里执行。
 
 ### 9.1 触发方式与顺序
 
@@ -2073,17 +2075,21 @@ phprt update --offline               # 用缓存下载，再解压
         │   ├── gocache/
         │   ├── gomodcache/
         │   └── gopath/
-        └── build-php@8.5/                  # 产品系列构建根
+        ├── deps/                           # 依赖源码根，跨产品共享
+        │   ├── src/libcurl/curl-8.23.0/
+        │   ├── src/nghttp2/nghttp2-1.64.0/
+        │   ├── src/zlib/1.3.2/             # 上游 zlib
+        │   └── src/zlib-ng-compat/2.3.3/   # provider 用具体包名
+        └── build-php@8.5/                  # 产品系列构建根：只放产品和组件
             ├── php/php-8.5.12/             # unpack
-            ├── libcurl/curl-8.23.0/
-            ├── nghttp2/nghttp2-1.64.0/
-            ├── zlib/1.3.2/                 # 上游 zlib
-            ├── zlib-ng-compat/2.3.3/       # provider 用具体包名
             └── swoole/swoole-6.2.5/
 ```
 
-- 产品构建根 = `build-<产品>@<系列>`；产品、依赖、外部组件都放在这个根下，
-  不同系列（`build-php@8.5` / `build-php@8.6`）互不共用。
+- 产品构建根 = `build-<产品>@<系列>`；产品和组件放在这个根下，不同系列
+  （`build-php@8.5` / `build-php@8.6`）互不共用。
+- 依赖跨产品共享：源码和就地构建都在 `<构建目录>/deps/src/<包名>/<stem>`；同一版本
+  被多个产品使用时只解压、只保留一份。是否需要重编由 opt 条目的 `build_id` 决定，
+  和源码目录路径无关。
 - 构建目录 = 包名 / 压缩包去后缀的 stem；provider 用具体包名（`zlib-ng-compat`）。
 - 工具跨产品共享，源码在 `<构建目录>/tools/src/<名字>/<stem>`，安装根在
   `<构建目录>/tools/`。
@@ -2176,16 +2182,17 @@ feature、依赖转授、版本线、绑定），以及每个组件在这棵树�
 | 类型 | 工作目录 | 命令 |
 | --- | --- | --- |
 | tool | `.phprt/build/tools/src/<名字>/<补丁>`（跨产品共享） | recipe 的 configure + make，装到 `.phprt/build/tools/<名字>-<补丁>` |
-| dep | `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>` | recipe 的 configure + make；装到 `<opt>/<包名>-<补丁>/<build_id>`，条目完整时直接复用 |
-| provider dep | `.phprt/build/build-<产品>@<系列>/<包名>/<补丁>` | 同上；源码缓存在 `downloads/<包名>/` |
+| dep | `.phprt/build/deps/src/<名字>/<补丁>`（跨产品共享） | recipe 的 configure + make；装到 `<opt>/<包名>-<补丁>/<build_id>`，条目完整时直接复用 |
+| provider dep | `.phprt/build/deps/src/<包名>/<补丁>` | 同上；源码缓存在 `downloads/<包名>/` |
 | product | `.phprt/build/build-<产品>@<系列>/<产品>/<补丁>` | `./configure <全部参数>` + make |
 | bundled standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<产品>-<产品版本>` | 从产品源码的 `source_path` 拷贝 → 组件 `prepare` → profile 的 steps |
 | external standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>` | profile 的 steps |
 | fold 组件 | 不单独建节点 | 只贡献源码路径和 configure 参数；external 组件的 `prepare` 在产品 `./configure` 之前于组件源码目录执行 |
 
 表格里的路径相对项目根；本地默认构建目录是 `.phprt/build`（跟随 `local_internal_dir`），
-全局模式是 `~/phprtbuild`。产品、依赖和外部组件放在 `<构建目录>/build-<产品>@<系列>/`
-下，不同产品系列互不共用；工具跨产品共享，源码和安装前缀都在 `<构建目录>/tools/` 下。
+全局模式是 `~/phprtbuild`。产品和组件放在 `<构建目录>/build-<产品>@<系列>/` 下，
+不同产品系列互不共用；依赖和工具跨产品共享，分别在 `<构建目录>/deps/src/` 和
+`<构建目录>/tools/` 下（工具源码在 `tools/src/`，安装前缀在 `tools/`）。
 Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` 时）。
 
 - PHP standalone 组件的 steps 是 `phpize` → `configure --with-php-config=... {flags}` →
@@ -2278,9 +2285,14 @@ Registry 的 recipe 塞进签名；未选中的 feature 不进签名。签名不
 签名一致且产物齐全时跳过。签名变化时先执行 `make distclean`（忽略失败），再重新
 configure / make。源码目录在 `.phprt/build/`，删除它即可强制重新开始。
 
-依赖的构建目录按产品系列分开：`<构建目录>/build-<产品>@<系列>/<名字>/<压缩包 stem>`。
-轮流给不同 PHP 系列补依赖时，各自命中自己的源码树和签名，不会互相 `make distclean`，
-也可以并发构建。工具仍是跨产品共享的单一源码树，见 [../design/TOOLS.md](../design/TOOLS.md)。
+依赖的构建目录按包共享：`<构建目录>/deps/src/<包名>/<压缩包 stem>`，不同产品系列共用
+同一棵树。是否需要重编只看 opt 条目：条目完整时根本不进入源码树；需要重编时先按现有
+clean 规则清理（autoconf `make distclean`、cmake 删自己的构建子目录）。因此轮流给
+不同 PHP 系列补依赖，只在两个变体都还没建过时各多编一次。
+
+解压和编译都会写这棵共享树，所以同一构建目录同一时刻只跑一个 phprt：进程在解压前拿
+`<构建目录>/.lock`，编译结束才释放；已有进程在跑时会提示等待。工具仍是跨产品共享的
+单一源码树，见 [../design/TOOLS.md](../design/TOOLS.md)。
 
 ### 10.5 日志与失败
 

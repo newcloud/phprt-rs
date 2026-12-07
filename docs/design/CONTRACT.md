@@ -567,8 +567,8 @@ TARGET = target
   一个 provider 只填一个槽，因此每行内层必须恰好一个 key。
 - `ctx["self"]["line"]` 是包线，也是源码段的线（`2.3`）；state 的 `line` 是同一条，
   逻辑线（`1.3`）单独算。
-- 构建目录、安装前缀、构建身份用包名：`build-<产品>@<系列>/zlib-ng-compat/<stem>`、
-  `opt/zlib-ng-compat-2.3.3/<build_id>`。下载缓存用源码段：
+- 构建目录、安装前缀、构建身份用包名：依赖源码在 `deps/src/zlib-ng-compat/<stem>`
+  （跨产品共享），安装前缀 `opt/zlib-ng-compat-2.3.3/<build_id>`。下载缓存用源码段：
   `downloads/zlib-ng/<archive>`，同一份源码只存一份。
 - 默认提供者是依赖槽的同名包；没有同名包时要求只有一个候选。显式写 `包@线` 才能换成
   provider。源码段名不是包：`--dep zlib=zlib-ng@2.3` 报错，要写

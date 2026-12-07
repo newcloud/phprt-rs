@@ -222,9 +222,11 @@ dep → fold 组件 → product → standalone 组件
 
 ### 5.7 解压源码
 
-按拓扑序解压到 `.phprt/build/build-<产品>@<系列>/<名字>/<源码目录名>`；工具跨产品共享，
-仍在 `.phprt/build/tools/src/<名字>/<源码目录名>`；顶层只有一个目录时提升一层。
-bundled 组件不单独下载，源码在产品 tarball 里。
+按拓扑序解压：依赖到 `.phprt/build/deps/src/<包名>/<源码目录名>`，工具到
+`.phprt/build/tools/src/<名字>/<源码目录名>`，两者跨产品共享；产品和组件到
+`.phprt/build/build-<产品>@<系列>/<名字>/<源码目录名>`。顶层只有一个目录时提升一层。
+bundled 组件不单独下载，源码在产品 tarball 里。共享源码树上的解压和编译由
+`<build-dir>/.lock` 串行，见 [DEP-STORE.md](DEP-STORE.md) 2.1。
 
 ### 5.8 编译与安装
 
