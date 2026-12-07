@@ -644,6 +644,7 @@ fn run() -> Result<()> {
                         offline: false,
                         // 和 install 的默认一致：终端里画进度框，非终端逐行输出。
                         ui: Mode::Auto,
+                        reuse: Default::default(),
                     },
                     dry_run: *dry_run,
                     fill_sha256: *fill_sha256,
@@ -1383,6 +1384,7 @@ fn run_body(
                 github_proxy: config.github_proxy()?,
                 offline: false,
                 ui: download.ui,
+                reuse: Default::default(),
             },
         };
         if patch_check::check(request)?.changed {
@@ -1590,13 +1592,48 @@ fn run_body(
                 &prepared,
             )?;
             print!("{}", render::to_text(&sim));
+            let build_key = buildenv::signature_key(&project);
+            let build_opts = build::Options {
+                root: &cli.root,
+                recipes,
+                ui: download.ui,
+                parallel,
+                scheme: &scheme,
+                tools: &prepared.tools,
+                toolchain: prepared.toolchain.resolved.as_ref(),
+                backup,
+                build: &build_key,
+                goproxy: goproxy.as_deref(),
+                gocache,
+                goruntime,
+                static_link: static_intent,
+            };
             // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
             let _build_lock = if download.downloads {
                 None
             } else {
                 Some(lock_build_dir(&cli.root)?)
             };
-            if fetch_sources(&cli.root, &reg, &prepared.order, &download, config)? {
+            // 复用判定只在下载前做一次；`--downloads` 不判定，下载后直接返回。
+            let dep_plan = if download.downloads {
+                None
+            } else {
+                Some(build::plan(
+                    &reg,
+                    &prepared.order,
+                    &sel,
+                    &build_features,
+                    &build_opts,
+                )?)
+            };
+            if fetch_sources(
+                &cli.root,
+                &reg,
+                &prepared.order,
+                &download,
+                dep_plan.as_ref(),
+                config,
+            )? {
                 return Ok(RunOutcome::Done);
             }
 
@@ -1612,27 +1649,15 @@ fn run_body(
                 );
             }
 
-            let build_key = buildenv::signature_key(&project);
             build::run(
                 &reg,
                 &prepared.order,
                 &sel,
                 &build_features,
-                &build::Options {
-                    root: &cli.root,
-                    recipes,
-                    ui: download.ui,
-                    parallel,
-                    scheme: &scheme,
-                    tools: &prepared.tools,
-                    toolchain: prepared.toolchain.resolved.as_ref(),
-                    backup,
-                    build: &build_key,
-                    goproxy: goproxy.as_deref(),
-                    gocache,
-                    goruntime,
-                    static_link: static_intent,
-                },
+                &build_opts,
+                dep_plan
+                    .as_ref()
+                    .expect("非 --downloads 一定先做过复用判定"),
             )?;
 
             project.bindings.extend(pin_lines(&cli_pins));
@@ -1912,38 +1937,60 @@ fn run_body(
                 buildenv::in_container() && !download.offline && !download.downloads,
                 goruntime,
             )?;
+            let build_features =
+                plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
+            let build_key = buildenv::signature_key(&project);
+            let build_opts = build::Options {
+                root: &cli.root,
+                recipes,
+                ui: download.ui,
+                parallel,
+                scheme: &scheme,
+                tools: &prepared.tools,
+                toolchain: prepared.toolchain.resolved.as_ref(),
+                backup,
+                build: &build_key,
+                goproxy: goproxy.as_deref(),
+                gocache,
+                goruntime,
+                static_link: static_intent,
+            };
             // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
             let _build_lock = if download.downloads {
                 None
             } else {
                 Some(lock_build_dir(&cli.root)?)
             };
-            if fetch_sources(&cli.root, &reg, &prepared.order, &download, config)? {
+            let dep_plan = if download.downloads {
+                None
+            } else {
+                Some(build::plan(
+                    &reg,
+                    &prepared.order,
+                    &sel,
+                    &build_features,
+                    &build_opts,
+                )?)
+            };
+            if fetch_sources(
+                &cli.root,
+                &reg,
+                &prepared.order,
+                &download,
+                dep_plan.as_ref(),
+                config,
+            )? {
                 return Ok(RunOutcome::Done);
             }
-            let build_features =
-                plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
-            let build_key = buildenv::signature_key(&project);
             build::run(
                 &reg,
                 &prepared.order,
                 &sel,
                 &build_features,
-                &build::Options {
-                    root: &cli.root,
-                    recipes,
-                    ui: download.ui,
-                    parallel,
-                    scheme: &scheme,
-                    tools: &prepared.tools,
-                    toolchain: prepared.toolchain.resolved.as_ref(),
-                    backup,
-                    build: &build_key,
-                    goproxy: goproxy.as_deref(),
-                    gocache,
-                    goruntime,
-                    static_link: static_intent,
-                },
+                &build_opts,
+                dep_plan
+                    .as_ref()
+                    .expect("非 --downloads 一定先做过复用判定"),
             )?;
 
             project.bindings.extend(pin_lines(&cli_pins));
@@ -2064,36 +2111,58 @@ fn run_body(
                     buildenv::in_container() && !download.offline && !download.downloads,
                     goruntime,
                 )?;
+                let build_features =
+                    plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
+                let build_key = buildenv::signature_key(&project);
+                let build_opts = build::Options {
+                    root: &cli.root,
+                    recipes,
+                    ui: download.ui,
+                    parallel,
+                    scheme: &scheme,
+                    tools: &prepared.tools,
+                    toolchain: prepared.toolchain.resolved.as_ref(),
+                    backup,
+                    build: &build_key,
+                    goproxy: goproxy.as_deref(),
+                    gocache,
+                    goruntime,
+                    static_link: static_intent,
+                };
                 // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
                 let _build_lock = if download.downloads {
                     None
                 } else {
                     Some(lock_build_dir(&cli.root)?)
                 };
-                if !fetch_sources(&cli.root, &reg, &prepared.order, &download, config)? {
-                    let build_features =
-                        plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
-                    let build_key = buildenv::signature_key(&project);
+                let dep_plan = if download.downloads {
+                    None
+                } else {
+                    Some(build::plan(
+                        &reg,
+                        &prepared.order,
+                        &sel,
+                        &build_features,
+                        &build_opts,
+                    )?)
+                };
+                if !fetch_sources(
+                    &cli.root,
+                    &reg,
+                    &prepared.order,
+                    &download,
+                    dep_plan.as_ref(),
+                    config,
+                )? {
                     build::run(
                         &reg,
                         &prepared.order,
                         &sel,
                         &build_features,
-                        &build::Options {
-                            root: &cli.root,
-                            recipes,
-                            ui: download.ui,
-                            parallel,
-                            scheme: &scheme,
-                            tools: &prepared.tools,
-                            toolchain: prepared.toolchain.resolved.as_ref(),
-                            backup,
-                            build: &build_key,
-                            goproxy: goproxy.as_deref(),
-                            gocache,
-                            goruntime,
-                            static_link: static_intent,
-                        },
+                        &build_opts,
+                        dep_plan
+                            .as_ref()
+                            .expect("非 --downloads 一定先做过复用判定"),
                     )?;
                     project.set_tools(&prepared.tools);
                     let deleted = manage::delete_stale_artifacts(&tree, &stale_artifacts)?;
@@ -2292,11 +2361,15 @@ fn lock_build_dir(root: &Path) -> Result<fs::File> {
 }
 
 /// 下载并解压；返回 true 表示这次只下载（`--downloads`），不继续编译。
+///
+/// `plan` 是下载前做的复用判定：命中的依赖不下载、不解压。`--downloads` 永远
+/// 不传 plan（它要全量下载源码，供之后离线安装），也不调用 `build::plan`。
 fn fetch_sources(
     root: &Path,
     reg: &Registry,
     order: &[&Target],
     download: &DownloadArgs,
+    plan: Option<&build::DepPlan>,
     config: &config::Config,
 ) -> Result<bool> {
     let cache = layout::downloads_dir(root);
@@ -2310,6 +2383,36 @@ fn fetch_sources(
             downloads.push(source.clone());
         }
     }
+    // 复用判定只在正常安装里生效；`--downloads` 保持全量。
+    let (reuse_archives, reuse_unpack) = match plan.filter(|_| !download.downloads) {
+        Some(plan) => {
+            let mut by_archive: BTreeMap<&Path, Vec<&phprt_source::Source>> = BTreeMap::new();
+            for source in &sources {
+                by_archive
+                    .entry(source.archive.as_path())
+                    .or_default()
+                    .push(source);
+            }
+            // 一个 archive 的所有节点都复用才跳过；provider / 共享源码段里有
+            // 任一节点要重建，这个包就还得下载。
+            let archives: BTreeSet<PathBuf> = by_archive
+                .into_iter()
+                .filter(|(_, group)| {
+                    group
+                        .iter()
+                        .all(|source| source.label == "deps" && plan.is_ready(&source.name))
+                })
+                .map(|(archive, _)| archive.to_path_buf())
+                .collect();
+            let unpack: BTreeSet<String> = sources
+                .iter()
+                .filter(|source| source.label == "deps" && plan.is_ready(&source.name))
+                .map(|source| source.unpack_display.clone())
+                .collect();
+            (archives, unpack)
+        }
+        None => Default::default(),
+    };
     let options = phprt_download::Options {
         jobs: download.download_jobs,
         host_jobs: download.download_host_jobs,
@@ -2319,6 +2422,7 @@ fn fetch_sources(
         github_proxy: config.github_proxy()?,
         offline: download.offline,
         ui: download.ui,
+        reuse: reuse_archives,
     };
     phprt_download::run(&downloads, &cache, &options)?;
 
@@ -2328,7 +2432,7 @@ fn fetch_sources(
         return Ok(true);
     }
 
-    phprt_extract::run(&sources, download.ui)?;
+    phprt_extract::run(&sources, &reuse_unpack, download.ui)?;
     Ok(false)
 }
 

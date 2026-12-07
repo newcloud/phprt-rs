@@ -5,9 +5,9 @@ mod transfer;
 pub use candidate::{GitHubProxy, candidates, host_bucket, is_github_release};
 pub use store::{archive_name, sha256_file};
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -28,12 +28,15 @@ pub struct Options {
     pub github_proxy: GitHubProxy,
     pub offline: bool,
     pub ui: Mode,
+    /// 已经复用的依赖对应的压缩包：不联网、不读缓存，直接算复用。
+    pub reuse: BTreeSet<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Outcome {
     Done(u64),
     Skipped(u64),
+    Reused,
     Failed(String),
 }
 
@@ -41,6 +44,7 @@ fn finish(ui: &Tracker, index: usize, outcome: &Outcome) {
     match outcome {
         Outcome::Done(size) => ui.finish(index, "✓", &format!("完成（{}）", human(*size))),
         Outcome::Skipped(size) => ui.finish(index, "✓", &format!("已存在（{}）", human(*size))),
+        Outcome::Reused => ui.finish(index, "✓", "复用（跳过下载）"),
         Outcome::Failed(reason) => ui.finish(index, "✗", &format!("失败: {reason}")),
     }
 }
@@ -52,17 +56,19 @@ pub fn run(sources: &[Source], cache: &Path, opts: &Options) -> Result<()> {
     }
     let mut done = 0;
     let mut skipped = 0;
+    let mut reused = 0;
     let mut failed = Vec::new();
     for (index, outcome) in results.iter().enumerate() {
         match outcome {
             Outcome::Done(_) => done += 1,
             Outcome::Skipped(_) => skipped += 1,
+            Outcome::Reused => reused += 1,
             Outcome::Failed(reason) => failed.push((index, reason.clone())),
         }
     }
 
     if failed.is_empty() {
-        eprintln!("下载完成: {done} 个，已存在 {skipped} 个");
+        eprintln!("下载完成: {done} 个，已存在 {skipped} 个，复用 {reused} 个");
         return Ok(());
     }
 
@@ -130,6 +136,12 @@ pub fn run_outcomes(sources: &[Source], cache: &Path, opts: &Options) -> Result<
                         break;
                     };
                     let source = &sources[index];
+                    if opts.reuse.contains(&source.archive) {
+                        let outcome = Outcome::Reused;
+                        finish(&ui, index, &outcome);
+                        results.lock().expect("下载结果锁")[index] = Some(outcome);
+                        continue;
+                    }
                     ui.start(index, "下载中", None);
                     let host = candidate::host_bucket(&source.url);
                     gate.acquire(&host);

@@ -14,7 +14,7 @@ use super::transfer;
 use phprt_source::Source;
 use phprt_ui::{Mode, Tracker, tag};
 
-use super::{HostGate, Options, Outcome};
+use super::{HostGate, Options, Outcome, run_outcomes};
 
 // ---------------------------------------------------------------------------
 // 最小 HTTP 服务：够用来测 Range、重定向、重试和大小校验。
@@ -318,6 +318,7 @@ fn options() -> Options {
         github_proxy: Default::default(),
         offline: false,
         ui: Mode::Plain,
+        reuse: Default::default(),
     }
 }
 
@@ -575,6 +576,22 @@ fn existing_file_without_checksum_uses_remote_size() {
     let (outcome, _file) = run(item);
     assert!(matches!(outcome, Outcome::Skipped(_)), "{outcome:?}");
     assert_eq!(server.hits().len(), 1, "只应该做一次大小探测");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reused_archives_skip_transfer_and_cache_checks() {
+    let dir = temp_dir("reuse");
+    // 缓存里没有这个文件，离线模式下本来会失败；命中复用集合就不该碰它。
+    let item = item("http://127.0.0.1:9/never", None, &dir, "reused.bin");
+    let archive = item.archive.clone();
+    let mut opts = options();
+    opts.offline = true;
+    opts.reuse.insert(archive);
+
+    let outcomes = run_outcomes(std::slice::from_ref(&item), &dir, &opts).unwrap();
+    assert!(matches!(outcomes[0], Outcome::Reused), "{:?}", outcomes[0]);
+    assert!(!item.archive.exists(), "复用不应该写缓存");
     let _ = fs::remove_dir_all(&dir);
 }
 

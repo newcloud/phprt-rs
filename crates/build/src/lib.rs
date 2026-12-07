@@ -50,6 +50,8 @@ pub struct Step {
     /// 构建签名内容；变化时先执行 clean。
     pub sig: String,
     pub log: PathBuf,
+    /// 复用标记：Some 时不执行命令、不查签名和产物，只显示这段文字。
+    pub reuse: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +63,7 @@ pub struct Options {
 pub struct Summary {
     pub built: usize,
     pub skipped: usize,
+    pub reused: usize,
 }
 
 /// 串行执行；失败时返回带日志末尾的错误，调用方不要写状态。
@@ -75,6 +78,11 @@ pub fn run(steps: &[Step], opts: &Options) -> Result<Summary> {
     let mut summary = Summary::default();
 
     for (index, step) in steps.iter().enumerate() {
+        if let Some(label) = &step.reuse {
+            ui.finish(index, "✓", label);
+            summary.reused += 1;
+            continue;
+        }
         match run_one(step, index, &ui) {
             Ok(true) => summary.built += 1,
             Ok(false) => summary.skipped += 1,
@@ -88,8 +96,8 @@ pub fn run(steps: &[Step], opts: &Options) -> Result<Summary> {
 
     ui.clear();
     ui.line(&format!(
-        "编译完成: {} 个，已构建跳过 {} 个",
-        summary.built, summary.skipped
+        "编译完成: {} 个，复用 {} 个，已构建跳过 {} 个",
+        summary.built, summary.reused, summary.skipped
     ));
     Ok(summary)
 }
@@ -399,6 +407,7 @@ mod tests {
             artifacts: Vec::new(),
             sig: "demo".into(),
             log: root.join("logs/demo.log"),
+            reuse: None,
         };
         let ui = Tracker::new(vec!["demo".into()], Mode::Plain);
         assert!(run_one(&step, 0, &ui).unwrap());
@@ -411,5 +420,34 @@ mod tests {
         );
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn reuse_steps_do_not_touch_the_work_dir() {
+        let root = std::env::temp_dir().join(format!("phprt-build-reuse-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let cwd = root.join("work");
+        let step = Step {
+            tag: "[deps] demo 1".into(),
+            cwd: cwd.clone(),
+            copy_from: None,
+            // 真执行会失败：复用步骤不能跑命令。
+            commands: vec![Cmd::Shell("exit 1".into())],
+            clean: Vec::new(),
+            env: BTreeMap::new(),
+            // 产物不存在：复用步骤不查产物。
+            artifacts: vec![root.join("missing/libdemo.a")],
+            sig: "demo".into(),
+            log: root.join("logs/demo.log"),
+            reuse: Some("已复用".into()),
+        };
+        let summary = run(&[step], &Options { ui: Mode::Plain }).unwrap();
+        assert_eq!(summary.reused, 1);
+        assert_eq!(summary.built, 0);
+        assert_eq!(summary.skipped, 0);
+        assert!(!cwd.exists(), "复用不应该建工作目录");
+        assert!(!cwd.join(".phprt-sig").exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

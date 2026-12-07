@@ -1,11 +1,13 @@
 # 依赖复用状态注入：下载、解压、编译
 
-状态：方案，未实现。实施后按 §9 同步 `manual/` 和 `design/`；代码与文档冲突时
-以代码实际行为为准。
+状态：已完成（2026-12-07）。仅作历史，不再作为实施依据；现行行为见
+[manual/USER.md](../../manual/USER.md) §4.2 / §6.5 / §8.1 / §9.1 / §10.4、
+[design/DESIGN.md](../../design/DESIGN.md) §5.6–5.8、
+[design/DEP-STORE.md](../../design/DEP-STORE.md) §5 / §8。
 
 ## 1. 背景
 
-依赖装在内容寻址的共享存储里（[DEP-STORE.md](../design/DEP-STORE.md)）：
+依赖装在内容寻址的共享存储里（[DEP-STORE.md](../../design/DEP-STORE.md)）：
 `<opt>/<包名>-<版本>/<build_id>/`，条目完整就直接复用，不重编。
 
 但“复用”目前只发生在编译阶段：下载、解压两段仍然对每个依赖照常执行。

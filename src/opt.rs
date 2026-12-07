@@ -27,6 +27,8 @@ fn gc_in(opt: &Path, relations: &[PathBuf]) -> Result<Report> {
     if !opt.is_dir() {
         return Ok(Report::default());
     }
+    // 与构建串行：构建写前缀时不能把条目删掉。锁顺序是构建目录锁 → opt 锁。
+    let _lock = crate::build::lock_opt_store(opt)?;
     let mut referenced: BTreeSet<String> = BTreeSet::new();
     for path in relations {
         referenced.extend(read_relations(path)?);

@@ -83,6 +83,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   `make distclean`，cmake 删自己的构建子目录）；opt 条目完整时根本不进入源码树。
 - 解压和编译都会写这棵共享树，所以 `<build-dir>/.lock` 在整个「解压 + 构建」期间持有；
   全局模式下这个目录跨项目共享，锁也跨项目生效。锁顺序固定为 build 锁 → opt 锁。
+- 复用判定在下载之前、拿 build 锁之后做，只读、不持 opt 锁；执行前在 opt 锁内复核。
 - 产品、组件的源码仍按系列分开（`build-<产品>@<系列>/`）：它们和具体产品绑定，
   共享没有收益。
 
@@ -146,16 +147,20 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 
 ## 5. 构建流程
 
-1. 规划：按拓扑顺序逐个依赖算 `build_id`。
-2. 渲染：先用占位前缀
+1. 判定（下载之前）：按拓扑顺序先算工具签名，再逐个依赖算 `build_id`，按真实前缀
+   调 `opt_entry_ready()`，输出 `DepPlan`（只读，不写 opt）。工具签名要嵌进依赖的
+   `build.json`，所以必须先算。
+2. 下载 / 解压：`DepPlan` 里 ready 的依赖不下载、不解压；`--downloads` 不参与判定，
+   仍全量下载。
+3. 渲染：对不复用的依赖，先用占位前缀
    `<opt>/<包名>-<版本>/__build_id__` 渲染一遍命令，规范化后得到 `build.json`；
    算出 `build_id` 后换成真实前缀再渲染一遍要执行的命令。两次渲染只差前缀路径。
-3. 复用：条目存在且 `build.json` 自洽、产物齐全 → 直接记 `build_id` 并跳过该节点，
-   不执行任何命令。
-4. 构建：否则清理该前缀的半成品并编译；构建本身仍用现有的源码目录与
+4. 复用：`DepPlan` 说 ready、执行前复核仍完整的条目压一条只显示状态的步骤，不执行
+   命令，需要时补建静态视图。
+5. 构建：其余依赖清理该前缀的半成品并编译；构建本身仍用现有的源码目录与
    `.phprt-sig` 机制。
-5. 落盘：全部构建成功后写每条目的 `build.json`，再写产品的 `.phprt-deps.json`。
-6. 运行时：`deploy_libs()` 从条目真实前缀复制 `.so` 到 `lib/phprt`，再用
+6. 落盘：全部构建成功后写每条目的 `build.json`，再写产品的 `.phprt-deps.json`。
+7. 运行时：`deploy_libs()` 从条目真实前缀复制 `.so` 到 `lib/phprt`，再用
    `patchelf` 设 `$ORIGIN`。
 
 构建环境（`-I` / `-L` / `PKG_CONFIG_PATH` / `LD_LIBRARY_PATH`）和 `{dep:名字}` 都
@@ -163,7 +168,9 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 包装脚本按静态依赖前缀匹配，脚本内容在前缀算完后、执行前写入。
 
 整个 `build::run` 期间持有 `<opt>/.lock` 的排它锁（`File::lock`），同一份存储上的
-两个进程不会同时改同一条目。
+两个进程不会同时改同一条目。下载之前的 `build::plan` 不持这把锁（下载可能很久，
+不能堵住共享同一存储的其他安装）；进入执行前在锁内复核一次 `opt_entry_ready()`：
+期间被别的进程建好就直接复用，判定说完整、现在被删则报错，不降级重编。
 
 ## 6. 构建形态与链接偏好
 
@@ -206,6 +213,9 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 - `phprt opt gc` 扫描当前模式能看到的产品关系文件（本地：`<internal>/*/.phprt-deps.json`，
   含备份树；全局：`<prefix>/.phprt-deps.json`），保留被引用的 `build_id` 及其
   `-static` 视图，删掉其余条目；版本组空了整组删除。`.lock` 是文件，GC 不碰。
+- gc 也拿 `<opt>/.lock`：构建写前缀时不会删条目。但“判定 → 下载/解压”这段不持锁，
+  gc 仍可能删掉还没有被任何已装树引用的 planned 条目；执行前复核会报错兜底。
+  文档不承诺 `opt gc` 可以和 `install` 随意并发。
 - 并发：opt 存储一把排它锁，构建串行；不做条目级细粒度锁。解压和编译另外持有
   `<build-dir>/.lock`（见 2.1），两者顺序固定。
 
@@ -216,8 +226,11 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 | `src/layout.rs` | `opt_dir()` / `opt_prefix()` / `local_opt_dir_for()` |
 | `src/config.rs` | `opt_dir` / `global_opt_dir` |
 | `src/main.rs` | `--opt-dir`、`opt gc` 分发、构建形态与静态意图的拆分 |
-| `src/build.rs` | `DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、静态视图、`deploy_libs()` |
-| `src/opt.rs` | `opt gc` |
+| `src/build.rs` | `DepPlan` / `build::plan()`、`DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、静态视图、`deploy_libs()` |
+| `src/opt.rs` | `opt gc`（持 `<opt>/.lock`） |
+| `crates/download/src/lib.rs` | 复用集合：命中的压缩包不下载，计入 `复用（跳过下载）` |
+| `crates/extract/src/lib.rs` | 复用集合（`unpack_display`）：命中不解压，计入 `复用（跳过解压）` |
+| `crates/build/src/lib.rs` | `Step.reuse`：只显示状态，不执行命令、不写签名 |
 | `src/render.rs` | `Ctx.deps` / `deps_dir`，`{dep:名字}` 指向 opt，预览用 `<build_id>` 占位 |
 
 ## 10. 未做的部分

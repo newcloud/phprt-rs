@@ -41,19 +41,89 @@ pub struct Options<'a> {
     pub static_link: bool,
 }
 
+/// `build::plan` 和 `build::run` 共用的路径口径。
+///
+/// `build.json` 里的规范化文本和产物检查都依赖这些路径，两处必须完全一致；
+/// 否则相对 `--root` 和绝对 `--root` 会算出不同的条目，复用永远不命中。
+pub struct Paths {
+    pub root: PathBuf,
+    pub tree: PathBuf,
+    pub tree_display: String,
+    pub opt: PathBuf,
+    pub tools: PathBuf,
+    pub build_dir: PathBuf,
+    pub product_build: PathBuf,
+}
+
+impl Paths {
+    fn resolve(root: &Path, product: &Target) -> Result<Self> {
+        let root =
+            fs::canonicalize(root).with_context(|| format!("读不到项目根 {}", root.display()))?;
+        let tree = layout::tree_path(&root, &product.name, &product.version);
+        Ok(Self {
+            tree_display: tree.display().to_string(),
+            tree,
+            opt: layout::opt_dir(&root),
+            tools: layout::tools_dir(&root),
+            build_dir: root.join(layout::build_dir_name()),
+            product_build: root.join(layout::build_dir_of(product, product)),
+            root,
+        })
+    }
+}
+
+/// 一个依赖的判定结果；命令 / 环境已在 plan 里渲染好，执行阶段直接用。
+struct PlannedDep {
+    entry: DepEntry,
+    /// 判定时 opt 条目是否完整。
+    ready: bool,
+    /// 相对前缀的产物模式。
+    artifacts: Vec<String>,
+    work: PathBuf,
+    /// 真实前缀下的构建命令；已复用时为空。
+    commands: Vec<Cmd>,
+    clean: Vec<Cmd>,
+    /// 执行前的环境（不含宿主 PATH / CFLAGS、sccache、GOPROXY）。
+    env: BTreeMap<String, String>,
+}
+
+/// 一个工具的判定结果；签名在这里算一次，执行阶段直接复用。
+struct PlannedTool {
+    sig: String,
+    artifacts: Vec<String>,
+    work: PathBuf,
+    commands: Vec<Cmd>,
+    clean: Vec<Cmd>,
+    env: BTreeMap<String, String>,
+}
+
+/// 一次只读判定：复用前提、工具签名都在这里定下，下载/解压/编译读同一份结果。
+pub struct DepPlan {
+    deps: BTreeMap<String, PlannedDep>,
+    tools: BTreeMap<(String, String), PlannedTool>,
+}
+
+impl DepPlan {
+    /// 这个依赖槽在判定时是否可直接复用。
+    pub fn is_ready(&self, name: &str) -> bool {
+        self.deps.get(name).map(|dep| dep.ready).unwrap_or(false)
+    }
+}
+
 pub fn run(
     reg: &Registry,
     order: &[&Target],
     sel: &Selection,
     features: &BTreeMap<String, Vec<String>>,
     opts: &Options<'_>,
+    plan: &DepPlan,
 ) -> Result<()> {
-    let root = fs::canonicalize(opts.root)
-        .with_context(|| format!("读不到项目根 {}", opts.root.display()))?;
     let product = reg.product_any()?;
-    let tree_path = crate::layout::tree_path(&root, &product.name, &product.version);
-    let tree = tree_path.display().to_string();
-    let product_build = root.join(layout::build_dir_of(product, product));
+    let paths = Paths::resolve(opts.root, product)?;
+    let root = paths.root.clone();
+    let tree_path = paths.tree.clone();
+    let tree = paths.tree_display.clone();
+    let product_build = paths.product_build.clone();
     let parallel = opts.parallel;
     let host = HostEnv::from_process();
     let sccache = Sccache::from_process(product)?;
@@ -65,34 +135,26 @@ pub fn run(
         .filter(|target| target.kind == Kind::Dep && link_static(target, opts.static_link))
         .collect();
     let pkgconfig_dir = pkgconfig_wrapper_dir(&root, product, &static_deps)?;
-    let mut dep_sigs: BTreeMap<String, String> = BTreeMap::new();
     // 依赖共享存储：<root>/<opt>/<包名>-<版本>/<build_id>，跨产品复用。
-    let opt_dir = layout::opt_dir(&root);
+    let opt_dir = paths.opt.clone();
     // 同一份存储上的构建串行执行：两个进程不会同时改同一条目。
     let _store_lock = lock_opt_store(&opt_dir)?;
-    let mut dep_builds: BTreeMap<String, DepEntry> = BTreeMap::new();
-    let mut tool_sigs: BTreeMap<(String, String), String> = BTreeMap::new();
-    let tools_dir = layout::tools_dir(&root);
-    // 工具签名要记实际编译器；没有 toolchain 声明时也要探测一次 CC。
-    let compiler = if order.iter().any(|node| node.kind == Kind::Tool) {
-        Some(match opts.toolchain {
-            Some(selected) => selected.facts.clone(),
-            None => crate::toolchain::probe(product, false)?,
-        })
-    } else {
-        None
-    };
-    // dep 的 build.json 要记编译器版本：换编译器必须重编，不能假命中。
-    // oci 构建的编译器由镜像摘要（`build=`）决定，不再记宿主的探测结果。
-    let dep_compiler: Option<crate::toolchain::Facts> =
-        if opts.build == "host" && order.iter().any(|node| node.kind == Kind::Dep) {
-            Some(match opts.toolchain {
-                Some(selected) => selected.facts.clone(),
-                None => crate::toolchain::probe(product, false)?,
-            })
-        } else {
-            None
-        };
+    // plan 的判定结果就是这次构建的依据：命令、环境、签名、依赖 build_id 都直接用。
+    let dep_builds: BTreeMap<String, DepEntry> = plan
+        .deps
+        .iter()
+        .map(|(name, dep)| (name.clone(), dep.entry.clone()))
+        .collect();
+    let mut dep_sigs: BTreeMap<String, String> = dep_builds
+        .iter()
+        .map(|(name, entry)| (name.clone(), entry.build_id.clone()))
+        .collect();
+    let tool_sigs: BTreeMap<(String, String), String> = plan
+        .tools
+        .iter()
+        .map(|(key, tool)| (key.clone(), tool.sig.clone()))
+        .collect();
+    let tools_dir = paths.tools.clone();
 
     let mut steps = Vec::new();
     let mut component_artifacts: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -110,8 +172,109 @@ pub fn run(
             continue;
         }
 
+        // 工具和依赖在 build::plan 里已经算好；这里只压步骤，不再重算签名。
+        if target.kind == Kind::Tool {
+            let planned = plan
+                .tools
+                .get(&(target.name.clone(), target.version.clone()))
+                .with_context(|| format!("构建计划里缺少工具 {}", target.id()))?;
+            let prefix = layout::tool_prefix(&tools_dir, &target.name, &target.version);
+            let artifacts: Vec<PathBuf> = planned
+                .artifacts
+                .iter()
+                .map(|item| prefix.join(item))
+                .collect();
+            let mut env = planned.env.clone();
+            add_host_env(&mut env, &host, parallel);
+            if let Some(sccache) = &sccache {
+                sccache.apply(&mut env);
+            }
+            if let Some(value) = opts.goproxy {
+                env.insert("GOPROXY".to_owned(), value.to_owned());
+            }
+            if target.url.is_empty() {
+                fs::create_dir_all(&planned.work)
+                    .with_context(|| format!("建不了构建目录 {}", planned.work.display()))?;
+            }
+            steps.push(Step {
+                tag: step_tag(target),
+                cwd: planned.work.clone(),
+                copy_from: None,
+                commands: planned.commands.clone(),
+                clean: planned.clean.clone(),
+                env,
+                artifacts,
+                sig: planned.sig.clone(),
+                log: step_log(&paths.build_dir, target),
+                reuse: None,
+            });
+            continue;
+        }
+        if target.kind == Kind::Dep {
+            let planned = plan
+                .deps
+                .get(&target.name)
+                .with_context(|| format!("构建计划里缺少依赖 {}", target.name))?;
+            let entry = &planned.entry;
+            let artifacts_abs: Vec<PathBuf> = planned
+                .artifacts
+                .iter()
+                .map(|item| entry.prefix.join(item))
+                .collect();
+            // 静态视图是派生产物：跳过编译也要补建，否则首次静态复用会缺它。
+            write_static_view(entry, &planned.artifacts)?;
+            // 执行前复验：只允许“升级”（期间被别的进程建好），不允许降级重编。
+            if opt_entry_ready(entry, &artifacts_abs) {
+                let detail = if entry.static_view.is_some() {
+                    "已复用（静态视图）"
+                } else {
+                    "已复用"
+                };
+                steps.push(Step {
+                    tag: step_tag(target),
+                    cwd: planned.work.clone(),
+                    copy_from: None,
+                    commands: Vec::new(),
+                    clean: Vec::new(),
+                    env: BTreeMap::new(),
+                    artifacts: Vec::new(),
+                    sig: String::new(),
+                    log: step_log(&paths.build_dir, target),
+                    reuse: Some(detail.to_owned()),
+                });
+                continue;
+            }
+            if planned.ready {
+                bail!(
+                    "依赖 {} 的 opt 条目在计划后被删除；重新运行刚才的命令会重新下载源码",
+                    target.name
+                );
+            }
+            let mut env = planned.env.clone();
+            add_host_env(&mut env, &host, parallel);
+            if let Some(sccache) = &sccache {
+                sccache.apply(&mut env);
+            }
+            if let Some(value) = opts.goproxy {
+                env.insert("GOPROXY".to_owned(), value.to_owned());
+            }
+            steps.push(Step {
+                tag: step_tag(target),
+                cwd: planned.work.clone(),
+                copy_from: None,
+                commands: planned.commands.clone(),
+                clean: planned.clean.clone(),
+                env,
+                artifacts: artifacts_abs,
+                sig: entry.record.clone(),
+                log: step_log(&paths.build_dir, target),
+                reuse: None,
+            });
+            continue;
+        }
+
         // dep 的前缀由 build_id 决定；先用占位符渲染一次，算出 build_id 后再换成真路径。
-        let mut prefix = match target.kind {
+        let prefix = match target.kind {
             Kind::Dep => layout::opt_prefix(
                 &opt_dir,
                 target.build_key(),
@@ -175,14 +338,6 @@ pub fn run(
                 opts.gocache,
             )?);
         }
-        if target.kind == Kind::Tool {
-            env.extend(tool_env(
-                target,
-                &node_ctx,
-                opts.tools.tools_of(&target.id()),
-                opts.gocache,
-            )?);
-        }
         if target.kind == Kind::Component {
             env.extend(component_env(reg, target, &node_ctx)?);
         }
@@ -226,99 +381,8 @@ pub fn run(
             append_env(&mut env, "CFLAGS", &selected.cflags);
             append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
         }
-        // 静态依赖可能被链进产品产出的共享库（PHP embed 的 libphp.so、
-        // 共享扩展模块），静态库必须按 PIC 编译，否则 ld 会报
-        // `relocation R_X86_64_32 ... can not be used when making a shared object`。
-        if target.kind == Kind::Dep {
-            add_static_pic(&mut env, &target.dep_build_type);
-        }
 
-        // dep 的 build.json（构建身份）。只有 dep 节点才有；其他节点用普通签名。
-        let mut dep_record_text: Option<String> = None;
         let (commands, clean, artifacts) = match target.kind {
-            Kind::Dep => {
-                // 先用占位前缀渲染一次，规范化后得到 build.json；再按 build_id
-                // 换成真实前缀，渲染真正要执行的命令。两次渲染的内容一致，
-                // 差别只有前缀路径。
-                let (provisional_commands, _) =
-                    dep_build_commands(reg, target, features, &node_ctx)?;
-                let artifacts = artifacts_expanded(&target.dep_artifacts(), target);
-                // 记录里的产物按占位前缀规范化；复用判断要换成真实前缀再查。
-                let provisional_artifacts: Vec<PathBuf> =
-                    artifacts.iter().map(|item| prefix.join(item)).collect();
-                let norm = dep_normalizer(&prefix, &dep_builds, &tree_path, &work, &root, &opt_dir);
-                let record = dep_record(
-                    target,
-                    &provisional_commands,
-                    &env,
-                    &provisional_artifacts,
-                    &deps,
-                    reg,
-                    &dep_builds,
-                    opts.tools.tools_of(&target.id()),
-                    &tool_sigs,
-                    opts.build,
-                    dep_compiler.as_ref(),
-                    &norm,
-                )?;
-                let build_id = sig_hash(&record);
-                prefix =
-                    layout::opt_prefix(&opt_dir, target.build_key(), &target.version, &build_id);
-                let artifacts_abs: Vec<PathBuf> =
-                    artifacts.iter().map(|item| prefix.join(item)).collect();
-                let mut entry = DepEntry {
-                    package: target.build_key().to_owned(),
-                    version: target.version.clone(),
-                    prefix: prefix.clone(),
-                    build_id,
-                    record: record.clone(),
-                    static_view: None,
-                };
-                // 同时支持两种形态的条目，静态链接时走一个只暴露 `.a` 的视图：
-                // `.so` 不在查找路径里，`-lfoo` 才会命中静态库，条目本身不用重编。
-                if opts.static_link && target.dep_build_type == "static+shared" {
-                    entry.static_view = Some(static_view_path(&entry));
-                    write_static_view(&entry, &artifacts)?;
-                }
-                // opt 条目完整（build.json 一致 + 产物齐全）就直接复用，不再重编。
-                if opt_entry_ready(&entry, &artifacts_abs) {
-                    dep_sigs.insert(target.name.clone(), entry.build_id.clone());
-                    dep_builds.insert(target.name.clone(), entry);
-                    continue;
-                }
-                let real_ctx = ctx(
-                    &tree,
-                    &root,
-                    &work,
-                    &prefix,
-                    product,
-                    &ctx_deps(&dep_builds, false),
-                    &opt_dir,
-                );
-                let (commands, mut clean) = dep_build_commands(reg, target, features, &real_ctx)?;
-                dep_builds.insert(target.name.clone(), entry);
-                dep_record_text = Some(record);
-                // 前缀按内容寻址，只承载这一种构建；清掉它只是清本次的半成品。
-                clean.push(Cmd::Shell(format!(
-                    "rm -rf {}",
-                    render::shell_quote(&prefix.display().to_string())
-                )));
-                (commands, clean, artifacts)
-            }
-            Kind::Tool => {
-                let (commands, clean) = match &target.build {
-                    Some(flow) => {
-                        let plan = crate::flow::explain(flow, &[], &node_ctx, reg)?;
-                        flow_commands(plan)
-                    }
-                    None => (Vec::new(), Vec::new()),
-                };
-                (
-                    commands,
-                    clean,
-                    artifacts_expanded(&target.artifacts, target),
-                )
-            }
             Kind::Product => {
                 let extra = render::product_configure_extra(reg, target, sel, &node_ctx)?;
                 let flow = target
@@ -377,6 +441,7 @@ pub fn run(
                 component_artifacts.insert(target.name.clone(), artifacts.clone());
                 (commands, Vec::new(), artifacts)
             }
+            _ => unreachable!("dep 和 tool 在前面已经处理并 continue"),
         };
 
         let artifacts: Vec<PathBuf> = artifacts.into_iter().map(|rel| prefix.join(rel)).collect();
@@ -388,47 +453,23 @@ pub fn run(
             _ => None,
         };
         let copy_sig = copy_from.as_deref().map(source_sig).transpose()?;
-        let sig = if let Some(record) = &dep_record_text {
-            record.clone()
-        } else if target.kind == Kind::Tool {
-            let facts = compiler
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("缺少编译器信息，无法计算工具签名"))?;
-            tool_signature(
-                target,
-                &commands,
-                &env,
-                facts,
-                opts.tools.tools_of(&target.id()),
-                &tool_sigs,
-                opts.build,
-            )
-        } else {
-            signature(
-                reg,
-                target,
-                &SigInputs {
-                    strategy,
-                    commands: &commands,
-                    env: &env,
-                    artifacts: &artifacts,
-                    copy_from: copy_sig.as_deref(),
-                    dep_sigs: &dep_sigs,
-                    deps: &deps,
-                    tools: opts.tools.tools_of(&target.id()),
-                    tool_sigs: &tool_sigs,
-                    build: opts.build,
-                },
-            )?
-        };
-        if target.kind == Kind::Tool {
-            tool_sigs.insert((target.name.clone(), target.version.clone()), sig.clone());
-        } else if let Some(entry) = dep_builds.get(&target.name) {
-            // 依赖之间引用 build_id，不互相嵌套整段签名。
-            dep_sigs.insert(target.name.clone(), entry.build_id.clone());
-        } else {
-            dep_sigs.insert(target.name.clone(), sig.clone());
-        }
+        let sig = signature(
+            reg,
+            target,
+            &SigInputs {
+                strategy,
+                commands: &commands,
+                env: &env,
+                artifacts: &artifacts,
+                copy_from: copy_sig.as_deref(),
+                dep_sigs: &dep_sigs,
+                deps: &deps,
+                tools: opts.tools.tools_of(&target.id()),
+                tool_sigs: &tool_sigs,
+                build: opts.build,
+            },
+        )?;
+        dep_sigs.insert(target.name.clone(), sig.clone());
 
         // 签名只用工具生成的确定性环境；宿主的 PATH / CFLAGS 和并行度在这里才接上，
         // 换 shell、上 CI、机器核数不同都不会让整棵树重编。sccache 包装同理：
@@ -458,18 +499,8 @@ pub fn run(
             env,
             artifacts,
             sig,
-            log: root
-                .join(crate::layout::build_dir_name())
-                .join("logs")
-                .join(format!(
-                    "{}-{}.log",
-                    target.kind.as_str(),
-                    if target.name == target.version {
-                        target.name.clone()
-                    } else {
-                        format!("{}-{}", target.name, target.version)
-                    }
-                )),
+            log: step_log(&paths.build_dir, target),
+            reuse: None,
         });
     }
 
@@ -549,6 +580,240 @@ pub fn run(
     };
     marker::write(&root, &product.name, &product.version, &installed)?;
     Ok(())
+}
+
+/// 在下载/解压之前做一次只读判定：工具签名、依赖条目和复用状态。
+///
+/// 这里只算不写：`build.json`、静态视图、opt 目录都由 `build::run` 在执行时落盘。
+/// 判定结果同时交给下载、解压和编译，三段读同一份，避免“解压跳过了、编译要重编”。
+pub fn plan(
+    reg: &Registry,
+    order: &[&Target],
+    sel: &Selection,
+    features: &BTreeMap<String, Vec<String>>,
+    opts: &Options<'_>,
+) -> Result<DepPlan> {
+    let product = reg.product_any()?;
+    let paths = Paths::resolve(opts.root, product)?;
+    let mut deps: BTreeMap<String, PlannedDep> = BTreeMap::new();
+    let mut tools: BTreeMap<(String, String), PlannedTool> = BTreeMap::new();
+    let mut dep_builds: BTreeMap<String, DepEntry> = BTreeMap::new();
+    let mut tool_sigs: BTreeMap<(String, String), String> = BTreeMap::new();
+    // 工具签名要记实际编译器；没有 toolchain 声明时也要探测一次 CC。
+    let compiler = if order.iter().any(|node| node.kind == Kind::Tool) {
+        Some(match opts.toolchain {
+            Some(selected) => selected.facts.clone(),
+            None => crate::toolchain::probe(product, false)?,
+        })
+    } else {
+        None
+    };
+    // dep 的 build.json 要记编译器版本：换编译器必须重编，不能假命中。
+    // oci 构建的编译器由镜像摘要（`build=`）决定，不再记宿主的探测结果。
+    let dep_compiler: Option<crate::toolchain::Facts> =
+        if opts.build == "host" && order.iter().any(|node| node.kind == Kind::Dep) {
+            Some(match opts.toolchain {
+                Some(selected) => selected.facts.clone(),
+                None => crate::toolchain::probe(product, false)?,
+            })
+        } else {
+            None
+        };
+
+    for target in order {
+        match target.kind {
+            Kind::Tool => {
+                let prefix = layout::tool_prefix(&paths.tools, &target.name, &target.version);
+                let work = work_dir(&paths.root, target, product, None, None);
+                let tool_prefixes = opts.tools.prefixes(&target.id());
+                let mut env = tool_build_env(&tool_prefixes);
+                let node_ctx = ctx(
+                    &paths.tree_display,
+                    &paths.root,
+                    &work,
+                    &prefix,
+                    product,
+                    &ctx_deps(&dep_builds, false),
+                    &paths.opt,
+                );
+                env.extend(tool_env(
+                    target,
+                    &node_ctx,
+                    opts.tools.tools_of(&target.id()),
+                    opts.gocache,
+                )?);
+                let (commands, clean) = match &target.build {
+                    Some(flow) => {
+                        let plan = crate::flow::explain(flow, &[], &node_ctx, reg)?;
+                        flow_commands(plan)
+                    }
+                    None => (Vec::new(), Vec::new()),
+                };
+                let artifacts = artifacts_expanded(&target.artifacts, target);
+                let facts = compiler
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("缺少编译器信息，无法计算工具签名"))?;
+                let sig = tool_signature(
+                    target,
+                    &commands,
+                    &env,
+                    facts,
+                    opts.tools.tools_of(&target.id()),
+                    &tool_sigs,
+                    opts.build,
+                );
+                tool_sigs.insert((target.name.clone(), target.version.clone()), sig.clone());
+                tools.insert(
+                    (target.name.clone(), target.version.clone()),
+                    PlannedTool {
+                        sig,
+                        artifacts,
+                        work,
+                        commands,
+                        clean,
+                        env,
+                    },
+                );
+            }
+            Kind::Dep => {
+                // 先用占位前缀渲染一次，规范化后得到 build.json；再按 build_id
+                // 换成真实前缀。这里只做判定，真正的命令由 run 按这份结果执行。
+                let mut prefix = layout::opt_prefix(
+                    &paths.opt,
+                    target.build_key(),
+                    &target.version,
+                    BUILD_ID_PLACEHOLDER,
+                );
+                let work = work_dir(&paths.root, target, product, None, None);
+                let closure = link_closure(reg, sel, features, target)?;
+                let link_prefixes: Vec<PathBuf> = closure
+                    .iter()
+                    .filter_map(|name| dep_builds.get(name))
+                    .map(|entry| entry.prefix.clone())
+                    .collect();
+                let tool_prefixes = opts.tools.prefixes(&target.id());
+                let mut env = build_env(
+                    &paths.tree_display,
+                    &product.profile.runtime.lib_dir,
+                    &link_prefixes,
+                    &tool_prefixes,
+                );
+                let bins = crate::domain::for_product(product)?.input_bins(product);
+                prepend_input_bins(&mut env, &bins);
+                let node_ctx = ctx(
+                    &paths.tree_display,
+                    &paths.root,
+                    &work,
+                    &prefix,
+                    product,
+                    &ctx_deps(&dep_builds, false),
+                    &paths.opt,
+                );
+                if let Some(selected) = opts.toolchain {
+                    append_env(&mut env, "CFLAGS", &selected.cflags);
+                    append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
+                }
+                // 静态依赖可能被链进产品产出的共享库，静态库必须按 PIC 编译。
+                add_static_pic(&mut env, &target.dep_build_type);
+
+                let (provisional_commands, _) =
+                    dep_build_commands(reg, target, features, &node_ctx)?;
+                let artifacts = artifacts_expanded(&target.dep_artifacts(), target);
+                let provisional_artifacts: Vec<PathBuf> =
+                    artifacts.iter().map(|item| prefix.join(item)).collect();
+                let norm = dep_normalizer(
+                    &prefix,
+                    &dep_builds,
+                    &paths.tree,
+                    &work,
+                    &paths.root,
+                    &paths.opt,
+                );
+                let record = dep_record(
+                    target,
+                    &provisional_commands,
+                    &env,
+                    &provisional_artifacts,
+                    &closure,
+                    reg,
+                    &dep_builds,
+                    opts.tools.tools_of(&target.id()),
+                    &tool_sigs,
+                    opts.build,
+                    dep_compiler.as_ref(),
+                    &norm,
+                )?;
+                let build_id = sig_hash(&record);
+                prefix =
+                    layout::opt_prefix(&paths.opt, target.build_key(), &target.version, &build_id);
+                let artifacts_abs: Vec<PathBuf> =
+                    artifacts.iter().map(|item| prefix.join(item)).collect();
+                let mut entry = DepEntry {
+                    package: target.build_key().to_owned(),
+                    version: target.version.clone(),
+                    prefix: prefix.clone(),
+                    build_id,
+                    record,
+                    static_view: None,
+                };
+                // 同时支持两种形态的条目，静态链接时走一个只暴露 `.a` 的视图。
+                // 这里只算路径；视图由 run 统一补建。
+                if opts.static_link && target.dep_build_type == "static+shared" {
+                    entry.static_view = Some(static_view_path(&entry));
+                }
+                let ready = opt_entry_ready(&entry, &artifacts_abs);
+                let (commands, clean) = if ready {
+                    (Vec::new(), Vec::new())
+                } else {
+                    let real_ctx = ctx(
+                        &paths.tree_display,
+                        &paths.root,
+                        &work,
+                        &prefix,
+                        product,
+                        &ctx_deps(&dep_builds, false),
+                        &paths.opt,
+                    );
+                    let (commands, mut clean) =
+                        dep_build_commands(reg, target, features, &real_ctx)?;
+                    // 前缀按内容寻址，只承载这一种构建；清掉它只是清本次的半成品。
+                    clean.push(Cmd::Shell(format!(
+                        "rm -rf {}",
+                        render::shell_quote(&prefix.display().to_string())
+                    )));
+                    (commands, clean)
+                };
+                dep_builds.insert(target.name.clone(), entry.clone());
+                deps.insert(
+                    target.name.clone(),
+                    PlannedDep {
+                        entry,
+                        ready,
+                        artifacts,
+                        work,
+                        commands,
+                        clean,
+                        env,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(DepPlan { deps, tools })
+}
+
+/// 一个节点日志的位置；工具、依赖和源码节点共用一套命名。
+fn step_log(build_dir: &Path, target: &Target) -> PathBuf {
+    build_dir.join("logs").join(format!(
+        "{}-{}.log",
+        target.kind.as_str(),
+        if target.name == target.version {
+            target.name.clone()
+        } else {
+            format!("{}-{}", target.name, target.version)
+        }
+    ))
 }
 
 /// 把产物模式（可含一个 `*`）展开成实际文件，相对安装树。
@@ -1309,8 +1574,9 @@ fn dep_record(
     Ok(serde_json::to_string_pretty(&record)?)
 }
 
-/// 整份 opt 存储的排它锁；返回的句柄活到构建结束。
-fn lock_opt_store(opt: &Path) -> Result<fs::File> {
+/// 整份 opt 存储的排它锁；返回的句柄活到构建结束。`opt gc` 也拿这把锁，避免删掉
+/// 正在写的条目。
+pub(crate) fn lock_opt_store(opt: &Path) -> Result<fs::File> {
     fs::create_dir_all(opt).with_context(|| format!("建不了 {}", opt.display()))?;
     let path = opt.join(".lock");
     let file = fs::OpenOptions::new()
@@ -3051,6 +3317,69 @@ mod tests {
             .unwrap()
         };
         assert_ne!(record("gcc 15.3.1"), record("gcc 14.2.0"));
+    }
+
+    #[test]
+    fn plan_marks_complete_entries_ready_and_is_stable() {
+        let root = std::env::temp_dir().join(format!("phprt-plan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let mut zstd = dep("zstd", &[]);
+        zstd.artifacts = vec!["lib/libzstd.a".into()];
+        let reg = Registry::from_targets(vec![zstd, product(&[])]).unwrap();
+        let target = reg.get("dep:zstd").unwrap();
+        let tools = crate::tools::Resolution::default();
+        let scheme = crate::marker::Scheme {
+            digest: String::new(),
+            command: String::new(),
+        };
+        let opts = Options {
+            root: &root,
+            recipes: &root,
+            ui: Mode::Plain,
+            parallel: 1,
+            scheme: &scheme,
+            tools: &tools,
+            toolchain: None,
+            backup: false,
+            // 用 oci 环境键，跳过宿主编译器探测；签名仍会算出来。
+            build: "oci:test",
+            goproxy: None,
+            gocache: crate::config::GoCache::Local,
+            goruntime: crate::config::GoRuntime::Auto,
+            static_link: false,
+        };
+        let sel = Selection::default();
+        let features = BTreeMap::new();
+        let order = [target];
+
+        let first = plan(&reg, &order, &sel, &features, &opts).unwrap();
+        assert!(!first.is_ready("zstd"));
+        let entry = &first.deps["zstd"].entry;
+        let prefix = entry.prefix.clone();
+        let build_id = entry.build_id.clone();
+        let record = entry.record.clone();
+
+        // 只有 build.json 不算完整：产物还要在。
+        fs::create_dir_all(prefix.join("lib")).unwrap();
+        fs::write(prefix.join("build.json"), &record).unwrap();
+        let missing = plan(&reg, &order, &sel, &features, &opts).unwrap();
+        assert!(!missing.is_ready("zstd"));
+
+        fs::write(prefix.join("lib/libzstd.a"), b"").unwrap();
+        let second = plan(&reg, &order, &sel, &features, &opts).unwrap();
+        assert!(second.is_ready("zstd"));
+        assert_eq!(second.deps["zstd"].entry.build_id, build_id);
+        assert_eq!(second.deps["zstd"].entry.record, record);
+        assert_eq!(second.deps["zstd"].entry.prefix, prefix);
+
+        // 产物被删掉就回到“不可复用”，不会假命中。
+        fs::remove_file(prefix.join("lib/libzstd.a")).unwrap();
+        let third = plan(&reg, &order, &sel, &features, &opts).unwrap();
+        assert!(!third.is_ready("zstd"));
+
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

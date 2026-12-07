@@ -32,3 +32,4 @@
 | [LIBJPEG-TURBO.md](LIBJPEG-TURBO.md) | jpeg 槽改由 libjpeg-turbo 填充，保持 libjpeg v6b ABI |
 | [PLATFORM-AND-DEFAULT-BUNDLE.md](PLATFORM-AND-DEFAULT-BUNDLE.md) | 三层 Bundle、平台上下文、`target` 条件表、Recipe 平台声明、OCI 默认组件时序 |
 | [BUILD-FLOW.md](BUILD-FLOW.md) | Build Flow（autoconf / cmake / script）与 Kind 分离；Executor 只执行声明的命令和清理 |
+| [DEP-REUSE-INJECTION.md](DEP-REUSE-INJECTION.md) | 下载前判定一次复用；复用依赖跳过下载、解压、编译并显示状态 |

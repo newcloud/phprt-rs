@@ -3,6 +3,7 @@ mod archive;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -13,7 +14,8 @@ use phprt_ui::{Mode, Tracker, tag};
 
 /// 按构建顺序逐个解压；目标目录已有内容时跳过。
 /// 下载阶段已经保证压缩包存在（`--downloads` 在这里之前就返回了）。
-pub fn run(sources: &[Source], mode: Mode) -> Result<()> {
+/// `reuse` 里是已经复用的依赖的 `unpack_display`：不 stat、不建目录，直接算复用。
+pub fn run(sources: &[Source], reuse: &BTreeSet<String>, mode: Mode) -> Result<()> {
     if sources.is_empty() {
         return Ok(());
     }
@@ -28,8 +30,14 @@ pub fn run(sources: &[Source], mode: Mode) -> Result<()> {
 
     let mut done = 0;
     let mut skipped = 0;
+    let mut reused = 0;
     let result = (|| -> Result<()> {
         for (index, source) in sources.iter().enumerate() {
+            if reuse.contains(&source.unpack_display) {
+                ui.finish(index, "✓", "复用（跳过解压）");
+                reused += 1;
+                continue;
+            }
             if already_unpacked(source)? {
                 ui.finish(index, "✓", "已解压");
                 skipped += 1;
@@ -46,7 +54,9 @@ pub fn run(sources: &[Source], mode: Mode) -> Result<()> {
 
     ui.clear();
     result?;
-    ui.line(&format!("解压完成: {done} 个，已存在 {skipped} 个"));
+    ui.line(&format!(
+        "解压完成: {done} 个，已存在 {skipped} 个，复用 {reused} 个"
+    ));
     Ok(())
 }
 

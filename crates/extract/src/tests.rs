@@ -108,7 +108,12 @@ fn extracts_tar_gz_and_flattens_top_dir() {
     let archive = dir.join("pkg-1.0.tar.gz");
     fs::write(&archive, gzip(&tar)).unwrap();
 
-    run(&[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")], Mode::Plain).unwrap();
+    run(
+        &[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")],
+        &Default::default(),
+        Mode::Plain,
+    )
+    .unwrap();
 
     let unpack = dir.join("build/pkg/pkg-1.0");
     check_tree(&unpack);
@@ -128,7 +133,12 @@ fn extracts_tar_xz() {
     ]);
     fs::write(dir.join("pkg-1.0.tar.xz"), xz(&tar)).unwrap();
 
-    run(&[source(&dir, "pkg-1.0.tar.xz", "pkg-1.0")], Mode::Plain).unwrap();
+    run(
+        &[source(&dir, "pkg-1.0.tar.xz", "pkg-1.0")],
+        &Default::default(),
+        Mode::Plain,
+    )
+    .unwrap();
     check_tree(&dir.join("build/pkg/pkg-1.0"));
 
     let _ = fs::remove_dir_all(&dir);
@@ -143,7 +153,12 @@ fn extracts_tar_bz2() {
     ]);
     fs::write(dir.join("pkg-1.0.tar.bz2"), bzip2(&tar)).unwrap();
 
-    run(&[source(&dir, "pkg-1.0.tar.bz2", "pkg-1.0")], Mode::Plain).unwrap();
+    run(
+        &[source(&dir, "pkg-1.0.tar.bz2", "pkg-1.0")],
+        &Default::default(),
+        Mode::Plain,
+    )
+    .unwrap();
     check_tree(&dir.join("build/pkg/pkg-1.0"));
 
     let _ = fs::remove_dir_all(&dir);
@@ -158,7 +173,12 @@ fn extracts_zip() {
     ]);
     fs::write(dir.join("pkg-1.0.zip"), data).unwrap();
 
-    run(&[source(&dir, "pkg-1.0.zip", "pkg-1.0")], Mode::Plain).unwrap();
+    run(
+        &[source(&dir, "pkg-1.0.zip", "pkg-1.0")],
+        &Default::default(),
+        Mode::Plain,
+    )
+    .unwrap();
     check_tree(&dir.join("build/pkg/pkg-1.0"));
 
     let _ = fs::remove_dir_all(&dir);
@@ -170,7 +190,12 @@ fn flat_archive_stays_flat() {
     let tar = tar_bytes(&[("configure", b"#!/bin/sh\n", 0o755)]);
     fs::write(dir.join("pkg-1.0.tar.gz"), gzip(&tar)).unwrap();
 
-    run(&[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")], Mode::Plain).unwrap();
+    run(
+        &[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")],
+        &Default::default(),
+        Mode::Plain,
+    )
+    .unwrap();
     assert_eq!(
         fs::read_to_string(dir.join("build/pkg/pkg-1.0/configure")).unwrap(),
         "#!/bin/sh\n"
@@ -186,7 +211,12 @@ fn skips_when_unpack_dir_is_not_empty() {
     fs::create_dir_all(&unpack).unwrap();
     fs::write(unpack.join("already"), b"x").unwrap();
 
-    run(&[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")], Mode::Plain).unwrap();
+    run(
+        &[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")],
+        &Default::default(),
+        Mode::Plain,
+    )
+    .unwrap();
     assert!(unpack.join("already").exists());
 
     let _ = fs::remove_dir_all(&dir);
@@ -200,7 +230,12 @@ fn empty_unpack_dir_is_recreated() {
     let unpack = dir.join("build/pkg/pkg-1.0");
     fs::create_dir_all(&unpack).unwrap();
 
-    run(&[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")], Mode::Plain).unwrap();
+    run(
+        &[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")],
+        &Default::default(),
+        Mode::Plain,
+    )
+    .unwrap();
     assert!(unpack.join("configure").is_file());
 
     let _ = fs::remove_dir_all(&dir);
@@ -210,7 +245,12 @@ fn empty_unpack_dir_is_recreated() {
 fn unknown_format_is_reported() {
     let dir = temp_dir("unknown");
     fs::write(dir.join("pkg-1.0.tar.zst"), b"x").unwrap();
-    let err = run(&[source(&dir, "pkg-1.0.tar.zst", "pkg-1.0")], Mode::Plain).unwrap_err();
+    let err = run(
+        &[source(&dir, "pkg-1.0.tar.zst", "pkg-1.0")],
+        &Default::default(),
+        Mode::Plain,
+    )
+    .unwrap_err();
     assert!(format!("{err:#}").contains("不认识的压缩格式"), "{err:#}");
 
     let _ = fs::remove_dir_all(&dir);
@@ -219,7 +259,12 @@ fn unknown_format_is_reported() {
 #[test]
 fn missing_archive_is_reported() {
     let dir = temp_dir("missing");
-    let err = run(&[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")], Mode::Plain).unwrap_err();
+    let err = run(
+        &[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")],
+        &Default::default(),
+        Mode::Plain,
+    )
+    .unwrap_err();
     assert!(format!("{err:#}").contains("源码包不在缓存"), "{err:#}");
 
     let _ = fs::remove_dir_all(&dir);
@@ -229,7 +274,11 @@ fn missing_archive_is_reported() {
 fn corrupt_archive_leaves_no_destination() {
     let dir = temp_dir("corrupt");
     fs::write(dir.join("pkg-1.0.tar.gz"), b"not gzip").unwrap();
-    let result = run(&[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")], Mode::Plain);
+    let result = run(
+        &[source(&dir, "pkg-1.0.tar.gz", "pkg-1.0")],
+        &Default::default(),
+        Mode::Plain,
+    );
 
     assert!(result.is_err());
     assert!(!dir.join("build/pkg/pkg-1.0").exists(), "不应留下半份源码");
@@ -246,7 +295,11 @@ fn corrupt_archive_leaves_no_destination() {
 fn tar_traversal_is_rejected() {
     let dir = temp_dir("traversal");
     fs::write(dir.join("evil.tar.gz"), gzip(&evil_tar())).unwrap();
-    let result = run(&[source(&dir, "evil.tar.gz", "evil")], Mode::Plain);
+    let result = run(
+        &[source(&dir, "evil.tar.gz", "evil")],
+        &Default::default(),
+        Mode::Plain,
+    );
 
     assert!(result.is_err());
     assert!(!dir.join("evil.txt").exists(), "越界文件被写出来了");
@@ -266,12 +319,32 @@ fn extracts_pecl_package_xml_layout() {
     let archive = dir.join("pkg-1.0.tgz");
     fs::write(&archive, gzip(&tar)).unwrap();
 
-    run(&[source(&dir, "pkg-1.0.tgz", "pkg-1.0")], Mode::Plain).unwrap();
+    run(
+        &[source(&dir, "pkg-1.0.tgz", "pkg-1.0")],
+        &Default::default(),
+        Mode::Plain,
+    )
+    .unwrap();
 
     let unpack = dir.join("build/pkg/pkg-1.0");
     check_tree(&unpack);
     assert!(!unpack.join("package.xml").exists());
     assert!(!unpack.join("pkg-1.0").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reused_sources_are_not_unpacked() {
+    let dir = temp_dir("reuse");
+    let item = source(&dir, "pkg-1.0.tar.gz", "pkg-1.0");
+    let unpack = item.unpack.clone();
+    let mut reuse = std::collections::BTreeSet::new();
+    reuse.insert(item.unpack_display.clone());
+
+    run(&[item], &reuse, Mode::Plain).unwrap();
+    assert!(!unpack.exists(), "复用不应该创建解压目录");
+    assert!(!dir.join("pkg-1.0.tar.gz").exists(), "复用不应该校验压缩包");
 
     let _ = fs::remove_dir_all(&dir);
 }
