@@ -506,6 +506,8 @@ mod tests {
             build: "/b".to_owned(),
             build_root: "/r".to_owned(),
             prefix: "/p".to_owned(),
+            deps: Default::default(),
+            deps_dir: "/o".to_owned(),
             inputs: Default::default(),
         };
         let reg = Registry::default();
@@ -528,6 +530,8 @@ mod tests {
             build: "/b".to_owned(),
             build_root: "/r".to_owned(),
             prefix: "/p".to_owned(),
+            deps: Default::default(),
+            deps_dir: "/o".to_owned(),
             inputs: Default::default(),
         };
         let reg = Registry::default();
@@ -572,6 +576,8 @@ mod tests {
             build: "/b".to_owned(),
             build_root: "/r".to_owned(),
             prefix: "/p".to_owned(),
+            deps: Default::default(),
+            deps_dir: "/o".to_owned(),
             inputs: Default::default(),
         };
         let reg = Registry::default();

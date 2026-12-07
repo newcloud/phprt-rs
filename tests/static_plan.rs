@@ -67,15 +67,18 @@ fn strings(value: &Value, key: &str) -> Vec<String> {
 }
 
 #[test]
-fn static_plan_selects_static_deps_and_folds_components() {
+fn static_plan_keeps_the_build_form_and_folds_components() {
     let fixture = Fixture::new("static");
     let plan = fixture.plan(&["--static"]);
 
+    // `--static` 只改链接偏好，不改依赖的构建形态：static+shared 的条目直接复用，
+    // 同一个 build_id 同时服务动态和静态链接。
     let openssl = node(&plan, "dep:openssl");
-    assert_eq!(openssl["build_type"], "static");
+    assert_eq!(openssl["build_type"], "static+shared");
     let configure = strings(openssl, "configure");
+    assert!(configure.iter().any(|arg| arg == "shared"), "{configure:?}");
     assert!(
-        configure.iter().any(|arg| arg == "no-shared"),
+        !configure.iter().any(|arg| arg == "no-shared"),
         "{configure:?}"
     );
     let outputs = strings(openssl, "artifacts");
@@ -84,8 +87,8 @@ fn static_plan_selects_static_deps_and_folds_components() {
         "{outputs:?}"
     );
     assert!(
-        !outputs.iter().any(|path| path.contains(".so")),
-        "静态构建不应保留 .so 产物: {outputs:?}"
+        outputs.iter().any(|path| path.contains("libssl.so.")),
+        "静态链接复用同一条目，产物里仍然有 .so: {outputs:?}"
     );
 
     let ffi = node(&plan, "component:ffi");

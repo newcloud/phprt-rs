@@ -42,6 +42,9 @@ pub struct Config {
     /// 本地模式的源码解压目录；空表示 `<local_internal_dir>/build`。可绝对或相对。
     #[serde(default)]
     pub local_build_dir: String,
+    /// 本地模式的依赖共享存储；空表示 `<local_internal_dir>/opt`。可绝对或相对。
+    #[serde(default)]
+    pub opt_dir: String,
     /// 本地模式的组件登记文件备份目录；空表示用产品 recipe 的默认位置。
     #[serde(default)]
     pub local_backup_dir: String,
@@ -51,6 +54,9 @@ pub struct Config {
     /// 全局模式的解压目录；空表示 `~/phprtbuild`。
     #[serde(default)]
     pub global_build_dir: String,
+    /// 全局模式的依赖共享存储；空表示 `~/phprtopt`。
+    #[serde(default)]
+    pub global_opt_dir: String,
     /// 全局模式的备份目录；空表示 `~/phprtbackup`。
     #[serde(default)]
     pub global_backup_dir: String,
@@ -207,9 +213,11 @@ impl Default for Config {
             local_internal_dir: String::new(),
             recipes: String::new(),
             local_build_dir: String::new(),
+            opt_dir: String::new(),
             local_backup_dir: String::new(),
             download_dir: String::new(),
             global_build_dir: String::new(),
+            global_opt_dir: String::new(),
             global_backup_dir: String::new(),
             parallel: None,
             catalog: CatalogConfig::default(),
@@ -290,9 +298,11 @@ impl Config {
         self.gocache()?;
         self.local_internal_dir_name()?;
         self.local_build_dir_value()?;
+        self.local_opt_dir_value()?;
         self.local_backup_dir_name()?;
         self.download_dir_name()?;
         self.global_build_dir_name()?;
+        self.global_opt_dir_name()?;
         self.global_backup_dir_name()?;
         self.parallel()?;
         self.catalog_default_answer()?;
@@ -319,6 +329,18 @@ impl Config {
     /// 默认值由调用方用实际生效的 `local_internal_dir` 计算，见 `layout::local_build_dir_for`。
     pub fn local_build_dir_value(&self) -> Result<Option<String>> {
         dir_value("local_build_dir", &self.local_build_dir)
+    }
+
+    /// 本地模式显式配置的依赖共享存储；None 表示跟随 `<local_internal_dir>/opt`。
+    /// 默认值由调用方用实际生效的 `local_internal_dir` 计算，见 `layout::local_opt_dir_for`。
+    pub fn local_opt_dir_value(&self) -> Result<Option<String>> {
+        dir_value("opt_dir", &self.opt_dir)
+    }
+
+    /// 全局模式的依赖共享存储；默认 `~/phprtopt`。
+    pub fn global_opt_dir_name(&self) -> Result<String> {
+        Ok(dir_value("global_opt_dir", &self.global_opt_dir)?
+            .unwrap_or_else(|| "~/phprtopt".to_owned()))
     }
 
     /// 本地模式的备份目录：空配置时为 None，用产品 recipe 的默认位置。

@@ -12,6 +12,7 @@ pub const DEFAULT_BUILD_DIR: &str = ".phprt/build";
 
 static INTERNAL_DIR: OnceLock<String> = OnceLock::new();
 static BUILD_DIR: OnceLock<String> = OnceLock::new();
+static OPT_DIR: OnceLock<String> = OnceLock::new();
 static BACKUP_DIR: OnceLock<String> = OnceLock::new();
 static GLOBAL_PREFIX: OnceLock<PathBuf> = OnceLock::new();
 static DOWNLOAD_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -22,6 +23,10 @@ pub fn set_internal_dir_name(name: &str) {
 
 pub fn set_build_dir_name(name: &str) {
     let _ = BUILD_DIR.set(name.to_owned());
+}
+
+pub fn set_opt_dir_name(name: &str) {
+    let _ = OPT_DIR.set(name.to_owned());
 }
 
 pub fn set_backup_dir_name(name: &str) {
@@ -201,6 +206,24 @@ fn build_dir_with(base: &str, name: &str, url: &str) -> String {
 /// 构建期工具的安装根：`<build-dir>/tools`。
 pub fn tools_dir(root: &Path) -> PathBuf {
     root.join(build_dir_name()).join("tools")
+}
+
+/// 依赖库的共享存储根：本地默认 `<internal>/opt`，全局默认 `~/phprtopt`。
+pub fn opt_dir(root: &Path) -> PathBuf {
+    match OPT_DIR.get() {
+        Some(name) => resolve(root, name),
+        None => internal_dir(root).join("opt"),
+    }
+}
+
+/// 本地模式默认的 opt 目录（相对项目根），跟随工具目录。
+pub fn local_opt_dir_for(internal: &str) -> String {
+    format!("{internal}/opt")
+}
+
+/// 一个依赖条目的安装前缀：`<opt>/<包名>-<版本>/<build_id>`。
+pub fn opt_prefix(opt: &Path, name: &str, version: &str, build_id: &str) -> PathBuf {
+    opt.join(format!("{name}-{version}")).join(build_id)
 }
 
 /// 构建期工具的源码根：`<build-dir>/tools/src`。

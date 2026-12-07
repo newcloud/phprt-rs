@@ -14,6 +14,7 @@ mod layout;
 mod lock;
 mod manage;
 mod marker;
+mod opt;
 mod patch_check;
 mod plan;
 mod platform;
@@ -66,6 +67,10 @@ struct Cli {
     /// 解压目录；默认 <工具目录>/build（全局模式 ~/phprtbuild），可绝对或相对
     #[arg(long = "build-dir", global = true, value_parser = path_value)]
     build_dir: Option<PathBuf>,
+
+    /// 依赖共享存储；默认 <工具目录>/opt（全局模式 ~/phprtopt），可绝对或相对
+    #[arg(long = "opt-dir", global = true, value_parser = path_value)]
+    opt_dir: Option<PathBuf>,
 
     /// 备份目录；覆盖 local_backup_dir / global_backup_dir，可绝对或相对
     #[arg(long = "backup-dir", global = true, value_parser = path_value)]
@@ -284,6 +289,11 @@ enum Cmd {
         #[command(subcommand)]
         command: CatalogCmd,
     },
+    /// 管理依赖共享存储（opt）
+    Opt {
+        #[command(subcommand)]
+        command: OptCmd,
+    },
     /// 管理 OCI 构建环境镜像（用户级缓存）
     Buildimages {
         #[command(subcommand)]
@@ -305,6 +315,12 @@ enum Cmd {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+}
+
+#[derive(Subcommand, Clone)]
+enum OptCmd {
+    /// 删除没有被任何已安装产品引用的依赖条目
+    Gc,
 }
 
 #[derive(Subcommand, Clone)]
@@ -512,6 +528,13 @@ fn run() -> Result<()> {
         )?;
         layout::set_build_dir_name(&build);
         layout::set_backup_dir_name(&backup);
+        let opt = effective_global_dir(
+            cli.opt_dir.as_deref(),
+            &config.global_opt_dir_name()?,
+            "~/phprtopt",
+            "global_opt_dir",
+        )?;
+        layout::set_opt_dir_name(&opt);
         if let Some(dir) = effective_download_dir(
             cli.download_dir.as_deref(),
             config.download_dir_name()?.as_deref(),
@@ -535,6 +558,13 @@ fn run() -> Result<()> {
         )?;
         layout::set_internal_dir_name(&internal);
         layout::set_build_dir_name(&build);
+        let opt = effective_dir(
+            cli.opt_dir.as_deref(),
+            &config.local_opt_dir_value()?.unwrap_or_default(),
+            &layout::local_opt_dir_for(&internal),
+            "local_opt_dir",
+        )?;
+        layout::set_opt_dir_name(&opt);
         if let Some(backup) = effective_dir_opt(
             cli.backup_dir.as_deref(),
             &config.local_backup_dir_name()?,
@@ -556,6 +586,22 @@ fn run() -> Result<()> {
 
     if let Cmd::Buildimages { command } = &cli.cmd {
         buildenv::handle_buildimages(&cli, command, &recipes)?;
+        return Ok(());
+    }
+    if let Cmd::Opt { command } = &cli.cmd {
+        match command {
+            OptCmd::Gc => {
+                let report = opt::gc(&cli.root)?;
+                for path in &report.removed {
+                    println!("删除 {}", layout::display_path(&cli.root, path));
+                }
+                println!(
+                    "opt gc: 删除 {} 个条目，保留 {} 个",
+                    report.removed.len(),
+                    report.kept
+                );
+            }
+        }
         return Ok(());
     }
     if buildenv::maybe_forward(&cli, &recipes)? {
@@ -693,6 +739,7 @@ fn run_body(
             None,
             false,
         ),
+        Cmd::Opt { .. } => unreachable!("opt 在解析产品之前已经处理"),
         Cmd::Scheme { target, .. } => (
             target.clone(),
             ComponentArgs::default(),
@@ -885,11 +932,14 @@ fn run_body(
     // state 参与是为了 add / remove 等增量命令不把上次的静态构建悄悄翻回动态。
     let static_intent =
         requested_static(&cli.cmd) || bundle.dep_build_type_is_static() || project.default_static;
-    // dep 的构建偏好：--static（或 state 记住的静态意向）优先，否则用全局 dep_build_type。
-    let dep_preference = if static_intent {
+    // 依赖的构建形态只由全局 dep_build_type 决定；--static 是链接偏好，不改形态。
+    // 这样 static+shared 的条目能同时服务动态 / 静态两种链接，静态构建不用重编依赖。
+    // 例外：全局只产 shared 时，静态链接需要 .a，只能退回 static 形态。
+    let global_build_type = bundle.dep_build_type_or_shared().to_owned();
+    let dep_preference = if static_intent && global_build_type == "shared" {
         "static".to_owned()
     } else {
-        bundle.dep_build_type_or_shared().to_owned()
+        global_build_type
     };
     // 产品 defaults 存在时，按全部已发现系列逐个合并并校验（§10）。
     validate_product_defaults(recipes, &product_name, &metas, &catalog, &platform)?;
@@ -1348,8 +1398,8 @@ fn run_body(
     }
 
     match cli.cmd.clone() {
-        Cmd::Buildimages { .. } | Cmd::ContainerExec { .. } => {
-            unreachable!("buildimages / container exec 在 run_body 之前处理")
+        Cmd::Buildimages { .. } | Cmd::ContainerExec { .. } | Cmd::Opt { .. } => {
+            unreachable!("buildimages / container exec / opt 在 run_body 之前处理")
         }
         Cmd::List {
             installed, pending, ..
@@ -1575,6 +1625,7 @@ fn run_body(
                     goproxy: goproxy.as_deref(),
                     gocache,
                     goruntime,
+                    static_link: static_intent,
                 },
             )?;
 
@@ -1879,6 +1930,7 @@ fn run_body(
                     goproxy: goproxy.as_deref(),
                     gocache,
                     goruntime,
+                    static_link: static_intent,
                 },
             )?;
 
@@ -2022,6 +2074,7 @@ fn run_body(
                             goproxy: goproxy.as_deref(),
                             gocache,
                             goruntime,
+                            static_link: static_intent,
                         },
                     )?;
                     project.set_tools(&prepared.tools);

@@ -36,6 +36,9 @@ pub struct Options<'a> {
     pub gocache: crate::config::GoCache,
     /// `goruntime`：Go 的来源策略；只影响 `go`，进构建参数指纹。
     pub goruntime: crate::config::GoRuntime,
+    /// 链接偏好：`--static` 时把同时支持两种形态的依赖按静态库链接。
+    /// 它不改依赖的构建形态（build_form），所以能复用已建好的 opt 条目。
+    pub static_link: bool,
 }
 
 pub fn run(
@@ -59,10 +62,15 @@ pub fn run(
     let static_deps: Vec<&Target> = order
         .iter()
         .copied()
-        .filter(|target| target.kind == Kind::Dep && target.dep_build_type == "static")
+        .filter(|target| target.kind == Kind::Dep && link_static(target, opts.static_link))
         .collect();
-    let pkgconfig_dir = write_pkgconfig_wrapper(&root, product, &tree_path, &static_deps)?;
+    let pkgconfig_dir = pkgconfig_wrapper_dir(&root, product, &static_deps)?;
     let mut dep_sigs: BTreeMap<String, String> = BTreeMap::new();
+    // 依赖共享存储：<root>/<opt>/<包名>-<版本>/<build_id>，跨产品复用。
+    let opt_dir = layout::opt_dir(&root);
+    // 同一份存储上的构建串行执行：两个进程不会同时改同一条目。
+    let _store_lock = lock_opt_store(&opt_dir)?;
+    let mut dep_builds: BTreeMap<String, DepEntry> = BTreeMap::new();
     let mut tool_sigs: BTreeMap<(String, String), String> = BTreeMap::new();
     let tools_dir = layout::tools_dir(&root);
     // 工具签名要记实际编译器；没有 toolchain 声明时也要探测一次 CC。
@@ -74,6 +82,17 @@ pub fn run(
     } else {
         None
     };
+    // dep 的 build.json 要记编译器版本：换编译器必须重编，不能假命中。
+    // oci 构建的编译器由镜像摘要（`build=`）决定，不再记宿主的探测结果。
+    let dep_compiler: Option<crate::toolchain::Facts> =
+        if opts.build == "host" && order.iter().any(|node| node.kind == Kind::Dep) {
+            Some(match opts.toolchain {
+                Some(selected) => selected.facts.clone(),
+                None => crate::toolchain::probe(product, false)?,
+            })
+        } else {
+            None
+        };
 
     let mut steps = Vec::new();
     let mut component_artifacts: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -91,8 +110,14 @@ pub fn run(
             continue;
         }
 
-        let prefix = match target.kind {
-            Kind::Dep => dep_prefix(&tree_path, target),
+        // dep 的前缀由 build_id 决定；先用占位符渲染一次，算出 build_id 后再换成真路径。
+        let mut prefix = match target.kind {
+            Kind::Dep => layout::opt_prefix(
+                &opt_dir,
+                target.build_key(),
+                &target.version,
+                BUILD_ID_PLACEHOLDER,
+            ),
             Kind::Tool => layout::tool_prefix(&tools_dir, &target.name, &target.version),
             _ => tree_path.clone(),
         };
@@ -102,10 +127,19 @@ pub fn run(
         } else {
             link_closure(reg, sel, features, target)?
         };
+        // dep 自己构建时固定用真实前缀（shared 优先），产物才不随链接偏好变化；
+        // 产品 / 组件按链接偏好选视图。
+        let use_views = target.kind != Kind::Dep && opts.static_link;
         let link_prefixes: Vec<PathBuf> = deps
             .iter()
-            .filter_map(|name| reg.get(&format!("dep:{name}")))
-            .map(|dep| dep_prefix(&tree_path, dep))
+            .filter_map(|name| dep_builds.get(name))
+            .map(|entry| {
+                if use_views {
+                    entry.link_prefix().to_path_buf()
+                } else {
+                    entry.prefix.clone()
+                }
+            })
             .collect();
         let tool_prefixes: Vec<PathBuf> = opts.tools.prefixes(&target.id());
 
@@ -123,7 +157,15 @@ pub fn run(
             let bins = crate::domain::for_product(product)?.input_bins(product);
             prepend_input_bins(&mut env, &bins);
         }
-        let node_ctx = ctx(&tree, &root, &work, &prefix, product);
+        let node_ctx = ctx(
+            &tree,
+            &root,
+            &work,
+            &prefix,
+            product,
+            &ctx_deps(&dep_builds, use_views),
+            &opt_dir,
+        );
         if !matches!(target.kind, Kind::Dep | Kind::Tool) {
             env.extend(profile_env(
                 product,
@@ -191,33 +233,77 @@ pub fn run(
             add_static_pic(&mut env, &target.dep_build_type);
         }
 
+        // dep 的 build.json（构建身份）。只有 dep 节点才有；其他节点用普通签名。
+        let mut dep_record_text: Option<String> = None;
         let (commands, clean, artifacts) = match target.kind {
             Kind::Dep => {
-                let extra =
-                    render::dep_configure(reg, target, features.get(&target.name), &node_ctx)?;
-                let flow = target
-                    .build
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("dep:{} 缺少 build", target.name))?;
-                let plan = crate::flow::explain_selected(
-                    flow,
-                    &target.dep_build_type,
-                    &extra,
-                    &node_ctx,
+                // 先用占位前缀渲染一次，规范化后得到 build.json；再按 build_id
+                // 换成真实前缀，渲染真正要执行的命令。两次渲染的内容一致，
+                // 差别只有前缀路径。
+                let (provisional_commands, _) =
+                    dep_build_commands(reg, target, features, &node_ctx)?;
+                let artifacts = artifacts_expanded(&target.dep_artifacts(), target);
+                // 记录里的产物按占位前缀规范化；复用判断要换成真实前缀再查。
+                let provisional_artifacts: Vec<PathBuf> =
+                    artifacts.iter().map(|item| prefix.join(item)).collect();
+                let norm = dep_normalizer(&prefix, &dep_builds, &tree_path, &work, &root, &opt_dir);
+                let record = dep_record(
+                    target,
+                    &provisional_commands,
+                    &env,
+                    &provisional_artifacts,
+                    &deps,
                     reg,
+                    &dep_builds,
+                    opts.tools.tools_of(&target.id()),
+                    &tool_sigs,
+                    opts.build,
+                    dep_compiler.as_ref(),
+                    &norm,
                 )?;
-                let (commands, mut clean) = flow_variant_commands(plan);
-                // 库形态（shared / static）切换后旧前缀里的 .so / .a 会干扰链接，
-                // 签名变化时连同源码目录一起清掉重新安装。
+                let build_id = sig_hash(&record);
+                prefix =
+                    layout::opt_prefix(&opt_dir, target.build_key(), &target.version, &build_id);
+                let artifacts_abs: Vec<PathBuf> =
+                    artifacts.iter().map(|item| prefix.join(item)).collect();
+                let mut entry = DepEntry {
+                    package: target.build_key().to_owned(),
+                    version: target.version.clone(),
+                    prefix: prefix.clone(),
+                    build_id,
+                    record: record.clone(),
+                    static_view: None,
+                };
+                // 同时支持两种形态的条目，静态链接时走一个只暴露 `.a` 的视图：
+                // `.so` 不在查找路径里，`-lfoo` 才会命中静态库，条目本身不用重编。
+                if opts.static_link && target.dep_build_type == "static+shared" {
+                    entry.static_view = Some(static_view_path(&entry));
+                    write_static_view(&entry, &artifacts)?;
+                }
+                // opt 条目完整（build.json 一致 + 产物齐全）就直接复用，不再重编。
+                if opt_entry_ready(&entry, &artifacts_abs) {
+                    dep_sigs.insert(target.name.clone(), entry.build_id.clone());
+                    dep_builds.insert(target.name.clone(), entry);
+                    continue;
+                }
+                let real_ctx = ctx(
+                    &tree,
+                    &root,
+                    &work,
+                    &prefix,
+                    product,
+                    &ctx_deps(&dep_builds, false),
+                    &opt_dir,
+                );
+                let (commands, mut clean) = dep_build_commands(reg, target, features, &real_ctx)?;
+                dep_builds.insert(target.name.clone(), entry);
+                dep_record_text = Some(record);
+                // 前缀按内容寻址，只承载这一种构建；清掉它只是清本次的半成品。
                 clean.push(Cmd::Shell(format!(
                     "rm -rf {}",
                     render::shell_quote(&prefix.display().to_string())
                 )));
-                (
-                    commands,
-                    clean,
-                    artifacts_expanded(&target.dep_artifacts(), target),
-                )
+                (commands, clean, artifacts)
             }
             Kind::Tool => {
                 let (commands, clean) = match &target.build {
@@ -242,8 +328,16 @@ pub fn run(
                 let mut plan = crate::flow::explain(flow, &extra, &node_ctx, reg)?;
                 plan.dedupe_configure_args();
                 let (flowed, clean) = flow_commands(plan);
-                let mut commands =
-                    folded_prepare_commands(reg, target, sel, &root, &tree, &prefix)?;
+                let mut commands = folded_prepare_commands(
+                    reg,
+                    target,
+                    sel,
+                    &root,
+                    &tree,
+                    &prefix,
+                    &ctx_deps(&dep_builds, opts.static_link),
+                    &opt_dir,
+                )?;
                 commands.extend(flowed);
                 let mut artifacts = artifacts_expanded(&target.artifacts, target);
                 for name in &target.components {
@@ -294,7 +388,9 @@ pub fn run(
             _ => None,
         };
         let copy_sig = copy_from.as_deref().map(source_sig).transpose()?;
-        let sig = if target.kind == Kind::Tool {
+        let sig = if let Some(record) = &dep_record_text {
+            record.clone()
+        } else if target.kind == Kind::Tool {
             let facts = compiler
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("缺少编译器信息，无法计算工具签名"))?;
@@ -327,6 +423,9 @@ pub fn run(
         };
         if target.kind == Kind::Tool {
             tool_sigs.insert((target.name.clone(), target.version.clone()), sig.clone());
+        } else if let Some(entry) = dep_builds.get(&target.name) {
+            // 依赖之间引用 build_id，不互相嵌套整段签名。
+            dep_sigs.insert(target.name.clone(), entry.build_id.clone());
         } else {
             dep_sigs.insert(target.name.clone(), sig.clone());
         }
@@ -374,7 +473,17 @@ pub fn run(
         });
     }
 
+    // pkg-config 包装脚本只用前缀判断哪些依赖是静态形态，必须在执行前写好。
+    if let Some(dir) = &pkgconfig_dir {
+        write_pkgconfig_wrapper(dir, &static_deps, &dep_builds)?;
+    }
+
     phprt_build::run(&steps, &phprt_build::Options { ui: opts.ui })?;
+
+    // 依赖条目的自述 build.json：内容和 build_id 一一对应，是复用的依据。
+    write_dep_records(&dep_builds)?;
+    // 产品对 opt 条目的本地引用，供 GC 和增量重建使用；和 state / scheme 无关。
+    write_dep_relations(&tree_path, &dep_builds)?;
 
     // 工具前缀里的安装标记：只是可重建缓存的清单，不进产品 marker / state 的产品身份。
     for target in order.iter().filter(|node| node.kind == Kind::Tool) {
@@ -404,6 +513,7 @@ pub fn run(
         product,
         order,
         &tree,
+        &dep_builds,
         patchelf.as_deref(),
     )?;
     actions::run(
@@ -533,12 +643,36 @@ fn component_facts(
     Ok(out)
 }
 
-fn ctx<'a>(tree: &'a str, root: &Path, build: &Path, prefix: &Path, product: &Target) -> Ctx<'a> {
+/// `{dep:名字}` 展开成哪个前缀：静态链接时是只含 `.a` 的视图。
+fn ctx_deps(deps: &BTreeMap<String, DepEntry>, static_link: bool) -> BTreeMap<String, String> {
+    deps.iter()
+        .map(|(name, entry)| {
+            let prefix = if static_link {
+                entry.link_prefix()
+            } else {
+                entry.prefix.as_path()
+            };
+            (name.clone(), prefix.display().to_string())
+        })
+        .collect()
+}
+
+fn ctx<'a>(
+    tree: &'a str,
+    root: &Path,
+    build: &Path,
+    prefix: &Path,
+    product: &Target,
+    deps: &BTreeMap<String, String>,
+    opt: &Path,
+) -> Ctx<'a> {
     Ctx {
         tree,
         build: build.display().to_string(),
         build_root: root.join(layout::build_dir_name()).display().to_string(),
         prefix: prefix.display().to_string(),
+        deps: deps.clone(),
+        deps_dir: opt.display().to_string(),
         inputs: product.inputs.clone(),
     }
 }
@@ -548,6 +682,7 @@ fn ctx<'a>(tree: &'a str, root: &Path, build: &Path, prefix: &Path, product: &Ta
 /// fold 组件不单独建节点，源码目录就是解压目录；prepare 命令用该目录作为
 /// `{build}`，`{tree}` / `{prefix}` 仍指向产品。bundled 组件和产品共用源码树，
 /// 不在产品构建前改源码。
+#[allow(clippy::too_many_arguments)]
 fn folded_prepare_commands(
     reg: &Registry,
     product: &Target,
@@ -555,6 +690,8 @@ fn folded_prepare_commands(
     root: &Path,
     tree: &str,
     prefix: &Path,
+    deps: &BTreeMap<String, String>,
+    opt: &Path,
 ) -> Result<Vec<Cmd>> {
     let mut commands = Vec::new();
     for name in &product.components {
@@ -574,6 +711,8 @@ fn folded_prepare_commands(
             build: source_display.clone(),
             build_root: root.join(layout::build_dir_name()).display().to_string(),
             prefix: prefix_display,
+            deps: deps.clone(),
+            deps_dir: opt.display().to_string(),
             inputs: product.inputs.clone(),
         };
         for line in &component.prepare {
@@ -705,7 +844,10 @@ fn signature(reg: &Registry, target: &Target, inputs: &SigInputs<'_>) -> Result<
     for tool in *tools {
         match tool.provider {
             crate::tools::Provider::Host => {
-                out.push_str(&format!("tool={} provider=host\n", tool.name));
+                out.push_str(&format!(
+                    "tool={} {} provider=host\n",
+                    tool.name, tool.version
+                ));
             }
             crate::tools::Provider::Store => {
                 let sig = tool_sigs
@@ -806,7 +948,7 @@ fn tool_signature(
     for tool in tools {
         match tool.provider {
             crate::tools::Provider::Host => {
-                out.push_str(&format!("tool-dep={} host\n", tool.name));
+                out.push_str(&format!("tool-dep={} {} host\n", tool.name, tool.version));
             }
             crate::tools::Provider::Store => {
                 let sig = tool_sigs
@@ -913,9 +1055,335 @@ fn sig_hash(text: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn dep_prefix(tree: &Path, dep: &Target) -> PathBuf {
-    tree.join("deps")
-        .join(format!("{}-{}", dep.build_key(), dep.version))
+/// 目录名里的 build_id 占位：先用它渲染一次，hash 出来后再换成真值。
+const BUILD_ID_PLACEHOLDER: &str = "__build_id__";
+
+/// 一个依赖条目：安装前缀和构建身份。
+#[derive(Clone)]
+struct DepEntry {
+    /// 具体包名（`build_key()`），目录段 `<包名>-<版本>` 用它。
+    package: String,
+    version: String,
+    /// 真实安装前缀：头文件、`.so`、`.a` 都在这里。
+    prefix: PathBuf,
+    /// `build.json` 内容的 sha256。
+    build_id: String,
+    /// 规范化的构建记录，原样写进 `build.json`。
+    record: String,
+    /// 静态链接视图：只暴露 `.a` 的前缀，仅 `static+shared` 且静态链接时存在。
+    static_view: Option<PathBuf>,
+}
+
+impl DepEntry {
+    /// 构建环境 / `{dep:名字}` 用的前缀：静态链接时是只含 `.a` 的视图。
+    fn link_prefix(&self) -> &Path {
+        self.static_view.as_deref().unwrap_or(&self.prefix)
+    }
+}
+
+/// 这个依赖在产品链接时是否用静态库。
+///
+/// 构建形态（`dep_build_type`）和链接偏好是两件事：`static+shared` 条目带 `.a`，
+/// 只有 `--static` 才按静态库链接；`static` 条目本来就只有 `.a`。
+fn link_static(target: &Target, static_link: bool) -> bool {
+    match target.dep_build_type.as_str() {
+        "static" => true,
+        "static+shared" => static_link,
+        _ => false,
+    }
+}
+
+/// 静态链接视图的路径：与条目同组，名字带 `-static` 后缀。
+fn static_view_path(entry: &DepEntry) -> PathBuf {
+    let group = entry.prefix.parent().expect("opt 条目前缀至少有两级");
+    group.join(format!("{}-static", entry.build_id))
+}
+
+/// 视图里需要真实目录的位置：如果旧视图留下的是软链（目标不存在），先删掉再建。
+fn make_real_dir(path: &Path) -> Result<()> {
+    if fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        fs::remove_file(path).with_context(|| format!("删不掉 {}", path.display()))?;
+    }
+    fs::create_dir_all(path).with_context(|| format!("建不了 {}", path.display()))
+}
+
+/// 建静态链接视图：头文件 / 工具 / pkg-config 指向真实前缀，`lib` 里只放 `.a`。
+///
+/// 视图是条目的派生物，随时可重建；不进 build_id，也不影响条目内容。
+fn write_static_view(entry: &DepEntry, artifacts: &[String]) -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let Some(view) = &entry.static_view else {
+        return Ok(());
+    };
+    let real = &entry.prefix;
+    make_real_dir(&view.join("lib"))?;
+    for dir in ["include", "bin"] {
+        let link = view.join(dir);
+        if fs::symlink_metadata(&link).is_err() {
+            symlink(real.join(dir), &link)
+                .with_context(|| format!("建不了软链 {}", link.display()))?;
+        }
+    }
+    // `share` / `lib/pkgconfig` 读真实目录里的 `.pc`。
+    // 它们是真实目录下的软链，不把 `.pc` 写进共享条目本身。
+    for pc in ["lib/pkgconfig", "share/pkgconfig"] {
+        let link = view.join(pc);
+        let parent = link.parent().expect("pc 路径有父目录");
+        make_real_dir(parent)?;
+        if fs::symlink_metadata(&link).is_err() {
+            symlink(real.join(pc), &link)
+                .with_context(|| format!("建不了软链 {}", link.display()))?;
+        }
+    }
+    // 只暴露静态库；`.so` / `.la` 故意不进查找路径。
+    for artifact in artifacts.iter().filter(|item| item.ends_with(".a")) {
+        let link = view.join(artifact);
+        if let Some(parent) = link.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("建不了 {}", parent.display()))?;
+        }
+        if fs::symlink_metadata(&link).is_err() {
+            symlink(real.join(artifact), &link)
+                .with_context(|| format!("建不了软链 {}", link.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// 路径规范化：把随产品 / 机器变化的绝对路径换成占位符。
+///
+/// 按路径长度从长到短替换，长路径先换，短路径（如项目根）才不会把
+/// 长路径（如产品树）先吃掉。
+struct Normalizer {
+    pairs: Vec<(String, String)>,
+}
+
+impl Normalizer {
+    fn new(pairs: Vec<(String, String)>) -> Self {
+        let mut pairs: Vec<(String, String)> = pairs
+            .into_iter()
+            .filter(|(from, _)| !from.is_empty())
+            .collect();
+        pairs.sort_by_key(|pair| std::cmp::Reverse(pair.0.len()));
+        Self { pairs }
+    }
+
+    fn apply(&self, text: &str) -> String {
+        let mut out = text.to_owned();
+        for (from, to) in &self.pairs {
+            out = out.replace(from.as_str(), to);
+        }
+        out
+    }
+}
+
+/// dep 前缀、产品树、源码目录、项目根都换成占位符，build_id 才与物理位置无关。
+fn dep_normalizer(
+    prefix: &Path,
+    deps: &BTreeMap<String, DepEntry>,
+    tree: &Path,
+    work: &Path,
+    root: &Path,
+    opt: &Path,
+) -> Normalizer {
+    let mut pairs = vec![(prefix.display().to_string(), "{prefix}".to_owned())];
+    for (name, entry) in deps {
+        pairs.push((
+            entry.prefix.display().to_string(),
+            format!("{{dep:{name}}}"),
+        ));
+    }
+    pairs.push((opt.display().to_string(), "{opt}".to_owned()));
+    pairs.push((tree.display().to_string(), "{tree}".to_owned()));
+    pairs.push((work.display().to_string(), "{build}".to_owned()));
+    pairs.push((root.display().to_string(), "{root}".to_owned()));
+    Normalizer::new(pairs)
+}
+
+/// 渲染 dep 的构建命令；`prefix` 决定 `{prefix}` 展开成什么。
+fn dep_build_commands(
+    reg: &Registry,
+    target: &Target,
+    features: &BTreeMap<String, Vec<String>>,
+    ctx: &Ctx<'_>,
+) -> Result<(Vec<Cmd>, Vec<Cmd>)> {
+    let extra = render::dep_configure(reg, target, features.get(&target.name), ctx)?;
+    let flow = target
+        .build
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("dep:{} 缺少 build", target.name))?;
+    let plan = crate::flow::explain_selected(flow, &target.dep_build_type, &extra, ctx, reg)?;
+    Ok(flow_variant_commands(plan))
+}
+
+/// dep 的构建记录（build.json）：身份 + 工具 + 命令 + 环境 + 产物 + 依赖 build_id。
+///
+/// 取代原来那条纯文本签名；build_id 就是这份内容的 sha256，复用前提是
+/// 重新读到的内容一字不差。
+#[allow(clippy::too_many_arguments)]
+fn dep_record(
+    target: &Target,
+    commands: &[Cmd],
+    env: &BTreeMap<String, String>,
+    artifacts: &[PathBuf],
+    deps: &BTreeSet<String>,
+    reg: &Registry,
+    dep_builds: &BTreeMap<String, DepEntry>,
+    tools: &[crate::tools::ResolvedTool],
+    tool_sigs: &BTreeMap<(String, String), String>,
+    build: &str,
+    compiler: Option<&crate::toolchain::Facts>,
+    norm: &Normalizer,
+) -> Result<String> {
+    let commands: Vec<String> = commands
+        .iter()
+        .map(|cmd| norm.apply(&cmd.display()))
+        .collect();
+    let env: BTreeMap<String, String> = env
+        .iter()
+        .map(|(key, value)| (key.clone(), norm.apply(value)))
+        .collect();
+    let artifacts: Vec<String> = artifacts
+        .iter()
+        .map(|path| norm.apply(&path.display().to_string()))
+        .collect();
+
+    let mut tool_items = Vec::new();
+    for tool in tools {
+        let mut item = serde_json::json!({
+            "name": tool.name,
+            "version": tool.version,
+            "provider": tool.provider.as_str(),
+        });
+        if tool.provider == crate::tools::Provider::Store
+            && let Some(sig) = tool_sigs.get(&(tool.name.clone(), tool.version.clone()))
+        {
+            item["sig"] = serde_json::Value::String(sig.clone());
+        }
+        tool_items.push(item);
+    }
+    tool_items.sort_by_key(|item| {
+        (
+            item["name"].as_str().unwrap_or_default().to_owned(),
+            item["version"].as_str().unwrap_or_default().to_owned(),
+        )
+    });
+
+    let mut dep_items = serde_json::Map::new();
+    for name in deps.iter().filter(|name| *name != &target.name) {
+        let entry = dep_builds
+            .get(name)
+            .with_context(|| format!("构建记录里找不到依赖 {name} 的 build_id"))?;
+        let dep = reg
+            .get(&format!("dep:{name}"))
+            .with_context(|| format!("构建记录里找不到依赖 {name} 的版本"))?;
+        dep_items.insert(
+            name.clone(),
+            serde_json::json!({
+                "version": dep.version,
+                "build_id": entry.build_id,
+            }),
+        );
+    }
+
+    let record = serde_json::json!({
+        "name": target.name,
+        "package": target.build_key(),
+        "version": target.version,
+        "version_line": target.line,
+        "url": target.url,
+        "sha256": target.sha256,
+        "build": build,
+        "build_type": target.dep_build_type,
+        "compiler": compiler
+            .map(|facts| format!("{} {} triple={}", facts.cc, facts.gcc, facts.triple))
+            .unwrap_or_default(),
+        "tools": tool_items,
+        "commands": commands,
+        "env": env,
+        "artifacts": artifacts,
+        "deps": dep_items,
+    });
+    Ok(serde_json::to_string_pretty(&record)?)
+}
+
+/// 整份 opt 存储的排它锁；返回的句柄活到构建结束。
+fn lock_opt_store(opt: &Path) -> Result<fs::File> {
+    fs::create_dir_all(opt).with_context(|| format!("建不了 {}", opt.display()))?;
+    let path = opt.join(".lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("打不开 {}", path.display()))?;
+    file.lock()
+        .with_context(|| format!("锁不住 {}", path.display()))?;
+    Ok(file)
+}
+
+/// opt 条目是否可直接复用：记录一致、build_id 自洽、产物齐全。
+fn opt_entry_ready(entry: &DepEntry, artifacts: &[PathBuf]) -> bool {
+    let Ok(existing) = fs::read_to_string(entry.prefix.join("build.json")) else {
+        return false;
+    };
+    existing == entry.record
+        && sig_hash(&existing) == entry.build_id
+        && artifacts.iter().all(|path| path_exists(path))
+}
+
+/// 产物存在性检查；模式里允许一个 `*`。
+fn path_exists(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    if !text.contains('*') {
+        return path.exists();
+    }
+    let parts: Vec<&str> = text.split('/').collect();
+    let mut found = Vec::new();
+    if text.starts_with('/') {
+        walk_glob(Path::new("/"), &parts[1..], &mut found);
+    } else {
+        walk_glob(Path::new("."), &parts, &mut found);
+    }
+    !found.is_empty()
+}
+
+/// 把每条目的 build.json 写进它的前缀；已存在且内容一致时不重写。
+fn write_dep_records(deps: &BTreeMap<String, DepEntry>) -> Result<()> {
+    for entry in deps.values() {
+        let path = entry.prefix.join("build.json");
+        let same = fs::read_to_string(&path)
+            .map(|existing| existing == entry.record)
+            .unwrap_or(false);
+        if same {
+            continue;
+        }
+        fs::create_dir_all(&entry.prefix)
+            .with_context(|| format!("建不了 {}", entry.prefix.display()))?;
+        fs::write(&path, &entry.record).with_context(|| format!("写不到 {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// 产品关系文件 `.phprt-deps.json`：只记录本地产物引用，不进 state / scheme。
+fn write_dep_relations(tree: &Path, deps: &BTreeMap<String, DepEntry>) -> Result<()> {
+    let mut out = serde_json::Map::new();
+    for (name, entry) in deps {
+        out.insert(
+            name.clone(),
+            serde_json::json!({
+                "package": entry.package,
+                "version": entry.version,
+                "build_id": entry.build_id,
+            }),
+        );
+    }
+    let path = tree.join(".phprt-deps.json");
+    fs::write(&path, serde_json::to_string_pretty(&out)? + "\n")
+        .with_context(|| format!("写不到 {}", path.display()))?;
+    Ok(())
 }
 
 fn work_dir(
@@ -1019,15 +1487,15 @@ fn prepend_input_bins(env: &mut BTreeMap<String, String>, bins: &[String]) {
     env.insert("PATH".to_owned(), path);
 }
 
-/// 生成只对静态 dep 生效的 pkg-config 包装脚本；没有静态 dep 时返回 None。
+/// 静态 dep 的 pkg-config 包装脚本目录；没有静态 dep 时返回 None。
 ///
 /// pkg-config 默认查询不带 `--static`，静态 `.a` 的传递依赖（`Requires.private` /
 /// `Libs.private`）拿不到。包装脚本按 `.pc` 文件实际所在的前缀判断，只对落在静态
 /// dep 前缀里的查询追加 `--static`，其它依赖照旧。
-fn write_pkgconfig_wrapper(
+/// 目录在生成构建步骤时就确定；脚本内容要等 opt 前缀（build_id）算完再写。
+fn pkgconfig_wrapper_dir(
     root: &Path,
     product: &Target,
-    tree: &Path,
     static_deps: &[&Target],
 ) -> Result<Option<PathBuf>> {
     if static_deps.is_empty() {
@@ -1037,9 +1505,20 @@ fn write_pkgconfig_wrapper(
         .join(layout::product_build_root(product))
         .join("pkgconfig");
     fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
+    Ok(Some(dir))
+}
+
+fn write_pkgconfig_wrapper(
+    dir: &Path,
+    static_deps: &[&Target],
+    deps: &BTreeMap<String, DepEntry>,
+) -> Result<()> {
     let mut case = String::new();
     for dep in static_deps {
-        let prefix = dep_prefix(tree, dep).display().to_string();
+        let entry = deps
+            .get(&dep.name)
+            .with_context(|| format!("静态依赖 {} 没有构建前缀", dep.name))?;
+        let prefix = entry.link_prefix().display().to_string();
         case.push_str(&format!(
             "    {}/*) need_static=1 ;;\n",
             render::shell_quote(&prefix)
@@ -1083,7 +1562,7 @@ exec pkg-config "$@"
     fs::write(&path, script).with_context(|| format!("写不到 {}", path.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
         .with_context(|| format!("改不了 {} 的权限", path.display()))?;
-    Ok(Some(dir))
+    Ok(())
 }
 
 /// 让产品构建环境优先使用包装脚本：PATH 前置 + 显式 `PKG_CONFIG`。
@@ -1404,6 +1883,7 @@ fn expand_tool(
     Ok(Some(value))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn deploy_libs(
     reg: &Registry,
     sel: &Selection,
@@ -1411,6 +1891,7 @@ fn deploy_libs(
     product: &Target,
     order: &[&Target],
     tree: &Path,
+    deps: &BTreeMap<String, DepEntry>,
     patchelf: Option<&Path>,
 ) -> Result<()> {
     let lib_dir = &product.profile.runtime.lib_dir;
@@ -1429,7 +1910,10 @@ fn deploy_libs(
         .iter()
         .filter(|t| t.kind == Kind::Dep && runtime.contains(&t.name))
     {
-        let prefix = dep_prefix(tree, target);
+        let Some(entry) = deps.get(&target.name) else {
+            continue;
+        };
+        let prefix = &entry.prefix;
         for dir in [prefix.join("lib"), prefix.join("lib64")] {
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
@@ -2224,7 +2708,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("phprt-deploy-libs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let tree = root.join("tree");
-        let runtime_lib = tree.join("deps/demo-1/lib");
+        let opt = root.join("opt");
+        let demo_prefix = opt.join("demo-1/demo-id");
+        let runtime_lib = demo_prefix.join("lib");
         fs::create_dir_all(&runtime_lib).unwrap();
 
         let source = root.join("demo.c");
@@ -2240,7 +2726,7 @@ mod tests {
         std::os::unix::fs::symlink("libdemo.so.1.0", runtime_lib.join("libdemo.so.1")).unwrap();
         std::os::unix::fs::symlink("libdemo.so.1", runtime_lib.join("libdemo.so")).unwrap();
 
-        let tool_lib = tree.join("deps/toolonly-1/lib");
+        let tool_lib = opt.join("toolonly-1/tool-id/lib");
         fs::create_dir_all(&tool_lib).unwrap();
         fs::write(tool_lib.join("libtoolonly.so"), b"build tool\n").unwrap();
 
@@ -2278,6 +2764,33 @@ mod tests {
         .map(|id| reg.get(id).unwrap())
         .collect();
 
+        let deps: BTreeMap<String, DepEntry> = [
+            (
+                "demo".to_owned(),
+                DepEntry {
+                    package: "demo".to_owned(),
+                    version: "1".to_owned(),
+                    prefix: demo_prefix.clone(),
+                    build_id: "demo-id".to_owned(),
+                    record: String::new(),
+                    static_view: None,
+                },
+            ),
+            (
+                "toolonly".to_owned(),
+                DepEntry {
+                    package: "toolonly".to_owned(),
+                    version: "1".to_owned(),
+                    prefix: opt.join("toolonly-1/tool-id"),
+                    build_id: "tool-id".to_owned(),
+                    record: String::new(),
+                    static_view: None,
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
+
         deploy_libs(
             &reg,
             &Selection::default(),
@@ -2285,6 +2798,7 @@ mod tests {
             reg.get("product:php@8.5.12").unwrap(),
             &order,
             &tree,
+            &deps,
             Some(&built_patchelf),
         )
         .unwrap();
@@ -2329,6 +2843,8 @@ mod tests {
             build_root: "/build".into(),
             inputs: Default::default(),
             prefix: "/tree".into(),
+            deps: Default::default(),
+            deps_dir: "/opt".into(),
         };
         let mut node = external("swoole", &[], &["autoconf"]);
         let built = vec![crate::tools::ResolvedTool {
@@ -2366,6 +2882,8 @@ mod tests {
             build_root: "/build".into(),
             inputs: Default::default(),
             prefix: "/tree".into(),
+            deps: Default::default(),
+            deps_dir: "/opt".into(),
         };
         let mut node = external("frankenphp", &[], &["go"]);
         let built = vec![ResolvedTool {
@@ -2426,6 +2944,13 @@ mod tests {
             build_root: "/build".into(),
             inputs: Default::default(),
             prefix: "/tree".into(),
+            deps: [
+                ("libssl".to_owned(), "/opt/libssl-1".to_owned()),
+                ("brotli".to_owned(), "/opt/brotli-1".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+            deps_dir: "/opt".into(),
         }
     }
 
@@ -2438,6 +2963,154 @@ mod tests {
         deps: &BTreeSet<String>,
     ) -> String {
         sig_of_with_build(reg, target, commands, copy_from, dep_sigs, deps, "host")
+    }
+
+    #[test]
+    fn dep_record_ignores_project_and_product_paths() {
+        let reg = Registry::from_targets(vec![dep("zstd", &[]), product(&[])]).unwrap();
+        let target = reg.get("dep:zstd").unwrap();
+        let build = |root: &str, series: &str| {
+            let tree = format!("{root}/.phprt/php-{series}");
+            let work = format!("{root}/build/build-php@{series}/zstd/zstd-1");
+            let opt = format!("{root}/.phprt/opt");
+            let provisional = format!("{opt}/zstd-1/{BUILD_ID_PLACEHOLDER}");
+            let commands = vec![Cmd::Shell(format!(
+                "./configure --prefix={provisional} && make -C {work} install"
+            ))];
+            let env = build_env(&tree, "lib/phprt", &[], &[]);
+            let artifacts = vec![Path::new(&format!("{provisional}/lib/libzstd.a")).to_path_buf()];
+            let norm = dep_normalizer(
+                Path::new(&provisional),
+                &BTreeMap::new(),
+                Path::new(&tree),
+                Path::new(&work),
+                Path::new(root),
+                Path::new(&opt),
+            );
+            let facts = crate::toolchain::Facts {
+                cc: "gcc".into(),
+                gcc: "gcc 15.3.1".into(),
+                cxx: String::new(),
+                gxx: String::new(),
+                triple: "x86_64-linux".into(),
+                arch: "x86_64".into(),
+            };
+            dep_record(
+                target,
+                &commands,
+                &env,
+                &artifacts,
+                &BTreeSet::new(),
+                &reg,
+                &BTreeMap::new(),
+                &[],
+                &BTreeMap::new(),
+                "host",
+                Some(&facts),
+                &norm,
+            )
+            .unwrap()
+        };
+
+        // 同一个项目里不同产品的构建目录、安装树不同，build_id 必须相同。
+        let php85 = build("/proj", "8.5.13");
+        let php86 = build("/proj", "8.6.0");
+        assert_eq!(php85, php86);
+        // 换项目根也一样：build_id 不依赖物理位置。
+        assert_eq!(php85, build("/elsewhere/proj", "8.5.13"));
+    }
+
+    #[test]
+    fn dep_record_tracks_the_compiler() {
+        let reg = Registry::from_targets(vec![dep("zstd", &[]), product(&[])]).unwrap();
+        let target = reg.get("dep:zstd").unwrap();
+        let record = |gcc: &str| {
+            let norm = Normalizer::new(Vec::new());
+            let facts = crate::toolchain::Facts {
+                cc: "gcc".into(),
+                gcc: gcc.to_owned(),
+                cxx: String::new(),
+                gxx: String::new(),
+                triple: "x86_64-linux".into(),
+                arch: "x86_64".into(),
+            };
+            dep_record(
+                target,
+                &[],
+                &BTreeMap::new(),
+                &[],
+                &BTreeSet::new(),
+                &reg,
+                &BTreeMap::new(),
+                &[],
+                &BTreeMap::new(),
+                "host",
+                Some(&facts),
+                &norm,
+            )
+            .unwrap()
+        };
+        assert_ne!(record("gcc 15.3.1"), record("gcc 14.2.0"));
+    }
+
+    #[test]
+    fn link_preference_only_applies_to_dual_form_entries() {
+        let mut target = dep("zlib", &[]);
+        target.dep_build_type = "static+shared".into();
+        assert!(!link_static(&target, false));
+        assert!(link_static(&target, true));
+
+        target.dep_build_type = "static".into();
+        assert!(link_static(&target, false));
+        assert!(link_static(&target, true));
+
+        target.dep_build_type = "shared".into();
+        assert!(!link_static(&target, false));
+        assert!(!link_static(&target, true));
+    }
+
+    #[test]
+    fn static_view_hides_shared_objects() {
+        let root = std::env::temp_dir().join(format!("phprt-static-view-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let real = root.join("opt/foo-1/id");
+        for dir in ["lib/pkgconfig", "include", "share/pkgconfig"] {
+            fs::create_dir_all(real.join(dir)).unwrap();
+        }
+        fs::write(real.join("lib/libfoo.a"), b"archive").unwrap();
+        fs::write(real.join("lib/libfoo.so.1"), b"shared").unwrap();
+        fs::write(real.join("lib/pkgconfig/foo.pc"), b"prefix=/x\n").unwrap();
+        fs::write(real.join("share/pkgconfig/foo-extra.pc"), b"").unwrap();
+        fs::write(real.join("include/foo.h"), b"").unwrap();
+
+        let entry = DepEntry {
+            package: "foo".into(),
+            version: "1".into(),
+            prefix: real.clone(),
+            build_id: "id".into(),
+            record: String::new(),
+            static_view: Some(root.join("opt/foo-1/id-static")),
+        };
+        write_static_view(
+            &entry,
+            &["lib/libfoo.a".to_owned(), "lib/libfoo.so.1".to_owned()],
+        )
+        .unwrap();
+
+        let view = entry.static_view.as_ref().unwrap();
+        assert!(view.join("lib/libfoo.a").exists());
+        assert!(!view.join("lib/libfoo.so.1").exists());
+        assert!(view.join("lib/pkgconfig/foo.pc").exists());
+        assert_eq!(
+            fs::read_to_string(view.join("lib/pkgconfig/foo.pc")).unwrap(),
+            "prefix=/x\n"
+        );
+        assert!(view.join("include/foo.h").exists());
+        assert_eq!(entry.link_prefix(), view);
+
+        // 反复执行是幂等的：第二次不能因为已有软链报错。
+        write_static_view(&entry, &["lib/libfoo.a".to_owned()]).unwrap();
+        fs::remove_dir_all(&root).unwrap();
     }
 
     fn sig_of_with_build(
@@ -2493,7 +3166,7 @@ mod tests {
             [
                 "./configure".to_owned(),
                 "--prefix=/tree".to_owned(),
-                "--with-ld-opt=-L/tree/deps/libssl-1/lib -L/tree/deps/libssl-1/lib".to_owned(),
+                "--with-ld-opt=-L/opt/libssl-1/lib -L/opt/libssl-1/lib".to_owned(),
             ]
         );
     }
@@ -2518,6 +3191,12 @@ mod tests {
             Path::new("/root"),
             tree,
             Path::new(tree),
+            &node_ctx()
+                .deps
+                .iter()
+                .map(|(name, prefix)| (name.clone(), prefix.clone()))
+                .collect(),
+            Path::new("/opt"),
         )
         .unwrap();
         let lines: Vec<_> = commands
@@ -2531,7 +3210,7 @@ mod tests {
             lines,
             [
                 "cd /root/.phprt/build/build-php@8.5/brotli-module/brotli-module-1.0 && mkdir -p deps/brotli/c",
-                "cd /root/.phprt/build/build-php@8.5/brotli-module/brotli-module-1.0 && ln -sfn /root/.phprt/php-8.5.12/deps/brotli-1/include deps/brotli/c/include",
+                "cd /root/.phprt/build/build-php@8.5/brotli-module/brotli-module-1.0 && ln -sfn /opt/brotli-1/include deps/brotli/c/include",
             ]
         );
     }
@@ -2567,7 +3246,7 @@ mod tests {
 
         let before = sig(target);
         assert!(
-            before.contains("arg=--with-ld-opt=-L/tree/deps/libssl-1/lib\n"),
+            before.contains("arg=--with-ld-opt=-L/opt/libssl-1/lib\n"),
             "{before}"
         );
 

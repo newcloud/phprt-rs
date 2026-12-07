@@ -135,6 +135,10 @@ pub(crate) struct Ctx<'a> {
     /// 构建目录的根（`--build-dir`），跨产品共享。
     pub(crate) build_root: String,
     pub(crate) prefix: String,
+    /// 依赖槽 -> opt 条目前缀（含 build_id）；`{dep:名字}` 用它。
+    pub(crate) deps: BTreeMap<String, String>,
+    /// opt 存储根；`{deps}` 用它。
+    pub(crate) deps_dir: String,
     /// 产品输入：输入名 -> 绝对路径。
     pub(crate) inputs: BTreeMap<String, String>,
 }
@@ -155,6 +159,18 @@ pub fn build(
         &layout::tree_path(root_path, &product.name, &product.version),
     );
     let tools_dir = layout::display_path(root_path, &layout::tools_dir(root_path));
+    // 依赖条目的前缀带 build_id；预览拿不到最终哈希，用 `<build_id>` 占位。
+    let opt_dir = layout::display_path(root_path, &layout::opt_dir(root_path));
+    let dep_prefixes: BTreeMap<String, String> = order
+        .iter()
+        .filter(|t| t.kind == Kind::Dep)
+        .map(|t| {
+            (
+                t.name.clone(),
+                format!("{opt_dir}/{}-{}/<build_id>", t.build_key(), t.version),
+            )
+        })
+        .collect();
     // 工具版本 -> 使用它的节点 id；展示时换成名字并折叠 all nodes。
     let mut consumers: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     let mut node_names: BTreeMap<String, String> = BTreeMap::new();
@@ -197,7 +213,10 @@ pub fn build(
         };
 
         let prefix = match t.kind {
-            Kind::Dep => format!("{tree}/deps/{}-{}", t.build_key(), t.version),
+            Kind::Dep => dep_prefixes
+                .get(&t.name)
+                .cloned()
+                .unwrap_or_else(|| format!("{opt_dir}/{}-{}/<build_id>", t.build_key(), t.version)),
             Kind::Tool => format!("{tools_dir}/{}-{}", t.name, t.version),
             _ => tree.clone(),
         };
@@ -216,6 +235,8 @@ pub fn build(
                 .display()
                 .to_string(),
             prefix: prefix.clone(),
+            deps: dep_prefixes.clone(),
+            deps_dir: opt_dir.clone(),
             inputs: product.inputs.clone(),
         };
 
@@ -327,6 +348,8 @@ pub fn build(
                     .display()
                     .to_string(),
                 prefix: tree.clone(),
+                deps: dep_prefixes.clone(),
+                deps_dir: opt_dir.clone(),
                 inputs: product.inputs.clone(),
             };
             let extra = product_configure_extra(reg, t, sel, &product_ctx)?;
@@ -1226,7 +1249,7 @@ pub(crate) fn expand(input: &str, ctx: &Ctx<'_>, reg: &Registry) -> Result<Strin
         let key = &after[..end];
         let value = match key {
             "tree" | "product" => ctx.tree.to_owned(),
-            "deps" => format!("{}/deps", ctx.tree),
+            "deps" => ctx.deps_dir.clone(),
             "build" => ctx.build.clone(),
             "build_root" => ctx.build_root.clone(),
             "prefix" => ctx.prefix.clone(),
@@ -1238,10 +1261,9 @@ pub(crate) fn expand(input: &str, ctx: &Ctx<'_>, reg: &Registry) -> Result<Strin
             }
             _ if key.starts_with("dep:") => {
                 let name = &key[4..];
-                let dep = reg
-                    .get(&format!("dep:{name}"))
-                    .ok_or_else(|| anyhow!("占位符 {{dep:{name}}} 找不到依赖"))?;
-                format!("{}/deps/{}-{}", ctx.tree, dep.build_key(), dep.version)
+                ctx.deps.get(name).cloned().ok_or_else(|| {
+                    anyhow!("占位符 {{dep:{name}}} 没有构建前缀；检查依赖是否在构建顺序里")
+                })?
             }
             _ if key.starts_with("source:") => {
                 let name = &key[7..];
@@ -1443,6 +1465,10 @@ mod tests {
             tree: "/t",
             build: "/b".into(),
             build_root: "/b".into(),
+            deps: [("openssl".to_owned(), "/opt/openssl-3.5.9".to_owned())]
+                .into_iter()
+                .collect(),
+            deps_dir: "/opt".into(),
             inputs: Default::default(),
             prefix: "/t".into(),
         };
@@ -1457,7 +1483,7 @@ mod tests {
         let product_target = reg.product_any().unwrap();
         let sel = Selection::default();
         let args = product_configure_flags(&reg, product_target, &sel, &ctx).unwrap();
-        assert!(args.contains(&"--with-openssl=/t/deps/openssl-3.5.9".to_owned()));
+        assert!(args.contains(&"--with-openssl=/opt/openssl-3.5.9".to_owned()));
         assert!(!args.contains(&"--without-openssl".to_owned()));
     }
 
@@ -1518,6 +1544,10 @@ mod tests {
             tree: "/t",
             build: "/b".into(),
             build_root: "/b".into(),
+            deps: [("openssl".to_owned(), "/opt/openssl-3.5.9".to_owned())]
+                .into_iter()
+                .collect(),
+            deps_dir: "/opt".into(),
             inputs: Default::default(),
             prefix: "/p".into(),
         };
@@ -1527,7 +1557,7 @@ mod tests {
 
         let enabled = vec!["ssl".to_owned()];
         let args = dep_configure(&reg, dep, Some(&enabled), &ctx).unwrap();
-        assert!(args.contains(&"--with-openssl=/t/deps/openssl-3.5.9".to_owned()));
+        assert!(args.contains(&"--with-openssl=/opt/openssl-3.5.9".to_owned()));
         assert!(!args.contains(&"--without-ssl".to_owned()));
     }
 
@@ -1563,19 +1593,26 @@ mod tests {
             tree: "/t",
             build: "/b".into(),
             build_root: "/b".into(),
+            deps: [
+                ("openssl".to_owned(), "/opt/openssl-3.5.9".to_owned()),
+                ("zlib".to_owned(), "/opt/zlib-1.3.2".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+            deps_dir: "/opt".into(),
             inputs: Default::default(),
             prefix: "/t".into(),
         };
 
         let args = product_configure_options(&reg, product, &ctx).unwrap();
         let expected_ld = concat!(
-            "--with-ld-opt=-L/t/deps/openssl-3.5.9/lib ",
-            "-L/t/deps/openssl-3.5.9/lib -L/t/deps/zlib-1.3.2/lib"
+            "--with-ld-opt=-L/opt/openssl-3.5.9/lib ",
+            "-L/opt/openssl-3.5.9/lib -L/opt/zlib-1.3.2/lib"
         );
         assert_eq!(
             args,
             [
-                "--with-cc-opt=-I/t/deps/openssl-3.5.9/include".to_owned(),
+                "--with-cc-opt=-I/opt/openssl-3.5.9/include".to_owned(),
                 expected_ld.to_owned(),
             ]
         );
