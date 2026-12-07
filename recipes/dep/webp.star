@@ -30,7 +30,12 @@ def target(ctx):
             },
             static = {
                 "on": ["-DBUILD_SHARED_LIBS=OFF"],
-                "artifacts": ["lib/libwebp.a"],
+                "artifacts": [
+                    "lib/libwebp.a",
+                    "lib/libwebpdemux.a",
+                    "lib/libwebpmux.a",
+                    "lib/libsharpyuv.a",
+                ],
             },
         ),
         desc = "libwebp 库，供 gd 的 WebP 支持使用",
