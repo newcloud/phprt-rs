@@ -225,6 +225,10 @@ dep → fold 组件 → product → standalone 组件
 `复用（跳过下载）`。`--downloads` 不参与判定：它的用途是预取源码供之后离线安装，
 仍然全量下载。
 
+判定的工具要求只来自依赖自己（`dep()` 注入的 `make` / `ar` / `ranlib` / `sh`
+基线，加上 recipe 声明的工具），不读产品 profile；产品输入也不进依赖的 `PATH`。
+同一个依赖在不同产品下因此算出相同的 `build_id`，能直接复用。
+
 ### 5.7 解压源码
 
 按拓扑序解压：依赖到 `.phprt/build/deps/src/<包名>/<源码目录名>`，工具到

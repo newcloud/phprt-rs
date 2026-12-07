@@ -61,7 +61,8 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 
 `<包名>` 用 `Target::build_key()`（具体包名优先，如 zlib 槽的
 `zlib-ng-compat`）。同名多版本各占一个版本组；组内每个 `build_id` 是一种构建变体
-（工具链、构建形态或依赖闭包不同）。
+（feature、构建形态、编译器、依赖闭包或依赖自己声明的工具不同）。产品 profile 的
+工具不下发到依赖，所以同一个依赖在不同产品下是同一个变体。
 
 ### 2.1 源码与构建目录
 
@@ -149,7 +150,9 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 
 1. 判定（下载之前）：按拓扑顺序先算工具签名，再逐个依赖算 `build_id`，按真实前缀
    调 `opt_entry_ready()`，输出 `DepPlan`（只读，不写 opt）。工具签名要嵌进依赖的
-   `build.json`，所以必须先算。
+   `build.json`，所以必须先算。依赖的工具要求只来自它自己（`dep()` 注入的
+   `make` / `ar` / `ranlib` / `sh` 基线 + recipe 声明的工具），不读产品 profile，
+   `build_id` 因此与产品无关。
 2. 下载 / 解压：`DepPlan` 里 ready 的依赖不下载、不解压；`--downloads` 不参与判定，
    仍全量下载。
 3. 渲染：对不复用的依赖，先用占位前缀

@@ -263,8 +263,12 @@ dep(
 ```
 
 `host_tools` 已删除，构建期工具统一写在 `tools`。解析按节点进行：产品 profile 的
-`tools` 是产品 / 依赖 / 组件节点的基线，再并上该节点自己的 `tools`；同名取交集
-（`min` 取大、`max` 取小），交集为空时报错。
+`tools` 只作用于产品和组件，再并上节点自己的 `tools`；同名取交集（`min` 取大、
+`max` 取小），交集为空时报错。
+
+依赖节点不继承产品 profile：`defs.star` 的 `dep()` 给每个依赖注入产品无关的
+`make` / `ar` / `ranlib` / `sh` 基线，其余工具由 dep recipe 自己声明。依赖的编译和
+`build_id` 因此与产品无关，同一个库可以在 opt 存储里跨产品复用。
 
 同名工具允许在同一次构建里解析出多个版本：不同节点可以落到不同版本，
 `.phprt/build/tools/<name>-<version>` 并存。工具节点只用自己的 `tools`，不继承产品

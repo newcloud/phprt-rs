@@ -490,6 +490,9 @@ TARGET = target
 - `tools` 是这个依赖构建时需要的工具，如 `["cmake"]` 或
   `[tool("nasm", min = "2.13")]`；宿主满足就用宿主，否则从 catalog 构建到
   `.phprt/build/tools/`。`host_tools` 已删除。
+- `dep()` 自动给每个依赖加产品无关的基线 `make` / `ar` / `ranlib` / `sh`；recipe
+  只写基线之外的命令。依赖不继承产品 profile 的 `tools`，所以同一依赖在不同产品下
+  的 `build_id` 相同，可以跨产品复用 opt 条目。
 - `features` 由组件的 `dep:NAME[feature]` 间接启用；没启用的 feature 会应用它的
   `disable` 参数（用来关掉上游的自动探测），没有 `disable` 就不传。
 - dep 的 feature 允许写 `requires.commands`（宿主机命令）；不允许 `requires.product` /

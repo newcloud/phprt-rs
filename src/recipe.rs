@@ -4200,6 +4200,30 @@ mod tests {
         assert!(!reg.component("swoole").unwrap().url.is_empty());
     }
 
+    /// 依赖带一段和产品无关的构建基线；产品 profile 的工具不下发到依赖。
+    #[test]
+    fn dependencies_carry_a_product_neutral_tool_baseline() {
+        let (reg, _) = load("8.5", &[], &[]).unwrap();
+        let openssl = reg
+            .of_kind(Kind::Dep)
+            .find(|target| target.name == "openssl")
+            .expect("php 的依赖图里应该有 dep openssl");
+        let names: Vec<&str> = openssl
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        for name in ["make", "ar", "ranlib", "sh"] {
+            assert!(names.contains(&name), "依赖基线缺 {name}: {names:?}");
+        }
+        for name in ["m4", "pkg-config", "patchelf"] {
+            assert!(
+                !names.contains(&name),
+                "依赖不该继承产品工具 {name}: {names:?}"
+            );
+        }
+    }
+
     #[test]
     fn php_profile_is_shared_and_series_can_extend_it() {
         let (reg, _) = load("8.5", &[], &[]).unwrap();

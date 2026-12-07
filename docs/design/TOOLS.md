@@ -203,6 +203,9 @@ tools = [tool("autoconf", min = "2.68")]
 tools = [tool("nasm", min = "2.13"), "cmake"]
 ```
 
+- 每个依赖固定带 `make`、`ar`、`ranlib`、`sh` 基线，由 `defs.star` 的 `dep()`
+  自动加进 `tools`，recipe 不用重复写；依赖自己的 `tools` 只写基线之外的命令
+  （cmake、nasm、perl……）。产品 profile 的 `tools` 不下发到依赖，见 §3.5。
 - gcc / g++ 不写在这里，由产品的 `toolchain(...)` 声明；它们也永远不会从
   Tool catalog 解析，避免出现“下载 gcc”的第二条路径。加载时校验：`tools` 里出现
   `gcc` / `g++` / `gxx` / `cc` / `c++` 直接报错；`recipes/tools/` 也不允许这些名字。
@@ -276,17 +279,21 @@ recipe 的 `env` 里。
 解析发生在下载源码之前，按**节点**进行；同一名字允许解析出多个版本：
 
 ```text
-对每个节点，先合并 profile.tools 与节点 tools（同名求交：min 取大、max 取小）；
-工具节点例外，只用自己的 tools（见 §3.2）。然后：
+产品和组件先合并 profile.tools 与节点 tools；依赖和工具只用自己的 tools
+（依赖的 make / ar / ranlib / sh 基线已经由 dep() 写进 tools）。
+同名求交：min 取大、max 取小。然后：
   host 探测通过（存在且满足区间） -> Host
   已有 .phprt/build/tools 版本满足区间 -> Store（复用）
   catalog 有满足区间的最高版本    -> Store（需要构建）
   都没有                         -> 报错
 ```
 
-- 产品 profile 的 `tools` 是产品 / 依赖 / 组件节点的基线要求，不是“整次构建只
-  解析一次”；不同节点可以因此落到不同版本。工具节点不继承它：工具要跨产品共享，
-  否则会被绑回某个产品的依赖树。例如节点 A 需要 autoconf `<= 2.69`，节点 B 需要
+- 产品 profile 的 `tools` 只作用于产品和组件，不是“整次构建只解析一次”；不同节点
+  可以因此落到不同版本。依赖节点不继承它：`recipes/defs.star` 的 `dep()` 给每个依赖
+  注入一段产品无关的基线（`make`、`ar`、`ranlib`、`sh`），其余工具由 dep recipe 自己
+  声明。这样同一个依赖在不同产品下算出的 `build_id` 相同，可以在 opt 存储里跨产品
+  复用；否则依赖会被绑回某个产品的工具集，每个产品各建一份。工具节点同样只用自己的
+  `tools`，否则无法跨产品共享。例如节点 A 需要 autoconf `<= 2.69`，节点 B 需要
   `>= 2.70`，同一次构建会产出两个 autoconf，各自用在自己的编译命令里。
 - 同一节点的同名工具只取一个版本；不同节点可以解析到不同 provider
   （host / store），同一次构建里可以混用。

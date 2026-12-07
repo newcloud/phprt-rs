@@ -316,7 +316,8 @@ pub fn run(
                 &tool_prefixes,
             )
         };
-        if target.kind != Kind::Tool {
+        // 产品输入只给产品和组件；依赖编译与产品无关，不带产品指定的目录。
+        if matches!(target.kind, Kind::Product | Kind::Component) {
             let bins = crate::domain::for_product(product)?.input_bins(product);
             prepend_input_bins(&mut env, &bins);
         }
@@ -698,8 +699,8 @@ pub fn plan(
                     &link_prefixes,
                     &tool_prefixes,
                 );
-                let bins = crate::domain::for_product(product)?.input_bins(product);
-                prepend_input_bins(&mut env, &bins);
+                // 产品输入（如 FrankenPHP 的 php_path）只给产品和组件；依赖的
+                // 编译与产品无关，PATH 里也不该出现产品指定的目录。
                 let node_ctx = ctx(
                     &paths.tree_display,
                     &paths.root,

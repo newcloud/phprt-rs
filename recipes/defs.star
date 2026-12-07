@@ -134,6 +134,11 @@ def dep(
     版本、下载地址由 catalog 和 ctx 注入；recipe 只写构建参数。
     tools 是构建期工具要求：宿主满足就用宿主，否则从 catalog 构建。
     build 用 autoconf(...) / cmake(...) / script(...) 声明构建方式。
+
+    每个 dep 固定带一段和产品无关的构建基线：make、ar、ranlib、sh。依赖的编译
+    不继承产品 profile 的 tools，这样同一个依赖在不同产品下算出的 build_id 相同，
+    可以跨产品复用 opt 条目。只有这个依赖真的需要、而基线里没有的工具（perl、
+    cmake、nasm……）才写进 tools。
     """
     return {
         "kind": "dep",
@@ -142,7 +147,7 @@ def dep(
         "url": url,
         "sha256": sha256,
         "needs": needs,
-        "tools": tools,
+        "tools": [tool("make", min = "4.0"), "ar", "ranlib", "sh"] + tools,
         "features": features,
         "ignored": ignored,
         "build": build,

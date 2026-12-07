@@ -207,8 +207,10 @@ pub fn resolve(order: &[&Target], opts: &Options<'_>) -> Result<Resolution> {
 
 /// 一个节点需要解析的工具要求。
 ///
-/// 产品 profile 的 tools 是产品 / 依赖 / 组件的基线；工具节点只用自己的
-/// tools，否则工具无法跨产品共享（不同产品会把它绑回各自的依赖树）。
+/// 产品 profile 的 tools 只作用于产品和组件（组件属于产品）。依赖和工具只用
+/// 自己的 tools：依赖的 build_id 必须与产品无关，否则同一个库在不同产品下会
+/// 各建一份；工具同样要跨产品共享。依赖的基线（make / ar / ranlib / sh）由
+/// `recipes/defs.star` 的 `dep()` 注入，不经过产品 profile。
 fn requirements(
     reg: &Registry,
     sel: &Selection,
@@ -216,13 +218,11 @@ fn requirements(
     node: &Target,
 ) -> Result<Vec<ToolSpec>> {
     let mut out = Vec::new();
-    if node.kind != Kind::Tool {
-        out.extend(product.profile.tools.iter().cloned());
-    }
     match node.kind {
-        Kind::Product => {}
+        Kind::Product => out.extend(product.profile.tools.iter().cloned()),
         Kind::Dep | Kind::Tool => out.extend(node.tools.iter().cloned()),
         Kind::Component => {
+            out.extend(product.profile.tools.iter().cloned());
             // 只有 standalone 组件需要 autoconf / phpize 这类构建工具。
             let mode = sel.mode_of(node);
             if reg.product_mode(node, &mode)?.strategy_kind()? == Strategy::Standalone {
@@ -1032,6 +1032,38 @@ mod resolve_tests {
             tools,
             ..Default::default()
         }
+    }
+
+    fn named(name: &str) -> ToolSpec {
+        ToolSpec {
+            name: name.to_owned(),
+            min: String::new(),
+            max: String::new(),
+            probe: vec!["--version".to_owned()],
+            feature_checks: Vec::new(),
+        }
+    }
+
+    /// 依赖的工具要求只来自 dep 自己，不继承产品 profile：同一条依赖在两个
+    /// profile 不同的产品下必须得到同一组工具，否则 build_id 会跟产品走。
+    #[test]
+    fn dependency_tools_do_not_inherit_the_product_profile() {
+        let php = product(vec![named("m4"), named("pkg-config"), named("patchelf")]);
+        let nginx = product(vec![named("patchelf")]);
+        let dep = dep_node("zlib-ng-compat", vec![named("cmake"), named("make")]);
+        // 一个 Registry 只装一个产品；依赖的要求不读 Registry，另一个产品只当参数。
+        let reg = registry(vec![php.clone(), dep.clone()]);
+        let sel = Selection::default();
+
+        let names = |product: &Target| -> Vec<String> {
+            requirements(&reg, &sel, product, &dep)
+                .unwrap()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect()
+        };
+        assert_eq!(names(&php), vec!["cmake", "make"]);
+        assert_eq!(names(&php), names(&nginx));
     }
 
     #[test]

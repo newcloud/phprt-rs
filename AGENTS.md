@@ -140,8 +140,9 @@
   - `toolchain` 的档位不能重叠，`gcc` 档位只写 `cflags`、`gxx` 档位只写 `cxxflags`。
 - 构建期工具统一写在 `tools`，可带版本区间：
   `tool("make", min = "4.0")`、`tool("autoconf", min = "2.68")`。
-  产品 profile 的 `tools` 是产品 / 依赖 / 组件节点的基线；只有部分依赖需要的命令
-  （cmake、nasm）写在该 dep / component 的 `tools`。解析宿主优先，宿主不满足时
+  产品 profile 的 `tools` 只作用于产品和组件；依赖不继承它，`defs.star` 的 `dep()`
+  给每个依赖注入产品无关的 `make` / `ar` / `ranlib` / `sh` 基线，其余命令
+  （cmake、nasm、perl）写在该 dep 的 `tools`。解析宿主优先，宿主不满足时
   复用 `.phprt/build/tools`，再否则从 `recipes/tools/<名字>.star` 构建；同名工具允许
   多版本并存。gcc / g++ 不写在 `tools` 里，由产品系列 recipe 的
   `toolchain = TOOLCHAIN` 声明档位。详见 `docs/design/TOOLS.md`。

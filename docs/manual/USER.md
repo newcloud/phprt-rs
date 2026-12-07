@@ -1304,10 +1304,9 @@ toolchain
 
 tools
   ar  (host)
-  autoconf 2.71 (store) -> .phprt/build/tools/autoconf-2.71  for xdebug
-  autoconf 2.72 (store) -> .phprt/build/tools/autoconf-2.72  for zlib
+  autoconf 2.72 (store) -> .phprt/build/tools/autoconf-2.72  for ffi, opcache, xdebug
   make 4.4.1 (host)
-  patchelf 0.19.3 (store) -> .phprt/build/tools/patchelf-0.19.3  for all nodes
+  patchelf 0.19.3 (store) -> .phprt/build/tools/patchelf-0.19.3  for curl, ffi, ..., php
   ...
 
 host commands
@@ -2228,7 +2227,7 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | `LDFLAGS` | 当前节点依赖闭包的 `-L<dep>/lib` |
 | `PKG_CONFIG_PATH` | 依赖的 `lib/pkgconfig` 和 `share/pkgconfig` |
 | `LD_LIBRARY_PATH` | 产品 profile 的 `runtime.lib_dir`（非空时）和依赖的 `lib` / `lib64` |
-| `PATH` | 产品输入的 `bin`（`bin = True` 时）、`{tree}/bin`、本节点解析到的 built 工具 `bin`，再接原有 PATH |
+| `PATH` | `{tree}/bin`、本节点解析到的 built 工具 `bin`，再接原有 PATH；产品和组件另有产品输入的 `bin`（`bin = True` 时），依赖没有 |
 | `CFLAGS` / `CXXFLAGS` | `-O2`，再接 recipe / env，最后追加选中的 toolchain 档位参数 |
 | `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml` |
 | `CMAKE_BUILD_PARALLEL_LEVEL` | 同上的并发数，给 `cmake --build` 用 |
@@ -2358,15 +2357,19 @@ opt 存储锁内再核对一次：期间被别的进程建好就直接复用；�
 
 | 来源 | 内容 |
 | --- | --- |
-| 产品 profile 的 `tools` | 产品 / 依赖 / 组件节点的基线，可带版本区间，如 `tool("make", min = "4.0")` |
+| 产品 profile 的 `tools` | 产品和组件的基线，可带版本区间，如 `tool("make", min = "4.0")` |
 | dep / component / tool 的 `tools` | 该节点自己的构建期工具，如 cmake、nasm、autoconf |
+| `dep()` 注入的依赖基线 | 每个依赖固定带 `make` / `ar` / `ranlib` / `sh`，与产品无关 |
 | feature 的 `requires.commands` | 选中 feature 时检查的宿主机命令（只做选择阶段门禁） |
 | feature 的 `requires.platform` | 选中或默认启用 feature 时检查原生平台；不可用时按来源 warning / error |
 | `recipes/tools/*.star` | 可从源码构建的工具；catalog 里每条线都是可选版本 |
 
 解析按节点进行：同名要求取交集（`min` 取大、`max` 取小），宿主优先，其次复用
 `.phprt/build/tools`，最后从 catalog 取满足区间的最高版本构建。同名工具允许多版本并存，
-按 `(name, version)` 去重。工具节点不继承产品 profile 的 `tools`，否则无法跨产品共享。
+按 `(name, version)` 去重。依赖节点不继承产品 profile 的 `tools`：`dep()` 只注入
+`make` / `ar` / `ranlib` / `sh` 基线，其余由 dep recipe 自己声明。所以同一个依赖在
+不同产品下算出的 `build_id` 相同，能直接复用已经建好的 opt 条目。工具节点同样只用自己的
+`tools`，否则无法跨产品共享。
 
 gcc / g++ 不在这里：它们是 toolchain，只探测、不下载；`tools` 里写编译器名会在加载时
 报错，见 [../design/TOOLS.md](../design/TOOLS.md) §4。
