@@ -35,4 +35,7 @@ loaded=$(ldd "$PHP")
 info=$("$PHP" -i)
 grep -q 'WebP Support => enabled' <<<"$info"
 
+# 5. 实际跑一遍 GD 的 webp 读写（webp.php 自带断言）。
+"$PHP" "$(dirname "$0")/webp.php"
+
 echo OK

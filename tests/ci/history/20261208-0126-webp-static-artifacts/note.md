@@ -42,7 +42,24 @@ state 里记着静态意向，`add` 直接把 gd 折进 PHP（输出 `已加入 
 - `php -m` 有 gd，`imagecreatefromwebp()`、`imagecreatefromjpeg()` 为 true，
   `php -i` 显示 `WebP Support => enabled`。
 
-脚本：`test.sh`（假设根已构建，直接断言上面的结果）。
+脚本：`test.sh`（假设根已构建，直接断言上面的结果），`webp.php` 是 GD 的 webp 功能测试。
+
+## PHP 里的 webp 功能测试
+
+`webp.php` 在 `php-8.6.0` 上全部通过：
+
+- 画 64x48 真彩图（带 127 全透明区域 + 红/蓝块），`imagewebp()` 写无损文件。
+- `imagecreatefromwebp()` 读回：尺寸、RGB、alpha 逐点校验一致。
+- 有损 `imagewebp($im, $f, 80)` 写入，读回红色 255,1,0（误差 ≤24）。
+- `imagecreatefromstring()` 能从内存字节读取；`getimagesizefromstring()` 识别为
+  `IMAGETYPE_WEBP`（18），尺寸 64x48。
+- webp → png → webp 往返；`imagecopyresampled()` 缩到 32x24 再写读 webp。
+- `file` 命令确认输出是 `RIFF ... Web/P image`，无损文件标 `lossless`。
+
+一个写法上的坑：PHP 的 `imagewebp()` 只有 3 个参数，没有 `flags`；无损要用
+`imagewebp($im, $f, IMG_WEBP_LOSSLESS)`（=101）。传 4 个参数会直接
+`ArgumentCountError`；传 100 仍是质量 100 的有损编码。
+
 
 ## 附带说明
 
