@@ -1575,8 +1575,7 @@ fn dep_record(
     Ok(serde_json::to_string_pretty(&record)?)
 }
 
-/// 整份 opt 存储的排它锁；返回的句柄活到构建结束。`opt gc` 也拿这把锁，避免删掉
-/// 正在写的条目。
+/// 整份 opt 存储的排它锁；返回的句柄活到构建结束，所有写条目的构建串行执行。
 pub(crate) fn lock_opt_store(opt: &Path) -> Result<fs::File> {
     fs::create_dir_all(opt).with_context(|| format!("建不了 {}", opt.display()))?;
     let path = opt.join(".lock");
@@ -1617,7 +1616,7 @@ fn ensure_short_id_free(entry: &DepEntry) -> Result<()> {
     }
     bail!(
         "opt 目录名冲突：{} 已属于另一个 build_id（8 位短名相同）；\
-         先运行 `phprt opt gc` 或手动移走该目录",
+         手动移走该目录后再重试",
         entry.prefix.display()
     )
 }
@@ -1655,7 +1654,7 @@ fn write_dep_records(deps: &BTreeMap<String, DepEntry>) -> Result<()> {
     Ok(())
 }
 
-/// 产品关系文件 `.phprt-deps.json`：只记录本地产物引用，不进 state / scheme。
+/// 依赖记录文件 `.phprt-deps.json`：记录本树链接的条目，只写不读，不进 state / scheme。
 fn write_dep_relations(tree: &Path, deps: &BTreeMap<String, DepEntry>) -> Result<()> {
     let mut out = serde_json::Map::new();
     for (name, entry) in deps {

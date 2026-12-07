@@ -261,8 +261,8 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 方案 `.phprt/php-8.5/state.json`，源码缓存 `.phprt/downloads/`，ini 备份
 `.phprt/backup/`，解压目录 `.phprt/build/`（产品和组件在 `build-php@8.5/` 下，工具跨产品
 共用，Go 缓存默认在 `goruntime/` 下），依赖库在共享存储 `.phprt/opt/`，入口 `myphp-8.5`
-（选中 cli target 时生成）。依赖条目不可变，删产品不会连带删除，需要时用 `phprt opt gc`
-清理孤儿。
+（选中 cli target 时生成）。依赖条目不可变，删产品不会连带删除；`opt` 只增不减，
+需要回收空间时手工删除 `.phprt/opt`，下次构建会重编依赖。
 
 全局模式下安装树就是 `--prefix`；源码解压、下载、备份默认在 `~/phprtbuild`、
 `~/phprtdownloads`、`~/phprtbackup`，依赖共享存储在 `~/phprtopt`。各目录的配置项见

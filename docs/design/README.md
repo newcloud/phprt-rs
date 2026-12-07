@@ -86,5 +86,5 @@ architecture 说明分层、数据流、模块职责和仓库目录；具体字�
 - 构建期 Tool 与 Toolchain：宿主优先、`.phprt/build/tools`、编译器档位：
   [TOOLS.md](TOOLS.md)
 - 依赖提供者、源码段 / 具体包 / 依赖槽、`PROVIDES`：[PROVIDER.md](PROVIDER.md)
-- 依赖共享存储（opt store）、`build.json` / `build_id`、静态链接视图、`opt gc`：
+- 依赖共享存储（opt store）、`build.json` / `build_id`、静态链接视图：
   [DEP-STORE.md](DEP-STORE.md)

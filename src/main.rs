@@ -14,7 +14,6 @@ mod layout;
 mod lock;
 mod manage;
 mod marker;
-mod opt;
 mod patch_check;
 mod plan;
 mod platform;
@@ -289,11 +288,6 @@ enum Cmd {
         #[command(subcommand)]
         command: CatalogCmd,
     },
-    /// 管理依赖共享存储（opt）
-    Opt {
-        #[command(subcommand)]
-        command: OptCmd,
-    },
     /// 管理 OCI 构建环境镜像（用户级缓存）
     Buildimages {
         #[command(subcommand)]
@@ -315,12 +309,6 @@ enum Cmd {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
-}
-
-#[derive(Subcommand, Clone)]
-enum OptCmd {
-    /// 删除没有被任何已安装产品引用的依赖条目
-    Gc,
 }
 
 #[derive(Subcommand, Clone)]
@@ -588,22 +576,6 @@ fn run() -> Result<()> {
         buildenv::handle_buildimages(&cli, command, &recipes)?;
         return Ok(());
     }
-    if let Cmd::Opt { command } = &cli.cmd {
-        match command {
-            OptCmd::Gc => {
-                let report = opt::gc(&cli.root)?;
-                for path in &report.removed {
-                    println!("删除 {}", layout::display_path(&cli.root, path));
-                }
-                println!(
-                    "opt gc: 删除 {} 个条目，保留 {} 个",
-                    report.removed.len(),
-                    report.kept
-                );
-            }
-        }
-        return Ok(());
-    }
     if buildenv::maybe_forward(&cli, &recipes)? {
         return Ok(());
     }
@@ -740,7 +712,6 @@ fn run_body(
             None,
             false,
         ),
-        Cmd::Opt { .. } => unreachable!("opt 在解析产品之前已经处理"),
         Cmd::Scheme { target, .. } => (
             target.clone(),
             ComponentArgs::default(),
@@ -1400,8 +1371,8 @@ fn run_body(
     }
 
     match cli.cmd.clone() {
-        Cmd::Buildimages { .. } | Cmd::ContainerExec { .. } | Cmd::Opt { .. } => {
-            unreachable!("buildimages / container exec / opt 在 run_body 之前处理")
+        Cmd::Buildimages { .. } | Cmd::ContainerExec { .. } => {
+            unreachable!("buildimages / container exec 在 run_body 之前处理")
         }
         Cmd::List {
             installed, pending, ..

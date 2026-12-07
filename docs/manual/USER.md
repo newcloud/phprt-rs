@@ -242,7 +242,6 @@ default_answer = "y"
 | `remove <产品>@<系列> <组件> [--force] [--lock]` | 移出方案并删掉产物；静态组件重编 | 是 | 是 |
 | `audit <产品>@<系列> [--json]` | 对照上游选项清单检查 recipe 的处置 | 否 | 否 |
 | `catalog update [--dry-run] [--fill-sha256] [组件名...]` | 查上游最新补丁，写进 `catalog.toml`（写前备份） | 否（改 catalog.toml） | 否 |
-| `opt gc` | 删除没有被任何已安装产品引用的依赖共享存储条目 | 否 | 否 |
 | `buildimages add <引用> [--name <名字>] [--offline]` | 拉取并缓存 OCI 构建镜像 | 否（用户级缓存） | 否 |
 | `buildimages list` | 列出本地缓存的镜像和实例 | 否 | 否 |
 | `buildimages use <产品>@<系列> --image <镜像> [--instance-name <名字>] [--force]` | 用指定镜像新建或复用实例 | 是 | 否 |
@@ -499,28 +498,6 @@ phprt audit nginx@1.29
 - 选项来源由产品 profile 的 `audit` 决定；`none` 的产品（如 nginx）不要求盘点组件选项。
 - 依赖库只给数量统计：库的选项大多由 recipe 固定，不要求全部做成 feature。
 - 详见 [../design/FEATURES.md](../design/FEATURES.md)。输出示例见本手册 §输出。
-
-<a id="opt-gc"></a>
-### 3.9 opt gc
-
-依赖库装在共享存储里（本地 `.phprt/opt`，全局 `~/phprtopt`），按
-`<包名>-<8 位 build_id>` 存放，跨产品复用。条目不可变，删产品不会连带删除；
-孤儿只占磁盘，不影响正确性。清理是显式动作：
-
-```bash
-phprt opt gc
-```
-
-它扫描当前模式的产物关系文件（本地 `<工具目录>/*/.phprt-deps.json`，含备份树；
-全局 `<prefix>/.phprt-deps.json`），保留被引用的条目和它的静态链接视图，
-删掉其余条目。条目平铺在 `opt/` 下，没有版本组。输出形如：
-
-```text
-删除 .phprt/opt/zlib-ng-compat-b660c6a1
-opt gc: 删除 1 个条目，保留 16 个
-```
-
-设计细节见 [../design/DEP-STORE.md](../design/DEP-STORE.md)。
 
 <a id="flow"></a>
 ## 4. 使用流程
@@ -1141,7 +1118,7 @@ CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有�
 5. 编译安装到 `.phprt/<产品>-<补丁>/`。
 6. 按产品 profile 做运行时整理和校验；PHP 再写 `myphp-<系列>`（只有一个 PHP 系列时
    额外写 `myphp`）。
-7. 写完成标记 `.phprt/<产品>-<补丁>/.phprt-installed` 和产品关系文件
+7. 写完成标记 `.phprt/<产品>-<补丁>/.phprt-installed` 和依赖记录
    `.phprt-deps.json`。
 8. 更新 `state.json`。
 
@@ -1193,8 +1170,8 @@ artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
 - 产物写的是展开后的实际路径（recipe 里的 `*` 已经展开），删组件时按它删文件。
 - `ini_hash` 是安装时 ini 的内容指纹，`remove` 用它判断文件有没有被手改。
 - `.phprt-deps.json` 记录这棵树链接了哪些 opt 条目（槽 → 包名 / 版本 / `build_id`），
-  只用于 `opt gc` 判断引用和增量重建；它不参与 `state`、`scheme` 和 `--lock`，
-  手删只会让 `opt gc` 把条目当孤儿，下次 `install` 重编。
+  只写不读，供人工排查；它不参与复用判定、`state`、`scheme` 和 `--lock`。
+  删掉只会丢失这份记录，不影响构建。
 - state 记录的是**方案**，并按系列存放；标记记录的是**这一棵安装树**，按补丁存放。
 - `state.installed_version` 指向当前生效的补丁。切回旧补丁仍会走一遍安装流水线，
   已编译节点靠工作目录里的 `.phprt-sig` 签名一致来跳过，见本手册 §编译与安装；
@@ -1274,7 +1251,7 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
 | 依赖库 | `{tree}/<产品 profile 的 runtime.lib_dir>`；PHP / nginx 当前是 `{tree}/lib/phprt` |
 | dep 前缀 | `<opt>/<包名>-<8 位 build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
-| 产品关系文件 | `{tree}/.phprt-deps.json`（全局模式在 `<prefix>/.phprt-deps.json`）；记录产品引用的 dep `build_id`，与 state 无关 |
+| 依赖记录 | `{tree}/.phprt-deps.json`（全局模式在 `<prefix>/.phprt-deps.json`）；记录本树链接的 dep `build_id`，只写不读，与 state 无关 |
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
 | 解压目录（依赖） | `.phprt/build/deps/src/<包名>/<源码目录名>`；跨产品共享 |
 | 解压目录（产品或组件） | `.phprt/build/build-<产品>@<系列>/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |

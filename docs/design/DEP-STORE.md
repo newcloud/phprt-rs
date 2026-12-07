@@ -39,7 +39,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
     zlib-ng-compat-b660c6a1/…
   php-8.5.13/                         # 安装树（每补丁一个）
     lib/phprt/                        # 运行时 .so（从 opt 复制）
-    .phprt-deps.json                  # 产品关系文件
+    .phprt-deps.json                  # 依赖记录（只写不读）
   php-8.5/state.json                  # 方案 + 版本（不含 build_id）
   build/  downloads/
 
@@ -133,7 +133,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   属于另一个 `build_id` 的完整记录时，构建报错而不是覆盖。
 - **不可变**：条目一旦写成就只读；换任何输入都是另一个 `build_id`、另一个目录。
 
-## 4. 产品关系文件
+## 4. 依赖记录文件
 
 `.phprt-deps.json` 放在**安装目标目录**（本地安装树 / 全局 prefix），记录本次构建
 用到的 opt 条目：
@@ -145,9 +145,9 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 }
 ```
 
-键是依赖槽（`--dep` / `features` 用的名字），`package` 是实际包名。它和
-`state.json`、`scheme` 导出无关，只服务两件事：`opt gc` 判断哪些条目还被引用、
-增量重建知道上次链的是哪个 `build_id`。`build_id` 不写进 `state.json`。
+键是依赖槽（`--dep` / `features` 用的名字），`package` 是实际包名。它只记录本树链接
+了哪些条目，供人工排查；不参与复用判定，和 `state.json`、`scheme` 导出无关。
+`build_id` 不写进 `state.json`。
 
 ## 5. 构建流程
 
@@ -217,14 +217,10 @@ feature 集合。
 
 ## 8. 回收与并发
 
-- 条目不可变，产品删除时不跟着删；孤儿只占磁盘，不影响正确性。
-- `phprt opt gc` 扫描当前模式能看到的产品关系文件（本地：`<internal>/*/.phprt-deps.json`，
-  含备份树；全局：`<prefix>/.phprt-deps.json`），保留被引用的条目及其
-  `-static` 视图，删掉其余条目。条目平铺在 `opt/` 下，没有版本组目录。`.lock`
-  是文件，GC 不碰。
-- gc 也拿 `<opt>/.lock`：构建写前缀时不会删条目。但“判定 → 下载/解压”这段不持锁，
-  gc 仍可能删掉还没有被任何已装树引用的 planned 条目；执行前复核会报错兜底。
-  文档不承诺 `opt gc` 可以和 `install` 随意并发。
+- 条目不可变，产品删除时不跟着删；`opt` 只增不减，**不提供自动回收**。
+- 孤儿条目只占磁盘，不影响正确性。需要回收空间时手工删除整个 `opt`（下次构建
+  重编依赖）或按目录删；删条目不影响已安装产品的运行，因为运行时 `.so` 已经复制到
+  产品树的 `lib/phprt`。
 - 并发：opt 存储一把排它锁，构建串行；不做条目级细粒度锁。解压和编译另外持有
   `<build-dir>/.lock`（见 2.1），两者顺序固定。
 
@@ -234,9 +230,8 @@ feature 集合。
 | --- | --- |
 | `src/layout.rs` | `opt_dir()` / `opt_prefix()` / `local_opt_dir_for()` |
 | `src/config.rs` | `opt_dir` / `global_opt_dir` |
-| `src/main.rs` | `--opt-dir`、`opt gc` 分发、构建形态与静态意图的拆分 |
-| `src/build.rs` | `DepPlan` / `build::plan()`、`DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、静态视图、`deploy_libs()` |
-| `src/opt.rs` | `opt gc`（持 `<opt>/.lock`） |
+| `src/main.rs` | `--opt-dir`、构建形态与静态意图的拆分 |
+| `src/build.rs` | `DepPlan` / `build::plan()`、`DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、静态视图、`write_dep_relations()`、`deploy_libs()` |
 | `crates/download/src/lib.rs` | 复用集合：命中的压缩包不下载，计入 `复用（跳过下载）` |
 | `crates/extract/src/lib.rs` | 复用集合（`unpack_display`）：命中不解压，计入 `复用（跳过解压）` |
 | `crates/build/src/lib.rs` | `Step.reuse`：只显示状态，不执行命令、不写签名 |
@@ -249,5 +244,7 @@ feature 集合。
 - **原子 staging**：当前直接在前缀里构建，失败留下半成品（没有 `build.json` 就不会
   被复用，下次重建）。真正的 `DESTDIR` 暂存 + 原子 rename 需要 recipe 配合。
 - **跨机器共享 / 二进制缓存**：不做，`build_id` 只在本机有意义。
+- **自动回收**：不做。`opt` 只增不减；没有统一的安装 / 卸载 / 所有权模型，不做引用
+  计数。需要空间时手工删除条目或整个存储，见第 8 节。
 - **gcc wrapper（hermetic）**：宿主 CFLAGS / 环境不参与 `build_id`；要做 hermetic
   构建时再收敛。
