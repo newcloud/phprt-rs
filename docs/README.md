@@ -32,7 +32,6 @@
 | --- | --- |
 | [固定范式基础重构](plan/固定范式基础重构.md) | 当前基础重构的执行方案：固定范式、单一 Plan、执行边界和分阶段验收 |
 | [构建产物契约与运行时依赖解析重构](plan/构建产物契约与运行时依赖解析重构.md) | 把产物声明、产物消费、运行时加载拆成三个层次；运行时库 `copy` / `reference` 两种部署方式（`phprt.toml` 配置，默认 copy），产物 type、ELF 读取均已定，M1–M3 里程碑 |
-| [引入 Toolchain 体系，第一阶段实现 Linker 配置](<plan/引入 Toolchain 体系，第一阶段实现 Linker 配置.md>) | `recipes/toolchain.toml` 声明支持的 Linker（`bfd` / `mold`）以及它们在 Autoconf / CMake / Script 三种 Flow 里的接入方式；bundle 全局 `[toolchain]` 的 `linker` / `linker_fallback` 给偏好和有序回退，`--linker` 给强制选择，`system` 不注入；不提供 `phprt.toml` 配置 |
 
 ## 目录含义
 

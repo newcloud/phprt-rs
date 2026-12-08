@@ -39,7 +39,7 @@ MAKE = [
      "fi; " +
      "CGO_ENABLED=1 " +
      "CGO_CFLAGS=\"$(php-config --includes) -I{dep:watcher}/include\" " +
-     "CGO_LDFLAGS=\"$PHP_LDFLAGS " +
+     "CGO_LDFLAGS=\"$PHP_LDFLAGS $LDFLAGS " +
      "-Wl,-rpath,{input:php_path}/lib/phprt " +
      "-L{dep:watcher}/lib -lwatcher-c " +
      "-Wl,-rpath,{dep:watcher}/lib -Wl,-rpath,{dep:brotli}/lib\" " +

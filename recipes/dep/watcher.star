@@ -18,7 +18,8 @@ def target(ctx):
             # 产品的 gxx 档位负责保证它存在（宿主检查和镜像装包都按 g++ 走）。
             ("g++ -std=c++20 -O2 -fPIC -shared " +
              "-o {prefix}/lib/libwatcher-c.so " +
-             "watcher-c/src/watcher-c.cpp -Iwatcher-c/include -Iinclude -lpthread"),
+             "watcher-c/src/watcher-c.cpp -Iwatcher-c/include -Iinclude " +
+             "$LDFLAGS -lpthread"),
             "install -D -m0644 include/wtr/watcher.hpp {prefix}/include/wtr/watcher.hpp",
             "install -D -m0644 watcher-c/include/wtr/watcher-c.h {prefix}/include/wtr/watcher-c.h",
             ],

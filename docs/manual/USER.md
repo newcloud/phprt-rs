@@ -267,7 +267,7 @@ default_answer = "y"
 | `--modules <SPEC>` | nginx 的编译模块；如 `http_ssl,http_v2` |
 | `--php-path <PATH>` | FrankenPHP 的 PHP 树；必须已经装好、带 embed（`libphp.so` 或 `libphp.a`）和 ZTS。见 [PHP.md](PHP.md) |
 
-持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。
+持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。
 
 `--static` 是一次性的静态构建意向：
 
@@ -301,6 +301,31 @@ phprt install php@8.5 --static
   `build_dir` 写成 `{build}/<name>-{variant}`，两遍各用独立构建目录。
 - `plan` / `plan --json` 的 dep 节点会显示 `build static` / `build shared`，`outputs`
   只列本次形态的产物。
+
+Linker 由能力表 `recipes/toolchain.toml` 声明（`[linkers.*]` 和 `[flow.*.linker]`），
+选择走两个入口：
+
+```bash
+# 本次强制选择：缺工具时报错，不回落
+phprt plan php@8.5 --linker bfd
+phprt install greatsql@8.4 --linker mold
+
+# 覆盖 bundle 的具名偏好，回到系统默认
+phprt install php@8.5 --linker system
+```
+
+- `--linker` 是 Requirement：只尝试这一个值，不读 bundle 的 `linker_fallback`。
+- bundle 全局层可以写偏好和有序回退；`system` 表示不注入、不探测，只能显式写在链尾。
+
+  ```toml
+  [toolchain]
+  linker = "mold"
+  linker_fallback = ["bfd"]
+  ```
+
+- 缺工具时只在 `host_commands` 里提示；容器里先自动装包，装好后再解析一次。
+- 解析成具名 Linker 时，`inputs_digest()` 记录解析后的名字和用到的 Flow 声明；回退到
+  `bfd` 与直接选 `bfd` 的指纹相同。`system` / 未配置不产生额外指纹。
 
 `--php-path` 只对声明了这个输入的 FrankenPHP 生效：相对路径按 `--root` 解析，写进 state 时存绝对路径；路径含空格或 `~` 直接报错。`--php-path=` 不能用来清空必填输入。
 
@@ -1200,7 +1225,7 @@ artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
 `plan` 的输出是 `Sim`：
 
 ```text
-Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands, order: [Node] }
+Sim { root, tree, <段名>: {条目名: 配置}, toolchain, linker, tools, host_commands, order: [Node] }
 ```
 
 | 字段 | 说明 |
@@ -1209,9 +1234,24 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | `tree` | `.phprt/<产品>-<产品版本>` |
 | `sapi` / `modules`（按段名展开） | 本次段选择：条目名 → 配置名 → 值；没有这个段的产品不出现该字段 |
 | `toolchain` | 实际编译器档位；产品没有 `toolchain` 声明时为 `null` |
+| `linker` | 本次 Linker 的偏好链和解析结果，字段见下 |
 | `tools` | 本次用到的构建工具（host + built）以及解析失败项 |
 | `host_commands` | 宿主缺少的构建命令、安装命令，以及工具 recipe 写的一句话说明（`reasons`）；没有缺失项时为 `null` |
 | `order` | 拓扑序节点数组；需要构建的工具节点排在最前面 |
+
+`linker` 字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `strength` | `preference`（bundle 偏好，可回退）或 `requirement`（`--linker` 强制，不回退） |
+| `source` | `bundle` / `cli` / `implicit`（未配置按 `system`） |
+| `chain` | 候选链，如 `["mold", "bfd"]` |
+| `value` | 解析后的值 `system` / `bfd` / `mold`；全部不可用时为 `null` |
+| `used_fallback` | 是否用了首选之外的候选 |
+| `injected` | 是否向 Build Flow 注入参数；`system` 为 false |
+| `executable` | 探测到的可执行文件；`system` 和不可用时为空 |
+| `version` | 探测到的版本；同上 |
+| `platforms` | 该条目允许的平台；`system` 为空 |
 
 `Node` 字段：
 
@@ -1236,7 +1276,8 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 | `modules` | 组件提供的模块 |
 | `deps` | 组件选中的依赖集成：`[{name, features}]` |
 | `features` | 该组件 / 依赖实际启用的 feature（含历史累计） |
-| `configure` | 展开后的 configure 参数；产品节点末尾包含 `--configure` 追加的参数 |
+| `configure` | 展开后的 configure 参数；产品节点末尾包含 `--configure` 追加的参数和 Linker 变量 / flags |
+| `linker` | 本节点的 Linker 注入方式：`env:LDFLAGS` / `cmake-linker-type:MOLD` / `cmake-flags`；`system` 和工具节点不输出 |
 | `inputs` | 产品输入：输入名 → 绝对路径；只有产品节点有，其他节点为空 |
 | `steps` | standalone 组件的构建步骤 |
 | `make` | dep / product 的 make 步骤 |
@@ -1273,7 +1314,7 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, tools, host_commands
 
 ### 6.3 文本格式
 
-先打印头部、toolchain 段、tools 段、host commands 段和构建顺序，再逐节点输出：
+先打印头部、toolchain 段、linker 段、tools 段、host commands 段和构建顺序，再逐节点输出：
 
 ```text
 phprt plan
@@ -1286,6 +1327,14 @@ toolchain
   cxx       g++ 15.3.1 (>= 14)
   triple    x86_64-redhat-linux / x86_64
   cflags    -std=gnu17 -Wno-error=incompatible-pointer-types
+
+linker
+  strength  requirement
+  source    cli
+  chain     bfd
+  value     bfd
+  injected  yes
+  executable ld.bfd 2.45.1
 
 tools
   ar  (host)
@@ -1332,6 +1381,7 @@ provider 节点的槽名不变，构建目录和前缀用包名：
   unpack     .phprt/build/deps/src/zlib-ng-compat/2.3.3
   prefix     .phprt/opt/zlib-ng-compat-<build_id>
   line       2.3
+  linker     env:LDFLAGS
   configure  ./configure
   configure  --zlib-compat
   configure  --prefix=...
@@ -1350,7 +1400,7 @@ provider 节点的槽名不变，构建目录和前缀用包名：
 - product 的 `configure` 里每个 bundled 组件只出现正向参数或产品 recipe
   `bundled_disable` 的关闭参数其中一组，不会同时出现 `--without-x` 和 `--with-x`。
 - 有值才输出：`source`、`from`、`sha256`、`unpack`、`needs`、`tools`、`modules`、`deps`、
-  `features`、`outputs`、`ini`。
+  `features`、`outputs`、`ini`、`linker`（`system` 和工具节点不输出）。
 - `tools` 段在宿主工具名后不带版本时显示 `(host)`；built 工具显示 `(store) -> 前缀`；
   解析不出来的显示 `名字 (无法解析: 原因)`。同名工具只要有一处解析不出，汇总列表就
   只留“无法解析”那条（节点自己的 `tools` 行照旧）。`plan` 不因工具缺失失败。
@@ -2397,6 +2447,9 @@ gd 的图片依赖靠 pkg-config 定位：PHP 8.5 的 `ext/gd/config.m4` 用
   装包不一定能解决，拼进去反而会误导。
 - **不推导库依赖。** 缺 `pkg-config` 是命令问题；缺 `libpng` 是依赖库问题，走 dep 解析。
 - **只覆盖本次方案用到的命令。** `cmake` 只在选了用 cmake 的依赖时出现。
+- **Linker 的可执行文件也走这张报告。** 解析成具名 Linker、且整条候选链都不可用时，
+  把各候选的探测命令（`ld.bfd` / `mold`）并入缺命令；`system` 不探测、不出现。
+  计划模式只提示，安装模式报错（容器里先装包再解析一次）。
 
 ### 11.2 包名映射
 

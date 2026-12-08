@@ -1,6 +1,9 @@
 # Plan：引入 Toolchain 体系，第一阶段实现 Linker 配置
 
-状态：方案，未实现
+状态：已完成（2026-12-08，待补 commit）。仅作历史；现行行为见
+[manual/USER.md](../../manual/USER.md) §3.2、[manual/RECIPES.md](../../manual/RECIPES.md)、
+[design/TOOLS.md](../../design/TOOLS.md) §2 / §5、[design/CONTRACT.md](../../design/CONTRACT.md)
+§3 和 [design/DESIGN.md](../../design/DESIGN.md) 第 11 节。
 
 落地后按本文 §12 的清单同步 `manual/`、`design/` 和
 `docs/README.md`；文档与代码冲突时以代码实际行为为准。
@@ -533,8 +536,11 @@ bundle [toolchain] ─┐  Preference（linker + linker_fallback）
 
 - CMake 版本取该节点解析到的 `cmake` 工具（`tools::ResolvedTool` 里 `name == "cmake"`
   的 `version`）；取不到时不传版本，`usage()` 落到底部 `*` 规则。
-- 变量形式追加到该节点的 configure 参数列表（`flow::explain` 之前），和
-  `extra_configure` 同一层；flags 合并也在这一步完成，保证 `signature()` 能看到。
+- 变量形式在 `flow::explain` 之前追加到该节点的 configure 参数列表，和
+  `extra_configure` 同一层。
+- flags 合并必须在 `flow::explain` 之后做：recipe 自己写在 Flow `configure` 里的
+  `CMAKE_*_LINKER_FLAGS` 只有解释后才是参数，合并才能看到它们。合并后再
+  `dedupe_configure_args()`，保证 `signature()` 和 `plan` 看到同一份参数。
 
 ### 5.3 Script Flow 的消费边界
 

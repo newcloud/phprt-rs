@@ -4,7 +4,7 @@
 //! （下载、编译、收库、ini、产品校验、写入口）成功后最后一步原子写入，
 //! 内容是补丁号和写标记时的方案指纹。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -515,12 +515,27 @@ pub fn resolution_digest(product_version: &str, nodes: &[&Target]) -> String {
 ///
 /// 只序列化 recipe 数据（占位符不展开、不含宿主路径和编译器版本），所以换机器
 /// 不会误判。工具节点是可重建缓存，不参与；`desc` / `ignored` 不影响产物，清掉。
+#[cfg(test)]
 pub fn inputs_digest(
     nodes: &[&Target],
     sel: &Selection,
     build: &str,
     goruntime: crate::config::GoRuntime,
     gocache: crate::config::GoCache,
+) -> String {
+    inputs_digest_with_linker(nodes, sel, build, goruntime, gocache, None)
+}
+
+/// 同 `inputs_digest`，额外记录解析后的具名 Linker 和本次用到的 Flow 声明。
+///
+/// `system` / 未配置 / 不可用都不加任何行，指纹与改动前完全一致。
+pub fn inputs_digest_with_linker(
+    nodes: &[&Target],
+    sel: &Selection,
+    build: &str,
+    goruntime: crate::config::GoRuntime,
+    gocache: crate::config::GoCache,
+    linker: Option<&crate::linker::Resolved>,
 ) -> String {
     let mut canonical: BTreeMap<String, String> = BTreeMap::new();
     for node in nodes {
@@ -555,6 +570,20 @@ pub fn inputs_digest(
     if let Some(product) = nodes.iter().find(|node| node.kind == Kind::Product) {
         for arg in &product.extra_configure {
             text.push_str(&format!("configure={arg}\n"));
+        }
+    }
+    if let Some(crate::linker::Resolved::Named { name, flows, .. }) = linker {
+        text.push_str(&format!("linker={name}\n"));
+        let mut used: BTreeSet<crate::linker::FlowKind> = BTreeSet::new();
+        for node in nodes {
+            if let Some(kind) = crate::linker::flow_kind(node.kind, node.build.as_ref()) {
+                used.insert(kind);
+            }
+        }
+        for kind in used {
+            if let Some(spec) = flows.get(&kind) {
+                text.push_str(&format!("flow.{}={}\n", kind.as_str(), spec.canonical()));
+            }
         }
     }
     for (id, body) in canonical {
@@ -1117,6 +1146,80 @@ mod tests {
                 crate::config::GoCache::Local
             )
         );
+    }
+
+    #[test]
+    fn inputs_digest_records_the_resolved_linker_only() {
+        use crate::linker::{Candidate, FlowKind, FlowSpec, Resolved, Source, Strength};
+
+        let php = node("product", "php", "8.5.12", "aaa");
+        let digest = |linker: Option<&Resolved>| {
+            inputs_digest_with_linker(
+                &[&php],
+                &Selection::default(),
+                "host",
+                crate::config::GoRuntime::Auto,
+                crate::config::GoCache::Local,
+                linker,
+            )
+        };
+        let base = digest(None);
+        let named = |name: &str| Resolved::Named {
+            name: name.to_owned(),
+            entry: Default::default(),
+            executable: "x".to_owned(),
+            flows: BTreeMap::from([(
+                FlowKind::Autoconf,
+                FlowSpec {
+                    rules: vec![crate::linker::Rule {
+                        version: crate::linker::VersionReq::Any,
+                        method: crate::linker::Method::Env {
+                            name: "LDFLAGS".to_owned(),
+                            template: "-fuse-ld={linker}".to_owned(),
+                        },
+                    }],
+                },
+            )]),
+            request: crate::linker::Request {
+                strength: Strength::Requirement,
+                source: Source::Cli,
+                chain: vec![Candidate::Named(name.to_owned())],
+            },
+            used_fallback: false,
+        };
+        let bfd = named("bfd");
+        let first = digest(Some(&bfd));
+        assert_ne!(base, first);
+        // 回退到 bfd 和直接选 bfd 指纹相同：只记解析后的名字。
+        let fallback = match named("bfd") {
+            Resolved::Named {
+                name,
+                entry,
+                executable,
+                flows,
+                request,
+                ..
+            } => Resolved::Named {
+                name,
+                entry,
+                executable,
+                flows,
+                request,
+                used_fallback: true,
+            },
+            _ => unreachable!(),
+        };
+        assert_eq!(first, digest(Some(&fallback)));
+        assert_ne!(first, digest(Some(&named("mold"))));
+        // system / 未配置不产生额外的行。
+        let system = Resolved::System {
+            request: crate::linker::Request {
+                strength: Strength::Preference,
+                source: Source::Implicit,
+                chain: vec![Candidate::System],
+            },
+        };
+        assert_eq!(base, digest(Some(&system)));
     }
 
     #[test]

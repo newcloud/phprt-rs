@@ -9,6 +9,8 @@
 ```text
 recipes/
 ├── catalog.toml
+├── toolchain.toml
+├── images.toml
 ├── bundles/
 │   ├── defaults.toml
 │   ├── <产品>/defaults.toml
@@ -21,6 +23,8 @@ recipes/
 | 文件 | 格式 | 放什么 | 谁用它 |
 | --- | --- | --- | --- |
 | `recipes/catalog.toml` | TOML | 版本线 → 补丁数组；每个补丁写 `version`、`url`、`sha256` | 所有产品、组件、依赖和工具只从这里取补丁号与下载地址 |
+| `recipes/toolchain.toml` | TOML | `[linkers.*]` 声明具名 Linker、探测命令和平台；`[flow.*.linker]` 声明每种 Build Flow 怎么注入 | bundle `[toolchain]` / `--linker` 选中的 Linker 按这里接入构建 |
+| `recipes/images.toml` | TOML | 构建镜像家族和 `[package_maps.*]` 命令 → 包名 | 宿主缺命令提示、容器自动装包 |
 | `recipes/bundles/defaults.toml` | TOML | 跨产品共享的 `[deps]` / `[dep_features]` / `[target...]` | 所有产品可继承的依赖默认 |
 | `recipes/bundles/<产品>/defaults.toml` | TOML | 该产品所有系列共享的默认值 | 系列没有覆盖时提供默认值 |
 | `recipes/bundles/<产品>/<系列>.toml` | TOML | 这个系列的默认值：顶层组件版本线、`[deps]` 依赖线、域默认值、`[component_presets]`、`[default_components]` | 首次安装和没有显式选择时提供默认值 |
@@ -46,6 +50,10 @@ recipes/
 - 产品共享 profile 在 `recipes/products/<产品>/_profile.star`，只定义 `PROFILE`；
   系列 recipe 用 `profile = PROFILE`。构建期工具在 `recipes/tools/`，catalog 更新脚本
   在 `recipes/upstream/`。
+- Linker 的名字、探测命令和注入方式写在 `toolchain.toml`，不写进 Rust。新增一个
+  Linker 只加 `[linkers.<名字>]` 和对应的 `values`；新增一种 Flow 必须同时加
+  `[flow.<flow>.linker]`，否则选中具名 Linker 时会报错。`system` 是保留值，不写进
+  这个文件。
 
 依赖关系可以简单理解成：
 

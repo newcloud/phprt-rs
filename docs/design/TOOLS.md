@@ -12,7 +12,8 @@
   时，下面的「宿主」都指实例 rootfs，见 §4.6。
 - **Toolchain**：gcc / g++ 这类基础编译环境。产品声明版本档位，每档可以带兼容
   CFLAGS；Rust 只探测、选档、记录，不下载 gcc；执行环境由构建环境决定
-  （[BUILD-IMAGES.md](../manual/OCI.md)）。glibc / ld / binutils 不声明。
+  （[BUILD-IMAGES.md](../manual/OCI.md)）。glibc 不声明；Linker 由
+  `recipes/toolchain.toml` 能力表和 bundle `[toolchain]` / `--linker` 选择。
 
 两者都不新建一套平行的构建管线：Tool 复用现有 dep 节点的下载、解压、构建、日志、
 签名和跳过逻辑；Toolchain 只做环境探测和参数合并。
@@ -46,7 +47,8 @@ Toolchain 方面，现状是：
 - gcc / g++ / make / perl / m4 / pkg-config / patchelf 都写在产品 profile 的 `tools`
   里，只检查最低版本；
 - 编译器太新带来的兼容参数写在系列 recipe 的 `env.CFLAGS` 里，**无条件应用**；
-- 没有按编译器版本分档的机制；glibc / ld 只影响运行，不影响构建，不需要声明。
+- 没有按编译器版本分档的机制；glibc 只影响运行，不影响构建，不需要声明；
+  Linker 在 `recipes/toolchain.toml` 里按名字选择，不在产品 profile 里声明版本。
 
 当前 `recipes/products/php/7.4.star` 和 `8.0.star` 已经有：
 
@@ -73,8 +75,9 @@ env = {
 判定规则：
 
 - 只要它**会被构建命令执行**、且不是链接进产物的库，就是 Tool。
-- 只要它决定**编译器**，就是 Toolchain。glibc / ld / binutils 不声明：它们跟随
-  所选 gcc 所在的系统或镜像，不单独做版本判断。
+- 只要它决定**编译器**，就是 Toolchain。glibc 不声明；ld / binutils 也不在这里
+  声明——Linker 由 `recipes/toolchain.toml` 的能力表 + bundle `[toolchain]` /
+  `--linker` 选择，不声明版本。
 - 不要只凭名字判断：`cmake` 是 Tool，`libcmake` 若是库则仍是 dep；`autoconf` 是
   Tool，`m4` 也是 Tool，但 `libxml2` 不是。
 - Toolchain 默认不下沉到 dep / component。产品声明的 gcc 范围覆盖整次构建；
@@ -422,7 +425,8 @@ gcc / g++ 不是 Tool：它们是**宿主机提供的编译环境**，只做版�
 - 它们的作用范围是整次构建，不是单个节点；
 - 构建镜像时要按它们核对实例里的编译器。
 
-glibc / ld / binutils **不声明**：它们跟随 gcc 所在的系统或镜像，版本一致兼容；
+glibc 不声明；ld / binutils 也不在这里声明——Linker 由能力表
+`recipes/toolchain.toml` + bundle `[toolchain]` / `--linker` 选择，不声明版本；
 它们只影响编译出的程序能否在目标系统上运行，不影响能不能编。
 
 因此 Toolchain 现在的交付物是：
@@ -479,7 +483,9 @@ TARGET = product(
 
 规则：
 
-- 只有 `gcc` / `gxx` 两项；没有 `glibc` / `ld` / `binutils`。
+- 只有 `gcc` / `gxx` 两项；没有 `glibc` / `binutils`。Linker 由
+  `recipes/toolchain.toml` 和 bundle `[toolchain]` / `--linker` 选择，不写进
+  `toolchain(...)`。
 - `min` 包含；`max` 按写出的段数包含：`max = "13"` 允许 13.x、拒绝 14.0。
   具体比较语义和 `tool(max = ...)` 共用一份实现。
 - 不写 `max` 表示开放上界；GCC 15、16 都会落到这一档，直到 recipe 再加更细的档。

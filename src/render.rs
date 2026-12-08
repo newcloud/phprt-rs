@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::flow;
 use crate::layout;
+use crate::linker;
 use crate::recipe::{Kind, Registry, Selection, Strategy, Target, TargetSelection, TargetValue};
 use crate::state::ProjectState;
 
@@ -17,11 +18,64 @@ pub struct Sim {
     pub sections: BTreeMap<String, TargetSelection>,
     /// 实际使用的编译器档位；产品没有声明时为 null。
     pub toolchain: Option<ToolchainReport>,
+    /// 本次 Linker 的偏好链、解析结果和注入状态；始终存在。
+    pub linker: LinkerReport,
     /// 本次用到的构建工具（host + built）。
     pub tools: Vec<ToolReport>,
     /// 宿主缺少的构建命令和安装命令；没有缺失项时为 null。
     pub host_commands: Option<crate::host_commands::Report>,
     pub order: Vec<Node>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LinkerReport {
+    /// `preference` / `requirement`。
+    pub strength: String,
+    /// `bundle` / `cli` / `implicit`。
+    pub source: String,
+    /// 候选链，如 `["mold", "bfd"]`。
+    pub chain: Vec<String>,
+    /// 解析后的值；全部不可用时为 null。
+    pub value: Option<String>,
+    pub used_fallback: bool,
+    /// 是否向 Build Flow 注入参数。
+    pub injected: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub executable: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
+}
+
+impl LinkerReport {
+    fn from_resolved(resolved: &linker::Resolved, probe: Option<&linker::Probed>) -> Self {
+        let request = resolved.request();
+        let (value, platforms) = match resolved {
+            linker::Resolved::System { .. } => (Some("system".to_owned()), Vec::new()),
+            linker::Resolved::Named { name, entry, .. } => {
+                (Some(name.clone()), entry.platforms.clone())
+            }
+            linker::Resolved::Unavailable { .. } => (None, Vec::new()),
+        };
+        Self {
+            strength: request.strength.as_str().to_owned(),
+            source: request.source.as_str().to_owned(),
+            chain: request.chain_strings(),
+            value,
+            used_fallback: matches!(
+                resolved,
+                linker::Resolved::Named {
+                    used_fallback: true,
+                    ..
+                }
+            ),
+            injected: resolved.injected(),
+            executable: probe.map(|p| p.executable.clone()).unwrap_or_default(),
+            version: probe.map(|p| p.version.clone()).unwrap_or_default(),
+            platforms,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -96,6 +150,9 @@ pub struct Node {
     pub ini_dir: String,
     pub ini_lines: Vec<String>,
     pub source_path: String,
+    /// 该节点实际采用的 Linker 注入方式；`system` / 工具节点为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linker: Option<String>,
     /// 产品输入：输入名 -> 绝对路径；非产品节点为空。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, String>,
@@ -211,6 +268,12 @@ pub fn build(
             (Some(mode), Kind::Component) => Some(reg.product_mode(t, mode)?.strategy_kind()?),
             _ => None,
         };
+        let linker_usage = linker::target_usage(
+            &prepared.linker,
+            t.kind,
+            t.build.as_ref(),
+            linker::cmake_version(resolution.tools_of(&t.id())),
+        )?;
 
         let prefix = match t.kind {
             Kind::Dep => dep_prefixes
@@ -308,6 +371,11 @@ pub fn build(
                 .as_ref()
                 .ok_or_else(|| anyhow!("dep:{} 缺少 build", t.name))?;
             let mut plans = flow::explain_selected(flow, &t.dep_build_type, &extra, &ctx, reg)?;
+            if let Some(usage) = &linker_usage {
+                for variant in &mut plans {
+                    linker::apply_to_plan(usage, &mut variant.plan)?;
+                }
+            }
             if plans.len() == 1 {
                 let plan = plans.remove(0).plan;
                 configure = plan.configure_list();
@@ -358,6 +426,9 @@ pub fn build(
                 .as_ref()
                 .ok_or_else(|| anyhow!("product:{} 缺少 build", t.name))?;
             let mut plan = flow::explain(flow, &extra, &product_ctx, reg)?;
+            if let Some(usage) = &linker_usage {
+                linker::apply_to_plan(usage, &mut plan)?;
+            }
             plan.dedupe_configure_args();
             configure = plan.configure_list();
             make = plan.make_lines();
@@ -508,6 +579,7 @@ pub fn build(
             ini_dir,
             ini_lines,
             source_path: t.source_path.clone(),
+            linker: linker_usage.as_ref().map(|usage| usage.label()),
             inputs: if t.kind == Kind::Product {
                 t.inputs.clone()
             } else {
@@ -613,6 +685,7 @@ pub fn build(
         tree,
         sections: product.selected_sections.clone(),
         toolchain,
+        linker: LinkerReport::from_resolved(&prepared.linker, prepared.probe.as_ref()),
         tools: reports,
         host_commands: prepared.host.clone(),
         order: nodes,
@@ -946,6 +1019,32 @@ pub fn to_text(sim: &Sim) -> String {
         }
     }
 
+    out.push_str("\nlinker\n");
+    let report = &sim.linker;
+    out.push_str(&format!("  strength  {}\n", report.strength));
+    out.push_str(&format!("  source    {}\n", report.source));
+    out.push_str(&format!("  chain     {}\n", report.chain.join(" -> ")));
+    out.push_str(&format!(
+        "  value     {}\n",
+        report.value.as_deref().unwrap_or("不可用")
+    ));
+    out.push_str(&format!(
+        "  injected  {}\n",
+        if report.injected { "yes" } else { "no" }
+    ));
+    if report.used_fallback {
+        out.push_str("  fallback  用了首选之外的候选\n");
+    }
+    if !report.executable.is_empty() {
+        out.push_str(&format!(
+            "  executable {} {}\n",
+            report.executable, report.version
+        ));
+    }
+    if !report.platforms.is_empty() {
+        out.push_str(&format!("  platforms {}\n", report.platforms.join(", ")));
+    }
+
     out.push_str("\ntools\n");
     if sim.tools.is_empty() {
         out.push_str("  (none)\n");
@@ -1055,6 +1154,9 @@ pub fn to_text(sim: &Sim) -> String {
         }
         if n.separate_builds {
             out.push_str("  separate   两遍构建\n");
+        }
+        if let Some(linker) = &n.linker {
+            out.push_str(&format!("  linker     {linker}\n"));
         }
         if !n.needs.is_empty() {
             out.push_str(&format!("  needs      {}\n", n.needs.join(", ")));

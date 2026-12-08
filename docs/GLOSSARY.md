@@ -35,6 +35,20 @@ tarball 里），`dep:openssl` 是要单独下载编译的库。命令里靠前�
 `.a` 的派生前缀；`--static` 链接时用它，条目本身不重编。详见
 [design/DEP-STORE.md](design/DEP-STORE.md)。
 
+## 1.1 Toolchain 与 Linker
+
+| 词 | 意思 |
+| --- | --- |
+| recipe `toolchain(...)` | 产品系列 recipe 里的编译器版本档位（gcc / gxx 及每档 flags），只探测、选档、合并参数 |
+| 能力表 | `recipes/toolchain.toml` 的 `[linkers.*]`：有哪些具名 Linker、探测哪个可执行文件、允许哪些平台 |
+| 接入声明 | 同一个文件的 `[flow.<flow>.linker]`：每种 Build Flow 用哪个 method 注入，参数是什么 |
+| 偏好（Preference） | bundle 全局 `[toolchain]` 的 `linker` / `linker_fallback`；按链取第一个可用项，缺首选不算错误 |
+| 强制（Requirement） | `--linker <名字>`；只尝试这一个值，缺工具报错，不回落 |
+| `system` | 保留值：不注入、不探测、不装包，跟随编译器 / 发行版默认；不写进能力表 |
+
+Linker 的名字和驱动值（`bfd` / `mold`）是两件事：探测命令写在能力表，Rust 不出现
+Linker 名和 `-fuse-ld=` 字面量。
+
 ## 2. 版本三件套
 
 | 词 | 意思 | 谁管 |

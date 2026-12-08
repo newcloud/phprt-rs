@@ -46,6 +46,10 @@ pub struct Bundle {
     pub global_dep_features: BTreeMap<String, FeatureSet>,
     /// 全局层依赖库默认构建方式：`shared`（默认）或 `static`。
     pub dep_build_type: String,
+    /// 全局层的 Linker 偏好；None 表示不表达偏好，按 `system` 处理。
+    pub linker: Option<String>,
+    /// 全局层的 Linker 回退链；第一项是第一备选。
+    pub linker_fallback: Vec<String>,
     /// 产品默认层 Feature：依赖槽 -> Feature 集合。
     pub product_dep_features: BTreeMap<String, FeatureSet>,
     /// 系列层 Feature：依赖槽 -> Feature 集合。
@@ -91,6 +95,10 @@ pub struct GlobalBundle {
     pub dep_features: BTreeMap<String, Vec<String>>,
     /// 依赖库默认构建方式：`shared`（默认）或 `static`。
     pub dep_build_type: String,
+    /// Linker 偏好；只在全局层允许。
+    pub linker: Option<String>,
+    /// Linker 回退链；只在全局层允许。
+    pub linker_fallback: Vec<String>,
     pub target: Vec<TargetTable>,
 }
 
@@ -324,6 +332,8 @@ struct ParsedLayer {
     deps: BTreeMap<String, String>,
     dep_features: BTreeMap<String, Vec<String>>,
     dep_build_type: String,
+    linker: Option<String>,
+    linker_fallback: Vec<String>,
     component_presets: BTreeMap<String, ComponentDefault>,
     default_components: BTreeMap<String, ComponentDefault>,
     domain: BTreeMap<String, toml::Value>,
@@ -337,6 +347,8 @@ impl ParsedLayer {
             deps: self.deps,
             dep_features: self.dep_features,
             dep_build_type: self.dep_build_type,
+            linker: self.linker,
+            linker_fallback: self.linker_fallback,
             target: self.target,
         }
     }
@@ -397,11 +409,15 @@ fn parse_layer(
                 out.dep_features = parse_dep_features(value, path, "[dep_features]")?;
             } else if key == "dep_build_type" {
                 out.dep_build_type = parse_build_type(value, path)?;
+            } else if key == "toolchain" {
+                let (linker, fallback) = parse_toolchain(value, path)?;
+                out.linker = linker;
+                out.linker_fallback = fallback;
             } else if key == "target" {
                 out.target = parse_target(value, path, ctx, layer, None)?;
             } else {
                 bail!(
-                    "{} 的 {key} 不是全局 Bundle 允许的字段（允许：dep_build_type、[deps]、[dep_features]、[target...]）",
+                    "{} 的 {key} 不是全局 Bundle 允许的字段（允许：dep_build_type、[toolchain]、[deps]、[dep_features]、[target...]）",
                     path.display()
                 );
             }
@@ -414,6 +430,13 @@ fn parse_layer(
         if key == "dep_build_type" {
             bail!(
                 "{} 的 dep_build_type 只写在全局 Bundle recipes/bundles/defaults.toml，\
+                 不放在产品 / 系列层",
+                path.display()
+            );
+        }
+        if key == "toolchain" {
+            bail!(
+                "{} 的 [toolchain] 只写在全局 Bundle recipes/bundles/defaults.toml，\
                  不放在产品 / 系列层",
                 path.display()
             );
@@ -507,6 +530,89 @@ fn parse_build_type(value: toml::Value, path: &Path) -> Result<String> {
             path.display()
         ),
     }
+}
+
+/// 全局层的 `[toolchain]`：Linker 偏好和有序回退。
+fn parse_toolchain(value: toml::Value, path: &Path) -> Result<(Option<String>, Vec<String>)> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{} 的 [toolchain] 必须是表", path.display()))?;
+    let mut linker: Option<String> = None;
+    let mut fallback: Vec<String> = Vec::new();
+    for (key, value) in table {
+        match key.as_str() {
+            "linker" => {
+                let text = value.as_str().ok_or_else(|| {
+                    anyhow!("{} 的 toolchain.linker 必须是字符串", path.display())
+                })?;
+                if text.is_empty() {
+                    bail!(
+                        "{} 的 toolchain.linker 不能为空；要跟随系统默认写 system",
+                        path.display()
+                    );
+                }
+                linker = Some(text.to_owned());
+            }
+            "linker_fallback" => {
+                let list = value.as_array().ok_or_else(|| {
+                    anyhow!("{} 的 toolchain.linker_fallback 必须是数组", path.display())
+                })?;
+                for item in list {
+                    let text = item.as_str().ok_or_else(|| {
+                        anyhow!(
+                            "{} 的 toolchain.linker_fallback 里必须是字符串",
+                            path.display()
+                        )
+                    })?;
+                    if text.is_empty() {
+                        bail!("{} 的 toolchain.linker_fallback 里有空值", path.display());
+                    }
+                    if fallback.iter().any(|other| other == text) {
+                        bail!(
+                            "{} 的 toolchain.linker_fallback 重复指定了 {text}",
+                            path.display()
+                        );
+                    }
+                    fallback.push(text.to_owned());
+                }
+            }
+            other => bail!(
+                "{} 的 toolchain.{other} 不是允许的字段（允许：linker、linker_fallback）",
+                path.display()
+            ),
+        }
+    }
+
+    if fallback.is_empty() {
+        return Ok((linker, fallback));
+    }
+    let Some(first) = &linker else {
+        bail!(
+            "{} 写了 toolchain.linker_fallback，但没有 toolchain.linker",
+            path.display()
+        );
+    };
+    if first == "system" {
+        bail!(
+            "{} 的 toolchain.linker=system 时不允许写 linker_fallback",
+            path.display()
+        );
+    }
+    if fallback.iter().any(|item| item == first) {
+        bail!(
+            "{} 的 toolchain.linker_fallback 重复了首选 {first}",
+            path.display()
+        );
+    }
+    for (index, item) in fallback.iter().enumerate() {
+        if item == "system" && index + 1 != fallback.len() {
+            bail!(
+                "{} 的 toolchain.linker_fallback 里 system 只能放在最后一项",
+                path.display()
+            );
+        }
+    }
+    Ok((linker, fallback))
 }
 
 fn parse_dep_features(
@@ -903,6 +1009,8 @@ struct Merged {
     product_dep_features: BTreeMap<String, FeatureSet>,
     series_dep_features: BTreeMap<String, FeatureSet>,
     dep_build_type: String,
+    linker: Option<String>,
+    linker_fallback: Vec<String>,
     sources: BTreeMap<String, Sourced>,
 }
 
@@ -942,6 +1050,14 @@ impl Merged {
         if !layer.dep_build_type.is_empty() {
             self.dep_build_type = layer.dep_build_type.clone();
             self.mark("dep_build_type", BundleLayer::Global, file);
+        }
+        if let Some(linker) = &layer.linker {
+            self.linker = Some(linker.clone());
+            self.mark("toolchain.linker", BundleLayer::Global, file);
+        }
+        if !layer.linker_fallback.is_empty() {
+            self.linker_fallback = layer.linker_fallback.clone();
+            self.mark("toolchain.linker_fallback", BundleLayer::Global, file);
         }
         for (slot, line) in &layer.deps {
             self.set_dep(slot, line, BundleLayer::Global, file);
@@ -1105,6 +1221,8 @@ impl Merged {
             product_dep_features: self.product_dep_features,
             series_dep_features: self.series_dep_features,
             dep_build_type: self.dep_build_type,
+            linker: self.linker,
+            linker_fallback: self.linker_fallback,
             sources: self.sources,
         })
     }
@@ -2317,5 +2435,91 @@ gd = { ref = "component_presets.gd" }
             .unwrap_err()
             .to_string();
         assert!(err.contains("dep_build_type"), "{err}");
+    }
+
+    #[test]
+    fn global_toolchain_linker_and_fallback_are_parsed() {
+        let path = dir().join("bundles/defaults.toml");
+        let ctx = ctx();
+
+        let raw: toml::Table = toml::from_str(
+            "[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"bfd\", \"system\"]\n",
+        )
+        .unwrap();
+        let layer = parse_layer(&path, raw, BundleLayer::Global, &ctx, None).unwrap();
+        let global = layer.into_global(&path);
+        assert_eq!(global.linker.as_deref(), Some("mold"));
+        assert_eq!(global.linker_fallback, ["bfd", "system"]);
+
+        let raw: toml::Table = toml::from_str("[toolchain]\nlinker = \"system\"\n").unwrap();
+        let layer = parse_layer(&path, raw, BundleLayer::Global, &ctx, None).unwrap();
+        let global = layer.into_global(&path);
+        assert_eq!(global.linker.as_deref(), Some("system"));
+        assert!(global.linker_fallback.is_empty());
+    }
+
+    #[test]
+    fn global_toolchain_rejects_bad_values() {
+        let path = dir().join("bundles/defaults.toml");
+        let ctx = ctx();
+        let err = |body: &str| {
+            let raw: toml::Table = toml::from_str(body).unwrap();
+            parse_layer(&path, raw, BundleLayer::Global, &ctx, None)
+                .unwrap_err()
+                .to_string()
+        };
+
+        assert!(err("[toolchain]\nlinker = \"\"\n").contains("不能为空"));
+        assert!(
+            err("[toolchain]\nlinker_fallback = [\"bfd\"]\n").contains("没有 toolchain.linker")
+        );
+        assert!(
+            err("[toolchain]\nlinker = \"system\"\nlinker_fallback = [\"bfd\"]\n")
+                .contains("不允许")
+        );
+        assert!(
+            err("[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"mold\"]\n")
+                .contains("重复了首选")
+        );
+        assert!(
+            err("[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"bfd\", \"bfd\"]\n")
+                .contains("重复指定")
+        );
+        assert!(
+            err("[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"system\", \"bfd\"]\n")
+                .contains("最后一项")
+        );
+
+        // 产品层不允许：Linker 是构建环境属性，不是产品属性。
+        let raw: toml::Table =
+            toml::from_str("product = \"php\"\n[toolchain]\nlinker = \"mold\"\n").unwrap();
+        let err = parse_layer(&path, raw, BundleLayer::Series, &ctx, Some("php"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("[toolchain]"), "{err}");
+    }
+
+    #[test]
+    fn toolchain_merges_into_effective_bundle() {
+        let root = std::env::temp_dir().join(format!("phprt-bundle-linker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("bundles/php")).unwrap();
+        std::fs::write(
+            root.join("bundles/defaults.toml"),
+            "[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"bfd\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("bundles/php/8.5.toml"), "product = \"php\"\n").unwrap();
+
+        let ctx = ctx();
+        let bundle = BundleLayers::load(&root, "php", "8.5", &[], &ctx)
+            .unwrap()
+            .effective(&ctx)
+            .unwrap();
+        assert_eq!(bundle.linker.as_deref(), Some("mold"));
+        assert_eq!(bundle.linker_fallback, ["bfd"]);
+        assert!(bundle.sources.contains_key("toolchain.linker"));
+        assert!(bundle.sources.contains_key("toolchain.linker_fallback"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -11,6 +11,7 @@ mod flow;
 mod host_commands;
 mod image_family;
 mod layout;
+mod linker;
 mod lock;
 mod manage;
 mod marker;
@@ -125,6 +126,9 @@ enum Cmd {
         /// 把已有组件和依赖锁到 state 记录的实际补丁
         #[arg(long)]
         lock: bool,
+        /// Linker：system 或 recipes/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
+        #[arg(long, value_name = "NAME")]
+        linker: Option<String>,
         /// 用哪个构建镜像预览（digest / digest 前缀 / 别名 / 镜像引用），不写 state
         #[arg(long, value_name = "IMAGE")]
         image: Option<String>,
@@ -176,6 +180,9 @@ enum Cmd {
         /// 把已有组件和依赖锁到 state 记录的实际补丁
         #[arg(long)]
         lock: bool,
+        /// Linker：system 或 recipes/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
+        #[arg(long, value_name = "NAME")]
+        linker: Option<String>,
         /// 用哪个构建镜像（digest / digest 前缀 / 别名 / 镜像引用）；本地没有时自动拉取，之后沿用
         #[arg(long, value_name = "IMAGE")]
         image: Option<String>,
@@ -206,6 +213,9 @@ enum Cmd {
         /// 本次不备份 PHP 扩展的 ini
         #[arg(long = "no-backup-php-ext-ini")]
         no_backup_php_ext_ini: bool,
+        /// Linker：system 或 recipes/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
+        #[arg(long, value_name = "NAME")]
+        linker: Option<String>,
         /// 用哪个构建镜像（digest / digest 前缀 / 别名 / 镜像引用）；本地没有时自动拉取，之后沿用
         #[arg(long, value_name = "IMAGE")]
         image: Option<String>,
@@ -243,6 +253,9 @@ enum Cmd {
         /// 把已有组件和依赖锁到 state 记录的实际补丁
         #[arg(long)]
         lock: bool,
+        /// Linker：system 或 recipes/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
+        #[arg(long, value_name = "NAME")]
+        linker: Option<String>,
         /// 用哪个构建镜像（digest / digest 前缀 / 别名 / 镜像引用）；本地没有时自动拉取，之后沿用
         #[arg(long, value_name = "IMAGE")]
         image: Option<String>,
@@ -656,6 +669,8 @@ fn run_body(
     // 最终执行环境的唯一平台上下文：Bundle 平台条件、Recipe 平台能力、
     // 默认组件初始化都用这一份（原生读宿主发行版，OCI 容器内读容器发行版）。
     let platform = PlatformContext::current()?;
+    // 能力表每次都加载并校验，即使这次选 system：文件坏了是 recipes 的 bug。
+    let linker_table = linker::Table::load(&recipes.join("toolchain.toml"))?;
     let parallel = effective_parallel(cli.parallel, config)?;
     // 构建子进程要注入的 GOPROXY；disable 时为 None。
     let goproxy = config.goproxy()?;
@@ -695,6 +710,14 @@ fn run_body(
     };
 
     let mut scheme_list: Option<String> = None;
+    // 命令行显式给了 Linker 就是 Requirement；没有时按 bundle 偏好走。
+    let cli_linker = match &cli.cmd {
+        Cmd::Plan { linker, .. }
+        | Cmd::Install { linker, .. }
+        | Cmd::Update { linker, .. }
+        | Cmd::Add { linker, .. } => linker.clone(),
+        _ => None,
+    };
     let (target_spec, components, domain_args, download, goal, json) = match &cli.cmd {
         Cmd::List { target, .. } => (
             target.clone().unwrap_or_default(),
@@ -900,6 +923,12 @@ fn run_body(
     let layers = BundleLayers::load(recipes, &product_name, &series, &metas, &platform)?;
     let bundle = layers.effective(&platform)?;
     bundle.check_product(&product_name)?;
+    let linker_request = linker::request(
+        &linker_table,
+        cli_linker.as_deref(),
+        bundle.linker.as_deref(),
+        &bundle.linker_fallback,
+    )?;
     // 静态意向：命令行 > 全局 dep_build_type > state 记录的上次意向。
     // state 参与是为了 add / remove 等增量命令不把上次的静态构建悄悄翻回动态。
     let static_intent =
@@ -1409,6 +1438,9 @@ fn run_body(
                 goal.as_deref(),
             )?;
             let order = plan::resolve(&reg, &root, &sel, &features, &dep_defaults)?;
+            let resolved = resolve_linker(&linker_table, &linker_request, &reg, false)?;
+            linker::check_flows(&resolved, &order)?;
+            let probe = resolved.probe();
             let prepared = prepare_order(
                 &reg,
                 &sel,
@@ -1420,6 +1452,8 @@ fn run_body(
                 false,
                 false,
                 goruntime,
+                resolved,
+                probe,
             )?;
             let sim = render::build(
                 &reg,
@@ -1459,6 +1493,10 @@ fn run_body(
             if static_intent {
                 scheme.command.push_str(" --static");
             }
+            // 命令行显式给了 Linker 才写进重建命令；bundle 偏好每次都重新读。
+            if let Some(value) = cli_linker.as_deref() {
+                scheme.command.push_str(&format!(" --linker={value}"));
+            }
 
             // 现场判定放在下载之前：拒绝或判定无需安装时不碰网络、不写文件。
             // `--downloads` 只取源码，不算安装，所以不判定。
@@ -1476,13 +1514,22 @@ fn run_body(
             };
             let command = command_prefix(cli);
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
+            let resolved = resolve_linker(
+                &linker_table,
+                &linker_request,
+                &reg,
+                buildenv::in_container() && !download.offline && !download.downloads,
+            )?;
+            linker::check_flows(&resolved, &order)?;
+            let probe = resolved.probe();
             let resolution = marker::resolution_digest(&version, &order);
-            let inputs = marker::inputs_digest(
+            let inputs = marker::inputs_digest_with_linker(
                 &order,
                 &sel,
                 &buildenv::signature_key(&project),
                 goruntime,
                 gocache,
+                Some(&resolved),
             );
             let prepared = prepare_order(
                 &reg,
@@ -1495,6 +1542,8 @@ fn run_body(
                 !download.downloads,
                 buildenv::in_container() && !download.offline && !download.downloads,
                 goruntime,
+                resolved,
+                probe,
             )?;
 
             let sapi_scheme = sections::scheme_args("sapi", &selected_sapi);
@@ -1572,6 +1621,7 @@ fn run_body(
                 scheme: &scheme,
                 tools: &prepared.tools,
                 toolchain: prepared.toolchain.resolved.as_ref(),
+                linker: Some(&prepared.linker),
                 backup,
                 build: &build_key,
                 goproxy: goproxy.as_deref(),
@@ -1896,6 +1946,14 @@ fn run_body(
                 return Ok(RunOutcome::Done);
             }
 
+            let resolved = resolve_linker(
+                &linker_table,
+                &linker_request,
+                &reg,
+                buildenv::in_container() && !download.offline && !download.downloads,
+            )?;
+            linker::check_flows(&resolved, &order)?;
+            let probe = resolved.probe();
             let prepared = prepare_order(
                 &reg,
                 &sel,
@@ -1907,6 +1965,8 @@ fn run_body(
                 !download.downloads,
                 buildenv::in_container() && !download.offline && !download.downloads,
                 goruntime,
+                resolved,
+                probe,
             )?;
             let build_features =
                 plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
@@ -1919,6 +1979,7 @@ fn run_body(
                 scheme: &scheme,
                 tools: &prepared.tools,
                 toolchain: prepared.toolchain.resolved.as_ref(),
+                linker: Some(&prepared.linker),
                 backup,
                 build: &build_key,
                 goproxy: goproxy.as_deref(),
@@ -2069,6 +2130,15 @@ fn run_body(
                 _ => println!("这个版本没有装完，只更新方案"),
             }
 
+            let resolved = resolve_linker(
+                &linker_table,
+                &linker_request,
+                &reg,
+                rebuilt && buildenv::in_container() && !download.offline && !download.downloads,
+            )?;
+            linker::check_flows(&resolved, &order)?;
+            let probe = resolved.probe();
+
             if rebuilt {
                 let prepared = prepare_order(
                     &reg,
@@ -2081,6 +2151,8 @@ fn run_body(
                     !download.downloads,
                     buildenv::in_container() && !download.offline && !download.downloads,
                     goruntime,
+                    resolved.clone(),
+                    probe.clone(),
                 )?;
                 let build_features =
                     plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
@@ -2093,6 +2165,7 @@ fn run_body(
                     scheme: &scheme,
                     tools: &prepared.tools,
                     toolchain: prepared.toolchain.resolved.as_ref(),
+                    linker: Some(&prepared.linker),
                     backup,
                     build: &build_key,
                     goproxy: goproxy.as_deref(),
@@ -2167,12 +2240,13 @@ fn run_body(
                 record.components.retain(|item| item.name != name);
                 record.scheme = scheme.digest.clone();
                 record.resolution = marker::resolution_digest(&version, &order);
-                record.inputs = marker::inputs_digest(
+                record.inputs = marker::inputs_digest_with_linker(
                     &order,
                     &sel,
                     &buildenv::signature_key(&project),
                     goruntime,
                     gocache,
+                    Some(&resolved),
                 );
                 record.scheme_cmd = scheme.command.clone();
                 marker::write(&cli.root, &product_name, &tree_version, &record)?;
@@ -2184,11 +2258,41 @@ fn run_body(
     Ok(RunOutcome::Done)
 }
 
+/// 解析 Linker；容器里整条链都不可用时先装包，再按 §3.2 重新解析一次。
+fn resolve_linker(
+    table: &linker::Table,
+    request: &linker::Request,
+    reg: &Registry,
+    auto_install: bool,
+) -> Result<linker::Resolved> {
+    let mut auto = auto_install;
+    loop {
+        let resolved =
+            linker::resolve(table, request, std::env::consts::OS, &crate::tools::on_path);
+        if !auto {
+            return Ok(resolved);
+        }
+        let linker::Resolved::Unavailable { tried, .. } = &resolved else {
+            return Ok(resolved);
+        };
+        let (missing, reasons) = linker::missing(tried);
+        let Some(report) = reg.host.report(&[], &missing, reasons, Vec::new()) else {
+            return Ok(resolved);
+        };
+        buildenv::install_missing(&report)?;
+        auto = false;
+    }
+}
+
 /// 一次解析的产物：构建顺序、工具、编译器检查、宿主命令提示。
 pub struct Prepared<'a> {
     pub order: Vec<&'a Target>,
     pub tools: tools::Resolution,
     pub toolchain: toolchain::Checked,
+    /// 本次解析出的 Linker；始终有值，`system` 也不注入。
+    pub linker: linker::Resolved,
+    /// 探测到的 Linker 可执行文件和版本；只用于 plan 展示。
+    pub probe: Option<linker::Probed>,
     pub host: Option<host_commands::Report>,
 }
 
@@ -2208,6 +2312,8 @@ fn prepare_order<'a>(
     strict: bool,
     auto_install: bool,
     goruntime: config::GoRuntime,
+    linker: linker::Resolved,
+    probe: Option<linker::Probed>,
 ) -> Result<Prepared<'a>> {
     let product = reg.product_any()?;
     let locked = if lock {
@@ -2262,13 +2368,31 @@ fn prepare_order<'a>(
         }
     }
     let mut seen = BTreeSet::new();
-    let blocked: Vec<String> = resolution
+    let mut blocked: Vec<String> = resolution
         .unresolved
         .iter()
         .filter(|item| !item.kind.is_missing_command())
         .map(|item| item.reason.clone())
         .filter(|reason| seen.insert(reason.clone()))
         .collect();
+    // Linker 的可执行文件并入同一张缺命令报告；system 不探测、不出现。
+    if check_host && let linker::Resolved::Unavailable { tried, .. } = &linker {
+        let (names, notes) = linker::missing(tried);
+        for name in names {
+            if !missing.contains(&name) {
+                missing.push(name);
+            }
+        }
+        for (name, note) in notes {
+            reasons.entry(name).or_insert(note);
+        }
+        for item in tried {
+            let reason = item.reason();
+            if seen.insert(reason.clone()) {
+                blocked.push(reason);
+            }
+        }
+    }
     let host = if check_host {
         reg.host.report(
             &toolchain.missing,
@@ -2286,6 +2410,7 @@ fn prepare_order<'a>(
                 buildenv::install_missing(report)?;
                 return prepare_order(
                     reg, sel, order, root, project, lock, check_host, strict, false, goruntime,
+                    linker, probe,
                 );
             }
             bail!("{}", report.error_message());
@@ -2299,6 +2424,8 @@ fn prepare_order<'a>(
         order: full,
         tools: resolution,
         toolchain,
+        linker,
+        probe,
         host,
     })
 }

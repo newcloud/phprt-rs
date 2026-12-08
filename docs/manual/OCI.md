@@ -289,6 +289,11 @@ catalog、下载、解压、编译仍然复用同一套代码。`PHPRT_IN_CONTAI
 apt 镜像会先执行 `apt-get update`，并按 [§9](#9-镜像家族与-apt-沙箱) 的家族设置在
 实例里关掉 apt 的降权沙箱。装完仍然缺就报错，不循环安装。
 
+Linker 的缺命令也走这份列表：`ld.bfd` / `mold` 在 `recipes/images.toml` 的
+`[package_maps.*]` 里有映射。解析先看整条候选链是否已有可用项，都不可用才装包；
+所以容器里 mold 缺失、bfd 存在时，bundle 偏好 `mold` + 回退 `bfd` 会直接用 bfd，
+不会为了首选去装 mold。
+
 `--offline` 时不执行这一步，缺什么直接报错。
 
 ## 7. 签名与 scheme 导出

@@ -26,6 +26,8 @@ pub struct Options<'a> {
     pub tools: &'a crate::tools::Resolution,
     /// 选中的编译器档位；产品没有 toolchain 声明时为 None。
     pub toolchain: Option<&'a crate::toolchain::Resolved>,
+    /// 本次解析出的 Linker；None 表示不注入（测试或未解析）。
+    pub linker: Option<&'a crate::linker::Resolved>,
     /// 是否按产品规则备份被改写的登记文件。
     pub backup: bool,
     /// 构建环境：host 或 oci:<digest>。进签名，换环境必须重编。
@@ -395,6 +397,20 @@ pub fn run(
             append_env(&mut env, "CFLAGS", &selected.cflags);
             append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
         }
+        let linker_usage = match opts.linker {
+            Some(resolved) => crate::linker::target_usage(
+                resolved,
+                target.kind,
+                target.build.as_ref(),
+                crate::linker::cmake_version(opts.tools.tools_of(&target.id())),
+            )?,
+            None => None,
+        };
+        if target.kind != Kind::Tool
+            && let Some(usage) = &linker_usage
+        {
+            crate::linker::append_env(&mut env, usage)?;
+        }
 
         let (mut commands, clean, artifacts) = match target.kind {
             Kind::Product => {
@@ -404,6 +420,9 @@ pub fn run(
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("product:{} 缺少 build", target.name))?;
                 let mut plan = crate::flow::explain(flow, &extra, &node_ctx, reg)?;
+                if let Some(usage) = &linker_usage {
+                    crate::linker::apply_to_plan(usage, &mut plan)?;
+                }
                 plan.dedupe_configure_args();
                 let (flowed, clean) = flow_commands(plan);
                 let mut commands = folded_prepare_commands(
@@ -491,6 +510,17 @@ pub fn run(
         // 签名只用工具生成的确定性环境；宿主的 PATH / CFLAGS 和并行度在这里才接上，
         // 换 shell、上 CI、机器核数不同都不会让整棵树重编。sccache 同理：
         // 只改执行用的 CC / CXX 或 cmake launcher，签名里仍然是真实编译器名。
+        // 宿主 LDFLAGS 可能带 -fuse-ld=，和 Linker 注入冲突时必须在执行前报错。
+        if target.kind != Kind::Tool
+            && let Some(usage) = &linker_usage
+            && crate::linker::host_conflicts(host.ldflags(), usage)
+        {
+            bail!(
+                "宿主 LDFLAGS 里已经有 {}，和 linker 注入冲突；\
+                 去掉宿主里的链接器参数，或改用 linker=system",
+                usage.label()
+            );
+        }
         add_host_env(&mut env, &host, parallel);
         if let Some(sccache) = &sccache {
             // CMake 里 CC="sccache gcc" 会被当成"编译器是 sccache、gcc 是第一个参数"，
@@ -590,7 +620,14 @@ pub fn run(
         version: product.version.clone(),
         scheme: opts.scheme.digest.clone(),
         resolution: marker::resolution_digest(&product.version, order),
-        inputs: marker::inputs_digest(order, sel, opts.build, opts.goruntime, opts.gocache),
+        inputs: marker::inputs_digest_with_linker(
+            order,
+            sel,
+            opts.build,
+            opts.goruntime,
+            opts.gocache,
+            opts.linker,
+        ),
         scheme_cmd: opts.scheme.command.clone(),
         toolchain: opts
             .toolchain
@@ -736,9 +773,21 @@ pub fn plan(
                 }
                 // 静态依赖可能被链进产品产出的共享库，静态库必须按 PIC 编译。
                 add_static_pic(&mut env, &target.dep_build_type);
+                let linker_usage = match opts.linker {
+                    Some(resolved) => crate::linker::target_usage(
+                        resolved,
+                        target.kind,
+                        target.build.as_ref(),
+                        crate::linker::cmake_version(opts.tools.tools_of(&target.id())),
+                    )?,
+                    None => None,
+                };
+                if let Some(usage) = &linker_usage {
+                    crate::linker::append_env(&mut env, usage)?;
+                }
 
                 let (provisional_commands, _) =
-                    dep_build_commands(reg, target, features, &node_ctx)?;
+                    dep_build_commands(reg, target, features, &node_ctx, linker_usage.as_ref())?;
                 let artifacts = artifacts_expanded(&target.dep_artifacts(), target);
                 let provisional_artifacts: Vec<PathBuf> =
                     artifacts.iter().map(|item| prefix.join(item)).collect();
@@ -791,8 +840,13 @@ pub fn plan(
                         &ctx_deps(&dep_builds, None),
                         &paths.opt,
                     );
-                    let (commands, mut clean) =
-                        dep_build_commands(reg, target, features, &real_ctx)?;
+                    let (commands, mut clean) = dep_build_commands(
+                        reg,
+                        target,
+                        features,
+                        &real_ctx,
+                        linker_usage.as_ref(),
+                    )?;
                     // 前缀按内容寻址，只承载这一种构建；清掉它只是清本次的半成品。
                     clean.push(Cmd::Shell(format!(
                         "rm -rf {}",
@@ -1559,14 +1613,20 @@ fn dep_build_commands(
     target: &Target,
     features: &BTreeMap<String, Vec<String>>,
     ctx: &Ctx<'_>,
+    usage: Option<&crate::linker::Usage>,
 ) -> Result<(Vec<Cmd>, Vec<Cmd>)> {
     let extra = render::dep_configure(reg, target, features.get(&target.name), ctx)?;
     let flow = target
         .build
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("dep:{} 缺少 build", target.name))?;
-    let plan = crate::flow::explain_selected(flow, &target.dep_build_type, &extra, ctx, reg)?;
-    Ok(flow_variant_commands(plan))
+    let mut plans = crate::flow::explain_selected(flow, &target.dep_build_type, &extra, ctx, reg)?;
+    if let Some(usage) = usage {
+        for variant in &mut plans {
+            crate::linker::apply_to_plan(usage, &mut variant.plan)?;
+        }
+    }
+    Ok(flow_variant_commands(plans))
 }
 
 /// dep 的构建记录（build.json）：身份 + 工具 + 命令 + 环境 + 产物 + 依赖 build_id。
@@ -2042,6 +2102,10 @@ impl HostEnv {
             cflags: get("CFLAGS"),
             cxxflags: get("CXXFLAGS"),
         }
+    }
+    /// 宿主 LDFLAGS；只用于执行期冲突检查。
+    fn ldflags(&self) -> Option<&str> {
+        self.ldflags.as_deref()
     }
 }
 
@@ -3529,6 +3593,7 @@ mod tests {
             scheme: &scheme,
             tools: &tools,
             toolchain: None,
+            linker: None,
             backup: false,
             // 用 oci 环境键，跳过宿主编译器探测；签名仍会算出来。
             build: "oci:test",

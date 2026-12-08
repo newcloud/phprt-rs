@@ -305,8 +305,9 @@ TARGET = product(
 )
 ```
 
-- 只声明 `gcc` / `gxx`；**不声明 glibc / ld / binutils**。它们跟随 gcc 所在的
-  系统或镜像，只影响产物能否在目标系统运行。
+- 只声明 `gcc` / `gxx`；**不声明 glibc / binutils**。Linker 不在这里声明：
+  它由 `recipes/toolchain.toml` 的能力表 + bundle `[toolchain]` / `--linker`
+  选择，和编译器的版本档位是两件事。glibc 只影响产物能否在目标系统运行。
 - 宿主构建：探测实际编译器（`env.CC` / `CXX` 优先，其次进程环境，缺省
   gcc / g++），不满足区间就报错；不下载、不安装、不回退。
 - 同一项里的档位不能重叠；只探测声明了的项，没声明 `gxx` 就不检查 g++。

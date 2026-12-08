@@ -238,9 +238,14 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - 缺失全局层 / 产品默认层按空配置处理；缺失系列文件仍然报错。
 - 产品默认文件存在时，按第一阶段 `RecipeMeta` 发现该产品的全部系列，逐系列合并
   Global + Product + Series 后做只读校验；不扫描 Bundle 目录，也不维护手写系列列表。
-- 全局层只允许顶层 `dep_build_type`、`[deps]`、`[dep_features]` 和 `[target...]`
-  下的这两个表；出现 `product`、组件线、产品 Feature、preset、default_components、
-  domain 字段或把 `dep_build_type` 写进产品 / 系列层都直接报错。
+- 全局层只允许顶层 `dep_build_type`、`[toolchain]`、`[deps]`、`[dep_features]` 和
+  `[target...]` 下的这两个表；出现 `product`、组件线、产品 Feature、preset、
+  default_components、domain 字段或把 `dep_build_type` / `[toolchain]` 写进
+  产品 / 系列层都直接报错。
+- `[toolchain]` 只有 `linker` 和 `linker_fallback`，表达安装偏好和有序回退，属于
+  Preference；`--linker` 是 Requirement。`system` 是保留值，不注入、不探测，只能
+  显式写在回退链最后。空字符串报错。Linker 能力表和注入方式在
+  `recipes/toolchain.toml`，不在 bundle 里。
 - `dep_build_type` 是依赖库的全局软偏好：`shared`（未配置时的内置默认）、`static` 或
   `static+shared`。随包 `recipes/bundles/defaults.toml` 把全局默认设为 `static+shared`。
   recipe 声明了对应能力时才生效；偏好与能力不一致时退回 recipe
@@ -261,6 +266,11 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 # recipes/bundles/defaults.toml：跨产品共享
 # 依赖库默认构建成静态库；没写的 recipe 或只声明 shared 的依赖退回 shared。
 dep_build_type = "static"
+
+# Linker 偏好和有序回退；system 表示跟随系统默认。
+[toolchain]
+linker = "mold"
+linker_fallback = ["bfd"]
 
 [deps]
 zlib = "zlib-ng-compat@2.3"

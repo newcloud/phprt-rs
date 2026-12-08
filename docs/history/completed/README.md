@@ -35,3 +35,4 @@
 | [DEP-REUSE-INJECTION.md](DEP-REUSE-INJECTION.md) | 下载前判定一次复用；复用依赖跳过下载、解压、编译并显示状态 |
 | [LIBZIP-COMPRESSION.md](LIBZIP-COMPRESSION.md) | libzip 的 bzip2 / lzma / zstd 后端合成一个 `compression` dep feature，默认开；新增 bzip2 / xz / zstd 依赖 |
 | [将 Static View 从 opt 移至产品构建 View](<将 Static View 从 opt 移至产品构建 View.md>) | 静态链接视图移出 opt，按产品系列放到构建根 `views/`；opt 只保留真实条目，不提供自动回收 |
+| [引入 Toolchain 体系，第一阶段实现 Linker 配置](<引入 Toolchain 体系，第一阶段实现 Linker 配置.md>) | `recipes/toolchain.toml` 的能力表与 Flow 接入声明；bundle `[toolchain]` 偏好 + 有序回退，`--linker` 强制选择，`system` 不注入；`env` / `cmake_variable` / `cmake_flags` 三种 method；Linker 进构建身份和 plan 输出 |

@@ -1,0 +1,39 @@
+# Linker 能力表 + 三种 Build Flow 的接入声明。
+#
+# 这里不写默认值：默认值在 bundle（recipes/bundles/defaults.toml）或 --linker。
+#
+# 参数怎么拼（位置、顺序、合并、冲突检测）是按 method 实现的固定机制，
+# 在 Rust 里；这里只声明用哪个 method、模板和变量名。
+
+# GNU ld 的 bfd 后端。配置名 bfd，探测 binutils 的 ld.bfd，驱动值也是 bfd。
+[linkers.bfd]
+executables = ["ld.bfd"]
+
+# mold。探测 mold 命令；-fuse-ld=mold 实际由同一包提供的 ld.mold 完成。
+[linkers.mold]
+executables = ["mold"]
+platforms   = ["linux"]
+
+# Autoconf：configure 自己读 LDFLAGS。
+[flow.autoconf.linker]
+method   = "env"
+name     = "LDFLAGS"
+template = "-fuse-ld={linker}"
+
+# Script：写进环境，recipe 需要显式转发（见 docs/design/TOOLS.md）。
+[flow.script.linker]
+method   = "env"
+name     = "LDFLAGS"
+template = "-fuse-ld={linker}"
+
+# CMake：3.29 起用变量，更早或版本未知时合并 flags。
+[[flow.cmake.linker.rules]]
+version  = ">=3.29"
+method   = "cmake_variable"
+name     = "CMAKE_LINKER_TYPE"
+values   = { bfd = "BFD", mold = "MOLD" }
+
+[[flow.cmake.linker.rules]]
+version  = "*"
+method   = "cmake_flags"
+template = "-fuse-ld={linker}"

@@ -78,8 +78,10 @@ Recipe 的 `PLATFORM` / `LINES.<线>.platform` / `requires.platform` 都通过�
 复用同一套 os-release 解析，但读的是镜像 rootfs。
 
 Tool / Toolchain 不新增层：Tool 的 recipe 在 `recipes/tools/`、源码版本仍走
-`catalog.toml`，构建产物放在 `.phprt/build/tools/`（可重建缓存，不进 state 的产品身份）；
-Toolchain 是产品 recipe 的字段，只探测和合并参数。构建环境（`phprt buildimages`）
+`catalog.toml`，构建产物放在 `.phprt/build/tools/`（可重建缓存，不进 state 的产品身份）。
+Toolchain 的编译器档位是产品 recipe 的字段，只探测和合并参数；Linker 的能力表和
+三种 Flow 的接入方式在 `recipes/toolchain.toml`，选择走 bundle 全局 `[toolchain]`
+和 `--linker`。构建环境（`phprt buildimages`）
 是执行层，不进这四层，见 [BUILD-IMAGES.md](../manual/OCI.md)；`recipes/images.toml`
 只放镜像家族 `[families.*]` 和包名映射 `[package_maps.*]`，后者同时服务宿主模式的
 安装提示，见 [HOST-COMMANDS.md](../manual/USER.md)。把安装树产出为运行镜像仍是方案，
@@ -360,6 +362,7 @@ src/
 ├── state.rs      state.json
 ├── tools.rs      构建期工具解析（宿主 / .phprt/build/tools / catalog）、版本探测
 ├── toolchain.rs  编译器探测、档位选择、CFLAGS 合并
+├── linker.rs     Toolchain 能力表（recipes/toolchain.toml）、Linker 选择与三种注入 method
 ├── host_commands.rs  宿主包管理器 / 缺命令提示；接收 PlatformContext 的 OsEnvironment，不重复读 os-release
 ├── buildenv.rs   构建环境调度：镜像选型、实例创建 / 复用 / 锁、命令转发进容器（BUILD-IMAGES.md）；不提前 seed 默认组件
 ├── image_family.rs  按镜像 rootfs 识别发行版家族，套用构建环境设置（BUILD-IMAGES.md §9）；复用 OsRelease 解析
@@ -385,6 +388,7 @@ recipes/
 ├── bundles/<产品>/<系列>.toml
 ├── upstream/<组件>.star
 ├── catalog.toml
+├── toolchain.toml  Linker 能力表 [linkers.*] 与三种 Flow 的接入声明 [flow.*.linker]
 ├── images.toml   镜像家族 [families.*]（apt 沙箱等设置，见 BUILD-IMAGES.md §9）
 │               + 包名映射 [package_maps.*]（HOST-COMMANDS.md）
 └── defs.star
