@@ -28,7 +28,6 @@ def target(ctx):
                 "-DUHDR_ENABLE_WERROR=OFF",
                 "-DUHDR_WRITE_XMP=OFF",
             ],
-            separate_builds = True,
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
                 "artifacts": ["lib/libuhdr.so"],

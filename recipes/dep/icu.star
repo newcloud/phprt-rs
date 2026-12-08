@@ -30,7 +30,6 @@ def target(ctx):
             ],
             clean = [],
             # 两遍构建：数据打包方式不同（library / static），不能用同一份 configure。
-            separate_builds = True,
             shared = {
                 "on": ["--with-data-packaging=library"],
                 "off": ["--disable-shared"],

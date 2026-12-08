@@ -46,7 +46,6 @@ def target(ctx):
                 "-DBUILD_DEVELOPMENT_TOOLS=OFF",
                 "-DWITH_FUZZERS=OFF",
             ],
-            separate_builds = True,
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
                 "artifacts": ["lib/libheif.so"],

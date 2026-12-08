@@ -1,4 +1,4 @@
-//! `--static` 的端到端测试：只跑 `plan --json`，不下载、不编译。
+//! 主 link unit 的静态意向：只跑 `plan --json`，不下载、不编译。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,13 +45,27 @@ impl Drop for Fixture {
     }
 }
 
-fn node<'a>(plan: &'a Value, id: &str) -> &'a Value {
+fn nodes<'a>(plan: &'a Value, id: &str) -> Vec<&'a Value> {
     plan["order"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|node| node["id"] == id)
+        .filter(|node| node["id"] == id)
+        .collect()
+}
+
+fn node<'a>(plan: &'a Value, id: &str) -> &'a Value {
+    nodes(plan, id)
+        .into_iter()
+        .next()
         .unwrap_or_else(|| panic!("plan 里没有 {id}"))
+}
+
+fn node_variant<'a>(plan: &'a Value, id: &str, variant: &str) -> &'a Value {
+    nodes(plan, id)
+        .into_iter()
+        .find(|node| node["variant"] == variant)
+        .unwrap_or_else(|| panic!("plan 里没有 {id}@{}", variant))
 }
 
 fn strings(value: &Value, key: &str) -> Vec<String> {
@@ -67,18 +81,18 @@ fn strings(value: &Value, key: &str) -> Vec<String> {
 }
 
 #[test]
-fn static_plan_keeps_the_build_form_and_folds_components() {
+fn static_plan_builds_only_static_deps() {
     let fixture = Fixture::new("static");
     let plan = fixture.plan(&["--static"]);
 
-    // `--static` 只改链接偏好，不改依赖的构建形态：static+shared 的条目直接复用，
-    // 同一个 build_id 同时服务动态和静态链接。
-    let openssl = node(&plan, "dep:openssl");
-    assert_eq!(openssl["build_type"], "static+shared");
+    let openssl = node_variant(&plan, "dep:openssl", "static");
     let configure = strings(openssl, "configure");
-    assert!(configure.iter().any(|arg| arg == "shared"), "{configure:?}");
     assert!(
-        !configure.iter().any(|arg| arg == "no-shared"),
+        configure.iter().any(|arg| arg == "no-shared"),
+        "{configure:?}"
+    );
+    assert!(
+        !configure.iter().any(|arg| arg == "shared"),
         "{configure:?}"
     );
     let outputs = strings(openssl, "artifacts");
@@ -87,13 +101,16 @@ fn static_plan_keeps_the_build_form_and_folds_components() {
         "{outputs:?}"
     );
     assert!(
-        outputs.iter().any(|path| path.contains("libssl.so.")),
-        "静态链接复用同一条目，产物里仍然有 .so: {outputs:?}"
+        !outputs.iter().any(|path| path.contains("libssl.so")),
+        "{outputs:?}"
     );
+    assert_eq!(nodes(&plan, "dep:openssl").len(), 1);
 
+    // ffi 在 bundle 里显式 mode:shared，--static 不会把它改成 fold。
     let ffi = node(&plan, "component:ffi");
-    assert_eq!(ffi["mode"], "static");
-    assert_eq!(ffi["strategy"], "fold");
+    assert_eq!(ffi["mode"], "shared");
+    assert_eq!(ffi["strategy"], "standalone");
+    assert_eq!(node(&plan, "dep:libffi")["variant"], "shared");
 
     let product = plan["order"]
         .as_array()
@@ -109,12 +126,11 @@ fn static_plan_keeps_the_build_form_and_folds_components() {
 }
 
 #[test]
-fn default_plan_builds_static_and_shared() {
-    let fixture = Fixture::new("both-default");
+fn default_plan_builds_only_shared_deps() {
+    let fixture = Fixture::new("shared");
     let plan = fixture.plan(&[]);
 
-    let openssl = node(&plan, "dep:openssl");
-    assert_eq!(openssl["build_type"], "static+shared");
+    let openssl = node_variant(&plan, "dep:openssl", "shared");
     let configure = strings(openssl, "configure");
     assert!(configure.iter().any(|arg| arg == "shared"), "{configure:?}");
     assert!(
@@ -127,9 +143,10 @@ fn default_plan_builds_static_and_shared() {
         "{outputs:?}"
     );
     assert!(
-        outputs.iter().any(|path| path.contains("libssl.a")),
+        !outputs.iter().any(|path| path.ends_with("libssl.a")),
         "{outputs:?}"
     );
+    assert_eq!(nodes(&plan, "dep:openssl").len(), 1);
 
     let ffi = node(&plan, "component:ffi");
     assert_eq!(ffi["mode"], "shared");
@@ -137,65 +154,61 @@ fn default_plan_builds_static_and_shared() {
 }
 
 #[test]
-fn bundle_dep_build_type_static_shared_builds_both() {
-    let fixture = Fixture::new("both");
-    let plan = fixture.plan(&[]);
-    let openssl = node(&plan, "dep:openssl");
-    assert_eq!(openssl["build_type"], "static+shared");
-    // 没声明 separate_builds：一次构建组合两份 on，没有变体分组。
-    assert!(openssl.get("variants").is_none(), "{openssl}");
-    let outputs = strings(openssl, "artifacts");
+fn shared_component_keeps_shared_deps_under_static() {
+    let fixture = Fixture::new("mixed");
+    let plan = fixture.plan(&["--static", "--component", "curl=mode:shared"]);
+
+    let openssl_variants: Vec<&str> = nodes(&plan, "dep:openssl")
+        .into_iter()
+        .map(node_variant_name)
+        .collect();
+    assert_eq!(openssl_variants.len(), 2);
+    assert!(openssl_variants.contains(&"shared"), "{openssl_variants:?}");
+    assert!(openssl_variants.contains(&"static"), "{openssl_variants:?}");
+
+    let shared = node_variant(&plan, "dep:openssl", "shared");
+    let configure = strings(shared, "configure");
+    assert!(configure.iter().any(|arg| arg == "shared"), "{configure:?}");
     assert!(
-        outputs.iter().any(|path| path.contains("libssl.so")),
-        "{outputs:?}"
+        !configure.iter().any(|arg| arg == "no-shared"),
+        "{configure:?}"
     );
+
+    let static_ = node_variant(&plan, "dep:openssl", "static");
+    let configure = strings(static_, "configure");
     assert!(
-        outputs.iter().any(|path| path.contains("libssl.a")),
-        "{outputs:?}"
+        configure.iter().any(|arg| arg == "no-shared"),
+        "{configure:?}"
     );
-    // CMake 单开关的 libzip 用两遍构建产两种库：plan 里有两组变体命令。
-    let libzip = node(&plan, "dep:libzip");
-    assert_eq!(libzip["build_type"], "static+shared");
-    assert_eq!(libzip["separate_builds"], true);
-    let variants = libzip["variants"].as_array().unwrap();
-    assert_eq!(variants.len(), 2);
-    assert_eq!(variants[0]["name"], "shared");
-    assert_eq!(variants[1]["name"], "static");
-    let shared_configure = strings(&variants[0], "configure");
-    assert!(
-        shared_configure
-            .iter()
-            .any(|arg| arg.ends_with("libzip-build-shared")),
-        "{shared_configure:?}"
-    );
-    let static_configure = strings(&variants[1], "configure");
-    assert!(
-        static_configure
-            .iter()
-            .any(|arg| arg.ends_with("libzip-build-static")),
-        "{static_configure:?}"
-    );
-    let outputs = strings(libzip, "artifacts");
-    assert!(
-        outputs.iter().any(|path| path.contains("libzip.so")),
-        "{outputs:?}"
-    );
-    assert!(
-        outputs.iter().any(|path| path.contains("libzip.a")),
-        "{outputs:?}"
-    );
+
+    // libcurl 只被 shared 组件需要，只建 shared 变体。
+    assert_eq!(nodes(&plan, "dep:libcurl").len(), 1);
+    assert_eq!(node(&plan, "dep:libcurl")["variant"], "shared");
+
+    let curl = node(&plan, "component:curl");
+    assert_eq!(curl["mode"], "shared");
+    assert_eq!(curl["strategy"], "standalone");
+}
+
+fn node_variant_name(node: &Value) -> &str {
+    node["variant"].as_str().unwrap()
 }
 
 #[test]
-fn bundle_dep_build_type_static_works_without_the_flag() {
-    let fixture = Fixture::new("bundle");
-    // 复制 recipes 再改全局层，避免动仓库文件。
+fn dep_build_type_is_rejected() {
+    let fixture = Fixture::new("rejected");
     let recipes = fixture.root.join("recipes");
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes"),
         &recipes,
     );
-    set_default_build_type(&recipes, "static");
+    let defaults = recipes.join("bundles/defaults.toml");
+    let text = fs::read_to_string(&defaults).unwrap();
+    fs::write(
+        &defaults,
+        format!("dep_build_type = \"static+shared\"\n{text}"),
+    )
+    .unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_phprt"))
         .args(["plan", "php@8.5", "--json"])
@@ -205,43 +218,20 @@ fn bundle_dep_build_type_static_works_without_the_flag() {
         .arg(&recipes)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "plan 失败:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(node(&plan, "dep:openssl")["build_type"], "static");
+    assert!(!output.status.success(), "dep_build_type 应该被拒绝");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("dep_build_type"), "{stderr}");
 }
 
-fn set_default_build_type(recipes: &Path, value: &str) {
-    let defaults = recipes.join("bundles/defaults.toml");
-    let text = fs::read_to_string(&defaults).unwrap();
-    let mut replaced = false;
-    let text: Vec<String> = text
-        .lines()
-        .map(|line| {
-            if !replaced && line.trim_start().starts_with("dep_build_type") {
-                replaced = true;
-                format!("dep_build_type = \"{value}\"")
-            } else {
-                line.to_owned()
-            }
-        })
-        .collect();
-    fs::write(&defaults, format!("{}\n", text.join("\n"))).unwrap();
-}
-
-fn copy_dir(source: &Path, target: &Path) {
-    fs::create_dir_all(target).unwrap();
-    for entry in fs::read_dir(source).unwrap() {
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
-        let from = entry.path();
-        let to = target.join(entry.file_name());
+        let target = to.join(entry.file_name());
         if entry.file_type().unwrap().is_dir() {
-            copy_dir(&from, &to);
+            copy_dir(&entry.path(), &target);
         } else {
-            fs::copy(&from, &to).unwrap();
+            fs::copy(entry.path(), target).unwrap();
         }
     }
 }

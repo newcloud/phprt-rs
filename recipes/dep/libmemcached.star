@@ -24,7 +24,6 @@ def target(ctx):
                 "-DENABLE_MEMASLAP=OFF",
                 "-DENABLE_OPENSSL_CRYPTO=OFF",
             ],
-            separate_builds = True,
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
                 "artifacts": ["lib/libmemcached.so"],

@@ -1,15 +1,3 @@
-# 依赖库构建方式（全局软偏好）：
-# - shared        只构建共享库，链接 .so
-# - static        只构建静态库，链接 .a（通常配合 --static）
-# - static+shared 同时构建 .so 和 .a；默认仍链接 .so，--static 时链接 .a。
-#                 一次 configure 只能产一种库的 recipe（separate_builds = True）
-#                 会按 shared / static 跑两遍；其余 recipe 一次构建产两种。
-# recipe 没有声明对应形态时退回它支持的方式，不报错。
-# 本项决定依赖的**构建形态**；--static（和 state 记住的静态意向）只决定**链接偏好**：
-# static+shared 的条目在静态构建时直接复用，不会重编。只有这里写 shared、又要求静态
-# 链接时，才退回按 static 形态构建。install --reset 清掉 state 里的意向。
-dep_build_type = "static+shared"
-
 # Linker 偏好（全局软偏好）和有序回退：
 # - linker 是首选；linker_fallback 是第一备选开始的回退链。
 # - 缺工具时按链继续；都不可用才报缺命令 / 装包。

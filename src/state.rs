@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, product: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    5
+    6
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -47,9 +47,9 @@ pub struct DepState {
     pub version: String,
     #[serde(default)]
     pub features: Vec<String>,
-    /// 实际构建的库形态：`shared` / `static`；空表示没有声明 shared / static 能力。
-    #[serde(default)]
-    pub build_type: String,
+    /// 实际构建的变体：`shared` / `static`，排序去重。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<String>,
 }
 
 impl DepState {
@@ -152,7 +152,7 @@ pub struct ProjectState {
     /// 上次构建实际用到的工具；`--lock` 复用其中的 built 版本。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolState>,
-    /// 上次构建设定的静态意向（`--static` 或全局 dep_build_type）。
+    /// 上次构建设定的静态意向（`--static`）；只作用于主 link unit。
     /// 只影响后续增量构建和 add 的默认挂载方式，不是方案指纹的一部分。
     #[serde(default, skip_serializing_if = "is_false")]
     pub default_static: bool,
@@ -232,6 +232,29 @@ fn migrate_v3(value: &mut serde_json::Value) {
 ///
 /// 旧 state 的 `deps.jpeg.package` 可能为空或 `jpeg`；`bindings.jpeg.package`
 /// 为空表示“默认提供者”，迁移后仍然为空。
+/// v5 -> v6：`deps.*.build_type` 改成变体集合。
+fn migrate_v5(value: &mut serde_json::Value) {
+    let Some(deps) = value.get_mut("deps").and_then(|deps| deps.as_object_mut()) else {
+        return;
+    };
+    for dep in deps.values_mut() {
+        let Some(obj) = dep.as_object_mut() else {
+            continue;
+        };
+        let old = obj
+            .remove("build_type")
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let variants: Vec<&str> = match old.as_str() {
+            "static+shared" => vec!["shared", "static"],
+            "static" => vec!["static"],
+            "shared" => vec!["shared"],
+            _ => Vec::new(),
+        };
+        obj.insert("variants".to_owned(), serde_json::json!(variants));
+    }
+}
+
 fn migrate_jpeg_package(value: &mut serde_json::Value) {
     let migrate = |entry: &mut serde_json::Map<String, serde_json::Value>, empty: bool| {
         let package = entry
@@ -289,8 +312,11 @@ impl ProjectState {
             migrate_v3(&mut value);
         }
         if version == 4 {
-            // v4 -> v5：新增 DepState.build_type / ProjectState.default_static，
-            // 都按空 / false 兼容，不需要改现有字段。
+            // v4 -> v5：新增 ProjectState.default_static，按 false 兼容。
+            value["version"] = serde_json::Value::from(5);
+        }
+        if version == 4 || version == 5 {
+            migrate_v5(&mut value);
             value["version"] = serde_json::Value::from(state_version());
         }
         migrate_jpeg_package(&mut value);
@@ -429,16 +455,12 @@ impl ProjectState {
             let target = reg
                 .get(&format!("dep:{name}"))
                 .ok_or_else(|| anyhow::anyhow!("state.json 里的 dep:{name} 不存在"))?;
-            if !dep.build_type.is_empty()
-                && !matches!(
-                    dep.build_type.as_str(),
-                    "shared" | "static" | "static+shared"
-                )
-            {
-                bail!(
-                    "state.json 里 dep:{name} 的 build_type={} 不合法，只能是 shared、static 或 static+shared",
-                    dep.build_type
-                );
+            for variant in &dep.variants {
+                if !matches!(variant.as_str(), "shared" | "static") {
+                    bail!(
+                        "state.json 里 dep:{name} 的 variants 含 {variant}，只能是 shared 或 static"
+                    );
+                }
             }
             for f in &dep.features {
                 let feature = f.strip_prefix('-').unwrap_or(f);
@@ -676,7 +698,12 @@ impl ProjectState {
     }
 
     /// 用本次闭包重建 deps 状态；重编成功后才能覆盖 line / version。
-    pub fn set_deps(&mut self, order: &[&Target], features: &BTreeMap<String, Vec<String>>) {
+    pub fn set_deps(
+        &mut self,
+        order: &[&Target],
+        features: &BTreeMap<String, Vec<String>>,
+        requests: &crate::variant::Requests,
+    ) {
         self.deps = order
             .iter()
             .filter(|t| t.kind == Kind::Dep)
@@ -688,7 +715,10 @@ impl ProjectState {
                         line: t.line.clone(),
                         version: t.version.clone(),
                         features: features.get(&t.name).cloned().unwrap_or_default(),
-                        build_type: t.dep_build_type.clone(),
+                        variants: crate::variant::variants_of(requests, &t.name)
+                            .into_iter()
+                            .map(|v| v.as_str().to_owned())
+                            .collect(),
                     },
                 )
             })
@@ -847,7 +877,7 @@ mod tests {
             configure: vec![],
             configure_options: Default::default(),
             build: None,
-            dep_build_type: String::new(),
+            variant: None,
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),
@@ -976,7 +1006,7 @@ mod tests {
                 line: "8.23".into(),
                 version: "1.0".into(),
                 features: vec!["nghttp2".into()],
-                build_type: String::new(),
+                variants: Vec::new(),
             },
         );
         let merged = state.merged_features(BTreeMap::from([(
@@ -1119,7 +1149,7 @@ mod tests {
                 line: "8.23".into(),
                 version: "8.23.0".into(),
                 features: vec!["ssl".into(), "nghttp2".into()],
-                build_type: String::new(),
+                variants: Vec::new(),
             },
         );
         // 已删除组件留下的历史依赖，这次闭包里没有。
@@ -1130,7 +1160,7 @@ mod tests {
                 line: "3.5".into(),
                 version: "3.5.9".into(),
                 features: vec![],
-                build_type: String::new(),
+                variants: Vec::new(),
             },
         );
 
@@ -1198,7 +1228,7 @@ mod tests {
                 line: "2.3".into(),
                 version: "2.3.3".into(),
                 features: Vec::new(),
-                build_type: String::new(),
+                variants: Vec::new(),
             },
         );
         state.inputs.insert("php_path".into(), "/opt/php".into());
@@ -1361,17 +1391,26 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
     #[test]
-    fn dep_build_type_and_static_intent_are_recorded() {
+    fn dep_variants_and_static_intent_are_recorded() {
         let dep = Target {
             kind: Kind::Dep,
             name: "openssl".to_owned(),
             version: "3.5.10".to_owned(),
-            dep_build_type: "static".to_owned(),
             ..Target::default()
         };
+        let mut requests = crate::variant::Requests::new();
+        for variant in [
+            crate::variant::Variant::Shared,
+            crate::variant::Variant::Static,
+        ] {
+            requests
+                .entry("openssl".to_owned())
+                .or_default()
+                .insert(variant, "主 unit".to_owned());
+        }
         let mut state = ProjectState::default();
-        state.set_deps(&[&dep], &BTreeMap::new());
-        assert_eq!(state.deps["openssl"].build_type, "static");
+        state.set_deps(&[&dep], &BTreeMap::new(), &requests);
+        assert_eq!(state.deps["openssl"].variants, ["shared", "static"]);
 
         state.default_static = true;
         state.reset_to_defaults();
@@ -1395,8 +1434,30 @@ mod tests {
         .unwrap();
         let state = ProjectState::load(&path).unwrap();
         assert_eq!(state.version, state_version());
-        assert_eq!(state.deps["openssl"].build_type, "");
+        assert!(state.deps["openssl"].variants.is_empty());
         assert!(!state.default_static);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v5_build_type_is_migrated_to_variants() {
+        let path = std::env::temp_dir().join(format!(
+            "phprt-state-v5-migrate-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 5, "active": true, "product": "php", "series": "8.5",
+              "deps": {
+                "openssl": { "line": "3.5", "version": "3.5.9", "build_type": "static+shared" }
+              }
+            }"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.version, state_version());
+        assert_eq!(state.deps["openssl"].variants, ["shared", "static"]);
         let _ = std::fs::remove_file(&path);
     }
 }

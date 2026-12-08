@@ -20,7 +20,6 @@ def target(ctx):
                 "-DENABLE_SSL_SUPPORT=ON",
                 "-DOPENSSL_ROOT_DIR={dep:openssl}",
             ],
-            separate_builds = True,
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
                 "artifacts": ["lib/librabbitmq.so"],

@@ -42,7 +42,6 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   php-8.5/state.json                  # 方案 + 版本（不含 build_id）
   build/
     build-php@8.5/
-      views/static/deps/libzip-4af25fb8/  # 静态链接视图（按需生成，见第 6 节）
       php/php-8.5.13/
     deps/ tools/
   downloads/
@@ -65,8 +64,8 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 | `global_opt_dir` | 空 → `~/phprtopt` | `--opt-dir` |
 
 `<包名>` 用 `Target::build_key()`（具体包名优先，如 zlib 槽的
-`zlib-ng-compat`）。每个条目是一种构建变体：版本、feature、构建形态、编译器、
-依赖闭包或依赖自己声明的工具不同，`build_id` 就不同。版本不写进目录名，它已经在
+`zlib-ng-compat`）。每个条目是一种构建变体：版本、feature、`variant`
+（shared / static）、编译器、依赖闭包或依赖自己声明的工具不同，`build_id` 就不同。版本不写进目录名，它已经在
 `build.json` 里并参与 `build_id` 计算；目录名只保留包名和 8 位短 id。产品 profile
 的工具不下发到依赖，所以同一个依赖在不同产品下是同一个变体。
 
@@ -79,7 +78,6 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   deps/src/<包名>/<stem>/      # 依赖源码与就地构建，跨产品共享
   tools/src/<名字>/<stem>/     # 工具源码，跨产品共享
   build-<产品>@<系列>/         # 产品和组件，按系列分开
-    views/static/deps/         # 静态链接视图，按系列生成
   .lock                        # 解压 + 编译的排它锁
   logs/  goruntime/
 ```
@@ -109,12 +107,12 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   "url": "https://…/libzip-1.12.1.tar.gz",
   "sha256": "…",
   "build": "host",
-  "build_type": "static+shared",
+  "variant": "shared",
   "compiler": "gcc 15.3.1 triple=x86_64-redhat-linux",
   "tools": [{ "name": "cmake", "version": "3.31", "provider": "host" }],
   "commands": ["cmake -S {build} -B {build}/libzip-build-shared … -DCMAKE_INSTALL_PREFIX={prefix} …"],
-  "env": { "CPPFLAGS": "-I{dep:openssl}/include …" },
-  "artifacts": ["{prefix}/lib/libzip.so", "{prefix}/lib/libzip.a"],
+  "env": { "CPPFLAGS": "-I{dep:openssl@shared}/include …" },
+  "artifacts": ["{prefix}/lib/libzip.so"],
   "deps": {
     "openssl": { "version": "3.5.10", "build_id": "661f…" }
   }
@@ -177,42 +175,36 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 7. 运行时：`deploy_libs()` 从条目真实前缀复制 `.so` 到 `lib/phprt`，再用
    `patchelf` 设 `$ORIGIN`。
 
-静态链接时，`build::run` 在执行步骤之前按本次依赖集合准备产品构建视图
-`<build-dir>/build-<产品>@<系列>/views/static/deps/`；依赖升级或集合变化后下一次
-构建会删掉不属于本次集合的旧视图。
-
-构建环境和 `{dep:名字}`：动态链接指向 opt 条目的真实前缀；静态链接时，产品和组件用
-产品构建视图里的前缀，依赖自身构建仍用真实前缀。产品构建时 pkg-config 的 `--static`
-包装脚本按静态依赖前缀匹配，脚本内容在执行前写入。
+构建环境和 `{dep:名字}` 按节点变体选真实前缀：static 节点取 static 条目，shared
+节点取 shared 条目。产品构建时 pkg-config 的 `--static` 包装脚本按节点环境变量
+`PHPRT_PKG_STATIC` 决定，不按前缀路径匹配。
 
 整个 `build::run` 期间持有 `<opt>/.lock` 的排它锁（`File::lock`），同一份存储上的
 两个进程不会同时改同一条目。下载之前的 `build::plan` 不持这把锁（下载可能很久，
 不能堵住共享同一存储的其他安装）；进入执行前在锁内复核一次 `opt_entry_ready()`：
 期间被别的进程建好就直接复用，判定说完整、现在被删则报错，不降级重编。
 
-## 6. 构建形态与链接偏好
+## 6. 链接单元与依赖变体
 
-`build_type`（`shared` / `static` / `static+shared`）描述**条目产出哪些产物**；
-`--static` 是**产品链接时用 `.so` 还是 `.a`**。两者正交：
+每个 link unit 声明自己要 static 还是 shared，依赖按请求求变体并集：
 
-| 轴 | 取值 | 决定什么 | 进不进 build_id |
-| --- | --- | --- | --- |
-| 构建形态 `dep_build_type` | shared / static / static+shared | 产出 `.so` / `.a` / 两者 | 进 |
-| 链接偏好 `--static` | 动态 / 静态 | 产品链接选哪种 | 不进 |
+```text
+主 unit（产品 + fold 组件）   -> --static / default_static 决定
+mode:shared 组件（独立 .so） -> 恒为 shared
+每个 dep 的变体              -> 所有 unit 请求的并集
+```
 
-- 构建形态只由全局 `dep_build_type` 决定。`--static` 不会把形态改成 `static`，
-  所以 `static+shared` 条目能同时服务两种链接，**静态构建不重编依赖**。
-- 例外：全局 `dep_build_type = "shared"` 时静态链接没有 `.a`，只能退回 `static`
-  形态构建。
-- 静态链接时给每个 `static+shared` 条目生成视图：
-  `<build-dir>/build-<产品>@<系列>/views/static/deps/<条目名>`。`include` / `bin`
-  软链到真实前缀，`lib` 里只放 `.a` 软链，`lib/pkgconfig` 与 `share/pkgconfig`
-  软链到真实目录。视图是产品构建的派生物、每次构建重新准备，不进 `build_id`；
-  `.so` 不在查找路径里，`-lfoo` 才会命中静态库。
-- 依赖之间互相构建时固定用真实前缀（shared 优先），产物不随产品的链接偏好变化，
-  `build_id` 才诚实地只由构建形态决定。
-- 静态形态强制 `-fPIC`（`add_static_pic`），静态库可以直接链进共享库。
-- 只声明一种形态的依赖（如只有 `shared`）按声明走，不报错。
+- 一个变体对应一个真实前缀和一个 `build_id`：`opt/<包名>-<8 位 build_id>`，目录名
+  不加 `-static` / `-shared` 后缀。`build.json` 的 `variant` 进 `build_id`。
+- 一个前缀只保留本变体的库形态。上游不管开关同时装 `.a` / `.so` 时（如 bzip2），
+  安装后会删掉不属于本变体的那份，保证 `-lfoo` 选择唯一。
+- 变体沿依赖图传播：shared `libzip` 的 zlib / bzip2 / xz 也请求 shared；static 主
+  unit 的依赖闭包全部请求 static。
+- 只有两边都需要时才建两份；没有全局 `dep_build_type`，也没有 `static+shared`。
+- 依赖只声明一种变体时按声明构建（`libxcrypt` 只 static、`watcher` 只 shared），
+  不被当成错误；两种都没声明才报错。
+- static 变体强制 `-fPIC`（`add_static_pic`），静态库可以直接链进共享库。
+- 运行时 `.so` 只从 shared 变体复制；static 变体不产生运行时库。
 
 ## 7. 与 state / lock / scheme 的边界
 
@@ -231,7 +223,6 @@ feature 集合。
 ## 8. 回收与并发
 
 - 条目不可变，产品删除时不跟着删；`opt` 只增不减，**不提供自动回收**。
-- 旧版本留在 `opt/*-static` 的视图不再读取，也不会自动删除；需要时手工删除。
 - 孤儿条目只占磁盘，不影响正确性。需要回收空间时手工删除整个 `opt`（下次构建
   重编依赖）或按目录删；删条目不影响已安装产品的运行，因为运行时 `.so` 已经复制到
   产品树的 `lib/phprt`。

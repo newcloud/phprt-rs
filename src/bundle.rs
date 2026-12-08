@@ -44,8 +44,6 @@ pub struct Bundle {
     pub domain: BTreeMap<String, toml::Value>,
     /// 全局层默认 Feature：具体包名 -> Feature 集合。
     pub global_dep_features: BTreeMap<String, FeatureSet>,
-    /// 全局层依赖库默认构建方式：`shared`（默认）或 `static`。
-    pub dep_build_type: String,
     /// 全局层的 Linker 偏好；None 表示不表达偏好，按 `system` 处理。
     pub linker: Option<String>,
     /// 全局层的 Linker 回退链；第一项是第一备选。
@@ -93,8 +91,6 @@ pub struct GlobalBundle {
     pub deps: BTreeMap<String, String>,
     /// 具体包名（`Kind::Dep` recipe 名）-> 默认 Feature 列表。
     pub dep_features: BTreeMap<String, Vec<String>>,
-    /// 依赖库默认构建方式：`shared`（默认）或 `static`。
-    pub dep_build_type: String,
     /// Linker 偏好；只在全局层允许。
     pub linker: Option<String>,
     /// Linker 回退链；只在全局层允许。
@@ -247,20 +243,6 @@ impl Bundle {
     pub fn dep_line_origin(&self, slot: &str) -> Option<&Sourced> {
         self.dep_line_source.get(slot)
     }
-
-    /// 全局偏好是否要求 dep 静态构建；没写（空）按 shared。
-    pub fn dep_build_type_is_static(&self) -> bool {
-        self.dep_build_type == "static"
-    }
-
-    /// 依赖库构建偏好；没写按 shared。
-    pub fn dep_build_type_or_shared(&self) -> &str {
-        if self.dep_build_type.is_empty() {
-            "shared"
-        } else {
-            &self.dep_build_type
-        }
-    }
 }
 
 /// 加载全局层；文件缺失按空配置处理。
@@ -331,7 +313,6 @@ struct ParsedLayer {
     features: Vec<String>,
     deps: BTreeMap<String, String>,
     dep_features: BTreeMap<String, Vec<String>>,
-    dep_build_type: String,
     linker: Option<String>,
     linker_fallback: Vec<String>,
     component_presets: BTreeMap<String, ComponentDefault>,
@@ -346,7 +327,6 @@ impl ParsedLayer {
             source_file: path.to_path_buf(),
             deps: self.deps,
             dep_features: self.dep_features,
-            dep_build_type: self.dep_build_type,
             linker: self.linker,
             linker_fallback: self.linker_fallback,
             target: self.target,
@@ -407,8 +387,6 @@ fn parse_layer(
                 out.deps = parse_dep_lines(value, path, "[deps]")?;
             } else if key == "dep_features" {
                 out.dep_features = parse_dep_features(value, path, "[dep_features]")?;
-            } else if key == "dep_build_type" {
-                out.dep_build_type = parse_build_type(value, path)?;
             } else if key == "toolchain" {
                 let (linker, fallback) = parse_toolchain(value, path)?;
                 out.linker = linker;
@@ -417,7 +395,7 @@ fn parse_layer(
                 out.target = parse_target(value, path, ctx, layer, None)?;
             } else {
                 bail!(
-                    "{} 的 {key} 不是全局 Bundle 允许的字段（允许：dep_build_type、[toolchain]、[deps]、[dep_features]、[target...]）",
+                    "{} 的 {key} 不是全局 Bundle 允许的字段（允许：[toolchain]、[deps]、[dep_features]、[target...]）",
                     path.display()
                 );
             }
@@ -426,13 +404,6 @@ fn parse_layer(
 
         if key == "product" {
             continue; // 已在预扫描里校验
-        }
-        if key == "dep_build_type" {
-            bail!(
-                "{} 的 dep_build_type 只写在全局 Bundle recipes/bundles/defaults.toml，\
-                 不放在产品 / 系列层",
-                path.display()
-            );
         }
         if key == "toolchain" {
             bail!(
@@ -516,20 +487,6 @@ fn parse_dep_lines(
             path.display()
         )
     })
-}
-
-/// 全局依赖库默认构建方式：shared / static / static+shared。
-fn parse_build_type(value: toml::Value, path: &Path) -> Result<String> {
-    let text = value
-        .as_str()
-        .ok_or_else(|| anyhow!("{} 的 dep_build_type 必须是字符串", path.display()))?;
-    match text {
-        "shared" | "static" | "static+shared" => Ok(text.to_owned()),
-        _ => bail!(
-            "{} 的 dep_build_type={text} 不合法，只能是 shared、static 或 static+shared",
-            path.display()
-        ),
-    }
 }
 
 /// 全局层的 `[toolchain]`：Linker 偏好和有序回退。
@@ -1008,7 +965,6 @@ struct Merged {
     global_dep_features: BTreeMap<String, FeatureSet>,
     product_dep_features: BTreeMap<String, FeatureSet>,
     series_dep_features: BTreeMap<String, FeatureSet>,
-    dep_build_type: String,
     linker: Option<String>,
     linker_fallback: Vec<String>,
     sources: BTreeMap<String, Sourced>,
@@ -1047,10 +1003,6 @@ impl Merged {
     /// 合并顺序第 1、2 步：全局基础配置 + 全局命中的平台覆盖。
     fn apply_global(&mut self, layer: &GlobalBundle, ctx: &PlatformContext) -> Result<()> {
         let file = &layer.source_file;
-        if !layer.dep_build_type.is_empty() {
-            self.dep_build_type = layer.dep_build_type.clone();
-            self.mark("dep_build_type", BundleLayer::Global, file);
-        }
         if let Some(linker) = &layer.linker {
             self.linker = Some(linker.clone());
             self.mark("toolchain.linker", BundleLayer::Global, file);
@@ -1220,7 +1172,6 @@ impl Merged {
             global_dep_features: self.global_dep_features,
             product_dep_features: self.product_dep_features,
             series_dep_features: self.series_dep_features,
-            dep_build_type: self.dep_build_type,
             linker: self.linker,
             linker_fallback: self.linker_fallback,
             sources: self.sources,
@@ -2407,36 +2358,6 @@ gd = { ref = "component_presets.gd" }
             .to_string();
         assert!(err.contains("没有找到产品 nope 的 recipe"), "{err}");
     }
-    #[test]
-    fn global_dep_build_type_is_parsed_and_validated() {
-        let path = dir().join("bundles/defaults.toml");
-        let ctx = ctx();
-        let raw: toml::Table = toml::from_str("dep_build_type = \"static\"").unwrap();
-        let layer = parse_layer(&path, raw, BundleLayer::Global, &ctx, None).unwrap();
-        assert_eq!(layer.into_global(&path).dep_build_type, "static");
-
-        let raw: toml::Table = toml::from_str("dep_build_type = \"static+shared\"").unwrap();
-        let layer = parse_layer(&path, raw, BundleLayer::Global, &ctx, None).unwrap();
-        assert_eq!(layer.into_global(&path).dep_build_type, "static+shared");
-
-        let raw: toml::Table = toml::from_str("dep_build_type = \"both\"").unwrap();
-        let err = parse_layer(&path, raw, BundleLayer::Global, &ctx, None)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("只能是 shared、static 或 static+shared"),
-            "{err}"
-        );
-
-        // 产品层不允许这个键：它只有全局语义。
-        let raw: toml::Table =
-            toml::from_str("product = \"php\"\ndep_build_type = \"static\"").unwrap();
-        let err = parse_layer(&path, raw, BundleLayer::Series, &ctx, Some("php"))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("dep_build_type"), "{err}");
-    }
-
     #[test]
     fn global_toolchain_linker_and_fallback_are_parsed() {
         let path = dir().join("bundles/defaults.toml");

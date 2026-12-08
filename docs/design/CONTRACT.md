@@ -238,23 +238,28 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - 缺失全局层 / 产品默认层按空配置处理；缺失系列文件仍然报错。
 - 产品默认文件存在时，按第一阶段 `RecipeMeta` 发现该产品的全部系列，逐系列合并
   Global + Product + Series 后做只读校验；不扫描 Bundle 目录，也不维护手写系列列表。
-- 全局层只允许顶层 `dep_build_type`、`[toolchain]`、`[deps]`、`[dep_features]` 和
+- 全局层只允许顶层 `[toolchain]`、`[deps]`、`[dep_features]` 和
   `[target...]` 下的这两个表；出现 `product`、组件线、产品 Feature、preset、
-  default_components、domain 字段或把 `dep_build_type` / `[toolchain]` 写进
-  产品 / 系列层都直接报错。
+  default_components、domain 字段或把 `[toolchain]` 写进产品 / 系列层都直接报错。
 - `[toolchain]` 只有 `linker` 和 `linker_fallback`，表达安装偏好和有序回退，属于
   Preference；`--linker` 是 Requirement。`system` 是保留值，不注入、不探测，只能
   显式写在回退链最后。空字符串报错。Linker 能力表和注入方式在
   `recipes/toolchain.toml`，不在 bundle 里。
-- `dep_build_type` 是依赖库的全局软偏好：`shared`（未配置时的内置默认）、`static` 或
-  `static+shared`。随包 `recipes/bundles/defaults.toml` 把全局默认设为 `static+shared`。
-  recipe 声明了对应能力时才生效；偏好与能力不一致时退回 recipe
-  支持的方式，不报错。`static+shared` 对同时声明了 shared / static 的依赖生效：
-  默认在一次 configure 里组合两份 `on`；recipe 声明 `separate_builds = True` 时
-  跑两遍（先 shared 后 static）。它只决定 dep 的产物和默认链接方式，不影响组件
-  挂载方式，也不触发 PHP 的 embed SAPI。`static` / `static+shared` 的 dep 在
-  `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`，保证产出的 `.a` 能链进共享库；shared-only
-  的 dep 不加。
+### 依赖变体
+
+依赖的共享 / 静态形态不再由全局开关决定，而是按 link unit 推导：
+
+- 主 unit（产品 + fold 组件）由 `--static` / `state.default_static` 决定，只有
+  static 和 shared 两种。
+- `mode:shared` 组件是独立 link unit，恒为 shared。
+- 每个 dep 的实际变体是所有 unit 依赖闭包请求的并集；变体沿依赖边传播。
+- 一个变体对应一个真实前缀 `opt/<包名>-<8 位 build_id>` 和一份 `build.json`；
+  `build.json` 的 `variant` 参与 `build_id`。不再有 `static+shared`、`separate_builds`
+  或静态链接视图。
+- dep 只声明一种变体时按声明构建（显式能力）；两种都没声明才报错。
+- static 变体在 `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`，保证 `.a` 能链进共享库；
+  shared 变体不加。
+
 - 全局 `dep_features` 的 key 是**具体 dep 包名**；产品 / 系列层的 key 是**依赖槽名**。
   后者通过 `Bindings.lines[slot].package` 映射到实际包后再应用。
 - 默认值来源会保留：全局不可用的默认 Feature 只 warning 并跳过；产品 / 系列不可用
@@ -264,9 +269,6 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 
 ```toml
 # recipes/bundles/defaults.toml：跨产品共享
-# 依赖库默认构建成静态库；没写的 recipe 或只声明 shared 的依赖退回 shared。
-dep_build_type = "static"
-
 # Linker 偏好和有序回退；system 表示跟随系统默认。
 [toolchain]
 linker = "mold"
@@ -417,32 +419,26 @@ build = autoconf(
 | `artifacts` | 该形态的产物，相对安装前缀 |
 
 - 选择 shared 追加 `shared.on + static.off`；选择 static 追加 `static.on + shared.off`；
-  选择 `static+shared` 默认追加 `shared.on + static.on`，不追加任何 `off`。
-  `on` / `off` 空列表表示不追加参数，phprt 不自动生成上游参数。互斥的上游开关写进
-  各自的 `on` / `off`，基础 `configure` 只放两种形态共用的参数，不要依赖重复选项
-  的先后顺序。
-- 是否支持 `static+shared` 只看是否同时声明了 `shared` 和 `static`。默认认为一份
-  configure 可以同时产两种库；一次只能产一种的 recipe（CMake 单开关、ICU 的数据
-  打包方式等）写 `separate_builds = True`。
-- `separate_builds = True` 时按 shared / static 两个变体各跑一遍，先 shared 后
-  static；每遍构建前执行该变体的 clean（`make distclean` / `rm -rf build_dir`），
-  安装前缀不清，两种产物都留下。CMake 的 recipe 可以在 `build_dir` 里写 `{variant}`
-  （如 `{build}/libzip-build-{variant}`），两遍各用 `<build_dir>-shared` /
-  `<build_dir>-static`，互不覆盖。plan 会标出 `separate 两遍构建`。
-- `static+shared` 只表示同一前缀里两种产物都有；默认链接仍走 pkg-config 的常规
-  查询（`.so`）。要 PHP 链接 `.a` 用 `--static`（或 recipe 的静态态）。
-- 上游能区分 `.so` / `.a` 的 dep 都应声明 shared / static；脚本构建且没有开关
-  （纯 Lua 包、watcher 这类固定产物）不声明，保持现有产物。
-- `Target.artifacts` 只放不随形态变化的产物（头文件、pkg-config、bin）；`.so` / `.a`
-  写进对应形态的 `artifacts`，最终产物 = 基础 artifacts ∪ 选中形态的 artifacts。
+  每个变体单独跑一遍 configure。`on` / `off` 空列表表示不追加参数，phprt 不自动
+  生成上游参数。互斥的上游开关写进各自的 `on` / `off`，基础 `configure` 只放两种
+  形态共用的参数，不要依赖重复选项的先后顺序。
+- 依赖按 link unit 请求的变体构建；同一 dep 被 static 和 shared 同时需要时，两次
+  构建、两个前缀、两个 `build_id`。没有 `static+shared`，也没有 `separate_builds`。
+- CMake 的 `build_dir` 可以写 `{variant}`（如 `{build}/libzip-build-{variant}`），
+  每个变体用自己的构建子目录。
+- 上游能区分 `.so` / `.a` 的 dep 都应声明 shared / static；只声明一种表示该 dep
+  永远按那种形态使用（如 `libxcrypt` 只 static、`watcher` 只 shared）。两种都没
+  声明才报错。
+- `Target.artifacts` 只放不随变体变化的产物（头文件、pkg-config、bin）；`.so` / `.a`
+  写进对应变体的 `artifacts`，最终产物 = 基础 artifacts ∪ 本变体的 artifacts。
 - 只有 dep 能声明 shared / static；`on` / `off` 不能有空参数，`artifacts` 不能为空。
-- 全局偏好是 `dep_build_type`（见 §3）；逐条选择未声明的能力是错误，全局软偏好
-  不匹配时退回，不报错。
-- 静态 dep 在目标产品构建时通过 pkg-config 查询补 `--static`，拿到
-  `Requires.private` / `Libs.private` 的传递链接参数；dep 自己的构建不套这层包装。
-  静态 dep 的 `.pc` 文件必须写对私有依赖。
-- 形态物化进 `build.configure`，因此同时进入 `inputs_digest` 和 `signature()`；
-  切换形态时重编并清理 dep 前缀，避免旧 `.so` 继续被链接。
+- static 节点构建时通过 pkg-config 查询补 `--static`，拿到
+  `Requires.private` / `Libs.private` 的传递链接参数；shared 节点不补，避免把
+  静态库拉进 `.so`。由步骤环境变量 `PHPRT_PKG_STATIC=1` 触发。
+- 变体物化进 `build.configure` 和 `build.json`，因此同时进入 `inputs_digest` 和
+  `signature()`；换变体是另一个 opt 条目，不覆盖旧前缀。
+- 安装后清掉不属于本变体的库文件：上游不管开关同时装 `.a` / `.so` 时（如 bzip2），
+  只留下本变体那一份，保证 `-lfoo` 选择唯一。
 
 | Flow | 生成 | clean |
 | --- | --- | --- |
@@ -452,8 +448,8 @@ build = autoconf(
 
 - `autoconf.script` 默认 `./configure`；`configure` 不含程序名。
 - `cmake.build_dir` 默认 `{build}/cmake-build`，必须位于 `{build}` 下，不能是源码目录本身；
-  同时用于 configure、build、install 和清理。`{variant}` 会展开成 `shared` / `static` /
-  `both` / `default`，`separate_builds` 时两遍各用独立目录。使用 cmake flow 时 `tools` 必须声明 `"cmake"`。
+  同时用于 configure、build、install 和清理。`{variant}` 会展开成 `shared` / `static`，
+  每个变体各用独立目录。使用 cmake flow 时 `tools` 必须声明 `"cmake"`。
 - `script.clean` 必须显式声明，不清理就写 `clean = []`。
 - Component 不允许声明 `build`；它的构建方式仍由产品 profile 的 `modes[].steps` 声明。
 - 预编译 Tool 不写 `build`；宿主专用工具（catalog 没有同名条目，如 perl）也不需要。
@@ -918,7 +914,7 @@ TARGETS = {
 | `{deps}` | 依赖共享存储的根（本地 `.phprt/opt`，全局 `~/phprtopt`） |
 | `{build}` | 当前节点的解包/构建目录 |
 | `{prefix}` | 当前节点的安装前缀 |
-| `{dep:名字}` | 依赖条目前缀 `<opt>/<包名>-<8 位 build_id>`；静态链接时是只含 `.a` 的视图 |
+| `{dep:名字}` | 当前节点变体的依赖前缀 `<opt>/<包名>-<8 位 build_id>` |
 | `{source:名字}` | 对应 dep / component 的解压源码根 |
 | `{component_source}` | 仅 fold 模板：组件源码根 |
 | `{tool:名字}` | built 工具的安装前缀 `.phprt/build/tools/<名字>-<版本>`；宿主提供时不生成该 env 项 |
@@ -937,8 +933,7 @@ TARGETS = {
    不写 `build`。`autoconf.script` 非空；`cmake.build_dir` 非空且位于 `{build}` 下，
    同时 `tools` 必须声明 `"cmake"`；`script.clean` 在 Starlark 构造函数里必须显式传入。
    Dep / Tool / Product 不能再写旧的 `configure` / `make` 字段。只有 dep 能声明
-   `shared` / `static`；`separate_builds = True` 必须同时声明 shared 和 static；每个
-   声明的形态 `artifacts` 非空，`on` / `off` 里没有空参数。
+   `shared` / `static`；每个声明的形态 `artifacts` 非空，`on` / `off` 里没有空参数。
 2. dep 不出现产品 / 组件字段。
 3. component 的 `product`、`source`、`modes`、默认 mode；external 必须有 version/url；
    component 不允许产品字段。

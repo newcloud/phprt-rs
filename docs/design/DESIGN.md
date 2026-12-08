@@ -291,11 +291,10 @@ prefix，状态和完成标记也放在里面。
 - `state.sections` 保存实际段选择；为空时沿用 bundle 的 `[段名] default`。
 - `state.thread_safety` 保存线程模型；为空时沿用 bundle 的 `[thread_safety] default`。
 - `state.inputs` 保存产品输入的实际路径（目前只有 FrankenPHP 的 `php_path`）。
-- `state.deps.<槽>.build_type` 保存依赖实际构建的库形态（shared / static /
-  static+shared）；`state.default_static` 保存上次构建设定的静态意向（`--static`），
-  只影响后续增量构建、`add` 的默认挂载方式和链接偏好，不进方案指纹。全局默认形态写在
-  bundle 的 `dep_build_type`；链接偏好不改构建形态，见 [DEP-STORE.md](DEP-STORE.md)
-  第 6 节。
+- `state.deps.<槽>.variants` 保存依赖实际构建的变体（`shared` / `static`）；
+  `state.default_static` 保存上次构建设定的静态意向（`--static`），只影响后续增量
+  构建、`add` 的默认挂载方式和主 link unit 的链接方式，不进方案指纹。变体按 link
+  unit 需求推导，见 [DEP-STORE.md](DEP-STORE.md) 第 6 节。
 - 版本线记录在 state，补丁号记录实际装过的版本。
 - 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](../manual/USER.md)；
   state 是版本来源，不新增 lock 文件。

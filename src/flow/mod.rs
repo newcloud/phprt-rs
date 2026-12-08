@@ -56,9 +56,6 @@ pub struct AutoconfFlow {
     /// static 库形态声明；没写表示不支持按 static 选择。
     #[serde(default, rename = "static")]
     pub static_: Option<BuildType>,
-    /// 一次 configure 只能产一种库；`static+shared` 必须分两遍构建。
-    #[serde(default)]
-    pub separate_builds: bool,
 }
 
 /// CMake 项目：源码目录外单独建构建目录。
@@ -80,9 +77,6 @@ pub struct CmakeFlow {
     /// static 库形态声明；没写表示不支持按 static 选择。
     #[serde(default, rename = "static")]
     pub static_: Option<BuildType>,
-    /// 一次 configure 只能产一种库；`static+shared` 必须分两遍构建。
-    #[serde(default)]
-    pub separate_builds: bool,
 }
 
 /// 不符合前两种固定骨架的项目：显式声明全部命令。
@@ -104,9 +98,6 @@ pub struct ScriptFlow {
     /// static 库形态声明；没写表示不支持按 static 选择。
     #[serde(default, rename = "static")]
     pub static_: Option<BuildType>,
-    /// 一次 configure 只能产一种库；`static+shared` 必须分两遍构建。
-    #[serde(default)]
-    pub separate_builds: bool,
 }
 
 fn default_script() -> String {
@@ -161,60 +152,27 @@ impl BuildFlow {
         }
     }
 
-    /// 该形态的产物；没声明时为空。`static+shared` 取两种形态的并集。
+    /// 该形态的产物；没声明时为空。
     pub fn build_type_artifacts(&self, name: &str) -> &[String] {
         self.build_type(name)
             .map(|kind| kind.artifacts.as_slice())
             .unwrap_or(&[])
     }
 
-    /// recipe 是否声明了两次构建：一次 configure 只能产一种库。
-    pub fn separate_builds(&self) -> bool {
-        match self {
-            BuildFlow::Autoconf(flow) => flow.separate_builds,
-            BuildFlow::Cmake(flow) => flow.separate_builds,
-            BuildFlow::Script(flow) => flow.separate_builds,
-        }
-    }
-
-    /// 选中形态的产物列表，展开 `static+shared` 的并集。
+    /// 选中形态的产物列表。
     pub fn artifacts_for(&self, name: &str) -> Vec<String> {
-        if name == "static+shared" {
-            let mut out = self.build_type_artifacts("shared").to_vec();
-            out.extend(self.build_type_artifacts("static").iter().cloned());
-            out
-        } else {
-            self.build_type_artifacts(name).to_vec()
-        }
+        self.build_type_artifacts(name).to_vec()
     }
 
     /// 把选中的形态物化进 configure。
     ///
     /// - shared：`shared.on + static.off`
     /// - static：`static.on + shared.off`
-    /// - static+shared：`shared.on + static.on`，不追加任何 off
     ///
-    /// 只有 `separate_builds = True` 的 recipe 才由 `explain_selected` 拆成两个变体。
     /// 只追加、不删除 recipe 的基础参数；基础参数只放两种形态共用的选项。
     pub fn apply_build_type(&mut self, name: &str) -> Result<()> {
-        if name == "static+shared" {
-            if self.separate_builds() {
-                anyhow::bail!("recipe 声明了 separate_builds，static+shared 必须拆成两遍");
-            }
-            let (Some(shared), Some(static_)) =
-                (self.build_type("shared"), self.build_type("static"))
-            else {
-                anyhow::bail!("recipe 没有同时声明 shared / static");
-            };
-            let mut args = shared.on.clone();
-            args.extend(static_.on.clone());
-            self.configure_mut().extend(args);
-            return Ok(());
-        }
         if !matches!(name, "shared" | "static") {
-            anyhow::bail!(
-                "未知的构建方式 {name}，单个变体只能是 shared 或 static（static+shared 按 recipe 声明处理）"
-            );
+            anyhow::bail!("未知的构建方式 {name}，只能是 shared 或 static");
         }
         let own = self
             .build_type(name)
@@ -371,62 +329,24 @@ fn expand_all(args: &[String], ctx: &Ctx<'_>, reg: &Registry) -> Result<Vec<Stri
 /// 一种库形态解释后的一组命令。
 #[derive(Debug, Clone)]
 pub struct ResolvedFlow {
-    /// `shared` / `static` / `static+shared`；没有库形态时为空。
-    pub name: String,
     pub plan: FlowPlan,
 }
 
-/// 按选中的库形态解释 Flow；`static+shared` 可能返回一组或两组命令。
-///
-/// - 默认：一次构建，`shared.on + static.on`。
-/// - `separate_builds = True`：按 shared / static 两个变体各跑一遍，先 shared 后
-///   static；每遍构建前由调用方插入该变体的 clean。
-pub fn explain_selected(
+/// 按一个变体解释 Flow。
+pub fn explain_variant(
     flow: &BuildFlow,
-    selection: &str,
+    variant: crate::variant::Variant,
     configure_args: &[String],
     ctx: &Ctx<'_>,
     reg: &Registry,
-) -> Result<Vec<ResolvedFlow>> {
-    if selection.is_empty() {
-        let mut variant = flow.clone();
-        variant.apply_variant_build_dir("default");
-        return Ok(vec![ResolvedFlow {
-            name: String::new(),
-            plan: explain(&variant, configure_args, ctx, reg)?,
-        }]);
-    }
-    if selection == "static+shared" && flow.separate_builds() {
-        let names: Vec<&str> = ["shared", "static"]
-            .into_iter()
-            .filter(|name| flow.build_type(name).is_some())
-            .collect();
-        if names.is_empty() {
-            anyhow::bail!("recipe 没有声明 shared / static，无法构建 static+shared");
-        }
-        let mut out = Vec::with_capacity(names.len());
-        for name in names {
-            let mut variant = flow.clone();
-            variant.apply_build_type(name)?;
-            variant.apply_variant_build_dir(name);
-            out.push(ResolvedFlow {
-                name: name.to_owned(),
-                plan: explain(&variant, configure_args, ctx, reg)?,
-            });
-        }
-        return Ok(out);
-    }
-    let mut variant = flow.clone();
-    variant.apply_build_type(selection)?;
-    variant.apply_variant_build_dir(if selection == "static+shared" {
-        "both"
-    } else {
-        selection
-    });
-    Ok(vec![ResolvedFlow {
-        name: selection.to_owned(),
-        plan: explain(&variant, configure_args, ctx, reg)?,
-    }])
+) -> Result<ResolvedFlow> {
+    let name = variant.as_str();
+    let mut selected = flow.clone();
+    selected.apply_build_type(name)?;
+    selected.apply_variant_build_dir(name);
+    Ok(ResolvedFlow {
+        plan: explain(&selected, configure_args, ctx, reg)?,
+    })
 }
 
 #[cfg(test)]
@@ -448,7 +368,6 @@ mod tests {
                 off: vec!["--disable-static".to_owned()],
                 artifacts: vec!["lib/libdemo.a".to_owned()],
             }),
-            separate_builds: false,
         })
     }
 
@@ -493,67 +412,10 @@ mod tests {
             clean: vec![],
             shared: None,
             static_: None,
-            separate_builds: false,
         });
         let err = flow.apply_build_type("static").unwrap_err().to_string();
         assert!(err.contains("没有声明 static"), "{err}");
     }
-    #[test]
-    fn static_shared_combines_on_by_default() {
-        let flow = typed();
-        let ctx = Ctx {
-            tree: "/t",
-            build: "/b".to_owned(),
-            build_root: "/r".to_owned(),
-            prefix: "/p".to_owned(),
-            deps: Default::default(),
-            deps_dir: "/o".to_owned(),
-            inputs: Default::default(),
-        };
-        let reg = Registry::default();
-        let plans = explain_selected(&flow, "static+shared", &[], &ctx, &reg).unwrap();
-        assert_eq!(plans.len(), 1);
-        assert_eq!(
-            plans[0].plan.configure_list(),
-            ["./configure", "--prefix=/p", "--enable-static"]
-        );
-    }
-
-    #[test]
-    fn static_shared_runs_two_variants_when_separate_builds() {
-        let mut flow = typed();
-        if let BuildFlow::Autoconf(f) = &mut flow {
-            f.separate_builds = true;
-        }
-        let ctx = Ctx {
-            tree: "/t",
-            build: "/b".to_owned(),
-            build_root: "/r".to_owned(),
-            prefix: "/p".to_owned(),
-            deps: Default::default(),
-            deps_dir: "/o".to_owned(),
-            inputs: Default::default(),
-        };
-        let reg = Registry::default();
-        let plans = explain_selected(&flow, "static+shared", &[], &ctx, &reg).unwrap();
-        assert_eq!(plans.len(), 2);
-        assert_eq!(plans[0].name, "shared");
-        assert_eq!(plans[1].name, "static");
-        assert_eq!(
-            plans[0].plan.configure_list(),
-            ["./configure", "--prefix=/p", "--disable-static"]
-        );
-        assert_eq!(
-            plans[1].plan.configure_list(),
-            [
-                "./configure",
-                "--prefix=/p",
-                "--enable-static",
-                "--disable-shared"
-            ]
-        );
-    }
-
     #[test]
     fn cmake_variant_placeholder_splits_build_dirs() {
         let flow = BuildFlow::Cmake(CmakeFlow {
@@ -569,7 +431,6 @@ mod tests {
                 off: vec![],
                 artifacts: vec!["lib/libdemo.a".to_owned()],
             }),
-            separate_builds: true,
         });
         let ctx = Ctx {
             tree: "/t",
@@ -581,23 +442,21 @@ mod tests {
             inputs: Default::default(),
         };
         let reg = Registry::default();
-        let plans = explain_selected(&flow, "static+shared", &[], &ctx, &reg).unwrap();
-        assert_eq!(plans.len(), 2);
-        let shared = plans[0].plan.configure_list();
+        let shared = explain_variant(&flow, crate::variant::Variant::Shared, &[], &ctx, &reg)
+            .unwrap()
+            .plan
+            .configure_list();
         assert!(
             shared.iter().any(|arg| arg == "/b/cmake-build-shared"),
             "{shared:?}"
         );
-        let static_ = plans[1].plan.configure_list();
+        let static_ = explain_variant(&flow, crate::variant::Variant::Static, &[], &ctx, &reg)
+            .unwrap()
+            .plan
+            .configure_list();
         assert!(
             static_.iter().any(|arg| arg == "/b/cmake-build-static"),
             "{static_:?}"
-        );
-        let single = explain_selected(&flow, "static", &[], &ctx, &reg).unwrap();
-        let single = single[0].plan.configure_list();
-        assert!(
-            single.iter().any(|arg| arg == "/b/cmake-build-static"),
-            "{single:?}"
         );
     }
 }

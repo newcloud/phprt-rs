@@ -23,7 +23,6 @@ def target(ctx):
                 "-DWEBP_BUILD_WEBPMUX=OFF",
                 "-DWEBP_BUILD_EXTRAS=OFF",
             ],
-            separate_builds = True,
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
                 "artifacts": ["lib/libwebp.so"],

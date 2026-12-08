@@ -25,6 +25,7 @@ mod sources;
 mod state;
 mod toolchain;
 mod tools;
+mod variant;
 mod version;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -929,19 +930,9 @@ fn run_body(
         bundle.linker.as_deref(),
         &bundle.linker_fallback,
     )?;
-    // 静态意向：命令行 > 全局 dep_build_type > state 记录的上次意向。
+    // 静态意向：命令行 `--static` 或 state 记住的上次意向；只声明主 link unit。
     // state 参与是为了 add / remove 等增量命令不把上次的静态构建悄悄翻回动态。
-    let static_intent =
-        requested_static(&cli.cmd) || bundle.dep_build_type_is_static() || project.default_static;
-    // 依赖的构建形态只由全局 dep_build_type 决定；--static 是链接偏好，不改形态。
-    // 这样 static+shared 的条目能同时服务动态 / 静态两种链接，静态构建不用重编依赖。
-    // 例外：全局只产 shared 时，静态链接需要 .a，只能退回 static 形态。
-    let global_build_type = bundle.dep_build_type_or_shared().to_owned();
-    let dep_preference = if static_intent && global_build_type == "shared" {
-        "static".to_owned()
-    } else {
-        global_build_type
-    };
+    let static_intent = requested_static(&cli.cmd) || project.default_static;
     // 产品 defaults 存在时，按全部已发现系列逐个合并并校验（§10）。
     validate_product_defaults(recipes, &product_name, &metas, &catalog, &platform)?;
 
@@ -1105,8 +1096,6 @@ fn run_body(
         &ctx,
         &platform,
     )?;
-    reg.apply_dep_build_type(&dep_preference)?;
-
     // 产品输入（目前是 FrankenPHP 的 --php-path）：CLI > state；
     // 必填、路径和产品专属校验都在这里完成。
     let resolved_inputs = {
@@ -1196,9 +1185,6 @@ fn run_body(
         Some(list) => recipe::parse_scheme(&reg, list)?,
         None => Selection::parse(&reg, &components.component)?,
     };
-    if static_intent {
-        expand_static_modes(&reg, &mut cli_sel, &selected)?;
-    }
     let mut product_id = reg.product_any()?.id();
 
     // 第二遍：算出当前方案真正会用到的节点，再和 state 求交生成 EffectivePins。
@@ -1251,15 +1237,11 @@ fn run_body(
                 &ctx,
                 &platform,
             )?;
-            reg.apply_dep_build_type(&dep_preference)?;
             preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
             cli_sel = match &scheme_list {
                 Some(list) => recipe::parse_scheme(&reg, list)?,
                 None => Selection::parse(&reg, &components.component)?,
             };
-            if static_intent {
-                expand_static_modes(&reg, &mut cli_sel, &selected)?;
-            }
             product_id = reg.product_any()?.id();
             project.validate(&reg)?;
             sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
@@ -1461,6 +1443,7 @@ fn run_body(
                 &cli.root.display().to_string(),
                 &sel,
                 &plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?,
+                static_intent,
                 &prepared,
             )?;
             if json {
@@ -1609,6 +1592,7 @@ fn run_body(
                 &cli.root.display().to_string(),
                 &sel,
                 &build_features,
+                static_intent,
                 &prepared,
             )?;
             print!("{}", render::to_text(&sim));
@@ -1688,7 +1672,11 @@ fn run_body(
             // 持久化组件方案用 add / remove。
             let persist: Vec<String> = project.components.keys().cloned().collect();
             project.sync_selection(&reg, &sel, &persist)?;
-            project.set_deps(&prepared.order, &features);
+            let requests = dep_plan
+                .as_ref()
+                .expect("非 --downloads 一定先做过复用判定")
+                .requests();
+            project.set_deps(&prepared.order, &features, requests);
             project.set_tools(&prepared.tools);
             project.set_installed_all();
             project.default_static = static_intent;
@@ -1936,7 +1924,14 @@ fn run_body(
             if matches!(site, marker::Site::Absent) {
                 project.bindings.extend(pin_lines(&cli_pins));
                 project.sync_selection(&reg, &sel, &names)?;
-                project.set_deps(&order, &features);
+                let requests = build::variant_requests(
+                    &reg,
+                    &sel,
+                    &features,
+                    &order,
+                    variant::main_variant(static_intent),
+                )?;
+                project.set_deps(&order, &features, &requests);
                 project.save(&state_file)?;
                 println!();
                 println!(
@@ -2028,7 +2023,11 @@ fn run_body(
             project.bindings.extend(pin_lines(&cli_pins));
             project.installed_version = version.clone();
             project.sync_selection(&reg, &sel, &names)?;
-            project.set_deps(&prepared.order, &features);
+            let requests = dep_plan
+                .as_ref()
+                .expect("非 --downloads 一定先做过复用判定")
+                .requests();
+            project.set_deps(&prepared.order, &features, requests);
             project.set_tools(&prepared.tools);
             project.set_installed_all();
             project.save(&state_file)?;
@@ -2225,7 +2224,14 @@ fn run_body(
             }
             project.sync_selection(&reg, &sel, &names)?;
             if rebuilt {
-                project.set_deps(&order, &features);
+                let requests = build::variant_requests(
+                    &reg,
+                    &sel,
+                    &features,
+                    &order,
+                    variant::main_variant(static_intent),
+                )?;
+                project.set_deps(&order, &features, &requests);
             } else {
                 // 不重编时不要按当前 catalog 重写版本：记录的是上次真正编过的补丁。
                 project.prune_deps(&order, &features);
@@ -2484,6 +2490,12 @@ fn fetch_sources(
     // 复用判定只在正常安装里生效；`--downloads` 保持全量。
     let (reuse_archives, reuse_unpack) = match plan.filter(|_| !download.downloads) {
         Some(plan) => {
+            // 一个 dep 的所有变体都可复用时，源码才不用再解压。
+            let ready = |name: &str| {
+                plan.requests().get(name).is_some_and(|items| {
+                    !items.is_empty() && items.keys().all(|variant| plan.is_ready(name, *variant))
+                })
+            };
             let mut by_archive: BTreeMap<&Path, Vec<&phprt_source::Source>> = BTreeMap::new();
             for source in &sources {
                 by_archive
@@ -2498,13 +2510,13 @@ fn fetch_sources(
                 .filter(|(_, group)| {
                     group
                         .iter()
-                        .all(|source| source.label == "deps" && plan.is_ready(&source.name))
+                        .all(|source| source.label == "deps" && ready(&source.name))
                 })
                 .map(|(archive, _)| archive.to_path_buf())
                 .collect();
             let unpack: BTreeSet<String> = sources
                 .iter()
-                .filter(|source| source.label == "deps" && plan.is_ready(&source.name))
+                .filter(|source| source.label == "deps" && ready(&source.name))
                 .map(|source| source.unpack_display.clone())
                 .collect();
             (archives, unpack)
@@ -2907,26 +2919,6 @@ fn with_static_intent(command: String, static_intent: bool) -> String {
     } else {
         command
     }
-}
-
-/// `--static` 展开成逐组件的挂载方式：能 fold 的组件才设成 static。
-///
-/// 显式写了 `mode:` 的保持用户选择；CLI 覆盖在展开之后按原优先级生效。
-fn expand_static_modes(reg: &Registry, sel: &mut Selection, names: &[String]) -> Result<()> {
-    for name in names {
-        let component = reg.component(name)?;
-        if !component.modes.iter().any(|mode| mode == "static") {
-            continue;
-        }
-        if reg.product_mode(component, "static")?.strategy_kind()? != Strategy::Fold {
-            continue;
-        }
-        let spec = sel.per_component.entry(name.clone()).or_default();
-        if spec.mode.is_none() {
-            spec.mode = Some("static".to_owned());
-        }
-    }
-    Ok(())
 }
 
 /// 需要走 resolver 的命令才生成 EffectivePins；list / scheme / audit 不参与解析。
@@ -3685,7 +3677,7 @@ mod tests {
                 line: "3.5".to_owned(),
                 version: "3.5.9".to_owned(),
                 features: Vec::new(),
-                build_type: String::new(),
+                variants: Vec::new(),
             },
         );
 
@@ -3852,7 +3844,7 @@ mod tests {
                 line: "2.3".to_owned(),
                 version: "2.3.2".to_owned(),
                 features: Vec::new(),
-                build_type: String::new(),
+                variants: Vec::new(),
             },
         );
         project.components.insert(

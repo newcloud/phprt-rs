@@ -18,7 +18,6 @@ def target(ctx):
                 "-DBROTLI_DISABLE_TESTS=ON",
                 "-DBROTLI_BUILD_TOOLS=OFF",
             ],
-            separate_builds = True,
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
                 "artifacts": ["lib/libbrotlienc.so", "lib/libbrotlicommon.so"],

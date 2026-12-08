@@ -51,7 +51,6 @@ def target(ctx):
                 "-DBUILD_DOC=OFF",
                 "-DCMAKE_PREFIX_PATH={dep:zlib}",
             ],
-            separate_builds = True,
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
                 "artifacts": ["lib/libzip.so"],

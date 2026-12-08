@@ -22,7 +22,6 @@ def target(ctx):
                 "-DAVIF_BUILD_MAN_PAGES=OFF",
                 "-DAVIF_ENABLE_WERROR=OFF",
             ],
-            separate_builds = True,
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
                 "artifacts": ["lib/libavif.so"],

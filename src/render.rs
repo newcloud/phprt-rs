@@ -118,15 +118,9 @@ pub struct Node {
     pub name: String,
     pub version: String,
     pub line: String,
-    /// dep 的库形态：shared / static / static+shared；其他节点为空。
+    /// dep 的构建变体：shared / static；其他节点为空。
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub build_type: String,
-    /// dep 的 recipe 是否声明了一次只能构建一种库（`separate_builds`）。
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub separate_builds: bool,
-    /// `static+shared` 需要跑两遍时的命令组；单变体时为空。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub variants: Vec<BuildVariant>,
+    pub variant: String,
     /// dep 的具体包；普通节点为空。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub package: String,
@@ -177,15 +171,6 @@ pub struct DepNode {
 
 /// 一次构建跑多个库形态变体时的命令组。
 #[derive(Debug, Serialize)]
-pub struct BuildVariant {
-    /// `shared` / `static`。
-    pub name: String,
-    /// 这一遍开始前要执行的清理；第一遍为空。
-    pub clean: Vec<String>,
-    pub configure: Vec<String>,
-    pub make: Vec<String>,
-}
-
 pub(crate) struct Ctx<'a> {
     pub(crate) tree: &'a str,
     pub(crate) build: String,
@@ -206,9 +191,16 @@ pub fn build(
     root: &str,
     sel: &Selection,
     features: &BTreeMap<String, Vec<String>>,
+    static_link: bool,
     prepared: &crate::Prepared<'_>,
 ) -> Result<Sim> {
     let product = reg.product_any()?;
+    let main = if static_link {
+        crate::variant::Variant::Static
+    } else {
+        crate::variant::Variant::Shared
+    };
+    let requests = crate::build::variant_requests(reg, sel, features, order, main)?;
     let resolution = &prepared.tools;
     let root_path = std::path::Path::new(root);
     let tree = layout::display_path(
@@ -258,7 +250,19 @@ pub fn build(
     };
     let mut nodes = Vec::new();
 
+    // 每个 dep 变体是一个独立构建节点；产品和组件各一个。
+    let mut expanded: Vec<Target> = Vec::new();
     for t in order {
+        if t.kind == Kind::Dep {
+            for variant in crate::variant::variants_of(&requests, &t.name) {
+                expanded.push(crate::variant::target_for_variant(t, variant)?);
+            }
+        } else {
+            expanded.push((*t).clone());
+        }
+    }
+
+    for t in &expanded {
         let mode = if t.kind == Kind::Component {
             Some(sel.mode_of(t))
         } else {
@@ -315,7 +319,6 @@ pub fn build(
             _ => Vec::new(),
         };
         let mut make = Vec::new();
-        let mut variants: Vec<BuildVariant> = Vec::new();
 
         let mut needs: Vec<String> = t.needs.iter().map(|n| format!("dep:{n}")).collect();
         if t.kind == Kind::Component {
@@ -370,32 +373,15 @@ pub fn build(
                 .build
                 .as_ref()
                 .ok_or_else(|| anyhow!("dep:{} 缺少 build", t.name))?;
-            let mut plans = flow::explain_selected(flow, &t.dep_build_type, &extra, &ctx, reg)?;
+            let variant = t
+                .variant
+                .ok_or_else(|| anyhow!("dep:{} 没有构建变体", t.name))?;
+            let mut plan = flow::explain_variant(flow, variant, &extra, &ctx, reg)?.plan;
             if let Some(usage) = &linker_usage {
-                for variant in &mut plans {
-                    linker::apply_to_plan(usage, &mut variant.plan)?;
-                }
+                linker::apply_to_plan(usage, &mut plan)?;
             }
-            if plans.len() == 1 {
-                let plan = plans.remove(0).plan;
-                configure = plan.configure_list();
-                make = plan.make_lines();
-            } else {
-                variants = plans
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, variant)| BuildVariant {
-                        clean: if index == 0 {
-                            Vec::new()
-                        } else {
-                            variant.plan.clean.iter().map(|cmd| cmd.display()).collect()
-                        },
-                        name: variant.name,
-                        configure: variant.plan.configure_list(),
-                        make: variant.plan.make_lines(),
-                    })
-                    .collect();
-            }
+            configure = plan.configure_list();
+            make = plan.make_lines();
         }
 
         if t.kind == Kind::Tool
@@ -547,9 +533,7 @@ pub fn build(
             name: t.name.clone(),
             version: t.version.clone(),
             line: t.line.clone(),
-            build_type: t.dep_build_type.clone(),
-            separate_builds: t.build.as_ref().is_some_and(|flow| flow.separate_builds()),
-            variants,
+            variant: t.variant.map(|v| v.as_str().to_owned()).unwrap_or_default(),
             package: if t.kind == Kind::Dep && t.package != t.name {
                 t.package.clone()
             } else {
@@ -1101,6 +1085,9 @@ pub fn to_text(sim: &Sim) -> String {
             "product" | "tool" => String::new(),
             _ => {
                 let mut extra = format!("  {}", n.version);
+                if !n.variant.is_empty() {
+                    extra.push_str(&format!("  {}", n.variant));
+                }
                 if !n.package.is_empty() && n.package != n.name {
                     extra.push_str(&format!("  package {}", n.package));
                 }
@@ -1120,12 +1107,18 @@ pub fn to_text(sim: &Sim) -> String {
         } else {
             format!(" {}", n.version)
         };
+        let variant = if n.variant.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", n.variant)
+        };
         out.push_str(&format!(
-            "\n[{}/{}] {}{}\n",
+            "\n[{}/{}] {}{}{}\n",
             i + 1,
             sim.order.len(),
             n.id,
-            version
+            version,
+            variant
         ));
         if !n.url.is_empty() {
             out.push_str(&format!("  source     {}\n", n.url));
@@ -1149,11 +1142,8 @@ pub fn to_text(sim: &Sim) -> String {
         if !n.line.is_empty() {
             out.push_str(&format!("  line       {}\n", n.line));
         }
-        if !n.build_type.is_empty() {
-            out.push_str(&format!("  build      {}\n", n.build_type));
-        }
-        if n.separate_builds {
-            out.push_str("  separate   两遍构建\n");
+        if !n.variant.is_empty() {
+            out.push_str(&format!("  variant    {}\n", n.variant));
         }
         if let Some(linker) = &n.linker {
             out.push_str(&format!("  linker     {linker}\n"));
@@ -1178,37 +1168,22 @@ pub fn to_text(sim: &Sim) -> String {
         if !n.features.is_empty() {
             out.push_str(&format!("  features   {}\n", n.features.join(", ")));
         }
-        if n.variants.is_empty() {
-            match n.kind.as_str() {
-                "component" if n.strategy == "fold" => {
-                    for arg in &n.configure {
-                        out.push_str(&format!("  flag       {}\n", arg));
-                    }
-                }
-                "component" => {
-                    for step in &n.steps {
-                        out.push_str(&format!("  step       {}\n", step));
-                    }
-                }
-                _ => {
-                    for arg in &n.configure {
-                        out.push_str(&format!("  configure  {}\n", arg));
-                    }
-                    for step in &n.make {
-                        out.push_str(&format!("  make       {}\n", step));
-                    }
+        match n.kind.as_str() {
+            "component" if n.strategy == "fold" => {
+                for arg in &n.configure {
+                    out.push_str(&format!("  flag       {}\n", arg));
                 }
             }
-        } else {
-            for variant in &n.variants {
-                out.push_str(&format!("  variant    {}\n", variant.name));
-                for step in &variant.clean {
-                    out.push_str(&format!("  clean      {step}\n"));
+            "component" => {
+                for step in &n.steps {
+                    out.push_str(&format!("  step       {}\n", step));
                 }
-                for arg in &variant.configure {
+            }
+            _ => {
+                for arg in &n.configure {
                     out.push_str(&format!("  configure  {}\n", arg));
                 }
-                for step in &variant.make {
+                for step in &n.make {
                     out.push_str(&format!("  make       {}\n", step));
                 }
             }
@@ -1398,7 +1373,6 @@ mod tests {
                 make: vec!["make".into(), "make install".into()],
                 shared: None,
                 static_: None,
-                separate_builds: false,
             },
         ))
     }
@@ -1464,7 +1438,7 @@ mod tests {
             configure: vec![],
             configure_options: Default::default(),
             build: None,
-            dep_build_type: String::new(),
+            variant: None,
             artifacts: vec![],
             desc: String::new(),
             line: String::new(),

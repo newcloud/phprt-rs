@@ -22,7 +22,6 @@ def target(ctx):
                 "--disable-scripts",
                 "--disable-doc",
             ],
-            separate_builds = True,
             shared = {
                 "on": ["--with-pic"],
                 "off": ["--disable-shared"],

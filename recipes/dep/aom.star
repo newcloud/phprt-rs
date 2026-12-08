@@ -23,7 +23,6 @@ def target(ctx):
                 "-DCONFIG_AV1_DECODER=1",
                 "-DCONFIG_MULTITHREAD=1",
             ],
-            separate_builds = True,
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
                 "artifacts": ["lib/libaom.so"],

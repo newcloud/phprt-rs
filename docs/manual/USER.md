@@ -260,7 +260,7 @@ default_answer = "y"
 | `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
 | `--dep <SLOT=[PACKAGE@]LINE>` | 绑定依赖槽的版本线；可写成 `包@线`；可重复 |
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
-| `--static` | 静态构建一次：能静态构建的依赖用 `.a`，能 fold 的组件编进产品本体；不触发 embed SAPI |
+| `--static` | 主 link unit 静态构建一次：它用到的依赖建 static 变体；`mode:shared` 组件仍用 shared 依赖；不触发 embed SAPI |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`、`cli,embed-static`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
 | `--configure=ARG` | 追加给 PHP configure 的参数；每次一个，可重复。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
@@ -275,32 +275,28 @@ default_answer = "y"
 phprt install php@8.5 --static
 ```
 
-- 它是**链接偏好**，不改依赖的构建形态：声明了 `static` 能力的依赖按 `.a` 链接；
-  `static+shared` 的条目直接复用，不重编——构建时生成只暴露 `.a` 的静态链接视图，
-  `.so` 不在查找路径里，`-lfoo` 才命中静态库。只有全局 `dep_build_type = "shared"`
-  （没有 `.a`）时才退回按 static 形态构建。
-- `static` / `static+shared` 的 dep 在 `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`：静态库可能被
-  链进产品产出的共享库（PHP embed 的 `libphp.so`、共享扩展模块），不加会在链接时报
+- `--static` 只声明**主 link unit**（产品和 fold 组件）的链接方式；依赖按主 unit
+  的变体构建：主 unit 静态时，它用到的依赖建 `static` 变体（只有 `.a`）。
+- 显式 `mode:shared` 的组件是独立 link unit，**始终**链接 shared 前缀，不受
+  `--static` 影响；它的依赖也按 shared 变体构建。8.5 / 8.6 默认的 `ffi` 就是
+  `mode:shared`，所以 `--static` 下 `libffi` 仍然是 shared。
+- 同一个依赖被主 unit 和 shared 组件同时需要时，会按需建两份：两个 opt 目录、
+  两个 `build_id`，目录名都是 `<包名>-<8 位 build_id>`，不加 `-static` / `-shared`
+  后缀。
+- static 变体在 `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`：静态库可能被链进产品产出的
+  共享库（PHP embed 的 `libphp.so`、共享扩展模块），不加会在链接时报
   `R_X86_64_32 ... can not be used when making a shared object`。
-- `--static` 不进依赖的 `build.json` / `build_id`：同一个 `static+shared` 条目服务动态和
-  静态两种构建，换偏好不会让依赖重编。
-- 有 fold 能力的组件用 static 挂载方式；显式 `--component '名字=mode:shared'` 仍然优先。
 - 不产出 PHP 的 `libphp.a`。PHP 自身是否产出静态 embed 库由 SAPI 决定：
   7.4～8.6 都可以用 `--sapi cli,embed-static` 选 `--enable-embed=static` +
   `lib/libphp.a`（7.4 为 `lib/libphp7.a`）；它和 shared 的 `embed` 互斥。
-  两者都受依赖构建意向 `--static` 影响，但 `--static` 本身不改 sapi。
+  两者都受 `--static` 影响，但 `--static` 本身不改 sapi。
 - 意向写进 `state.default_static`，后续 `add` / 不带 `--static` 的 `install` 沿用；
-  `install --reset` 清掉记住的意向（全局 `dep_build_type` 仍然生效）。团队共享的默认可以写在
-  `recipes/bundles/defaults.toml` 的 `dep_build_type`。
-- `dep_build_type` 可取 `shared`（未配置时的内置默认）、`static` 或 `static+shared`。
-  随包 `recipes/bundles/defaults.toml` 把全局默认设为 `static+shared`。
-  `static+shared` 让依赖同时产出 `.so` 和 `.a`：默认一次构建组合两份 `on`；
-  recipe 声明 `separate_builds = True` 时跑两遍（先 shared 后 static）。两种都在时
-  默认仍链 `.so`，要链 `.a` 用 `--static`（复用同一条目，见上）。plan 里两遍构建会按变体列出 configure /
-  make（第二变体前还有 clean），并标出 `separate 两遍构建`；CMake 依赖可以把
-  `build_dir` 写成 `{build}/<name>-{variant}`，两遍各用独立构建目录。
-- `plan` / `plan --json` 的 dep 节点会显示 `build static` / `build shared`，`outputs`
-  只列本次形态的产物。
+  `install --reset` 清掉记住的意向。
+- 依赖只声明一种变体时按声明构建：例如 `libxcrypt` 只提供 `.a`，shared 组件也会
+  链接它的静态库；`watcher` 只提供 `.so`，静态主 unit 也会动态链接它。plan 会显示
+  实际变体。
+- `plan` / `plan --json` 的 dep 节点会显示 `variant shared` / `variant static`；
+  同一个 dep 需要两个变体时会出现两个节点。
 
 Linker 由能力表 `recipes/toolchain.toml` 声明（`[linkers.*]` 和 `[flow.*.linker]`），
 选择走两个入口：
@@ -962,14 +958,14 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
       "line": "3.5",
       "version": "3.5.9",
       "features": [],
-      "build_type": "shared"
+      "variants": ["shared"]
     },
     "zlib": {
       "package": "zlib-ng-compat",
       "line": "2.3",
       "version": "2.3.3",
       "features": [],
-      "build_type": "shared"
+      "variants": ["shared"]
     }
   },
   "tools": [
@@ -1001,9 +997,9 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `deps.<名字>.line` | 源码段的线，如 `2.3`；源码段由 recipe 的 `CATALOG` 决定，不进 state；逻辑线由解析时求交 |
 | `deps.<名字>.version` | 依赖实际补丁；`--lock` 把它当作精确版本，如 `2.3.3` |
 | `deps.<名字>.features` | 当前构建使用的 feature 并集 |
-| `deps.<名字>.build_type` | 实际构建的库形态：`shared` / `static` / `static+shared`；空表示该依赖没有声明 shared / static 能力 |
+| `deps.<名字>.variants` | 实际构建的变体集合：`["shared"]`、`["static"]` 或两者；空表示没有计划到该依赖 |
 | `tools` | 上次构建实际解析到的工具：`name` / `version` / `provider`（`host` / `store`）；旧文件没有这个字段 |
-| `default_static` | 上次构建设定的静态意向；`--static` 或全局 `dep_build_type = "static"` 时为 true。只影响后续增量构建、`add` 的默认挂载方式和链接偏好；不改依赖的构建形态 |
+| `default_static` | 上次构建设定的静态意向；`--static` 时为 true。只影响后续增量构建、`add` 的默认挂载方式和主 link unit 的链接方式 |
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
 
 旧 v4 文件里的 `deps.jpeg.package` 为 `jpeg` 或空时，读取时改成 `libjpeg-turbo`；
@@ -1295,7 +1291,6 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, linker, tools, host_
 | 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
 | 依赖库 | `{tree}/<产品 profile 的 runtime.lib_dir>`；PHP / nginx 当前是 `{tree}/lib/phprt` |
 | dep 前缀 | `<opt>/<包名>-<8 位 build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
-| 静态链接视图 | `.phprt/build/build-<产品>@<系列>/views/static/deps/<条目名>`；仅 `--static` 且条目是 `static+shared` 时生成 |
 | 依赖记录 | `{tree}/.phprt-deps.json`（全局模式在 `<prefix>/.phprt-deps.json`）；记录本树链接的 dep `build_id`，只写不读，与 state 无关 |
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
 | 解压目录（依赖） | `.phprt/build/deps/src/<包名>/<源码目录名>`；跨产品共享 |
@@ -1586,8 +1581,6 @@ xdebug           external  shared             3.5.3      available
 ```
 
 - 复用依赖显示 `✓ 已复用`，不执行命令、不写 `.phprt-sig`、不查产物。
-- `--static` 且该条目有静态链接视图时显示 `✓ 已复用（静态视图）`；视图是派生产物，
-  复用条目时也会准备，不需要源码。
 - 失败显示 `✗ 失败`，末尾打印日志路径和末尾 40 行，退出码 1，不写 state。
 - 细节见本手册 §编译与安装。
 
@@ -2271,7 +2264,7 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | `CMAKE_BUILD_PARALLEL_LEVEL` | 同上的并发数，给 `cmake --build` 用 |
 
 依赖前缀指向 opt 条目：动态构建是条目的真实前缀（`<opt>/<包名>-<8 位 build_id>`）；
-`--static` 时是构建视图里的静态前缀
+`--static` 时是 static 变体的真实前缀
 （`<build-dir>/build-<产品>@<系列>/views/static/deps/<条目名>`），`-L` 里只有 `.a`，
 pkg-config 仍然读真实目录里的 `.pc`。条目的 `build.json` 用
 `{prefix}` / `{dep:名字}` 占位，不写死路径。
@@ -2346,8 +2339,8 @@ configure / make。源码目录在 `.phprt/build/`，删除它即可强制重新
 clean 规则清理（autoconf `make distclean`、cmake 删自己的构建子目录）。因此轮流给
 不同 PHP 系列补依赖，只在两个变体都还没建过时各多编一次。
 
-复用判定在下载之前做一次，编译阶段用同一份结果：条目完整就显示 `已复用`，
-`--static` 时有静态链接视图的显示 `已复用（静态视图）`，并准备视图。进入编译前会在
+复用判定在下载之前做一次，编译阶段用同一份结果：条目完整就显示 `已复用`。
+进入编译前会在
 opt 存储锁内再核对一次：期间被别的进程建好就直接复用；判定说完整、现在被删掉则报错，
 提示重新运行命令，不会静默改去编译（源码已经跳过了）。
 
