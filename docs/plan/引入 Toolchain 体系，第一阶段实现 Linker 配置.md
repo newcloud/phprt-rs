@@ -78,8 +78,9 @@ Rust 里不再出现 Linker 名、`-fuse-ld=` 字面量、CMake 变量名和 CMa
 
 - **CMake 版本差异**：3.29 起可以传 `CMAKE_LINKER_TYPE`，更早只能把
   `-fuse-ld=` 合并进 `CMAKE_*_LINKER_FLAGS`。断点写进 Rust，CMake 一改就重编。
-- **名字和可执行文件不是一回事**：配置名 `bfd`，缺命令探测 `ld`，
-  `-fuse-ld=bfd` 实际用 `ld.bfd`。这层关系只能写在数据里。
+- **名字和可执行文件不是一回事**：配置名 `bfd`，缺命令探测 `ld.bfd`；
+  `ld` 可能被 alternatives 指到 gold / lld，不能当作 bfd 的探测目标。这层关系只能
+  写在数据里。
 - **三种 Flow 的接入点不同**：Autoconf / Script 走环境变量，CMake 走 `-D` 变量或
   合并 flags。硬编码会把差异散在三个 Flow 里，新增 method 或改模板要动多处 Rust。
 - **冲突检测可以减少硬编码**：从模板推出前缀、从 `name` 推出变量名，不用在 Rust
@@ -98,9 +99,9 @@ Rust 里不再出现 Linker 名、`-fuse-ld=` 字面量、CMake 变量名和 CMa
 # 参数怎么拼（位置、顺序、合并、冲突检测）是按 method 实现的固定机制，
 # 在 Rust 里；这里只声明用哪个 method、模板和变量名。
 
-# GNU ld 的 bfd 后端。配置名 bfd，探测 binutils 的 ld，驱动值也是 bfd。
+# GNU ld 的 bfd 后端。配置名 bfd，探测 binutils 的 ld.bfd，驱动值也是 bfd。
 [linkers.bfd]
-executables = ["ld"]
+executables = ["ld.bfd"]
 
 # mold。探测 mold 命令；-fuse-ld=mold 实际由同一包提供的 ld.mold 完成。
 [linkers.mold]
@@ -157,8 +158,8 @@ template = "-fuse-ld={linker}"
 - **不写 `driver` 字段**：本阶段两个取值的名字就是驱动值（`bfd` / `mold`），模板里
   直接用 `{linker}`。将来出现「名字和驱动值不同」的取值时再加字段。
 - `executables` 里的名字是**命令名**，必须能在 `PATH` 里找到；包名映射用同一个名字
-  （见 §6）。`bfd` 探测 `ld`，因为 binutils 同时提供 `ld` 和 `ld.bfd`，而 `ld` 已经有
-  包名映射。
+  （见 §6）。`bfd` 探测 `ld.bfd`：`ld` 可能被 alternatives 指到 gold / lld，不能用来
+  判断 bfd 后端是否可用；`ld.bfd` 才是 binutils 提供的 bfd 链接器本体。
 - `mold` 的探测命令是 `mold` 而不是 `ld.mold`：两者由同一个包提供，`mold` 是用户
   直接可用的驱动命令；包名映射也就写成 `mold = "mold"`。
 
@@ -209,7 +210,7 @@ method 是**封闭集合**，每个 method 在 Rust 里有一个实现函数；�
 ### 1.6 不放进这个文件
 
 - **默认值 / 推荐值** → bundle 全局层，见 §2。
-- **包名**（`mold` 该装哪个包）→ `recipes/images.toml` 的 `[package_maps.*]`，见 §6。
+- **包名**（`ld.bfd` / `mold` 该装哪个包）→ `recipes/images.toml` 的 `[package_maps.*]`，见 §6。
 - **参数拼接位置、顺序、合并规则、冲突检测算法** → Rust，按 method 实现。
 - **绝对路径形式的 Linker** → 本阶段不支持，见 §3.4。
 - **编译器家族判定**（GCC / Clang）→ 保持现状，和本方案无关。
@@ -503,18 +504,21 @@ phprt.toml [toolchain]     ├─> 选择（优先级） ─> recipes/toolchain.
 4. `install`（宿主）：报错并附安装命令。
 5. 容器里（`auto_install`）：`buildenv::install_missing()` 装包后重试，和现有工具一致。
 
-`recipes/images.toml` 只需要补 mold：
+`recipes/images.toml` 需要补两条映射：
 
 ```toml
 [package_maps.apt]
-mold = "mold"
+"ld.bfd" = "binutils"
+mold     = "mold"
 
 [package_maps.dnf]
-mold = "mold"
+"ld.bfd" = "binutils"
+mold     = "mold"
 ```
 
-- `ld = "binutils"` 两张表里都已经有，`bfd` 不需要新增映射。
-- 键是**缺命令名**（`mold` / `ld`），和 `executables` 第一项一致；未映射仍按
+- 现有的 `ld = "binutils"` 保留：其它地方仍可能以 `ld` 报缺命令；但 bfd 的探测键是
+  `ld.bfd`，所以必须单独加。
+- 键是**缺命令名**（`ld.bfd` / `mold`），和 `executables` 第一项一致；未映射仍按
   「不安装、只提示」。
 - 平台不支持是配置错误，按 §3.2 直接报错，不拼进安装命令。
 - 不做 `$CC -fuse-ld=... -Wl,--version` 探测：会多编译一次，失败信息也不如缺命令
@@ -572,7 +576,7 @@ mold = "mold"
 - 保留值 `system`；bundle 默认写 `system`。
 - bundle 全局层 `[toolchain]`、`phprt.toml` `[toolchain]`、`--linker` 三个入口和优先级。
 - `env` / `cmake_variable` / `cmake_flags` 三个 method 的实现。
-- 缺命令报告与容器自动装包；`images.toml` 的 `mold` 映射。
+- 缺命令报告与容器自动装包；`images.toml` 的 `ld.bfd` / `mold` 映射。
 - 构建身份与 `plan` 输出。
 - 需要显式转发 `LDFLAGS` 的现有 recipe 调整（至少 watcher、frankenphp；
   bzip2 / libaio / luajit 按 §5.3 审计后决定）。
@@ -593,6 +597,8 @@ mold = "mold"
 
 - `try_compile` 是否继承 `CMAKE_LINKER_TYPE`（§5.2）。
 - Debian / Fedora 上 mold 包是否同时提供 `mold` 和 `ld.mold`，按 `mold` 探测是否足够（§6）。
+- Debian / Fedora 的 binutils 是否都提供 `ld.bfd`，以及 `ld` 被 alternatives 切到其它后端时
+  `ld.bfd` 是否仍然存在（§1.2、§6）。
 - GreatSQL 三个 linker flags 的合并结果（§5.2）。
 - 容器里缺 mold 时装包重试能否直接成功（§6 的递归路径）。
 - 没装 mold 的机器上 `plan --linker mold` 能出结果、只进 `host_commands` 报告（§6）。
@@ -609,6 +615,8 @@ mold = "mold"
 - **选择优先级**：cli > phprt.toml > bundle > 未配置；`system` 能覆盖上层的具名值；
   空字符串报错并提示写 `system`。
 - **取值校验**：未知名字报错并列出 `system` / `bfd` / `mold`；路径形式报错。
+- **缺命令映射**：`bfd` 缺 `ld.bfd` 时提示装 `binutils`，`mold` 缺 `mold` 时提示装
+  `mold`；`ld` 存在但 `ld.bfd` 不存在时仍算缺命令。
 - **平台**：具名 Linker 的 `platforms` 不含当前构建平台时报错；`system` 不检查。
 - **未配置 / system 兼容性**：`inputs_digest()` 和节点签名与改动前完全一致；
   `system` 下不产生任何 `-D`、`LDFLAGS` 或环境变量。
