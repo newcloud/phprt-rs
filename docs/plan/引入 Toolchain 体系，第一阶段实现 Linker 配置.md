@@ -527,7 +527,7 @@ bundle [toolchain] ─┐  Preference（linker + linker_fallback）
 - 按 §1.3 的契约处理三个变量：已有值就追加，没有就新增，绝不出现第二个同名 `-D`。
 - 现有反例必须纳入验收：`recipes/products/greatsql/8.4.star` 已经给三个
   `CMAKE_*_LINKER_FLAGS` 写了 libaio 的 `-L` / `-rpath`；合并后这些值必须原样保留，
-  新参数追加在末尾。
+  新参数追加在末尾。这条用 `plan` 检查和单测覆盖，不跑 GreatSQL 的完整编译。
 
 **版本来源与实现位置**
 
@@ -674,7 +674,8 @@ mold     = "mold"
 - Debian / Fedora 上 mold 包是否同时提供 `mold` 和 `ld.mold`，按 `mold` 探测是否足够（§6）。
 - Debian / Fedora 的 binutils 是否都提供 `ld.bfd`，以及 `ld` 被 alternatives 切到其它后端时
   `ld.bfd` 是否仍然存在（§1.2、§6）。
-- GreatSQL 三个 linker flags 的合并结果（§5.2）。
+- GreatSQL 三个 linker flags 在 `plan` 里的结果：既有值保留；`cmake_flags` 的追加分支
+  由单测（喂 CMake 3.28）覆盖，不跑完整编译（§5.2、§11.1）。
 - 容器里缺 mold 时装包重试能否直接成功（§6 的递归路径）。
 
 ## 11. 验收
@@ -703,8 +704,9 @@ mold     = "mold"
   `values` 会改 `inputs_digest()`；探测到的版本变化不影响签名；
   `system → 未配置` 不改指纹。
 - **env 注入**：依赖 `-L` 在前、模板在后；已有 `-fuse-ld=` 时报错；Tool 节点不加。
-- **CMake 合并**：以 GreatSQL 的三个真实值做单测，断言 `-L` / `-rpath` 保留、
-  新参数追加、每个变量只有一个 `-D`；没有变量时新增三个。
+- **CMake 合并**：以 GreatSQL 的三个真实值做单测，喂 CMake `3.28` 走 `cmake_flags`
+  分支，断言 `-L` / `-rpath` 保留、新参数追加、每个变量只有一个 `-D`；没有变量时
+  新增三个；再喂 `3.29` 断言走 `cmake_variable` 分支、三个既有 flags 不动。
 - **Flow 声明缺失**：解析成具名 Linker、方案里有 Script 节点但没有
   `[flow.script.linker]` → 报错并指出 Flow 名；`system` 下不报。
 - **toolchain.toml 校验**：选 `system` 时文件损坏仍报错。
@@ -751,16 +753,19 @@ phprt plan php@8.5 --linker lld
 phprt plan php@8.5 --linker mold
 phprt install php@8.5 --linker mold
 
-# CMake 3.29+ 变量形式与旧版本 flags 合并（GreatSQL 已有 linker flags）
-phprt install greatsql@8.4 --linker mold
+# GreatSQL：只看方案，不跑完整编译
+# CMake >= 3.29 走变量分支：三个既有 flags 原样保留，再加 -DCMAKE_LINKER_TYPE
+phprt plan greatsql@8.4 --linker bfd
+phprt plan greatsql@8.4 --linker bfd --json | grep CMAKE_
+# CMake < 3.29 的追加分支由单测覆盖（喂 3.28），不在本机跑完整编译
 
 # Autoconf / 直接 g++ / CGO 转发
 phprt install php@8.5 --component intl --linker bfd
 phprt install frankenphp@1.14 --php-path <已装 PHP 树> --linker mold
 ```
 
-CMake 版本分支要在 >= 3.29 和 < 3.29 各跑一次；OCI 至少验证一次「容器缺 mold →
-自动装包 → 重试成功」。
+GreatSQL 的 CMake 版本分支：>= 3.29 用 `plan` 检查，< 3.29 用单测检查，都不跑完整
+编译；OCI 至少验证一次「容器缺 mold → 自动装包 → 重试成功」。
 
 ## 12. 文档同步
 
