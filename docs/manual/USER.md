@@ -324,6 +324,9 @@ phprt install php@8.5 --linker system
   ```
 
 - 缺工具时只在 `host_commands` 里提示；容器里先自动装包，装好后再解析一次。
+- `env` method 只保证变量在环境里，不保证 recipe 真的转发：watcher / frankenphp 已经
+  显式把 `LDFLAGS` 接进各自的链接命令；bzip2 / libaio / luajit 的 Makefile 不读
+  `LDFLAGS`，本阶段是已知限制。
 - 解析成具名 Linker 时，`inputs_digest()` 记录解析后的名字和用到的 Flow 声明；回退到
   `bfd` 与直接选 `bfd` 的指纹相同。`system` / 未配置不产生额外指纹。
 
