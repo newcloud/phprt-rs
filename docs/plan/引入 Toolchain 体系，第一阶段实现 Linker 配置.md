@@ -14,7 +14,7 @@
   可用、缺命令时探测哪个可执行文件。
 - **接入声明**（同一个文件的 `[flow.<flow>.linker]`）：每种 Build Flow 用哪个 method
   把选中的实现接进去，参数是什么。
-- **选择**（bundle 全局层 / `phprt.toml` / `--linker`）：只写一个取值。
+- **选择**（bundle 全局层 / `--linker`）：bundle 给偏好和有序回退，CLI 给强制选择。
 - **消费**（Rust）：实现固定的几种 method，负责参数拼接位置、合并方式和冲突检测。
 
 第一阶段只实现 Linker，取值是保留值 `system`，加上能力表里的 `bfd` 和 `mold`。
@@ -25,16 +25,20 @@
 | --- | --- | --- | --- |
 | 未配置 | 不注入 | 不做 | 不记 |
 | `system` | 不注入 | 不做 | 不记 |
-| `bfd` / `mold` | 按 `[flow.*]` 注入 | 探测、缺命令、自动装包 | 记名字和注入声明 |
+| `bfd` / `mold` | 按 `[flow.*]` 注入 | 探测、缺命令、自动装包 | 记解析后的名字 |
 
 `system` 表示**不干预**：CMake 不加 `-D`，环境不加 `-fuse-ld=`，编译器驱动爱用哪个
 用哪个。即使 `/usr/bin/ld` 经 alternatives 指向 `ld.bfd`，也不翻译成 `-fuse-ld=bfd`；
 那会把「跟随发行版和编译器默认」变成「钉死 bfd」。
 
+**不引入 `phprt.toml` 的 linker 配置**：bundle 全局层表达项目 / 发行版的偏好，
+`--linker` 表达本次的强制选择，两条路径已经够用。需要长期生效时，改项目自己
+vendor 的 `recipes/bundles/defaults.toml`。
+
 本次重点是：
 
 1. 新增 `recipes/toolchain.toml`，把两个具名 Linker 和三种 Flow 的接入方式全部显式化。
-2. 建立选择链路：bundle 全局默认 → `phprt.toml` → `--linker`。
+2. bundle 全局层支持偏好 + 有序回退；CLI 支持强制选择。
 3. 把选中的 Linker 结果传给现有三种 Build Flow。
 4. `system` 和未配置时，构建流程、参数和指纹都保持不变。
 
@@ -48,7 +52,7 @@ Rust 里不再出现 Linker 名、`-fuse-ld=` 字面量、CMake 变量名和 CMa
 | --- | --- | --- |
 | recipes 能力数据 | `recipes/catalog.toml`、`recipes/images.toml` | 新增同级 `recipes/toolchain.toml` |
 | bundle 默认 | `src/bundle.rs`，全局层白名单：`dep_build_type`、`[deps]`、`[dep_features]`、`[target...]` | 全局层白名单增加 `[toolchain]` |
-| 项目配置 | `src/config.rs::Config`，`phprt.toml` 叠加 `phprt.local.toml` | 新增 `[toolchain] linker`，默认随 bundle 的 `system` |
+| 项目配置 | `src/config.rs::Config`，`phprt.toml` 叠加 `phprt.local.toml` | **不改**；不提供 linker 配置 |
 | 命令行 | `src/main.rs::Cli` | 新增 `--linker`，加在会构建的子命令上 |
 | recipe 的 `toolchain` | `src/toolchain.rs::Toolchain`，产品系列 recipe 里的 `toolchain(gcc=..., gxx=...)` | **保持不动**，仍表示 gcc / gxx 版本档位 |
 | 编译器解析结果 | `src/toolchain.rs::Resolved`、`Checked` | 不合并 linker，避免把「编译器档位」和「链接器选择」绑死 |
@@ -67,7 +71,7 @@ Rust 里不再出现 Linker 名、`-fuse-ld=` 字面量、CMake 变量名和 CMa
 | --- | --- | --- |
 | `toolchain(...)` | 产品系列 recipe | 编译器版本档位（gcc / gxx 及每档 cflags / cxxflags），**不改** |
 | `recipes/toolchain.toml` | recipes 数据目录 | Toolchain 能力表 + Flow 接入声明，本阶段只有 Linker |
-| `[toolchain] linker` / `--linker` | bundle / `phprt.toml` / 命令行 | 从能力表里选一个取值，或写保留值 `system` |
+| `[toolchain] linker` / `--linker` | bundle / 命令行 | 从能力表里选一个取值，或写保留值 `system` |
 
 - 配置段叫 `[toolchain]` 而不是 `[build]`：以后加 `[toolchain] cc = "clang"`、
   `[toolchain] ar = ...` 有自然的家，不会让 Linker 变成 `[build]` 下的孤例。
@@ -83,6 +87,8 @@ Rust 里不再出现 Linker 名、`-fuse-ld=` 字面量、CMake 变量名和 CMa
   写在数据里。
 - **三种 Flow 的接入点不同**：Autoconf / Script 走环境变量，CMake 走 `-D` 变量或
   合并 flags。硬编码会把差异散在三个 Flow 里，新增 method 或改模板要动多处 Rust。
+- **偏好和回退也写在数据里**：bundle 的 `linker` / `linker_fallback` 决定候选顺序，
+  Rust 不内置「缺 mold 就换 bfd」这类默认策略。
 - **冲突检测可以减少硬编码**：从模板推出前缀、从 `name` 推出变量名，不用在 Rust
   里写死 `-fuse-ld=` 和 `CMAKE_LINKER_TYPE`。
 
@@ -93,8 +99,7 @@ Rust 里不再出现 Linker 名、`-fuse-ld=` 字面量、CMake 变量名和 CMa
 ```toml
 # Linker 能力表 + 三种 Build Flow 的接入声明。
 #
-# 这里不写默认值：默认值在 bundle（recipes/bundles/defaults.toml）、
-# phprt.toml 或 --linker。
+# 这里不写默认值：默认值在 bundle（recipes/bundles/defaults.toml）或 --linker。
 #
 # 参数怎么拼（位置、顺序、合并、冲突检测）是按 method 实现的固定机制，
 # 在 Rust 里；这里只声明用哪个 method、模板和变量名。
@@ -163,16 +168,27 @@ template = "-fuse-ld={linker}"
 - `mold` 的探测命令是 `mold` 而不是 `ld.mold`：两者由同一个包提供，`mold` 是用户
   直接可用的驱动命令；包名映射也就写成 `mold = "mold"`。
 
-### 1.3 `[flow.<flow>.linker]`：method
+### 1.3 `[flow.<flow>.linker]`：method 与契约
 
 method 是**封闭集合**，每个 method 在 Rust 里有一个实现函数；数据只选 method 和填参数。
 没有这一条边界，TOML 就会变成脚本语言。
 
-| method | 适用 Flow | 字段 | 行为 |
+| method | 适用 Flow | 字段 | 契约 |
 | --- | --- | --- | --- |
-| `env` | autoconf / script | `name`、`template` | 把展开后的参数追加到环境变量 `name` |
-| `cmake_variable` | cmake | `name`、`values` | 生成 `-D<name>=<values[选中的名字]>` |
-| `cmake_flags` | cmake | `template` | 合并进三个 `CMAKE_*_LINKER_FLAGS` |
+| `env` | autoconf / script | `name`、`template` | 把展开后的参数追加到环境变量 `name` 末尾，中间一个空格；已有值含同一模板前缀时报错 |
+| `cmake_variable` | cmake | `name`、`values` | 生成 `-D<name>=<values[选中的名字]>`；同名 `-D` 值相同则去重，值不同报错 |
+| `cmake_flags` | cmake | `template` | 按下面的固定规则合并进三个 `CMAKE_*_LINKER_FLAGS` |
+
+`cmake_flags` 是 method 的契约，不是通用 CMake 参数处理：
+
+```text
+对 CMAKE_EXE_LINKER_FLAGS / CMAKE_SHARED_LINKER_FLAGS / CMAKE_MODULE_LINKER_FLAGS：
+  已有 -D<VAR>=<old>  -> 变成 -D<VAR>=<old> <template>
+  没有                -> 追加 -D<VAR>=<template>
+不允许出现第二个 -D<VAR>；不解析、不改写其它 CMake 参数。
+```
+
+TOML 只选 method 和模板；CMake 的其余参数处理仍按现有 Flow 规则，不搬进数据。
 
 规则写法：
 
@@ -209,7 +225,7 @@ method 是**封闭集合**，每个 method 在 Rust 里有一个实现函数；�
 
 ### 1.6 不放进这个文件
 
-- **默认值 / 推荐值** → bundle 全局层，见 §2。
+- **默认值 / 推荐值 / 回退顺序** → bundle 全局层，见 §2。
 - **包名**（`ld.bfd` / `mold` 该装哪个包）→ `recipes/images.toml` 的 `[package_maps.*]`，见 §6。
 - **参数拼接位置、顺序、合并规则、冲突检测算法** → Rust，按 method 实现。
 - **绝对路径形式的 Linker** → 本阶段不支持，见 §3.4。
@@ -217,72 +233,77 @@ method 是**封闭集合**，每个 method 在 Rust 里有一个实现函数；�
 
 ## 2. 选择链路
 
-### 2.1 优先级
+### 2.1 层级与强度
 
-| 层 | 位置 | 用途 | 本阶段默认 |
-| --- | --- | --- | --- |
-| bundle | `recipes/bundles/defaults.toml` 的 `[toolchain] linker` | 随 recipes 发布的推荐值 | `system` |
-| 项目配置 | `phprt.toml` / `phprt.local.toml` 的 `[toolchain] linker` | 项目意向；本机覆盖写 local | 不写（继承 bundle） |
-| 命令行 | `--linker <system\|名字>` | 本次覆盖 | 无 |
+| 层 | 位置 | 强度 | 用途 | 本阶段默认 |
+| --- | --- | --- | --- | --- |
+| bundle | `recipes/bundles/defaults.toml` 的 `[toolchain]` | **Preference** | 发行版 / 项目的推荐值和有序回退 | `system` |
+| 命令行 | `--linker <system\|名字>` | **Requirement** | 本次强制选择，不回落 | 无 |
 
-优先级：`--linker` > `phprt.toml`（叠加 `phprt.local.toml`）> bundle > 未配置。
+优先级：`--linker` > bundle > 未配置。
 
-- `system` 是显式的不干预，也用来把上层设的具名 Linker 改回默认，例如项目
-  `phprt.toml` 写 `system` 覆盖 bundle 的 `mold`，或 `--linker system` 临时覆盖。
-- 未配置（例如 vendored 的旧 bundle 没有 `[toolchain]`）按 `system` 处理，来源记为
-  `implicit`。
+- **Bundle 是偏好**：写 `linker = "mold"` + `linker_fallback = ["bfd"]` 时，按
+  `mold → bfd` 的顺序取第一个可用的；缺 mold 时用 bfd 不算错误。
+- **CLI 是强制**：`--linker mold` 表示这次就要 mold。即使 bundle 里有
+  `linker_fallback = ["bfd"]`，mold 不可用也必须报错，不能换成 bfd。
+- 未配置按 `system` 处理，来源记为 `implicit`。
 - **空字符串不是合法值**：`linker = ""` 报错，提示「要跟随系统默认写 `system`」。
   一个语义只留一种写法。
-- 本阶段 `defaults.toml` 写 `system`，行为不变，但让默认值在数据里可见。
+- 不提供 `phprt.toml` / `phprt.local.toml` 的 linker 配置；写了 `[toolchain]` 会因
+  `Config` 的 `deny_unknown_fields` 报错。需要长期生效时，改项目自己 vendor 的
+  `recipes/bundles/defaults.toml`。
 
-### 2.2 bundle：只改全局层
+### 2.2 bundle：偏好与回退
 
 ```toml
 [toolchain]
-linker = "system"
+linker = "mold"
+linker_fallback = ["bfd"]
 ```
 
-- `src/bundle.rs` 的全局层白名单增加 `toolchain`；产品 / 系列层写了报错，提示文案和
-  `dep_build_type` 一致（「只写在全局 Bundle recipes/bundles/defaults.toml」）。
-- bundle 合并结果增加 `linker: Option<String>`，来源记进 `sources`（键
-  `toolchain.linker`），供 `plan` 显示来源。
+- `linker` 是首选；`linker_fallback` 是**有序**备选，第一项是第一备选。
+- 字段只在 `recipes/bundles/defaults.toml` 这类全局层生效：产品 / 系列层写了报错，
+  提示文案和 `dep_build_type` 一致（「只写在全局 Bundle recipes/bundles/defaults.toml」）。
+- `linker` 不写 = 该 bundle 不表达偏好，最终按 `system`。
+- `linker = "system"` 时不允许 `linker_fallback`；`system` 只能作为回退链的**最后
+  一项**，且必须显式写，Rust 不自动追加。
+- 回退链不允许重复，也不允许重复首选。
+- bundle 合并结果增加 `linker: Option<String>` 和 `linker_fallback: Vec<String>`，
+  来源记进 `sources`（键 `toolchain.linker` / `toolchain.linker_fallback`），供
+  `plan` 显示来源和候选链。
 - 不在产品 / 系列层放开：Linker 是构建环境属性，不是产品属性。
 
-### 2.3 项目配置
+`recipes/bundles/defaults.toml` 本阶段写：
 
 ```toml
 [toolchain]
 linker = "system"
 ```
 
-- `Config` 增加 `toolchain: ToolchainConfig`，`ToolchainConfig` 用 `deny_unknown_fields`。
-- 字段用 `Option<String>`，用来区分「没写」和「写了空字符串」：后者报错。
-- `system` 把上层设的具名 Linker 覆盖回默认。
-- 加载、逐键合并、本机覆盖沿用 `Config::load_project`，不新增配置文件。
-- 旧配置不写 `[toolchain]` 时行为不变。
-
-### 2.4 命令行
+### 2.3 命令行
 
 ```text
 --linker <system|name>
 ```
 
 - 加在会触发构建或出方案解析的子命令上：`install` / `update` / `add` / `plan`。
-- `--linker system` 用来临时覆盖项目或 bundle 的具名选择。
-- 不写进 state：想长期生效就写 `phprt.toml`。本阶段不加「记住上次选择」的字段。
+- 是 Requirement：只尝试这一个值，缺了报错（容器里先尝试装包），不使用 bundle 的
+  回退链。
+- `--linker system` 用来临时覆盖 bundle 的具名偏好。
+- 不写进 state：本阶段不加「记住上次选择」的字段。
 
-### 2.5 取值形式
+### 2.4 取值形式
 
 - 保留值 `system`。
 - `[linkers.*]` 里的名字（本阶段 `bfd` / `mold`）。
 - 绝对路径、相对路径、裸可执行文件名都不接受；报错时列出 `system` 和当前支持的名字。
 - 不加别名（`ld`、`ld.bfd`、`gnu` 都不是 `bfd` 的别名）。
 
-### 2.6 重建命令
+### 2.5 重建命令
 
 `marker::Scheme.command` 是导出的重建命令，不进方案指纹。命令行显式给了 `--linker`
-时追加 ` --linker=<值>`（和 `--static` 的处理一致），`system` 也照写；来自配置文件的
-不追加，因为配置每次都会重新读。
+时追加 ` --linker=<值>`（和 `--static` 的处理一致），`system` 也照写；来自 bundle 的
+不追加，因为 bundle 每次都会重新读。
 
 ## 3. 解析
 
@@ -325,23 +346,50 @@ pub struct FlowSpec {
 
 pub enum Source {
     Bundle,
-    Config,
     Cli,
     Implicit,
 }
 
-/// 纯解析结果：只读配置 + 能力表 + 构建平台。
-pub enum Selection {
-    /// 不干预：显式 system，或没有任何层配置。
-    System { source: Source },
-    /// 能力表里的具名 Linker。
+pub enum Strength {
+    /// bundle 的偏好，可以按链回退。
+    Preference,
+    /// 命令行或显式选择，不允许回退。
+    Requirement,
+}
+
+pub enum Candidate {
+    System,
+    Named(String),
+}
+
+/// 纯解析结果：某一层给出的请求。
+pub struct Request {
+    pub strength: Strength,
+    pub source: Source,
+    /// 至少一项；第一项是首选。
+    pub chain: Vec<Candidate>,
+}
+
+/// 探测后的结果：本次实际用哪一个。
+pub enum Resolved {
+    System { request: Request },
     Named {
         name: String,
         entry: Entry,
         /// 供 inputs_digest 使用：本次方案里声明的 Flow 接入方式。
         flows: BTreeMap<FlowKind, FlowSpec>,
-        source: Source,
+        request: Request,
+        used_fallback: bool,
     },
+    /// plan 可以展示；install 报错。
+    Unavailable { request: Request, tried: Vec<Tried> },
+}
+
+pub enum Tried {
+    /// 平台不允许。
+    Platform { name: String, platforms: Vec<String> },
+    /// 平台允许但可执行文件都不在。
+    Missing { name: String, executables: Vec<String> },
 }
 
 /// 探测结果：只用于展示和缺命令报告，不进构建身份。
@@ -361,25 +409,36 @@ pub enum Usage {
 pub fn usage(spec: &FlowSpec, cmake: Option<&str>, linker: &str) -> Result<Usage>;
 ```
 
-- `Selection` 不碰文件系统，可以在 `inputs_digest()` 之前算出来（见 §7）。
+- `Request` 不碰文件系统；`Resolved` 需要探测，见 §3.2。
 - `System` 不调用 `usage()`，不做平台检查，也不探测（§6）。
 - `Probed` 单独一步，`plan` 里可以缺省；缺工具有自己的报告路径（见 §6）。
 - `usage()` 是 `plan` 和构建共用的唯一入口，避免两处各判一次 CMake 版本。
 - autoconf / script 省略的 `version` 在模型里归一成 `*`；只有 cmake 的规则会真正
   参与版本比较。
 
-### 3.2 平台判定
+### 3.2 可用性判定与解析顺序
 
-- 只对具名 Linker 做。
-- 平台取**构建环境**：容器构建时是 `linux`（容器 OS），宿主构建时是
+一个候选的「可用」= 平台允许（`system` 恒允许）且 `executables` 里存在可执行文件。
+
+判定在**构建环境**里做：plan 会转发进容器，所以 plan 和 install 看到的是同一个环境。
+
+```text
+Requirement：只看 chain[0]；不可用 -> Unavailable -> 缺命令 / 报错
+Preference ：按 chain 顺序找第一个可用的
+  找到     -> Resolved::Named / System
+  都没找到 -> Unavailable（tried 记录每个候选的原因）
+```
+
+- 平台取构建环境：容器构建时是 `linux`（容器 OS），宿主构建时是
   `std::env::consts::OS`。
-- 选中的 Linker 不包含当前平台 → 解析阶段直接报错，列出它支持的平台。
-- 平台检查在解析阶段做，因此 `plan` 也能提前失败，不用等到装包或链接。
-- `system` 不做平台检查。
+- 平台不匹配在 Preference 链里算「不可用」，继续看下一项；Requirement 直接报错，
+  列出它支持的平台。
+- `system` 永远可用，所以链尾是 `system` 时不会进入缺命令流程。
+- 解析（含探测）必须在 `inputs_digest()` 之前完成，见 §7。
 
 ### 3.3 模板展开
 
-- 只替换 `{linker}`，替换值就是配置里的名字（`bfd` / `mold`）。
+- 只替换 `{linker}`，替换值就是解析后的名字（`bfd` / `mold`）。
 - 展开结果必须是一个参数（不含空白）。需要多个参数时以后加数组语法，本阶段不做。
 - 不做 shell 引号处理；参数按现有 `env` / `configure` 的方式传递。
 
@@ -394,11 +453,16 @@ pub fn usage(spec: &FlowSpec, cmake: Option<&str>, linker: &str) -> Result<Usage
 ## 4. 与构建计划集成
 
 ```text
-bundle [toolchain].linker ─┐
-phprt.toml [toolchain]     ├─> 选择（优先级） ─> recipes/toolchain.toml
---linker                   ┘                        │
-                                                    v
-                                      Selection（system / 具名，纯解析）
+bundle [toolchain] ─┐  Preference（linker + linker_fallback）
+--linker           ─┘  Requirement ─────────────────────┐
+                                                        v
+                                       Request（纯解析：chain + strength）
+                                                        │
+                                                        v
+                              recipes/toolchain.toml + 构建环境可用性探测
+                                                        │
+                                                        v
+                            Resolved（system / named / unavailable）
                                           │                    │
                                      system：不注入        named：平台检查
                                           │                    │
@@ -412,19 +476,18 @@ phprt.toml [toolchain]     ├─> 选择（优先级） ─> recipes/toolchain.
 核心边界：
 
 - 选择与解析在独立模块（建议 `src/linker.rs`），不散落在各个 Flow。
-- `prepare_order` 增加 linker 参数（或由 `main` 解析后传入）；`Prepared` 增加
-  `linker: linker::Selection`（未配置归一成 `System { source: Implicit }`，所以总是有值）
-  和 `probe: Option<linker::Probed>`；`build::Options` 增加同名引用；不新增第二套
-  “BuildPlan” 结构。
+- `main` 在算 `inputs_digest()` 之前解析出 `Resolved`，再传给 `prepare_order`；
+  `Prepared` 增加 `linker: linker::Resolved` 和 `probe: Option<linker::Probed>`；
+  `build::Options` 增加同名引用；不新增第二套 “BuildPlan” 结构。
 - `build::plan()` 和 `build::run()` 必须从同一份 `Options` 生成参数；不能只在 `run`
   里应用，否则签名和执行阶段不一致。
 - Flow 只消费 `Usage`，不读原始配置字符串。
 - Tool 节点不应用 linker：它们跨产品共享，和现有 toolchain 的 CFLAGS 策略一致
   （`src/build.rs` 里 `target.kind != Kind::Tool` 的分支）。
-- **使用期检查 Flow 声明**：选的是具名 Linker 时，方案里实际用到的 Flow（只看非
+- **使用期检查 Flow 声明**：解析成具名 Linker 时，方案里实际用到的 Flow（只看非
   Tool 节点）必须有 `[flow.<flow>.linker]`；缺了报错并指出 Flow 名。将来加第四种
   Flow 时，必须同时在 `toolchain.toml` 里声明接入方式，不能静默用回默认 linker。
-- 选的是 `system` 时，不做上面这条检查：本来就不注入。
+- 解析成 `system` 时，不做上面这条检查：本来就不注入。
 
 ## 5. 三种 Build Flow
 
@@ -449,7 +512,7 @@ phprt.toml [toolchain]     ├─> 选择（优先级） ─> recipes/toolchain.
 ```text
 按数组顺序匹配 CMake 版本
     -> cmake_variable：-D<name>=<values[selected]>
-    -> cmake_flags：把 template 合并进 CMAKE_*_LINKER_FLAGS
+    -> cmake_flags：按 §1.3 的契约合并进三个 CMAKE_*_LINKER_FLAGS
 ```
 
 **变量形式**
@@ -461,12 +524,10 @@ phprt.toml [toolchain]     ├─> 选择（优先级） ─> recipes/toolchain.
 
 **flags 合并形式**
 
-- 在已有 `-DCMAKE_EXE_LINKER_FLAGS=` / `-DCMAKE_SHARED_LINKER_FLAGS=` /
-  `-DCMAKE_MODULE_LINKER_FLAGS=` 的值后面追加；
-- 没找到时新增三个 `-D`；
-- 不能出现第二个同名 `-D`，否则 CMake 取最后一个，recipe 原有的 `-L` / `-rpath`
-  会丢。现有反例必须纳入验收：`recipes/products/greatsql/8.4.star` 已经给三个
-  `CMAKE_*_LINKER_FLAGS` 写了 libaio 的 `-L` / `-rpath`。
+- 按 §1.3 的契约处理三个变量：已有值就追加，没有就新增，绝不出现第二个同名 `-D`。
+- 现有反例必须纳入验收：`recipes/products/greatsql/8.4.star` 已经给三个
+  `CMAKE_*_LINKER_FLAGS` 写了 libaio 的 `-L` / `-rpath`；合并后这些值必须原样保留，
+  新参数追加在末尾。
 
 **版本来源与实现位置**
 
@@ -491,18 +552,26 @@ phprt.toml [toolchain]     ├─> 选择（优先级） ─> recipes/toolchain.
 - 能通过现有写法显式转发、不改变上游语义的，改 recipe。
 - 不能可靠转发的，本阶段记录为已知限制，不改上游 Makefile。
 - 验收时逐个确认；不能只看 configure 类 recipe 通过就认为 Script Flow 全部支持。
-- 这些改动只在选了具名 Linker 时才有意义；`system` 下不注入，也不受影响。
+- 这些改动只在解析成具名 Linker 时才有意义；`system` 下不注入，也不受影响。
 
 ## 6. 缺命令与自动安装
 
 只对具名 Linker 生效；`system` 不探测、不报缺命令、不装包。
 
-1. 按 `executables` 顺序取第一个存在且可执行的文件；版本取 `--version` 首行。
-2. 一个都不存在时，把 `executables` 第一项当作缺命令，并在 `prepare_order` 里并入
-   `missing`，交给 `host_commands::Report`（附一句 `reason`，说明是 Linker 需要）。
-3. `plan`（`strict=false`）：只在 `host_commands` 报告里显示，不报错、不安装。
+1. 按 §3.2 先做可用性解析。有可用项就直接用，不因为「首选缺了但可装」去装包。
+2. 整条链都不可用（Requirement 就是它自己）时，把链里各候选的 `executables` 第一项
+   并入 `missing`（跳过平台不匹配的和 `system`），交给 `host_commands::Report`，
+   附一句 `reason`，说明是 Linker 需要。
+3. `plan`（`strict=false`）：只在 `host_commands` 报告里显示，不报错、不安装；同时
+   输出 `Unavailable` 的候选链。
 4. `install`（宿主）：报错并附安装命令。
-5. 容器里（`auto_install`）：`buildenv::install_missing()` 装包后重试，和现有工具一致。
+5. 容器里（`auto_install`）：`buildenv::install_missing()` 装包后重试；重试时
+   `auto_install=false`，按 §3.2 重新解析，取链里第一个已装好的候选。
+6. `system` 永远可用，所以回退链以 `system` 结尾时不会进入这一节。
+
+这条顺序的直接后果：容器里 mold 缺、bfd 存在时，会选 bfd 而不装 mold。bfd 是 bundle
+显式列出的备选，不是意外；要强制装 mold，就不要写 `linker_fallback`，或用
+`--linker mold`。
 
 `recipes/images.toml` 需要补两条映射：
 
@@ -520,48 +589,52 @@ mold     = "mold"
   `ld.bfd`，所以必须单独加。
 - 键是**缺命令名**（`ld.bfd` / `mold`），和 `executables` 第一项一致；未映射仍按
   「不安装、只提示」。
-- 平台不支持是配置错误，按 §3.2 直接报错，不拼进安装命令。
+- 平台不支持是配置错误，按 §3.2 处理，不拼进安装命令。
 - 不做 `$CC -fuse-ld=... -Wl,--version` 探测：会多编译一次，失败信息也不如缺命令
   报告准确；真正不兼容时在 configure / link 阶段以编译器原始 stderr 暴露。
 - 不自动下载 linker 源码，只走系统包管理器。
 
 ## 7. 构建身份
 
-只记录**具名 Linker 的配置值和接入方式**，不记录探测到的版本和路径。
+只记录**解析后的具名 Linker 名字**，不记录探测到的版本和路径。
 
 进入哪些指纹：
 
-1. **`marker::inputs_digest()`**：`Named` 时追加一组行：`linker=<name>`，以及该方案
-   实际用到的每个 Flow 的声明（`flow.<kind>=<method + 参数>` 的规范化文本）。这样改
-   `template`、`values` 或 CMake 断点都会触发增量重编；`System`（含未配置）一行不加，
-   指纹与现状完全一致。
-   - 该函数在 `prepare_order()` 之前调用，所以只能用纯解析结果（§3.1），不能依赖探测。
+1. **`marker::inputs_digest()`**：`Resolved::Named` 时追加一组行：`linker=<name>`，
+   以及该方案实际用到的每个 Flow 的声明（`flow.<kind>=<method + 参数>` 的规范化
+   文本）。这样改 `template`、`values`、CMake 断点或回退结果都会触发增量重编；
+   `System`（含未配置）和 `Unavailable` 一行不加，指纹与现状完全一致。
+   - 解析（含可用性探测）必须提前到 `inputs_digest()` 之前（`main.rs:1480` 现在
+     先算 digest），所以 `Resolved` 需要作为参数传入，不能依赖 `prepare_order`。
 2. **`signature()` / `dep_record()` 不改**：`env` 注入落在 `env=` 指纹里，CMake 变量
    和 flags 合并落在命令参数里，两者本来就在指纹内；再加一份会重复。
 3. **不记录 `Probed.version`**：`plan` 用 `strict=false`，在没装工具的机器上也要能出
    结果；版本进签名会让 `plan` 和 `install` 算出不同指纹，违反 §4「plan 和 run 一致」。
    升级 binutils / mold 不触发重编，和现有 `docs/design/TOOLS.md` 的政策一致。
-4. **`system` 与未配置互相切换不触发重编**（指纹相同、行为相同）；`mold → system`
-   去掉这些行，会触发重编，符合预期。
+4. **回退结果进指纹**：bundle 偏好 mold 但本机只有 bfd 时，记 `linker=bfd`。换到有
+   mold 的机器会得到 `linker=mold`，触发重编，这是预期——两次构建用的链接器不同。
+   `system ↔ 未配置` 指纹相同，不触发重编。
 
 ## 8. plan 输出
 
-`phprt plan` 必须能看出本次选的 Linker、来自哪一层、是否真的注入了。
+`phprt plan` 必须能看出本次的偏好链、限制、实际选了谁、是否注入。
 
 - `Sim` 增加 `linker: LinkerReport`，始终存在（未配置时 `value = system`、
   `source = implicit`）：
 
   | 字段 | 内容 |
   | --- | --- |
-  | `value` | `system` / `bfd` / `mold` |
-  | `source` | `bundle` / `config` / `cli` / `implicit` |
+  | `strength` | `preference` / `requirement` |
+  | `source` | `bundle` / `cli` / `implicit` |
+  | `chain` | 候选链，例如 `["mold", "bfd"]` |
+  | `value` | 解析后的值：`system` / `bfd` / `mold`；全部不可用时为 `null` |
+  | `used_fallback` | 是否用了首选之外的项 |
   | `injected` | 是否向 Build Flow 注入参数 |
-  | `executable` | 探测到的可执行文件；`system` 和探测不到时为空 |
+  | `executable` | 探测到的可执行文件；`system` 和不可用时为空 |
   | `version` | 探测到的版本；同上 |
   | `platforms` | 该条目允许的平台；`system` 为空 |
 
-- `system` 不显示探测路径，避免看起来像已经钉住某个 linker；文本里写成
-  `linker: system (implicit, no injection)`。
+- 全部不可用时，`host_commands` 报告缺哪些命令；`tried` 的原因可以合并进文本。
 - `Node` 增加可选 `linker`，记录该节点的用法：`env:LDFLAGS` /
   `cmake-linker-type:MOLD` / `cmake-flags`；Tool 节点和 `system` 下没有。用法按节点
   不同，不能只在 `Sim` 上放一个全局值。
@@ -574,8 +647,9 @@ mold     = "mold"
 
 - `recipes/toolchain.toml`（`bfd` / `mold`）的加载、严格校验和三种 Flow 声明。
 - 保留值 `system`；bundle 默认写 `system`。
-- bundle 全局层 `[toolchain]`、`phprt.toml` `[toolchain]`、`--linker` 三个入口和优先级。
-- `env` / `cmake_variable` / `cmake_flags` 三个 method 的实现。
+- bundle 全局层 `[toolchain]` 的 `linker` / `linker_fallback`（Preference）和
+  `--linker`（Requirement）两个入口与优先级。
+- `env` / `cmake_variable` / `cmake_flags` 三个 method 及其契约。
 - 缺命令报告与容器自动装包；`images.toml` 的 `ld.bfd` / `mold` 映射。
 - 构建身份与 `plan` 输出。
 - 需要显式转发 `LDFLAGS` 的现有 recipe 调整（至少 watcher、frankenphp；
@@ -583,6 +657,7 @@ mold     = "mold"
 
 本次不实现：
 
+- `phprt.toml` / `phprt.local.toml` 的 linker 配置。
 - 绝对路径形式的 Linker（§3.4）。
 - CC / CXX / AR / RANLIB / STRIP 等工具配置。
 - `[driver.*]` 编译器能力表。
@@ -601,7 +676,6 @@ mold     = "mold"
   `ld.bfd` 是否仍然存在（§1.2、§6）。
 - GreatSQL 三个 linker flags 的合并结果（§5.2）。
 - 容器里缺 mold 时装包重试能否直接成功（§6 的递归路径）。
-- 没装 mold 的机器上 `plan --linker mold` 能出结果、只进 `host_commands` 报告（§6）。
 
 ## 11. 验收
 
@@ -612,23 +686,30 @@ mold     = "mold"
   `template` 未知占位符 → 报错。
 - **CMake 匹配**：`>=3.29` 对 3.28 不命中、对 3.29 命中 `MOLD`；版本未知命中 `*`；
   非 `*` 规则区间重叠 → 报错；最后一条不是 `*` → 报错。
-- **选择优先级**：cli > phprt.toml > bundle > 未配置；`system` 能覆盖上层的具名值；
-  空字符串报错并提示写 `system`。
-- **取值校验**：未知名字报错并列出 `system` / `bfd` / `mold`；路径形式报错。
-- **缺命令映射**：`bfd` 缺 `ld.bfd` 时提示装 `binutils`，`mold` 缺 `mold` 时提示装
-  `mold`；`ld` 存在但 `ld.bfd` 不存在时仍算缺命令。
-- **平台**：具名 Linker 的 `platforms` 不含当前构建平台时报错；`system` 不检查。
+- **偏好与回退**：链 `mold → bfd`，mold 缺失时选 bfd 且 `used_fallback = true`；
+  链首可用时不看后面；链尾 `system` 时选 system、不注入。
+- **强制选择**：`--linker mold` 在 bundle 有 `linker_fallback = ["bfd"]` 且 mold 缺失
+  时报错，不能回退；`--linker system` 覆盖 bundle 的具名偏好。
+- **fallback 校验**：`linker = "system"` 带 fallback、链内重复、重复首选、
+  `system` 不在末位、产品 / 系列层写 fallback → 报错。
+- **无项目配置**：`phprt.toml` 写 `[toolchain]` 报未知字段；不影响旧配置加载。
+- **取值校验**：未知名字报错并列出 `system` / `bfd` / `mold`；空字符串报错并提示
+  写 `system`；路径形式报错。
+- **平台**：具名 Linker 的 `platforms` 不含当前构建平台时，Preference 链继续下一项，
+  Requirement 报错；`system` 不检查。
 - **未配置 / system 兼容性**：`inputs_digest()` 和节点签名与改动前完全一致；
   `system` 下不产生任何 `-D`、`LDFLAGS` 或环境变量。
-- **身份**：具名时按名字区分；改 `template` / `values` 会改 `inputs_digest()`；
-  探测到的版本变化不影响签名；`system → 未配置` 不改指纹。
+- **身份**：按解析后的名字区分；回退到 bfd 与直接选 bfd 指纹相同；改 `template` /
+  `values` 会改 `inputs_digest()`；探测到的版本变化不影响签名；
+  `system → 未配置` 不改指纹。
 - **env 注入**：依赖 `-L` 在前、模板在后；已有 `-fuse-ld=` 时报错；Tool 节点不加。
-- **CMake 合并**：已有 `-DCMAKE_*_LINKER_FLAGS` 时只追加，不产生第二个 `-D`；
-  没有时新增三个；同名 `-D` 值不同时报错，值相同不重复添加。
-- **Flow 声明缺失**：选了具名 Linker、方案里有 Script 节点但没有
+- **CMake 合并**：以 GreatSQL 的三个真实值做单测，断言 `-L` / `-rpath` 保留、
+  新参数追加、每个变量只有一个 `-D`；没有变量时新增三个。
+- **Flow 声明缺失**：解析成具名 Linker、方案里有 Script 节点但没有
   `[flow.script.linker]` → 报错并指出 Flow 名；`system` 下不报。
 - **toolchain.toml 校验**：选 `system` 时文件损坏仍报错。
-- **plan 输出**：JSON 字段和文本段落；`system`、具名、未配置三种来源都正确。
+- **plan 输出**：JSON 字段和文本段落；preference / requirement、回退、不可用三种情况
+  都正确。
 
 ### 11.2 集成验收
 
@@ -644,20 +725,23 @@ cargo clippy --workspace --all-targets -- -D warnings
 # 默认 system：与现状一致，不注入、不重编
 phprt plan php@8.5
 
-# 显式 system：覆盖项目或 bundle 的具名选择
+# 显式 system：覆盖 bundle 的偏好
 phprt plan php@8.5 --linker system
 
-# 命令行选择具名 Linker
+# 命令行具名：Requirement，缺工具时报错、不回落
 phprt plan php@8.5 --linker bfd
 phprt install php@8.5 --linker mold
 
-# 项目配置
-printf '[toolchain]\nlinker = "bfd"\n' > phprt.local.toml
+# bundle 偏好 + 回退：把项目 vendor 的 recipes/bundles/defaults.toml 改成
+#   [toolchain]
+#   linker = "mold"
+#   linker_fallback = ["bfd"]
 phprt plan php@8.5
-phprt plan php@8.5 --linker system
+phprt install php@8.5
 
 # 空值必须报错，并提示写 system
-printf '[toolchain]\nlinker = ""\n' > phprt.local.toml
+# （写在 defaults.toml 里）
+#   linker = ""
 phprt plan php@8.5
 
 # 未知名字：必须列出 system / bfd / mold
@@ -684,14 +768,14 @@ CMake 版本分支要在 >= 3.29 和 < 3.29 各跑一次；OCI 至少验证一�
 
 | 文档 | 内容 |
 | --- | --- |
-| `docs/manual/USER.md` | §2 配置表增加 `[toolchain].linker`（含 `system`）；构建环境说明 Linker 参数；§6.1 `plan` 的 `linker` 字段和文本段；§11 缺命令覆盖 Linker 可执行文件 |
+| `docs/manual/USER.md` | bundle 的 `[toolchain].linker` / `linker_fallback`（Preference）与 `--linker`（Requirement）；`system` 不注入；§6.1 `plan` 的 `linker` 字段和文本段；§11 缺命令覆盖 Linker 可执行文件 |
 | `docs/manual/RECIPES.md` | recipes 文件地图增加 `toolchain.toml`；说明 `[linkers.*]` 与 `[flow.*]` |
 | `docs/manual/OCI.md` | §6.1 自动装包：Linker 的缺命令也走 `[package_maps.*]` |
-| `docs/design/TOOLS.md` | 把「ld / binutils 不声明」改为：编译器仍按档位声明，Linker 由 `toolchain.toml` 能力表 + `[toolchain].linker` 选择，不声明版本 |
-| `docs/design/CONTRACT.md` | bundle 全局层字段白名单增加 `[toolchain]` |
+| `docs/design/TOOLS.md` | 把「ld / binutils 不声明」改为：编译器仍按档位声明，Linker 由 `toolchain.toml` 能力表 + bundle `[toolchain].linker` / `--linker` 选择，不声明版本 |
+| `docs/design/CONTRACT.md` | bundle 全局层字段白名单增加 `[toolchain]`；不允许产品 / 系列层 |
 | `docs/design/PRODUCT.md` | §4.3 同步 Linker 边界，避免和 recipe `toolchain(...)` 混淆 |
 | `docs/design/DESIGN.md` | 数据文件 `recipes/toolchain.toml`；新增 `src/linker.rs` 放进模块目录表 |
-| `docs/GLOSSARY.md` | 补「能力表 / 接入声明 / 选择（含 system）」三层含义，区分 recipe `toolchain(...)` |
+| `docs/GLOSSARY.md` | 补「能力表 / 接入声明 / 偏好与强制 / system」几层含义，区分 recipe `toolchain(...)` |
 | `docs/README.md` | 本行描述同步；落地后把本文移到 `history/completed/` |
 
 方案完成后：
@@ -701,13 +785,14 @@ CMake 版本分支要在 >= 3.29 和 < 3.29 各跑一次；OCI 至少验证一�
 
 ## 13. 实现原则
 
-1. 先看真实代码：`Config`、`BundleLayers`、`Prepared`、`build::Options`、Flow、
-   `build_env`、`host_commands` 和 Build ID 的现有结构。
+1. 先看真实代码：`BundleLayers`、`Prepared`、`build::Options`、Flow、`build_env`、
+   `host_commands` 和 Build ID 的现有结构。
 2. 能力（数据）、接入（数据）、选择（配置）、机制（Rust）四层分开，不互相越界。
 3. method 是封闭集合；数据选 method 和参数，不写表达式、不内嵌脚本。
 4. 不为每种 Build Flow 建一套 Linker；不把 Linker 等同于环境变量集合。
 5. `system` 和未配置时，构建流程和所有指纹必须和现在完全一致；`system` 不是
    「探测后钉住」，任何情况下都不翻译成 `-fuse-ld=`。
-6. 不覆盖用户已有的链接参数；冲突时明确报错，不静默取最后一个。
-7. 复用现有机制：bundle 白名单、`Config::load_project`、缺命令报告、自动装包。
-8. 为未来工具（CC / AR 等）留位置，但本阶段不为它们写任何行为。
+6. 偏好可以回退，强制不能回退；回退顺序只来自 bundle 数据，Rust 不内置默认策略。
+7. 不覆盖用户已有的链接参数；冲突时明确报错，不静默取最后一个。
+8. 复用现有机制：bundle 白名单、缺命令报告、自动装包；不为 linker 新增项目配置文件。
+9. 为未来工具（CC / AR 等）留位置，但本阶段不为它们写任何行为。
