@@ -5,8 +5,8 @@
 [design/TOOLS.md](../../design/TOOLS.md) §2 / §5、[design/CONTRACT.md](../../design/CONTRACT.md)
 §3 和 [design/DESIGN.md](../../design/DESIGN.md) 第 11 节。
 
-落地后按本文 §12 的清单同步 `manual/`、`design/` 和
-`docs/README.md`；文档与代码冲突时以代码实际行为为准。
+本文 §12 的清单已随落地同步到 `manual/`、`design/` 和 `docs/README.md`；
+文档与代码冲突时以代码实际行为为准。
 
 ## 目标
 
@@ -45,7 +45,8 @@ vendor 的 `recipes/bundles/defaults.toml`。
 3. 把选中的 Linker 结果传给现有三种 Build Flow。
 4. `system` 和未配置时，构建流程、参数和指纹都保持不变。
 
-Rust 里不再出现 Linker 名、`-fuse-ld=` 字面量、CMake 变量名和 CMake 版本号。
+Rust 里不再出现 Linker 名、`-fuse-ld=` 字面量或具体 CMake 版本号；三个
+`CMAKE_*_LINKER_FLAGS` 变量名是 `cmake_flags` method 的固定契约（§1.3）。
 
 ## 0. 现状对照
 
