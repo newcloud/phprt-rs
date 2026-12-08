@@ -1,6 +1,6 @@
 # Plan：引入 Toolchain 体系，第一阶段实现 Linker 配置
 
-状态：已完成（2026-12-08，待补 commit）。仅作历史；现行行为见
+状态：已完成（2026-12-08，3108f9e）。仅作历史；现行行为见
 [manual/USER.md](../../manual/USER.md) §3.2、[manual/RECIPES.md](../../manual/RECIPES.md)、
 [design/TOOLS.md](../../design/TOOLS.md) §2 / §5、[design/CONTRACT.md](../../design/CONTRACT.md)
 §3 和 [design/DESIGN.md](../../design/DESIGN.md) 第 11 节。
