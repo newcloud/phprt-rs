@@ -206,6 +206,7 @@ pub fn run(
             }
             steps.push(Step {
                 tag: step_tag(target),
+                dep: None,
                 cwd: planned.work.clone(),
                 copy_from: None,
                 commands: planned.commands.clone(),
@@ -238,6 +239,7 @@ pub fn run(
                 };
                 steps.push(Step {
                     tag: step_tag(target),
+                    dep: Some(target.name.clone()),
                     cwd: planned.work.clone(),
                     copy_from: None,
                     commands: Vec::new(),
@@ -268,6 +270,7 @@ pub fn run(
             }
             steps.push(Step {
                 tag: step_tag(target),
+                dep: Some(target.name.clone()),
                 cwd: planned.work.clone(),
                 copy_from: None,
                 commands: planned.commands.clone(),
@@ -547,6 +550,7 @@ pub fn run(
 
         steps.push(Step {
             tag: step_tag(target),
+            dep: None,
             cwd: work.clone(),
             copy_from,
             commands,
@@ -564,10 +568,21 @@ pub fn run(
         write_pkgconfig_wrapper(dir, &static_deps, &dep_builds, &views)?;
     }
 
-    phprt_build::run(&steps, &phprt_build::Options { ui: opts.ui })?;
-
-    // 依赖条目的自述 build.json：内容和 build_id 一一对应，是复用的依据。
-    write_dep_records(&dep_builds)?;
+    // 依赖完成即写自己的 build.json：产品阶段失败时，已建好的依赖下次仍可复用。
+    let record_dep = |step: &Step| -> Result<()> {
+        let Some(name) = &step.dep else {
+            return Ok(());
+        };
+        let entry = dep_builds
+            .get(name)
+            .ok_or_else(|| anyhow::anyhow!("构建记录里找不到依赖 {name}"))?;
+        write_dep_record(entry)
+    };
+    phprt_build::run_with(
+        &steps,
+        &phprt_build::Options { ui: opts.ui },
+        Some(&record_dep),
+    )?;
     // 产品对 opt 条目的本地引用，供 GC 和增量重建使用；和 state / scheme 无关。
     write_dep_relations(&tree_path, &dep_builds)?;
 
@@ -1782,21 +1797,18 @@ fn path_exists(path: &Path) -> bool {
     !found.is_empty()
 }
 
-/// 把每条目的 build.json 写进它的前缀；已存在且内容一致时不重写。
-fn write_dep_records(deps: &BTreeMap<String, DepEntry>) -> Result<()> {
-    for entry in deps.values() {
-        let path = entry.prefix.join("build.json");
-        let same = fs::read_to_string(&path)
-            .map(|existing| existing == entry.record)
-            .unwrap_or(false);
-        if same {
-            continue;
-        }
-        fs::create_dir_all(&entry.prefix)
-            .with_context(|| format!("建不了 {}", entry.prefix.display()))?;
-        fs::write(&path, &entry.record).with_context(|| format!("写不到 {}", path.display()))?;
+/// 把一个依赖条目的 build.json 写进它的前缀；内容一致时不重写。
+fn write_dep_record(entry: &DepEntry) -> Result<()> {
+    let path = entry.prefix.join("build.json");
+    let same = fs::read_to_string(&path)
+        .map(|existing| existing == entry.record)
+        .unwrap_or(false);
+    if same {
+        return Ok(());
     }
-    Ok(())
+    fs::create_dir_all(&entry.prefix)
+        .with_context(|| format!("建不了 {}", entry.prefix.display()))?;
+    fs::write(&path, &entry.record).with_context(|| format!("写不到 {}", path.display()))
 }
 
 /// 依赖记录文件 `.phprt-deps.json`：记录本树链接的条目，只写不读，不进 state / scheme。

@@ -38,6 +38,8 @@ impl Cmd {
 #[derive(Debug, Clone)]
 pub struct Step {
     pub tag: String,
+    /// dep 节点对应的依赖名；步骤成功后用它写 `build.json`。
+    pub dep: Option<String>,
     pub cwd: PathBuf,
     /// 工作目录不存在时，从这个源码目录拷到 cwd。
     pub copy_from: Option<PathBuf>,
@@ -54,6 +56,9 @@ pub struct Step {
     pub reuse: Option<String>,
 }
 
+/// 步骤成功后的回调；依赖用它写 `build.json`。
+pub type OnDone<'a> = &'a dyn Fn(&Step) -> Result<()>;
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub ui: Mode,
@@ -68,6 +73,13 @@ pub struct Summary {
 
 /// 串行执行；失败时返回带日志末尾的错误，调用方不要写状态。
 pub fn run(steps: &[Step], opts: &Options) -> Result<Summary> {
+    run_with(steps, opts, None)
+}
+
+/// 同 [`run`]，每个步骤成功后调用 `on_done`。
+///
+/// 依赖完成即写自己的 `build.json`，产品阶段失败时已完成的依赖仍可复用。
+pub fn run_with(steps: &[Step], opts: &Options, on_done: Option<OnDone<'_>>) -> Result<Summary> {
     if steps.is_empty() {
         return Ok(Summary::default());
     }
@@ -81,11 +93,23 @@ pub fn run(steps: &[Step], opts: &Options) -> Result<Summary> {
         if let Some(label) = &step.reuse {
             ui.finish(index, "✓", label);
             summary.reused += 1;
+            if let Some(callback) = on_done {
+                callback(step).with_context(|| format!("{} 复用后写 build.json 失败", step.tag))?;
+            }
             continue;
         }
         match run_one(step, index, &ui) {
-            Ok(true) => summary.built += 1,
-            Ok(false) => summary.skipped += 1,
+            Ok(built) => {
+                if built {
+                    summary.built += 1;
+                } else {
+                    summary.skipped += 1;
+                }
+                if let Some(callback) = on_done {
+                    callback(step)
+                        .with_context(|| format!("{} 完成后写 build.json 失败", step.tag))?;
+                }
+            }
             Err(err) => {
                 ui.finish(index, "✗", "失败");
                 ui.clear();
@@ -399,6 +423,7 @@ mod tests {
         let cwd = root.join("work");
         let step = Step {
             tag: "demo".into(),
+            dep: None,
             cwd: cwd.clone(),
             copy_from: Some(source),
             commands: Vec::new(),
@@ -429,6 +454,7 @@ mod tests {
         let cwd = root.join("work");
         let step = Step {
             tag: "[deps] demo 1".into(),
+            dep: None,
             cwd: cwd.clone(),
             copy_from: None,
             // 真执行会失败：复用步骤不能跑命令。
@@ -447,6 +473,60 @@ mod tests {
         assert_eq!(summary.skipped, 0);
         assert!(!cwd.exists(), "复用不应该建工作目录");
         assert!(!cwd.join(".phprt-sig").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn callback_step(root: &Path, tag: &str, command: &str) -> Step {
+        let cwd = root.join(tag);
+        fs::create_dir_all(&cwd).unwrap();
+        Step {
+            tag: tag.to_owned(),
+            dep: None,
+            cwd,
+            copy_from: None,
+            commands: vec![Cmd::Shell(command.to_owned())],
+            clean: Vec::new(),
+            env: BTreeMap::new(),
+            artifacts: Vec::new(),
+            sig: format!("sig-{tag}"),
+            log: root.join(format!("{tag}.log")),
+            reuse: None,
+        }
+    }
+
+    #[test]
+    fn on_done_runs_after_each_successful_step() {
+        use std::cell::RefCell;
+
+        let root = std::env::temp_dir().join(format!("phprt-build-done-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let seen = RefCell::new(Vec::new());
+        let callback = |step: &Step| -> Result<()> {
+            seen.borrow_mut().push(step.tag.clone());
+            Ok(())
+        };
+        let steps = vec![
+            callback_step(&root, "one", "true"),
+            callback_step(&root, "two", "true"),
+        ];
+        let summary = run_with(&steps, &Options { ui: Mode::Plain }, Some(&callback)).unwrap();
+        assert_eq!(summary.built, 2);
+        assert_eq!(*seen.borrow(), ["one", "two"]);
+
+        let seen = RefCell::new(Vec::new());
+        let callback = |step: &Step| -> Result<()> {
+            seen.borrow_mut().push(step.tag.clone());
+            Ok(())
+        };
+        let steps = vec![
+            callback_step(&root, "ok", "true"),
+            callback_step(&root, "bad", "exit 3"),
+        ];
+        assert!(run_with(&steps, &Options { ui: Mode::Plain }, Some(&callback)).is_err());
+        assert_eq!(*seen.borrow(), ["ok"], "失败步骤不能写 build.json");
 
         let _ = fs::remove_dir_all(&root);
     }

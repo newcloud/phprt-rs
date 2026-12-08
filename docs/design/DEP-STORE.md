@@ -172,7 +172,8 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
    命令。
 5. 构建：其余依赖清理该前缀的半成品并编译；构建本身仍用现有的源码目录与
    `.phprt-sig` 机制。
-6. 落盘：全部构建成功后写每条目的 `build.json`，再写产品的 `.phprt-deps.json`。
+6. 落盘：每条依赖构建成功后立即写它自己的 `build.json`；产品全部成功后写
+   `.phprt-deps.json`。产品阶段失败时，已完成的依赖仍可直接复用。
 7. 运行时：`deploy_libs()` 从条目真实前缀复制 `.so` 到 `lib/phprt`，再用
    `patchelf` 设 `$ORIGIN`。
 
@@ -247,15 +248,16 @@ feature 集合。
 | `src/build.rs` | `DepPlan` / `build::plan()`、`DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、`ViewPlan` / `prepare_views()`、`write_dep_relations()`、`deploy_libs()` |
 | `crates/download/src/lib.rs` | 复用集合：命中的压缩包不下载，计入 `复用（跳过下载）` |
 | `crates/extract/src/lib.rs` | 复用集合（`unpack_display`）：命中不解压，计入 `复用（跳过解压）` |
-| `crates/build/src/lib.rs` | `Step.reuse`：只显示状态，不执行命令、不写签名 |
+| `crates/build/src/lib.rs` | `Step.reuse`：只显示状态，不执行命令、不写签名；`run_with(on_done)` 在每步成功后回调，依赖在这里落 `build.json` |
 | `src/render.rs` | `Ctx.deps` / `deps_dir`，`{dep:名字}` 指向 opt，预览用 `<build_id>` 占位 |
 
 ## 10. 未做的部分
 
 - **plan 预览里的真实 build_id**：`plan --json` 目前用 `<build_id>` 占位，因为预览
   不复现构建环境；真实 id 只在构建时算。
-- **原子 staging**：当前直接在前缀里构建，失败留下半成品（没有 `build.json` 就不会
-  被复用，下次重建）。真正的 `DESTDIR` 暂存 + 原子 rename 需要 recipe 配合。
+- **原子 staging**：当前直接在前缀里构建，失败的那一条留下半成品（没有
+  `build.json` 就不会被复用，下次重建；已完成的依赖不受影响）。真正的 `DESTDIR`
+  暂存 + 原子 rename 需要 recipe 配合。
 - **跨机器共享 / 二进制缓存**：不做，`build_id` 只在本机有意义。
 - **自动回收**：不做。`opt` 只增不减；没有统一的安装 / 卸载 / 所有权模型，不做引用
   计数。需要空间时手工删除条目或整个存储，见第 8 节。
