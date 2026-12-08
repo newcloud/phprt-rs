@@ -202,7 +202,7 @@ features = {
 | pdo_mysql `--with-zlib-dir`（仅 8.3） | 少用，mysqlnd 压缩走 PHP 的 zlib | ignored |
 | swoole `--enable-cares` | 常用（异步 DNS） | feature + `needs=["c-ares"]`，默认关 |
 | swoole `--enable-brotli` | 有一定需求 | 缺依赖（未排期）：brotli |
-| swoole `--enable-zstd` | 较新、较少 | 缺依赖（未排期）：zstd |
+| swoole `--enable-zstd` | 较新、较少 | 已有依赖 zstd，未排期 |
 | libxml2 `--with-zlib` / `--with-icu` / `--with-readline` / `--with-python` | PHP 的 libxml 用不到 | 固定关闭，避免探测系统库 |
 | swoole iouring / liburing | 性能向，依赖内核 | 少用 |
 | swoole mysqlnd / sockets / pgsql / sqlite / odbc / oracle / firebird / ssh2 / ftp | 少用，且要先有对应 PHP 扩展 | 少用 |
@@ -220,13 +220,14 @@ features = {
 | gd `--with-external-gd` / `--with-xpm` / `--enable-gd-jis-conv` | 少用 | ignored |
 | libjpeg-turbo `WITH_SIMD` | 常用（性能） | dep feature `simd`；全局默认在 x86_64 开启，`requires.commands=["nasm"]` |
 | libzip `ENABLE_OPENSSL` | 常用（读写 AES 加密的 zip） | dep feature `encryption` + `needs=["openssl"]`，默认开（`[component_presets].zip`） |
+| libzip `ENABLE_BZIP2` / `ENABLE_LZMA` / `ENABLE_ZSTD` | 常用（读写 bzip2 / lzma / zstd 压缩的 zip），Fedora spec 全开 | dep feature `compression` + `needs=["bzip2","xz","zstd"]`，默认开（`[dep_features].libzip`）；三个后端共用一个 feature，避免多条 `CMAKE_PREFIX_PATH` 互相覆盖 |
 | sqlite `--column-metadata` | 常用（PDO `getColumnMeta()` 要这些 API） | dep feature `column_metadata`，默认开（`[component_presets].sqlite3` / `.pdo_sqlite`） |
 | redis `--enable-redis-{igbinary,msgpack}` | 少用：要对应序列化扩展 | ignored，序列化用 redis 自带实现 |
-| redis `--enable-redis-{lz4,zstd}` / `--with-lib{lz4,zstd}` | 少用 | ignored，缺依赖（未排期） |
+| redis `--enable-redis-{lz4,zstd}` / `--with-lib{lz4,zstd}` | 少用 | ignored，未排期 |
 | redis `--enable-redis-lzf` / `--with-liblzf` | 常用（压缩） | feature `lzf`，默认关（自带 liblzf） |
 | apcu `--enable-apcu-{debug,clear-signal,mmap,rwlocks,spinlocks}` / `--enable-{coverage,valgrind-checks}` | 调试或默认行为切换 | ignored |
 | memcached `--enable-memcached-{igbinary,msgpack}` | 少用：要对应序列化扩展 | ignored |
-| memcached `--enable-memcached-protocol` / `--with-system-fastlz` / `--with-zstd` / `--enable-debug` | 少用 / 调试 / 缺依赖 | ignored |
+| memcached `--enable-memcached-protocol` / `--with-system-fastlz` / `--with-zstd` / `--enable-debug` | 少用 / 调试 | ignored |
 | memcached `--enable-memcached-{session,json}` / `--disable-memcached-sasl` | 常用 | configure 固定 |
 | imagick `ac_cv_func_omp_pause_resource_all=no` | 必需 | configure 固定；ImageMagick 关了 OpenMP，不链接 libgomp |
 | igbinary `--with-igbinary` | 旧写法（config.m4 里的注释模板） | ignored |
@@ -279,6 +280,12 @@ feature 可以要求 PATH 里存在某个命令，或限制原生平台：
 [deps]
 zlib = "zlib-ng-compat@2.3"
 jpeg = "libjpeg-turbo@3.1"
+bzip2 = "bzip2@1.0"
+xz = "xz@5.8"
+zstd = "zstd@1.6"
+
+[dep_features]
+libzip = ["compression"]
 
 [target.'cfg(target_arch = "x86_64")'.dep_features]
 libjpeg-turbo = ["simd"]

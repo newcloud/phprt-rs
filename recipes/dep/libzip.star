@@ -8,8 +8,24 @@ def target(ctx):
         sha256 = self["sha256"],
         tools = ["cmake"],
         needs = ["zlib"],
-        # 压缩后端只留 zlib；加密后端默认关，打开时用 PHP 自己编的 openssl。
+        # 压缩后端默认只留 zlib；bzip2 / lzma / zstd 合成一个 feature，因为三者
+        # 都靠 CMAKE_PREFIX_PATH 定位，拆成三个会互相覆盖后一条 -D。
+        # 加密后端默认关，打开时用 PHP 自己编的 openssl。
         features = {
+            "compression": feature(
+                needs = ["bzip2", "xz", "zstd"],
+                configure = [
+                    "-DENABLE_BZIP2=ON",
+                    "-DENABLE_LZMA=ON",
+                    "-DENABLE_ZSTD=ON",
+                    "-DCMAKE_PREFIX_PATH={dep:zlib};{dep:bzip2};{dep:xz};{dep:zstd}",
+                ],
+                disable = [
+                    "-DENABLE_BZIP2=OFF",
+                    "-DENABLE_LZMA=OFF",
+                    "-DENABLE_ZSTD=OFF",
+                ],
+            ),
             "encryption": feature(
                 needs = ["openssl"],
                 configure = [
@@ -26,9 +42,6 @@ def target(ctx):
             configure = [
                 "-DCMAKE_INSTALL_LIBDIR=lib",
                 "-DCMAKE_BUILD_TYPE=Release",
-                "-DENABLE_LZMA=OFF",
-                "-DENABLE_ZSTD=OFF",
-                "-DENABLE_BZIP2=OFF",
                 "-DENABLE_GNUTLS=OFF",
                 "-DENABLE_COMMONCRYPTO=OFF",
                 "-DENABLE_WINDOWS_CRYPTO=OFF",

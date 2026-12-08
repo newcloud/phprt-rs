@@ -345,6 +345,15 @@ pub fn run(
         }
         if target.kind == Kind::Component {
             env.extend(component_env(reg, target, &node_ctx)?);
+            // 组件步骤会运行产品自己的可执行文件（phpize / php）。产品可能已经
+            // 链接了折叠组件的共享依赖（例如 libzip），这些依赖的传递运行时库
+            // 不在本组件的 link_closure 里；缺了它们，php 会在加载阶段失败。
+            let runtime_prefixes: Vec<PathBuf> = link_closure(reg, sel, features, product)?
+                .iter()
+                .filter_map(|name| dep_builds.get(name))
+                .map(|entry| entry.prefix.clone())
+                .collect();
+            append_runtime_libs(&mut env, &runtime_prefixes);
         }
         if target.kind == Kind::Product {
             for name in &target.components {
@@ -1946,6 +1955,31 @@ fn prepend_pkgconfig(env: &mut BTreeMap<String, String>, dir: &Path) {
     env.insert("PKG_CONFIG".to_owned(), format!("{dir}/pkg-config"));
 }
 
+/// 把产品依赖的运行时库目录追加到组件的 `LD_LIBRARY_PATH`。
+///
+/// 只影响运行时搜索路径，不把依赖的 `-I` / `-L` 混进组件自己的编译参数。
+fn append_runtime_libs(env: &mut BTreeMap<String, String>, prefixes: &[PathBuf]) {
+    let mut parts: Vec<String> = env
+        .get("LD_LIBRARY_PATH")
+        .map(|value| {
+            value
+                .split(':')
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    for prefix in prefixes {
+        for dir in [prefix.join("lib"), prefix.join("lib64")] {
+            let dir = dir.display().to_string();
+            if !parts.contains(&dir) {
+                parts.push(dir);
+            }
+        }
+    }
+    env.insert("LD_LIBRARY_PATH".to_owned(), parts.join(":"));
+}
+
 fn build_env(
     tree: &str,
     runtime_lib_dir: &str,
@@ -2860,6 +2894,24 @@ mod tests {
         let env = build_env("/tree", "", &deps, &[]);
         assert!(!env["LD_LIBRARY_PATH"].contains("/tree/"));
         assert!(env["LD_LIBRARY_PATH"].starts_with("/deps/zlib/lib"));
+    }
+
+    #[test]
+    fn component_runtime_libs_append_without_duplicates() {
+        let mut env = build_env("/tree", "lib/phprt", &[PathBuf::from("/deps/libffi")], &[]);
+        append_runtime_libs(&mut env, &[PathBuf::from("/deps/libffi")]);
+        append_runtime_libs(&mut env, &[PathBuf::from("/deps/bzip2")]);
+        let parts: Vec<&str> = env["LD_LIBRARY_PATH"].split(':').collect();
+        assert_eq!(
+            parts,
+            [
+                "/tree/lib/phprt",
+                "/deps/libffi/lib",
+                "/deps/libffi/lib64",
+                "/deps/bzip2/lib",
+                "/deps/bzip2/lib64",
+            ]
+        );
     }
 
     #[test]

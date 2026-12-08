@@ -2211,7 +2211,7 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | `CPPFLAGS` | 当前节点依赖闭包的 `-I<dep>/include` |
 | `LDFLAGS` | 当前节点依赖闭包的 `-L<dep>/lib` |
 | `PKG_CONFIG_PATH` | 依赖的 `lib/pkgconfig` 和 `share/pkgconfig` |
-| `LD_LIBRARY_PATH` | 产品 profile 的 `runtime.lib_dir`（非空时）和依赖的 `lib` / `lib64` |
+| `LD_LIBRARY_PATH` | 产品 profile 的 `runtime.lib_dir`（非空时）和当前节点依赖的 `lib` / `lib64`；组件节点再追加产品依赖闭包的 `lib` / `lib64`（组件步骤会运行已链接折叠组件依赖的产品可执行文件） |
 | `PATH` | `{tree}/bin`、本节点解析到的 built 工具 `bin`，再接原有 PATH；产品和组件另有产品输入的 `bin`（`bin = True` 时），依赖没有 |
 | `CFLAGS` / `CXXFLAGS` | `-O2`，再接 recipe / env，最后追加选中的 toolchain 档位参数 |
 | `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml` |

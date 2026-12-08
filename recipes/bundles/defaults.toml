@@ -14,6 +14,13 @@ dep_build_type = "static+shared"
 [deps]
 zlib = "zlib-ng-compat@2.3"
 jpeg = "libjpeg-turbo@3.1"
+bzip2 = "bzip2@1.0"
+xz = "xz@5.8"
+zstd = "zstd@1.6"
+
+# libzip 的 bzip2 / lzma / zstd 后端一起开，和 Fedora 的 libzip.spec 一致。
+[dep_features]
+libzip = ["compression"]
 
 # libjpeg-turbo 的 SIMD 只在 x86_64 开启：需要 nasm，缺命令时全局默认只提示并跳过。
 [target.'cfg(target_arch = "x86_64")'.dep_features]

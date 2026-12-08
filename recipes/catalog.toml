@@ -249,6 +249,16 @@
 [libzip]
 "1.12" = [ { version = "1.12.1", url = "https://libzip.org/download/libzip-1.12.1.tar.gz", sha256 = "3b66fe92cbc768d8d4d16e1427bfb7399e15d9c2795c2fc482e7b30a6332a422" } ]
 
+# libzip 的可选压缩后端。bz2 / lzma / zstd 只在该后端被 feature 打开时进入依赖图。
+[bzip2]
+"1.0" = [ { version = "1.0.8", url = "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz", sha256 = "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269" } ]
+
+[xz]
+"5.8" = [ { version = "5.8.5", url = "https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.xz", sha256 = "753b33d20371fc0765e202763ef7771000b255fcb0b73951cf8c2baa86be47d2" } ]
+
+[zstd]
+"1.6" = [ { version = "1.6.0", url = "https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz", sha256 = "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8" } ]
+
 [libsodium]
 "1.0" = [ { version = "1.0.22", url = "https://download.libsodium.org/libsodium/releases/libsodium-1.0.22.tar.gz", sha256 = "adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349" } ]
 
