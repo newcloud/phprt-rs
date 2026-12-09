@@ -512,12 +512,13 @@ PHP 树里有 `lib/libphp.so` 时按 shared 链接，只有 `lib/libphp.a` 时�
 runtime = runtime(
     lib_dir = "lib/phprt",
     rpath = {
-        "bin/*": "$ORIGIN/../lib/phprt:{input:php_path}/lib:{input:php_path}/lib/phprt",
+        "bin/*": "{input:php_path}/lib:{input:php_path}/lib/phprt",
     },
 )
 ```
 
-- watcher / brotli 从各自 dep 收进 `lib/phprt`，用 `$ORIGIN` 相对路径。
+- watcher / brotli 从各自 dep 收进 `lib/phprt`；`bin/frankenphp` 指向 `lib/phprt`
+  的 `$ORIGIN` rpath 由布局自动生成，不写在 recipe 里。
 - `{input:php_path}/lib` 用来找 `libphp.so`；static embed 时用同一目录下的
   `libphp.a`，依赖库路径由 `php-config --ldflags` 带出。
 - `{input:php_path}/lib/phprt` 用来找 shared embed 时 `php-config --libs` 带出的依赖。

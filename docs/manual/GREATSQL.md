@@ -17,8 +17,10 @@ GreatSQL 不生成项目入口，直接用安装树里的二进制。
 protobuf、rapidjson、editline、libfido2 等用源码包内置版本。LDAP / Kerberos /
 WebAuthn / PAM 认证插件和 NUMA / systemd 支持关闭，宿主不需要对应的开发包。
 
-OpenSSL 和 libaio 的 `.so` 会收进 `lib/phprt/`，二进制用 `$ORIGIN` rpath 查找，
-不需要设置 `LD_LIBRARY_PATH`。
+MySQL 的 `INSTALL_LAYOUT=STANDALONE` 会把 OpenSSL 的 `.so` 装进安装树的
+`lib/private/`；这些库由产品自管（`runtime.self_managed = ["openssl"]`），phprt
+不再复制一份到 `lib/phprt/`。libaio / ncurses 仍收进 `lib/phprt/`。二进制用
+`$ORIGIN` rpath 查找，不需要设置 `LD_LIBRARY_PATH`。
 
 ## 2. 初始化数据目录
 

@@ -2403,26 +2403,36 @@ opt 存储锁内再核对一次：期间被别的进程建好就直接复用；�
 
 ### 10.6 运行时整理
 
-所有构建完成后，按产品 profile 处理：
+所有构建完成后，按 `dependency_layout` 和产品 profile 处理：
 
-1. `runtime.lib_dir` 非空时，把运行时依赖（`needs` / 已启用 feature 的 `needs` 闭包，
-   不含 `tools`）的 `lib/*.so*`（含软链）复制到 `{tree}/<runtime.lib_dir>`。
-   只编静态库的依赖没有 `.so` 可复制，靠产品自己的 `-l` 参数静态链进可执行文件；
-   系统库（glibc 等）不复制，由运行环境提供。
-2. 用 `patchelf --force-rpath` 按 `runtime.rpath` 设置安装树内的 rpath。patchelf 也是
-   构建期工具：本产品解析到 built 版本时用 `.phprt/build/tools/patchelf-<版本>/bin/patchelf`，
-   宿主满足时用宿主 PATH 里的 `patchelf`：
-   - PHP：`bin/*` / `sbin/*`（fpm）→ `$ORIGIN/../lib/phprt`；
-     `lib/*.so`（embed 产物）→ `$ORIGIN/phprt`；
-     `lib/php/extensions/*/*.so` → `$ORIGIN/../../../phprt`。
-   - nginx：`sbin/nginx` / `modules/*.so` → `$ORIGIN/../lib/phprt`。
-3. 按 profile 的 `post_install` 执行动作：`ensure_dir` / `write_file` /
+1. `product-local`（默认）：
+   - `runtime.lib_dir` 非空时，把运行时依赖（`needs` / 已启用 feature 的 `needs`
+     闭包，不含 `tools`）复制到 `{tree}/<runtime.lib_dir>`。
+   - 共享依赖按 `BuildType.shared.artifacts` 取文件，沿软链解析到真实文件，并补齐
+     同目录里指向这些真实文件的 SONAME 软链；没有声明产物时才回退扫 `lib` / `lib64`。
+   - `runtime.self_managed` 列出的依赖槽不复制，由产品自己装进产品树目录。
+   - 用 `patchelf --force-rpath` 给复制进来的真实文件写 `$ORIGIN`，给入口产物自动写
+     `$ORIGIN/<到 lib_dir 的相对路径>`（PHP `bin/*`、`lib/*.so`、扩展 `.so` 和 nginx
+     `sbin/nginx` / `modules/*.so` 都是同一条规则）。profile 的 `runtime.rpath` 只写
+     产品自己的额外路径（如 GreatSQL 的 `lib/private`、FrankenPHP 的 `{input:php_path}`）。
+2. `shared-opt`：不复制，`lib_dir` 存在时删除；入口产物在链接期追加
+   `-Wl,--disable-new-dtags,-rpath,<dep>/lib`（CMake 走 `CMAKE_*_LINKER_FLAGS`，
+   其余走 `LDFLAGS`）。构建系统忽略链接参数时，安装期用 `patchelf --force-rpath` 补。
+
+   patchelf 也是构建期工具：本产品解析到 built 版本时用
+   `.phprt/build/tools/patchelf-<版本>/bin/patchelf`，宿主满足时用宿主 PATH 里的
+   `patchelf`。
+3. 安装后审计（默认开启）：读入口产物的真实 `DT_NEEDED`，和声明闭包双向对照；
+   清空 `LD_LIBRARY_PATH` 跑 `ldd`，要求非系统依赖都解析到 `lib/phprt`（product-local）
+   或 opt 前缀（shared-opt）。解析失败或落到系统目录时报错；声明闭包与 `DT_NEEDED`
+   漂移时告警。
+4. 按 profile 的 `post_install` 执行动作：`ensure_dir` / `write_file` /
    `copy_ca_bundle` / `write_component_ini`。PHP 的 `php.ini`、`00-ssl.ini`、CA 和
    shared 组件 ini 都在这里生成；动作内容见 [../design/PRODUCT.md](../design/PRODUCT.md)。
    产品声明了段时，再按声明顺序执行选中条目的 `post_install`。
-4. 运行校验：产品没有段时用 profile 的 `verify`；有段时逐个运行选中条目的
+5. 运行校验：产品没有段时用 profile 的 `verify`；有段时逐个运行选中条目的
    `verify` / `verify_modules`。
-5. 写入入口：产品没有段时按 profile 的 `entry` / `entry_template`；有段时取选中条目
+6. 写入入口：产品没有段时按 profile 的 `entry` / `entry_template`；有段时取选中条目
    里声明了 `entry` 的那一个，多个同时声明则报错。PHP 的 `cli` 条目写
    `myphp-<系列>`，项目里只有一个 PHP 系列时再写 `myphp`；只选 `fpm` 时不生成项目
    入口。nginx 不生成入口。
