@@ -2,6 +2,8 @@ LINES = {
     "0.10": {
         "product": ["1.29", "1.30", "1.31"],
         "luajit": ["2.1"],
+        # resty.core 在运行期用相等判断校验 ngx_lua 版本：lua-resty-core 0.1.32
+        # 只接受 lua-nginx-module 0.10.29。两条线一起升，不要只动一边。
         "lua-resty-core": ["0.1"],
         "lua-resty-lrucache": ["0.15"],
     },

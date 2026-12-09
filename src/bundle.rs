@@ -1692,6 +1692,23 @@ mod tests {
     }
 
     #[test]
+    fn lua_nginx_module_matches_its_lua_resty_core_pin() {
+        // resty.core 用相等判断校验 ngx_lua 版本（不是 >=）：lua-resty-core
+        // 0.1.32 只接受 lua-nginx-module 0.10.29。两条线必须一起升；
+        // `catalog update` 只加一边时这里会失败，提醒先确认新的 resty.core
+        // 接受哪个 ngx_lua 版本，再同时改 catalog 和 recipe 的 LINES。
+        let catalog = catalog();
+        assert_eq!(
+            catalog.get("lua-resty-core", "0.1").unwrap().version,
+            "0.1.32"
+        );
+        assert_eq!(
+            catalog.get("lua-nginx-module", "0.10").unwrap().version,
+            "0.10.29"
+        );
+    }
+
+    #[test]
     fn default_components_is_a_table_of_features_and_deps() {
         let bundle = Bundle::load(&dir().join("bundles/php/8.5.toml")).unwrap();
         let openssl = &bundle.default_components["openssl"];

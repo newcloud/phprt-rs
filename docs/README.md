@@ -32,6 +32,7 @@
 | --- | --- |
 | [固定范式基础重构](plan/固定范式基础重构.md) | 当前基础重构的执行方案：固定范式、单一 Plan、执行边界和分阶段验收 |
 | [构建产物契约与运行时依赖解析重构](plan/构建产物契约与运行时依赖解析重构.md) | 把产物声明、产物消费、运行时加载拆成三个层次；运行时库 `copy` / `reference` 两种部署方式（`phprt.toml` 配置，默认 copy），产物 type、ELF 读取均已定，M1–M3 里程碑 |
+| [lua-resty 运行时库的落盘与查找](plan/LUA-RESTY-LIBS.md) | `lua-resty-core` / `lua-resty-lrucache` 改为装进自己的 opt 前缀，安装阶段复制到产品树 `share/lua/5.1`，nginx 通过包装脚本或 `lua_package_path` 读取 |
 
 ## 目录含义
 

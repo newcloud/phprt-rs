@@ -55,6 +55,12 @@ static 时模块和本体是同一个链接单元，pcre2 可以静态链接（�
 它依赖 LuaJIT，以及 lua-resty-core / lua-resty-lrucache；这些依赖由 recipe 声明，不需要
 手工安装。
 
+lua-nginx-module 的补丁号和 lua-resty-core 一一对应：`resty.core` 启动时用相等判断
+校验 `ngx_lua_version`。当前 catalog 提供的是 lua-nginx-module `0.10.29` 配
+lua-resty-core `0.1.32`；`0.10.31` 需要 lua-resty-core `0.1.34rc3`（上游只有 RC），
+稳定版出来前没有收进 catalog。升级时两条线要一起改，只改一边会有
+`ngx_http_lua_module 0.10.29 required` 这类启动错误。
+
 dynamic 模块只能从 nginx 本体的动态符号表解析外部符号，而模块的 `ngx.re` 直接调用
 pcre2 的 DFA 接口。所以 recipe 声明了一条约束：
 

@@ -1544,7 +1544,7 @@ xdebug           external  shared             3.5.3      available
 并发: 10 个文件（每站点 2），单文件分片 4（≥8 MB 才启用）
   [product] php 8.5.12             [██████████████████░░░░░░░░░░]  72%  10.04 MiB/13.94 MiB  3.41 MiB/s
   [deps] openssl 3.5.9             ⠹ 1.20 MiB
-  [component] lua-nginx-module 0.10.31  ⠸ 等待
+  [component] lua-nginx-module 0.10.29  ⠸ 等待
   [product] php 8.5.12             ✓ 完成（13.9 MB）
   [deps] libzip 1.12.1             ✓ 复用（跳过下载）
 下载完成: 1 个，已存在 0 个，复用 1 个

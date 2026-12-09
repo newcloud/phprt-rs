@@ -312,14 +312,20 @@
 [luajit]
 "2.1" = [ { version = "2.1", url = "https://github.com/openresty/luajit2/archive/refs/tags/v2.1-20261107.tar.gz", sha256 = "c79b8f08ddcdcfa06961c416efa1455f9f2b7f4cba6b0fd814239f36e7557f74" }, { version = "2.1-20261117", url = "https://github.com/openresty/luajit2/archive/refs/tags/v2.1-20261117.tar.gz", sha256 = "dcc413a1bef46447cbd9172a38c02618c2bb9cb6b193c91d28ae197a347b693c" } ]
 
+# lua-resty-core 的 resty.core 在运行期用相等判断校验 ngx_lua 版本
+# （lib/resty/core/base.lua）：0.1.32 只接受 lua-nginx-module 0.10.29。
+# 两条线必须一起升；只升一边会在 `require "resty.core"` 时直接报错，
+# src/bundle.rs 的配对检查会先挡住。
 [lua-resty-core]
 "0.1" = [ { version = "0.1.32", url = "https://github.com/openresty/lua-resty-core/archive/refs/tags/v0.1.32.tar.gz", sha256 = "da0d3f052ac2d0d181cd560e5bbf04a571636be41882a84af9e557cbe88a5104" } ]
 
 [lua-resty-lrucache]
 "0.15" = [ { version = "0.15", url = "https://github.com/openresty/lua-resty-lrucache/archive/refs/tags/v0.15.tar.gz", sha256 = "8cf1a22e0d5b8f35cb0b2e14c58fcb3aa505a8fb6e956817f0cdb1f06593f072" } ]
 
+# 0.10.31 的 resty.core 要求 lua-resty-core 0.1.34rc3（上游只有 RC），
+# 稳定版出来前不收 0.10.31；否则默认选择会在启动 nginx 时失败。
 [lua-nginx-module]
-"0.10" = [ { version = "0.10.29", url = "https://github.com/openresty/lua-nginx-module/archive/refs/tags/v0.10.29.tar.gz", sha256 = "ca2c2122b909529bf9d1a89e9a5763835a2bd2629def8cb279c550f638f0a78f" }, { version = "0.10.31", url = "https://github.com/openresty/lua-nginx-module/archive/refs/tags/v0.10.31.tar.gz", sha256 = "123d8203e74bf66f71437c7b3fa070bf8d24e6d332981bc18dc2db43303cc741" } ]
+"0.10" = [ { version = "0.10.29", url = "https://github.com/openresty/lua-nginx-module/archive/refs/tags/v0.10.29.tar.gz", sha256 = "ca2c2122b909529bf9d1a89e9a5763835a2bd2629def8cb279c550f638f0a78f" } ]
 
 # 上游只有 v1.0.0rc 这个 tag；master 没有可用的稳定 tag，这里固定 rc 的归档。
 [ngx-brotli]
