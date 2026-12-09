@@ -15,10 +15,12 @@ use crate::actions;
 use crate::marker::{self, ComponentFacts, InstalledTree};
 use crate::recipe::{BackupPolicy, Registry, Strategy, Target};
 
-/// add 时的编译方式：显式写了就用；没写时内置组件必须显式选，其他用产品默认。
+/// add 时的编译方式：显式写了就用；没写时按 `default_static` 优先选 static，
+/// 否则用产品默认方式；内置组件没有可 fold 的 static 时报错让用户选。
 ///
-/// `default_static` 是 state 记录的上次静态意向：为真时内置组件默认 fold，
-/// 避免 `install --static` 之后 add 又退回动态。
+/// `default_static` 是 state 记录的上次静态意向：为真时能 fold 的组件默认用
+/// static，避免 `install --static` 之后 add 又退回动态。external 组件同样适用
+/// （nginx 的模块有 static / dynamic 两种方式）。
 pub fn mode_for_add(
     reg: &Registry,
     product: &Target,
@@ -30,14 +32,14 @@ pub fn mode_for_add(
     if let Some(mode) = explicit {
         return Ok(mode.to_owned());
     }
-    if component.source != "bundled" {
-        return reg.default_mode(component);
-    }
     if default_static
         && component.modes.iter().any(|mode| mode == "static")
         && reg.product_mode(component, "static")?.strategy_kind()? == Strategy::Fold
     {
         return Ok("static".to_owned());
+    }
+    if component.source != "bundled" {
+        return reg.default_mode(component);
     }
     let mut lines = vec![format!(
         "{} 是内置组件，add 时必须显式选择编译方式：",
@@ -484,6 +486,7 @@ mod tests {
             ini: String::new(),
             ini_lines: vec![],
             env: Default::default(),
+            parent_forbid_static: Default::default(),
             dep_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),
@@ -592,6 +595,27 @@ mod tests {
         );
         assert_eq!(
             mode_for_add(&reg, &product, "8.5", &swoole, Some("shared"), false).unwrap(),
+            "shared"
+        );
+    }
+
+    #[test]
+    fn external_defaults_to_fold_after_a_static_build() {
+        // nginx 的 external 模块支持 static：上次是 --static 时 add 不能退回 dynamic。
+        let product = product();
+        let lua = component("lua-nginx-module", "external", &["static", "shared"]);
+        let reg = registry(&product, &lua);
+        assert_eq!(
+            mode_for_add(&reg, &product, "8.5", &lua, None, true).unwrap(),
+            "static"
+        );
+        assert_eq!(
+            mode_for_add(&reg, &product, "8.5", &lua, None, false).unwrap(),
+            "shared"
+        );
+        // 本次 CLI 显式写的仍然优先。
+        assert_eq!(
+            mode_for_add(&reg, &product, "8.5", &lua, Some("shared"), true).unwrap(),
             "shared"
         );
     }

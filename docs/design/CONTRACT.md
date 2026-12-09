@@ -251,14 +251,25 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 
 - 主 unit（产品 + fold 组件）由 `--static` / `state.default_static` 决定，只有
   static 和 shared 两种。
-- `mode:shared` 组件是独立 link unit，恒为 shared。
+- 本次 CLI 显式 `mode:shared` 或 recipe 只声明 shared 的组件是独立 link unit，
+  恒为 shared；bundle / state 记住的默认 `mode:shared` 会被 `--static` 改成 static。
 - 每个 dep 的实际变体是所有 unit 依赖闭包请求的并集；变体沿依赖边传播。
+- 组件可以按 mode 声明 `parent_forbid_static`，禁止父产品以 static 变体构建点名的
+  dep（例如 nginx 的 dynamic 模块要从主程序解析 pcre2 符号）。这是声明，不是默认
+  行为：本次选择让该 dep 变成 static 时直接报错，不会自动换成 shared；默认的 shared
+  请求天然满足它。dep 没有 shared 变体时在加载阶段报错。编进产品本体的 mode
+  （如 nginx `static`）不声明这条。
 - 一个变体对应一个真实前缀 `opt/<包名>-<8 位 build_id>` 和一份 `build.json`；
   `build.json` 的 `variant` 参与 `build_id`。不再有 `static+shared`、`separate_builds`
   或静态链接视图。
-- dep 只声明一种变体时按声明构建（显式能力）；两种都没声明才报错。
+- dep 只声明一种变体时按声明构建（显式能力）；两种都不声明表示不区分变体：
+  只构建一次，`build.json` 的 `variant` 为空，不做库形态清理、不加 `-fPIC`。
+- 不区分变体的 dep（纯数据包，如 Lua 库）没有 `.a` / `.so`；它展开 `{dep:X}` 时
+  按主 unit 的变体取依赖前缀。
 - static 变体在 `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`，保证 `.a` 能链进共享库；
-  shared 变体不加。
+  shared 变体不加。自写 Makefile 不读这两个变量时（如 LuaJIT 只读
+  `TARGET_CFLAGS`），recipe 必须自己把 `-fPIC` 传给构建；否则 static `.a` 链进
+  `.so` 会报 `relocation ... can not be used when making a shared object`。
 
 - 全局 `dep_features` 的 key 是**具体 dep 包名**；产品 / 系列层的 key 是**依赖槽名**。
   后者通过 `Bindings.lines[slot].package` 映射到实际包后再应用。
@@ -642,6 +653,11 @@ TARGET = target
 - `needs` 是链接和运行时需要的依赖库；产品运行时只收集它的闭包和已启用 feature 的
   `needs`，不会收集 `tools` 指向的构建工具。
 - `env` 是组件自己的环境变量；fold 时合并进产品节点，standalone 时用于自己的构建节点。
+- `parent_forbid_static` 按 mode 声明“父产品不得以 static 变体构建这些依赖”：
+  key 必须是 `modes` 里的 mode，value 是产品依赖槽名；只有 component 能用。它不是
+  依赖边，也不改组件自己的构建参数；只有选中的 mode 生效。它是校验：请求里的变体
+  违反声明就报错，不改写请求；`plan` 的 `constraints` 段会显示声明项。用于产出
+  `.so`、从主程序解析符号的组件（nginx 的 pcre2）。
 - `configure` 是正向参数：fold 时交给产品的 configure，standalone 时交给组件自己的
   （或 profile 步骤里的）configure。
 - 关闭参数不在组件 recipe 里，来自产品 recipe 的 `bundled_disable`。

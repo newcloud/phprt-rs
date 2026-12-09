@@ -480,6 +480,7 @@ def component(
         ini_lines = [],
         env = {},
         artifacts = [],
+        parent_forbid_static = {},
         desc = ""):
     """一个依附于产品的组件（PHP 扩展、nginx 模块、CPython C 扩展）。
 
@@ -506,6 +507,11 @@ def component(
     打兼容补丁；写进 signature，命令变化会触发重编。
 
     env 是这个组件的环境变量；fold 时合并进产品节点。
+
+    parent_forbid_static 按 mode 声明「父产品不能以 static 变体构建这些依赖」：
+    key 是 modes 里的 mode，value 是产品依赖槽名。用于产出 .so、需要从主程序
+    解析符号的组件（如 nginx dynamic 模块用的 pcre2）；编进产品本体的 mode
+    不受影响，所以只能挂在具体 mode 上。
     """
     return {
         "kind": "component",
@@ -530,6 +536,7 @@ def component(
         "ini_lines": ini_lines,
         "env": env,
         "artifacts": artifacts,
+        "parent_forbid_static": parent_forbid_static,
         "desc": desc,
     }
 

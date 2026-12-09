@@ -36,10 +36,19 @@ impl std::fmt::Display for Variant {
     }
 }
 
+/// 依赖条目的构建变体；`None` 表示这个 dep 不区分变体，只构建一次。
+///
+/// 例如纯 Lua 数据包：没有 `.a` / `.so`，谈不上静态还是动态。
+pub type DepVariant = Option<Variant>;
+
+/// dep 在构建计划和 opt 存储里的键：名字 + 变体。
+pub type DepKey = (String, DepVariant);
+
 /// 每个 dep 被哪些 link unit 请求、各要哪个变体。
 ///
 /// key 是依赖槽名；value 是 `变体 -> 请求它的 unit 说明`，只用于报错。
-pub type Requests = BTreeMap<String, BTreeMap<Variant, String>>;
+/// 不区分变体的 dep 只有一条 `None`。
+pub type Requests = BTreeMap<String, BTreeMap<DepVariant, String>>;
 
 /// 一个 dep 是否声明了某个变体。
 ///
@@ -51,7 +60,7 @@ pub fn supports(target: &Target, variant: Variant) -> bool {
     }
 }
 
-/// dep 声明的变体集合。
+/// dep 声明的变体集合；空集合表示不区分变体。
 pub fn declared(target: &Target) -> BTreeSet<Variant> {
     match &target.build {
         Some(flow) => [Variant::Shared, Variant::Static]
@@ -62,11 +71,19 @@ pub fn declared(target: &Target) -> BTreeSet<Variant> {
     }
 }
 
+/// 约束允许的变体：dep 声明的变体里去掉被禁止的那些。
+pub fn allowed_variants(target: &Target, forbidden: &[Variant]) -> BTreeSet<Variant> {
+    declared(target)
+        .into_iter()
+        .filter(|variant| !forbidden.contains(variant))
+        .collect()
+}
+
 /// 一个节点要用的具体变体：优先用请求的；dep 只声明另一种时用它。
 ///
 /// 只声明一种变体是 recipe 的显式选择（例如 libxcrypt 只提供 .a），
-/// 不算静默 fallback；两种都没声明才是错误。
-pub fn resolve(requests: &Requests, name: &str, preferred: Variant) -> Option<Variant> {
+/// 不算静默 fallback；两种都没声明表示不区分变体，按 `None` 处理。
+pub fn resolve(requests: &Requests, name: &str, preferred: DepVariant) -> Option<DepVariant> {
     let items = requests.get(name)?;
     if items.contains_key(&preferred) {
         return Some(preferred);
@@ -75,22 +92,28 @@ pub fn resolve(requests: &Requests, name: &str, preferred: Variant) -> Option<Va
 }
 
 /// 按变体复制一份 dep：只改 `variant`，recipe 本身不动。
-pub fn target_for_variant(target: &Target, variant: Variant) -> Result<Target> {
-    if !supports(target, variant) {
-        bail!(
-            "dep:{} 没有 {} 变体，不能按 {} 构建",
-            target.name,
-            variant,
-            variant
-        );
-    }
+pub fn target_for_variant(target: &Target, variant: DepVariant) -> Result<Target> {
     let mut out = target.clone();
-    out.variant = Some(variant);
+    match variant {
+        Some(variant) => {
+            if !supports(target, variant) {
+                bail!(
+                    "dep:{} 没有 {} 变体，不能按 {} 构建",
+                    target.name,
+                    variant,
+                    variant
+                );
+            }
+            out.variant = Some(variant);
+        }
+        // 不区分变体：按原样建一次，build.json 里的变体留空。
+        None => out.variant = None,
+    }
     Ok(out)
 }
 
 /// 某个 dep 需要的变体集合。
-pub fn variants_of(requests: &Requests, name: &str) -> BTreeSet<Variant> {
+pub fn variants_of(requests: &Requests, name: &str) -> BTreeSet<DepVariant> {
     requests
         .get(name)
         .map(|items| items.keys().copied().collect())
@@ -121,4 +144,65 @@ pub fn unit_variant(
         }
     }
     Ok(main)
+}
+
+/// 一条「父产品不得以 static 构建这个 dep」的约束，记录声明方用于展示和报错。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forbid {
+    /// 声明这条约束的组件名。
+    pub by: String,
+    /// 声明生效的挂载方式。
+    pub mode: String,
+}
+
+/// 收集本次选择里生效的禁止项：dep 名 -> 声明方。
+///
+/// 只读 recipe 声明和本次选择，不看变体请求；同一条 dep 被多个组件声明时保留
+/// 第一个，效果相同。dep 必须已加载；有 shared 能力却没有 shared 变体的声明
+/// 直接报错，不能等到链接时才发现。
+pub fn forbid_static(
+    reg: &Registry,
+    sel: &Selection,
+    order: &[&Target],
+) -> Result<BTreeMap<String, Forbid>> {
+    let mut out: BTreeMap<String, Forbid> = BTreeMap::new();
+    for target in order.iter().filter(|t| t.kind == Kind::Component) {
+        if target.parent_forbid_static.is_empty() {
+            continue;
+        }
+        let mode = sel.mode_of(target);
+        let Some(names) = target.parent_forbid_static.get(&mode) else {
+            continue;
+        };
+        for name in names {
+            let id = format!("dep:{name}");
+            let Some(dep) = reg.get(&id) else {
+                match reg.dep_line_hint(name) {
+                    Some(hint) => bail!(
+                        "{} 的 parent_forbid_static.{mode} 里的 {name} 没有绑定版本线；{hint}",
+                        target.id()
+                    ),
+                    None => bail!(
+                        "{} 的 parent_forbid_static.{mode} 指向不存在的依赖 {id}",
+                        target.id()
+                    ),
+                }
+            };
+            let available = declared(dep);
+            if !available.contains(&Variant::Shared) {
+                let declared_text: Vec<&str> =
+                    available.iter().map(|variant| variant.as_str()).collect();
+                bail!(
+                    "dep:{name} 只有 {} 变体，但 {}（{mode}）不允许 static",
+                    declared_text.join(" / "),
+                    target.id()
+                );
+            }
+            out.entry(name.clone()).or_insert_with(|| Forbid {
+                by: target.name.clone(),
+                mode: mode.clone(),
+            });
+        }
+    }
+    Ok(out)
 }

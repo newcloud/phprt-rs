@@ -615,6 +615,7 @@ mod tests {
             ini: String::new(),
             ini_lines: vec![],
             env: Default::default(),
+            parent_forbid_static: Default::default(),
             dep_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),

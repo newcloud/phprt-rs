@@ -21,7 +21,7 @@ def target(ctx):
         name = "ngx-brotli",
         product = "nginx",
         source = "external",
-        modes = ["builtin", "dynamic"],
+        modes = ["static", "dynamic"],
         version = self["version"],
         url = self["url"],
         sha256 = self["sha256"],

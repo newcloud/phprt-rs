@@ -1185,6 +1185,9 @@ fn run_body(
         Some(list) => recipe::parse_scheme(&reg, list)?,
         None => Selection::parse(&reg, &components.component)?,
     };
+    if static_intent {
+        expand_static_modes(&reg, &mut cli_sel, &selected)?;
+    }
     let mut product_id = reg.product_any()?.id();
 
     // 第二遍：算出当前方案真正会用到的节点，再和 state 求交生成 EffectivePins。
@@ -1242,6 +1245,9 @@ fn run_body(
                 Some(list) => recipe::parse_scheme(&reg, list)?,
                 None => Selection::parse(&reg, &components.component)?,
             };
+            if static_intent {
+                expand_static_modes(&reg, &mut cli_sel, &selected)?;
+            }
             product_id = reg.product_any()?.id();
             project.validate(&reg)?;
             sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
@@ -1924,10 +1930,14 @@ fn run_body(
             if matches!(site, marker::Site::Absent) {
                 project.bindings.extend(pin_lines(&cli_pins));
                 project.sync_selection(&reg, &sel, &names)?;
+                // 变体要按求解时实际用的 feature 集合算；bundle 的 [dep_features]
+                // 默认值只在求解时应用，原始 features 里没有，直接传会漏依赖。
+                let build_features =
+                    plan::with_dep_defaults(&reg, &order, &features, &dep_defaults)?;
                 let requests = build::variant_requests(
                     &reg,
                     &sel,
-                    &features,
+                    &build_features,
                     &order,
                     variant::main_variant(static_intent),
                 )?;
@@ -2224,10 +2234,12 @@ fn run_body(
             }
             project.sync_selection(&reg, &sel, &names)?;
             if rebuilt {
+                let build_features =
+                    plan::with_dep_defaults(&reg, &order, &features, &dep_defaults)?;
                 let requests = build::variant_requests(
                     &reg,
                     &sel,
-                    &features,
+                    &build_features,
                     &order,
                     variant::main_variant(static_intent),
                 )?;
@@ -2919,6 +2931,28 @@ fn with_static_intent(command: String, static_intent: bool) -> String {
     } else {
         command
     }
+}
+
+/// 把 `--static` 意图展开到组件挂载方式：能 fold 的组件改成 static。
+///
+/// 只填本次 CLI 没写的 mode，所以显式 `name=mode:shared` 仍然优先。
+/// 写进 cli 层而不是直接改最终选择，是为了让意图覆盖 state / bundle 记住的
+/// 默认 mode：state 保存的是上次解析结果，不区分“用户显式选的”和“默认推出来的”。
+fn expand_static_modes(reg: &Registry, sel: &mut Selection, names: &[String]) -> Result<()> {
+    for name in names {
+        let component = reg.component(name)?;
+        if !component.modes.iter().any(|mode| mode == "static") {
+            continue;
+        }
+        if reg.product_mode(component, "static")?.strategy_kind()? != Strategy::Fold {
+            continue;
+        }
+        let spec = sel.per_component.entry(name.clone()).or_default();
+        if spec.mode.is_none() {
+            spec.mode = Some("static".to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// 需要走 resolver 的命令才生成 EffectivePins；list / scheme / audit 不参与解析。

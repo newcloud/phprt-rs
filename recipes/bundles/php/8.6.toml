@@ -66,5 +66,5 @@ sysvmsg = {}
 sysvsem = {}
 sysvshm = {}
 
-# FFI 默认 shared：独立 ffi.so + 20-ffi.ini，不静态编进 bin/php。
+# FFI 默认 shared：独立 ffi.so + 20-ffi.ini，不静态编进 bin/php；--static 意图会改成 static。
 ffi = { mode = "shared" }

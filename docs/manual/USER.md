@@ -260,7 +260,7 @@ default_answer = "y"
 | `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
 | `--dep <SLOT=[PACKAGE@]LINE>` | 绑定依赖槽的版本线；可写成 `包@线`；可重复 |
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
-| `--static` | 主 link unit 静态构建一次：它用到的依赖建 static 变体；`mode:shared` 组件仍用 shared 依赖；不触发 embed SAPI |
+| `--static` | 静态构建意图（PHP / nginx）：能 fold 的组件选 `static` 编入产品本体；主 unit 的依赖建 static 变体；本次 CLI 显式写了 mode（`shared` / `dynamic`）的组件除外；违反组件按 mode 声明的 `parent_forbid_static` 时直接报错；不触发 embed SAPI |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`、`cli,embed-static`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
 | `--configure=ARG` | 追加给 PHP configure 的参数；每次一个，可重复。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
@@ -275,11 +275,23 @@ default_answer = "y"
 phprt install php@8.5 --static
 ```
 
-- `--static` 只声明**主 link unit**（产品和 fold 组件）的链接方式；依赖按主 unit
-  的变体构建：主 unit 静态时，它用到的依赖建 `static` 变体（只有 `.a`）。
-- 显式 `mode:shared` 的组件是独立 link unit，**始终**链接 shared 前缀，不受
-  `--static` 影响；它的依赖也按 shared 变体构建。8.5 / 8.6 默认的 `ffi` 就是
-  `mode:shared`，所以 `--static` 下 `libffi` 仍然是 shared。
+- `--static` 表示“要一个静态链接的产品”：主 link unit（产品和 fold 组件）按静态
+  链接，它用到的依赖建 `static` 变体（只有 `.a`）。同时，能 fold 的组件
+  （`modes` 里有 `static` 且 strategy 是 fold）会从默认的 shared 改成 static，
+  编进产品本体；只有不能 static 的组件（例如 `swoole` 只声明 `shared`）保持动态。
+  nginx 的 `static` 就是 `--add-module` 编进 nginx 本体，`dynamic` 仍是
+  `--add-dynamic-module` 的 `modules/*.so`。
+- `--static` 的优先级高于 bundle / state 记住的默认 mode，但低于本次 CLI 显式
+  写的 `name=mode:...`。
+- 本次 CLI 显式写 `name=mode:shared` / `name=mode:dynamic` 的组件优先于
+  `--static`：它是独立 link unit，链接 shared 前缀，它的依赖也按 shared 变体构建。
+  例如 `install php@8.6 --static --component gd=mode:shared` 只有 gd 和不能 static
+  的组件是动态，其余能 static 的组件都静态编入 PHP；nginx 的
+  `'lua-nginx-module=mode:dynamic'` 则保留 `modules/*.so`，此时 pcre2 的
+  `parent_forbid_static` 会报错（dynamic 模块借本体符号）。
+- bundle 里的默认 mode 只是默认值。8.5 / 8.6 的 `ffi = { mode = "shared" }`
+  在 `--static` 下会被改成 static，`libffi` 也用 static 变体；要让 ffi 保持
+  动态，需要在本次 CLI 显式写 `ffi=mode:shared`。
 - 同一个依赖被主 unit 和 shared 组件同时需要时，会按需建两份：两个 opt 目录、
   两个 `build_id`，目录名都是 `<包名>-<8 位 build_id>`，不加 `-static` / `-shared`
   后缀。
@@ -295,6 +307,17 @@ phprt install php@8.5 --static
 - 依赖只声明一种变体时按声明构建：例如 `libxcrypt` 只提供 `.a`，shared 组件也会
   链接它的静态库；`watcher` 只提供 `.so`，静态主 unit 也会动态链接它。plan 会显示
   实际变体。
+- 两种变体都不声明表示不区分变体：这类 dep 没有 `.a` / `.so`（如纯 Lua 数据包
+  `lua-resty-core`），只构建一次，`plan` 里不显示变体，`build.json` 的 `variant`
+  为空，`state.json` 的 `deps.<名字>.variants` 字段省略。
+- 组件按 mode 声明 `parent_forbid_static` 时，点名的依赖在该 mode 下不能是 static。
+  这是声明而不是默认行为：本次 `--static` 让该依赖变成 static 时，`plan` / `install`
+  在构建前直接报错，指出声明方、当前请求和可改法（换 mode 或去掉 `--static`），
+  不会把依赖悄悄换成 shared 继续构建。默认（无 `--static`）安装本来就请求 shared，
+  天然满足这条声明。`plan` 的 `constraints` 段会打印
+  `dep:pcre2  only shared  lua-nginx-module(dynamic)`。典型场景是 nginx 的 dynamic
+  模块从主程序解析 pcre2 符号：nginx 静态链 pcre2 时只抽入自己用到的对象，模块加载
+  会缺 `pcre2_dfa_match_8`。dep 没有 shared 变体时在加载阶段报错。
 - `plan` / `plan --json` 的 dep 节点会显示 `variant shared` / `variant static`；
   同一个 dep 需要两个变体时会出现两个节点。
 
@@ -364,7 +387,7 @@ spec := 名字
 1. 一次只写一个组件；多个组件分多条命令。`a,b` 会报“一次只能指定一个组件”。
 2. 按逗号切分，但 `[...]` 里的逗号不切；`mode:` / `dep:` / `feature:` / `version:` 开头的片段并入前一个组件。
 3. 名字后面的 `=` 和 `:` 等价：`curl=mode:shared` 和 `curl:mode:shared`。
-4. `mode:` 的取值由产品 profile 定义：PHP 是 `static` / `shared`，nginx 是 `builtin` / `dynamic`。不写时用组件的 `default_mode`；组件没写这个字段才按 source 取默认值（PHP：bundled→static、external→shared；nginx：bundled→builtin、external→dynamic）。
+4. `mode:` 的取值由产品 profile 定义：PHP 是 `static` / `shared`，nginx 是 `static` / `dynamic`。不写时用组件的 `default_mode`；组件没写这个字段才按 source 取默认值（PHP：bundled→static、external→shared；nginx：bundled→static、external→dynamic）。
 5. `dep:依赖` 打开这个依赖的集成：按 recipe 的 `dep_configure` 给组件加参数，不向依赖传 feature。
 6. `dep:依赖[a,b]` 在打开集成的同时把 `a`、`b` 转给该依赖；feature 之间也可以用 `+`。
 7. `dep:依赖[-a]` 显式关闭依赖 feature `a`，包括 bundle 里的默认值（例如关掉 x86_64 默认开的 libjpeg-turbo `simd`）。关闭项会写进 state，后续命令继续生效；再写 `dep:依赖[a]` 会重新打开。同一个方括号里同时开和关 `a` 直接报错。
@@ -997,7 +1020,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `deps.<名字>.line` | 源码段的线，如 `2.3`；源码段由 recipe 的 `CATALOG` 决定，不进 state；逻辑线由解析时求交 |
 | `deps.<名字>.version` | 依赖实际补丁；`--lock` 把它当作精确版本，如 `2.3.3` |
 | `deps.<名字>.features` | 当前构建使用的 feature 并集 |
-| `deps.<名字>.variants` | 实际构建的变体集合：`["shared"]`、`["static"]` 或两者；空表示没有计划到该依赖 |
+| `deps.<名字>.variants` | 实际构建的变体集合：`["shared"]`、`["static"]` 或两者；省略时表示这个依赖不区分变体 |
 | `tools` | 上次构建实际解析到的工具：`name` / `version` / `provider`（`host` / `store`）；旧文件没有这个字段 |
 | `default_static` | 上次构建设定的静态意向；`--static` 时为 true。只影响后续增量构建、`add` 的默认挂载方式和主 link unit 的链接方式 |
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
@@ -1193,9 +1216,9 @@ artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
 - `component` 一行一个组件；`ini` / `ini_hash` / `artifact` 用组件名开头，可重复出现。
 - 产物写的是展开后的实际路径（recipe 里的 `*` 已经展开），删组件时按它删文件。
 - `ini_hash` 是安装时 ini 的内容指纹，`remove` 用它判断文件有没有被手改。
-- `.phprt-deps.json` 记录这棵树链接了哪些 opt 条目（槽 → 包名 / 版本 / `build_id`），
-  只写不读，供人工排查；它不参与复用判定、`state`、`scheme` 和 `--lock`。
-  删掉只会丢失这份记录，不影响构建。
+- `.phprt-deps.json` 记录这棵树链接了哪些 opt 条目（槽 → 变体 → 包名 / 版本 /
+  `build_id`），只写不读，供人工排查；它不参与复用判定、`state`、`scheme` 和
+  `--lock`。删掉只会丢失这份记录，不影响构建。
 - state 记录的是**方案**，并按系列存放；标记记录的是**这一棵安装树**，按补丁存放。
 - `state.installed_version` 指向当前生效的补丁。切回旧补丁仍会走一遍安装流水线，
   已编译节点靠工作目录里的 `.phprt-sig` 签名一致来跳过，见本手册 §编译与安装；
@@ -2263,11 +2286,9 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml` |
 | `CMAKE_BUILD_PARALLEL_LEVEL` | 同上的并发数，给 `cmake --build` 用 |
 
-依赖前缀指向 opt 条目：动态构建是条目的真实前缀（`<opt>/<包名>-<8 位 build_id>`）；
-`--static` 时是 static 变体的真实前缀
-（`<build-dir>/build-<产品>@<系列>/views/static/deps/<条目名>`），`-L` 里只有 `.a`，
-pkg-config 仍然读真实目录里的 `.pc`。条目的 `build.json` 用
-`{prefix}` / `{dep:名字}` 占位，不写死路径。
+依赖前缀指向 opt 条目的真实前缀（`<opt>/<包名>-<8 位 build_id>`）：static 变体里
+只有 `.a`，shared 变体里只有 `.so`，pkg-config 读同一目录的 `.pc`。条目的
+`build.json` 用 `{prefix}` / `{dep:名字}` 占位，不写死路径。
 
 “再接原有 PATH”只发生在执行时；宿主的 `CFLAGS` / `CXXFLAGS` 也在执行时前置到工具
 生成的值前面，保证 toolchain 档位参数最后生效。宿主 `PATH` / `CPPFLAGS` / `LDFLAGS` /

@@ -488,7 +488,7 @@ PROFILE = product_profile(
         "sh",
     ],
     modes = {
-        "builtin": mode(
+        "static": mode(
             strategy = "fold",
             configure = ["--add-module={component_source}"],
         ),
@@ -498,7 +498,7 @@ PROFILE = product_profile(
             artifacts = ["modules/*.so"],
         ),
     },
-    defaults = {"bundled": "builtin", "external": "dynamic"},
+    defaults = {"bundled": "static", "external": "dynamic"},
     runtime = runtime(
         lib_dir = "lib/phprt",
         rpath = {

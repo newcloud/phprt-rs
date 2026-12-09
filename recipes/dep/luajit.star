@@ -2,13 +2,15 @@ def target(ctx):
     self = ctx["self"]
 
     # LuaJIT 的 Makefile 不适合并行构建，这里显式 -j1。
+    # 它不读环境里的 CFLAGS，static 形态的目标文件默认不带 -fPIC；把
+    # TARGET_CFLAGS 显式传给 make，.a 才能链进 nginx 的动态模块（.so）。
     return dep(
         name = "luajit",
         version = self["version"],
         url = self["url"],
         sha256 = self["sha256"],
         build = script(
-            make = ["make -j1 PREFIX={prefix} install"],
+            make = ["make -j1 PREFIX={prefix} TARGET_CFLAGS=-fPIC install"],
             clean = [],
             # BUILDMODE=mixed（默认）同时安装 .so 和 .a，没有只产一种的开关。
             shared = {

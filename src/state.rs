@@ -47,7 +47,7 @@ pub struct DepState {
     pub version: String,
     #[serde(default)]
     pub features: Vec<String>,
-    /// 实际构建的变体：`shared` / `static`，排序去重。
+    /// 实际构建的变体：`shared` / `static`，排序去重；空表示不区分变体。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<String>,
 }
@@ -717,6 +717,7 @@ impl ProjectState {
                         features: features.get(&t.name).cloned().unwrap_or_default(),
                         variants: crate::variant::variants_of(requests, &t.name)
                             .into_iter()
+                            .flatten()
                             .map(|v| v.as_str().to_owned())
                             .collect(),
                     },
@@ -869,6 +870,7 @@ mod tests {
             ini: String::new(),
             ini_lines: vec![],
             env: Default::default(),
+            parent_forbid_static: Default::default(),
             dep_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),
@@ -1406,7 +1408,7 @@ mod tests {
             requests
                 .entry("openssl".to_owned())
                 .or_default()
-                .insert(variant, "主 unit".to_owned());
+                .insert(Some(variant), "主 unit".to_owned());
         }
         let mut state = ProjectState::default();
         state.set_deps(&[&dep], &BTreeMap::new(), &requests);

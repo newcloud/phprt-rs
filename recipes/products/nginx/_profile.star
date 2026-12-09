@@ -1,6 +1,7 @@
 # nginx 各系列共用的产品 profile。
-# 组件模块折叠进 nginx 的 ./configure：builtin 用 --add-module，dynamic 用
-# --add-dynamic-module。
+# 组件模块折叠进 nginx 的 ./configure：static 用 --add-module，dynamic 用
+# --add-dynamic-module。命名跟 nginx 上游一致（static / dynamic module），
+# 也与 --static 的折叠语义对齐。
 
 PROFILE = product_profile(
     tools = [
@@ -12,7 +13,7 @@ PROFILE = product_profile(
         "sh",
     ],
     modes = {
-        "builtin": mode(
+        "static": mode(
             strategy = "fold",
             configure = ["--add-module={component_source}"],
         ),
@@ -22,7 +23,7 @@ PROFILE = product_profile(
             artifacts = ["modules/*.so"],
         ),
     },
-    defaults = {"bundled": "builtin", "external": "dynamic"},
+    defaults = {"bundled": "static", "external": "dynamic"},
     runtime = runtime(
         lib_dir = "lib/phprt",
         rpath = {

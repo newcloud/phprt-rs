@@ -30,12 +30,12 @@ phprt install nginx@1.29 --build-all-in-static=on
 | --- | --- |
 | dep 库 | 由 recipe 声明 `shared` / `static` 两种方式；全局开关选 `static` |
 | 产品本体 | 链接 `.a`，不产出静态库；nginx 还要在链接行加 LTO 参数 |
-| 组件 | PHP 扩展的 `static`/`shared` 就是 builtin/shared，已有机制不动；nginx 的 `builtin`/`dynamic` 也不动 |
-| dynamic-only 组件 | 例如 `lua-nginx-module` 只声明 dynamic，不参与静态，不做特殊处理 |
+| 组件 | 编进产品本体的 mode 都叫 `static`（PHP 的 static、nginx 的 static），独立产物是 `shared` / `dynamic`；已有机制不动 |
+| dynamic-only 组件 | 只声明 `dynamic` 的组件不参与静态，不做特殊处理 |
 | 系统库 | 不静态链接 |
 | PHP 的 shared 扩展 | 扩展是 `.so`，依赖静态化后无法链接，**不在本方案范围**；传了开关会在链接阶段失败 |
 
-`static` 这个词在组件侧已经表示 builtin（fold 进产品），本方案沿用这个含义，不新增
+`static` 这个词在组件侧已经表示编进产品本体（fold），本方案沿用这个含义，不新增
 第三种叫法。
 
 ## 3. 现状与缺口
@@ -190,7 +190,7 @@ lto = true
 优先级：**CLI 显式 > bundle `[build]` > 默认（都 off）**。
 
 本阶段的全局开关只作用于 **dep**。组件继续用已有的 `modes` / 默认值：PHP 的
-bundled 扩展默认就是 static/builtin，显式选了 `curl=mode:shared` 就保持 shared，
+bundled 扩展默认就是 static（fold 进产品），显式选了 `curl=mode:shared` 就保持 shared，
 全局开关不改它。
 
 ### 6.3 state

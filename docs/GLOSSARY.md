@@ -31,9 +31,9 @@ tarball 里），`dep:openssl` 是要单独下载编译的库。命令里靠前�
 `<opt>/<包名>-<build_id 前 8 位>/`；条目按 `build_id` 内容寻址，跨产品复用。
 **build_id**：`build.json` 内容的 sha256，标识一次依赖构建的输入（版本、形态、命令、
 环境、工具和依赖的 build_id）；是本地产物引用，不进 state / scheme。
-**静态链接视图**：`<build-dir>/build-<产品>@<系列>/views/static/deps/<条目名>`，只暴露
-`.a` 的派生前缀；`--static` 链接时用它，条目本身不重编。详见
-[design/DEP-STORE.md](design/DEP-STORE.md)。
+**不区分变体的 dep**：recipe 声明了 Build Flow 但没写 `shared` / `static` 的依赖，
+没有 `.a` / `.so`（如纯 Lua 数据包）。只构建一份，`build.json` 的 `variant` 为空，
+按主 unit 的变体解析它自己的 `{dep:名字}`。
 
 ## 1.1 Toolchain 与 Linker
 
@@ -69,7 +69,7 @@ Linker 名和 `-fuse-ld=` 字面量。
 ## 3. 挂载方式：mode / fold / standalone
 
 **mode** 是组件怎么挂到产品上，写在方案里，由产品 profile 定义：PHP 有
-`static` / `shared`，nginx 有 `builtin` / `dynamic`。mode 声明里的 `strategy` 字段
+`static` / `shared`，nginx 有 `static` / `dynamic`。mode 声明里的 `strategy` 字段
 才决定构建策略，只有两种：
 
 | strategy | 含义 | 加/删它时 |

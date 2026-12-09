@@ -25,6 +25,21 @@ pub struct Sim {
     /// 宿主缺少的构建命令和安装命令；没有缺失项时为 null。
     pub host_commands: Option<crate::host_commands::Report>,
     pub order: Vec<Node>,
+    /// 组件对父产品依赖变体的否定约束；没有时省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<Constraint>,
+}
+
+/// 一条 `parent_forbid_static`：父产品只允许某组件（mode）点名的依赖用部分变体。
+#[derive(Debug, Serialize)]
+pub struct Constraint {
+    pub dep: String,
+    /// 允许的变体（dep 声明的变体去掉被禁止的）；目前一般只剩 `shared`。
+    pub only: Vec<String>,
+    /// 声明方组件。
+    pub by: String,
+    /// 声明生效的挂载方式。
+    pub mode: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,7 +133,7 @@ pub struct Node {
     pub name: String,
     pub version: String,
     pub line: String,
-    /// dep 的构建变体：shared / static；其他节点为空。
+    /// dep 的构建变体：shared / static；不区分变体的 dep 和其他节点为空。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub variant: String,
     /// dep 的具体包；普通节点为空。
@@ -201,6 +216,24 @@ pub fn build(
         crate::variant::Variant::Shared
     };
     let requests = crate::build::variant_requests(reg, sel, features, order, main)?;
+    // 只用于展示：变体本身已经在 requests 里体现。
+    let constraints: Vec<Constraint> = crate::variant::forbid_static(reg, sel, order)?
+        .into_iter()
+        .map(|(dep, forbid)| {
+            let target = reg
+                .get(&format!("dep:{dep}"))
+                .ok_or_else(|| anyhow::anyhow!("依赖 {dep} 不在 registry 里"))?;
+            Ok(Constraint {
+                only: crate::variant::allowed_variants(target, &[crate::variant::Variant::Static])
+                    .iter()
+                    .map(|item| item.as_str().to_owned())
+                    .collect(),
+                dep,
+                by: forbid.by,
+                mode: forbid.mode,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let resolution = &prepared.tools;
     let root_path = std::path::Path::new(root);
     let tree = layout::display_path(
@@ -373,10 +406,10 @@ pub fn build(
                 .build
                 .as_ref()
                 .ok_or_else(|| anyhow!("dep:{} 缺少 build", t.name))?;
-            let variant = t
-                .variant
-                .ok_or_else(|| anyhow!("dep:{} 没有构建变体", t.name))?;
-            let mut plan = flow::explain_variant(flow, variant, &extra, &ctx, reg)?.plan;
+            let mut plan = match t.variant {
+                Some(variant) => flow::explain_variant(flow, variant, &extra, &ctx, reg)?.plan,
+                None => flow::explain(flow, &extra, &ctx, reg)?,
+            };
             if let Some(usage) = &linker_usage {
                 linker::apply_to_plan(usage, &mut plan)?;
             }
@@ -673,6 +706,7 @@ pub fn build(
         tools: reports,
         host_commands: prepared.host.clone(),
         order: nodes,
+        constraints,
     })
 }
 
@@ -1070,6 +1104,19 @@ pub fn to_text(sim: &Sim) -> String {
         }
     }
 
+    if !sim.constraints.is_empty() {
+        out.push_str("\nconstraints\n");
+        for item in &sim.constraints {
+            out.push_str(&format!(
+                "  dep:{:<20} only {}  {}({})\n",
+                item.dep,
+                item.only.join(" / "),
+                item.by,
+                item.mode
+            ));
+        }
+    }
+
     out.push_str("\nbuild order\n");
     for (i, n) in sim.order.iter().enumerate() {
         let mut extra = match n.kind.as_str() {
@@ -1430,6 +1477,7 @@ mod tests {
             ini: String::new(),
             ini_lines: vec![],
             env: Default::default(),
+            parent_forbid_static: Default::default(),
             dep_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),

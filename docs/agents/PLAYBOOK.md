@@ -132,7 +132,7 @@ bundled 组件没有独立版本线；不要在 bundle 顶层写它的版本。
 4. `phprt install nginx@1.29`。
 5. `ls .phprt/nginx-1.29.*/modules/`，再用安装树的 `sbin/nginx -V` 确认。
 
-动态模块不需要重编 nginx 本体；builtin 模块要，命令会提示重编代价。
+动态模块不需要重编 nginx 本体；static 模块要，命令会提示重编代价。
 
 ### 2.6 改下载源或代理
 

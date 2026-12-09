@@ -43,7 +43,7 @@ v3 把它们拆开，同时把“只服务 PHP”推广成“产品 / 组件 / �
 | 依赖线由约束求交决定 | 兼容关系写在 recipe，默认线写在 bundle，当前选择来自 state / CLI |
 | 补丁号只来自 catalog | recipe、bundle 不写补丁号；state 记录装过的版本，`--lock` 用它精确复用（源码仍取 catalog） |
 | 产品之间不互相绑定 | 一个可执行文件 `phprt`，一份下载缓存，安装树按产品隔离 |
-| 组件挂载方式由产品定义 | PHP 的 static/shared 和 nginx 的 builtin/dynamic 走同一套模型 |
+| 组件挂载方式由产品定义 | PHP 的 static/shared 和 nginx 的 static/dynamic 走同一套模型 |
 
 **非目标：**
 
@@ -255,8 +255,7 @@ bundled 组件不单独下载，源码在产品 tarball 里。共享源码树上
 prefix，状态和完成标记也放在里面。
 
 编译阶段消费下载前那份判定：复用的依赖压一条只显示状态的步骤，不执行命令、不写
-`.phprt-sig`、不查产物；`--static` 时按产品系列生成构建视图
-（`<build-dir>/build-<产品>@<系列>/views`）。进入执行前会在 opt 存储锁内
+`.phprt-sig`、不查产物。进入执行前会在 opt 存储锁内
 复核：期间被别的进程建好就直接复用；判定说完整、现在被删则报错，不降级重编。
 
 ## 6. 两阶段加载

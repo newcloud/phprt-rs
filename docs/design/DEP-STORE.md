@@ -50,7 +50,8 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 ~/phprtopt/                           # global_opt_dir 默认
   libzip-4af25fb8/build.json …
 ~/phprtbuild/                         # global_build_dir 默认
-  build-php@8.5/views/static/deps/…
+  build-php@8.5/php/php-8.5.13/       # 产品和组件源码
+  deps/src/ tools/src/                # 依赖和工具源码（跨产品共享）
 <prefix>/                             # --global --prefix 的目标
   .phprt-state.json  .phprt-deps.json
 ```
@@ -65,7 +66,8 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 
 `<包名>` 用 `Target::build_key()`（具体包名优先，如 zlib 槽的
 `zlib-ng-compat`）。每个条目是一种构建变体：版本、feature、`variant`
-（shared / static）、编译器、依赖闭包或依赖自己声明的工具不同，`build_id` 就不同。版本不写进目录名，它已经在
+（shared / static；纯数据包为空）、编译器、依赖闭包或依赖自己声明的工具不同，
+`build_id` 就不同。版本不写进目录名，它已经在
 `build.json` 里并参与 `build_id` 计算；目录名只保留包名和 8 位短 id。产品 profile
 的工具不下发到依赖，所以同一个依赖在不同产品下是同一个变体。
 
@@ -145,13 +147,18 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 
 ```json
 {
-  "zlib": { "package": "zlib-ng-compat", "version": "2.3.3", "build_id": "8b64…" },
-  "openssl": { "package": "openssl", "version": "3.5.10", "build_id": "661f…" }
+  "openssl": {
+    "shared": { "package": "openssl", "version": "3.5.10", "build_id": "661f…" }
+  },
+  "lua-resty-core": {
+    "": { "package": "lua-resty-core", "version": "0.1.32", "build_id": "9c31…" }
+  }
 }
 ```
 
-键是依赖槽（`--dep` / `features` 用的名字），`package` 是实际包名。它只记录本树链接
-了哪些条目，供人工排查；不参与复用判定，和 `state.json`、`scheme` 导出无关。
+键是依赖槽（`--dep` / `features` 用的名字），第二层是变体（`shared` / `static`；
+不区分变体的 dep 为空字符串），`package` 是实际包名。它只记录本树链接了哪些条目，
+供人工排查；不参与复用判定，和 `state.json`、`scheme` 导出无关。
 `build_id` 不写进 `state.json`。
 
 ## 5. 构建流程
@@ -190,10 +197,15 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 
 ```text
 主 unit（产品 + fold 组件）   -> --static / default_static 决定
-mode:shared 组件（独立 .so） -> 恒为 shared
+显式 mode:shared / 只有 shared 的组件（独立 .so） -> 恒为 shared
 每个 dep 的变体              -> 所有 unit 请求的并集
+不区分变体的 dep（纯数据包）  -> 只建一份，variant 为空
 ```
 
+- 组件 mode 的优先级：本次 CLI 显式 `mode:` > `--static` 意图 > bundle / state /
+  recipe 默认。bundle 里写的 `mode:shared` 只是默认值，`--static` 会把它改成
+  static（能 fold 时）；只有 CLI 显式写 `mode:shared` 或 recipe 没有 static 模式
+  的组件才保持动态。
 - 一个变体对应一个真实前缀和一个 `build_id`：`opt/<包名>-<8 位 build_id>`，目录名
   不加 `-static` / `-shared` 后缀。`build.json` 的 `variant` 进 `build_id`。
 - 一个前缀只保留本变体的库形态。上游不管开关同时装 `.a` / `.so` 时（如 bzip2），
@@ -201,8 +213,13 @@ mode:shared 组件（独立 .so） -> 恒为 shared
 - 变体沿依赖图传播：shared `libzip` 的 zlib / bzip2 / xz 也请求 shared；static 主
   unit 的依赖闭包全部请求 static。
 - 只有两边都需要时才建两份；没有全局 `dep_build_type`，也没有 `static+shared`。
+- 组件按 mode 声明 `parent_forbid_static` 时，点名的 dep 不能以 static 构建（nginx 的
+  dynamic 模块要从主程序解析 pcre2 符号）。声明只做校验：本次选择让该 dep 变成
+  static 时，plan / install 在构建前报错，不自动换成 shared。
 - 依赖只声明一种变体时按声明构建（`libxcrypt` 只 static、`watcher` 只 shared），
-  不被当成错误；两种都没声明才报错。
+  不被当成错误；两种都不声明表示不区分变体（纯数据包，如 `lua-resty-core`）：
+  只建一份，`build.json` 的 `variant` 为空，不做库形态清理，也不加 `-fPIC`。
+  这类 dep 展开 `{dep:X}` 时按主 unit 的变体取依赖前缀。
 - static 变体强制 `-fPIC`（`add_static_pic`），静态库可以直接链进共享库。
 - 运行时 `.so` 只从 shared 变体复制；static 变体不产生运行时库。
 
@@ -233,10 +250,10 @@ feature 集合。
 
 | 文件 | 内容 |
 | --- | --- |
-| `src/layout.rs` | `opt_dir()` / `opt_prefix()` / `product_view_root()` / `local_opt_dir_for()` |
+| `src/layout.rs` | `opt_dir()` / `opt_prefix()` / `local_opt_dir_for()` |
 | `src/config.rs` | `opt_dir` / `global_opt_dir` |
 | `src/main.rs` | `--opt-dir`、构建形态与静态意图的拆分 |
-| `src/build.rs` | `DepPlan` / `build::plan()`、`DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、`ViewPlan` / `prepare_views()`、`write_dep_relations()`、`deploy_libs()` |
+| `src/build.rs` | `DepPlan` / `build::plan()`、`DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、`variant_requests()`、`write_dep_relations()`、`deploy_libs()` |
 | `crates/download/src/lib.rs` | 复用集合：命中的压缩包不下载，计入 `复用（跳过下载）` |
 | `crates/extract/src/lib.rs` | 复用集合（`unpack_display`）：命中不解压，计入 `复用（跳过解压）` |
 | `crates/build/src/lib.rs` | `Step.reuse`：只显示状态，不执行命令、不写签名；`run_with(on_done)` 在每步成功后回调，依赖在这里落 `build.json` |

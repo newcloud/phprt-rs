@@ -884,6 +884,13 @@ pub struct Target {
     /// 组件自己的环境变量；fold 时合并进产品节点。
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// 组件（按 mode）声明父产品不得以 static 变体构建这些依赖。
+    ///
+    /// key 必须是该组件的 `modes` 之一，value 是产品依赖槽名。用于 dynamic
+    /// 模块从主程序解析符号的场景：主程序把它静态编进去时，模块需要的符号
+    /// 可能没被链接器抽入。
+    #[serde(default)]
+    pub parent_forbid_static: BTreeMap<String, Vec<String>>,
     /// 依赖集成：依赖名 -> 选中该依赖时额外加给组件的 configure 参数。
     /// 出现即表示允许 dep:NAME；key 必须在 needs 或某个 feature 的 needs 里。
     #[serde(default)]
@@ -1106,6 +1113,23 @@ impl Target {
                         self.default_mode,
                         self.modes.join(", ")
                     );
+                }
+                for (mode, deps) in &self.parent_forbid_static {
+                    if !self.modes.iter().any(|m| m == mode) {
+                        bail!(
+                            "{at}: component:{} 的 parent_forbid_static 里的 mode {mode} 不在 modes 里（{}）",
+                            self.name,
+                            self.modes.join(", ")
+                        );
+                    }
+                    for dep in deps {
+                        if dep.is_empty() {
+                            bail!(
+                                "{at}: component:{} 的 parent_forbid_static.{mode} 里有空名字",
+                                self.name
+                            );
+                        }
+                    }
                 }
                 if !self.bundled.is_empty()
                     || !self.bundled_disable.is_empty()
@@ -1519,6 +1543,9 @@ impl Target {
         }
         if !self.modes.is_empty() || !self.source.is_empty() || !self.product.is_empty() {
             bail!("{at}: {kind}:{} 不允许组件字段", self.name);
+        }
+        if !self.parent_forbid_static.is_empty() {
+            bail!("{at}: {kind}:{} 不允许 parent_forbid_static", self.name);
         }
         if !self.configure_options.is_empty() {
             bail!(
@@ -5557,9 +5584,11 @@ mod build_type_tests {
         let reg = Registry::from_targets([dep("both", true, true)]).unwrap();
         let target = reg.get("dep:both").unwrap();
         let shared =
-            crate::variant::target_for_variant(target, crate::variant::Variant::Shared).unwrap();
+            crate::variant::target_for_variant(target, Some(crate::variant::Variant::Shared))
+                .unwrap();
         let static_ =
-            crate::variant::target_for_variant(target, crate::variant::Variant::Static).unwrap();
+            crate::variant::target_for_variant(target, Some(crate::variant::Variant::Static))
+                .unwrap();
         assert_eq!(shared.dep_artifacts(), ["lib/libdemo.so"]);
         assert_eq!(static_.dep_artifacts(), ["lib/libdemo.a"]);
         // 变体不改 recipe 声明的 configure，参数由 flow 解释时追加。
@@ -5573,7 +5602,7 @@ mod build_type_tests {
     fn missing_variant_is_an_error() {
         let reg = Registry::from_targets([dep("only-shared", true, false)]).unwrap();
         let target = reg.get("dep:only-shared").unwrap();
-        let err = crate::variant::target_for_variant(target, crate::variant::Variant::Static)
+        let err = crate::variant::target_for_variant(target, Some(crate::variant::Variant::Static))
             .unwrap_err()
             .to_string();
         assert!(err.contains("没有 static 变体"), "{err}");

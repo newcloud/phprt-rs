@@ -37,3 +37,4 @@
 | [将 Static View 从 opt 移至产品构建 View](<将 Static View 从 opt 移至产品构建 View.md>) | 静态链接视图移出 opt，按产品系列放到构建根 `views/`；opt 只保留真实条目，不提供自动回收 |
 | [引入 Toolchain 体系，第一阶段实现 Linker 配置](<引入 Toolchain 体系，第一阶段实现 Linker 配置.md>) | `recipes/toolchain.toml` 的能力表与 Flow 接入声明；bundle `[toolchain]` 偏好 + 有序回退，`--linker` 强制选择，`system` 不注入；`env` / `cmake_variable` / `cmake_flags` 三种 method；Linker 进构建身份和 plan 输出 |
 | [链接单元与依赖变体](<链接单元与依赖变体.md>) | 主 unit 由 `--static` 决定，`mode:shared` 组件恒用 shared 依赖；按依赖图求变体并集，每个变体独立 `build_id` / opt 前缀；删除 `dep_build_type`、`static+shared`、`separate_builds` 和静态视图 |
+| [PARENT-FORBID-STATIC.md](PARENT-FORBID-STATIC.md) | 组件按 mode 声明 `parent_forbid_static`：父产品不得以 static 构建点名的 dep（nginx dynamic 模块的 pcre2）；`--static` 违反声明时报错，不改写变体；`plan` 输出 `constraints` |

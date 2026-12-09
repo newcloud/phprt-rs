@@ -13,7 +13,7 @@ use crate::layout;
 use crate::marker;
 use crate::recipe::{Kind, Registry, Selection, Strategy, Target};
 use crate::render::{self, Ctx};
-use crate::variant::{self, Requests, Variant};
+use crate::variant::{self, DepKey, DepVariant, Requests, Variant};
 
 pub struct Options<'a> {
     pub root: &'a Path,
@@ -102,14 +102,14 @@ struct PlannedTool {
 
 /// 一次只读判定：复用前提、工具签名都在这里定下，下载/解压/编译读同一份结果。
 pub struct DepPlan {
-    deps: BTreeMap<(String, Variant), PlannedDep>,
+    deps: BTreeMap<DepKey, PlannedDep>,
     tools: BTreeMap<(String, String), PlannedTool>,
     requests: Requests,
 }
 
 impl DepPlan {
     /// 这个依赖变体在判定时是否可直接复用。
-    pub fn is_ready(&self, name: &str, variant: Variant) -> bool {
+    pub fn is_ready(&self, name: &str, variant: DepVariant) -> bool {
         self.deps
             .get(&(name.to_owned(), variant))
             .map(|dep| dep.ready)
@@ -126,6 +126,12 @@ impl DepPlan {
 ///
 /// 主 unit（产品 + fold 组件）跟随 `main`；每个独立组件是一个恒为 shared 的
 /// unit。变体沿依赖闭包传播：一个 dep 被 static unit 用到，它的依赖也请求 static。
+///
+/// 组件按 mode 声明了 `parent_forbid_static` 时只做校验：请求里出现被禁的变体就
+/// 直接报错，不改写请求、不自动换成别的变体。声明是约束，不是默认行为。
+///
+/// 声明了 Build Flow 但 shared / static 都没写的 dep 不区分变体：不管谁请求，
+/// 只合并成一条 `None`，只构建一次。
 pub fn variant_requests(
     reg: &Registry,
     sel: &Selection,
@@ -134,8 +140,9 @@ pub fn variant_requests(
     main: Variant,
 ) -> Result<Requests> {
     let product = reg.product_any()?;
+    let forbidden = variant::forbid_static(reg, sel, order)?;
     let mut out: Requests = BTreeMap::new();
-    let mut record = |names: BTreeSet<String>, variant: Variant, unit: &str| {
+    let mut record = |names: BTreeSet<String>, variant: DepVariant, unit: &str| {
         for name in names {
             out.entry(name)
                 .or_default()
@@ -143,13 +150,17 @@ pub fn variant_requests(
                 .or_insert_with(|| unit.to_owned());
         }
     };
-    record(link_closure(reg, sel, features, product)?, main, "主 unit");
+    record(
+        link_closure(reg, sel, features, product)?,
+        Some(main),
+        "主 unit",
+    );
     for target in order.iter().filter(|t| t.kind == Kind::Component) {
         let mode = sel.mode_of(target);
         if reg.product_mode(target, &mode)?.strategy_kind()? == Strategy::Standalone {
             record(
                 link_closure(reg, sel, features, target)?,
-                Variant::Shared,
+                Some(Variant::Shared),
                 &format!("组件 {}", target.name),
             );
         }
@@ -159,25 +170,72 @@ pub fn variant_requests(
             bail!("依赖 {} 不属于任何 link unit", target.name);
         };
         let available = variant::declared(target);
-        let mut normalized: BTreeMap<Variant, String> = BTreeMap::new();
+        if available.is_empty() {
+            let unit = items.values().next().cloned().unwrap_or_default();
+            *items = BTreeMap::from([(None, unit)]);
+            continue;
+        }
+        let mut normalized: BTreeMap<DepVariant, String> = BTreeMap::new();
         for (requested, unit) in std::mem::take(items) {
+            let Some(requested) = requested else {
+                continue;
+            };
             let actual = if available.contains(&requested) {
                 requested
-            } else if available.len() == 1 {
-                *available.iter().next().expect("只有一个变体")
             } else {
-                bail!(
-                    "dep:{} 没有声明 shared / static，无法确定变体（{}请求 {}）",
-                    target.name,
-                    unit,
-                    requested
-                );
+                // 只声明一种变体是 recipe 的显式能力，按声明构建。
+                *available.iter().next().expect("至少有一种变体")
             };
-            normalized.entry(actual).or_insert(unit);
+            normalized.entry(Some(actual)).or_insert(unit);
         }
         *items = normalized;
     }
+    // 约束是声明：选择违反时直接报错，不替用户改写变体。
+    for (dep, forbid) in &forbidden {
+        let Some(items) = out.get(dep) else {
+            continue;
+        };
+        let Some(unit) = items.get(&Some(Variant::Static)) else {
+            continue;
+        };
+        bail!("{}", forbid_static_message(reg, dep, unit, forbid)?);
+    }
     Ok(out)
+}
+
+/// 违反 `parent_forbid_static` 时的报错：说明只支持哪些变体、请求来自谁、怎么改。
+fn forbid_static_message(
+    reg: &Registry,
+    dep: &str,
+    unit: &str,
+    forbid: &variant::Forbid,
+) -> Result<String> {
+    let target = reg
+        .get(&format!("dep:{dep}"))
+        .ok_or_else(|| anyhow::anyhow!("依赖 {dep} 不在 registry 里"))?;
+    let allowed: Vec<String> = variant::allowed_variants(target, &[Variant::Static])
+        .iter()
+        .map(|item| item.as_str().to_owned())
+        .collect();
+    let component = reg.component(&forbid.by)?;
+    let others: Vec<String> = component
+        .modes
+        .iter()
+        .filter(|mode| **mode != forbid.mode)
+        .map(|mode| format!("mode:{mode}"))
+        .collect();
+    let hint = if others.is_empty() {
+        "去掉 --static".to_owned()
+    } else {
+        format!("改用 {}，或去掉 --static", others.join(" / "))
+    };
+    Ok(format!(
+        "dep:{dep} 只支持 {} 变体（component:{} 的 {} 约束）\n  \
+         本次请求：static（{unit}）\n  {hint}",
+        allowed.join(" / "),
+        forbid.by,
+        forbid.mode
+    ))
 }
 
 pub fn run(
@@ -205,19 +263,19 @@ pub fn run(
         product,
         requests
             .values()
-            .any(|items| items.contains_key(&Variant::Static)),
+            .any(|items| items.contains_key(&Some(Variant::Static))),
     )?;
     // 依赖共享存储：<root>/<opt>/<包名>-<build_id 前 8 位>，跨产品复用。
     let opt_dir = paths.opt.clone();
     // 同一份存储上的构建串行执行：两个进程不会同时改同一条目。
     let _store_lock = lock_opt_store(&opt_dir)?;
     // plan 的判定结果就是这次构建的依据：命令、环境、签名、依赖 build_id 都直接用。
-    let dep_builds: BTreeMap<(String, Variant), DepEntry> = plan
+    let dep_builds: BTreeMap<DepKey, DepEntry> = plan
         .deps
         .iter()
         .map(|(key, dep)| (key.clone(), dep.entry.clone()))
         .collect();
-    let mut dep_sigs: BTreeMap<(String, Variant), String> = dep_builds
+    let mut dep_sigs: BTreeMap<DepKey, String> = dep_builds
         .iter()
         .map(|(key, entry)| (key.clone(), entry.build_id.clone()))
         .collect();
@@ -243,10 +301,12 @@ pub fn run(
     let mut steps = Vec::new();
     let mut component_artifacts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for target in &nodes {
-        let node_variant = match target.kind {
-            Kind::Dep => target.variant.unwrap_or(Variant::Shared),
-            _ => variant::unit_variant(reg, sel, target, main)?,
+        let node_variant: DepVariant = match target.kind {
+            Kind::Dep => target.variant,
+            _ => Some(variant::unit_variant(reg, sel, target, main)?),
         };
+        // 不区分变体的 dep 没有自己的变体，展开 {dep:X} 时按主 unit 取前缀。
+        let preferred = node_variant.unwrap_or(main);
         let mode = if target.kind == Kind::Component {
             Some(sel.mode_of(target))
         } else {
@@ -300,10 +360,10 @@ pub fn run(
             continue;
         }
         if target.kind == Kind::Dep {
-            let planned = plan
-                .deps
-                .get(&(target.name.clone(), node_variant))
-                .with_context(|| format!("构建计划里缺少依赖 {}@{}", target.name, node_variant))?;
+            let key = (target.name.clone(), node_variant);
+            let planned = plan.deps.get(&key).with_context(|| {
+                format!("构建计划里缺少依赖 {}", dep_key(&target.name, node_variant))
+            })?;
             let entry = &planned.entry;
             let artifacts_abs: Vec<PathBuf> = planned
                 .artifacts
@@ -372,10 +432,11 @@ pub fn run(
             link_closure(reg, sel, features, target)?
         };
         // 每个节点只链接自己变体的前缀：static 主 unit 用 .a，shared 组件用 .so。
+        // 不区分变体的 dep 没有自己的变体，按主 unit 的前缀解析。
         let link_prefixes: Vec<PathBuf> = deps
             .iter()
             .filter_map(|name| {
-                let actual = variant::resolve(requests, name, node_variant)?;
+                let actual = variant::resolve(requests, name, Some(preferred))?;
                 dep_builds
                     .get(&(name.clone(), actual))
                     .map(|entry| entry.prefix.clone())
@@ -404,7 +465,7 @@ pub fn run(
             &work,
             &prefix,
             product,
-            &ctx_deps(&dep_builds, requests, node_variant),
+            &ctx_deps(&dep_builds, requests, Some(preferred)),
             &opt_dir,
         );
         if !matches!(target.kind, Kind::Dep | Kind::Tool) {
@@ -424,7 +485,7 @@ pub fn run(
             let runtime_prefixes: Vec<PathBuf> = link_closure(reg, sel, features, product)?
                 .iter()
                 .filter_map(|name| {
-                    let actual = variant::resolve(requests, name, main)?;
+                    let actual = variant::resolve(requests, name, Some(main))?;
                     dep_builds
                         .get(&(name.clone(), actual))
                         .map(|entry| entry.prefix.clone())
@@ -462,7 +523,7 @@ pub fn run(
         {
             prepend_pkgconfig(&mut env, dir);
         }
-        if target.kind != Kind::Tool && node_variant == Variant::Static {
+        if target.kind != Kind::Tool && node_variant == Some(Variant::Static) {
             env.insert("PHPRT_PKG_STATIC".to_owned(), "1".to_owned());
         }
 
@@ -510,7 +571,7 @@ pub fn run(
                     &root,
                     &tree,
                     &prefix,
-                    &ctx_deps(&dep_builds, requests, main),
+                    &ctx_deps(&dep_builds, requests, Some(main)),
                     &opt_dir,
                 )?;
                 commands.extend(flowed);
@@ -750,9 +811,9 @@ pub fn plan(
     let paths = Paths::resolve(opts.root, product)?;
     let main = variant::main_variant(opts.static_link);
     let requests = variant_requests(reg, sel, features, order, main)?;
-    let mut deps: BTreeMap<(String, Variant), PlannedDep> = BTreeMap::new();
+    let mut deps: BTreeMap<DepKey, PlannedDep> = BTreeMap::new();
     let mut tools: BTreeMap<(String, String), PlannedTool> = BTreeMap::new();
-    let mut dep_builds: BTreeMap<(String, Variant), DepEntry> = BTreeMap::new();
+    let mut dep_builds: BTreeMap<DepKey, DepEntry> = BTreeMap::new();
     let mut tool_sigs: BTreeMap<(String, String), String> = BTreeMap::new();
     // 工具签名要记实际编译器；没有 toolchain 声明时也要探测一次 CC。
     let compiler = if order.iter().any(|node| node.kind == Kind::Tool) {
@@ -788,7 +849,7 @@ pub fn plan(
                     &work,
                     &prefix,
                     product,
-                    &ctx_deps(&dep_builds, &requests, main),
+                    &ctx_deps(&dep_builds, &requests, Some(main)),
                     &paths.opt,
                 );
                 env.extend(tool_env(
@@ -865,18 +926,20 @@ pub fn plan(
 fn plan_dep_variant(
     reg: &Registry,
     target: &Target,
-    variant: Variant,
+    variant: DepVariant,
     sel: &Selection,
     features: &BTreeMap<String, Vec<String>>,
     opts: &Options<'_>,
     paths: &Paths,
     product: &Target,
-    dep_builds: &BTreeMap<(String, Variant), DepEntry>,
+    dep_builds: &BTreeMap<DepKey, DepEntry>,
     requests: &Requests,
     tool_sigs: &BTreeMap<(String, String), String>,
     dep_compiler: Option<&crate::toolchain::Facts>,
 ) -> Result<(DepEntry, PlannedDep)> {
     let target = &variant::target_for_variant(target, variant)?;
+    // 不区分变体的 dep 没有自己的变体，依赖前缀按主 unit 取。
+    let preferred = variant.unwrap_or(variant::main_variant(opts.static_link));
     // 先用占位前缀渲染一次，规范化后得到 build.json；再按 build_id 换成真实前缀。
     let mut prefix = layout::opt_prefix(&paths.opt, target.build_key(), BUILD_ID_PLACEHOLDER);
     let work = work_dir(&paths.root, target, product, None, None);
@@ -884,7 +947,7 @@ fn plan_dep_variant(
     let link_prefixes: Vec<PathBuf> = closure
         .iter()
         .filter_map(|name| {
-            let actual = variant::resolve(requests, name, variant)?;
+            let actual = variant::resolve(requests, name, Some(preferred))?;
             dep_builds.get(&(name.clone(), actual))
         })
         .map(|entry| entry.prefix.clone())
@@ -904,7 +967,7 @@ fn plan_dep_variant(
         &work,
         &prefix,
         product,
-        &ctx_deps(dep_builds, requests, variant),
+        &ctx_deps(dep_builds, requests, Some(preferred)),
         &paths.opt,
     );
     if let Some(selected) = opts.toolchain {
@@ -912,7 +975,9 @@ fn plan_dep_variant(
         append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
     }
     // 静态库可能被链进共享库或 PIE，统一按 PIC 编译。
-    add_static_pic(&mut env, variant);
+    if let Some(variant) = variant {
+        add_static_pic(&mut env, variant);
+    }
     let linker_usage = match opts.linker {
         Some(resolved) => crate::linker::target_usage(
             resolved,
@@ -947,6 +1012,7 @@ fn plan_dep_variant(
         &closure,
         reg,
         dep_builds,
+        Some(preferred),
         opts.tools.tools_of(&target.id()),
         tool_sigs,
         opts.build,
@@ -976,7 +1042,7 @@ fn plan_dep_variant(
             &work,
             &prefix,
             product,
-            &ctx_deps(dep_builds, requests, variant),
+            &ctx_deps(dep_builds, requests, Some(preferred)),
             &paths.opt,
         );
         let (commands, mut clean) =
@@ -1021,14 +1087,20 @@ fn step_log(build_dir: &Path, target: &Target) -> PathBuf {
 /// 把产物模式（可含一个 `*`）展开成实际文件，相对安装树。
 /// 一个都没匹配到就保留模式本身，让“缺少产物”的检查能把它报出来。
 /// 构建进度行：依赖槽与实际 Provider 包不同时，把包名放在括号里。
-/// 步骤里的依赖键：`名字@变体`，用来定位 opt 条目。
-fn dep_key(name: &str, variant: Variant) -> String {
-    format!("{name}@{}", variant.as_str())
+/// 步骤里的依赖键：`名字@变体`，用来定位 opt 条目；不区分变体时后缀为空。
+fn dep_key(name: &str, variant: DepVariant) -> String {
+    format!(
+        "{name}@{}",
+        variant.map(|variant| variant.as_str()).unwrap_or_default()
+    )
 }
 
-fn parse_dep_key(key: &str) -> Option<(String, Variant)> {
+fn parse_dep_key(key: &str) -> Option<(String, DepVariant)> {
     let (name, variant) = key.rsplit_once('@')?;
-    Some((name.to_owned(), Variant::parse(variant)?))
+    if variant.is_empty() {
+        return Some((name.to_owned(), None));
+    }
+    Some((name.to_owned(), Some(Variant::parse(variant)?)))
 }
 
 fn step_tag(target: &Target) -> String {
@@ -1128,9 +1200,9 @@ fn component_facts(
 /// 一个节点可用的 `{dep:名字}` 前缀：取该节点请求的变体，
 /// dep 只声明另一种时退回它唯一的能力。
 fn ctx_deps(
-    deps: &BTreeMap<(String, Variant), DepEntry>,
+    deps: &BTreeMap<DepKey, DepEntry>,
     requests: &Requests,
-    preferred: Variant,
+    preferred: DepVariant,
 ) -> BTreeMap<String, String> {
     deps.iter()
         .filter_map(|((name, variant), entry)| {
@@ -1259,12 +1331,12 @@ fn artifacts_expanded(patterns: &[String], target: &Target) -> Vec<String> {
 /// 签名输入：除节点身份外的全部构建输入，打包传递避免参数表过长。
 struct SigInputs<'a> {
     strategy: Option<Strategy>,
-    variant: Variant,
+    variant: DepVariant,
     commands: &'a [Cmd],
     env: &'a BTreeMap<String, String>,
     artifacts: &'a [PathBuf],
     copy_from: Option<&'a str>,
-    dep_sigs: &'a BTreeMap<(String, Variant), String>,
+    dep_sigs: &'a BTreeMap<DepKey, String>,
     deps: &'a BTreeSet<String>,
     tools: &'a [crate::tools::ResolvedTool],
     tool_sigs: &'a BTreeMap<(String, String), String>,
@@ -1323,7 +1395,10 @@ fn signature(reg: &Registry, target: &Target, inputs: &SigInputs<'_>) -> Result<
         "strategy={}\n",
         strategy.map(|s| s.as_str()).unwrap_or("")
     ));
-    out.push_str(&format!("variant={variant}\n"));
+    out.push_str(&format!(
+        "variant={}\n",
+        variant.map(|variant| variant.as_str()).unwrap_or_default()
+    ));
     for cmd in *commands {
         match cmd {
             Cmd::Program { program, args } => {
@@ -1351,8 +1426,8 @@ fn signature(reg: &Registry, target: &Target, inputs: &SigInputs<'_>) -> Result<
         out.push_str(&format!("dep={} {}\n", name, dep.version));
         let sig = dep_sigs
             .get(&(name.clone(), *variant))
-            .or_else(|| dep_sigs.get(&(name.clone(), Variant::Shared)))
-            .or_else(|| dep_sigs.get(&(name.clone(), Variant::Static)));
+            .or_else(|| dep_sigs.get(&(name.clone(), Some(Variant::Shared))))
+            .or_else(|| dep_sigs.get(&(name.clone(), Some(Variant::Static))));
         if let Some(sig) = sig {
             out.push_str(&format!("dep-sig={sig}\n"));
         }
@@ -1565,7 +1640,7 @@ impl Normalizer {
 /// dep 前缀、产品树、源码目录、项目根都换成占位符，build_id 才与物理位置无关。
 fn dep_normalizer(
     prefix: &Path,
-    deps: &BTreeMap<(String, Variant), DepEntry>,
+    deps: &BTreeMap<DepKey, DepEntry>,
     tree: &Path,
     work: &Path,
     root: &Path,
@@ -1573,6 +1648,7 @@ fn dep_normalizer(
 ) -> Normalizer {
     let mut pairs = vec![(prefix.display().to_string(), "{prefix}".to_owned())];
     for ((name, variant), entry) in deps {
+        let variant = variant.map(|variant| variant.as_str()).unwrap_or_default();
         pairs.push((
             entry.prefix.display().to_string(),
             format!("{{dep:{name}@{variant}}}"),
@@ -1598,17 +1674,20 @@ fn dep_build_commands(
         .build
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("dep:{} 缺少 build", target.name))?;
-    let variant = target
-        .variant
-        .ok_or_else(|| anyhow::anyhow!("dep:{} 没有构建变体", target.name))?;
-    let mut plan = crate::flow::explain_variant(flow, variant, &extra, ctx, reg)?.plan;
+    let mut plan = match target.variant {
+        Some(variant) => crate::flow::explain_variant(flow, variant, &extra, ctx, reg)?.plan,
+        // 不区分变体：按 recipe 原样构建，没有变体开关，也没有库形态要清理。
+        None => crate::flow::explain(flow, &extra, ctx, reg)?,
+    };
     if let Some(usage) = usage {
         crate::linker::apply_to_plan(usage, &mut plan)?;
     }
     let (mut commands, clean) = flow_commands(plan);
     // 一个前缀只保留本变体的库形态。有些上游 Makefile（如 bzip2）无论开关都会
     // 同时装 .a / .so；这里在安装后清掉不属于本变体的那份，保证 -l 选择唯一。
-    commands.push(variant_lib_cleanup(&ctx.prefix, variant));
+    if let Some(variant) = target.variant {
+        commands.push(variant_lib_cleanup(&ctx.prefix, variant));
+    }
     Ok((commands, clean))
 }
 
@@ -1636,7 +1715,8 @@ fn dep_record(
     artifacts: &[PathBuf],
     deps: &BTreeSet<String>,
     reg: &Registry,
-    dep_builds: &BTreeMap<(String, Variant), DepEntry>,
+    dep_builds: &BTreeMap<DepKey, DepEntry>,
+    preferred: DepVariant,
     tools: &[crate::tools::ResolvedTool],
     tool_sigs: &BTreeMap<(String, String), String>,
     build: &str,
@@ -1677,19 +1757,19 @@ fn dep_record(
         )
     });
 
-    let current = target
-        .variant
-        .ok_or_else(|| anyhow::anyhow!("dep:{} 没有构建变体", target.name))?;
+    let current = target.variant;
+    let variant_label = current.map(|variant| variant.as_str()).unwrap_or_default();
     let mut dep_items = serde_json::Map::new();
     for name in deps.iter().filter(|name| *name != &target.name) {
         let entry = dep_builds
             .get(&(name.clone(), current))
+            .or_else(|| dep_builds.get(&(name.clone(), preferred)))
             .or_else(|| {
                 dep_builds
-                    .get(&(name.clone(), Variant::Shared))
-                    .or_else(|| dep_builds.get(&(name.clone(), Variant::Static)))
+                    .get(&(name.clone(), Some(Variant::Shared)))
+                    .or_else(|| dep_builds.get(&(name.clone(), Some(Variant::Static))))
             })
-            .with_context(|| format!("构建记录里找不到依赖 {name}@{current} 的 build_id"))?;
+            .with_context(|| format!("构建记录里找不到依赖 {name}@{variant_label} 的 build_id"))?;
         let dep = reg
             .get(&format!("dep:{name}"))
             .with_context(|| format!("构建记录里找不到依赖 {name} 的版本"))?;
@@ -1710,7 +1790,7 @@ fn dep_record(
         "url": target.url,
         "sha256": target.sha256,
         "build": build,
-        "variant": current.as_str(),
+        "variant": variant_label,
         "compiler": compiler
             .map(|facts| format!("{} {} triple={}", facts.cc, facts.gcc, facts.triple))
             .unwrap_or_default(),
@@ -1800,11 +1880,14 @@ fn write_dep_record(entry: &DepEntry) -> Result<()> {
 }
 
 /// 依赖记录文件 `.phprt-deps.json`：记录本树链接的条目，只写不读，不进 state / scheme。
-fn write_dep_relations(tree: &Path, deps: &BTreeMap<(String, Variant), DepEntry>) -> Result<()> {
+fn write_dep_relations(tree: &Path, deps: &BTreeMap<DepKey, DepEntry>) -> Result<()> {
     let mut out: BTreeMap<&str, serde_json::Map<String, serde_json::Value>> = BTreeMap::new();
     for ((name, variant), entry) in deps {
         out.entry(name.as_str()).or_default().insert(
-            variant.as_str().to_owned(),
+            variant
+                .map(|variant| variant.as_str())
+                .unwrap_or_default()
+                .to_owned(),
             serde_json::json!({
                 "package": entry.package,
                 "version": entry.version,
@@ -2337,7 +2420,7 @@ fn deploy_libs(
     order: &[&Target],
     requests: &Requests,
     tree: &Path,
-    deps: &BTreeMap<(String, Variant), DepEntry>,
+    deps: &BTreeMap<DepKey, DepEntry>,
     patchelf: Option<&Path>,
 ) -> Result<()> {
     let lib_dir = &product.profile.runtime.lib_dir;
@@ -2353,11 +2436,14 @@ fn deploy_libs(
     let runtime = runtime_deps(reg, sel, features, order)?;
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     for name in runtime.iter() {
-        // 只部署 shared 变体：static 变体没有运行时 .so。
-        if variant::resolve(requests, name, Variant::Shared) != Some(Variant::Shared) {
+        // 只部署 shared 变体：static 变体没有运行时 .so，不区分变体的 dep 也没有。
+        let Some(actual) = variant::resolve(requests, name, Some(Variant::Shared)) else {
+            continue;
+        };
+        if actual != Some(Variant::Shared) {
             continue;
         }
-        let Some(entry) = deps.get(&(name.clone(), Variant::Shared)) else {
+        let Some(entry) = deps.get(&(name.clone(), actual)) else {
             continue;
         };
         let target = reg
@@ -2744,6 +2830,7 @@ mod tests {
             ini: String::new(),
             ini_lines: vec![],
             env: Default::default(),
+            parent_forbid_static: Default::default(),
             dep_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),
@@ -3252,11 +3339,11 @@ mod tests {
             requests
                 .entry(name.to_owned())
                 .or_default()
-                .insert(Variant::Shared, "测试".to_owned());
+                .insert(Some(Variant::Shared), "测试".to_owned());
         }
-        let deps: BTreeMap<(String, Variant), DepEntry> = [
+        let deps: BTreeMap<DepKey, DepEntry> = [
             (
-                ("demo".to_owned(), Variant::Shared),
+                ("demo".to_owned(), Some(Variant::Shared)),
                 DepEntry {
                     package: "demo".to_owned(),
                     version: "1".to_owned(),
@@ -3266,7 +3353,7 @@ mod tests {
                 },
             ),
             (
-                ("toolonly".to_owned(), Variant::Shared),
+                ("toolonly".to_owned(), Some(Variant::Shared)),
                 DepEntry {
                     package: "toolonly".to_owned(),
                     version: "1".to_owned(),
@@ -3448,7 +3535,7 @@ mod tests {
         target: &Target,
         commands: &[Cmd],
         copy_from: Option<&str>,
-        dep_sigs: &BTreeMap<(String, Variant), String>,
+        dep_sigs: &BTreeMap<DepKey, String>,
         deps: &BTreeSet<String>,
     ) -> String {
         sig_of_with_build(reg, target, commands, copy_from, dep_sigs, deps, "host")
@@ -3458,7 +3545,7 @@ mod tests {
     fn dep_record_ignores_project_and_product_paths() {
         let reg = Registry::from_targets(vec![dep("zstd", &[]), product(&[])]).unwrap();
         let target =
-            crate::variant::target_for_variant(reg.get("dep:zstd").unwrap(), Variant::Shared)
+            crate::variant::target_for_variant(reg.get("dep:zstd").unwrap(), Some(Variant::Shared))
                 .unwrap();
         let build = |root: &str, series: &str| {
             let tree = format!("{root}/.phprt/php-{series}");
@@ -3494,6 +3581,7 @@ mod tests {
                 &BTreeSet::new(),
                 &reg,
                 &BTreeMap::new(),
+                Some(Variant::Shared),
                 &[],
                 &BTreeMap::new(),
                 "host",
@@ -3515,7 +3603,7 @@ mod tests {
     fn dep_record_tracks_the_compiler() {
         let reg = Registry::from_targets(vec![dep("zstd", &[]), product(&[])]).unwrap();
         let target =
-            crate::variant::target_for_variant(reg.get("dep:zstd").unwrap(), Variant::Shared)
+            crate::variant::target_for_variant(reg.get("dep:zstd").unwrap(), Some(Variant::Shared))
                 .unwrap();
         let record = |gcc: &str| {
             let norm = Normalizer::new(Vec::new());
@@ -3535,6 +3623,7 @@ mod tests {
                 &BTreeSet::new(),
                 &reg,
                 &BTreeMap::new(),
+                Some(Variant::Shared),
                 &[],
                 &BTreeMap::new(),
                 "host",
@@ -3544,6 +3633,31 @@ mod tests {
             .unwrap()
         };
         assert_ne!(record("gcc 15.3.1"), record("gcc 14.2.0"));
+    }
+
+    #[test]
+    fn variantless_dep_record_leaves_variant_empty() {
+        let reg = Registry::from_targets(vec![dep("zstd", &[]), product(&[])]).unwrap();
+        let target =
+            crate::variant::target_for_variant(reg.get("dep:zstd").unwrap(), None).unwrap();
+        let record = dep_record(
+            &target,
+            &[],
+            &BTreeMap::new(),
+            &[],
+            &BTreeSet::new(),
+            &reg,
+            &BTreeMap::new(),
+            None,
+            &[],
+            &BTreeMap::new(),
+            "host",
+            None,
+            &Normalizer::new(Vec::new()),
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&record).unwrap();
+        assert_eq!(value["variant"], "");
     }
 
     #[test]
@@ -3585,8 +3699,8 @@ mod tests {
         let order = [target];
 
         let first = plan(&reg, &order, &sel, &features, &opts).unwrap();
-        assert!(!first.is_ready("zstd", Variant::Shared));
-        let entry = &first.deps[&("zstd".to_owned(), Variant::Shared)].entry;
+        assert!(!first.is_ready("zstd", Some(Variant::Shared)));
+        let entry = &first.deps[&("zstd".to_owned(), Some(Variant::Shared))].entry;
         let prefix = entry.prefix.clone();
         let build_id = entry.build_id.clone();
         let record = entry.record.clone();
@@ -3595,25 +3709,25 @@ mod tests {
         fs::create_dir_all(prefix.join("lib")).unwrap();
         fs::write(prefix.join("build.json"), &record).unwrap();
         let missing = plan(&reg, &order, &sel, &features, &opts).unwrap();
-        assert!(!missing.is_ready("zstd", Variant::Shared));
+        assert!(!missing.is_ready("zstd", Some(Variant::Shared)));
 
         fs::write(prefix.join("lib/libzstd.a"), b"").unwrap();
         let second = plan(&reg, &order, &sel, &features, &opts).unwrap();
-        assert!(second.is_ready("zstd", Variant::Shared));
+        assert!(second.is_ready("zstd", Some(Variant::Shared)));
         assert_eq!(
-            second.deps[&("zstd".to_owned(), Variant::Shared)]
+            second.deps[&("zstd".to_owned(), Some(Variant::Shared))]
                 .entry
                 .build_id,
             build_id
         );
         assert_eq!(
-            second.deps[&("zstd".to_owned(), Variant::Shared)]
+            second.deps[&("zstd".to_owned(), Some(Variant::Shared))]
                 .entry
                 .record,
             record
         );
         assert_eq!(
-            second.deps[&("zstd".to_owned(), Variant::Shared)]
+            second.deps[&("zstd".to_owned(), Some(Variant::Shared))]
                 .entry
                 .prefix,
             prefix
@@ -3622,7 +3736,7 @@ mod tests {
         // 产物被删掉就回到“不可复用”，不会假命中。
         fs::remove_file(prefix.join("lib/libzstd.a")).unwrap();
         let third = plan(&reg, &order, &sel, &features, &opts).unwrap();
-        assert!(!third.is_ready("zstd", Variant::Shared));
+        assert!(!third.is_ready("zstd", Some(Variant::Shared)));
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -3667,7 +3781,7 @@ mod tests {
     fn ctx_deps_only_exposes_its_own_variant() {
         let mut deps = BTreeMap::new();
         deps.insert(
-            ("foo".to_owned(), Variant::Shared),
+            ("foo".to_owned(), Some(Variant::Shared)),
             DepEntry {
                 package: "foo".into(),
                 version: "1".into(),
@@ -3677,7 +3791,7 @@ mod tests {
             },
         );
         deps.insert(
-            ("foo".to_owned(), Variant::Static),
+            ("foo".to_owned(), Some(Variant::Static)),
             DepEntry {
                 package: "foo".into(),
                 version: "1".into(),
@@ -3691,14 +3805,14 @@ mod tests {
             requests
                 .entry("foo".to_owned())
                 .or_default()
-                .insert(variant, "主 unit".to_owned());
+                .insert(Some(variant), "主 unit".to_owned());
         }
         assert_eq!(
-            ctx_deps(&deps, &requests, Variant::Shared)["foo"],
+            ctx_deps(&deps, &requests, Some(Variant::Shared))["foo"],
             "/opt/foo-shared"
         );
         assert_eq!(
-            ctx_deps(&deps, &requests, Variant::Static)["foo"],
+            ctx_deps(&deps, &requests, Some(Variant::Static))["foo"],
             "/opt/foo-static"
         );
     }
@@ -3723,7 +3837,7 @@ mod tests {
         target: &Target,
         commands: &[Cmd],
         copy_from: Option<&str>,
-        dep_sigs: &BTreeMap<(String, Variant), String>,
+        dep_sigs: &BTreeMap<DepKey, String>,
         deps: &BTreeSet<String>,
         build: &str,
     ) -> String {
@@ -3732,7 +3846,7 @@ mod tests {
             target,
             &SigInputs {
                 strategy: Some(Strategy::Standalone),
-                variant: Variant::Shared,
+                variant: Some(Variant::Shared),
                 commands,
                 env: &BTreeMap::new(),
                 artifacts: &[],
@@ -4019,12 +4133,12 @@ mod tests {
         let commands = component_commands(component, def, &[], &ctx, &reg).unwrap();
         let mut dep_sigs = BTreeMap::new();
         dep_sigs.insert(
-            ("libcurl".to_owned(), Variant::Shared),
+            ("libcurl".to_owned(), Some(Variant::Shared)),
             "old-dep-sig".into(),
         );
         let sig_old = sig_of(&reg, component, &commands, None, &dep_sigs, &deps);
         dep_sigs.insert(
-            ("libcurl".to_owned(), Variant::Shared),
+            ("libcurl".to_owned(), Some(Variant::Shared)),
             "new-dep-sig".into(),
         );
         let sig_new = sig_of(&reg, component, &commands, None, &dep_sigs, &deps);
@@ -4083,8 +4197,8 @@ mod tests {
         let target = bundled("curl", &["libcurl"], &[]);
         let commands = vec![Cmd::Shell("make".into())];
         let deps: BTreeSet<String> = ["libcurl"].iter().map(|s| s.to_string()).collect();
-        let dep_sigs: BTreeMap<(String, Variant), String> = [(
-            ("libcurl".to_string(), Variant::Shared),
+        let dep_sigs: BTreeMap<DepKey, String> = [(
+            ("libcurl".to_string(), Some(Variant::Shared)),
             "dep-sig".to_string(),
         )]
         .into();
@@ -4176,8 +4290,40 @@ mod tests {
         )
         .unwrap();
         // 主 unit 的 openssl 要 static；独立组件 plugin 要 shared。
-        assert!(requests["openssl"].contains_key(&Variant::Static));
-        assert!(requests["openssl"].contains_key(&Variant::Shared));
+        assert!(requests["openssl"].contains_key(&Some(Variant::Static)));
+        assert!(requests["openssl"].contains_key(&Some(Variant::Shared)));
+    }
+
+    #[test]
+    fn dep_without_declared_variants_is_recorded_once() {
+        // 纯数据包：没有 .a / .so，shared / static 都不声明，只建一份。
+        let mut data = dep("data", &[]);
+        if let Some(crate::flow::BuildFlow::Autoconf(flow)) = &mut data.build {
+            flow.shared = None;
+            flow.static_ = None;
+        }
+        let plugin = external("plugin", &["data"], &[]);
+        let mut prod = product(&[]);
+        prod.bundled.clear();
+        prod.needs = vec!["data".into()];
+        prod.components = vec!["plugin".into()];
+        let reg = Registry::from_targets(vec![data, plugin, prod]).unwrap();
+        let order: Vec<&Target> = ["dep:data", "component:plugin", "product:php@8.5.12"]
+            .iter()
+            .map(|id| reg.get(id).unwrap())
+            .collect();
+
+        // 主 unit 要 static、独立组件要 shared，数据包仍然只有一条。
+        let requests = variant_requests(
+            &reg,
+            &Selection::default(),
+            &BTreeMap::new(),
+            &order,
+            Variant::Static,
+        )
+        .unwrap();
+        assert_eq!(requests["data"].len(), 1, "{:?}", requests["data"]);
+        assert!(requests["data"].contains_key(&None));
     }
 
     #[test]
@@ -4201,7 +4347,7 @@ mod tests {
             Variant::Shared,
         )
         .unwrap();
-        assert!(requests["static-only"].contains_key(&Variant::Static));
-        assert!(!requests["static-only"].contains_key(&Variant::Shared));
+        assert!(requests["static-only"].contains_key(&Some(Variant::Static)));
+        assert!(!requests["static-only"].contains_key(&Some(Variant::Shared)));
     }
 }
