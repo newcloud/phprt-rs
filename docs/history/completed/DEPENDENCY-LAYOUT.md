@@ -365,8 +365,10 @@ rpath 标签。
 
 - `readelf -d` 检查 `RPATH` 存在且包含预期目录；
 - 按第 6.2 节的规则逐个非系统共享库验证依赖能解析（不是“有 RUNPATH 就报错”）；
-- 用清空 `LD_LIBRARY_PATH` 的环境执行 `ldd` 做最终加载验证，确认所有非系统
-  `NEEDED` 都解析到预期目录：
+- 用清空 `LD_LIBRARY_PATH` 的环境执行 `ldd` 做最终加载验证，核对的是 `ldd`
+  解析出的**整条传递链**，不只是入口的直接 `DT_NEEDED`——例如
+  `libphp.so → libwebp.so.7 → libsharpyuv.so.0` 的第二层也必须落在预期目录；
+- 确认所有非系统 `NEEDED` 都解析到预期目录：
   - `shared-opt`：预期 opt 前缀；
   - `product-local`：产品树 `lib/phprt`。
 - `self_managed` 依赖只要求能被解析到（在产品私有目录），不要求它出现在 phprt 的
@@ -542,6 +544,10 @@ runtime
 
 - **ELF 读取用 goblin**（`src/elf.rs`）。只取 `libraries` / `soname` / `rpaths` /
   `runpaths`，不自己处理 32/64 位、字节序和程序头映射。
+- **webp 的 shared 产物漏声明**：`libwebp.so.7` 依赖 `libsharpyuv.so.0`，原 recipe
+  的 `shared.artifacts` 只有 `lib/libwebp.so`，复制后 `libsharpyuv` 会静默落到系统
+  `/lib64`。已把 `libwebpdemux` / `libwebpmux` / `libsharpyuv` 一并声明；审计同时
+  改为核对 `ldd` 的传递链，这类漏复制会直接报错而不是静默用系统库。
 - **GreatSQL 的 `self_managed` 已实测**：现有安装树里
   `lib/private/libssl.so.3` 与 `libcrypto.so.3` 是真实文件，`libssl.so.3` 自带
   `RUNPATH=$ORIGIN`，`bin/mysqld` 的 `RPATH` 是

@@ -102,6 +102,51 @@ mod tests {
     }
 
     #[test]
+    fn reads_transitive_dependency_soname() {
+        // 复现 libwebp → libsharpyuv 的形态：消费库自己不带 rpath，NEEDED 里写的是
+        // 叶子库的 SONAME。审计靠这里读出的名字判断它有没有被复制。
+        let dir = std::env::temp_dir().join(format!("phprt-elf-chain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let leaf_src = dir.join("sharpyuv.c");
+        fs::write(&leaf_src, "int sharpyuv(void){return 42;}\n").unwrap();
+        let leaf = dir.join("libsharpyuv.so.0.1.2");
+        let status = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-Wl,-soname,libsharpyuv.so.0", "-o"])
+            .arg(&leaf)
+            .arg(&leaf_src)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let consumer_src = dir.join("webp.c");
+        fs::write(
+            &consumer_src,
+            "extern int sharpyuv(void); int webp(void){return sharpyuv();}\n",
+        )
+        .unwrap();
+        let consumer = dir.join("libwebp.so.7.2.0");
+        let status = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-Wl,-soname,libwebp.so.7", "-o"])
+            .arg(&consumer)
+            .arg(&consumer_src)
+            .arg(&leaf)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let info = read(&consumer).unwrap();
+        assert_eq!(info.soname.as_deref(), Some("libwebp.so.7"));
+        assert!(
+            info.needed.iter().any(|name| name == "libsharpyuv.so.0"),
+            "{:?}",
+            info.needed
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn non_elf_is_none() {
         assert!(parse(b"#!/bin/sh\n").is_none());
     }

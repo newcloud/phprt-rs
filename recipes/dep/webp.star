@@ -25,7 +25,12 @@ def target(ctx):
             ],
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
-                "artifacts": ["lib/libwebp.so"],
+                "artifacts": [
+                    "lib/libwebp.so",
+                    "lib/libwebpdemux.so",
+                    "lib/libwebpmux.so",
+                    "lib/libsharpyuv.so",
+                ],
             },
             static = {
                 "on": ["-DBUILD_SHARED_LIBS=OFF"],

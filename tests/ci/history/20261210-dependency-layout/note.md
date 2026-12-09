@@ -91,3 +91,13 @@ phprt install nginx@1.29 --offline
    opt 目录为准，已有路径去重后追加。
 3. 去掉“声明了 shared 但产物没链”的反向警告：swoole 这类 PHP 扩展只声明依赖、
    运行时用 PHP 进程里的库，`DT_NEEDED` 里看不到它们是正常形态。
+
+## product-local 漏复制 libsharpyuv（2026-12-10 晚）
+
+在 `php-8.5.13-backup-2026-12-10-0123` 里 `ldd libphp.so` 发现
+`libsharpyuv.so.0 => /lib64/libsharpyuv.so.0`：`libwebp.so.7` 依赖它，但 webp 的
+`shared.artifacts` 只声明了 `lib/libwebp.so`，所以没复制进 `lib/phprt`。
+
+- 修 recipe：webp 的 shared 产物补上 `libwebpdemux` / `libwebpmux` / `libsharpyuv`；
+- 修审计：原来只核对入口产物自己的 `DT_NEEDED`，抓不到第二层依赖；现在按 `ldd`
+  解析出的整条传递链核对 dep 提供的 SONAME，漏复制会直接报错。

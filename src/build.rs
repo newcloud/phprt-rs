@@ -2955,11 +2955,11 @@ fn audit_runtime(
         if layout == DependencyLayout::ProductLocal && product.profile.runtime.lib_dir.is_empty() {
             continue;
         }
-        let Some(info) = elf::read(path) else {
-            continue;
-        };
-        for needed in &info.needed {
-            let Some((slot, prefix)) = providers.get(needed) else {
+        // 不只入口的直接 NEEDED：ldd 已经解析出整条传递链，dep 提供的 SONAME
+        // 只要出现在链上就必须落在预期目录。这样能抓到“复制漏了某个库、
+        // 静默落到系统目录”的情况（例如 libwebp 依赖 libsharpyuv）。
+        for (name, target) in &resolved {
+            let Some((slot, prefix)) = providers.get(name) else {
                 continue;
             };
             if self_managed.contains(slot) {
@@ -2969,19 +2969,15 @@ fn audit_runtime(
                 DependencyLayout::ProductLocal => tree.join(&product.profile.runtime.lib_dir),
                 DependencyLayout::SharedOpt => prefix.join("lib"),
             };
-            if let Some(target) = resolved.get(needed)
-                && target != "not found"
-            {
-                // ldd 输出里 `$ORIGIN/../lib/...` 的写法不归一化，比较前统一真实路径。
-                let actual = fs::canonicalize(target).unwrap_or_else(|_| PathBuf::from(target));
-                let expected_canon = fs::canonicalize(&expected).unwrap_or(expected.clone());
-                if !actual.starts_with(&expected_canon) {
-                    errors.push(format!(
-                        "{} 的 {needed} 解析到 {target}，不在预期目录 {}（由 dep:{slot} 提供）",
-                        display(tree, path),
-                        expected.display()
-                    ));
-                }
+            // ldd 输出里 `$ORIGIN/../lib/...` 的写法不归一化，比较前统一真实路径。
+            let actual = fs::canonicalize(target).unwrap_or_else(|_| PathBuf::from(target));
+            let expected_canon = fs::canonicalize(&expected).unwrap_or(expected.clone());
+            if target != "not found" && !actual.starts_with(&expected_canon) {
+                errors.push(format!(
+                    "{} 的 {name} 解析到 {target}，不在预期目录 {}（由 dep:{slot} 提供）",
+                    display(tree, path),
+                    expected.display()
+                ));
             }
         }
     }
@@ -4158,6 +4154,138 @@ mod tests {
         .unwrap();
         assert!(!flat.exists());
 
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 复现 libwebp → libsharpyuv：入口 NEEDED libdemo，libdemo NEEDED libleaf。
+    /// libleaf 没被复制时审计必须报错；复制后必须通过。
+    #[test]
+    fn audit_catches_transitive_library_missing_from_copy() {
+        let root = std::env::temp_dir().join(format!("phprt-audit-chain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let tree = root.join("tree");
+        let demo_prefix = root.join("opt/demo-1/demo-id");
+        let demo_lib = demo_prefix.join("lib");
+        fs::create_dir_all(&demo_lib).unwrap();
+        fs::create_dir_all(tree.join("bin")).unwrap();
+        fs::create_dir_all(tree.join("lib/phprt")).unwrap();
+
+        let leaf_src = root.join("leaf.c");
+        fs::write(&leaf_src, "int leaf(void){return 0;}\n").unwrap();
+        let leaf = demo_lib.join("libleaf.so.0.1.2");
+        let status = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-Wl,-soname,libleaf.so.0", "-o"])
+            .arg(&leaf)
+            .arg(&leaf_src)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::os::unix::fs::symlink("libleaf.so.0.1.2", demo_lib.join("libleaf.so.0")).unwrap();
+        std::os::unix::fs::symlink("libleaf.so.0", demo_lib.join("libleaf.so")).unwrap();
+
+        let demo_src = root.join("demo.c");
+        fs::write(
+            &demo_src,
+            "extern int leaf(void); int demo(void){return leaf();}\n",
+        )
+        .unwrap();
+        let demo = demo_lib.join("libdemo.so.1.0");
+        let status = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-Wl,-soname,libdemo.so.1", "-o"])
+            .arg(&demo)
+            .arg(&demo_src)
+            .arg(&leaf)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::os::unix::fs::symlink("libdemo.so.1.0", demo_lib.join("libdemo.so.1")).unwrap();
+        std::os::unix::fs::symlink("libdemo.so.1", demo_lib.join("libdemo.so")).unwrap();
+
+        let app_src = root.join("app.c");
+        fs::write(
+            &app_src,
+            "extern int demo(void); int main(void){return demo();}\n",
+        )
+        .unwrap();
+        let app = tree.join("bin/app");
+        let status = std::process::Command::new("cc")
+            .args([
+                "-o",
+                app.to_str().unwrap(),
+                app_src.to_str().unwrap(),
+                &format!("-L{}", demo_lib.display()),
+                "-ldemo",
+                "-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib/phprt:$ORIGIN/../lib",
+                &format!("-Wl,-rpath-link,{}", demo_lib.display()),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        // 只复制 libdemo，libleaf 落到 tree/lib（ldd 能找到，但不在预期目录）：
+        // 审计必须报“不在预期目录”，不能因为 ldd 没报 not found 就放过。
+        let flat = tree.join("lib/phprt");
+        fs::copy(&demo, flat.join("libdemo.so.1.0")).unwrap();
+        std::os::unix::fs::symlink("libdemo.so.1.0", flat.join("libdemo.so.1")).unwrap();
+        std::os::unix::fs::symlink("libdemo.so.1", flat.join("libdemo.so")).unwrap();
+        let elsewhere = tree.join("lib");
+        fs::copy(&leaf, elsewhere.join("libleaf.so.0.1.2")).unwrap();
+        std::os::unix::fs::symlink("libleaf.so.0.1.2", elsewhere.join("libleaf.so.0")).unwrap();
+        std::os::unix::fs::symlink("libleaf.so.0", elsewhere.join("libleaf.so")).unwrap();
+
+        let product = {
+            let mut product = product(&[]);
+            product.profile.runtime.lib_dir = "lib/phprt".into();
+            product
+        };
+        let deps: BTreeMap<DepKey, DepEntry> = BTreeMap::from([(
+            ("demo".to_owned(), Some(Variant::Shared)),
+            DepEntry {
+                package: "demo".to_owned(),
+                version: "1".to_owned(),
+                prefix: demo_prefix.clone(),
+                build_id: "demo-id".to_owned(),
+                record: String::new(),
+            },
+        )]);
+        let runtime_deps = vec![RuntimeDep {
+            slot: "demo".to_owned(),
+            prefix: demo_prefix.clone(),
+            artifacts: vec!["lib/libdemo.so".to_owned()],
+        }];
+        let entries = vec![EntrySpec {
+            patterns: vec!["bin/app".to_owned()],
+            rpath_dirs: vec![demo_prefix.join("lib").display().to_string()],
+        }];
+        let error = audit_runtime(
+            &product,
+            &[],
+            &tree,
+            &entries,
+            DependencyLayout::ProductLocal,
+            &runtime_deps,
+            &deps,
+            &BTreeSet::new(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("libleaf"), "{error}");
+
+        // 补上 libleaf 后必须通过。
+        fs::copy(&leaf, flat.join("libleaf.so.0.1.2")).unwrap();
+        std::os::unix::fs::symlink("libleaf.so.0.1.2", flat.join("libleaf.so.0")).unwrap();
+        std::os::unix::fs::symlink("libleaf.so.0", flat.join("libleaf.so")).unwrap();
+        audit_runtime(
+            &product,
+            &[],
+            &tree,
+            &entries,
+            DependencyLayout::ProductLocal,
+            &runtime_deps,
+            &deps,
+            &BTreeSet::new(),
+        )
+        .unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
 
