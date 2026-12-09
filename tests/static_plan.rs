@@ -285,10 +285,10 @@ fn plan_json(root: &Path, recipes: &Path, args: &[&str]) -> std::process::Output
 }
 
 #[test]
-fn forbid_static_rejects_static_intent() {
+fn conflicts_reject_static_intent() {
     // lua-nginx-module 显式选了 dynamic：`--static` 违反 recipe 的约束，必须报错；
     // 不能把依赖悄悄改成 shared 继续构建。
-    let root = std::env::temp_dir().join(format!("phprt-forbid-static-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("phprt-conflicts-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
@@ -303,16 +303,62 @@ fn forbid_static_rejects_static_intent() {
         "违反约束时必须报错，不能自动换变体"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error[pcre2-dynamic-module]"), "{stderr}");
     assert!(stderr.contains("dep:pcre2 只支持 shared 变体"), "{stderr}");
+    assert!(stderr.contains("父产品主 unit"), "{stderr}");
     assert!(
         stderr.contains("lua-nginx-module 的 dynamic 约束"),
         "{stderr}"
     );
     assert!(stderr.contains("本次请求：static（主 unit）"), "{stderr}");
+    assert!(stderr.contains("原因：Nginx 使用 --static"), "{stderr}");
     // 组件还支持 static，报错里要给出这条出路。
     assert!(stderr.contains("mode:static"), "{stderr}");
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn conflicts_from_two_components_report_only_the_first() {
+    // 同一事实由两个组件声明：按 (dep, id) 排序只报第一条；
+    // 第二条没有 reason，只输出「规则」行。
+    let fixture = Fixture::new("conflicts-two");
+    let recipes = fixture.root.join("recipes");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes"),
+        &recipes,
+    );
+    let brotli = recipes.join("components/nginx/ngx-brotli.star");
+    let text = fs::read_to_string(&brotli).unwrap();
+    fs::write(
+        &brotli,
+        text.replace(
+            "        prepare = prepare,\n",
+            "        prepare = prepare,\n        constraints = [\n            conflicts(\n                id = \"a-brotli-pcre2\",\n                when = {\"mode\": \"dynamic\"},\n                fact = {\"unit\": \"parent\", \"dep\": \"pcre2\", \"linkage\": \"static\"},\n            ),\n        ],\n",
+        ),
+    )
+    .unwrap();
+
+    let output = plan_json(
+        &fixture.root,
+        &recipes,
+        &[
+            "--static",
+            "--component",
+            "lua-nginx-module=mode:dynamic",
+            "--component",
+            "ngx-brotli=mode:dynamic",
+        ],
+    );
+    assert!(!output.status.success(), "命中约束时必须报错");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error[a-brotli-pcre2]"), "{stderr}");
+    assert!(!stderr.contains("error[pcre2-dynamic-module]"), "{stderr}");
+    assert!(
+        stderr.contains("规则：") && stderr.contains("a-brotli-pcre2"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("原因："), "{stderr}");
 }
 
 #[test]
@@ -348,9 +394,10 @@ fn static_intent_folds_nginx_component_into_product() {
 }
 
 #[test]
-fn forbid_static_is_satisfied_without_static_intent() {
-    // 约束只否定 static：默认（shared）安装天然满足，pcre2 只有 shared 一份。
-    let root = std::env::temp_dir().join(format!("phprt-forbid-shared-{}", std::process::id()));
+fn constraints_are_reported_with_direction_and_identity() {
+    // 约束只否定 static：默认（shared）安装天然满足，pcre2 只有 shared 一份；
+    // plan 里保留 only 预览，并带上 id / 方向 / 不允许的链接方式。
+    let root = std::env::temp_dir().join(format!("phprt-conflicts-shared-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
@@ -365,7 +412,12 @@ fn forbid_static_is_satisfied_without_static_intent() {
 
     let constraints = plan["constraints"].as_array().unwrap();
     assert_eq!(constraints.len(), 1, "{constraints:?}");
+    assert_eq!(constraints[0]["id"], "pcre2-dynamic-module");
     assert_eq!(constraints[0]["dep"], "pcre2");
+    assert_eq!(constraints[0]["unit"], "parent");
+    assert_eq!(constraints[0]["linkage"], "static");
+    assert_eq!(constraints[0]["by"], "lua-nginx-module");
+    assert_eq!(constraints[0]["mode"], "dynamic");
     assert_eq!(strings(&constraints[0], "only"), ["shared"]);
 
     let pcre2 = nodes(&plan, "dep:pcre2");
@@ -376,10 +428,12 @@ fn forbid_static_is_satisfied_without_static_intent() {
 }
 
 #[test]
-fn forbid_static_only_applies_to_the_declaring_mode() {
+fn constraints_only_apply_to_the_declaring_mode() {
     // 约束只挂在 dynamic 上；static（编进本体）时 pcre2 仍按 --static 静态构建。
-    let root =
-        std::env::temp_dir().join(format!("phprt-forbid-static-mode-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "phprt-conflicts-static-mode-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
@@ -407,9 +461,9 @@ fn forbid_static_only_applies_to_the_declaring_mode() {
 }
 
 #[test]
-fn forbid_static_requires_shared_variant() {
-    // libxcrypt 只声明 static；禁止它 static 时必须报错，不能悄悄退回 static。
-    let fixture = Fixture::new("forbid-no-shared");
+fn conflicts_fire_for_static_only_dep() {
+    // libxcrypt 只声明 static：父产品只能以 static 构建它，规则一定命中。
+    let fixture = Fixture::new("conflicts-no-shared");
     let recipes = fixture.root.join("recipes");
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes"),
@@ -420,8 +474,8 @@ fn forbid_static_requires_shared_variant() {
     fs::write(
         &component,
         text.replace(
-            r#"parent_forbid_static = {"dynamic": ["pcre2"]}"#,
-            r#"parent_forbid_static = {"dynamic": ["libxcrypt"]}"#,
+            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"}"#,
+            r#"fact = {"unit": "parent", "dep": "libxcrypt", "linkage": "static"}"#,
         ),
     )
     .unwrap();
@@ -433,39 +487,134 @@ fn forbid_static_requires_shared_variant() {
     );
     assert!(!output.status.success(), "缺 shared 变体时应该报错");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("只有 static 变体"), "{stderr}");
+    assert!(
+        stderr.contains("dep:libxcrypt 不能再以 static 构建"),
+        "{stderr}"
+    );
 }
 
 #[test]
-fn forbid_static_mode_must_be_declared() {
-    // mode 不在组件的 modes 里是声明错误，加载阶段就要报。
-    let fixture = Fixture::new("forbid-bad-mode");
+fn constraint_declarations_are_validated() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    // (用例名, 原文, 替换后, 期望错误片段)
+    let cases = [
+        (
+            "empty-id",
+            r#"id = "pcre2-dynamic-module""#,
+            r#"id = """#,
+            "constraints 里有空 id",
+        ),
+        (
+            "bad-mode",
+            r#"when = {"mode": "dynamic"}"#,
+            r#"when = {"mode": "shared"}"#,
+            "里的 mode shared 不在 modes 里",
+        ),
+        (
+            "unknown-when-key",
+            r#"when = {"mode": "dynamic"}"#,
+            r#"when = {"mode": "dynamic", "extra": "x"}"#,
+            "unknown field",
+        ),
+        (
+            "unit-self",
+            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"}"#,
+            r#"fact = {"unit": "self", "dep": "pcre2", "linkage": "static"}"#,
+            "fact.unit=self 暂不支持",
+        ),
+        (
+            "unknown-fact-key",
+            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"}"#,
+            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static", "extra": "x"}"#,
+            "unknown field",
+        ),
+        (
+            "bad-linkage",
+            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"}"#,
+            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "both"}"#,
+            "fact.linkage=both 不合法",
+        ),
+        (
+            "dep-not-in-slots",
+            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"}"#,
+            r#"fact = {"unit": "parent", "dep": "brotli", "linkage": "static"}"#,
+            "不在产品 nginx 的依赖槽里",
+        ),
+        (
+            "duplicate-id",
+            "        constraints = [\n",
+            "        constraints = [\n            conflicts(id = \"pcre2-dynamic-module\", when = {\"mode\": \"dynamic\"}, fact = {\"unit\": \"parent\", \"dep\": \"pcre2\", \"linkage\": \"static\"}),\n",
+            "约束 id 重复",
+        ),
+    ];
+
+    for (name, from, to, expected) in cases {
+        let fixture = Fixture::new(name);
+        let recipes = fixture.root.join("recipes");
+        copy_dir(&base, &recipes);
+        let component = recipes.join("components/nginx/lua-nginx-module.star");
+        let text = fs::read_to_string(&component).unwrap();
+        assert!(text.contains(from), "{name}: 原文没找到 {from}");
+        fs::write(&component, text.replace(from, to)).unwrap();
+
+        let output = plan_json(
+            &fixture.root,
+            &recipes,
+            &["--static", "--component", "lua-nginx-module=mode:dynamic"],
+        );
+        assert!(!output.status.success(), "{name}: 应该报错");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{name}: {stderr}");
+    }
+}
+
+#[test]
+fn constraint_reason_does_not_change_the_plan() {
+    // 约束只做校验：改 reason 不影响构建计划，只改 plan 的 constraints 文本。
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    let fixture = Fixture::new("reason-digest");
     let recipes = fixture.root.join("recipes");
-    copy_dir(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes"),
-        &recipes,
-    );
+    copy_dir(&base, &recipes);
     let component = recipes.join("components/nginx/lua-nginx-module.star");
     let text = fs::read_to_string(&component).unwrap();
+
+    let args = ["--component", "lua-nginx-module"];
+    let first: Value = {
+        let output = plan_json(&fixture.root, &recipes, &args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
     fs::write(
         &component,
         text.replace(
-            r#"parent_forbid_static = {"dynamic": ["pcre2"]}"#,
-            r#"parent_forbid_static = {"shared": ["pcre2"]}"#,
+            "请移除 --static，或单独将 PCRE2 配置为 shared。",
+            "改过的原因文本。",
         ),
     )
     .unwrap();
+    let second: Value = {
+        let output = plan_json(&fixture.root, &recipes, &args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
 
-    let output = plan_json(
-        &fixture.root,
-        &recipes,
-        &["--static", "--component", "lua-nginx-module"],
+    assert_eq!(first["order"], second["order"]);
+    assert_eq!(
+        first["constraints"][0]["only"],
+        second["constraints"][0]["only"]
     );
-    assert!(!output.status.success(), "未声明的 mode 应该报错");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("parent_forbid_static 里的 mode shared"),
-        "{stderr}"
+    assert_ne!(
+        first["constraints"][0]["reason"],
+        second["constraints"][0]["reason"]
     );
 }
 

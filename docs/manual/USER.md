@@ -260,7 +260,7 @@ default_answer = "y"
 | `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
 | `--dep <SLOT=[PACKAGE@]LINE>` | 绑定依赖槽的版本线；可写成 `包@线`；可重复 |
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
-| `--static` | 静态构建意图（PHP / nginx）：能 fold 的组件选 `static` 编入产品本体；主 unit 的依赖建 static 变体；本次 CLI 显式写了 mode（`shared` / `dynamic`）的组件除外；违反组件按 mode 声明的 `parent_forbid_static` 时直接报错；不触发 embed SAPI |
+| `--static` | 静态构建意图（PHP / nginx）：能 fold 的组件选 `static` 编入产品本体；主 unit 的依赖建 static 变体；本次 CLI 显式写了 mode（`shared` / `dynamic`）的组件除外；违反组件声明的 `constraints`（`conflicts()`）时直接报错；不触发 embed SAPI |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`、`cli,embed-static`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
 | `--configure=ARG` | 追加给 PHP configure 的参数；每次一个，可重复。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
@@ -288,7 +288,7 @@ phprt install php@8.5 --static
   例如 `install php@8.6 --static --component gd=mode:shared` 只有 gd 和不能 static
   的组件是动态，其余能 static 的组件都静态编入 PHP；nginx 的
   `'lua-nginx-module=mode:dynamic'` 则保留 `modules/*.so`，此时 pcre2 的
-  `parent_forbid_static` 会报错（dynamic 模块借本体符号）。
+  `constraints` 会报错（dynamic 模块借本体符号）。
 - bundle 里的默认 mode 只是默认值。8.5 / 8.6 的 `ffi = { mode = "shared" }`
   在 `--static` 下会被改成 static，`libffi` 也用 static 变体；要让 ffi 保持
   动态，需要在本次 CLI 显式写 `ffi=mode:shared`。
@@ -310,14 +310,16 @@ phprt install php@8.5 --static
 - 两种变体都不声明表示不区分变体：这类 dep 没有 `.a` / `.so`（如纯 Lua 数据包
   `lua-resty-core`），只构建一次，`plan` 里不显示变体，`build.json` 的 `variant`
   为空，`state.json` 的 `deps.<名字>.variants` 字段省略。
-- 组件按 mode 声明 `parent_forbid_static` 时，点名的依赖在该 mode 下不能是 static。
-  这是声明而不是默认行为：本次 `--static` 让该依赖变成 static 时，`plan` / `install`
-  在构建前直接报错，指出声明方、当前请求和可改法（换 mode 或去掉 `--static`），
-  不会把依赖悄悄换成 shared 继续构建。默认（无 `--static`）安装本来就请求 shared，
-  天然满足这条声明。`plan` 的 `constraints` 段会打印
-  `dep:pcre2  only shared  lua-nginx-module(dynamic)`。典型场景是 nginx 的 dynamic
-  模块从主程序解析 pcre2 符号：nginx 静态链 pcre2 时只抽入自己用到的对象，模块加载
-  会缺 `pcre2_dfa_match_8`。dep 没有 shared 变体时在加载阶段报错。
+- 组件声明 `constraints`（由 recipe 的 `conflicts()` 构造）时，`when` 成立且父产品
+  主 unit 以被禁止的链接方式构建点名的依赖就报错。这是声明而不是默认行为：本次
+  `--static` 让该依赖变成 static 时，`plan` / `install` 在构建前直接报错，指出
+  规则 id、方向、当前请求和可改法（换 mode 或去掉 `--static`），不会把依赖悄悄换成
+  shared 继续构建。默认（无 `--static`）安装本来就请求 shared，天然满足只禁止
+  static 的规则。`reason` 非空时按原文打印；为空时打印规则所在的 recipe 与 id。
+  `plan` 的 `constraints` 段会打印
+  `dep:pcre2  (父产品主 unit)  only shared  ← lua-nginx-module(dynamic)  [pcre2-dynamic-module]`。
+  典型场景是 nginx 的 dynamic 模块从主程序解析 pcre2 符号：nginx 静态链 pcre2 时
+  只抽入自己用到的对象，模块加载会缺 `pcre2_dfa_match_8`。
 - `plan` / `plan --json` 的 dep 节点会显示 `variant shared` / `variant static`；
   同一个 dep 需要两个变体时会出现两个节点。
 

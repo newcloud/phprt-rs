@@ -127,8 +127,9 @@ impl DepPlan {
 /// 主 unit（产品 + fold 组件）跟随 `main`；每个独立组件是一个恒为 shared 的
 /// unit。变体沿依赖闭包传播：一个 dep 被 static unit 用到，它的依赖也请求 static。
 ///
-/// 组件按 mode 声明了 `parent_forbid_static` 时只做校验：请求里出现被禁的变体就
-/// 直接报错，不改写请求、不自动换成别的变体。声明是约束，不是默认行为。
+/// 组件声明了 `constraints` 时只做校验：`when` 成立且父产品主 unit 以被禁的
+/// 链接方式构建点名的 dep 就直接报错，不改写请求、不自动换成别的变体。
+/// 声明是约束，不是默认行为。
 ///
 /// 声明了 Build Flow 但 shared / static 都没写的 dep 不区分变体：不管谁请求，
 /// 只合并成一条 `None`，只构建一次。
@@ -140,7 +141,7 @@ pub fn variant_requests(
     main: Variant,
 ) -> Result<Requests> {
     let product = reg.product_any()?;
-    let forbidden = variant::forbid_static(reg, sel, order)?;
+    let conflicts = variant::active_conflicts(sel, order);
     let mut out: Requests = BTreeMap::new();
     let mut record = |names: BTreeSet<String>, variant: DepVariant, unit: &str| {
         for name in names {
@@ -150,11 +151,8 @@ pub fn variant_requests(
                 .or_insert_with(|| unit.to_owned());
         }
     };
-    record(
-        link_closure(reg, sel, features, product)?,
-        Some(main),
-        "主 unit",
-    );
+    let main_deps = link_closure(reg, sel, features, product)?;
+    record(main_deps.clone(), Some(main), "主 unit");
     for target in order.iter().filter(|t| t.kind == Kind::Component) {
         let mode = sel.mode_of(target);
         if reg.product_mode(target, &mode)?.strategy_kind()? == Strategy::Standalone {
@@ -190,38 +188,37 @@ pub fn variant_requests(
         }
         *items = normalized;
     }
-    // 约束是声明：选择违反时直接报错，不替用户改写变体。
-    for (dep, forbid) in &forbidden {
-        let Some(items) = out.get(dep) else {
+    // 约束是声明：只报第一条（按 dep、id 排序），不替用户改写变体。
+    for rule in &conflicts {
+        if !main_deps.contains(&rule.dep) {
+            continue;
+        }
+        let Some(items) = out.get(&rule.dep) else {
             continue;
         };
-        let Some(unit) = items.get(&Some(Variant::Static)) else {
+        let Some(unit) = items.get(&Some(rule.linkage)) else {
             continue;
         };
-        bail!("{}", forbid_static_message(reg, dep, unit, forbid)?);
+        bail!("{}", conflict_message(reg, rule, unit)?);
     }
     Ok(out)
 }
 
-/// 违反 `parent_forbid_static` 时的报错：说明只支持哪些变体、请求来自谁、怎么改。
-fn forbid_static_message(
-    reg: &Registry,
-    dep: &str,
-    unit: &str,
-    forbid: &variant::Forbid,
-) -> Result<String> {
+/// 违反 `constraints` 时的报错：只支持哪些变体、请求来自谁、原因、怎么改。
+fn conflict_message(reg: &Registry, rule: &variant::Rule, unit: &str) -> Result<String> {
     let target = reg
-        .get(&format!("dep:{dep}"))
-        .ok_or_else(|| anyhow::anyhow!("依赖 {dep} 不在 registry 里"))?;
-    let allowed: Vec<String> = variant::allowed_variants(target, &[Variant::Static])
+        .get(&format!("dep:{}", rule.dep))
+        .ok_or_else(|| anyhow::anyhow!("依赖 {} 不在 registry 里", rule.dep))?;
+    let allowed = variant::allowed_variants(target, &[rule.linkage]);
+    let allowed: Vec<String> = allowed
         .iter()
         .map(|item| item.as_str().to_owned())
         .collect();
-    let component = reg.component(&forbid.by)?;
+    let component = reg.component(&rule.by)?;
     let others: Vec<String> = component
         .modes
         .iter()
-        .filter(|mode| **mode != forbid.mode)
+        .filter(|mode| **mode != rule.mode)
         .map(|mode| format!("mode:{mode}"))
         .collect();
     let hint = if others.is_empty() {
@@ -229,13 +226,27 @@ fn forbid_static_message(
     } else {
         format!("改用 {}，或去掉 --static", others.join(" / "))
     };
-    Ok(format!(
-        "dep:{dep} 只支持 {} 变体（component:{} 的 {} 约束）\n  \
-         本次请求：static（{unit}）\n  {hint}",
-        allowed.join(" / "),
-        forbid.by,
-        forbid.mode
-    ))
+    let head = if allowed.is_empty() {
+        format!("dep:{} 不能再以 {} 构建", rule.dep, rule.linkage)
+    } else {
+        format!("dep:{} 只支持 {} 变体", rule.dep, allowed.join(" / "))
+    };
+    let mut message = format!(
+        "error[{}]: {head}（{}；component:{} 的 {} 约束）\n  \
+         本次请求：{}（{unit}）",
+        rule.id,
+        variant::unit_label(&rule.unit),
+        rule.by,
+        rule.mode,
+        rule.linkage
+    );
+    if rule.reason.is_empty() {
+        message.push_str(&format!("\n  规则：{}（{}）", rule.recipe, rule.id));
+    } else {
+        message.push_str(&format!("\n  原因：{}", rule.reason));
+    }
+    message.push_str(&format!("\n  {hint}"));
+    Ok(message)
 }
 
 pub fn run(
@@ -2830,7 +2841,7 @@ mod tests {
             ini: String::new(),
             ini_lines: vec![],
             env: Default::default(),
-            parent_forbid_static: Default::default(),
+            constraints: Default::default(),
             dep_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),

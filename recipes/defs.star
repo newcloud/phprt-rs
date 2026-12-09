@@ -480,7 +480,7 @@ def component(
         ini_lines = [],
         env = {},
         artifacts = [],
-        parent_forbid_static = {},
+        constraints = [],
         desc = ""):
     """一个依附于产品的组件（PHP 扩展、nginx 模块、CPython C 扩展）。
 
@@ -508,10 +508,14 @@ def component(
 
     env 是这个组件的环境变量；fold 时合并进产品节点。
 
-    parent_forbid_static 按 mode 声明「父产品不能以 static 变体构建这些依赖」：
-    key 是 modes 里的 mode，value 是产品依赖槽名。用于产出 .so、需要从主程序
-    解析符号的组件（如 nginx dynamic 模块用的 pcre2）；编进产品本体的 mode
-    不受影响，所以只能挂在具体 mode 上。
+    constraints 是组件对父产品的链接约束，元素由 conflicts() 构造：
+
+    conflicts 声明「when 成立时，fact 描述的组合不允许出现」。when 是规则何时
+    生效（目前只支持 {"mode": "<mode>"}，必须是 modes 之一）；fact 是不允许成立
+    的事实（unit 目前只支持 "parent"，dep 是产品依赖槽名，linkage 是 shared 或
+    static）；reason 可选，只解释原因。命中时直接报错，不改写请求、不换变体。
+    用于产出 .so、需要从主程序解析符号的组件（如 nginx dynamic 模块用的 pcre2）；
+    编进产品本体的 mode 不需要这条约束。
     """
     return {
         "kind": "component",
@@ -536,9 +540,24 @@ def component(
         "ini_lines": ini_lines,
         "env": env,
         "artifacts": artifacts,
-        "parent_forbid_static": parent_forbid_static,
+        "constraints": constraints,
         "desc": desc,
     }
+
+
+def conflicts(id, fact, when, reason = ""):
+    """组件对父产品的链接冲突。
+
+    id     规则标识；进报错首行和 plan，测试按它断言。
+    when   规则何时生效。目前只支持 {"mode": "<mode>"}，必须是该组件的 modes 之一。
+    fact   不允许成立的事实：
+             unit    "parent"（父产品主 unit）；其他值暂不支持。
+             dep     依赖槽名；unit=parent 时必须在产品的依赖槽里。
+             linkage "shared" / "static"，dep 的链接方式。
+    reason 可选，只解释原因，不覆盖报错的首行、上下文和出路；
+           为空时报错改为打印声明这条规则的 recipe 与 id。
+    """
+    return {"id": id, "when": when, "fact": fact, "reason": reason}
 
 
 def product(

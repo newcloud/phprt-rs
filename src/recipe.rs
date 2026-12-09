@@ -806,6 +806,44 @@ pub enum TargetValue {
 /// 规范化后的 target 选择：target 名/配置名按 BTreeMap 排序，列表保留元素顺序。
 pub type TargetSelection = BTreeMap<String, BTreeMap<String, TargetValue>>;
 
+/// 组件声明的一条约束：`when` 成立时，`fact` 描述的组合不允许出现。
+///
+/// 只做校验：命中就报错，不改请求、不换变体、不进构建身份。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintDecl {
+    /// 规则标识；进报错首行和 plan，测试按它断言。
+    pub id: String,
+    /// 规则何时生效。
+    #[serde(default)]
+    pub when: ConstraintWhen,
+    /// 不允许成立的事实。
+    #[serde(default)]
+    pub fact: ConstraintFact,
+    /// 可选原因；只解释，不覆盖报错的首行、上下文和出路。
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// 约束的生效条件：目前只支持组件以某个 mode 挂载。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintWhen {
+    pub mode: String,
+}
+
+/// 约束描述的事实：某个 link unit 对依赖链接方式的选择。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintFact {
+    /// 方向：目前只有 `parent`（父产品主 unit）。
+    pub unit: String,
+    /// 依赖槽名。
+    pub dep: String,
+    /// 链接方式：`shared` / `static`。
+    pub linkage: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
@@ -884,13 +922,12 @@ pub struct Target {
     /// 组件自己的环境变量；fold 时合并进产品节点。
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// 组件（按 mode）声明父产品不得以 static 变体构建这些依赖。
+    /// 组件声明对父产品的链接约束；只有 component 可以写。
     ///
-    /// key 必须是该组件的 `modes` 之一，value 是产品依赖槽名。用于 dynamic
-    /// 模块从主程序解析符号的场景：主程序把它静态编进去时，模块需要的符号
-    /// 可能没被链接器抽入。
+    /// `when` 成立（组件按该 mode 挂载）且 `fact` 成立（父产品主 unit 以
+    /// `fact.linkage` 构建 `fact.dep`）时报错，不改写请求、不自动换变体。
     #[serde(default)]
-    pub parent_forbid_static: BTreeMap<String, Vec<String>>,
+    pub constraints: Vec<ConstraintDecl>,
     /// 依赖集成：依赖名 -> 选中该依赖时额外加给组件的 configure 参数。
     /// 出现即表示允许 dep:NAME；key 必须在 needs 或某个 feature 的 needs 里。
     #[serde(default)]
@@ -1114,21 +1151,55 @@ impl Target {
                         self.modes.join(", ")
                     );
                 }
-                for (mode, deps) in &self.parent_forbid_static {
-                    if !self.modes.iter().any(|m| m == mode) {
+                for rule in &self.constraints {
+                    if rule.id.is_empty() {
+                        bail!("{at}: component:{} 的 constraints 里有空 id", self.name);
+                    }
+                    if rule.when.mode.is_empty() {
                         bail!(
-                            "{at}: component:{} 的 parent_forbid_static 里的 mode {mode} 不在 modes 里（{}）",
+                            "{at}: component:{} 的约束 {} 缺少 when.mode",
                             self.name,
+                            rule.id
+                        );
+                    }
+                    if !self.modes.iter().any(|m| m == &rule.when.mode) {
+                        bail!(
+                            "{at}: component:{} 的约束 {} 里的 mode {} 不在 modes 里（{}）",
+                            self.name,
+                            rule.id,
+                            rule.when.mode,
                             self.modes.join(", ")
                         );
                     }
-                    for dep in deps {
-                        if dep.is_empty() {
-                            bail!(
-                                "{at}: component:{} 的 parent_forbid_static.{mode} 里有空名字",
-                                self.name
-                            );
-                        }
+                    if rule.fact.unit.is_empty() {
+                        bail!(
+                            "{at}: component:{} 的约束 {} 缺少 fact.unit（目前只支持 parent）",
+                            self.name,
+                            rule.id
+                        );
+                    }
+                    if rule.fact.unit != "parent" {
+                        bail!(
+                            "{at}: component:{} 的约束 {} 的 fact.unit={} 暂不支持，目前只支持 parent",
+                            self.name,
+                            rule.id,
+                            rule.fact.unit
+                        );
+                    }
+                    if rule.fact.dep.is_empty() {
+                        bail!(
+                            "{at}: component:{} 的约束 {} 的 fact.dep 不能为空",
+                            self.name,
+                            rule.id
+                        );
+                    }
+                    if !matches!(rule.fact.linkage.as_str(), "shared" | "static") {
+                        bail!(
+                            "{at}: component:{} 的约束 {} 的 fact.linkage={} 不合法，只能是 shared 或 static",
+                            self.name,
+                            rule.id,
+                            rule.fact.linkage
+                        );
                     }
                 }
                 if !self.bundled.is_empty()
@@ -1544,8 +1615,8 @@ impl Target {
         if !self.modes.is_empty() || !self.source.is_empty() || !self.product.is_empty() {
             bail!("{at}: {kind}:{} 不允许组件字段", self.name);
         }
-        if !self.parent_forbid_static.is_empty() {
-            bail!("{at}: {kind}:{} 不允许 parent_forbid_static", self.name);
+        if !self.constraints.is_empty() {
+            bail!("{at}: {kind}:{} 不允许 constraints", self.name);
         }
         if !self.configure_options.is_empty() {
             bail!(
@@ -2423,11 +2494,25 @@ impl Registry {
         }
     }
 
+    /// 产品的依赖槽：产品自己的 needs、deps 的 key、产品 feature 的 needs。
+    ///
+    /// 组件约束的 `fact.unit = "parent"` 只允许指向这里；「registry 里恰好有同名
+    /// dep」不算，只被别的组件带进来的依赖也不算。
+    pub fn product_dep_slots(&self, product: &Target) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = product.needs.iter().cloned().collect();
+        out.extend(product.deps.keys().cloned());
+        for feature in product.features.values() {
+            out.extend(feature.needs.iter().cloned());
+        }
+        out
+    }
+
     /// 只检查与依赖是否已绑定无关的声明结构。
     ///
     /// `needs` / `feature.needs` / `dep_configure` 指向的依赖是否已加载、已绑定，
     /// 由闭包解析（`src/plan.rs`）只对激活节点检查；未选中组件的声明不做运行时解析。
     fn validate_refs(&self) -> Result<()> {
+        let mut rule_ids: BTreeMap<String, String> = BTreeMap::new();
         for t in self.targets.values() {
             for tool in &t.tools {
                 if tool.name.is_empty() {
@@ -2474,6 +2559,25 @@ impl Registry {
                             t.id(),
                             product.name
                         );
+                    }
+                    let slots = self.product_dep_slots(product);
+                    for rule in &t.constraints {
+                        if let Some(prev) = rule_ids.insert(rule.id.clone(), t.name.clone()) {
+                            bail!(
+                                "component:{prev} 和 component:{} 的约束 id 重复：{}",
+                                t.name,
+                                rule.id
+                            );
+                        }
+                        if !slots.contains(&rule.fact.dep) {
+                            bail!(
+                                "{} 的约束 {} 指向 dep:{}，但它不在产品 {} 的依赖槽里",
+                                t.id(),
+                                rule.id,
+                                rule.fact.dep,
+                                product.name
+                            );
+                        }
                     }
                 }
                 Kind::Dep => {}

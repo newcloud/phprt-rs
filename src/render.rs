@@ -30,16 +30,25 @@ pub struct Sim {
     pub constraints: Vec<Constraint>,
 }
 
-/// 一条 `parent_forbid_static`：父产品只允许某组件（mode）点名的依赖用部分变体。
+/// 一条组件约束：父产品主 unit 对某个依赖的链接方式被限制。
 #[derive(Debug, Serialize)]
 pub struct Constraint {
+    /// 规则标识。
+    pub id: String,
     pub dep: String,
+    /// 方向：目前只有 `parent`。
+    pub unit: String,
+    /// 不允许的链接方式。
+    pub linkage: String,
     /// 允许的变体（dep 声明的变体去掉被禁止的）；目前一般只剩 `shared`。
     pub only: Vec<String>,
     /// 声明方组件。
     pub by: String,
     /// 声明生效的挂载方式。
     pub mode: String,
+    /// 可选原因；为空时不输出。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -217,20 +226,24 @@ pub fn build(
     };
     let requests = crate::build::variant_requests(reg, sel, features, order, main)?;
     // 只用于展示：变体本身已经在 requests 里体现。
-    let constraints: Vec<Constraint> = crate::variant::forbid_static(reg, sel, order)?
+    let constraints: Vec<Constraint> = crate::variant::active_conflicts(sel, order)
         .into_iter()
-        .map(|(dep, forbid)| {
+        .map(|rule| {
             let target = reg
-                .get(&format!("dep:{dep}"))
-                .ok_or_else(|| anyhow::anyhow!("依赖 {dep} 不在 registry 里"))?;
+                .get(&format!("dep:{}", rule.dep))
+                .ok_or_else(|| anyhow::anyhow!("依赖 {} 不在 registry 里", rule.dep))?;
             Ok(Constraint {
-                only: crate::variant::allowed_variants(target, &[crate::variant::Variant::Static])
+                id: rule.id,
+                dep: rule.dep,
+                unit: rule.unit,
+                linkage: rule.linkage.as_str().to_owned(),
+                only: crate::variant::allowed_variants(target, &[rule.linkage])
                     .iter()
                     .map(|item| item.as_str().to_owned())
                     .collect(),
-                dep,
-                by: forbid.by,
-                mode: forbid.mode,
+                by: rule.by,
+                mode: rule.mode,
+                reason: rule.reason,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1108,11 +1121,13 @@ pub fn to_text(sim: &Sim) -> String {
         out.push_str("\nconstraints\n");
         for item in &sim.constraints {
             out.push_str(&format!(
-                "  dep:{:<20} only {}  {}({})\n",
+                "  dep:{:<20} ({})  only {}  ← {}({})  [{}]\n",
                 item.dep,
+                crate::variant::unit_label(&item.unit),
                 item.only.join(" / "),
                 item.by,
-                item.mode
+                item.mode,
+                item.id
             ));
         }
     }
@@ -1477,7 +1492,7 @@ mod tests {
             ini: String::new(),
             ini_lines: vec![],
             env: Default::default(),
-            parent_forbid_static: Default::default(),
+            constraints: Default::default(),
             dep_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),

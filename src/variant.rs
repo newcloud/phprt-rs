@@ -146,63 +146,66 @@ pub fn unit_variant(
     Ok(main)
 }
 
-/// 一条「父产品不得以 static 构建这个 dep」的约束，记录声明方用于展示和报错。
+/// 本次选择里生效的一条约束，记录声明方、方向、事实和原因。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Forbid {
+pub struct Rule {
+    /// 规则标识。
+    pub id: String,
+    /// 被约束的依赖槽名。
+    pub dep: String,
+    /// 方向：目前只有 `parent`。
+    pub unit: String,
+    /// 不允许的链接方式。
+    pub linkage: Variant,
     /// 声明这条约束的组件名。
     pub by: String,
     /// 声明生效的挂载方式。
     pub mode: String,
+    /// 可选的用户可读原因；为空时由报错改用 `recipe`。
+    pub reason: String,
+    /// 声明这条约束的 recipe 文件路径；`reason` 为空时进报错。
+    pub recipe: String,
 }
 
-/// 收集本次选择里生效的禁止项：dep 名 -> 声明方。
+/// 约束方向的中文说明。
+pub fn unit_label(unit: &str) -> &str {
+    match unit {
+        "parent" => "父产品主 unit",
+        other => other,
+    }
+}
+
+/// 收集本次选择里生效的约束：组件的最终 mode 等于 `when.mode`。
 ///
-/// 只读 recipe 声明和本次选择，不看变体请求；同一条 dep 被多个组件声明时保留
-/// 第一个，效果相同。dep 必须已加载；有 shared 能力却没有 shared 变体的声明
-/// 直接报错，不能等到链接时才发现。
-pub fn forbid_static(
-    reg: &Registry,
-    sel: &Selection,
-    order: &[&Target],
-) -> Result<BTreeMap<String, Forbid>> {
-    let mut out: BTreeMap<String, Forbid> = BTreeMap::new();
+/// 只读声明和本次选择，不看变体请求；同一事实被多个组件声明时保留每一条，
+/// 按 `(dep, id)` 排序，报错时取第一条。字段形状和依赖槽已由 recipe 加载期与
+/// registry 组装期校验，这里不再解析 dep。
+pub fn active_conflicts(sel: &Selection, order: &[&Target]) -> Vec<Rule> {
+    let mut out = Vec::new();
     for target in order.iter().filter(|t| t.kind == Kind::Component) {
-        if target.parent_forbid_static.is_empty() {
+        if target.constraints.is_empty() {
             continue;
         }
         let mode = sel.mode_of(target);
-        let Some(names) = target.parent_forbid_static.get(&mode) else {
-            continue;
-        };
-        for name in names {
-            let id = format!("dep:{name}");
-            let Some(dep) = reg.get(&id) else {
-                match reg.dep_line_hint(name) {
-                    Some(hint) => bail!(
-                        "{} 的 parent_forbid_static.{mode} 里的 {name} 没有绑定版本线；{hint}",
-                        target.id()
-                    ),
-                    None => bail!(
-                        "{} 的 parent_forbid_static.{mode} 指向不存在的依赖 {id}",
-                        target.id()
-                    ),
-                }
-            };
-            let available = declared(dep);
-            if !available.contains(&Variant::Shared) {
-                let declared_text: Vec<&str> =
-                    available.iter().map(|variant| variant.as_str()).collect();
-                bail!(
-                    "dep:{name} 只有 {} 变体，但 {}（{mode}）不允许 static",
-                    declared_text.join(" / "),
-                    target.id()
-                );
+        for rule in &target.constraints {
+            if rule.when.mode != mode {
+                continue;
             }
-            out.entry(name.clone()).or_insert_with(|| Forbid {
+            let Some(linkage) = Variant::parse(&rule.fact.linkage) else {
+                continue;
+            };
+            out.push(Rule {
+                id: rule.id.clone(),
+                dep: rule.fact.dep.clone(),
+                unit: rule.fact.unit.clone(),
+                linkage,
                 by: target.name.clone(),
                 mode: mode.clone(),
+                reason: rule.reason.clone(),
+                recipe: target.recipe.clone(),
             });
         }
     }
-    Ok(out)
+    out.sort_by(|a, b| a.dep.cmp(&b.dep).then_with(|| a.id.cmp(&b.id)));
+    out
 }

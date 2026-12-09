@@ -254,11 +254,11 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - 本次 CLI 显式 `mode:shared` 或 recipe 只声明 shared 的组件是独立 link unit，
   恒为 shared；bundle / state 记住的默认 `mode:shared` 会被 `--static` 改成 static。
 - 每个 dep 的实际变体是所有 unit 依赖闭包请求的并集；变体沿依赖边传播。
-- 组件可以按 mode 声明 `parent_forbid_static`，禁止父产品以 static 变体构建点名的
-  dep（例如 nginx 的 dynamic 模块要从主程序解析 pcre2 符号）。这是声明，不是默认
-  行为：本次选择让该 dep 变成 static 时直接报错，不会自动换成 shared；默认的 shared
-  请求天然满足它。dep 没有 shared 变体时在加载阶段报错。编进产品本体的 mode
-  （如 nginx `static`）不声明这条。
+- 组件可以声明 `constraints`（`conflicts()`），禁止父产品主 unit 以某个链接方式
+  构建点名的 dep（例如 nginx 的 dynamic 模块要从主程序解析 pcre2 符号）。这是声明，
+  不是默认行为：本次选择命中时直接报错，不会自动换成别的变体；默认的 shared 请求
+  天然满足只禁止 static 的规则。编进产品本体的 mode（如 nginx `static`）不声明
+  这条。
 - 一个变体对应一个真实前缀 `opt/<包名>-<8 位 build_id>` 和一份 `build.json`；
   `build.json` 的 `variant` 参与 `build_id`。不再有 `static+shared`、`separate_builds`
   或静态链接视图。
@@ -653,11 +653,15 @@ TARGET = target
 - `needs` 是链接和运行时需要的依赖库；产品运行时只收集它的闭包和已启用 feature 的
   `needs`，不会收集 `tools` 指向的构建工具。
 - `env` 是组件自己的环境变量；fold 时合并进产品节点，standalone 时用于自己的构建节点。
-- `parent_forbid_static` 按 mode 声明“父产品不得以 static 变体构建这些依赖”：
-  key 必须是 `modes` 里的 mode，value 是产品依赖槽名；只有 component 能用。它不是
-  依赖边，也不改组件自己的构建参数；只有选中的 mode 生效。它是校验：请求里的变体
-  违反声明就报错，不改写请求；`plan` 的 `constraints` 段会显示声明项。用于产出
-  `.so`、从主程序解析符号的组件（nginx 的 pcre2）。
+- `constraints` 是组件对父产品的链接约束，元素由 `conflicts()` 构造：
+  `when` 是生效条件（目前只有 `{"mode": "<mode>"}`，必须是 `modes` 之一）；
+  `fact` 是不允许成立的事实（`unit` 目前只有 `"parent"`，`dep` 必须是产品依赖槽名，
+  `linkage` 是 `shared` / `static`）；`id` 必填且全仓唯一；`reason` 可选。只有
+  component 能用。它不是依赖边，也不改组件自己的构建参数；只有选中的 mode 生效。
+  它是校验：命中就报错，不改写请求；`plan` 的 `constraints` 段会显示声明项
+  （`id` / 方向 / 不允许的链接方式 / 剩余可用变体）。`reason` 为空时报错改为打印
+  声明这条规则的 recipe 与 id。用于产出 `.so`、从主程序解析符号的组件
+  （nginx 的 pcre2）。
 - `configure` 是正向参数：fold 时交给产品的 configure，standalone 时交给组件自己的
   （或 profile 步骤里的）configure。
 - 关闭参数不在组件 recipe 里，来自产品 recipe 的 `bundled_disable`。

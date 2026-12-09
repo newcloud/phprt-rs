@@ -56,10 +56,22 @@ static 时模块和本体是同一个链接单元，pcre2 可以静态链接（�
 手工安装。
 
 dynamic 模块只能从 nginx 本体的动态符号表解析外部符号，而模块的 `ngx.re` 直接调用
-pcre2 的 DFA 接口。所以 recipe 声明了 `parent_forbid_static = {"dynamic": ["pcre2"]}`：
-`--static` 让 pcre2 变成 static 时，`plan` / `install` 直接报错并提示改用
-`mode:static` 或去掉 `--static`，不会把 pcre2 悄悄换成 shared。默认安装（无
-`--static`）本来就链 shared pcre2，天然满足这条声明；`plan` 的 `constraints` 段会
+pcre2 的 DFA 接口。所以 recipe 声明了一条约束：
+
+```python
+constraints = [
+    conflicts(
+        id = "pcre2-dynamic-module",
+        when = {"mode": "dynamic"},
+        fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"},
+        reason = "…",
+    ),
+]
+```
+
+`--static` 让 pcre2 变成 static 时，`plan` / `install` 直接报错（`error[pcre2-dynamic-module]`）
+并提示改用 `mode:static` 或去掉 `--static`，不会把 pcre2 悄悄换成 shared。默认安装
+（无 `--static`）本来就链 shared pcre2，天然满足这条声明；`plan` 的 `constraints` 段会
 显示它。pcre2 静态编进 nginx 时，链接器不会抽入 nginx 没用到的
 `pcre2_dfa_match_8`，模块加载会报 `undefined symbol`。
 

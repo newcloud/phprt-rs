@@ -469,7 +469,13 @@ struct DownloadArgs {
 
 fn main() {
     if let Err(err) = run() {
-        eprintln!("error: {err:#}");
+        let text = format!("{err:#}");
+        // 带稳定句柄的错误已经自带 `error[id]` 前缀，不要再叠一层 `error:`。
+        if text.starts_with("error[") {
+            eprintln!("{text}");
+        } else {
+            eprintln!("error: {text}");
+        }
         std::process::exit(1);
     }
 }

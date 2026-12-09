@@ -7,6 +7,9 @@
 验证记录见
 [tests/ci/history/20261209-1459-nginx-forbid-static/](../../../tests/ci/history/20261209-1459-nginx-forbid-static/note.md)。
 
+> 2026-12-09 起由 [PARENT-CONSTRAINTS.md](PARENT-CONSTRAINTS.md) 的
+> `constraints = [conflicts(...)]` 取代；本文的 `parent_forbid_static` 只作历史。
+
 > 2026-12-09 起 nginx 的 `builtin` mode 改名为 `static`（`dynamic` 不变）；本文保留
 > 当时的名字。现行名字见 [manual/NGINX.md](../../manual/NGINX.md)。
 

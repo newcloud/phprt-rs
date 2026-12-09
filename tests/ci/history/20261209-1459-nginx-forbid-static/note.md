@@ -58,3 +58,7 @@ bash tests/ci/history/20261209-1459-nginx-forbid-static/test.sh
   时报 `0.10.29 required`，与这条约束无关。
 
 > 2026-12-09 起 nginx 的 `builtin` mode 改名为 `static`；本记录保留当时的名字。
+
+> 2026-12-09 起由 `conflicts()`（`constraints`）取代；现行行为见
+> [PARENT-CONSTRAINTS.md](../../../../docs/history/completed/PARENT-CONSTRAINTS.md)。
+> 本文的 `parent_forbid_static` 与 `mode:builtin` 只作历史，脚本不再重跑。

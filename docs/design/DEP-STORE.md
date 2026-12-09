@@ -213,9 +213,9 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 - 变体沿依赖图传播：shared `libzip` 的 zlib / bzip2 / xz 也请求 shared；static 主
   unit 的依赖闭包全部请求 static。
 - 只有两边都需要时才建两份；没有全局 `dep_build_type`，也没有 `static+shared`。
-- 组件按 mode 声明 `parent_forbid_static` 时，点名的 dep 不能以 static 构建（nginx 的
-  dynamic 模块要从主程序解析 pcre2 符号）。声明只做校验：本次选择让该 dep 变成
-  static 时，plan / install 在构建前报错，不自动换成 shared。
+- 组件声明 `constraints`（`conflicts()`）时，`when` 命中的 mode 下父产品主 unit
+  不能以被禁止的链接方式构建点名的 dep（nginx 的 dynamic 模块要从主程序解析 pcre2
+  符号）。声明只做校验：本次选择命中时，plan / install 在构建前报错，不自动换变体。
 - 依赖只声明一种变体时按声明构建（`libxcrypt` 只 static、`watcher` 只 shared），
   不被当成错误；两种都不声明表示不区分变体（纯数据包，如 `lua-resty-core`）：
   只建一份，`build.json` 的 `variant` 为空，不做库形态清理，也不加 `-fPIC`。
