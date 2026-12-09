@@ -74,12 +74,6 @@ PROFILE = product_profile(
     bundled_path = "ext/{name}",
     runtime = runtime(
         lib_dir = "lib/phprt",
-        rpath = {
-            "bin/*": "$ORIGIN/../lib/phprt",
-            "sbin/*": "$ORIGIN/../lib/phprt",
-            "lib/*.so": "$ORIGIN/phprt",
-            "lib/php/extensions/*/*.so": "$ORIGIN/../../../phprt",
-        },
     ),
     register = {"shared": "php-ini"},
     backup = backup(
@@ -165,7 +159,13 @@ TARGET = product(
 
 系列里的 `env` 会覆盖 profile 的 `env`，所以可以在共享 `CC` / `CXX` 的基础上
 只加该系列需要的变量。`runtime.lib_dir` 同时作为构建时 `LD_LIBRARY_PATH` 的首项
-和运行时收库目录。
+和 `product-local` 的运行时收库目录；指向 `lib_dir` 的 `$ORIGIN` rpath 由布局
+自动生成，recipe 只写产品自己的额外路径。
+
+`runtime.self_managed` 声明由产品自己装进产品树目录的依赖槽（如 GreatSQL 的
+`lib/private` 里的 OpenSSL）：`product-local` 不复制到 `lib_dir`，`shared-opt`
+不写它的 opt rpath；编译期 `needs` / `-L` 照常。名单必须显式写，phprt 不检测
+产品把库装到了哪。
 
 `env` 里的 `{tool:NAME}` 只在当前构建节点的 `tools` 含该工具、且这个工具解析到
 built 版本时展开成 `.phprt/build/tools/<name>-<version>`；宿主提供的工具跳过这个 env 项，
@@ -510,10 +510,6 @@ PROFILE = product_profile(
     defaults = {"bundled": "static", "external": "dynamic"},
     runtime = runtime(
         lib_dir = "lib/phprt",
-        rpath = {
-            "sbin/nginx": "$ORIGIN/../lib/phprt",
-            "modules/*.so": "$ORIGIN/../lib/phprt",
-        },
     ),
     verify = ["{tree}/sbin/nginx", "-V"],
     entry = "",

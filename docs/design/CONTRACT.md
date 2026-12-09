@@ -888,8 +888,9 @@ TARGETS = {
 | `modes` | 挂载方式 → `mode(strategy, steps, artifacts, configure)` |
 | `defaults` | 组件来源（bundled / external）→ 默认挂载方式 |
 | `bundled_path` | bundled 组件的默认源码相对路径，支持 `{name}` |
-| `runtime.lib_dir` | 依赖库统一运行目录，相对安装树；同时作为构建时 `LD_LIBRARY_PATH` 的首项；空表示不整理 |
-| `runtime.rpath` | 安装树内相对 glob → rpath |
+| `runtime.lib_dir` | `product-local` 的依赖库统一运行目录，相对安装树；同时作为构建时 `LD_LIBRARY_PATH` 的首项；空表示不收集依赖库 |
+| `runtime.rpath` | 产品自己的额外 rpath：安装树内相对 glob → rpath；指向 `lib_dir` 的条目由布局自动生成，不再写在这里 |
+| `runtime.self_managed` | 由产品自己装进产品树目录、不由 phprt 复制或写 rpath 的依赖槽名单；必须显式声明 |
 | `register` | 挂载方式 → 登记动作名；要和 `post_install` 里 `write_component_ini` 的 `register` 一致 |
 | `backup` | 组件登记文件的备份规则 `backup(relative_dir, name)`；`relative_dir` 相对工具目录（默认 `.phprt`，构建后的安装树所在），`name` 支持 `{timestamp}` / `{component}` / `{mode}` 且必须含 `{component}`；不写就不备份 |
 | `post_install` | 安装后动作列表：`ensure_dir` / `write_file` / `copy_ca_bundle` / `write_component_ini` |
@@ -919,7 +920,7 @@ TARGETS = {
 | `configure_options`（product） | `product(configure_options=...)` / 产品 feature 的同名字段 | 单值选项按选项名合并值，每个选项只生成一条参数 | 产品 `configure` 之后、组件和 target 参数之前 | 值里的占位符展开，多个值用空格连成一个参数 | 展开后的参数进签名 |
 | `steps`（profile mode） | `mode(steps=[...])` | standalone 组件的构建步骤模板 | prepare 之后，按声明顺序 | `{name}` / `{product}` / `{flags}` / `{build}` / `{prefix}` 先替换，再展开占位符 | 替换后的命令进签名 |
 | `make` | 各 target 的 `make` | 编译 / 安装 | configure 之后 | 占位符展开 | 展开后的命令进签名 |
-| `runtime` | `runtime(lib_dir, rpath)` | 运行时收库和 rpath | 全部构建完成之后 | 不适用 | `lib_dir` / `rpath` 变化会改变环境或 patchelf 输入，间接进签名 |
+| `runtime` | `runtime(lib_dir, rpath, self_managed)` | 运行时收库和 rpath | 全部构建完成之后 | 不适用 | `lib_dir` / `rpath` / `self_managed` 变化会改变环境、patchelf 输入或复制集合，间接进签名；`dependency_layout` 直接进 `inputs_digest` |
 | `post_install` | `product_profile(post_install=[...])` | 安装后整理：目录、文件、CA、组件 ini | 构建完成、收库之后，按声明顺序 | 固定原语，不执行任意 shell | 动作参数进 recipe 内容，间接进签名 |
 | `verify` / `verify_modules` | `product_profile(...)` | 安装后验证 | `post_install` 之后 | `{tree}` | 不进签名（只验证不重编） |
 | `entry` / `entry_template` | `product_profile(...)` | 项目入口 | 安装完成时 | `{series}` | 不进签名 |

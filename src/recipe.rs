@@ -100,6 +100,9 @@ pub struct Runtime {
     /// 安装树内的 rpath 规则：相对路径 glob -> rpath。
     #[serde(default)]
     pub rpath: BTreeMap<String, String>,
+    /// 由产品自己装进产品树目录、不由 phprt 复制或写 rpath 的依赖槽。
+    #[serde(default)]
+    pub self_managed: Vec<String>,
 }
 
 impl ProfileMode {
@@ -575,6 +578,7 @@ impl Profile {
             && self.bundled_path.is_empty()
             && self.runtime.lib_dir.is_empty()
             && self.runtime.rpath.is_empty()
+            && self.runtime.self_managed.is_empty()
             && self.register.is_empty()
             && self.backup.is_none()
             && self.tools.is_empty()

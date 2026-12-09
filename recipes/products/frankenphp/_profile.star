@@ -15,7 +15,7 @@ PROFILE = product_profile(
     runtime = runtime(
         lib_dir = "lib/phprt",
         rpath = {
-            "bin/*": "$ORIGIN/../lib/phprt:{input:php_path}/lib:{input:php_path}/lib/phprt",
+            "bin/*": "{input:php_path}/lib:{input:php_path}/lib/phprt",
         },
     ),
     verify = ["{tree}/bin/frankenphp", "version"],

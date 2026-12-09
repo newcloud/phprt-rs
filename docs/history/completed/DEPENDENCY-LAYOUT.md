@@ -1,6 +1,8 @@
 # 依赖布局：product-local 与 shared-opt
 
-状态：方案，未实现。
+状态：已完成（2026-12-10，本次工作区提交）。仅作历史；现行行为见
+[manual/USER.md §2.2](../../manual/USER.md#22-完整配置) 的 `dependency_layout` 和
+[design/PRODUCT.md](../../design/PRODUCT.md) 的 `runtime.self_managed`。
 
 本文件自成一体：定义运行时依赖布局（`dependency_layout` 配置和产品自管依赖声明）及其实现边界；不引用、不修改其他方案或文档。
 
@@ -66,10 +68,10 @@ rpath 都从同一份闭包生成，不再各写一套。
 - 直接依赖关系（用于审计）。
 
 产物文件：优先取 `BuildType.shared.artifacts`，从每个声明产物沿软链解析到真实
-文件，连同中间整条 `.so` 软链一起纳入；缺失，或只声明了 SONAME 软链而解析不到
-真实文件时，回退到该前缀 `lib` / `lib64` 下的 `.so*` 整目录。原因：现有 recipe
-的 `artifacts` 多是 SONAME 软链（如 `libssl.so.3`），真实文件是 `libssl.so.3.0.x`，
-只复制软链会漏掉目标文件。
+文件，连同中间整条 `.so` 软链一起纳入；再补同目录里指向这些真实文件的 SONAME /
+开发别名软链（例如 `libpcre2-8.so.0`、`libz.so.1` 可能不在声明产物里，也不是声明
+软链的目标链，但 `DT_NEEDED` 用的正是它们）。缺失，或只声明了 SONAME 软链而解析
+不到真实文件时，回退到该前缀 `lib` / `lib64` 下的 `.so*` 整目录。
 
 计算规则：
 
@@ -202,19 +204,19 @@ dependency_layout = "product-local"
 - 对每个入口产物，在链接阶段追加：
 
   ```text
-  -Wl,--disable-new-dtags,-rpath,<extra1>:<extra2>:<dep1>/lib:<dep2>/lib:...
+  -Wl,--disable-new-dtags,-rpath,<dep1>/lib:<dep2>/lib:...
   ```
 
-  - `extra*` 是产品 profile 自己的额外 rpath，排在前面，保持产品自带库优先；
   - `dep*` 是该产物 `RuntimeClosure` 里的 opt 前缀，按稳定顺序排列；
-  - `self_managed` 依赖不进 `dep*`，只靠 `extra*` 里的产品私有目录（如
+  - `self_managed` 依赖不进 `dep*`，只靠产品 profile 的额外 rpath（如
     `$ORIGIN/../lib/private`）覆盖；
   - 使用 `DT_RPATH`，让传递依赖走同一条搜索路径（前提见 §6.1）。
+- 产品 profile 的额外 rpath 仍按相对 glob 在安装期合并到最终 `DT_RPATH` 前面；
+  这样 `$ORIGIN` 相对路径能按产物自己的位置解析。
 - 库产物默认不写 rpath；由入口产物的 `DT_RPATH` 覆盖整条闭包（前提见 §6.1）。
-- `patchelf` 对 phprt 自己编译的产物不使用；预编译产物、Go 产物默认
-  `prebuilt-fallback`（构建期不注入，安装期补 rpath）。构建系统忽略链接参数的
-  入口产物（第 7.3 节审计发现 rpath 缺失时）同样降级为安装期补 rpath。
-  `prebuilt-fallback` 在 `plan` 中标记。
+- 构建系统忽略链接参数（如 nginx 的 `--with-ld-opt` 不透传环境 `LDFLAGS`）或
+  预编译 / Go 产物，在安装期用 `patchelf --force-rpath` 补齐 opt rpath，即
+  `prebuilt-fallback`。
 
 #### 示例：PHP 扩展 curl.so
 
@@ -300,15 +302,15 @@ rpath 标签。
 
 ### 6.4 链接参数注入位置
 
-- autoconf：追加到 `LDFLAGS`。
+- autoconf / script：追加到 `LDFLAGS`。
 - CMake：追加到 `CMAKE_EXE_LINKER_FLAGS`、`CMAKE_SHARED_LINKER_FLAGS`、
-  `CMAKE_MODULE_LINKER_FLAGS`。
-- script / 自写 Makefile：追加到 `LDFLAGS`；如果构建系统忽略，审计失败，
-  由用户改用 `product-local` 或修 recipe。
+  `CMAKE_MODULE_LINKER_FLAGS`（已有值保留，追加在后面）。
+- 不读环境 `LDFLAGS` 的构建系统（如 nginx 的 `--with-ld-opt`）：安装期
+  `prebuilt-fallback` 补 rpath；审计会验证补完后的最终 ELF。
 - 注入覆盖三条链路：产品主二进制、standalone 组件产物（PHP 扩展经 phpize +
-  `build_env` 注入的 LDFLAGS 链接）、nginx 动态模块（走产品 ldflags）。三条链路的
-  链接步骤不同，实施时分别确认各自能拿到 rpath 参数。
-- 只对入口产物注入；静态库、脚本、数据文件不注入。
+  `build_env` 注入的 LDFLAGS 链接）、nginx 动态模块。三条链路的链接步骤不同，
+  分别确认各自能拿到 rpath 参数。
+- 只对入口产物所在节点注入；静态库、脚本、数据文件不走链接步骤。
 - dep 节点共用 `build_env`，但作为库产物**不注入** rpath（第 5.2 节）。
 
 ### 6.5 链接期的 `-rpath-link`（实测已确认）
@@ -348,10 +350,12 @@ rpath 标签。
 
 | 情况 | 含义 | 处理 |
 | --- | --- | --- |
-| 实际 `DT_NEEDED` 有、声明闭包没有 | recipe 漏写 `needs`（隐藏传递依赖） | 复制它保运行时，**警告** recipe 漏声明 |
-| 声明了 shared、实际没链 | 被静态链进去 / need 没用到 | 不复制，**警告**声明多余 |
-| 声明 static、实际链了 shared | variant 判断和链接结果相反 | **报错** |
-| `DT_NEEDED` 的 SONAME 映射不到任何 dep | 依赖图有缺口 | **报错** |
+| 实际 `DT_NEEDED` 有、声明闭包没有，且该 SONAME 由某个 dep 提供 | recipe 漏写 `needs`（隐藏传递依赖） | 不复制（复制按声明图），**警告** recipe 漏声明 |
+| 声明了 shared、产品树里所有 ELF 都没链 | 被静态链进去 / need 没用到 | 不复制，**警告**声明多余 |
+| `DT_NEEDED` 的 SONAME 不属于任何 dep | 系统库 | 不参与对照，不报错 |
+
+反向对照扫产品树的 `bin` / `sbin` / `modules` / `lib`，避免 `bin/mysql` 这类未声明
+产物被误判成“声明多余”。
 
 **B. 解析验证（用第 6 节的实测规则）**
 
@@ -396,31 +400,38 @@ rpath 标签。
 
 ### 8.2 plan 输出
 
-`phprt plan` 增加：
+`phprt plan` 增加 `dependency_layout` 字段（文本输出在头部显示 `layout`）和
+`runtime` 段：
 
 ```text
-dependency_layout: shared-opt
+phprt plan
+  root    .
+  tree    .phprt/nginx-1.31.10
+  layout  shared-opt
 
 runtime
   product:nginx@1.31.10
-    mode: link-time
-    rpath: /.../opt/pcre2-.../lib:/.../opt/openssl-.../lib
-  component:lua-nginx-module
-    mode: link-time
-    rpath: /.../opt/luajit-.../lib
+    mode  link-time
+    rpath /abs/.phprt/opt/luajit-<build_id>/lib:...:/abs/.phprt/opt/zlib-ng-compat-<build_id>/lib
 ```
 
 `product-local` 显示：
 
 ```text
-dependency_layout: product-local
+phprt plan
+  root    .
+  tree    .phprt/nginx-1.31.10
+  layout  product-local
 
 runtime
   product:nginx@1.31.10
-    mode: install-time
-    copy: 4 shared libs -> {tree}/lib/phprt
-    rpath: $ORIGIN/../lib/phprt
+    mode  install-time
+    copy  4 shared libs -> {tree}/lib/phprt
+    rpath $ORIGIN/../lib/phprt
 ```
+
+`runtime.rpath` 里的 opt 前缀在预览时用 `<build_id>` 占位；真实构建用解析后的
+`build_id`。
 
 ## 9. 实施清单
 
@@ -430,12 +441,13 @@ runtime
 | `src/main.rs` | 读取布局，传给 build / plan / marker；切换时触发重建 |
 | `src/recipe.rs` | `Runtime` 新增 `self_managed: Vec<String>`；`RuntimeClosure` 按管理归属分类 |
 | `recipes/defs.star` | `runtime()` 新增 `self_managed = []` 参数 |
-| `src/build.rs` | 新增 `RuntimeClosure` / `RuntimeView`；替换 `runtime_deps()` 与 `deploy_libs()` 的闭包计算，减去 `self_managed`；注入链接期 rpath；审计 |
-| `src/flow/mod.rs` | 为 CMake / autoconf / script 提供 rpath 参数注入点 |
+| `src/build.rs` | `RuntimeDep` / `RuntimeClosure`；`deploy_libs()` 按声明图复制、减去 `self_managed`；链接期 rpath；双源对照和 ldd 审计 |
+| `src/elf.rs` | 用 goblin 读 `DT_NEEDED` / `DT_SONAME` / `DT_RPATH` / `DT_RUNPATH`，只服务诊断 |
+| `src/flow/mod.rs` | 不新增字段；rpath 注入在 `build.rs` 按 Flow 类型处理（CMake 走 linker flags，其余走 LDFLAGS） |
 | `src/render.rs` | `plan` 文本和 JSON 增加 `dependency_layout` 与 `runtime` 段 |
 | `src/marker.rs` | `inputs_digest` 纳入布局和 shared-opt 的 opt 根 |
-| `recipes/products/*/_profile.star` | 移除指向 `lib/phprt` 的布局生成 rpath，只保留产品额外路径；GreatSQL 声明 `self_managed = ["openssl"]` 并去掉 `lib/private/*.so*` 的 patch |
-| `tests/` | 新增依赖布局测试、链式依赖测试、配置校验测试、审计失败测试、self_managed 测试 |
+| `recipes/products/*/_profile.star` | 移除指向 `lib/phprt` 的布局生成 rpath，只保留产品额外路径；GreatSQL 声明 `self_managed = ["openssl"]`，保留 `lib/private/*.so*` 的通用 patch（会跳过 self_managed 提供的同名文件） |
+| `tests/` | 配置校验测试、glob / `$ORIGIN` 相对路径测试、`self_managed` 与 shared-opt 的部署分支测试 |
 
 不修改其他方案文档，不更新任何文档索引。
 
@@ -511,7 +523,7 @@ runtime
 - `self_managed` 必须声明、不靠检测；phprt 不 patch 产品私有目录里的库。
 - 布局进入构建身份；切换必须重建。
 
-## 13. 待定 / 待验证
+## 13. 调研结论与实测
 
 **已定（Spack 调研后）：**
 
@@ -522,17 +534,21 @@ runtime
   `shared-opt` 就是 Spack 模型，复制按 `needs` 上界，读 ELF 只用于第 7.3 节的
   双源对照诊断（这是 Spack 没有、能补它“声明写漏静默坏”这个洞的安全网）。
 
-**待定 / 待验证：**
+**落地时的选择：**
 
-- **ELF 读取的实现方式**：双源对照要读 `DT_NEEDED` / SONAME / `DT_RPATH` /
-  `DT_RUNPATH`，用现成 crate（goblin / object）还是手写解析未定。
-- **中间库带 `DT_RPATH`（非 `DT_RUNPATH`）**：本机实测只覆盖中间库带 `DT_RUNPATH`
-  截断父 RPATH（用例 3/4），中间库带 `DT_RPATH` 的等价行为未单独验证，暂按相同
-  处理、需补测。
-- **GreatSQL `self_managed` 前提**：`lib/private` 里 OpenSSL 的实际安装位置、SONAME、
-  自带 rpath 均未实测；删除 `lib/private` 相关 rpath 规则前必须先实测。
+- **ELF 读取用 goblin**（`src/elf.rs`）。只取 `libraries` / `soname` / `rpaths` /
+  `runpaths`，不自己处理 32/64 位、字节序和程序头映射。
+- **GreatSQL 的 `self_managed` 已实测**：现有安装树里
+  `lib/private/libssl.so.3` 与 `libcrypto.so.3` 是真实文件，`libssl.so.3` 自带
+  `RUNPATH=$ORIGIN`，`bin/mysqld` 的 `RPATH` 是
+  `$ORIGIN/../lib/private:$ORIGIN/../lib/phprt`。声明 `self_managed = ["openssl"]`
+  后 `lib/phprt` 不再出现 libssl / libcrypto，`ldd` 从 `lib/private` 解析，mysqld
+  正常启动。`lib/private` 里其它 bundled 库仍按 profile 的
+  `lib/private/*.so*` 规则重写，但会跳过 `self_managed` 依赖提供的同名文件。
+- **中间库带 `DT_RPATH`（非 `DT_RUNPATH`）**：未单独补测；按与 `DT_RUNPATH`
+  相同的截断规则处理。
 
-实测依据（本机 glibc，2026-12，脚本见 `tests/ci/history/`）：
+实测依据（本机 glibc，2026-12，脚本见 `tests/ci/history/20261209-rpath-transitivity/`）：
 
 1. 入口 `DT_RPATH` + 中间库无 rpath → 传递依赖解析成功；
 2. 入口 `DT_RUNPATH` → 直接依赖解析、传递依赖 not found；

@@ -52,7 +52,7 @@ make install PREFIX={dep:luajit} LUA_LIB_DIR={dep:luajit}/share/lua/5.1
 非目标：
 
 - 不改版本配对（已单独处理）；
-- 不把 LuaJIT 改成产品自管依赖（属于 [DEPENDENCY-LAYOUT.md](DEPENDENCY-LAYOUT.md) 的范围）；
+- 不把 LuaJIT 改成产品自管依赖（属于 [DEPENDENCY-LAYOUT.md](../history/completed/DEPENDENCY-LAYOUT.md) 的范围）；
 - 不消除 nginx 二进制里 luajit 编译期写入的 `opt` 路径字符串（见第 5 节）；
 - 不提供全局 `LUA_PATH` 注入或链接期改写。
 

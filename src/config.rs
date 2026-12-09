@@ -60,6 +60,9 @@ pub struct Config {
     /// 全局模式的备份目录；空表示 `~/phprtbackup`。
     #[serde(default)]
     pub global_backup_dir: String,
+    /// 运行时共享库布局：`product-local`（默认）或 `shared-opt`。
+    #[serde(default = "default_dependency_layout")]
+    pub dependency_layout: String,
     /// 编译并发数；不写时取 CPU 数 - 1，最少 1。命令行 `--parallel` 优先。
     #[serde(default)]
     pub parallel: Option<usize>,
@@ -189,6 +192,38 @@ fn default_gocache() -> String {
     "local".to_owned()
 }
 
+fn default_dependency_layout() -> String {
+    "product-local".to_owned()
+}
+
+/// 运行时共享库布局：只决定共享依赖从哪里找，不改 `--static` 语义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependencyLayout {
+    /// 共享依赖复制到产品树的 `lib/phprt`，用 `$ORIGIN` RPATH。
+    ProductLocal,
+    /// 不复制；编译期给入口 ELF 写指向 opt 前缀的绝对 RPATH。
+    SharedOpt,
+}
+
+impl DependencyLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ProductLocal => "product-local",
+            Self::SharedOpt => "shared-opt",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim() {
+            "product-local" => Ok(Self::ProductLocal),
+            "shared-opt" => Ok(Self::SharedOpt),
+            other => bail!(
+                "{FILE_NAME}: dependency_layout 只能是 product-local 或 shared-opt，实际是 {other}"
+            ),
+        }
+    }
+}
+
 /// 没配 `parallel` 时用 CPU 数 - 1，最少 1：留一个核给前台。
 pub fn default_parallel() -> usize {
     std::thread::available_parallelism()
@@ -219,6 +254,7 @@ impl Default for Config {
             global_build_dir: String::new(),
             global_opt_dir: String::new(),
             global_backup_dir: String::new(),
+            dependency_layout: default_dependency_layout(),
             parallel: None,
             catalog: CatalogConfig::default(),
         }
@@ -296,6 +332,7 @@ impl Config {
         self.goproxy()?;
         self.goruntime()?;
         self.gocache()?;
+        self.dependency_layout()?;
         self.local_internal_dir_name()?;
         self.local_build_dir_value()?;
         self.local_opt_dir_value()?;
@@ -317,6 +354,11 @@ impl Config {
         } else {
             Some(PathBuf::from(value))
         }
+    }
+
+    /// 运行时共享库布局；未知值在配置加载时已经报错。
+    pub fn dependency_layout(&self) -> Result<DependencyLayout> {
+        DependencyLayout::parse(&self.dependency_layout)
     }
 
     /// 本地模式的工具目录：空配置时是 `.phprt`；可绝对或相对（相对项目根）。
@@ -465,6 +507,32 @@ mod tests {
     fn parallel_accepts_explicit_value() {
         let config: Config = toml::from_str("parallel = 6\n").unwrap();
         assert_eq!(config.parallel().unwrap(), 6);
+    }
+
+    #[test]
+    fn dependency_layout_defaults_to_product_local() {
+        let config = Config::load(Path::new("/nonexistent/phprt.toml")).unwrap();
+        assert_eq!(
+            config.dependency_layout().unwrap(),
+            DependencyLayout::ProductLocal
+        );
+    }
+
+    #[test]
+    fn dependency_layout_accepts_shared_opt() {
+        let config: Config = toml::from_str("dependency_layout = \"shared-opt\"\n").unwrap();
+        assert_eq!(
+            config.dependency_layout().unwrap(),
+            DependencyLayout::SharedOpt
+        );
+    }
+
+    #[test]
+    fn dependency_layout_rejects_unknown_value() {
+        let config: Config = toml::from_str("dependency_layout = \"copy\"\n").unwrap();
+        let err = config.dependency_layout().unwrap_err().to_string();
+        assert!(err.contains("shared-opt"), "{err}");
+        assert!(err.contains("copy"), "{err}");
     }
 
     #[test]

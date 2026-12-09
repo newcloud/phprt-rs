@@ -191,6 +191,14 @@ global_backup_dir = ""
 # 编译并发数（make -j / cmake 并行度）；不写用 CPU 数 - 1，最少 1。--parallel 优先。
 # parallel = 8
 
+# 运行时共享库布局：product-local（默认）/ shared-opt。
+#   product-local：共享依赖复制到产品树的 lib/phprt，安装后写 $ORIGIN RPATH；
+#                  产品树自包含，opt 可删，整树可搬迁。
+#   shared-opt：   不复制；编译期给入口 ELF 写指向 opt 的绝对 RPATH。
+#                  产品树依赖 opt 存活，不能单独搬走。
+# 项目级选择，不提供同名 CLI 开关；phprt.local.toml 可覆盖；切换后必须重建。
+dependency_layout = "product-local"
+
 # 下载镜像，见本手册 §下载。
 enable_github_proxy_download = "enable"
 proxy_urls = ["https://gh-proxy.com/"]
@@ -216,6 +224,20 @@ default_answer = "y"
 ```
 
 并发数不进构建签名：改配置、加 `--parallel`、换一台核数不同的机器，都不会触发重编。
+
+`dependency_layout` 决定运行时共享库从哪里找，两种取值共用同一份声明闭包
+（`needs` + 已启用 feature 的 `needs`）：
+
+| 值 | 行为 |
+| --- | --- |
+| `product-local`（默认） | 共享依赖复制到 `{tree}/<产品 runtime.lib_dir>`（PHP / nginx / GreatSQL / FrankenPHP 是 `{tree}/lib/phprt`），入口产物写 `$ORIGIN` 相对 RPATH；产品树自包含，opt 可删 |
+| `shared-opt` | 不复制；入口产物链接时写指向 `opt/<包名>-<build_id>/lib` 的绝对 `DT_RPATH`；产品树依赖 opt 存活 |
+
+- 复制按声明图求上界，不按真实 `DT_NEEDED` 精确裁剪；读 ELF 只用于安装后的双源对照诊断。
+- 安装后会跑审计：清空 `LD_LIBRARY_PATH` 用 `ldd` 验证每个入口产物的非系统依赖都解析到预期目录；声明闭包和实际 `DT_NEEDED` 不一致时告警，解析失败或库落到系统目录时报错。
+- `dependency_layout` 和解析后的 opt 根都进构建身份：切换布局或改 shared-opt 的 opt 根会触发重建。
+- `shared-opt` + `--global` 要求 opt 目录是绝对路径（默认 `~/phprtopt` 满足）。
+- 产品把某个依赖自己装进产品树目录时，用产品 profile 的 `runtime.self_managed` 声明，phprt 不复制、也不写它的 opt rpath；见 [PRODUCT.md](../design/PRODUCT.md)。
 
 <a id="config-priority"></a>
 ### 2.3 优先级与对应关系
@@ -1249,19 +1271,21 @@ artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
 `plan` 的输出是 `Sim`：
 
 ```text
-Sim { root, tree, <段名>: {条目名: 配置}, toolchain, linker, tools, host_commands, order: [Node] }
+Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, linker, tools, host_commands, order: [Node], runtime: [RuntimeReport] }
 ```
 
 | 字段 | 说明 |
 | --- | --- |
 | `root` | `--root` 的展示值 |
 | `tree` | `.phprt/<产品>-<产品版本>` |
+| `dependency_layout` | `product-local` / `shared-opt`；文本输出在头部显示为 `layout` |
 | `sapi` / `modules`（按段名展开） | 本次段选择：条目名 → 配置名 → 值；没有这个段的产品不出现该字段 |
 | `toolchain` | 实际编译器档位；产品没有 `toolchain` 声明时为 `null` |
 | `linker` | 本次 Linker 的偏好链和解析结果，字段见下 |
 | `tools` | 本次用到的构建工具（host + built）以及解析失败项 |
 | `host_commands` | 宿主缺少的构建命令、安装命令，以及工具 recipe 写的一句话说明（`reasons`）；没有缺失项时为 `null` |
 | `order` | 拓扑序节点数组；需要构建的工具节点排在最前面 |
+| `runtime` | 入口节点的布局预览：`node` / `mode` / `rpath` / `copy`；`product-local` 的 `mode` 是 `install-time` 并给出复制目标，`shared-opt` 是 `link-time` 并给出绝对 opt rpath |
 
 `linker` 字段：
 
@@ -1314,7 +1338,7 @@ Sim { root, tree, <段名>: {条目名: 配置}, toolchain, linker, tools, host_
 | --- | --- |
 | 安装树 | `.phprt/<产品>-<产品版本>` |
 | 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
-| 依赖库 | `{tree}/<产品 profile 的 runtime.lib_dir>`；PHP / nginx 当前是 `{tree}/lib/phprt` |
+| 依赖库 | `product-local`：`{tree}/<产品 profile 的 runtime.lib_dir>`；`shared-opt`：不从 opt 复制，入口产物 rpath 指向 `<opt>/<包名>-<8 位 build_id>/lib` |
 | dep 前缀 | `<opt>/<包名>-<8 位 build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
 | 依赖记录 | `{tree}/.phprt-deps.json`（全局模式在 `<prefix>/.phprt-deps.json`）；记录本树链接的 dep `build_id`，只写不读，与 state 无关 |
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |

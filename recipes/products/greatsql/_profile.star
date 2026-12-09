@@ -19,6 +19,9 @@ PROFILE = product_profile(
     ],
     runtime = runtime(
         lib_dir = "lib/phprt",
+        # OpenSSL 由 MySQL 按 INSTALL_LAYOUT=STANDALONE 自己装进 lib/private，
+        # 入口 rpath 已覆盖；phprt 不再复制一份到 lib/phprt。
+        self_managed = ["openssl"],
         rpath = {
             "bin/*": "$ORIGIN/../lib/private:$ORIGIN/../lib/phprt",
             "lib/*.so*": "$ORIGIN/private:$ORIGIN/phprt",

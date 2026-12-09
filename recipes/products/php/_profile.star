@@ -43,12 +43,6 @@ PROFILE = product_profile(
     bundled_path = "ext/{name}",
     runtime = runtime(
         lib_dir = "lib/phprt",
-        rpath = {
-            "bin/*": "$ORIGIN/../lib/phprt",
-            "sbin/*": "$ORIGIN/../lib/phprt",
-            "lib/*.so": "$ORIGIN/phprt",
-            "lib/php/extensions/*/*.so": "$ORIGIN/../../../phprt",
-        },
     ),
     register = {"shared": "php-ini"},
     backup = backup(

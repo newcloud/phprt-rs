@@ -13,6 +13,8 @@ use crate::state::ProjectState;
 pub struct Sim {
     pub root: String,
     pub tree: String,
+    /// 运行时共享库布局。
+    pub dependency_layout: String,
     /// 本次各段选择：段名 -> 条目名 -> 配置。
     #[serde(flatten)]
     pub sections: BTreeMap<String, TargetSelection>,
@@ -28,6 +30,23 @@ pub struct Sim {
     /// 组件对父产品依赖变体的否定约束；没有时省略。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<Constraint>,
+    /// 本次运行时布局的落地预览：入口节点 -> rpath / 复制。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtime: Vec<RuntimeReport>,
+}
+
+/// 一个入口节点的运行时布局预览。
+#[derive(Debug, Serialize)]
+pub struct RuntimeReport {
+    /// 节点 id，如 `product:nginx@1.31.10`。
+    pub node: String,
+    /// `link-time` / `install-time` / `prebuilt-fallback`。
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rpath: String,
+    /// product-local 的复制目标；shared-opt 为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copy: String,
 }
 
 /// 一条组件约束：父产品主 unit 对某个依赖的链接方式被限制。
@@ -209,6 +228,7 @@ pub(crate) struct Ctx<'a> {
     pub(crate) inputs: BTreeMap<String, String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     reg: &Registry,
     order: &[&Target],
@@ -216,6 +236,7 @@ pub fn build(
     sel: &Selection,
     features: &BTreeMap<String, Vec<String>>,
     static_link: bool,
+    layout: crate::config::DependencyLayout,
     prepared: &crate::Prepared<'_>,
 ) -> Result<Sim> {
     let product = reg.product_any()?;
@@ -256,6 +277,18 @@ pub fn build(
     let tools_dir = layout::display_path(root_path, &layout::tools_dir(root_path));
     // 依赖条目的前缀带 build_id；预览拿不到最终哈希，用 `<build_id>` 占位。
     let opt_dir = layout::display_path(root_path, &layout::opt_dir(root_path));
+    // shared-opt 的 rpath 是绝对路径；预览按真实 opt 根显示，不缩成相对路径。
+    let opt_abs = layout::opt_dir(root_path).display().to_string();
+    let runtime_prefixes: BTreeMap<String, String> = order
+        .iter()
+        .filter(|t| t.kind == Kind::Dep)
+        .map(|t| {
+            (
+                t.name.clone(),
+                format!("{opt_abs}/{}-<build_id>", t.build_key()),
+            )
+        })
+        .collect();
     let dep_prefixes: BTreeMap<String, String> = order
         .iter()
         .filter(|t| t.kind == Kind::Dep)
@@ -710,9 +743,107 @@ pub fn build(
         None => None,
     };
 
+    // 运行时布局预览：只展示入口节点（产品 + standalone 组件）。
+    let self_managed: BTreeSet<String> = product
+        .profile
+        .runtime
+        .self_managed
+        .iter()
+        .cloned()
+        .collect();
+    let mut runtime: Vec<RuntimeReport> = Vec::new();
+    for t in order {
+        if !matches!(t.kind, Kind::Product | Kind::Component) {
+            continue;
+        }
+        if t.kind == Kind::Component {
+            let mode = sel.mode_of(t);
+            if reg.product_mode(t, &mode)?.strategy_kind()? != Strategy::Standalone {
+                continue;
+            }
+        }
+        let slots = crate::build::link_closure(reg, sel, features, t)?;
+        let mut dirs: Vec<String> = Vec::new();
+        for name in &slots {
+            if self_managed.contains(name) {
+                continue;
+            }
+            if crate::variant::resolve(&requests, name, Some(crate::variant::Variant::Shared))
+                != Some(Some(crate::variant::Variant::Shared))
+            {
+                continue;
+            }
+            if let Some(prefix) = runtime_prefixes.get(name) {
+                dirs.push(format!("{prefix}/lib"));
+            }
+        }
+        let mut artifacts: Vec<String> = t.artifacts.clone();
+        if t.kind == Kind::Product {
+            for name in &t.components {
+                let component = reg.component(name)?;
+                let mode = sel.mode_of(component);
+                let def = reg.product_mode(component, &mode)?;
+                if def.strategy_kind()? == Strategy::Fold {
+                    artifacts.extend(
+                        def.artifacts
+                            .iter()
+                            .map(|pattern| pattern.replace("{name}", &component.name)),
+                    );
+                }
+            }
+        } else if artifacts.is_empty() {
+            let mode = sel.mode_of(t);
+            artifacts = reg
+                .product_mode(t, &mode)?
+                .artifacts
+                .iter()
+                .map(|pattern| pattern.replace("{name}", &t.name))
+                .collect();
+        }
+        let lib_dir = &product.profile.runtime.lib_dir;
+        let report = match layout {
+            crate::config::DependencyLayout::ProductLocal => {
+                let rpath = artifacts
+                    .first()
+                    .filter(|_| !lib_dir.is_empty())
+                    .map(|artifact| origin_rpath(artifact, lib_dir))
+                    .unwrap_or_default();
+                let copy = if lib_dir.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} shared libs -> {{tree}}/{lib_dir}", dirs.len())
+                };
+                RuntimeReport {
+                    node: t.id(),
+                    mode: "install-time".to_owned(),
+                    rpath,
+                    copy,
+                }
+            }
+            crate::config::DependencyLayout::SharedOpt => {
+                let mut parts: Vec<String> = Vec::new();
+                let first = artifacts.first().cloned().unwrap_or_default();
+                for (glob, value) in &product.profile.runtime.rpath {
+                    if first.is_empty() || glob_match_path(glob, &first) {
+                        parts.push(expand_inputs(value, product));
+                    }
+                }
+                parts.extend(dirs);
+                RuntimeReport {
+                    node: t.id(),
+                    mode: "link-time".to_owned(),
+                    rpath: dedupe_rpath_parts(parts),
+                    copy: String::new(),
+                }
+            }
+        };
+        runtime.push(report);
+    }
+
     Ok(Sim {
         root: root.to_owned(),
         tree,
+        dependency_layout: layout.as_str().to_owned(),
         sections: product.selected_sections.clone(),
         toolchain,
         linker: LinkerReport::from_resolved(&prepared.linker, prepared.probe.as_ref()),
@@ -720,7 +851,87 @@ pub fn build(
         host_commands: prepared.host.clone(),
         order: nodes,
         constraints,
+        runtime,
     })
+}
+
+/// 把 `{input:NAME}` 换成产品输入值；plan 里其他占位符由 flow 展开。
+fn expand_inputs(value: &str, product: &Target) -> String {
+    let mut out = value.to_owned();
+    while let Some(start) = out.find("{input:") {
+        let after = &out[start + 7..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        let name = &after[..end];
+        let Some(path) = product.inputs.get(name) else {
+            break;
+        };
+        let end_index = start + 7 + end + 1;
+        out.replace_range(start..end_index, path);
+    }
+    out
+}
+
+/// 相对路径 glob 匹配，按 `/` 分段。
+fn glob_match_path(pattern: &str, path: &str) -> bool {
+    let pattern: Vec<&str> = pattern.split('/').filter(|p| !p.is_empty()).collect();
+    let path: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    pattern.len() == path.len()
+        && pattern
+            .iter()
+            .zip(path.iter())
+            .all(|(pattern, name)| glob_name_match(pattern, name))
+}
+
+fn glob_name_match(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    if !name.starts_with(parts[0]) {
+        return false;
+    }
+    let mut rest = &name[parts[0].len()..];
+    let count = parts.len();
+    for (index, part) in parts[1..].iter().enumerate() {
+        let last = index + 2 == count;
+        if last {
+            return rest.ends_with(part);
+        }
+        if part.is_empty() {
+            continue;
+        }
+        match rest.find(part) {
+            Some(position) => rest = &rest[position + part.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// 入口产物所在目录到 `lib_dir` 的 `$ORIGIN` 相对路径。
+fn origin_rpath(artifact: &str, lib_dir: &str) -> String {
+    let parts: Vec<&str> = artifact.split('/').collect();
+    let dir = &parts[..parts.len().saturating_sub(1)];
+    let target: Vec<&str> = lib_dir.split('/').filter(|p| !p.is_empty()).collect();
+    let mut common = 0;
+    while common < dir.len() && common < target.len() && dir[common] == target[common] {
+        common += 1;
+    }
+    let mut out: Vec<&str> = vec![".."; dir.len() - common];
+    out.extend(&target[common..]);
+    format!("$ORIGIN/{}", out.join("/"))
+}
+
+fn dedupe_rpath_parts(parts: Vec<String>) -> String {
+    let mut seen = BTreeSet::new();
+    parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .filter(|part| seen.insert(part.clone()))
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 /// dep 的额外 configure 参数：启用 feature 的参数 + 未启用 feature 的 disable 参数。
@@ -1006,6 +1217,7 @@ pub fn to_text(sim: &Sim) -> String {
     out.push_str("phprt plan\n");
     out.push_str(&format!("  root    {}\n", sim.root));
     out.push_str(&format!("  tree    {}\n", sim.tree));
+    out.push_str(&format!("  layout  {}\n", sim.dependency_layout));
     out.push_str(&format!(
         "  sections {}\n",
         if sim.sections.is_empty() {
@@ -1074,6 +1286,21 @@ pub fn to_text(sim: &Sim) -> String {
     }
     if !report.platforms.is_empty() {
         out.push_str(&format!("  platforms {}\n", report.platforms.join(", ")));
+    }
+
+    out.push_str("\nruntime\n");
+    if sim.runtime.is_empty() {
+        out.push_str("  (none)\n");
+    }
+    for report in &sim.runtime {
+        out.push_str(&format!("  {}\n", report.node));
+        out.push_str(&format!("    mode  {}\n", report.mode));
+        if !report.copy.is_empty() {
+            out.push_str(&format!("    copy  {}\n", report.copy));
+        }
+        if !report.rpath.is_empty() {
+            out.push_str(&format!("    rpath {}\n", report.rpath));
+        }
     }
 
     out.push_str("\ntools\n");

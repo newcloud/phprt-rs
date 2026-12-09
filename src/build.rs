@@ -9,6 +9,8 @@ use phprt_build::{Cmd, Step};
 use phprt_ui::Mode;
 
 use crate::actions;
+use crate::config::DependencyLayout;
+use crate::elf;
 use crate::layout;
 use crate::marker;
 use crate::recipe::{Kind, Registry, Selection, Strategy, Target};
@@ -42,6 +44,8 @@ pub struct Options<'a> {
     /// 主 link unit 是否静态：`--static` 或 state 记住的静态意向。
     /// `mode:shared` 组件不受它影响，始终使用 shared 依赖。
     pub static_link: bool,
+    /// 运行时共享库布局；决定复制还是写 opt rpath。
+    pub dependency_layout: DependencyLayout,
 }
 
 /// `build::plan` 和 `build::run` 共用的路径口径。
@@ -311,6 +315,15 @@ pub fn run(
 
     let mut steps = Vec::new();
     let mut component_artifacts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // 运行时布局要用的信息：产品自管的依赖槽，以及每个入口节点的产物模式和闭包。
+    let self_managed: BTreeSet<String> = product
+        .profile
+        .runtime
+        .self_managed
+        .iter()
+        .cloned()
+        .collect();
+    let mut entry_specs: Vec<EntrySpec> = Vec::new();
     for target in &nodes {
         let node_variant: DepVariant = match target.kind {
             Kind::Dep => target.variant,
@@ -444,15 +457,16 @@ pub fn run(
         };
         // 每个节点只链接自己变体的前缀：static 主 unit 用 .a，shared 组件用 .so。
         // 不区分变体的 dep 没有自己的变体，按主 unit 的前缀解析。
-        let link_prefixes: Vec<PathBuf> = deps
-            .iter()
-            .filter_map(|name| {
-                let actual = variant::resolve(requests, name, Some(preferred))?;
-                dep_builds
-                    .get(&(name.clone(), actual))
-                    .map(|entry| entry.prefix.clone())
-            })
-            .collect();
+        let mut linked: Vec<(String, Option<Variant>, PathBuf)> = Vec::new();
+        for name in &deps {
+            let Some(actual) = variant::resolve(requests, name, Some(preferred)) else {
+                continue;
+            };
+            if let Some(entry) = dep_builds.get(&(name.clone(), actual)) {
+                linked.push((name.clone(), actual, entry.prefix.clone()));
+            }
+        }
+        let link_prefixes: Vec<PathBuf> = linked.iter().map(|(_, _, p)| p.clone()).collect();
         let tool_prefixes: Vec<PathBuf> = opts.tools.prefixes(&target.id());
 
         let mut env = if target.kind == Kind::Tool {
@@ -561,6 +575,23 @@ pub fn run(
         {
             crate::linker::append_env(&mut env, usage)?;
         }
+        // shared-opt：入口产物链接时写 DT_RPATH，指向自己的共享闭包 opt 前缀。
+        // 产品自管（self_managed）的依赖不进 rpath，编译期 -L 照常。
+        let runtime_rpath_dirs: Vec<String> = linked
+            .iter()
+            .filter(|(name, actual, _)| {
+                *actual == Some(Variant::Shared) && !self_managed.contains(name)
+            })
+            .map(|(_, _, prefix)| prefix.join("lib").display().to_string())
+            .collect();
+        let rpath_flags = rpath_link_flags(&runtime_rpath_dirs);
+        let inject_rpath = opts.dependency_layout == DependencyLayout::SharedOpt
+            && matches!(target.kind, Kind::Product | Kind::Component)
+            && node_variant == Some(Variant::Shared)
+            && !runtime_rpath_dirs.is_empty();
+        if inject_rpath {
+            append_env(&mut env, "LDFLAGS", &rpath_flags);
+        }
 
         let (mut commands, clean, artifacts) = match target.kind {
             Kind::Product => {
@@ -572,6 +603,11 @@ pub fn run(
                 let mut plan = crate::flow::explain(flow, &extra, &node_ctx, reg)?;
                 if let Some(usage) = &linker_usage {
                     crate::linker::apply_to_plan(usage, &mut plan)?;
+                }
+                // CMake 不读环境 LDFLAGS，要单独追加到三个 linker flags 变量。
+                // 其他 Flow 走 LDFLAGS；构建系统忽略链接参数时由安装期 fallback 补。
+                if inject_rpath && matches!(target.build, Some(crate::flow::BuildFlow::Cmake(_))) {
+                    append_cmake_linker_flags(&mut plan, &rpath_flags)?;
                 }
                 plan.dedupe_configure_args();
                 let (flowed, clean) = flow_commands(plan);
@@ -626,6 +662,15 @@ pub fn run(
             }
             _ => unreachable!("dep 和 tool 在前面已经处理并 continue"),
         };
+
+        // 入口产物：产品主二进制、libphp.so、standalone 组件 .so。运行时布局按它们
+        // 逐个写 rpath；fold 组件的产物已经并进产品 artifacts，不单独记。
+        if matches!(target.kind, Kind::Product | Kind::Component) {
+            entry_specs.push(EntrySpec {
+                patterns: artifacts.clone(),
+                rpath_dirs: runtime_rpath_dirs.clone(),
+            });
+        }
 
         let artifacts: Vec<PathBuf> = artifacts.into_iter().map(|rel| prefix.join(rel)).collect();
 
@@ -764,6 +809,9 @@ pub fn run(
         &tree,
         &dep_builds,
         patchelf.as_deref(),
+        opts.dependency_layout,
+        &self_managed,
+        &entry_specs,
     )?;
     actions::run(
         reg,
@@ -790,6 +838,8 @@ pub fn run(
             opts.goruntime,
             opts.gocache,
             opts.linker,
+            opts.dependency_layout,
+            &opt_dir,
         ),
         scheme_cmd: opts.scheme.command.clone(),
         toolchain: opts
@@ -1933,7 +1983,7 @@ fn work_dir(
     }
 }
 
-fn link_closure(
+pub(crate) fn link_closure(
     reg: &Registry,
     sel: &Selection,
     features: &BTreeMap<String, Vec<String>>,
@@ -2422,6 +2472,14 @@ fn expand_tool(
     Ok(Some(value))
 }
 
+/// 一个入口节点的产物模式（相对安装树，可含 `*`）和它自己的共享闭包 opt 目录。
+#[derive(Debug, Clone, Default)]
+struct EntrySpec {
+    patterns: Vec<String>,
+    /// shared-opt 的链接期 rpath 目录；产品自管的依赖已经排除。
+    rpath_dirs: Vec<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn deploy_libs(
     reg: &Registry,
@@ -2433,21 +2491,24 @@ fn deploy_libs(
     tree: &Path,
     deps: &BTreeMap<DepKey, DepEntry>,
     patchelf: Option<&Path>,
+    layout: DependencyLayout,
+    self_managed: &BTreeSet<String>,
+    entries: &[EntrySpec],
 ) -> Result<()> {
     let lib_dir = &product.profile.runtime.lib_dir;
-    if lib_dir.is_empty() {
-        return Ok(());
-    }
-    let flat = tree.join(lib_dir);
-    if flat.is_dir() {
-        fs::remove_dir_all(&flat).with_context(|| format!("清不了 {}", flat.display()))?;
-    }
-    fs::create_dir_all(&flat).with_context(|| format!("建不了 {}", flat.display()))?;
+    let flat = if lib_dir.is_empty() {
+        None
+    } else {
+        Some(tree.join(lib_dir))
+    };
 
+    // 共享闭包：产品 + standalone 组件，只收 shared 变体，排除产品自管的依赖。
     let runtime = runtime_deps(reg, sel, features, order)?;
-    let mut seen: BTreeMap<String, String> = BTreeMap::new();
-    for name in runtime.iter() {
-        // 只部署 shared 变体：static 变体没有运行时 .so，不区分变体的 dep 也没有。
+    let mut runtime_deps: Vec<RuntimeDep> = Vec::new();
+    for name in &runtime {
+        if self_managed.contains(name) {
+            continue;
+        }
         let Some(actual) = variant::resolve(requests, name, Some(Variant::Shared)) else {
             continue;
         };
@@ -2460,7 +2521,608 @@ fn deploy_libs(
         let target = reg
             .get(&format!("dep:{name}"))
             .ok_or_else(|| anyhow::anyhow!("运行时依赖 {name} 不在 registry 里"))?;
-        let prefix = &entry.prefix;
+        let artifacts = target
+            .build
+            .as_ref()
+            .map(|flow| flow.artifacts_for("shared"))
+            .unwrap_or_default();
+        runtime_deps.push(RuntimeDep {
+            slot: name.clone(),
+            prefix: entry.prefix.clone(),
+            artifacts,
+        });
+    }
+
+    // 产品自管的依赖前缀：只用来识别产品私有目录里的同名文件，避免误 patch。
+    let mut self_managed_prefixes: Vec<(String, PathBuf)> = Vec::new();
+    for name in &runtime {
+        if !self_managed.contains(name) {
+            continue;
+        }
+        let actual = variant::resolve(requests, name, Some(Variant::Shared));
+        if let Some(entry) = actual.and_then(|actual| deps.get(&(name.clone(), actual))) {
+            self_managed_prefixes.push((name.clone(), entry.prefix.clone()));
+        }
+    }
+
+    match layout {
+        DependencyLayout::ProductLocal => {
+            if let Some(flat) = &flat {
+                if flat.is_dir() {
+                    fs::remove_dir_all(flat)
+                        .with_context(|| format!("清不了 {}", flat.display()))?;
+                }
+                fs::create_dir_all(flat).with_context(|| format!("建不了 {}", flat.display()))?;
+                let mut seen: BTreeMap<String, String> = BTreeMap::new();
+                for dep in &runtime_deps {
+                    for from in dep_files(dep)? {
+                        let name = from
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if name.is_empty() {
+                            continue;
+                        }
+                        if let Some(previous) = seen.insert(name.clone(), dep.slot.clone()) {
+                            bail!("运行时库重名: {name}（{previous} 和 {}）", dep.slot);
+                        }
+                        let to = flat.join(&name);
+                        let meta = fs::symlink_metadata(&from)?;
+                        if meta.file_type().is_symlink() {
+                            let link = fs::read_link(&from)?;
+                            std::os::unix::fs::symlink(link, &to)
+                                .with_context(|| format!("建不了软链 {}", to.display()))?;
+                        } else {
+                            fs::copy(&from, &to).with_context(|| {
+                                format!("复制不了 {} -> {}", from.display(), to.display())
+                            })?;
+                        }
+                    }
+                }
+                // 同目录的库互相解析：复制进来的真实文件写 `$ORIGIN`。
+                for entry in fs::read_dir(flat)? {
+                    let entry = entry?;
+                    let path = entry.path();
+                    if fs::symlink_metadata(&path)?.file_type().is_symlink() {
+                        continue;
+                    }
+                    patchelf_rpath(&path, "$ORIGIN", patchelf)?;
+                }
+            }
+        }
+        DependencyLayout::SharedOpt => {
+            // shared-opt 的语义是“依赖活着的 opt 存储”：清掉旧副本，避免两套库二义。
+            if let Some(flat) = &flat
+                && flat.is_dir()
+            {
+                fs::remove_dir_all(flat).with_context(|| format!("清不了 {}", flat.display()))?;
+            }
+        }
+    }
+
+    patch_artifacts(
+        product,
+        tree,
+        entries,
+        layout,
+        &self_managed_prefixes,
+        patchelf,
+    )?;
+    audit_runtime(
+        product,
+        order,
+        tree,
+        entries,
+        layout,
+        &runtime_deps,
+        deps,
+        self_managed,
+    )
+}
+
+#[derive(Debug, Clone)]
+struct RuntimeDep {
+    slot: String,
+    prefix: PathBuf,
+    /// `shared` 形态声明的产物（相对前缀）；空表示按目录回退。
+    artifacts: Vec<String>,
+}
+
+/// 一个依赖要复制的文件：优先声明产物，沿软链补齐真实文件；缺失时回退整目录扫描。
+///
+/// 真实文件旁边通常还有指向它的 SONAME 软链（如 `libpcre2-8.so.0`），它们不一定
+/// 出现在产物声明里，也不是声明软链的目标链；`DT_NEEDED` 用的可能正是它们，
+/// 所以要把同目录指回这些真实文件的软链一并纳入。
+fn dep_files(dep: &RuntimeDep) -> Result<Vec<PathBuf>> {
+    if !dep.artifacts.is_empty() {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut complete = true;
+        for pattern in &dep.artifacts {
+            let paths = glob_paths(&dep.prefix, pattern);
+            if paths.is_empty() {
+                complete = false;
+                break;
+            }
+            for path in paths {
+                collect_chain(&path, &mut out, &mut seen)?;
+            }
+        }
+        if complete && !out.is_empty() {
+            add_soname_aliases(dep, &mut out, &mut seen)?;
+            return Ok(out);
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for dir in [dep.prefix.join("lib"), dep.prefix.join("lib64")] {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            if !name.to_string_lossy().contains(".so") {
+                continue;
+            }
+            collect_chain(&entry.path(), &mut out, &mut seen)?;
+        }
+    }
+    Ok(out)
+}
+
+/// 把同目录里指向已收集真实文件的软链补进来（SONAME / dev 别名）。
+fn add_soname_aliases(
+    dep: &RuntimeDep,
+    out: &mut Vec<PathBuf>,
+    seen: &mut BTreeSet<PathBuf>,
+) -> Result<()> {
+    let reals: BTreeSet<PathBuf> = out
+        .iter()
+        .filter(|path| {
+            fs::symlink_metadata(path)
+                .map(|meta| !meta.file_type().is_symlink())
+                .unwrap_or(false)
+        })
+        .filter_map(|path| fs::canonicalize(path).ok())
+        .collect();
+    if reals.is_empty() {
+        return Ok(());
+    }
+    for dir in [dep.prefix.join("lib"), dep.prefix.join("lib64")] {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if fs::symlink_metadata(&path)?.file_type().is_symlink()
+                && let Ok(target) = fs::canonicalize(&path)
+                && reals.contains(&target)
+                && seen.insert(path.clone())
+            {
+                out.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 把一个库文件连同它的软链链一起收进来；真实文件是链尾。
+fn collect_chain(path: &Path, out: &mut Vec<PathBuf>, seen: &mut BTreeSet<PathBuf>) -> Result<()> {
+    if !seen.insert(path.to_path_buf()) {
+        return Ok(());
+    }
+    let meta = fs::symlink_metadata(path)?;
+    out.push(path.to_path_buf());
+    if meta.file_type().is_symlink() {
+        let link = fs::read_link(path)?;
+        let target = if link.is_absolute() {
+            link
+        } else {
+            path.parent().unwrap_or(Path::new("")).join(link)
+        };
+        if target.exists() {
+            collect_chain(&target, out, seen)?;
+        }
+    }
+    Ok(())
+}
+
+/// 写入口产物的 rpath：product-local 用 `$ORIGIN/<相对 lib_dir>`，shared-opt 保留
+/// 链接期 opt 路径；产品 profile 的额外路径始终排在前面。
+fn patch_artifacts(
+    product: &Target,
+    tree: &Path,
+    entries: &[EntrySpec],
+    layout: DependencyLayout,
+    self_managed_prefixes: &[(String, PathBuf)],
+    patchelf: Option<&Path>,
+) -> Result<()> {
+    let lib_dir = &product.profile.runtime.lib_dir;
+    let flat = if lib_dir.is_empty() {
+        None
+    } else {
+        Some(tree.join(lib_dir))
+    };
+    let self_managed_files = self_managed_files(self_managed_prefixes)?;
+    // 额外 rpath：profile 里的相对 glob -> 模板值。
+    let mut extras: Vec<(String, String)> = Vec::new();
+    for (pattern, value) in &product.profile.runtime.rpath {
+        extras.push((pattern.clone(), expand_input_placeholders(value, product)?));
+    }
+
+    let mut patched: BTreeSet<PathBuf> = BTreeSet::new();
+    for spec in entries {
+        for pattern in &spec.patterns {
+            for path in glob_paths(tree, pattern) {
+                if path.is_symlink() || !is_elf(&path) {
+                    continue;
+                }
+                let rel = relative_to(tree, &path);
+                let mut list: Vec<String> = extras
+                    .iter()
+                    .filter(|(glob, _)| glob_match_path(glob, &rel))
+                    .map(|(_, value)| value.clone())
+                    .collect();
+                let generated = match layout {
+                    DependencyLayout::ProductLocal => flat
+                        .as_ref()
+                        .and_then(|flat| path.parent().map(|dir| origin_to(dir, flat))),
+                    DependencyLayout::SharedOpt => None,
+                };
+                let base = match layout {
+                    DependencyLayout::ProductLocal => generated.into_iter().collect(),
+                    DependencyLayout::SharedOpt => {
+                        let info = elf::read(&path).unwrap_or_default();
+                        if !info.rpath.is_empty() {
+                            info.rpath
+                        } else if !info.runpath.is_empty() {
+                            info.runpath
+                        } else {
+                            spec.rpath_dirs.clone()
+                        }
+                    }
+                };
+                list.extend(base);
+                let value = dedupe_rpath(list);
+                if value.is_empty() {
+                    continue;
+                }
+                patchelf_rpath(&path, &value, patchelf)?;
+                patched.insert(path);
+            }
+        }
+    }
+
+    // profile 里还有不属于入口产物的路径（如产品的 lib/private）；只按 glob 自己的
+    // 值补，产品自管的库不碰。
+    for (pattern, value) in &extras {
+        for path in glob_paths(tree, pattern) {
+            if path.is_symlink() || !is_elf(&path) || patched.contains(&path) {
+                continue;
+            }
+            if self_managed_files.contains(&basename(&path)) {
+                continue;
+            }
+            let mut list = vec![value.clone()];
+            if layout == DependencyLayout::SharedOpt {
+                let info = elf::read(&path).unwrap_or_default();
+                if !info.rpath.is_empty() {
+                    list.extend(info.rpath);
+                } else if !info.runpath.is_empty() {
+                    list.extend(info.runpath);
+                }
+            }
+            let value = dedupe_rpath(list);
+            if value.is_empty() {
+                continue;
+            }
+            patchelf_rpath(&path, &value, patchelf)?;
+        }
+    }
+    Ok(())
+}
+
+/// 安装后的运行时审计：双源对照（声明闭包 vs 实际 `DT_NEEDED`）和加载验证。
+///
+/// 这是默认开启的开发期诊断，不是可选模式；读 ELF 只用于发现漂移，不驱动复制。
+#[allow(clippy::too_many_arguments)]
+fn audit_runtime(
+    product: &Target,
+    order: &[&Target],
+    tree: &Path,
+    entries: &[EntrySpec],
+    layout: DependencyLayout,
+    runtime_deps: &[RuntimeDep],
+    deps: &BTreeMap<DepKey, DepEntry>,
+    self_managed: &BTreeSet<String>,
+) -> Result<()> {
+    let mut artifacts: Vec<PathBuf> = Vec::new();
+    for spec in entries {
+        for pattern in &spec.patterns {
+            for path in glob_paths(tree, pattern) {
+                if !path.is_symlink() && elf::is_elf(&path) {
+                    artifacts.push(path);
+                }
+            }
+        }
+    }
+    if artifacts.is_empty() {
+        return Ok(());
+    }
+    // 没有共享闭包（纯静态）时没有可审计的运行时依赖。
+    if runtime_deps.is_empty() && product.profile.runtime.lib_dir.is_empty() {
+        return Ok(());
+    }
+
+    // SONAME -> (依赖槽, 前缀)：覆盖本次构建的所有 dep 条目。
+    let mut providers: BTreeMap<String, (String, PathBuf)> = BTreeMap::new();
+    for ((name, _variant), entry) in deps {
+        for dir in [entry.prefix.join("lib"), entry.prefix.join("lib64")] {
+            let Ok(items) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for item in items {
+                let item = item?;
+                let path = item.path();
+                if !path.to_string_lossy().contains(".so") || !elf::is_elf(&path) {
+                    continue;
+                }
+                let soname = elf::read(&path)
+                    .and_then(|info| info.soname)
+                    .unwrap_or_else(|| basename(&path));
+                providers
+                    .entry(soname)
+                    .or_insert_with(|| (name.clone(), entry.prefix.clone()));
+            }
+        }
+    }
+
+    let mut errors: Vec<String> = Vec::new();
+    let mut all_needed: BTreeSet<String> = BTreeSet::new();
+    for path in &artifacts {
+        let Some(info) = elf::read(path) else {
+            continue;
+        };
+        all_needed.extend(info.needed.iter().cloned());
+
+        // 共享闭包里的每个实际库都要有声明；不在声明闭包里却由某个 dep 提供，
+        // 说明 recipe 漏写了 needs。
+        let declared = spec_prefixes(entries, tree, path);
+        for needed in &info.needed {
+            let Some((slot, prefix)) = providers.get(needed) else {
+                continue; // 系统库，不参与对照
+            };
+            if self_managed.contains(slot) {
+                continue;
+            }
+            if declared.contains(&prefix.join("lib")) {
+                continue;
+            }
+            eprintln!(
+                "警告: {} 需要 {needed}（由 dep:{slot} 提供），但该节点的声明闭包没有它；\
+                 检查 recipe 的 needs",
+                display(tree, path)
+            );
+        }
+
+        if layout == DependencyLayout::SharedOpt
+            && info.rpath.is_empty()
+            && !runtime_deps.is_empty()
+        {
+            errors.push(format!(
+                "{} 没有 DT_RPATH；shared-opt 需要入口产物指向 opt 前缀",
+                display(tree, path)
+            ));
+        }
+    }
+
+    // 反向对照：声明了 shared，但入口产物和整棵树的 ELF 都没有链它。
+    // 只看声明的入口产物会把 bin/mysql 这类未声明产物误判成“多余”，所以扫一遍
+    // 产品树里的 bin / sbin / modules / lib。
+    let mut linked_sonames = all_needed.clone();
+    linked_sonames.extend(tree_needed(tree));
+    for dep in runtime_deps {
+        for file in dep_files(dep).unwrap_or_default() {
+            if let Some(info) = elf::read(&file) {
+                linked_sonames.extend(info.needed);
+            }
+        }
+    }
+    for dep in runtime_deps {
+        let mut provided: Vec<String> = Vec::new();
+        for dir in [dep.prefix.join("lib"), dep.prefix.join("lib64")] {
+            let Ok(items) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for item in items {
+                let item = item?;
+                let path = item.path();
+                if !path.to_string_lossy().contains(".so") || !elf::is_elf(&path) {
+                    continue;
+                }
+                provided.push(
+                    elf::read(&path)
+                        .and_then(|info| info.soname)
+                        .unwrap_or_else(|| basename(&path)),
+                );
+            }
+        }
+        if !provided.is_empty() && !provided.iter().any(|name| linked_sonames.contains(name)) {
+            eprintln!(
+                "警告: 声明了 dep:{} 为 shared，但入口产物和运行时库都没有链它；\
+                 recipe 的 needs 可能多余，或实际被静态链接",
+                dep.slot
+            );
+        }
+    }
+
+    // 加载验证：清空 LD_LIBRARY_PATH 后逐个入口产物跑 ldd，并核对 dep 提供的库
+    // 是否解析到预期目录（product-local 是 lib/phprt，shared-opt 是 dep 前缀）。
+    for path in &artifacts {
+        let Some(resolved) = ldd_resolution(path)? else {
+            continue;
+        };
+        for (name, target) in &resolved {
+            if target == "not found" {
+                errors.push(format!("{} 解析不到 {name}", display(tree, path)));
+            }
+        }
+        if layout == DependencyLayout::ProductLocal && product.profile.runtime.lib_dir.is_empty() {
+            continue;
+        }
+        let Some(info) = elf::read(path) else {
+            continue;
+        };
+        for needed in &info.needed {
+            let Some((slot, prefix)) = providers.get(needed) else {
+                continue;
+            };
+            if self_managed.contains(slot) {
+                continue;
+            }
+            let expected = match layout {
+                DependencyLayout::ProductLocal => tree.join(&product.profile.runtime.lib_dir),
+                DependencyLayout::SharedOpt => prefix.join("lib"),
+            };
+            if let Some(target) = resolved.get(needed)
+                && target != "not found"
+            {
+                // ldd 输出里 `$ORIGIN/../lib/...` 的写法不归一化，比较前统一真实路径。
+                let actual = fs::canonicalize(target).unwrap_or_else(|_| PathBuf::from(target));
+                let expected_canon = fs::canonicalize(&expected).unwrap_or(expected.clone());
+                if !actual.starts_with(&expected_canon) {
+                    errors.push(format!(
+                        "{} 的 {needed} 解析到 {target}，不在预期目录 {}（由 dep:{slot} 提供）",
+                        display(tree, path),
+                        expected.display()
+                    ));
+                }
+            }
+        }
+    }
+    if !errors.is_empty() {
+        let layout = layout.as_str();
+        bail!(
+            "运行时审计失败（dependency_layout = {layout}）：\n  {}",
+            errors.join("\n  ")
+        );
+    }
+    let _ = order;
+    Ok(())
+}
+
+/// 整棵产品树里 bin / sbin / modules / lib 下所有 ELF 的 DT_NEEDED。
+fn tree_needed(tree: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for dir in ["bin", "sbin", "modules", "lib"] {
+        walk_tree_needed(&tree.join(dir), &mut out, 0);
+    }
+    out
+}
+
+fn walk_tree_needed(dir: &Path, out: &mut BTreeSet<String>, depth: usize) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            walk_tree_needed(&path, out, depth + 1);
+        } else if meta.is_file()
+            && elf::is_elf(&path)
+            && let Some(info) = elf::read(&path)
+        {
+            out.extend(info.needed);
+        }
+    }
+}
+
+fn spec_prefixes(entries: &[EntrySpec], tree: &Path, path: &Path) -> BTreeSet<PathBuf> {
+    let rel = relative_to(tree, path);
+    let mut out = BTreeSet::new();
+    for spec in entries {
+        if spec
+            .patterns
+            .iter()
+            .any(|pattern| glob_match_path(pattern, &rel))
+        {
+            for dir in &spec.rpath_dirs {
+                out.insert(PathBuf::from(dir));
+            }
+        }
+    }
+    out
+}
+
+fn display(tree: &Path, path: &Path) -> String {
+    relative_to(tree, path)
+}
+
+/// 清空 `LD_LIBRARY_PATH` 跑 ldd；返回 None 表示没有 ldd 或不是动态可执行文件。
+/// 清空 `LD_LIBRARY_PATH` 跑 ldd，返回 SONAME -> 解析路径（`not found` 原样保留）。
+/// None 表示没有 ldd 或不是动态可执行文件。
+fn ldd_resolution(path: &Path) -> Result<Option<BTreeMap<String, String>>> {
+    let output = Command::new("ldd")
+        .arg(path)
+        .env("LD_LIBRARY_PATH", "")
+        .output();
+    let Ok(output) = output else {
+        return Ok(None);
+    };
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if text.contains("not a dynamic executable")
+        || text.contains("不是动态可执行文件")
+        || text.contains("not a dynamic object")
+    {
+        return Ok(None);
+    }
+    let mut resolved = BTreeMap::new();
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once("=>") else {
+            continue;
+        };
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let rest = rest.trim();
+        let target = match rest.find(" (0x") {
+            Some(index) => rest[..index].trim().to_owned(),
+            None => rest.to_owned(),
+        };
+        resolved.insert(name, target);
+    }
+    if !output.status.success() && resolved.is_empty() {
+        return Ok(Some(BTreeMap::from([(
+            "ldd".to_owned(),
+            format!("退出码 {}", output.status),
+        )])));
+    }
+    Ok(Some(resolved))
+}
+
+fn basename(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// 产品自管的依赖实际提供了哪些文件名（用来避免 patch 产品私有目录里的同名库）。
+fn self_managed_files(prefixes: &[(String, PathBuf)]) -> Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for (_, prefix) in prefixes {
         for dir in [prefix.join("lib"), prefix.join("lib64")] {
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
@@ -2468,46 +3130,106 @@ fn deploy_libs(
             for entry in entries {
                 let entry = entry?;
                 let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                if !name_str.contains(".so") {
-                    continue;
-                }
-                let name = name_str.into_owned();
-                if let Some(previous) = seen.insert(name.clone(), target.name.clone()) {
-                    bail!("运行时库重名: {name}（{} 和 {}）", previous, target.name);
-                }
-                let from = entry.path();
-                let to = flat.join(&name);
-                let meta = fs::symlink_metadata(&from)?;
-                if meta.file_type().is_symlink() {
-                    let link = fs::read_link(&from)?;
-                    std::os::unix::fs::symlink(link, &to)
-                        .with_context(|| format!("建不了软链 {}", to.display()))?;
-                } else {
-                    fs::copy(&from, &to).with_context(|| {
-                        format!("复制不了 {} -> {}", from.display(), to.display())
-                    })?;
+                if name.to_string_lossy().contains(".so") {
+                    out.insert(name.to_string_lossy().into_owned());
                 }
             }
         }
     }
+    Ok(out)
+}
 
-    for entry in fs::read_dir(&flat)? {
-        let entry = entry?;
-        let path = entry.path();
-        if fs::symlink_metadata(&path)?.file_type().is_symlink() {
-            continue;
-        }
-        patchelf_rpath(&path, "$ORIGIN", patchelf)?;
+fn dedupe_rpath(items: Vec<String>) -> String {
+    let mut seen = BTreeSet::new();
+    items
+        .into_iter()
+        .flat_map(|item| {
+            item.split(':')
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|item| seen.insert(item.clone()))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// 相对安装树的路径，统一用 `/`，用于和 profile 里的 glob 匹配。
+fn relative_to(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string_lossy().into_owned())
+}
+
+/// profile 里的 glob 是整条相对路径（可含 `*`），逐段匹配。
+fn glob_match_path(pattern: &str, path: &str) -> bool {
+    let pattern: Vec<&str> = pattern.split('/').filter(|p| !p.is_empty()).collect();
+    let path: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    pattern.len() == path.len()
+        && pattern
+            .iter()
+            .zip(path.iter())
+            .all(|(p, n)| glob_match(p, n))
+}
+
+/// 从 `dir` 到 `target` 的相对路径，写成 `$ORIGIN` 后面的部分。
+fn origin_to(dir: &Path, target: &Path) -> String {
+    let dir_parts: Vec<String> = dir
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let mut target_parts: Vec<String> = target
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let mut common = 0;
+    while common < dir_parts.len()
+        && common < target_parts.len()
+        && dir_parts[common] == target_parts[common]
+    {
+        common += 1;
     }
+    let mut out: Vec<String> = Vec::new();
+    for _ in common..dir_parts.len() {
+        out.push("..".to_owned());
+    }
+    out.extend(target_parts.drain(common..));
+    let rel = out.join("/");
+    if rel.is_empty() {
+        "$ORIGIN".to_owned()
+    } else {
+        format!("$ORIGIN/{rel}")
+    }
+}
 
-    for (pattern, rpath) in &product.profile.runtime.rpath {
-        let rpath = expand_input_placeholders(rpath, product)?;
-        for path in glob_paths(tree, pattern) {
-            if !is_elf(&path) {
-                continue;
+/// `-Wl,--disable-new-dtags,-rpath,<a>:<b>`；空列表返回空串。
+fn rpath_link_flags(dirs: &[String]) -> String {
+    if dirs.is_empty() {
+        return String::new();
+    }
+    format!("-Wl,--disable-new-dtags,-rpath,{}", dirs.join(":"))
+}
+
+/// 往 CMake 的三个 linker flags 变量追加参数；已有值保留。
+fn append_cmake_linker_flags(plan: &mut crate::flow::FlowPlan, flags: &str) -> Result<()> {
+    if flags.is_empty() {
+        return Ok(());
+    }
+    let Some(phprt_build::Cmd::Program { args, .. }) = &mut plan.configure else {
+        return Ok(());
+    };
+    for variable in [
+        "CMAKE_EXE_LINKER_FLAGS",
+        "CMAKE_SHARED_LINKER_FLAGS",
+        "CMAKE_MODULE_LINKER_FLAGS",
+    ] {
+        let key = format!("-D{variable}=");
+        match args.iter_mut().find(|arg| arg.starts_with(&key)) {
+            Some(arg) => {
+                arg.push(' ');
+                arg.push_str(flags);
             }
-            patchelf_rpath(&path, &rpath, patchelf)?;
+            None => args.push(format!("{key}{flags}")),
         }
     }
     Ok(())
@@ -2585,15 +3307,32 @@ fn walk_glob(dir: &Path, parts: &[&str], out: &mut Vec<PathBuf>) {
     walk_glob(&next, rest, out);
 }
 
+/// 支持多个 `*` 的简单通配：按 `*` 分段，依次在名字里找子串。
 fn glob_match(pattern: &str, name: &str) -> bool {
-    match pattern.split_once('*') {
-        Some((prefix, suffix)) => {
-            name.len() >= prefix.len() + suffix.len()
-                && name.starts_with(prefix)
-                && name.ends_with(suffix)
-        }
-        None => pattern == name,
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
     }
+    let first = parts[0];
+    if !name.starts_with(first) {
+        return false;
+    }
+    let mut rest = &name[first.len()..];
+    let count = parts.len();
+    for (index, part) in parts[1..].iter().enumerate() {
+        let last = index + 2 == count;
+        if last {
+            return rest.ends_with(part);
+        }
+        if part.is_empty() {
+            continue;
+        }
+        match rest.find(part) {
+            Some(position) => rest = &rest[position + part.len()..],
+            None => return false,
+        }
+    }
+    true
 }
 
 fn patchelf_rpath(path: &Path, rpath: &str, patchelf: Option<&Path>) -> Result<()> {
@@ -3388,6 +4127,9 @@ mod tests {
             &tree,
             &deps,
             Some(&built_patchelf),
+            DependencyLayout::ProductLocal,
+            &BTreeSet::new(),
+            &[],
         )
         .unwrap();
 
@@ -3414,6 +4156,43 @@ mod tests {
                 flat.join("libdemo.so.1.0").to_str().unwrap(),
             ]
         );
+
+        // 产品自管依赖从复制里排除，只留下空目录。
+        deploy_libs(
+            &reg,
+            &Selection::default(),
+            &BTreeMap::new(),
+            reg.get("product:php@8.5.12").unwrap(),
+            &order,
+            &requests,
+            &tree,
+            &deps,
+            Some(&built_patchelf),
+            DependencyLayout::ProductLocal,
+            &BTreeSet::from(["demo".to_owned()]),
+            &[],
+        )
+        .unwrap();
+        assert!(flat.is_dir());
+        assert!(!flat.join("libdemo.so.1.0").exists());
+
+        // shared-opt 不复制，并删掉旧的 lib/phprt。
+        deploy_libs(
+            &reg,
+            &Selection::default(),
+            &BTreeMap::new(),
+            reg.get("product:php@8.5.12").unwrap(),
+            &order,
+            &requests,
+            &tree,
+            &deps,
+            Some(&built_patchelf),
+            DependencyLayout::SharedOpt,
+            &BTreeSet::new(),
+            &[],
+        )
+        .unwrap();
+        assert!(!flat.exists());
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -3705,6 +4484,7 @@ mod tests {
             gocache: crate::config::GoCache::Local,
             goruntime: crate::config::GoRuntime::Auto,
             static_link: false,
+            dependency_layout: crate::config::DependencyLayout::ProductLocal,
         };
         let sel = Selection::default();
         let features = BTreeMap::new();
@@ -4361,5 +5141,43 @@ mod tests {
         .unwrap();
         assert!(requests["static-only"].contains_key(&Some(Variant::Static)));
         assert!(!requests["static-only"].contains_key(&Some(Variant::Shared)));
+    }
+
+    #[test]
+    fn glob_match_supports_multiple_wildcards() {
+        assert!(glob_match("*.so*", "libdemo.so.1.0"));
+        assert!(glob_match("lib*.so*", "libz.so.1.3.1.zlib-ng"));
+        assert!(!glob_match("*.so*", "libdemo.a"));
+        assert!(glob_match_path(
+            "lib/private/*.so*",
+            "lib/private/libssl.so.3"
+        ));
+    }
+
+    #[test]
+    fn origin_to_builds_origin_relative_path() {
+        assert_eq!(
+            origin_to(Path::new("/t/bin"), Path::new("/t/lib/phprt")),
+            "$ORIGIN/../lib/phprt"
+        );
+        assert_eq!(
+            origin_to(
+                Path::new("/t/lib/php/extensions/x"),
+                Path::new("/t/lib/phprt")
+            ),
+            "$ORIGIN/../../../phprt"
+        );
+        assert_eq!(
+            origin_to(Path::new("/t/lib"), Path::new("/t/lib")),
+            "$ORIGIN"
+        );
+    }
+
+    #[test]
+    fn dedupe_rpath_keeps_order_and_drops_duplicates() {
+        assert_eq!(
+            dedupe_rpath(vec!["$ORIGIN/a:$ORIGIN/b".into(), "$ORIGIN/a".into()]),
+            "$ORIGIN/a:$ORIGIN/b"
+        );
     }
 }

@@ -245,11 +245,17 @@ def mode(strategy, steps = [], artifacts = [], configure = []):
     }
 
 
-def runtime(lib_dir = "", rpath = {}):
-    """安装树的运行时整理：依赖库统一目录 + 相对路径 glob 的 rpath。"""
+def runtime(lib_dir = "", rpath = {}, self_managed = []):
+    """安装树的运行时整理：依赖库统一目录 + 相对路径 glob 的 rpath。
+
+    self_managed：由产品自己装进产品树目录（如 lib/private）、不由 phprt 复制或
+    写 rpath 的依赖槽名单。不管 product-local 还是 shared-opt 都从 phprt 的复制 /
+    rpath 里排除；编译期照常链接。必须显式声明，phprt 不自动检测。
+    """
     return {
         "lib_dir": lib_dir,
         "rpath": rpath,
+        "self_managed": self_managed,
     }
 
 

@@ -38,6 +38,7 @@
 | [引入 Toolchain 体系，第一阶段实现 Linker 配置](<引入 Toolchain 体系，第一阶段实现 Linker 配置.md>) | `recipes/toolchain.toml` 的能力表与 Flow 接入声明；bundle `[toolchain]` 偏好 + 有序回退，`--linker` 强制选择，`system` 不注入；`env` / `cmake_variable` / `cmake_flags` 三种 method；Linker 进构建身份和 plan 输出 |
 | [链接单元与依赖变体](<链接单元与依赖变体.md>) | 主 unit 由 `--static` 决定，`mode:shared` 组件恒用 shared 依赖；按依赖图求变体并集，每个变体独立 `build_id` / opt 前缀；删除 `dep_build_type`、`static+shared`、`separate_builds` 和静态视图 |
 | [DEP-REBUILD.md](DEP-REBUILD.md) | dep 的 `rebuild` 声明：`fresh` 在重建时删除源码工作区、从下载缓存重新解压；不参与 build_id |
+| [DEPENDENCY-LAYOUT.md](DEPENDENCY-LAYOUT.md) | `dependency_layout`（`product-local` / `shared-opt`）：复制按声明图、读 ELF 仅诊断；`runtime.self_managed` 排除产品自管依赖 |
 | [PARENT-FORBID-STATIC.md](PARENT-FORBID-STATIC.md) | 组件按 mode 声明 `parent_forbid_static`：父产品不得以 static 构建点名的 dep（nginx dynamic 模块的 pcre2）；`--static` 违反声明时报错，不改写变体；`plan` 输出 `constraints` |
 | [PARENT-CONSTRAINTS.md](PARENT-CONSTRAINTS.md) | `parent_forbid_static` 升级为 `constraints = [conflicts(...)]`：带 id / 方向（`unit=parent`）/ 不允许的链接方式 / 可选 reason；只做校验，`plan` 保留 `only` 预览；`reason` 为空时打印规则所在 recipe 与 id |
 | [LIBCURL-DEPS.md](LIBCURL-DEPS.md) | libcurl 扩到 9 个 dep feature；zlib 从探测宿主改为声明依赖；新增 libunistring / libidn2 / libpsl / libssh / krb5 / openldap；CA 不烘死宿主路径 |

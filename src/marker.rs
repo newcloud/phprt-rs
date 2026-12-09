@@ -523,12 +523,22 @@ pub fn inputs_digest(
     goruntime: crate::config::GoRuntime,
     gocache: crate::config::GoCache,
 ) -> String {
-    inputs_digest_with_linker(nodes, sel, build, goruntime, gocache, None)
+    inputs_digest_with_linker(
+        nodes,
+        sel,
+        build,
+        goruntime,
+        gocache,
+        None,
+        crate::config::DependencyLayout::ProductLocal,
+        std::path::Path::new(""),
+    )
 }
 
-/// 同 `inputs_digest`，额外记录解析后的具名 Linker 和本次用到的 Flow 声明。
+/// 同 `inputs_digest`，额外记录解析后的具名 Linker、依赖布局和 shared-opt 的 opt 根。
 ///
 /// `system` / 未配置 / 不可用都不加任何行，指纹与改动前完全一致。
+#[allow(clippy::too_many_arguments)]
 pub fn inputs_digest_with_linker(
     nodes: &[&Target],
     sel: &Selection,
@@ -536,6 +546,8 @@ pub fn inputs_digest_with_linker(
     goruntime: crate::config::GoRuntime,
     gocache: crate::config::GoCache,
     linker: Option<&crate::linker::Resolved>,
+    layout: crate::config::DependencyLayout,
+    opt_root: &std::path::Path,
 ) -> String {
     let mut canonical: BTreeMap<String, String> = BTreeMap::new();
     for node in nodes {
@@ -559,6 +571,11 @@ pub fn inputs_digest_with_linker(
     }
     text.push_str(&format!("goruntime={}\n", goruntime.as_str()));
     text.push_str(&format!("gocache={}\n", gocache.as_str()));
+    // 布局始终进身份：切换必须重建。shared-opt 的 opt 根也进：rpath 烧的是它。
+    text.push_str(&format!("dependency_layout={}\n", layout.as_str()));
+    if layout == crate::config::DependencyLayout::SharedOpt && !opt_root.as_os_str().is_empty() {
+        text.push_str(&format!("opt_root={}\n", opt_root.display()));
+    }
     text.push_str(&format!(
         "selection={}\n",
         serde_json::to_string(sel).unwrap_or_default()
@@ -1161,6 +1178,8 @@ mod tests {
                 crate::config::GoRuntime::Auto,
                 crate::config::GoCache::Local,
                 linker,
+                crate::config::DependencyLayout::ProductLocal,
+                std::path::Path::new(""),
             )
         };
         let base = digest(None);

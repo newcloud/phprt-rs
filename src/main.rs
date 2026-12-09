@@ -7,6 +7,7 @@ mod bundle;
 mod catalog;
 mod config;
 mod domain;
+mod elf;
 mod flow;
 mod host_commands;
 mod image_family;
@@ -684,6 +685,18 @@ fn run_body(
     // Go 的来源和三个缓存目录；两个开关互相独立。
     let goruntime = config.goruntime()?;
     let gocache = config.gocache()?;
+    let dependency_layout = config.dependency_layout()?;
+    // shared-opt 的 rpath 烧的是 opt 绝对路径：全局安装树不能依赖某个项目的相对 opt。
+    if dependency_layout == config::DependencyLayout::SharedOpt && layout::is_global() {
+        let opt = layout::opt_dir(&cli.root);
+        if !opt.is_absolute() {
+            bail!(
+                "dependency_layout = shared-opt 时 --global 要求 opt 目录是绝对路径，\
+                 实际解析为 {}",
+                opt.display()
+            );
+        }
+    }
     // 只有 install 判定“已装/中断/该升级”，update 的语义就是跟到最新补丁。
     let install_cmd = matches!(&cli.cmd, Cmd::Install { .. });
     let reinstall = matches!(
@@ -1456,6 +1469,7 @@ fn run_body(
                 &sel,
                 &plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?,
                 static_intent,
+                dependency_layout,
                 &prepared,
             )?;
             if json {
@@ -1525,6 +1539,8 @@ fn run_body(
                 goruntime,
                 gocache,
                 Some(&resolved),
+                dependency_layout,
+                &layout::opt_dir(&cli.root),
             );
             let prepared = prepare_order(
                 &reg,
@@ -1605,6 +1621,7 @@ fn run_body(
                 &sel,
                 &build_features,
                 static_intent,
+                dependency_layout,
                 &prepared,
             )?;
             print!("{}", render::to_text(&sim));
@@ -1624,6 +1641,7 @@ fn run_body(
                 gocache,
                 goruntime,
                 static_link: static_intent,
+                dependency_layout,
             };
             // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
             let _build_lock = if download.downloads {
@@ -1997,6 +2015,7 @@ fn run_body(
                 gocache,
                 goruntime,
                 static_link: static_intent,
+                dependency_layout,
             };
             // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
             let _build_lock = if download.downloads {
@@ -2187,6 +2206,7 @@ fn run_body(
                     gocache,
                     goruntime,
                     static_link: static_intent,
+                    dependency_layout,
                 };
                 // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
                 let _build_lock = if download.downloads {
@@ -2271,6 +2291,8 @@ fn run_body(
                     goruntime,
                     gocache,
                     Some(&resolved),
+                    dependency_layout,
+                    &layout::opt_dir(&cli.root),
                 );
                 record.scheme_cmd = scheme.command.clone();
                 marker::write(&cli.root, &product_name, &tree_version, &record)?;
