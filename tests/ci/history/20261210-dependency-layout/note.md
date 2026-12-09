@@ -70,3 +70,24 @@ phprt install nginx@1.29 --offline
 
 动态（shared dep + `modules/*.so`）的两种布局用 `nginx@1.29` 验过，见上文。
 
+
+## shared-opt + PHP ZTS（2026-12-10 晚）
+
+`dependency_layout = "shared-opt"`（写在 `phprt.local.toml`）下重装
+`php@8.5`（ZTS，cli/embed/fpm，gd webp+jpeg+avif，swoole，`--static`）：
+
+- `lib/phprt` 被删除；
+- `bin/php` / `sbin/php-fpm` / `lib/libphp.so` 是静态入口，没有 RPATH（符合预期）；
+- `swoole.so` 的 RPATH 是完整共享闭包的 opt 目录
+  （libcurl/libidn2/libunistring/nghttp2/openssl/zlib）；
+- `ldd` 里 `libz.so.1` 从 `opt/zlib-ng-compat-*/lib` 解析；
+- `php -m` 正常，gd 的 JPEG/WebP/AVIF 都在。
+
+这轮发现并修掉：
+
+1. 审计原先把“产品级共享闭包非空”当成“每个入口都必须有 RPATH”，静态的
+   `bin/php` / `libphp.so` / `php-fpm` 被误报；改成按该入口节点自己的闭包判断。
+2. `swoole.so` 原来只带 build 期自己写的 `openssl` rpath；安装期改为以闭包的
+   opt 目录为准，已有路径去重后追加。
+3. 去掉“声明了 shared 但产物没链”的反向警告：swoole 这类 PHP 扩展只声明依赖、
+   运行时用 PHP 进程里的库，`DT_NEEDED` 里看不到它们是正常形态。

@@ -2789,11 +2789,15 @@ fn patch_artifacts(
                             existing
                                 .retain(|item| item != abs.as_ref() && !item.starts_with(&prefix));
                         }
-                        if existing.is_empty() {
-                            spec.rpath_dirs.clone()
-                        } else {
-                            existing
+                        // 闭包里的 opt 目录是 shared-opt 的权威 rpath；build 期自己写的
+                        // 路径（如 swoole 的 `--with-openssl-dir`）只作补充，不能覆盖它。
+                        let mut base = spec.rpath_dirs.clone();
+                        for item in existing {
+                            if !base.contains(&item) {
+                                base.push(item);
+                            }
                         }
+                        base
                     }
                 };
                 list.extend(base);
@@ -2900,15 +2904,15 @@ fn audit_runtime(
     }
 
     let mut errors: Vec<String> = Vec::new();
-    let mut all_needed: BTreeSet<String> = BTreeSet::new();
     for path in &artifacts {
         let Some(info) = elf::read(path) else {
             continue;
         };
-        all_needed.extend(info.needed.iter().cloned());
 
         // 共享闭包里的每个实际库都要有声明；不在声明闭包里却由某个 dep 提供，
-        // 说明 recipe 漏写了 needs。
+        // 说明 recipe 漏写了 needs。反过来“声明了 shared 但没链”不告警：
+        // PHP 扩展这类消费方会声明依赖、运行时用宿主进程里的库（如 swoole），
+        // 本来就不会出现在自己的 DT_NEEDED 里。
         let declared = spec_prefixes(entries, tree, path);
         for needed in &info.needed {
             let Some((slot, prefix)) = providers.get(needed) else {
@@ -2927,54 +2931,13 @@ fn audit_runtime(
             );
         }
 
-        if layout == DependencyLayout::SharedOpt
-            && info.rpath.is_empty()
-            && !runtime_deps.is_empty()
-        {
+        // 只有该节点真的有共享闭包时才要求 RPATH；静态入口（如 --static 的 php）
+        // 没有非系统 NEEDED，不该被要求指向 opt。
+        if layout == DependencyLayout::SharedOpt && info.rpath.is_empty() && !declared.is_empty() {
             errors.push(format!(
                 "{} 没有 DT_RPATH；shared-opt 需要入口产物指向 opt 前缀",
                 display(tree, path)
             ));
-        }
-    }
-
-    // 反向对照：声明了 shared，但入口产物和整棵树的 ELF 都没有链它。
-    // 只看声明的入口产物会把 bin/mysql 这类未声明产物误判成“多余”，所以扫一遍
-    // 产品树里的 bin / sbin / modules / lib。
-    let mut linked_sonames = all_needed.clone();
-    linked_sonames.extend(tree_needed(tree));
-    for dep in runtime_deps {
-        for file in dep_files(dep).unwrap_or_default() {
-            if let Some(info) = elf::read(&file) {
-                linked_sonames.extend(info.needed);
-            }
-        }
-    }
-    for dep in runtime_deps {
-        let mut provided: Vec<String> = Vec::new();
-        for dir in [dep.prefix.join("lib"), dep.prefix.join("lib64")] {
-            let Ok(items) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for item in items {
-                let item = item?;
-                let path = item.path();
-                if !path.to_string_lossy().contains(".so") || !elf::is_elf(&path) {
-                    continue;
-                }
-                provided.push(
-                    elf::read(&path)
-                        .and_then(|info| info.soname)
-                        .unwrap_or_else(|| basename(&path)),
-                );
-            }
-        }
-        if !provided.is_empty() && !provided.iter().any(|name| linked_sonames.contains(name)) {
-            eprintln!(
-                "警告: 声明了 dep:{} 为 shared，但入口产物和运行时库都没有链它；\
-                 recipe 的 needs 可能多余，或实际被静态链接",
-                dep.slot
-            );
         }
     }
 
@@ -3031,38 +2994,6 @@ fn audit_runtime(
     }
     let _ = order;
     Ok(())
-}
-
-/// 整棵产品树里 bin / sbin / modules / lib 下所有 ELF 的 DT_NEEDED。
-fn tree_needed(tree: &Path) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for dir in ["bin", "sbin", "modules", "lib"] {
-        walk_tree_needed(&tree.join(dir), &mut out, 0);
-    }
-    out
-}
-
-fn walk_tree_needed(dir: &Path, out: &mut BTreeSet<String>, depth: usize) {
-    if depth > 6 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.is_dir() {
-            walk_tree_needed(&path, out, depth + 1);
-        } else if meta.is_file()
-            && elf::is_elf(&path)
-            && let Some(info) = elf::read(&path)
-        {
-            out.extend(info.needed);
-        }
-    }
 }
 
 fn spec_prefixes(entries: &[EntrySpec], tree: &Path, path: &Path) -> BTreeSet<PathBuf> {

@@ -213,6 +213,8 @@ dependency_layout = "product-local"
   - 使用 `DT_RPATH`，让传递依赖走同一条搜索路径（前提见 §6.1）。
 - 产品 profile 的额外 rpath 仍按相对 glob 在安装期合并到最终 `DT_RPATH` 前面；
   这样 `$ORIGIN` 相对路径能按产物自己的位置解析。
+- 构建系统自己写进入口产物的 rpath（如 swoole 的 `--with-openssl-dir`）只作补充：
+  最终 `DT_RPATH` 以闭包的 opt 目录为准，已有路径去重后追加在后面。
 - 库产物默认不写 rpath；由入口产物的 `DT_RPATH` 覆盖整条闭包（前提见 §6.1）。
 - 构建系统忽略链接参数（如 nginx 的 `--with-ld-opt` 不透传环境 `LDFLAGS`）或
   预编译 / Go 产物，在安装期用 `patchelf --force-rpath` 补齐 opt rpath，即
@@ -353,11 +355,11 @@ rpath 标签。
 | 情况 | 含义 | 处理 |
 | --- | --- | --- |
 | 实际 `DT_NEEDED` 有、声明闭包没有，且该 SONAME 由某个 dep 提供 | recipe 漏写 `needs`（隐藏传递依赖） | 不复制（复制按声明图），**警告** recipe 漏声明 |
-| 声明了 shared、产品树里所有 ELF 都没链 | 被静态链进去 / need 没用到 | 不复制，**警告**声明多余 |
 | `DT_NEEDED` 的 SONAME 不属于任何 dep | 系统库 | 不参与对照，不报错 |
 
-反向对照扫产品树的 `bin` / `sbin` / `modules` / `lib`，避免 `bin/mysql` 这类未声明
-产物被误判成“声明多余”。
+不做“声明了 shared 但产物没链”的反向告警：PHP 扩展这类消费方会声明依赖、
+运行时用宿主进程里已加载的库（如 swoole 声明 libcurl / openssl，但 `swoole.so`
+自己的 `DT_NEEDED` 里没有它们），这是正常形态，不是 recipe 写多余。
 
 **B. 解析验证（用第 6 节的实测规则）**
 
