@@ -10,8 +10,12 @@ def target(ctx):
         url = self["url"],
         sha256 = self["sha256"],
         build = script(
+            # LuaJIT 把 PREFIX 编译进 LUA_ROOT，但 Makefile 不把编译参数当依赖：
+            # 共享的源码目录里留着上次的 .o 时，`make install` 会直接复用旧的
+            # libluajit.a，换 prefix / 链接器后产物仍指向旧目录。所以参数变化时
+            # 必须先 make clean。
             make = ["make -j1 PREFIX={prefix} TARGET_CFLAGS=-fPIC install"],
-            clean = [],
+            clean = ["make clean"],
             # BUILDMODE=mixed（默认）同时安装 .so 和 .a，没有只产一种的开关。
             shared = {
                 "on": [],
