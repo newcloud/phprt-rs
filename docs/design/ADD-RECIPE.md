@@ -422,6 +422,69 @@ TARGET = target
 - 依赖的集成参数写 `dep_configure`，key 是 `needs` 里的依赖名，或某个 feature 的
   `needs` 里的条件依赖。
 
+### 7.2.1 用 pkg-config 核对 needs 和 artifacts
+
+写 dep / 组件 recipe 时，`needs`、`shared.artifacts`、`static.artifacts` 最容易漏。
+dep 前缀里带 `.pc` 文件的话，先查一遍再写：
+
+```bash
+P=.phprt/opt/<名字>-<build_id>/lib/pkgconfig   # 有的包在 share/pkgconfig
+
+PKG_CONFIG_LIBDIR=$P pkg-config --libs <包名>
+PKG_CONFIG_LIBDIR=$P pkg-config --static --libs <包名>
+PKG_CONFIG_LIBDIR=$P pkg-config --print-requires-private <包名>
+PKG_CONFIG_LIBDIR=$P pkg-config --variable=libdir <包名>
+```
+
+| 命令 | 拿到的信息 | 用来核对 |
+| --- | --- | --- |
+| `--libs` | 链接这个库时暴露的直接 `-l` | `shared.artifacts` 是否覆盖消费者会链的库 |
+| `--static --libs` | 展开 `Requires.private` / `Libs.private` 后的静态闭包 | `static.artifacts` 和 `needs` 有没有漏 |
+| `--print-requires-private` | 只有私有依赖名 | `needs` 漏没漏最直接 |
+| `--variable=libdir` | 真实 lib 目录 | `ls` 对照 `.so` / `.a`、软链和 SONAME |
+
+实例（webp，`libsharpyuv` 就是这样漏掉的）：
+
+```bash
+P=.phprt/opt/webp-6d911315/lib/pkgconfig
+PKG_CONFIG_LIBDIR=$P pkg-config --libs libwebp
+# -L.../lib -lwebp
+PKG_CONFIG_LIBDIR=$P pkg-config --static --libs libwebp
+# -L.../lib -lwebp -lm -lsharpyuv -lm
+PKG_CONFIG_LIBDIR=$P pkg-config --print-requires-private libwebp
+# libsharpyuv
+```
+
+`libwebp.pc` 写着 `Requires.private: libsharpyuv`，所以 `libwebp.so.7` 的 `DT_NEEDED`
+里有 `libsharpyuv.so.0`。只声明 `lib/libwebp.so` 就会漏复制，运行时静默落到系统
+`/lib64`。写了 `--static --libs` 或 `--print-requires-private` 这一步，就不会漏。
+
+注意：
+
+- 用 `PKG_CONFIG_LIBDIR` 而不是 `PKG_CONFIG_PATH`。前者替换默认搜索目录，后者是
+  前置；用 `PATH` 会让系统 `.pc` 参与查询，可能查到别的版本。
+- 输出是链接名 `-lfoo`，不是文件名，也不是 SONAME。还要 `ls` 那个 libdir、用
+  `readelf -d` 确认实际是 `libfoo.so` 还是 `libfoo.so.1`。
+- 同一个包有多个 `build_id` 前缀时，shared 和 static 是不同目录，别查错。
+- `.pc` 的包名和 recipe 的槽名可能不同（`zlib-ng-compat` 提供的是 `zlib.pc`），
+  按实际包名查。
+
+phprt 自己也用这套机制：`build_env` 给每个 dep 前缀加 `lib/pkgconfig` 和
+`share/pkgconfig`；静态节点的包装脚本在 `PHPRT_PKG_STATIC=1` 时给查询补
+`--static`，shared 节点不补，避免把 `Libs.private` 里的静态库拉进 `.so`。
+手工核对时要自己显式写 `--static`。
+
+这是**声明侧的检查**，不是运行时保证。它查不到的情况：
+
+- dep 不带 `.pc`（如 bzip2），只能看 `readelf -d` 和 `ls`；
+- `.pc` 自己漏写 `Requires.private`，所以它对“上游声明”也只如实反映；
+- `--static` 会混进 `-lm` / `-lpthread` / `-ldl` 这类系统库，不要当成 artifacts 条目。
+
+实际加载由安装后的运行时审计负责：`readelf -d` 查 `RPATH`，`ldd` 查整条传递链，
+dep 提供的 SONAME 解析到非预期目录就报错，见
+[DEPENDENCY-LAYOUT.md](../history/completed/DEPENDENCY-LAYOUT.md) §7.3。两边分工：
+pkg-config 管声明，审计管实际。
+
 ### 7.3 PHP 版本事实
 
 新增或适配一个 PHP 版本时，在 `recipes/products/php/<系列>.star` 写两组常量：
@@ -692,6 +755,10 @@ cargo run -- install php@8.5 --downloads --proxy http://127.0.0.1:10808
 ```bash
 cargo run -- install php@8.5
 ```
+
+带 `.pc` 文件的新 dep，安装后至少跑一次 §7.2.1 的 `--libs` 和 `--static --libs`，
+确认 `needs` / `shared.artifacts` / `static.artifacts` 没漏。装完的树再用 `ldd`
+核对一遍，避免库静默落到系统目录。
 
 ### 9.1 扩展自带测试
 
