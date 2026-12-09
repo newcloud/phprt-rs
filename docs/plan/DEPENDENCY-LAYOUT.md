@@ -81,9 +81,10 @@ rpath 都从同一份闭包生成，不再各写一套。
 - 顺序稳定：按依赖槽名排序；同一依赖先 `lib` 后 `lib64`；去重。
 - 闭包里出现两个不同前缀提供同一 SONAME 时直接报错，不做“先到先得”。
 
-边界：第一版闭包仍按声明图（`needs`）求**上界**，不按真实 `DT_NEEDED` 精确裁剪；
-声明为 need 但构建系统没实际链接的依赖仍会进闭包。“实际链了哪些库”由第 7 节审计
-验证、不驱动复制；ELF 驱动的精确裁剪不在第一版范围（第 11 节）。
+边界：复制按声明图（`needs`）求**上界**，不按真实 `DT_NEEDED` 精确裁剪；声明为
+need 但构建系统没实际链接的依赖仍会进闭包。读 ELF **只做诊断、不做复制**（已定，
+依据：Spack 用声明图跑了十几年、从不读 ELF 决定依赖集，见第 13 节）：第 7.3 节的
+**双源对照诊断**（声明闭包 vs 实际 `DT_NEEDED`）默认开启，读 ELF 只用于对照和告警。
 
 ### 3.2 RuntimeView
 
@@ -208,8 +209,8 @@ dependency_layout = "product-local"
   - `dep*` 是该产物 `RuntimeClosure` 里的 opt 前缀，按稳定顺序排列；
   - `self_managed` 依赖不进 `dep*`，只靠 `extra*` 里的产品私有目录（如
     `$ORIGIN/../lib/private`）覆盖；
-  - 使用 `DT_RPATH`，保证传递依赖也能用同一条搜索路径。
-- 库产物默认不写 rpath；由入口产物的 `DT_RPATH` 覆盖整条闭包。
+  - 使用 `DT_RPATH`，让传递依赖走同一条搜索路径（前提见 §6.1）。
+- 库产物默认不写 rpath；由入口产物的 `DT_RPATH` 覆盖整条闭包（前提见 §6.1）。
 - `patchelf` 对 phprt 自己编译的产物不使用；预编译产物、Go 产物默认
   `prebuilt-fallback`（构建期不注入，安装期补 rpath）。构建系统忽略链接参数的
   入口产物（第 7.3 节审计发现 rpath 缺失时）同样降级为安装期补 rpath。
@@ -228,12 +229,13 @@ dep:libcurl 产物: lib/libcurl.so
   默认不写 RPATH，由 curl.so 的 DT_RPATH 覆盖
 ```
 
-审计要求 `libcurl.so` 不存在会截断父级 RPATH 的 `DT_RUNPATH`。如果存在，必须报错，
-由用户选择重建该依赖或改用 `product-local`，不能静默接受一个可能加载失败的树。
+审计按第 6.2 节规则检查 `libcurl.so`：它若自带 `DT_RUNPATH`，会截断 `curl.so` 的父级
+`DT_RPATH` 对 `libssl.so` 的解析（实测用例 3）。这时看 `libcurl.so` 自己的 RUNPATH
+能不能解析到 `libssl.so`：能就通过（实测用例 4），不能才报错。
 
 ## 6. RPATH 规则
 
-### 6.1 必须用 RPATH
+### 6.1 必须用 RPATH（实测已确认）
 
 `-Wl,-rpath` 在现代 binutils 上默认生成 `DT_RUNPATH`。`DT_RUNPATH` 只对直接依赖
 生效，不覆盖依赖的依赖。`shared-opt` 的“入口产物一条路径覆盖整条闭包”依赖
@@ -243,16 +245,32 @@ dep:libcurl 产物: lib/libcurl.so
 -Wl,--disable-new-dtags
 ```
 
+实测（本机 glibc，第 13 节）：
+
+- 入口用 `DT_RPATH`：传递依赖能解析（`a → libyyy → libzzz` 全解析）；
+- 入口用 `DT_RUNPATH`：直接依赖解析、传递依赖 `libzzz` not found。
+
+但“入口一条路径覆盖整条闭包”**有前提**：闭包里每个非系统库自己**不带** rpath /
+runpath。只要中间库自带 `DT_RPATH` / `DT_RUNPATH`，它自己的依赖就改由它自己解析，
+父入口的 `DT_RPATH` 不再插手（实测用例 3）。phprt 自己编的共享库不带 rpath 时成立；
+预编译 / 第三方库带了 rpath 就不保证，必须靠审计验证（第 7.3 节）。
+
 验收时 `readelf -d` 必须看到 `RPATH`，不能是 `RUNPATH`。
 
-### 6.2 子库的 RUNPATH
+### 6.2 子库自带 rpath / runpath（实测已确认）
 
-子库如果自带 `DT_RUNPATH`，会截断父级 `DT_RPATH` 对它的依赖查找。审计必须检查
-闭包里每个非系统共享库：
+子库自带 `DT_RPATH` / `DT_RUNPATH` 时，它自己的依赖改由它自己解析，父入口的
+`DT_RPATH` 不再覆盖（实测用例 3）。审计要逐个非系统共享库验证它的依赖真能解析，
+而不是“有 RUNPATH 就报错”：
 
-- 没有 `RUNPATH`：通过；
-- 有 `RPATH`：通过；
-- 有 `RUNPATH`：默认报错，提示重建该依赖或改用 `product-local`。
+- 子库不带 rpath / runpath：依赖由父入口 `DT_RPATH` 覆盖，通过；
+- 子库带 `DT_RPATH` / `DT_RUNPATH` 且能解析到自己的依赖：通过（实测用例 4）；
+- 子库带 `DT_RPATH` / `DT_RUNPATH` 但解析不到：报错，提示重建该依赖或改用
+  `product-local`。
+
+判断“能不能解析”按动态加载器的实际搜索顺序（该对象自己的 rpath/runpath →
+`LD_LIBRARY_PATH` → 系统缓存/默认路径）逐条 `DT_NEEDED` 验证，而不是只看有没有
+rpath 标签。
 
 ### 6.3 路径形式
 
@@ -293,6 +311,16 @@ dep:libcurl 产物: lib/libcurl.so
 - 只对入口产物注入；静态库、脚本、数据文件不注入。
 - dep 节点共用 `build_env`，但作为库产物**不注入** rpath（第 5.2 节）。
 
+### 6.5 链接期的 `-rpath-link`（实测已确认）
+
+链接期注入 `-rpath` 只影响运行期加载；**链接时**解析传递 `DT_NEEDED`（例如
+`curl.so` 链 `libcurl.so`，而 `libcurl.so` 依赖 `libssl.so`）需要另外的
+`-Wl,-rpath-link,<dir>` 或 `-L<dir>` 才能让链接器找到传递依赖，否则链接报
+`libzzz.so needed by libyyy.so not found (try -rpath or -rpath-link)`（实测）。
+
+`build_env` 已经为闭包里的依赖都加了 `-L<dep>/lib`，多数情况覆盖；但要确认链接期
+搜索路径和运行期 rpath 一致，尤其是入口产物只链接了闭包子集时。
+
 ## 7. 安装期与审计
 
 ### 7.1 product-local
@@ -309,13 +337,28 @@ dep:libcurl 产物: lib/libcurl.so
 - 对 `prebuilt-fallback` 产物补 rpath；
 - 运行审计。
 
-### 7.3 审计内容
+### 7.3 审计与双源对照（默认开启）
 
-对每个入口产物：
+审计不是可选模式，是**默认开启的开发期诊断**：像早期埋的 `debug_assert` / 排错代码
+一样，先开着抓漂移，抓完再决定是否收紧。分两部分：
+
+**A. 双源对照：声明闭包 vs 实际 ELF**
+
+对每个入口产物，读它真实的 `DT_NEEDED`（非系统库），和声明闭包（第 3.1 节）对照：
+
+| 情况 | 含义 | 处理 |
+| --- | --- | --- |
+| 实际 `DT_NEEDED` 有、声明闭包没有 | recipe 漏写 `needs`（隐藏传递依赖） | 复制它保运行时，**警告** recipe 漏声明 |
+| 声明了 shared、实际没链 | 被静态链进去 / need 没用到 | 不复制，**警告**声明多余 |
+| 声明 static、实际链了 shared | variant 判断和链接结果相反 | **报错** |
+| `DT_NEEDED` 的 SONAME 映射不到任何 dep | 依赖图有缺口 | **报错** |
+
+**B. 解析验证（用第 6 节的实测规则）**
 
 - `readelf -d` 检查 `RPATH` 存在且包含预期目录；
-- 检查闭包内非系统库没有会截断查找的 `RUNPATH`；
-- 用清空 `LD_LIBRARY_PATH` 的环境执行 `ldd`，确认所有非系统 `NEEDED` 都解析到：
+- 按第 6.2 节的规则逐个非系统共享库验证依赖能解析（不是“有 RUNPATH 就报错”）；
+- 用清空 `LD_LIBRARY_PATH` 的环境执行 `ldd` 做最终加载验证，确认所有非系统
+  `NEEDED` 都解析到预期目录：
   - `shared-opt`：预期 opt 前缀；
   - `product-local`：产品树 `lib/phprt`。
 - `self_managed` 依赖只要求能被解析到（在产品私有目录），不要求它出现在 phprt 的
@@ -441,8 +484,8 @@ runtime
 
 - 为 `install` / `plan` 增加布局 CLI 开关；
 - 相对 `$ORIGIN` 指向 opt 的写法；
-- 引入新的 ELF 解析 crate，按真实 `DT_NEEDED` 精确裁剪闭包（第一版闭包是声明图
-  上界，审计兜底）；
+- 用 ELF `DT_NEEDED` 精确裁剪**复制内容**（复制按声明图上界；读 ELF 只用于
+  第 7.3 节的双源对照诊断，不驱动复制）；
 - 未来的导出 / 分发命令把 opt 闭包一起打包；
 - opt 存储 GC / 引用计数；
 - 修改 `--static` 语义；
@@ -454,13 +497,46 @@ runtime
 - 默认 `product-local`；`shared-opt` 是显式项目级选择。
 - 两种布局共享同一份 `RuntimeClosure`，复制和 rpath 都从它生成。
 - 产物文件复制沿软链解析到真实文件，不因 recipe 的 SONAME 软链漏目标文件。
-- 第一版闭包是声明图（`needs`）上界，不做 ELF 精确裁剪。
+- 第一版复制是声明图（`needs`）上界，不做 ELF 精确裁剪；读 ELF 只用于双源对照诊断。
 - `shared-opt` 第一版使用绝对 opt 路径。
-- `shared-opt` 使用 `DT_RPATH`，不是 `DT_RUNPATH`。
-- 入口产物承担完整闭包的 rpath；库产物默认不写 rpath。
-- 子库 `RUNPATH`、重名 SONAME 按错误处理，不静默降级；构建系统忽略链接参数的
-  入口产物走 `prebuilt-fallback`（安装期补 rpath + 重审），补完仍不过才失败。
+- `shared-opt` 使用 `DT_RPATH`，不是 `DT_RUNPATH`（实测：`DT_RUNPATH` 不覆盖传递依赖）。
+- 入口产物承担完整闭包的 rpath；库产物默认不写 rpath，但有前提（第 6.1 节）。
+- 双源对照诊断默认开启（第 7.3 节）：声明闭包 vs 实际 `DT_NEEDED` 漂移告警/报错。
+- 子库自带 rpath/runpath 不是错误，只有解析不到才报错（实测：用例 3 报错、用例 4
+  通过）；重名 SONAME 仍报错；构建系统忽略链接参数的入口产物走 `prebuilt-fallback`
+  （安装期补 rpath + 重审），补完仍不过才失败。
+- 链接期要另外处理 `-rpath-link` 传递依赖解析（第 6.5 节）。
 - 产品自管依赖用 `runtime.self_managed` 声明，与 `dependency_layout` 正交，两种布局下
   都从 phprt 的复制 / rpath 里排除，编译期照常链接。
 - `self_managed` 必须声明、不靠检测；phprt 不 patch 产品私有目录里的库。
 - 布局进入构建身份；切换必须重建。
+
+## 13. 待定 / 待验证
+
+**已定（Spack 调研后）：**
+
+- **复制按声明图，读 ELF 仅诊断**。Spack 用 `depends_on`（声明图，等价 phprt 的
+  `needs`）决定 rpath 内容，编译期经编译器 wrapper 注入 `-Wl,-rpath`（只对
+  `type` 含 `link` 的依赖），只在对 buildcache 做 relocation 时才用 patchelf 重写
+  已烧进去的 rpath 字符串——它从不读 `DT_NEEDED` 来决定依赖集。phprt 照此：
+  `shared-opt` 就是 Spack 模型，复制按 `needs` 上界，读 ELF 只用于第 7.3 节的
+  双源对照诊断（这是 Spack 没有、能补它“声明写漏静默坏”这个洞的安全网）。
+
+**待定 / 待验证：**
+
+- **ELF 读取的实现方式**：双源对照要读 `DT_NEEDED` / SONAME / `DT_RPATH` /
+  `DT_RUNPATH`，用现成 crate（goblin / object）还是手写解析未定。
+- **中间库带 `DT_RPATH`（非 `DT_RUNPATH`）**：本机实测只覆盖中间库带 `DT_RUNPATH`
+  截断父 RPATH（用例 3/4），中间库带 `DT_RPATH` 的等价行为未单独验证，暂按相同
+  处理、需补测。
+- **GreatSQL `self_managed` 前提**：`lib/private` 里 OpenSSL 的实际安装位置、SONAME、
+  自带 rpath 均未实测；删除 `lib/private` 相关 rpath 规则前必须先实测。
+
+实测依据（本机 glibc，2026-12，脚本见 `tests/ci/history/`）：
+
+1. 入口 `DT_RPATH` + 中间库无 rpath → 传递依赖解析成功；
+2. 入口 `DT_RUNPATH` → 直接依赖解析、传递依赖 not found；
+3. 入口 `DT_RPATH` + 中间库 `DT_RUNPATH=/nonexistent` → 传递依赖 not found（父 RPATH
+   被截断）；
+4. 入口 `DT_RPATH` + 中间库 `DT_RUNPATH` 指向正确目录 → 全解析成功（子库 RUNPATH
+   指对了就合法）。
