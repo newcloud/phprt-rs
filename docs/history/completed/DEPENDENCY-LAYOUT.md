@@ -217,6 +217,8 @@ dependency_layout = "product-local"
 - 构建系统忽略链接参数（如 nginx 的 `--with-ld-opt` 不透传环境 `LDFLAGS`）或
   预编译 / Go 产物，在安装期用 `patchelf --force-rpath` 补齐 opt rpath，即
   `prebuilt-fallback`。
+- 没有共享闭包时（如 `--static` 把依赖都静态链进产物），shared-opt 会移除入口
+  产物上旧的 product-local `lib_dir` rpath，不留下指向已删除目录的路径。
 
 #### 示例：PHP 扩展 curl.so
 

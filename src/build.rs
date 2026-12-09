@@ -2765,28 +2765,48 @@ fn patch_artifacts(
                     .filter(|(glob, _)| glob_match_path(glob, &rel))
                     .map(|(_, value)| value.clone())
                     .collect();
-                let generated = match layout {
-                    DependencyLayout::ProductLocal => flat
-                        .as_ref()
-                        .and_then(|flat| path.parent().map(|dir| origin_to(dir, flat))),
-                    DependencyLayout::SharedOpt => None,
-                };
+                // 布局自动生成的产品树 rpath（`$ORIGIN/<到 lib_dir>`）。
+                let lib_rpath = flat
+                    .as_ref()
+                    .and_then(|flat| path.parent().map(|dir| origin_to(dir, flat)));
                 let base = match layout {
-                    DependencyLayout::ProductLocal => generated.into_iter().collect(),
+                    DependencyLayout::ProductLocal => lib_rpath.clone().into_iter().collect(),
                     DependencyLayout::SharedOpt => {
                         let info = elf::read(&path).unwrap_or_default();
-                        if !info.rpath.is_empty() {
+                        let mut existing = if !info.rpath.is_empty() {
                             info.rpath
-                        } else if !info.runpath.is_empty() {
-                            info.runpath
                         } else {
+                            info.runpath
+                        };
+                        // 切换布局后旧产物可能还带着 product-local 的 lib_dir rpath；
+                        // 它不是 shared-opt 的运行时路径，先剔掉。
+                        if let Some(generated) = &lib_rpath {
+                            existing.retain(|item| item != generated);
+                        }
+                        if let Some(flat) = &flat {
+                            let abs = flat.to_string_lossy();
+                            let prefix = format!("{abs}/");
+                            existing
+                                .retain(|item| item != abs.as_ref() && !item.starts_with(&prefix));
+                        }
+                        if existing.is_empty() {
                             spec.rpath_dirs.clone()
+                        } else {
+                            existing
                         }
                     }
                 };
                 list.extend(base);
                 let value = dedupe_rpath(list);
                 if value.is_empty() {
+                    // shared-opt 不再指向产品树：静态产物或没有共享闭包时，清掉旧
+                    // product-local 留下的 `$ORIGIN/.../lib/phprt`，避免指向已删除目录。
+                    if layout == DependencyLayout::SharedOpt {
+                        let info = elf::read(&path).unwrap_or_default();
+                        if !info.rpath.is_empty() || !info.runpath.is_empty() {
+                            patchelf_remove_rpath(&path, patchelf)?;
+                        }
+                    }
                     continue;
                 }
                 patchelf_rpath(&path, &value, patchelf)?;
@@ -3346,6 +3366,19 @@ fn patchelf_rpath(path: &Path, rpath: &str, patchelf: Option<&Path>) -> Result<(
         .with_context(|| format!("跑不起来 {}（{}）", program.display(), path.display()))?;
     if !status.success() {
         bail!("patchelf 设置 rpath 失败: {}", path.display());
+    }
+    Ok(())
+}
+
+fn patchelf_remove_rpath(path: &Path, patchelf: Option<&Path>) -> Result<()> {
+    let program = patchelf.unwrap_or_else(|| Path::new("patchelf"));
+    let status = Command::new(program)
+        .arg("--remove-rpath")
+        .arg(path)
+        .status()
+        .with_context(|| format!("跑不起来 {}（{}）", program.display(), path.display()))?;
+    if !status.success() {
+        bail!("patchelf 移除 rpath 失败: {}", path.display());
     }
     Ok(())
 }

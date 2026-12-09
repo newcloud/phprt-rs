@@ -53,3 +53,20 @@ phprt install nginx@1.29 --offline
 - `shared-opt` 下的 PHP（只测了 nginx），以及 FrankenPHP 的 cgo 产物；
 - 中间库自带 `DT_RPATH`（非 `DT_RUNPATH`）的截断行为；
 - `--global` 模式下的两种布局。
+
+## nginx@1.30 静态/动态补充（2026-12-10 晚）
+
+`nginx@1.30` 的 state 记住了 `default_static = true`，所以 `install nginx@1.30`
+和 `install nginx@1.30 --static` 都走静态依赖变体（pcre2 / openssl / zlib / luajit
+都是 static，nginx 二进制没有非系统 `DT_NEEDED`）。
+
+| 布局 | 命令 | 结果 |
+| --- | --- | --- |
+| product-local | `install nginx@1.30 --offline --reinstall` | `lib/phprt` 建为空目录；`sbin/nginx` RPATH `$ORIGIN/../lib/phprt`；没有非系统 NEEDED |
+| product-local | `install nginx@1.30 --offline --static` | 判定为 UpToDate（state 已是静态），无报错 |
+| shared-opt | `install nginx@1.30 --offline` | `lib/phprt` 删除；shared-opt 下清掉旧 product-local 的 `$ORIGIN/../lib/phprt`，最终无 RPATH |
+| shared-opt | `install nginx@1.30 --offline --static` | 部署阶段复用，同上 |
+| product-local | 改回后 `install nginx@1.30 --offline` | 重建部署，RPATH 和 `lib/phprt` 恢复 |
+
+动态（shared dep + `modules/*.so`）的两种布局用 `nginx@1.29` 验过，见上文。
+
