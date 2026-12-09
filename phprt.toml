@@ -43,6 +43,15 @@ global_backup_dir = ""
 # 注释掉时用 CPU 数 - 1（最少 1）；数字必须 >= 1。命令行 --parallel 优先。
 # parallel = 8
 
+# ---------- 运行时布局 ----------
+# 共享依赖的运行时放置方式：product-local（默认）/ shared-opt。
+#   product-local：复制到产品树 lib/phprt，安装后写 $ORIGIN RPATH；
+#                  产品树自包含，opt 可删，整树可搬迁。
+#   shared-opt：   不复制；编译期给入口 ELF 写指向 opt 的绝对 RPATH。
+#                  产品树依赖 opt 存活，不能单独搬走。
+# 项目级选择，没有同名 CLI 开关；phprt.local.toml 可覆盖；切换后必须重建。
+dependency_layout = "product-local"
+
 # ---------- 主线补丁检查 ----------
 # install / update / add / remove 在真正下载或编译前是否询问检查上游最新补丁。
 # false = 不问、不查，直接用本地；default_answer 只能是 y / n。
