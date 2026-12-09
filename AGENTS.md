@@ -216,12 +216,12 @@ ls .phprt/nginx-1.29.8/modules/
 
 ## 6. recipes 只声明约束，不提供默认行为
 
-- recipe 字段是声明：组件能挂载成哪些 mode（`modes`）、依赖能构建成哪些变体
-  （`shared` / `static`）、父产品允许哪些依赖变体（`parent_forbid_static`）。
-- 声明只回答“允许 / 不允许”，不描述“默认怎么做”。默认值只来自 recipe 的
-  `default_mode`、产品 profile 的 `defaults`、bundle、state 和本次 CLI，而且都必须
-  落在声明范围内。
-- 输入违反声明时直接报错：不自动换成另一个合法值、不静默降级、不改写请求。
-  `mode:foo` 不在 `modes` 里如此；`--static` 违反“父产品不得静态构建某 dep”也如此。
-- 报错要写清违反了哪条声明、当前输入是什么、可以怎么改。不允许“约束赢”、
-  “自动 fallback”这类隐式行为。
+recipes 中所有配置都是声明约束，不是默认行为。如 `modes = ["static"]` 代表只支持
+static 方式编译。当行为与声明约束冲突时报错，没有其他 fallback 行为。
+
+CLI 参数 `--static` 是意图：用户需要把产品编译成静态程序。当 recipes 的 `modes`
+中有 `static` 时，会推导出用 static 方式编译这个 recipe。bundle 中配置是默认行为，
+能被 `--static` 意图修改掉。
+
+CLI 中用户通过 `--dep` 或 `--component` 明确指定了哪个 mode 时，是用户明确指定，
+能替换 `--static` 推导出的意图。
