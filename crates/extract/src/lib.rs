@@ -38,13 +38,25 @@ pub fn run(sources: &[Source], reuse: &BTreeSet<String>, mode: Mode) -> Result<(
                 reused += 1;
                 continue;
             }
+            // recipe 声明了 rebuild = "fresh"：本次要构建它，先丢掉旧工作区，
+            // 避免上一轮的中间文件被新一轮复用。
+            if source.rebuild_fresh && source.unpack.exists() {
+                ui.start(index, "清理", Some("删除旧源码目录"));
+                fs::remove_dir_all(&source.unpack)
+                    .with_context(|| format!("删不掉 {}", source.unpack.display()))?;
+            }
             if already_unpacked(source)? {
                 ui.finish(index, "✓", "已解压");
                 skipped += 1;
                 continue;
             }
             let detail = format!("{} → {}", archive_name(source), source.unpack_display);
-            ui.start(index, "解压", Some(&detail));
+            let verb = if source.rebuild_fresh {
+                "重新解压"
+            } else {
+                "解压"
+            };
+            ui.start(index, verb, Some(&detail));
             extract_one(source, &ui, index)?;
             ui.finish(index, "✓", "解压完成");
             done += 1;

@@ -459,7 +459,8 @@ build = autoconf(
 - `cmake.build_dir` 默认 `{build}/cmake-build`，必须位于 `{build}` 下，不能是源码目录本身；
   同时用于 configure、build、install 和清理。`{variant}` 会展开成 `shared` / `static`，
   每个变体各用独立目录。使用 cmake flow 时 `tools` 必须声明 `"cmake"`。
-- `script.clean` 必须显式声明，不清理就写 `clean = []`。
+- `script.clean` 必须显式声明，不清理就写 `clean = []`；clean 无法可靠还原工作区时
+  （例如 Makefile 不跟踪编译参数），用 dep 的 `rebuild = "fresh"`（见 §4）。
 - Component 不允许声明 `build`；它的构建方式仍由产品 profile 的 `modes[].steps` 声明。
 - 预编译 Tool 不写 `build`；宿主专用工具（catalog 没有同名条目，如 perl）也不需要。
 
@@ -528,6 +529,11 @@ TARGET = target
   cmake 使用独立构建目录，script 原样执行声明的命令；详见 §3.5。不要在 recipe 里写
   `--parallel`：并发数由 `phprt.toml` 的 `parallel` / `--parallel` 通过
   `CMAKE_BUILD_PARALLEL_LEVEL` 给。
+- `rebuild` 控制重建时源码工作区的处理：`"incremental"`（默认）复用现有源码目录和
+  构建目录；`"fresh"` 先删除源码目录，再从下载缓存重新解压。cmake 的独立构建目录
+  （`{build}/cmake-build*`）在源码目录下，一起删除。只影响工作区，不进 `build_id`；
+  只在这个依赖本次确实要构建时生效。只有明确存在旧产物污染风险的项目（例如 LuaJIT
+  这种不跟踪编译参数的 Makefile）才声明 `fresh`。
 - `ignored` 是「看过但决定不暴露」的上游选项 -> 理由；`phprt audit` 会对照上游清单检查。
 
 ### 4.1 provider dep

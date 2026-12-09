@@ -15,4 +15,6 @@ pub struct Source {
     pub unpack: PathBuf,
     /// 相对项目根的解压目录，用于输出
     pub unpack_display: String,
+    /// 重建时先删除旧的解压目录再解压（recipe 的 `rebuild = "fresh"`）
+    pub rebuild_fresh: bool,
 }

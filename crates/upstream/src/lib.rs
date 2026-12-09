@@ -563,6 +563,7 @@ fn apply_steps(
                 archive: item.dest.clone(),
                 unpack: item.dest.clone(),
                 unpack_display: String::new(),
+                rebuild_fresh: false,
             })
             .collect();
         let results = phprt_download::run_outcomes(&sources, &options.cache, &options.download)?;

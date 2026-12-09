@@ -957,6 +957,10 @@ pub struct Target {
     pub variant: Option<crate::variant::Variant>,
     #[serde(default)]
     pub artifacts: Vec<String>,
+    /// dep：重建时的源码工作区策略。`None` / `incremental` 复用现有目录；
+    /// `fresh` 删除源码目录后从下载缓存重新解压。只影响工作区，不进 build_id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebuild: Option<String>,
     #[serde(default)]
     pub desc: String,
     /// 工具：catalog 里是预编译包。只下载解压到安装前缀，不跑 configure / make。
@@ -1007,6 +1011,11 @@ impl Target {
             Some(flow) => flow.configure_mut(),
             None => &mut self.configure,
         }
+    }
+
+    /// dep 重建时是否删除源码工作区、从缓存重新解压。
+    pub fn rebuild_fresh(&self) -> bool {
+        self.rebuild.as_deref() == Some("fresh")
     }
 
     /// 基础产物 + 本次库形态的产物（去重）。
@@ -1063,6 +1072,22 @@ impl Target {
         }
         if self.prebuilt && self.kind != Kind::Tool {
             bail!("{at}: 只有 tool 能声明 prebuilt");
+        }
+        if let Some(policy) = &self.rebuild {
+            if !matches!(policy.as_str(), "incremental" | "fresh") {
+                bail!(
+                    "{at}: {}:{} 的 rebuild={policy} 不合法（只支持 incremental / fresh）",
+                    self.kind.as_str(),
+                    self.name
+                );
+            }
+            if self.kind != Kind::Dep {
+                bail!(
+                    "{at}: {}:{} 不允许 rebuild；只用于 dep",
+                    self.kind.as_str(),
+                    self.name
+                );
+            }
         }
         match self.kind {
             Kind::Dep => {
@@ -5477,6 +5502,43 @@ TARGET = target
         );
         assert!(catalog.find_product_series("php", "8.9").is_err());
     }
+    #[test]
+    fn rebuild_is_dep_only_and_validated() {
+        let dep = |rebuild: &str| -> Target {
+            serde_json::from_value(serde_json::json!({
+                "kind": "dep",
+                "name": "demo",
+                "version": "1",
+                "url": "https://example.com/demo.tar.gz",
+                "rebuild": rebuild,
+            }))
+            .unwrap()
+        };
+
+        assert!(dep("fresh").rebuild_fresh());
+        assert!(!dep("incremental").rebuild_fresh());
+
+        let err = dep("bogus")
+            .validate(Path::new("demo.star"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("rebuild=bogus"), "{err}");
+
+        let product: Target = serde_json::from_value(serde_json::json!({
+            "kind": "product",
+            "name": "demo",
+            "version": "1",
+            "series": "8.5",
+            "rebuild": "fresh",
+        }))
+        .unwrap();
+        let err = product
+            .validate(Path::new("demo.star"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("只用于 dep"), "{err}");
+    }
+
     #[test]
     fn target_rejects_unknown_fields() {
         let value = serde_json::json!({

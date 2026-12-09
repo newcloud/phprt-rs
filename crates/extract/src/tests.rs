@@ -77,6 +77,7 @@ fn source(dir: &Path, name: &str, stem: &str) -> Source {
         archive: dir.join(name),
         unpack: dir.join("build").join("pkg").join(stem),
         unpack_display: format!("build/pkg/{stem}"),
+        rebuild_fresh: false,
     }
 }
 
@@ -330,6 +331,57 @@ fn extracts_pecl_package_xml_layout() {
     check_tree(&unpack);
     assert!(!unpack.join("package.xml").exists());
     assert!(!unpack.join("pkg-1.0").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fresh_rebuild_replaces_existing_tree() {
+    let dir = temp_dir("fresh");
+    let tar = tar_bytes(&[
+        ("pkg-1.0/configure", b"#!/bin/sh\n", 0o755),
+        ("pkg-1.0/src/a.c", b"int main(void) { return 0; }\n", 0o644),
+    ]);
+    fs::write(dir.join("pkg-1.0.tar.gz"), gzip(&tar)).unwrap();
+
+    let unpack = dir.join("build/pkg/pkg-1.0");
+    fs::create_dir_all(&unpack).unwrap();
+    fs::write(unpack.join("stale.o"), b"old").unwrap();
+
+    let mut item = source(&dir, "pkg-1.0.tar.gz", "pkg-1.0");
+    item.rebuild_fresh = true;
+    run(&[item], &Default::default(), Mode::Plain).unwrap();
+
+    assert!(
+        !unpack.join("stale.o").exists(),
+        "fresh 应该删掉旧工作区里的中间文件"
+    );
+    check_tree(&unpack);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn incremental_keeps_existing_tree() {
+    let dir = temp_dir("incremental");
+    let tar = tar_bytes(&[("pkg-1.0/configure", b"#!/bin/sh\n", 0o755)]);
+    fs::write(dir.join("pkg-1.0.tar.gz"), gzip(&tar)).unwrap();
+
+    let unpack = dir.join("build/pkg/pkg-1.0");
+    fs::create_dir_all(&unpack).unwrap();
+    fs::write(unpack.join("stale.o"), b"old").unwrap();
+
+    let item = source(&dir, "pkg-1.0.tar.gz", "pkg-1.0");
+    run(&[item], &Default::default(), Mode::Plain).unwrap();
+
+    assert!(
+        unpack.join("stale.o").exists(),
+        "incremental 应该复用现有工作区"
+    );
+    assert!(
+        !unpack.join("configure").exists(),
+        "目录非空时不应该重新解压"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

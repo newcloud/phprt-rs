@@ -123,6 +123,7 @@ def dep(
         ignored = {},
         build = None,
         artifacts = [],
+        rebuild = "incremental",
         desc = ""):
     """一个需要独立编译并安装到 deps/<name>-<version>/ 的 C 库。
 
@@ -130,11 +131,18 @@ def dep(
     tools 是构建期工具要求：宿主满足就用宿主，否则从 catalog 构建。
     build 用 autoconf(...) / cmake(...) / script(...) 声明构建方式。
 
+    rebuild 控制重建时源码工作区的处理：
+      "incremental"（默认）复用现有源码目录和构建目录；
+      "fresh" 先删除旧源码目录，再从下载缓存重新解压。
+    只影响工作区，不进 build_id；只有本次确实要构建这个依赖时才生效。
+
     每个 dep 固定带一段和产品无关的构建基线：make、ar、ranlib、sh。依赖的编译
     不继承产品 profile 的 tools，这样同一个依赖在不同产品下算出的 build_id 相同，
     可以跨产品复用 opt 条目。只有这个依赖真的需要、而基线里没有的工具（perl、
     cmake、nasm……）才写进 tools。
     """
+    if not (rebuild == "incremental" or rebuild == "fresh"):
+        fail('dep(...) 的 rebuild 只能是 "incremental" 或 "fresh"')
     return {
         "kind": "dep",
         "name": name,
@@ -147,6 +155,7 @@ def dep(
         "ignored": ignored,
         "build": build,
         "artifacts": artifacts,
+        "rebuild": rebuild,
         "desc": desc,
     }
 

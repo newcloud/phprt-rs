@@ -89,6 +89,9 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   占位符，所以改构建目录不会让已有条目失效。
 - 不同 `build_id` 复用同一棵源码树时，按现有 clean 规则清理（autoconf
   `make distclean`，cmake 删自己的构建子目录）；opt 条目完整时根本不进入源码树。
+- 源码树默认复用；recipe 声明 `rebuild = "fresh"` 时，本次要构建该依赖就删除整棵
+  源码树（含 cmake 的独立构建子目录），从下载缓存重新解压。声明不进 `build_id`，
+  也不影响 opt 条目。
 - 解压和编译都会写这棵共享树，所以 `<build-dir>/.lock` 在整个「解压 + 构建」期间持有；
   全局模式下这个目录跨项目共享，锁也跨项目生效。锁顺序固定为 build 锁 → opt 锁。
 - 复用判定在下载之前、拿 build 锁之后做，只读、不持 opt 锁；执行前在 opt 锁内复核。

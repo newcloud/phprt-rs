@@ -345,6 +345,7 @@ fn item(url: &str, sha: Option<&str>, dir: &Path, name: &str) -> Source {
         archive: dir.join(name),
         unpack: dir.join("unpack"),
         unpack_display: "build/deps/unpack".to_owned(),
+        rebuild_fresh: false,
     }
 }
 

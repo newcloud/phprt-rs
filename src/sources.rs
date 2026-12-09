@@ -58,6 +58,7 @@ pub fn collect(
             archive,
             unpack: root.join(&unpack_display),
             unpack_display,
+            rebuild_fresh: target.rebuild_fresh(),
         });
     }
     Ok(sources)
@@ -130,6 +131,27 @@ mod tests {
             sources[0].unpack_display,
             ".phprt/build/deps/src/zlib-ng-compat/2.3.3"
         );
+    }
+
+    #[test]
+    fn dep_rebuild_policy_reaches_sources() {
+        let root = Path::new("/root");
+        let cache = Path::new("/cache");
+        let mut fresh = target(
+            Kind::Dep,
+            "luajit",
+            "https://example.com/luajit/archive/v2.1.tar.gz",
+        );
+        fresh.rebuild = Some("fresh".into());
+        let plain = target(
+            Kind::Dep,
+            "zlib",
+            "https://example.com/zlib/archive/v1.3.tar.gz",
+        );
+
+        let sources = collect(&product(), &[&fresh, &plain], root, cache).unwrap();
+        assert!(sources[0].rebuild_fresh);
+        assert!(!sources[1].rebuild_fresh);
     }
 
     #[test]

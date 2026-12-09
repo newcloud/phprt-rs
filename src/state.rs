@@ -881,6 +881,7 @@ mod tests {
             build: None,
             variant: None,
             artifacts: vec![],
+            rebuild: None,
             desc: String::new(),
             line: String::new(),
             series: String::new(),
