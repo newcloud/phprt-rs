@@ -486,12 +486,11 @@ PHP 升级时会把扩展移出核心或并入核心。7.4 ~ 8.6 范围内的例
 ```toml
 [component_presets]
 openssl = { features = ["argon2"] }
-curl = { deps = { libcurl = ["ssl"] } }
 gd = { features = ["jpeg", "webp", "freetype"] }
 
 [default_components]
 openssl = { ref = "component_presets.openssl" }
-curl = { ref = "component_presets.curl" }
+curl = {}
 libxml = {}
 ```
 
@@ -554,7 +553,6 @@ oniguruma = "6.9"
 
 [component_presets]
 openssl = { features = ["argon2"] }
-curl = { deps = { libcurl = ["ssl"] } }
 gd = { features = ["jpeg", "webp", "freetype"] }
 zip = { deps = { libzip = ["encryption"] } }
 sqlite3 = { deps = { sqlite = ["column_metadata"] } }
@@ -562,7 +560,7 @@ pdo_sqlite = { deps = { sqlite = ["column_metadata"] } }
 
 [default_components]
 openssl = { ref = "component_presets.openssl" }
-curl = { ref = "component_presets.curl" }
+curl = {}
 libxml = {}
 zlib = {}
 sqlite3 = { ref = "component_presets.sqlite3" }
@@ -610,7 +608,6 @@ oniguruma = "6.9"
 
 [component_presets]
 openssl = { features = ["argon2"] }
-curl = { deps = { libcurl = ["ssl"] } }
 gd = { features = ["jpeg", "webp", "freetype"] }
 zip = { deps = { libzip = ["encryption"] } }
 sqlite3 = { deps = { sqlite = ["column_metadata"] } }
@@ -618,7 +615,7 @@ pdo_sqlite = { deps = { sqlite = ["column_metadata"] } }
 
 [default_components]
 openssl = { ref = "component_presets.openssl" }
-curl = { ref = "component_presets.curl" }
+curl = {}
 libxml = {}
 zlib = {}
 sqlite3 = { ref = "component_presets.sqlite3" }

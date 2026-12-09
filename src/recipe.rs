@@ -4551,10 +4551,9 @@ mod tests {
             sel.mode_of(reg.component("curl").unwrap()),
             "static".to_owned()
         );
-        assert_eq!(
-            sel.per_component["curl"].deps["libcurl"],
-            vec!["ssl".to_owned()]
-        );
+        // curl 不再有 component_presets；默认 dep feature 来自
+        // defaults.toml 的 [dep_features]，不在 Selection 里。
+        assert!(sel.per_component["curl"].deps.is_empty());
         assert_eq!(
             sel.features_of(reg.component("openssl").unwrap()),
             Some(&BTreeSet::from(["argon2".to_owned()]))
@@ -4736,7 +4735,7 @@ mod tests {
             &reg,
             &bundle,
             "8.5",
-            &["gd".to_owned(), "openssl".to_owned(), "curl".to_owned()],
+            &["gd".to_owned(), "openssl".to_owned()],
         )
         .unwrap();
         assert_eq!(
@@ -4750,10 +4749,6 @@ mod tests {
         assert_eq!(
             presets.per_component["openssl"].features,
             Some(BTreeSet::from(["argon2".to_owned()]))
-        );
-        assert_eq!(
-            presets.per_component["curl"].deps["libcurl"],
-            vec!["ssl".to_owned()]
         );
     }
 

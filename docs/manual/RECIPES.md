@@ -199,6 +199,25 @@ myext = { ref = "component_presets.myext" }
   要用 `add` 加进去。
 - `[component_presets]` 只决定组件被选中时用什么 feature，不会让组件默认安装。
 
+### 依赖库的 feature 默认值
+
+依赖库自己的 feature（如 libcurl 的 TLS / zlib / IDN）默认值写在
+`recipes/bundles/defaults.toml` 的 `[dep_features]`：
+
+```toml
+[dep_features]
+libzip = ["compression"]
+libcurl = ["ssl", "nghttp2", "zlib", "libidn2"]
+```
+
+- key 是依赖库的包名；只有这个依赖进入产品依赖图时，默认才生效。
+- 产品 / 系列的 bundle 也可以写 `[dep_features]`，按依赖槽覆盖或追加。
+- 命令行用 `--component 'curl=dep:libcurl[brotli,ldap]'` 追加，`[-zlib]` 关闭默认项；
+  选择会写进 state，后续命令继续生效。
+
+libcurl 的默认集对应 Fedora common 段；`brotli` / `libpsl` / `libssh` / `ldap` /
+`gssapi` 只在显式选择时打开，`zstd` 固定关闭。
+
 ## 5. 升补丁 / 加版本线
 
 ### 升补丁

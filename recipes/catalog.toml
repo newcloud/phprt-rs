@@ -65,6 +65,26 @@
 # PHP 8.0 的 openssl 扩展编不过 OpenSSL 3.x，curl 只能用 7.88 线配 1.1.1。
 "7.88" = [ { version = "7.88.0", url = "https://curl.se/download/curl-7.88.0.tar.xz", sha256 = "fd17432cf28714a4cf39d89e26b8ace0d8901199fe5d01d75eb0ae3bbfcc731f" }, { version = "7.88.1", url = "https://curl.se/download/curl-7.88.1.tar.xz", sha256 = "1dae31b2a7c1fe269de99c0c31bb488346aab3459b5ffca909d6938249ae415f" } ]
 
+# libcurl 的 IDN / PSL 后端：libidn2 和 libpsl 都依赖 libunistring。
+[libunistring]
+"1.5" = [ { version = "1.5", url = "https://ftp.gnu.org/gnu/libunistring/libunistring-1.5.tar.xz", sha256 = "fe89007a8a414ae4790b816b86859e877d3ab135db3c37f06541ff7e85ac344b" } ]
+
+[libidn2]
+"2.3" = [ { version = "2.3.8", url = "https://ftp.gnu.org/gnu/libidn/libidn2-2.3.8.tar.gz", sha256 = "f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a" } ]
+
+# GitHub release 资产会 302 到带临时签名的 objects.githubusercontent.com；
+# 按 ADD-RECIPE 的规则写稳定的 release 路径。
+[libpsl]
+"0.23" = [ { version = "0.23.3", url = "https://github.com/rockdaboot/libpsl/releases/download/0.23.3/libpsl-0.23.3.tar.gz", sha256 = "93941f85a1e7bd593fa94f299233cb5dfc91cd144fd9a78a6ceb75001c5b03be" } ]
+
+# libcurl 的 GSSAPI 后端；PHP 7.4 / 8.0 用 OpenSSL 1.1.1，krb5 1.22 两者都支持。
+[krb5]
+"1.22" = [ { version = "1.22.3", url = "https://kerberos.org/dist/krb5/1.22/krb5-1.22.3.tar.gz", sha256 = "fe90af8441ad9fa9b064b8e53077cefb782a96f8a68276b031dc54af1789ff0b" } ]
+
+# libcurl 的 LDAP / LDAPS 后端，只编客户端库。
+[openldap]
+"2.6" = [ { version = "2.6.16", url = "https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-2.6.16.tgz", sha256 = "8d8452bc3f56aa7a392c62dd377733f83d1314eed6c52fe44028439a3bb4df18" } ]
+
 # GNOME 下载站直接提供 tar.xz，不跳转；sha256 取自同目录的 .sha256sum。
 [libxml2]
 "2.15" = [ { version = "2.15.4", url = "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz", sha256 = "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821" } ]
@@ -230,6 +250,10 @@
 
 [libssh2]
 "1.11" = [ { version = "1.11.1", url = "https://github.com/libssh2/libssh2/releases/download/libssh2-1.11.1/libssh2-1.11.1.tar.gz", sha256 = "d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7" } ]
+
+# libcurl 的 SCP/SFTP 后端用 libssh（Fedora full 段同款），不是 libssh2。
+[libssh]
+"0.11" = [ { version = "0.11.5", url = "https://www.libssh.org/files/0.11/libssh-0.11.5.tar.xz", sha256 = "6898ba9dd836d618b71dc7a4bb786a502c173cef5cafbf20fe5e0567ba4ea30c" } ]
 
 [rabbitmq-c]
 "0.18" = [ { version = "0.18.1", url = "https://github.com/alanxz/rabbitmq-c/archive/refs/tags/v0.18.1.tar.gz", sha256 = "0779bd4f00175ff2f722f9dc43b542bea3bc606ed079e7099fa8a18627c2ddc9" } ]

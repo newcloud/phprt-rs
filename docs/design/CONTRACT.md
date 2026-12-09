@@ -312,13 +312,12 @@ jpeg = ["simd"]
 # 组件被选中时的默认 feature；不决定是否默认安装
 [component_presets]
 openssl = { features = ["argon2"] }
-curl = { deps = { libcurl = ["ssl"] } }
 gd = { features = ["jpeg", "webp", "freetype"] }
 
 # 默认启用的组件；必须放在文件最后
 [default_components]
 openssl = { ref = "component_presets.openssl" }
-curl = { ref = "component_presets.curl" }
+curl = {}
 libxml = {}
 ```
 
@@ -346,13 +345,12 @@ openssl = "3.5"
 # 组件被选中时的默认 feature；不决定是否默认安装
 [component_presets]
 openssl = { features = ["argon2"] }
-curl = { deps = { libcurl = ["ssl"] } }
 gd = { features = ["jpeg", "webp", "freetype"] }
 
 # 默认启用的组件；必须放在文件最后
 [default_components]
 openssl = { ref = "component_presets.openssl" }
-curl = { ref = "component_presets.curl" }
+curl = {}
 libxml = {}
 ```
 

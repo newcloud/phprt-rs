@@ -45,7 +45,6 @@ default = "nts"
 # --ext 名字 或 ext add 名字 时使用这里的配置。
 [component_presets]
 openssl = { features = ["argon2"] }
-curl = { deps = { libcurl = ["ssl"] } }
 gd = { features = ["jpeg", "webp", "freetype"] }
 zip = { deps = { libzip = ["encryption"] } }
 sqlite3 = { deps = { sqlite = ["column_metadata"] } }
@@ -54,7 +53,7 @@ pdo_sqlite = { deps = { sqlite = ["column_metadata"] } }
 # 默认启用的扩展。
 #
 # features 是扩展自己的编译开关；deps 按依赖名列出要转给它的 feature。
-# 需要某个依赖的功能时，deps 必须和扩展一起写；示例见上方 [component_presets].curl。
+# 需要某个依赖的功能时，deps 必须和扩展一起写；示例见上方 [component_presets].zip。
 # 不写代码做依赖推导，漏写时 PHP configure 会报错。
 #
 # 默认项用 ref 引用 [component_presets]；ref 只接受
@@ -63,7 +62,7 @@ pdo_sqlite = { deps = { sqlite = ["column_metadata"] } }
 # 这张表必须放在文件最后：TOML 里表头之后的裸键都属于这个表。
 [default_components]
 openssl = { ref = "component_presets.openssl" }
-curl = { ref = "component_presets.curl" }
+curl = {}
 libxml = {}
 opcache = {}
 # v2 的默认集：框架和主流项目常用的内置扩展，全部静态编进 PHP。

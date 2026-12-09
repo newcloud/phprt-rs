@@ -405,6 +405,15 @@ zlib 由全局 `recipes/bundles/defaults.toml` 提供，产品层不再重复。
 - `write_component_ini` 使用组件 recipe 的 `ini` / `ini_lines`；没有 `ini` 的组件忽略。
 - 动作没有任意 shell 逃生口；需要改上游源码的命令仍然写在组件的 `prepare` 里。
 
+CA 证书分两处，互不依赖：
+
+- PHP 侧：`copy_ca_bundle` 把宿主 CA 复制到 `etc/ssl/cert.pem`，`00-ssl.ini` 里的
+  `openssl.cafile` / `curl.cainfo` 都指向它；`entry.sh` 再导出 `SSL_CERT_FILE`。
+- libcurl 侧：编译期 `--without-ca-bundle --without-ca-path --with-ca-fallback`，
+  不把构建机的 CA 路径烘死进 `CURL_CA_BUNDLE` / `CURL_CA_PATH`。运行时优先用 PHP
+  传的 `CURLOPT_CAINFO`，否则由 OpenSSL 默认路径读 `SSL_CERT_FILE`，最后兜底
+  `OPENSSLDIR`。
+
 执行顺序：
 
 ```text

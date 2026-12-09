@@ -1701,7 +1701,7 @@ mod tests {
         assert_eq!(openssl.mode, None);
 
         let curl = &bundle.default_components["curl"];
-        assert_eq!(curl.reference, "component_presets.curl");
+        assert!(curl.reference.is_empty());
         assert!(curl.features.is_empty());
         assert!(curl.deps.is_empty());
         assert_eq!(bundle.component_lines["swoole"], "6.2");
@@ -1712,10 +1712,9 @@ mod tests {
             bundle.component_presets["openssl"].features,
             vec!["argon2".to_owned()]
         );
-        assert_eq!(
-            bundle.component_presets["curl"].deps["libcurl"],
-            vec!["ssl".to_owned()]
-        );
+        // curl 的默认 dep feature 在全局 defaults.toml 的 [dep_features]，不再有
+        // component_presets.curl。
+        assert!(!bundle.component_presets.contains_key("curl"));
         let gd = &bundle.component_presets["gd"];
         assert_eq!(
             gd.features,

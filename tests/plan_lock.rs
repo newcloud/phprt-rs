@@ -890,6 +890,9 @@ fn second_pass_line_change_is_checked() {
         "deps": {},
         "features": []
     });
+    // libcurl 的默认 feature 现在含 ssl，会把 openssl 拉进两遍闭包；
+    // 这个用例要的是「换线后只有 swoole 不再需要 openssl」，所以这里显式关掉。
+    st["deps"]["libcurl"]["features"] = serde_json::json!(["-ssl"]);
     f.write_state(st);
 
     // 第一遍按 bundle 的 6.2 算闭包（含 openssl），第二遍换成 state 的 6.4（不含）。

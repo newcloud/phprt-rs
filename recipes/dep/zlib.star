@@ -15,7 +15,7 @@ def target(ctx):
             shared = {"on": ["--shared"], "artifacts": ["lib/libz.so"]},
             static = {"on": [], "artifacts": ["lib/libz.a"]},
         ),
-        desc = "zlib 压缩库，供 libpng/freetype 使用",
+        desc = "zlib 压缩库，供 libpng/freetype/libcurl 使用",
     )
 
 

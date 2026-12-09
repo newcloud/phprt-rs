@@ -221,6 +221,9 @@ features = {
 | libjpeg-turbo `WITH_SIMD` | 常用（性能） | dep feature `simd`；全局默认在 x86_64 开启，`requires.commands=["nasm"]` |
 | libzip `ENABLE_OPENSSL` | 常用（读写 AES 加密的 zip） | dep feature `encryption` + `needs=["openssl"]`，默认开（`[component_presets].zip`） |
 | libzip `ENABLE_BZIP2` / `ENABLE_LZMA` / `ENABLE_ZSTD` | 常用（读写 bzip2 / lzma / zstd 压缩的 zip），Fedora spec 全开 | dep feature `compression` + `needs=["bzip2","xz","zstd"]`，默认开（`[dep_features].libzip`）；三个后端共用一个 feature，避免多条 `CMAKE_PREFIX_PATH` 互相覆盖 |
+| libcurl 的 TLS / HTTP2 / zlib / IDN / GSSAPI / brotli / PSL / libssh / LDAP | 常用，Fedora common 段和 full 段都打开 | dep feature；默认只开 Fedora common 的 `ssl` / `nghttp2` / `zlib` / `libidn2`（`[dep_features].libcurl`），其余显式选择 |
+| libcurl `zstd` / `libssh2` / `libgsasl` / HTTP/3 / c-ares / winidn | Fedora 明确关，或依赖栈未排期 | `zstd` / `libssh2` / `libgsasl` / `ngtcp2` / `nghttp3` 在 configure 里固定关闭；`quiche` / `c-ares` / `winidn` 记 `ignored` |
+| libcurl CA 路径 | 固定策略（不暴露开关） | `--without-ca-bundle --without-ca-path --with-ca-fallback`，不把构建机路径烘死进产物 |
 | sqlite `--column-metadata` | 常用（PDO `getColumnMeta()` 要这些 API） | dep feature `column_metadata`，默认开（`[component_presets].sqlite3` / `.pdo_sqlite`） |
 | redis `--enable-redis-{igbinary,msgpack}` | 少用：要对应序列化扩展 | ignored，序列化用 redis 自带实现 |
 | redis `--enable-redis-{lz4,zstd}` / `--with-lib{lz4,zstd}` | 少用 | ignored，未排期 |

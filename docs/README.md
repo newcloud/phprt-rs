@@ -32,7 +32,6 @@
 | --- | --- |
 | [固定范式基础重构](plan/固定范式基础重构.md) | 当前基础重构的执行方案：固定范式、单一 Plan、执行边界和分阶段验收 |
 | [构建产物契约与运行时依赖解析重构](plan/构建产物契约与运行时依赖解析重构.md) | 把产物声明、产物消费、运行时加载拆成三个层次；运行时库 `copy` / `reference` 两种部署方式（`phprt.toml` 配置，默认 copy），产物 type、ELF 读取均已定，M1–M3 里程碑 |
-| [libcurl 依赖开关与 CA 证书路径](plan/LIBCURL-DEPS.md) | 按 Fedora spec 把 libcurl 的 feature 扩到 9 个、新增 6 个依赖库 recipe；CA 不烘死宿主路径，改用产品证书 |
 
 ## 目录含义
 
