@@ -361,7 +361,7 @@ cargo clippy --all-targets -- -D warnings
 
 本文件是方案，不是已实现行为。落地时按以下关系同步：
 
-- [FEATURES.md](../design/FEATURES.md) §2.1 产品 feature 一节：补充“构建选项和 feature 的
+- [FEATURES.md](../design/FEATURES.md) §2.2 产品 feature 一节：补充“构建选项和 feature 的
   分工”，以及 nginx 不再用 feature 拼 `--with-ld-opt`。
 - [BUILD.md](../manual/USER.md)：dep 的 modes、lto、前缀清理、签名。
 - [CONTRACT.md](../design/CONTRACT.md)：`dep()` 新字段、`ctx["build"]` / `ctx["features"]`。

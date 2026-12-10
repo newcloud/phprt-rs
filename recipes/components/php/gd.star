@@ -31,8 +31,8 @@ def target(ctx):
         modes = ["static", "shared"],
         needs = ["libpng"],
         tools = [tool("autoconf", min = "2.68")],
-        # jpeg 由 format feature 条件引入；这里只打开依赖 feature 的转发。
-        dep_configure = {"jpeg": []},
+        # jpeg / libtiff 由 format feature 条件引入；这里只打开依赖 feature 的转发。
+        dep_configure = {"jpeg": [], "libtiff": []},
         features = {
             "jpeg": feature(
                 needs = ["jpeg"],

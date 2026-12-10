@@ -27,6 +27,9 @@ libzip = ["compression"]
 # libcurl 只默认开 Fedora common 段的开关；brotli / libpsl / libssh / ldap 要在
 # 组件选择里显式打开，gssapi 同理。
 libcurl = ["ssl", "nghttp2", "zlib", "libidn2"]
+# libtiff 的压缩后端和 Fedora 的 libtiff.spec 一致；libdeflate 只是 Deflate
+# 的加速后端，Fedora 也不开，这里留给显式选择。
+libtiff = ["webp", "zstd", "lzma", "jbig", "lerc"]
 
 # libjpeg-turbo 的 SIMD 只在 x86_64 开启：需要 nasm，缺命令时全局默认只提示并跳过。
 [target.'cfg(target_arch = "x86_64")'.dep_features]

@@ -208,6 +208,7 @@ myext = { ref = "component_presets.myext" }
 [dep_features]
 libzip = ["compression"]
 libcurl = ["ssl", "nghttp2", "zlib", "libidn2"]
+libtiff = ["webp", "zstd", "lzma", "jbig", "lerc"]
 ```
 
 - key 是依赖库的包名；只有这个依赖进入产品依赖图时，默认才生效。
@@ -217,6 +218,9 @@ libcurl = ["ssl", "nghttp2", "zlib", "libidn2"]
 
 libcurl 的默认集对应 Fedora common 段；`brotli` / `libpsl` / `libssh` / `ldap` /
 `gssapi` 只在显式选择时打开，`zstd` 固定关闭。
+
+libtiff 的默认集对应 Fedora 43 的 `libtiff.spec`；`libdeflate` 是 Deflate 的加速
+后端，Fedora 不开，只在显式 `dep:libtiff[libdeflate]` 时启用。
 
 ## 5. 升补丁 / 加版本线
 

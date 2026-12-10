@@ -71,7 +71,20 @@ component:openssl
 依赖库的 `features.*.configure` 是该 feature 打开时给**库**的编译参数；`disable` 是没打开时给库的
 关闭参数。扩展的 `dep_configure` 是选中 `dep:依赖` 时给**扩展**加的编译参数。
 
-### 2.1 产品 feature
+### 2.1 依赖库多个后端时怎么切 feature
+
+依赖库有多个外部后端时，按**定位方式**决定粒度，不要一律合并：
+
+- 后端只能靠同一个 `-DCMAKE_PREFIX_PATH` 定位，而 dep feature 的 `configure` 只是追加、
+  同一条 `-D` 后写覆盖前写 → 合成一个 feature（libzip 的 `compression`：bzip2 / lzma / zstd）。
+- 上游对每个后端单独 `find_package(<Name>)`，并且顶层开了 CMP0074 → 每个后端一个 feature，
+  用 `-D<Name>_ROOT={dep:...}` 指到树内前缀（libtiff 的 `webp` / `zstd` / `lzma` / `jbig` /
+  `lerc` / `libdeflate`）。`<Name>` 按上游包名写，大小写不能猜：libtiff 查询的是小写
+  `liblzma`，变量只能是 `liblzma_ROOT`。
+- 走 `<Name>_ROOT` 时，验收必须查生成的头文件（如 `tif_config.h` / `tiffconf.h`），
+  不能只看编译成功：上游改名或去掉 CMP0074 后 `find_package` 会找不到，库会静默少一个后端。
+
+### 2.2 产品 feature
 
 产品没有用户级 feature：产品 recipe 的 `features` 只表达「这个开关会带进哪个依赖、
 追加哪些 configure 参数」，默认启用集合写在 bundle 的 `features`。
@@ -221,6 +234,10 @@ features = {
 | libjpeg-turbo `WITH_SIMD` | 常用（性能） | dep feature `simd`；全局默认在 x86_64 开启，`requires.commands=["nasm"]` |
 | libzip `ENABLE_OPENSSL` | 常用（读写 AES 加密的 zip） | dep feature `encryption` + `needs=["openssl"]`，默认开（`[component_presets].zip`） |
 | libzip `ENABLE_BZIP2` / `ENABLE_LZMA` / `ENABLE_ZSTD` | 常用（读写 bzip2 / lzma / zstd 压缩的 zip），Fedora spec 全开 | dep feature `compression` + `needs=["bzip2","xz","zstd"]`，默认开（`[dep_features].libzip`）；三个后端共用一个 feature，避免多条 `CMAKE_PREFIX_PATH` 互相覆盖 |
+| libtiff `jpeg` / `old-jpeg` / `zlib` / `pixarlog` | TIFF 基线压缩，Fedora 全开 | configure 固定开 |
+| libtiff `webp` / `zstd` / `lzma` / `jbig` / `lerc` | 常用，Fedora 43 spec 全开（LZMA2 自 4.7.2-3 起） | dep feature，默认开（`[dep_features].libtiff`）；每个后端一个 feature，用 `<Name>_ROOT` 定位，见 §2.1 |
+| libtiff `libdeflate` | Deflate 加速后端，Fedora 不开 | dep feature，默认关，显式 `dep:libtiff[libdeflate]` |
+| libtiff 内部算法 / `jpeg12` / tools / docs | 上游默认或按 libjpeg-turbo 自动探测，与用户选择无关 | 内部算法不传参（默认开）；`jpeg12` 自动；`tiff-tools` / `tiff-tests` / `tiff-contrib` / `tiff-docs` / `tiff-cxx` / `tiff-opengl` 固定关 |
 | libcurl 的 TLS / HTTP2 / zlib / IDN / GSSAPI / brotli / PSL / libssh / LDAP | 常用，Fedora common 段和 full 段都打开 | dep feature；默认只开 Fedora common 的 `ssl` / `nghttp2` / `zlib` / `libidn2`（`[dep_features].libcurl`），其余显式选择 |
 | libcurl `zstd` / `libssh2` / `libgsasl` / HTTP/3 / c-ares / winidn | Fedora 明确关，或依赖栈未排期 | `zstd` / `libssh2` / `libgsasl` / `ngtcp2` / `nghttp3` 在 configure 里固定关闭；`quiche` / `c-ares` / `winidn` 记 `ignored` |
 | libcurl CA 路径 | 固定策略（不暴露开关） | `--without-ca-bundle --without-ca-path --with-ca-fallback`，不把构建机路径烘死进产物 |
