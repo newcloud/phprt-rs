@@ -35,6 +35,7 @@ def target(ctx):
                 "off": ["--disable-shared"],
                 "artifacts": [
                     "lib/libicuuc.so",
+                    "lib/libicuio.so",
                     "lib/libicui18n.so",
                     "lib/libicudata.so",
                 ],
@@ -44,6 +45,7 @@ def target(ctx):
                 "off": ["--disable-static"],
                 "artifacts": [
                     "lib/libicuuc.a",
+                    "lib/libicuio.a",
                     "lib/libicui18n.a",
                     "lib/libicudata.a",
                 ],
