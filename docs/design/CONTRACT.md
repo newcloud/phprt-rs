@@ -392,7 +392,8 @@ libxml = {}
 - 顶层键只写**有独立版本线的组件**（如 `swoole`、`xdebug`）；值只能是 catalog 里存在的线。
   bundled 组件（如 `openssl`、`curl`、`libxml`）没有自己的版本线，不能写在顶层。
 - `features = ["名字", ...]`：默认启用的**产品 feature**；名字必须是当前产品 recipe
-  `features` 的键。不写就是一个都不开，和组件默认集合无关。
+  `features` 的键。不写就是一个都不开，和组件默认集合无关。CLI 的 `--feature`
+  和 state 的正负项叠加在这个默认集合上，`--feature=-名字` 可以关掉这里的默认项。
 - `[deps]` 只写依赖槽，key 必须是同名 `dep/*.star` 或 provider 声明能填的槽；值是该槽
   在 catalog 里的线。bundled 组件的同名库版本写在这里，例如 `openssl = "3.5"` 指
   OpenSSL 库，不是 PHP 的 openssl 组件。
@@ -877,11 +878,13 @@ TARGETS = {
 - 没有源码包的产品可以没有 `profile.modes`，但也不能有 bundled 组件。
 - `needs` / `deps`：产品链接和运行时需要的依赖库，以及要转给它们的 feature。
 - `features`：产品自己的可选开关，`feature(needs=[...], configure=[...],
-  configure_options={...})`。只支持 `needs` / `configure` / `configure_options`；
-  `disable` / `requires` 写了直接报错。`needs` 只在 feature 启用时并进产品的依赖闭包，
-  `configure` 追加到产品自己的参数列表，`configure_options` 按选项名合并值。默认启用
-  集合只写在 bundle 的 `features`，recipe 不写默认；也不单独进 state（bundle 改了会按
-  签名重编）。
+  configure_options={...})`。目前只支持 `needs` / `configure` / `configure_options`；
+  `disable` / `requires` 写了直接报错（等产品 feature 的后续阶段放开）。`needs` 只在
+  feature 启用时并进产品的依赖闭包，`configure` 追加到产品自己的参数列表，
+  `configure_options` 按选项名合并值。默认启用集合只写在 bundle 的 `features`，
+  recipe 不写默认。用户用 `--feature 名字` / `--feature -名字` 显式开关，显式意向
+  记进 `state.json` 的 `features`；本次启用集合 = bundle 默认 + state 正负项。bundle
+  默认值不写回 state，改了 bundle 下次构建会跟着变。
 - `configure_options`：产品里「选项名 → 参数值列表」的可组合 configure 选项，只用于
   单值选项（如 nginx 的 `--with-ld-opt`）。`configure` 里的参数原样生成，这里每个选项
   只生成一条 `选项名=值 值 ...`；同一个选项不能同时写进 `configure`。

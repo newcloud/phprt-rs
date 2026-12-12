@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, product: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    7
+    8
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -148,6 +148,9 @@ pub struct ProjectState {
     /// 产品额外 configure 参数；空表示没有。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub configure: Vec<String>,
+    /// 产品 feature 的显式意向：正向名字开启，`-名字` 关闭；bundle 默认值不写进来。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
     /// 产品输入的实际值（输入名 -> 绝对路径）；空表示没有输入。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, String>,
@@ -181,6 +184,7 @@ impl Default for ProjectState {
             legacy_sapi: TargetSelection::new(),
             thread_safety: String::new(),
             configure: Vec::new(),
+            features: Vec::new(),
             inputs: Default::default(),
             components: BTreeMap::new(),
             deps: BTreeMap::new(),
@@ -324,9 +328,10 @@ impl ProjectState {
         if version == 4 || version == 5 {
             migrate_v5(&mut value);
         }
-        if (4..=6).contains(&version) {
+        if (4..=7).contains(&version) {
             // v6 -> v7：依赖新增显式 source / variant。旧 state 没有显式意图，
             // 留空即可：source 空按 managed 生效，variant 空表示自动推导。
+            // v7 -> v8：产品新增显式 feature 意向，旧 state 没有就留空。
             value["version"] = serde_json::Value::from(state_version());
         }
         migrate_jpeg_package(&mut value);
@@ -388,6 +393,7 @@ impl ProjectState {
         self.legacy_sapi.clear();
         self.thread_safety.clear();
         self.configure.clear();
+        self.features.clear();
         self.components.clear();
         self.deps.clear();
         self.default_static = false;
@@ -507,6 +513,32 @@ impl ProjectState {
         for arg in &self.configure {
             if arg.trim().is_empty() {
                 bail!("state.json 的 configure 里有空参数");
+            }
+        }
+        if !self.features.is_empty() {
+            let product = reg.product(&self.product)?;
+            for item in &self.features {
+                let name = item.strip_prefix('-').unwrap_or(item);
+                if !product.features.contains_key(name) {
+                    let available: Vec<&str> =
+                        product.features.keys().map(String::as_str).collect();
+                    let hint = if available.is_empty() {
+                        "无".to_owned()
+                    } else {
+                        available.join(", ")
+                    };
+                    bail!(
+                        "state.json 里产品 {} 没有 feature {name}（可用：{hint}）",
+                        self.product
+                    );
+                }
+                if item.starts_with('-') {
+                    // 关闭项只抵消默认值，不要求宿主条件。
+                    continue;
+                }
+                if let Err(err) = crate::recipe::require_feature_available(reg, product, name) {
+                    bail!("state.json 里 {err}；改 state 或换依赖线后重试");
+                }
             }
         }
         Ok(())
@@ -954,6 +986,7 @@ mod tests {
             profile: Default::default(),
             domain: Default::default(),
             selected_sections: Default::default(),
+            selected_features: Vec::new(),
             selected_thread_safety: String::new(),
             extra_configure: Vec::new(),
             inputs: Default::default(),
@@ -1172,8 +1205,9 @@ mod tests {
         let names = vec!["curl".to_owned(), "swoole".to_owned()];
         let empty = Selection::default();
         let sections = BTreeMap::new();
-        let digest =
-            |sel: &Selection| crate::marker::scheme_digest(sel, &BTreeMap::new(), &sections, "");
+        let digest = |sel: &Selection| {
+            crate::marker::scheme_digest(sel, &BTreeMap::new(), &sections, "", &[])
+        };
 
         // 首次安装：默认组件从 bundle 铺开，mode 没有显式写。
         let first = ProjectState::default()
@@ -1482,6 +1516,27 @@ mod tests {
         assert_eq!(state.deps["jpeg"].package, "libjpeg-turbo");
         assert_eq!(state.bindings["jpeg"].package, "");
         assert_eq!(state.bindings["jpeg"].line, "3.1");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v7_state_migrates_with_empty_product_features() {
+        let path = std::env::temp_dir().join(format!("phprt-state-v7-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 7, "active": true, "product": "nginx", "series": "1.31",
+              "installed_version": "1.31.10",
+              "components": {}, "deps": {}
+            }"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.version, 8);
+        assert!(state.features.is_empty());
+        state.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"version\": 8"), "{saved}");
         let _ = std::fs::remove_file(&path);
     }
 

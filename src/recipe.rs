@@ -1070,6 +1070,9 @@ pub struct Target {
     /// 产品：本次按段注入的选择（段名 -> 条目名 -> 配置）；由工具注入，recipe 不写。
     #[serde(skip)]
     pub selected_sections: BTreeMap<String, TargetSelection>,
+    /// 产品：本次启用的 feature 名；由加载器注入，recipe 不写。
+    #[serde(skip)]
+    pub selected_features: Vec<String>,
     /// 产品：本次选中的线程模型；由工具注入，recipe 不写。
     #[serde(skip)]
     pub selected_thread_safety: String,
@@ -3658,12 +3661,12 @@ fn apply_product_features(
             let known: Vec<&str> = targets[index].features.keys().map(String::as_str).collect();
             if known.is_empty() {
                 bail!(
-                    "bundle {product}/{series}.toml 的 features 里有 {name}，\
-                     但产品 recipe 没有声明任何 feature"
+                    "产品 {product}@{series} 没有 feature {name}，\
+                     产品 recipe 没有声明任何 feature"
                 );
             }
             bail!(
-                "bundle {product}/{series}.toml 的 features 里有 {name}，\
+                "产品 {product}@{series} 没有 feature {name}，\
                  产品 recipe 只有：{}",
                 known.join(", ")
             );
@@ -3710,6 +3713,7 @@ fn apply_product_features(
                 .extend(values.iter().cloned());
         }
     }
+    targets[index].selected_features = enabled.to_vec();
     Ok(())
 }
 

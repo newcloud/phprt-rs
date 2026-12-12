@@ -281,6 +281,7 @@ default_answer = "y"
 | --- | --- |
 | `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
 | `--dep <SPEC>` | 依赖槽的选择：`槽=版本线` / `槽=包@版本线` 简写，或 `槽=version:线,provider:包,source:来源,variant:形态,feature:[开关]`；可重复，也可用 `;` 写多条 |
+| `--feature <SPEC>` | 产品 feature：`名字` 开启，`-名字` 关闭；逗号分隔或重复。`--feature=` 清空显式选择；成功后写进 state |
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
 | `--static` | 静态构建意图（PHP / nginx）：能 fold 的组件选 `static` 编入产品本体；主 unit 的依赖建 static 变体；本次 CLI 显式写了 mode（`shared` / `dynamic`）的组件除外；违反组件声明的 `constraints`（`conflicts()`）时直接报错；不触发 embed SAPI |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`、`cli,embed-static`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
@@ -289,7 +290,21 @@ default_answer = "y"
 | `--modules <SPEC>` | nginx 的编译模块；如 `http_ssl,http_v2` |
 | `--php-path <PATH>` | FrankenPHP 的 PHP 树；必须已经装好、带 embed（`libphp.so` 或 `libphp.a`）和 ZTS。见 [PHP.md](PHP.md) |
 
-持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。
+持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。
+
+`--feature` 控制产品自己的布尔编译开关（如 nginx 的 `xcrypt`）：
+
+```bash
+phprt install nginx@1.31 --feature='-xcrypt'      # 关掉 bundle 默认开启的 xcrypt
+phprt install nginx@1.31 --feature xcrypt          # 再开回来，抵消历史负项
+phprt install nginx@1.31 --feature=                # 清空显式选择，回到 bundle 默认
+phprt list nginx@1.31                              # 看每个 feature 的默认值 / 当前值
+```
+
+- 不写 `--feature` 时按 bundle 默认值构建，默认行为不变。
+- 显式意向写进 `state.json` 的 `features`；bundle 默认值不写回 state。
+- 正向项合并进 state，`-名字` 抵消历史正向项；同名以最后一次写的符号为准。
+- 改变 feature 集合会改变方案和指纹，`install` 会提示用 `--reinstall` 覆盖旧安装树。
 
 `--static` 是一次性的静态构建意向：
 
@@ -599,6 +614,15 @@ phprt list php@8.5 --pending
 ```
 
 `--installed` 和 `--pending` 互斥；不带产品时两个参数都报错。输出格式和组件状态见本手册 §输出。
+
+产品声明了 feature 时，组件表之前先打印默认值和当前值：
+
+```text
+series 1.31（nginx 1.31.10）
+
+feature          default  current
+xcrypt           on       on
+```
 
 <a id="audit-command"></a>
 ### 3.8 audit

@@ -241,9 +241,10 @@ impl Scheme {
         configure: &[String],
         inputs: &BTreeMap<String, String>,
         is_dep: &dyn Fn(&str) -> bool,
+        product_features: &[String],
     ) -> Self {
         Self {
-            digest: scheme_digest(sel, bindings, sections, thread_safety),
+            digest: scheme_digest(sel, bindings, sections, thread_safety, product_features),
             command: scheme_command(
                 product,
                 series,
@@ -254,6 +255,7 @@ impl Scheme {
                 configure,
                 inputs,
                 is_dep,
+                product_features,
             ),
         }
     }
@@ -275,6 +277,7 @@ pub fn scheme_command(
     configure: &[String],
     inputs: &BTreeMap<String, String>,
     is_dep: &dyn Fn(&str) -> bool,
+    product_features: &[String],
 ) -> String {
     render_scheme(
         product,
@@ -288,6 +291,7 @@ pub fn scheme_command(
         inputs,
         None,
         is_dep,
+        product_features,
     )
 }
 
@@ -305,6 +309,7 @@ pub fn scheme_command_locked(
     inputs: &BTreeMap<String, String>,
     exact: &BTreeMap<String, String>,
     is_dep: &dyn Fn(&str) -> bool,
+    product_features: &[String],
 ) -> String {
     render_scheme(
         product,
@@ -318,6 +323,7 @@ pub fn scheme_command_locked(
         inputs,
         Some(exact),
         is_dep,
+        product_features,
     )
 }
 
@@ -352,6 +358,7 @@ fn render_scheme(
     inputs: &BTreeMap<String, String>,
     exact: Option<&BTreeMap<String, String>>,
     is_dep: &dyn Fn(&str) -> bool,
+    product_features: &[String],
 ) -> String {
     let mut specs: Vec<Spec> = Vec::new();
     for (name, spec) in &sel.per_component {
@@ -491,6 +498,7 @@ fn render_scheme(
         .iter()
         .map(|arg| format!(" --configure={}", crate::render::shell_quote(arg)))
         .collect();
+    let features = render_product_features(product_features);
     let inputs: String = inputs
         .iter()
         .map(|(name, value)| {
@@ -504,7 +512,39 @@ fn render_scheme(
         let text: Vec<String> = specs.iter().map(Spec::render).collect();
         format!(" '{}'", text.join(";"))
     };
-    format!("phprt install {target}{scheme}{sections}{thread}{extra}{inputs}{pins}")
+    format!("phprt install {target}{scheme}{sections}{thread}{extra}{features}{inputs}{pins}")
+}
+
+/// 产品 feature 的规范导出：按名字字典序，`-名字` 保留关闭语义。
+///
+/// 只有负项时值以 `-` 开头，必须写成 `--feature=-a,-b`，否则会被当成命令行选项。
+fn render_product_features(features: &[String]) -> String {
+    if features.is_empty() {
+        return String::new();
+    }
+    // 正项在前、负项在后，各自按名字排序，得到稳定文本 `a,-b`；
+    // 只有负项时整串以 `-` 开头，改用 `--feature=-a,-b`。
+    let mut on: Vec<&str> = features
+        .iter()
+        .filter(|item| !item.starts_with('-'))
+        .map(String::as_str)
+        .collect();
+    let mut off: Vec<&str> = features
+        .iter()
+        .filter_map(|item| item.strip_prefix('-'))
+        .collect();
+    on.sort_unstable();
+    on.dedup();
+    off.sort_unstable();
+    off.dedup();
+    let mut parts: Vec<String> = on.iter().map(|item| (*item).to_owned()).collect();
+    parts.extend(off.iter().map(|item| format!("-{item}")));
+    let joined = parts.join(",");
+    if joined.starts_with('-') {
+        format!(" --feature={}", crate::render::shell_quote(&joined))
+    } else {
+        format!(" --feature {}", crate::render::shell_quote(&joined))
+    }
 }
 
 /// 方案指纹：只含用户输入——组件名、mode、feature、依赖转授、版本线、绑定。
@@ -514,6 +554,7 @@ pub fn scheme_digest(
     bindings: &BTreeMap<String, crate::bind::SlotChoice>,
     sections: &BTreeMap<String, TargetSelection>,
     thread_safety: &str,
+    product_features: &[String],
 ) -> String {
     let mut text = String::new();
     for (section, selection) in sections {
@@ -521,6 +562,14 @@ pub fn scheme_digest(
         text.push_str(&crate::sections::digest_text(selection));
     }
     text.push_str(&format!("thread_safety={thread_safety}\n"));
+    if !product_features.is_empty() {
+        let mut features: Vec<&String> = product_features.iter().collect();
+        features.sort();
+        features.dedup();
+        for feature in features {
+            text.push_str(&format!("product_feature={feature}\n"));
+        }
+    }
     for (name, spec) in &sel.per_component {
         text.push_str(&format!("component={name}\n"));
         text.push_str(&format!("mode={}\n", spec.mode.as_deref().unwrap_or("")));
@@ -1407,13 +1456,13 @@ mod tests {
         )]);
         let none = BTreeMap::new();
         assert_eq!(
-            scheme_digest(&sel, &empty, &a, ""),
-            scheme_digest(&sel, &empty, &b, ""),
+            scheme_digest(&sel, &empty, &a, "", &[]),
+            scheme_digest(&sel, &empty, &b, "", &[]),
             "sapi / 配置顺序不应改变指纹"
         );
         assert_ne!(
-            scheme_digest(&sel, &empty, &a, ""),
-            scheme_digest(&sel, &empty, &none, ""),
+            scheme_digest(&sel, &empty, &a, "", &[]),
+            scheme_digest(&sel, &empty, &none, "", &[]),
             "sapi 变化必须改变指纹"
         );
         let command = scheme_command(
@@ -1426,6 +1475,7 @@ mod tests {
             &[],
             &BTreeMap::new(),
             &|_| false,
+            &[],
         );
         assert!(
             command.contains("--sapi 'cli,fpm=group:www-data,user:www-data'"),
@@ -1441,11 +1491,12 @@ mod tests {
             &[],
             &BTreeMap::new(),
             &|_| false,
+            &[],
         );
         assert!(with_zts.contains("--thread-safety zts"), "{with_zts}");
         assert_ne!(
-            scheme_digest(&sel, &empty, &a, "nts"),
-            scheme_digest(&sel, &empty, &a, "zts"),
+            scheme_digest(&sel, &empty, &a, "nts", &[]),
+            scheme_digest(&sel, &empty, &a, "zts", &[]),
             "线程模型变化必须改变指纹"
         );
     }
@@ -1472,6 +1523,7 @@ mod tests {
             &[],
             &BTreeMap::new(),
             &|_| false,
+            &[],
         );
         assert!(command.contains("'gd=dep:jpeg[-simd]'"), "{command}");
 
@@ -1484,8 +1536,8 @@ mod tests {
             },
         );
         assert_ne!(
-            scheme_digest(&sel, &bindings, &empty_sections, ""),
-            scheme_digest(&enabled, &bindings, &empty_sections, ""),
+            scheme_digest(&sel, &bindings, &empty_sections, "", &[]),
+            scheme_digest(&enabled, &bindings, &empty_sections, "", &[]),
             "开/关同一个依赖 feature 必须得到不同指纹"
         );
     }
@@ -1514,6 +1566,7 @@ mod tests {
             &[],
             &BTreeMap::new(),
             &|name| name == "openssl" || name == "icu",
+            &[],
         );
         assert!(
             command.contains("--dep 'icu=source:system,variant:static,feature:[-simd]'"),
@@ -1525,8 +1578,8 @@ mod tests {
         let mut other = sel.clone();
         other.dep_intents.get_mut("icu").unwrap().source = Some("managed".into());
         assert_ne!(
-            scheme_digest(&sel, &bindings, &sections, ""),
-            scheme_digest(&other, &bindings, &sections, ""),
+            scheme_digest(&sel, &bindings, &sections, "", &[]),
+            scheme_digest(&other, &bindings, &sections, "", &[]),
             "source 变化必须改变指纹"
         );
     }
@@ -1549,6 +1602,7 @@ mod tests {
             ],
             &BTreeMap::new(),
             &|_| false,
+            &[],
         );
         assert!(
             command.contains("--configure=--disable-zend-signals"),
@@ -1576,6 +1630,7 @@ mod tests {
             &[],
             &inputs,
             &|_| false,
+            &[],
         );
         assert!(
             command.contains("--php-path='/srv/php trees/8.5'"),
@@ -1590,10 +1645,10 @@ mod tests {
             .insert("gd".into(), spec(Some("static"), None, None));
         let empty = BTreeMap::new();
         let sections = BTreeMap::new();
-        let base = scheme_digest(&sel, &empty, &sections, "");
+        let base = scheme_digest(&sel, &empty, &sections, "", &[]);
 
         // 同样的输入必然得到同样的指纹。
-        assert_eq!(base, scheme_digest(&sel, &empty, &sections, ""));
+        assert_eq!(base, scheme_digest(&sel, &empty, &sections, "", &[]));
 
         // mode / feature / 版本线 / 绑定 任一变化都会变。
         for changed in [
@@ -1603,11 +1658,11 @@ mod tests {
         ] {
             let mut other = Selection::default();
             other.per_component.insert("gd".into(), changed);
-            assert_ne!(base, scheme_digest(&other, &empty, &sections, ""));
+            assert_ne!(base, scheme_digest(&other, &empty, &sections, "", &[]));
         }
         let bindings =
             BTreeMap::from([("openssl".to_string(), crate::bind::SlotChoice::bare("3.5"))]);
-        assert_ne!(base, scheme_digest(&sel, &bindings, &sections, ""));
+        assert_ne!(base, scheme_digest(&sel, &bindings, &sections, "", &[]));
 
         // 依赖转授的书写顺序不影响指纹。
         let mut a = Selection::default();
@@ -1621,9 +1676,51 @@ mod tests {
             .insert("libcurl".into(), vec!["nghttp2".into(), "ssl".into()]);
         b.per_component.insert("curl".into(), two);
         assert_eq!(
-            scheme_digest(&a, &empty, &sections, ""),
-            scheme_digest(&b, &empty, &sections, ""),
+            scheme_digest(&a, &empty, &sections, "", &[]),
+            scheme_digest(&b, &empty, &sections, "", &[]),
             "依赖 feature 顺序不应改变指纹"
+        );
+    }
+
+    #[test]
+    fn scheme_command_renders_product_features() {
+        let sel = Selection::default();
+        let empty = BTreeMap::new();
+        let sections = BTreeMap::new();
+        let render = |features: &[String]| {
+            scheme_command(
+                "nginx",
+                "1.31",
+                &sel,
+                &empty,
+                &sections,
+                "",
+                &[],
+                &BTreeMap::new(),
+                &|_| false,
+                features,
+            )
+        };
+
+        assert!(render(&["xcrypt".to_owned()]).contains("--feature xcrypt"));
+        // 只有负项时值以 - 开头，必须用 = 形式。
+        assert!(render(&["-xcrypt".to_owned()]).contains("--feature=-xcrypt"));
+        // 正项在前、负项在后。
+        assert!(
+            render(&["-router".to_owned(), "xcrypt".to_owned()])
+                .contains("--feature 'xcrypt,-router'")
+        );
+    }
+
+    #[test]
+    fn scheme_digest_includes_product_features() {
+        let sel = Selection::default();
+        let empty = BTreeMap::new();
+        let sections = BTreeMap::new();
+        let base = scheme_digest(&sel, &empty, &sections, "", &[]);
+        assert_ne!(
+            base,
+            scheme_digest(&sel, &empty, &sections, "", &["xcrypt".to_owned()])
         );
     }
 }

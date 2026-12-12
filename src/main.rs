@@ -411,6 +411,9 @@ struct ComponentArgs {
     /// 禁用产品的默认组件；逗号分隔或重复
     #[arg(long = "disable-default-component", value_name = "NAME[,NAME...]")]
     disable_default_component: Vec<String>,
+    /// 产品 feature：名字开启，-名字 关闭；逗号分隔或重复；空值清空显式选择
+    #[arg(long = "feature", value_name = "NAME[,-NAME...]")]
+    feature: Vec<String>,
     /// 静态构建：能静态构建的依赖用静态库，能 fold 的组件编进产品本体
     #[arg(long = "static")]
     static_: bool,
@@ -945,6 +948,14 @@ fn run_body(
     let layers = BundleLayers::load(recipes, &product_name, &series, &metas, &platform)?;
     let bundle = layers.effective(&platform)?;
     bundle.check_product(&product_name)?;
+    // 产品 feature：CLI 显式意向合进 state，再以 bundle 默认值为基底算出本次启用集合。
+    // state 只保存显式意向；bundle 默认值不写回，改了 bundle 下次构建会跟着变。
+    let (cli_feature_items, clear_features) = parse_cli_features(&components.feature)?;
+    if clear_features {
+        project.features.clear();
+    }
+    recipe::merge_dep_features(&mut project.features, &cli_feature_items);
+    let product_features = effective_product_features(&bundle.features, &project.features);
     let linker_request = linker::request(
         &linker_table,
         cli_linker.as_deref(),
@@ -1138,7 +1149,7 @@ fn run_body(
         &version,
         &metas,
         &bindings,
-        &bundle.features,
+        &product_features,
         &ctx,
         &platform,
     )?;
@@ -1294,7 +1305,7 @@ fn run_body(
                 &version,
                 &metas,
                 &bindings,
-                &bundle.features,
+                &product_features,
                 &ctx,
                 &platform,
             )?;
@@ -1472,6 +1483,12 @@ fn run_body(
             installed, pending, ..
         } => {
             println!("series {series}（{product_name} {version}）");
+            if let Ok(product) = reg.product(&product_name) {
+                print!(
+                    "{}",
+                    render::product_features_text(product, &bundle.features, &project.features)
+                );
+            }
             print!(
                 "{}",
                 render::component_list_text(&reg, &project, installed, pending)
@@ -1555,6 +1572,7 @@ fn run_body(
                 &selected_configure,
                 &resolved_inputs,
                 &is_dep_kind(&metas),
+                &project.features,
             );
             // 静态意向不进方案指纹，但导出的重建命令要能复现它。
             if static_intent {
@@ -1832,6 +1850,7 @@ fn run_body(
                     &project.inputs,
                     &exact,
                     &is_dep,
+                    &project.features,
                 );
                 let command = with_static_intent(command, static_intent);
                 print!("{}", buildenv::scheme_text(&project, command));
@@ -1846,6 +1865,7 @@ fn run_body(
                     &selected_configure,
                     &project.inputs,
                     &is_dep_kind(&metas),
+                    &project.features,
                 );
                 let command = with_static_intent(command, static_intent);
                 print!("{}", buildenv::scheme_text(&project, command));
@@ -2015,6 +2035,7 @@ fn run_body(
                 &selected_configure,
                 &resolved_inputs,
                 &is_dep_kind(&metas),
+                &project.features,
             );
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
 
@@ -2167,6 +2188,7 @@ fn run_body(
                 &selected_configure,
                 &resolved_inputs,
                 &is_dep_kind(&metas),
+                &project.features,
             );
 
             let tree_version = project.installed_version.clone();
@@ -3409,6 +3431,48 @@ fn dep_sources_json(sources: &BTreeMap<String, recipe::DepSource>) -> serde_json
     )
 }
 
+/// 解析 `--feature`：逗号分隔、可重复；整条值为空表示清空显式选择。
+fn parse_cli_features(raw: &[String]) -> Result<(Vec<String>, bool)> {
+    let mut items = Vec::new();
+    let mut clear = false;
+    for arg in raw {
+        if arg.is_empty() {
+            clear = true;
+            continue;
+        }
+        for item in arg.split(',') {
+            let item = item.trim();
+            if item.is_empty() {
+                bail!("--feature {arg:?} 的列表里有空项");
+            }
+            if item == "-" {
+                bail!("--feature 里的 - 后面缺少名字");
+            }
+            items.push(item.to_owned());
+        }
+    }
+    Ok((items, clear))
+}
+
+/// 本次启用的产品 feature：`bundle.features` 为基底，再应用 state 的正负显式意向。
+///
+/// 保留 bundle 的声明顺序（`configure_options` 的值按 feature 顺序追加），新开的
+/// 显式项按 state 的顺序接在后面。
+fn effective_product_features(bundle: &[String], state: &[String]) -> Vec<String> {
+    let mut enabled: Vec<String> = bundle.to_vec();
+    for item in state {
+        match item.strip_prefix('-') {
+            Some(name) => enabled.retain(|existing| existing != name),
+            None => {
+                if !enabled.iter().any(|existing| existing == item) {
+                    enabled.push(item.clone());
+                }
+            }
+        }
+    }
+    enabled
+}
+
 fn reg_features(
     reg: &Registry,
     sel: &Selection,
@@ -3811,6 +3875,7 @@ mod tests {
             &[],
             &BTreeMap::new(),
             &|name| name == "openssl",
+            &[],
         );
         assert_eq!(
             line,
@@ -4042,5 +4107,28 @@ mod tests {
         assert_eq!(items[1].local, "2.3.3");
         // 已装版本取依赖记录，不拿同名 bundled 组件的产品补丁。
         assert_eq!(items[1].installed, "2.3.2");
+    }
+
+    #[test]
+    fn cli_feature_args_split_merge_and_clear() {
+        let (items, clear) = parse_cli_features(&["rocksdb,-router".to_owned()]).unwrap();
+        assert_eq!(items, ["rocksdb", "-router"]);
+        assert!(!clear);
+        let (items, clear) = parse_cli_features(&["".to_owned()]).unwrap();
+        assert!(items.is_empty());
+        assert!(clear);
+        assert!(parse_cli_features(&["a,,b".to_owned()]).is_err());
+        assert!(parse_cli_features(&["-".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn effective_product_features_apply_negatives_to_bundle_defaults() {
+        let bundle = vec!["xcrypt".to_owned()];
+        assert_eq!(effective_product_features(&bundle, &[]), ["xcrypt"]);
+        assert!(effective_product_features(&bundle, &["-xcrypt".to_owned()]).is_empty());
+        // 显式重新开启会抵消历史负项。
+        let mut state = vec!["-xcrypt".to_owned()];
+        crate::recipe::merge_dep_features(&mut state, &["xcrypt".to_owned()]);
+        assert_eq!(effective_product_features(&bundle, &state), ["xcrypt"]);
     }
 }

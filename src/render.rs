@@ -18,6 +18,9 @@ pub struct Sim {
     /// 本次各段选择：段名 -> 条目名 -> 配置。
     #[serde(flatten)]
     pub sections: BTreeMap<String, TargetSelection>,
+    /// 本次启用的产品 feature；没有时省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
     /// 实际使用的编译器档位；产品没有声明时为 null。
     pub toolchain: Option<ToolchainReport>,
     /// 本次 Linker 的偏好链、解析结果和注入状态；始终存在。
@@ -851,6 +854,7 @@ pub fn build(
         tree,
         dependency_layout: layout.as_str().to_owned(),
         sections: product.selected_sections.clone(),
+        features: product.selected_features.clone(),
         toolchain,
         linker: LinkerReport::from_resolved(&prepared.linker, prepared.probe.as_ref()),
         tools: reports,
@@ -1224,6 +1228,9 @@ pub fn to_text(sim: &Sim) -> String {
     out.push_str(&format!("  root    {}\n", sim.root));
     out.push_str(&format!("  tree    {}\n", sim.tree));
     out.push_str(&format!("  layout  {}\n", sim.dependency_layout));
+    if !sim.features.is_empty() {
+        out.push_str(&format!("  features {}\n", sim.features.join(",")));
+    }
     out.push_str(&format!(
         "  sections {}\n",
         if sim.sections.is_empty() {
@@ -1609,6 +1616,46 @@ pub fn component_list_text(
     out
 }
 
+/// 产品 feature 的默认值 / 当前值；没有声明 feature 时返回空串。
+pub fn product_features_text(product: &Target, defaults: &[String], state: &[String]) -> String {
+    if product.features.is_empty() {
+        return String::new();
+    }
+    let default_set: BTreeSet<&str> = defaults.iter().map(String::as_str).collect();
+    let mut effective: BTreeSet<String> =
+        default_set.iter().map(|item| (*item).to_owned()).collect();
+    for item in state {
+        match item.strip_prefix('-') {
+            Some(name) => {
+                effective.remove(name);
+            }
+            None => {
+                effective.insert(item.clone());
+            }
+        }
+    }
+    let mut out = format!("\n{:<16} {:<8} {}\n", "feature", "default", "current");
+    let mut names: Vec<&String> = product.features.keys().collect();
+    names.sort();
+    for name in names {
+        out.push_str(&format!(
+            "{:<16} {:<8} {}\n",
+            name,
+            if default_set.contains(name.as_str()) {
+                "on"
+            } else {
+                "off"
+            },
+            if effective.contains(name) {
+                "on"
+            } else {
+                "off"
+            },
+        ));
+    }
+    out
+}
+
 pub(crate) fn expand(input: &str, ctx: &Ctx<'_>, reg: &Registry) -> Result<String> {
     let mut out = String::new();
     let mut rest = input;
@@ -1713,6 +1760,7 @@ mod tests {
             profile: Default::default(),
             domain: Default::default(),
             selected_sections: Default::default(),
+            selected_features: Vec::new(),
             selected_thread_safety: String::new(),
             extra_configure: Vec::new(),
             inputs: Default::default(),

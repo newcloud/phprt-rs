@@ -86,8 +86,9 @@ component:openssl
 
 ### 2.2 产品 feature
 
-产品没有用户级 feature：产品 recipe 的 `features` 只表达「这个开关会带进哪个依赖、
-追加哪些 configure 参数」，默认启用集合写在 bundle 的 `features`。
+产品 feature 和组件 / 依赖 feature 一样是用户可选的编译开关。产品 recipe 的
+`features` 表达「这个开关会带进哪个依赖、追加哪些 configure 参数」，默认启用集合
+写在 bundle 的 `features`；用户用 `--feature` 显式开启或关闭。
 
 ```python
 TARGET = product(
@@ -115,7 +116,10 @@ features = ["xcrypt"]
   报错（没有定义语义）。
 - feature 启用时，`needs` 并进产品的依赖闭包，`configure` 追加到产品参数末尾；
   依赖必须在 bundle `[deps]` 里能绑定，否则报错并提示补线。
-- 默认集合只有 bundle 一个来源，没有 CLI、不进 state；改了 bundle 就按构建签名重编。
+- 本次启用集合 = `bundle.features` + `state.features` 的正向项 − 负向项；CLI
+  `--feature` 先合进 state 再计算。state 只保存显式意向，bundle 默认值不写回。
+- 开关会进 `scheme` 和方案指纹：只改 feature 集合也会让 `install` 认为方案变化，
+  提示用 `--reinstall` 覆盖。选择变化只重编产品，依赖按现有缓存复用。
 - 典型用途是「可选地把某个系统库静态链进产品」（nginx 的 `xcrypt`），
   上游没有干净关闭参数、又不想总是依赖宿主运行库时用。
 - PHP 7.4 / 8.0 / 8.1 也用同名 feature `xcrypt`，但只写 `needs`：PHP 的
