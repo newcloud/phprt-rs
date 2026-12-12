@@ -3358,23 +3358,44 @@ fn verify(reg: &Registry, product: &Target, tree: &Path) -> Result<()> {
     let domain = crate::domain::for_product(product)?;
     let sections = domain.sections();
     if sections.is_empty() {
-        return verify_one(
+        verify_one(
             reg,
             product,
             tree,
             &product.profile.verify,
             &product.profile.verify_modules,
-        );
-    }
-    for section in sections {
-        let Some(entries) = domain.entries(section) else {
-            continue;
-        };
-        let selected = product.selected_sections.get(section);
-        for (name, target) in entries {
-            if selected.is_some_and(|selection| selection.contains_key(name)) {
-                verify_one(reg, product, tree, &target.verify, &target.verify_modules)?;
+        )?;
+    } else {
+        for section in sections {
+            let Some(entries) = domain.entries(section) else {
+                continue;
+            };
+            let selected = product.selected_sections.get(section);
+            for (name, target) in entries {
+                if selected.is_some_and(|selection| selection.contains_key(name)) {
+                    verify_one(reg, product, tree, &target.verify, &target.verify_modules)?;
+                }
             }
+        }
+    }
+    verify_feature_commands(product, tree)
+}
+
+/// 产品 feature 的安装后验证：每条元素是一个完整 shell 命令。
+fn verify_feature_commands(product: &Target, tree: &Path) -> Result<()> {
+    for template in &product.feature_verify {
+        let command = template.replace("{tree}", &tree.display().to_string());
+        let output = Command::new("sh")
+            .arg("-c")
+            .arg(&command)
+            .output()
+            .with_context(|| format!("跑不起来 {command}"))?;
+        if !output.status.success() {
+            bail!(
+                "{} 失败:\n{}",
+                command,
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
     }
     Ok(())
@@ -3566,6 +3587,7 @@ mod tests {
             domain: Default::default(),
             selected_sections: Default::default(),
             selected_features: Vec::new(),
+            feature_verify: Vec::new(),
             selected_thread_safety: String::new(),
             extra_configure: Vec::new(),
             inputs: Default::default(),
@@ -3626,6 +3648,20 @@ mod tests {
             build: autoconf_flow(&["--prefix={prefix}"]),
             ..blank()
         }
+    }
+
+    #[test]
+    fn feature_verify_commands_run_after_install() {
+        let tree = Path::new("/tmp");
+        let mut product = blank();
+        product.feature_verify = vec!["test -d {tree}".to_owned()];
+        verify_feature_commands(&product, tree).unwrap();
+
+        product.feature_verify = vec!["test -e {tree}/phprt-no-such-file".to_owned()];
+        let err = verify_feature_commands(&product, tree)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("test -e /tmp/phprt-no-such-file"), "{err}");
     }
 
     #[test]

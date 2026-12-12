@@ -69,7 +69,8 @@ component:openssl
 | 例子 | openssl 的 `argon2` | libcurl 的 `ssl` / `nghttp2` |
 
 依赖库的 `features.*.configure` 是该 feature 打开时给**库**的编译参数；`disable` 是没打开时给库的
-关闭参数。扩展的 `dep_configure` 是选中 `dep:依赖` 时给**扩展**加的编译参数。
+关闭参数。组件 feature 也支持 `disable`：未选中且可用时追加到组件 / 产品 configure，
+用来关掉上游默认 ON 的选项。扩展的 `dep_configure` 是选中 `dep:依赖` 时给**扩展**加的编译参数。
 
 ### 2.1 依赖库多个后端时怎么切 feature
 
@@ -92,36 +93,45 @@ component:openssl
 
 ```python
 TARGET = product(
-    name = "nginx",
-    series = "1.29",
-    needs = ["pcre2", "openssl", "zlib"],
+    name = "greatsql",
+    series = "8.4",
+    needs = ["openssl", "libaio", "ncurses"],
     features = {
-        "xcrypt": feature(
-            needs = ["libxcrypt"],
-            configure_options = {
-                "--with-ld-opt": ["-L{dep:libxcrypt}/lib"],
-            },
+        "rocksdb": feature(
+            configure = ["-DWITH_ROCKSDB=ON"],
+            disable = ["-DWITH_ROCKSDB=OFF"],
+            artifacts = ["lib/plugin/ha_rocksdb.so"],
+            desc = "RocksDB 存储引擎（MyRocks）",
         ),
     },
-    configure = [...],
+    build = cmake(configure = [...]),
 )
 ```
 
 ```toml
-product = "nginx"
-features = ["xcrypt"]
+product = "greatsql"
+features = []
 ```
 
-- 只支持 `needs` / `configure` / `configure_options`；`disable` / `requires` 写了直接
-  报错（没有定义语义）。
-- feature 启用时，`needs` 并进产品的依赖闭包，`configure` 追加到产品参数末尾；
-  依赖必须在 bundle `[deps]` 里能绑定，否则报错并提示补线。
+- 支持 `needs` / `configure` / `configure_options` / `disable` / `requires` /
+  `artifacts` / `verify` / `desc`。
+- feature 选中时，`needs` 并进产品的依赖闭包，`configure` 追加到产品参数末尾，
+  `configure_options` 按选项名合并，`artifacts` 并入产品产物（签名、rpath、安装树
+  记录都用同一份），`verify` 在安装后逐条执行。依赖必须在 bundle `[deps]` 里能
+  绑定，否则报错并提示补线。
+- feature 未选中且可用时，`disable` 追加到产品参数，用来关掉上游默认 ON 的选项；
+  没有 `disable` 就什么都不加。
+- `artifacts` 是安装树相对路径，只支持 `{name}`；`verify` 每条是一个完整 shell
+  命令，支持 `{tree}`；`desc` 只显示在 `list`。
+- 可用性由 `requires` 决定：产品系列、原生平台、宿主命令、依赖线。显式选中的
+  feature 不可用直接报错；bundle 默认值不可用时提示并跳过。
 - 本次启用集合 = `bundle.features` + `state.features` 的正向项 − 负向项；CLI
   `--feature` 先合进 state 再计算。state 只保存显式意向，bundle 默认值不写回。
 - 开关会进 `scheme` 和方案指纹：只改 feature 集合也会让 `install` 认为方案变化，
   提示用 `--reinstall` 覆盖。选择变化只重编产品，依赖按现有缓存复用。
-- 典型用途是「可选地把某个系统库静态链进产品」（nginx 的 `xcrypt`），
-  上游没有干净关闭参数、又不想总是依赖宿主运行库时用。
+- 典型用途是「把上游同一个产品的可选后端 / 工具编进同一棵安装树」：GreatSQL 的
+  `rocksdb` 默认关、`--feature rocksdb` 打开，产物是产品树里的插件 `.so`，不需要
+  额外装一个产品。
 - PHP 7.4 / 8.0 / 8.1 也用同名 feature `xcrypt`，但只写 `needs`：PHP 的
   configure 和 Makefile 都使用 `LDFLAGS`，构建环境已经把依赖的 `-L` 注进去，
   不需要像 nginx 那样用 `--with-ld-opt` 指路径。8.2 起 PHP 默认用自带的 crypt

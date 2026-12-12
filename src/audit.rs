@@ -604,6 +604,7 @@ mod tests {
             domain: Default::default(),
             selected_sections: Default::default(),
             selected_features: Vec::new(),
+            feature_verify: Vec::new(),
             selected_thread_safety: String::new(),
             extra_configure: Vec::new(),
             inputs: Default::default(),

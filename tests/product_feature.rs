@@ -60,6 +60,26 @@ impl Fixture {
         .unwrap();
     }
 
+    fn write_greatsql_state(&self, features: Value) {
+        let dir = self.root.join(".phprt/greatsql-8.4");
+        fs::create_dir_all(&dir).unwrap();
+        let state = serde_json::json!({
+            "version": 8,
+            "active": true,
+            "product": "greatsql",
+            "series": "8.4",
+            "installed_version": "8.4.4-5",
+            "features": features,
+            "components": {},
+            "deps": {}
+        });
+        fs::write(
+            dir.join("state.json"),
+            serde_json::to_string_pretty(&state).unwrap(),
+        )
+        .unwrap();
+    }
+
     fn state(&self, features: Value) -> Value {
         serde_json::json!({
             "version": 7,
@@ -88,6 +108,25 @@ fn nginx_configure(sim: &Value) -> String {
         .find(|node| node["name"] == "nginx")
         .expect("计划里没有 nginx");
     node["configure"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn greatsql_node(sim: &Value) -> &Value {
+    sim["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == "greatsql")
+        .expect("计划里没有 greatsql")
+}
+
+fn greatsql_configure(sim: &Value) -> String {
+    greatsql_node(sim)["configure"]
         .as_array()
         .unwrap()
         .iter()
@@ -191,6 +230,62 @@ fn v7_state_loads_and_list_shows_features() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("feature"), "{text}");
     assert!(text.contains("xcrypt"), "{text}");
+}
+
+#[test]
+fn default_greatsql_plan_disables_rocksdb() {
+    let f = Fixture::new("greatsql-default");
+    let sim = f.plan_json(&["plan", "greatsql@8.4", "--json"]);
+    assert!(sim.get("features").is_none(), "{sim}");
+    let configure = greatsql_configure(&sim);
+    assert!(configure.contains("-DWITH_ROCKSDB=OFF"), "{configure}");
+    assert!(!configure.contains("-DWITH_ROCKSDB=ON"), "{configure}");
+    let artifacts = greatsql_node(&sim)["artifacts"].as_array().unwrap();
+    assert_eq!(artifacts, &[serde_json::json!("bin/mysqld")]);
+}
+
+#[test]
+fn rocksdb_feature_switches_configure_and_artifacts() {
+    let f = Fixture::new("greatsql-rocksdb");
+    let sim = f.plan_json(&["plan", "greatsql@8.4", "--feature", "rocksdb", "--json"]);
+    assert_eq!(sim["features"], serde_json::json!(["rocksdb"]));
+    let configure = greatsql_configure(&sim);
+    assert!(configure.contains("-DWITH_ROCKSDB=ON"), "{configure}");
+    assert!(!configure.contains("-DWITH_ROCKSDB=OFF"), "{configure}");
+    let artifacts = greatsql_node(&sim)["artifacts"].as_array().unwrap();
+    assert!(
+        artifacts.contains(&serde_json::json!("lib/plugin/ha_rocksdb.so")),
+        "{artifacts:?}"
+    );
+}
+
+#[test]
+fn greatsql_scheme_roundtrips_rocksdb() {
+    let f = Fixture::new("greatsql-scheme");
+    f.write_greatsql_state(serde_json::json!(["rocksdb"]));
+
+    let out = f.run(&["scheme", "greatsql@8.4"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let command = String::from_utf8_lossy(&out.stdout);
+    assert!(command.contains("--feature rocksdb"), "{command}");
+}
+
+#[test]
+fn greatsql_list_shows_feature_desc() {
+    let f = Fixture::new("greatsql-list");
+    let out = f.run(&["list", "greatsql@8.4"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("rocksdb"), "{text}");
+    assert!(text.contains("RocksDB 存储引擎"), "{text}");
 }
 
 fn copy_dir(from: &Path, to: &Path) {

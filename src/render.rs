@@ -440,6 +440,9 @@ pub fn build(
         {
             enabled_features = selected.iter().cloned().collect();
         }
+        if t.kind == Kind::Product {
+            enabled_features = t.selected_features.clone();
+        }
 
         if t.kind == Kind::Dep {
             if let Some(enabled) = features.get(&t.name) {
@@ -1143,12 +1146,25 @@ pub(crate) fn component_configure(
     for arg in &component.configure {
         out.push(expand(arg, ctx, reg)?);
     }
-    if let Some(selected) = sel.features_of(component) {
-        for (name, def) in &component.features {
-            if !selected.contains(name) {
-                continue;
-            }
+    // 未选中且可用的 feature 也要应用关闭参数；不可用的默认值不碰。
+    for (name, def) in &component.features {
+        let selected = sel
+            .features_of(component)
+            .is_some_and(|selected| selected.contains(name));
+        if selected {
             for arg in &def.configure {
+                out.push(expand(arg, ctx, reg)?);
+            }
+            continue;
+        }
+        if def.disable.is_empty() {
+            continue;
+        }
+        if matches!(
+            crate::recipe::feature_available(reg, component, name)?,
+            crate::recipe::FeatureAvailability::Available
+        ) {
+            for arg in &def.disable {
                 out.push(expand(arg, ctx, reg)?);
             }
         }
@@ -1634,24 +1650,39 @@ pub fn product_features_text(product: &Target, defaults: &[String], state: &[Str
             }
         }
     }
-    let mut out = format!("\n{:<16} {:<8} {}\n", "feature", "default", "current");
+    let with_desc = product
+        .features
+        .values()
+        .any(|feature| !feature.desc.is_empty());
+    let mut out = if with_desc {
+        format!(
+            "\n{:<16} {:<8} {:<8} {}\n",
+            "feature", "default", "current", "desc"
+        )
+    } else {
+        format!("\n{:<16} {:<8} {}\n", "feature", "default", "current")
+    };
     let mut names: Vec<&String> = product.features.keys().collect();
     names.sort();
     for name in names {
-        out.push_str(&format!(
-            "{:<16} {:<8} {}\n",
-            name,
-            if default_set.contains(name.as_str()) {
-                "on"
-            } else {
-                "off"
-            },
-            if effective.contains(name) {
-                "on"
-            } else {
-                "off"
-            },
-        ));
+        let current = if effective.contains(name) {
+            "on"
+        } else {
+            "off"
+        };
+        let default = if default_set.contains(name.as_str()) {
+            "on"
+        } else {
+            "off"
+        };
+        if with_desc {
+            out.push_str(&format!(
+                "{:<16} {:<8} {:<8} {}\n",
+                name, default, current, product.features[name].desc
+            ));
+        } else {
+            out.push_str(&format!("{:<16} {:<8} {}\n", name, default, current));
+        }
     }
     out
 }
@@ -1737,6 +1768,9 @@ mod tests {
                 configure_options: Default::default(),
                 disable: vec!["--without-ssl".into()],
                 requires: Default::default(),
+                artifacts: vec![],
+                verify: vec![],
+                desc: String::new(),
             },
         );
         target
@@ -1761,6 +1795,7 @@ mod tests {
             domain: Default::default(),
             selected_sections: Default::default(),
             selected_features: Vec::new(),
+            feature_verify: Vec::new(),
             selected_thread_safety: String::new(),
             extra_configure: Vec::new(),
             inputs: Default::default(),
@@ -1906,6 +1941,42 @@ mod tests {
         let args = product_configure_flags(&reg, product_target, &sel, &ctx).unwrap();
         assert!(args.contains(&"--with-openssl=/opt/openssl-3.5.9".to_owned()));
         assert!(!args.contains(&"--without-openssl".to_owned()));
+    }
+
+    #[test]
+    fn component_feature_disable_applies_when_unselected() {
+        let mut component = openssl_component();
+        component.features.insert(
+            "argon2".into(),
+            Feature {
+                configure: vec!["--with-argon2".into()],
+                disable: vec!["--without-argon2".into()],
+                ..Feature::default()
+            },
+        );
+        let reg =
+            Registry::from_targets(vec![openssl(), component, product(&["openssl"])]).unwrap();
+        let target = reg.component("openssl").unwrap();
+        let ctx = Ctx {
+            tree: "/t",
+            build: "/b".into(),
+            build_root: "/b".into(),
+            deps: [("openssl".to_owned(), "/opt/openssl-3.5.9".to_owned())]
+                .into_iter()
+                .collect(),
+            deps_dir: "/opt".into(),
+            inputs: Default::default(),
+            prefix: "/t".into(),
+        };
+
+        let args = component_configure(&reg, target, &Selection::default(), &ctx).unwrap();
+        assert!(args.contains(&"--without-argon2".to_owned()), "{args:?}");
+        assert!(!args.contains(&"--with-argon2".to_owned()), "{args:?}");
+
+        let sel = Selection::parse(&reg, &["openssl=feature:[argon2]".into()]).unwrap();
+        let args = component_configure(&reg, target, &sel, &ctx).unwrap();
+        assert!(args.contains(&"--with-argon2".to_owned()), "{args:?}");
+        assert!(!args.contains(&"--without-argon2".to_owned()), "{args:?}");
     }
 
     #[test]

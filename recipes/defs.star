@@ -19,7 +19,16 @@ target_endian / unix / windows；发行版条件留给 bundle。
 """
 
 
-def feature(needs = [], configure = [], configure_options = {}, disable = [], requires = {}):
+def feature(
+    needs = [],
+    configure = [],
+    configure_options = {},
+    disable = [],
+    requires = {},
+    artifacts = [],
+    verify = [],
+    desc = "",
+):
     """一个可选 feature。
 
     dep 的 feature：由组件 spec 的 dep:NAME[feature] 打开，needs 是它额外需要的库，
@@ -30,6 +39,11 @@ def feature(needs = [], configure = [], configure_options = {}, disable = [], re
 
     component 的 feature：由 --component NAME=feature:[...] 打开，是组件自己的编译开关。
     component 的 feature 也可以写 needs：只有选中它时才引入这个依赖（如 swoole 的 cares）。
+    未选中且可用的 component feature 会应用 disable，用来关掉上游默认 ON 的选项。
+
+    product 的 feature：由 bundle 默认值或 --feature 打开，未选中且可用时应用 disable；
+    选中后 artifacts 并入产品产物，verify 在安装后逐条执行（{tree} 替换成安装树），
+    desc 显示在 list。artifacts / verify / desc 只用于产品 feature。
 
     requires 声明可用条件：
 
@@ -49,6 +63,9 @@ def feature(needs = [], configure = [], configure_options = {}, disable = [], re
         "configure_options": configure_options,
         "disable": disable,
         "requires": requires,
+        "artifacts": artifacts,
+        "verify": verify,
+        "desc": desc,
     }
 
 

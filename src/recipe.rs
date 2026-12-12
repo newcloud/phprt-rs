@@ -175,12 +175,22 @@ pub struct Feature {
     /// 参数，避免单值选项（如 nginx 的 `--with-ld-opt`）被后者覆盖。只用于产品 feature。
     #[serde(default)]
     pub configure_options: BTreeMap<String, Vec<String>>,
-    /// feature 未启用时应用的参数（关闭上游自动探测）。
+    /// feature 未启用时应用的参数（关闭上游自动探测或上游默认 ON 的选项）。
     #[serde(default)]
     pub disable: Vec<String>,
-    /// feature 的可用条件；dep feature 只允许 commands。
+    /// feature 的可用条件；dep feature 只允许 commands / platform。
     #[serde(default)]
     pub requires: Requires,
+    /// 选中后并入产品产物的安装树相对路径；支持 `{name}`。只用于产品 feature。
+    #[serde(default)]
+    pub artifacts: Vec<String>,
+    /// 选中后执行的安装后验证命令；每条是一个完整 shell 命令，支持 `{tree}`。
+    /// 只用于产品 feature。
+    #[serde(default)]
+    pub verify: Vec<String>,
+    /// 展示在 `list` 的说明；不参与构建。只用于产品 feature。
+    #[serde(default)]
+    pub desc: String,
 }
 
 /// feature 的可用条件：允许的产品系列、允许的依赖线、宿主机命令、原生平台。
@@ -599,6 +609,11 @@ fn configure_has_option(configure: &[String], key: &str) -> bool {
                 .strip_prefix(key)
                 .is_some_and(|rest| rest.starts_with('='))
     })
+}
+
+/// 从 `-D名字=值` / `--opt=值` 取出选项名；没有 `=` 时整串就是选项名。
+fn configure_option_key(arg: &str) -> &str {
+    arg.split_once('=').map_or(arg, |(key, _)| key)
 }
 
 /// `configure_options` 的声明检查：键是选项名，每个值恰好一个参数。
@@ -1073,6 +1088,9 @@ pub struct Target {
     /// 产品：本次启用的 feature 名；由加载器注入，recipe 不写。
     #[serde(skip)]
     pub selected_features: Vec<String>,
+    /// 产品：选中 feature 贡献的安装后验证命令；由加载器注入，recipe 不写。
+    #[serde(skip)]
+    pub feature_verify: Vec<String>,
     /// 产品：本次选中的线程模型；由工具注入，recipe 不写。
     #[serde(skip)]
     pub selected_thread_safety: String,
@@ -1316,6 +1334,13 @@ impl Target {
                             self.name
                         );
                     }
+                    if !f.artifacts.is_empty() || !f.verify.is_empty() || !f.desc.is_empty() {
+                        bail!(
+                            "{at}: dep:{} 的 feature {name} 不支持 \
+                             artifacts / verify / desc（只用于产品 feature）",
+                            self.name
+                        );
+                    }
                     for command in &f.requires.commands {
                         if command.is_empty() {
                             bail!(
@@ -1454,17 +1479,17 @@ impl Target {
                     if name.is_empty() {
                         bail!("{at}: component:{} 的 features 里有空名字", self.name);
                     }
-                    if !f.disable.is_empty() {
-                        bail!(
-                            "{at}: component:{} 的 feature {name} 只允许 needs/configure/requires；\
-                             disable 只用于 dep 的 feature",
-                            self.name
-                        );
-                    }
                     if !f.configure_options.is_empty() {
                         bail!(
                             "{at}: component:{} 的 feature {name} 不支持 configure_options\
                              （只用于产品 feature）",
+                            self.name
+                        );
+                    }
+                    if !f.artifacts.is_empty() || !f.verify.is_empty() || !f.desc.is_empty() {
+                        bail!(
+                            "{at}: component:{} 的 feature {name} 不支持 \
+                             artifacts / verify / desc（只用于产品 feature）",
                             self.name
                         );
                     }
@@ -1476,8 +1501,8 @@ impl Target {
                             );
                         }
                     }
-                    for flag in &f.configure {
-                        if flag.is_empty() {
+                    for flag in f.configure.iter().chain(&f.disable) {
+                        if flag.trim().is_empty() {
                             bail!("{at}: component:{} 的 feature {name} 里有空参数", self.name);
                         }
                     }
@@ -1611,8 +1636,8 @@ impl Target {
                         bail!("{at}: product:{} 的 deps 里有空名字", self.name);
                     }
                 }
-                // 产品 feature 只合并 needs / configure / configure_options；disable /
-                // requires 没有定义语义，写了直接报错，避免看起来生效其实被忽略。
+                // 产品 feature 可以合并 needs / configure / configure_options，并在
+                // 未选中时应用 disable；选中后还能贡献产物和安装后验证。
                 for (name, feature) in &self.features {
                     if name.is_empty() {
                         bail!("{at}: product:{} 的 features 里有空名字", self.name);
@@ -1623,19 +1648,101 @@ impl Target {
                             self.name
                         );
                     }
-                    if !feature.disable.is_empty() {
-                        bail!(
-                            "{at}: product:{} 的 feature {name} 不支持 disable（未启用时什么都不加）",
-                            self.name
-                        );
+                    for arg in feature.configure.iter().chain(&feature.disable) {
+                        if arg.trim().is_empty() {
+                            bail!(
+                                "{at}: product:{} 的 feature {name} 的 configure/disable 里有空参数",
+                                self.name
+                            );
+                        }
+                        let key = configure_option_key(arg);
+                        if configure_has_option(self.declared_configure(), key) {
+                            bail!(
+                                "{at}: product:{} 的 feature {name} 的 {key} 与产品的 \
+                                 configure 参数冲突；同一个选项只能写在基础 configure \
+                                 或 feature 里",
+                                self.name
+                            );
+                        }
+                        if self.configure_options.contains_key(key) {
+                            bail!(
+                                "{at}: product:{} 的 feature {name} 的 {key} 与产品的 \
+                                 configure_options[{key}] 冲突；同一个选项只能选一种写法",
+                                self.name
+                            );
+                        }
                     }
-                    if !feature.requires.product.is_empty()
-                        || !feature.requires.dep.is_empty()
-                        || !feature.requires.commands.is_empty()
+                    for key in feature.configure_options.keys() {
+                        if configure_has_option(self.declared_configure(), key) {
+                            bail!(
+                                "{at}: product:{} 的 feature {name} 的 configure_options[{key}] \
+                                 与产品的 configure 参数冲突；同一个选项只能选一种写法",
+                                self.name
+                            );
+                        }
+                    }
+                    for artifact in &feature.artifacts {
+                        if artifact.contains("{tree}") || artifact.contains("{dep:") {
+                            bail!(
+                                "{at}: product:{} 的 feature {name} 的 artifacts 只支持 \
+                                 {{name}} 占位符：{artifact}",
+                                self.name
+                            );
+                        }
+                        check_relative(
+                            artifact,
+                            &format!("product:{} 的 feature {name} 的 artifacts", self.name),
+                        )?;
+                    }
+                    for command in &feature.verify {
+                        if command.trim().is_empty() {
+                            bail!(
+                                "{at}: product:{} 的 feature {name} 的 verify 里有空命令",
+                                self.name
+                            );
+                        }
+                    }
+                    for series in &feature.requires.product {
+                        if series.is_empty() {
+                            bail!(
+                                "{at}: product:{} 的 feature {name} 的 requires.product 里有空名字",
+                                self.name
+                            );
+                        }
+                    }
+                    for (dep, lines) in &feature.requires.dep {
+                        if !feature.needs.iter().any(|need| need == dep) {
+                            bail!(
+                                "{at}: product:{} 的 feature {name} 的 requires.dep 里有 {dep}，\
+                                 但它不在 needs 里",
+                                self.name
+                            );
+                        }
+                        if lines.is_empty() || lines.iter().any(|line| line.is_empty()) {
+                            bail!(
+                                "{at}: product:{} 的 feature {name} 的 requires.dep[{dep}] \
+                                 里有空线",
+                                self.name
+                            );
+                        }
+                    }
+                    for command in &feature.requires.commands {
+                        if command.is_empty() {
+                            bail!(
+                                "{at}: product:{} 的 feature {name} 的 requires.commands \
+                                 里有空名字",
+                                self.name
+                            );
+                        }
+                    }
+                    if feature
+                        .requires
+                        .platform
+                        .as_deref()
+                        .is_some_and(|expr| expr.trim().is_empty())
                     {
                         bail!(
-                            "{at}: product:{} 的 feature {name} 不支持 requires；\
-                             依赖条件请写到 component feature 上",
+                            "{at}: product:{} 的 feature {name} 的 requires.platform 不能为空",
                             self.name
                         );
                     }
@@ -3241,6 +3348,7 @@ pub fn load_targets(
     metas: &[RecipeMeta],
     bindings: &Bindings,
     features: &[String],
+    explicit_features: &[String],
     base_ctx: &serde_json::Value,
     platform: &PlatformContext,
 ) -> Result<Registry> {
@@ -3598,7 +3706,6 @@ pub fn load_targets(
     if !targets.iter().any(|t| t.kind == Kind::Product) {
         bail!("没有找到产品 {product_name}@{series} 的 recipe");
     }
-    apply_product_features(&mut targets, product_name, series, features)?;
     let mut reg = Registry::from_targets(targets)?;
     reg.host = host;
     reg.platform = platform.clone();
@@ -3635,85 +3742,143 @@ pub fn load_targets(
             reg.dep_sources.insert(slot.clone(), source);
         }
     }
+    apply_product_features(&mut reg, product_name, series, features, explicit_features)?;
     Ok(reg)
 }
 
-/// 应用 bundle 里默认启用的产品 feature：把 `needs` 合进产品的依赖闭包，
-/// 把 `configure` 追加到产品自己的参数列表。
+/// 应用本次有效的产品 feature：选中项并入 needs / configure / configure_options /
+/// artifacts / verify；未选中且可用的项追加 disable。
 ///
-/// 默认集合来自 bundle 的 `features`；产品 recipe 只声明 feature 本身，
-/// 不决定默认值。
+/// 有效集合来自 bundle 默认值 + state / CLI；产品 recipe 只声明 feature 本身，
+/// 不决定默认值。不可用的默认项提示后跳过，不可用的显式项直接报错。
 fn apply_product_features(
-    targets: &mut [Target],
-    product: &str,
+    reg: &mut Registry,
+    product_name: &str,
     series: &str,
     enabled: &[String],
+    explicit: &[String],
 ) -> Result<()> {
-    if enabled.is_empty() {
-        return Ok(());
+    let product = reg.product(product_name)?.clone();
+    let id = product.id();
+    let mut availability: BTreeMap<String, FeatureAvailability> = BTreeMap::new();
+    for name in product.features.keys() {
+        let explicit = explicit.iter().any(|item| item == name);
+        match feature_available(reg, &product, name) {
+            Ok(state) => {
+                availability.insert(name.clone(), state);
+            }
+            Err(err) if explicit => return Err(err),
+            Err(err) => {
+                // 未选中的默认项坏了条件时不在加载期失败；真正被选中时再按不可用处理。
+                availability.insert(
+                    name.clone(),
+                    FeatureAvailability::Unavailable {
+                        reason: err.to_string(),
+                    },
+                );
+            }
+        }
     }
-    let index = targets
-        .iter()
-        .position(|t| t.kind == Kind::Product && t.name == product)
-        .ok_or_else(|| anyhow::anyhow!("没有找到产品 {product}@{series} 的 recipe"))?;
+
+    let mut selected: Vec<String> = Vec::new();
+    let mut configure: Vec<String> = Vec::new();
+    let mut options: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut needs: Vec<Need> = Vec::new();
+    let mut artifacts: Vec<String> = Vec::new();
+    let mut verify: Vec<String> = Vec::new();
     for name in enabled {
-        let Some(def) = targets[index].features.get(name).cloned() else {
-            let known: Vec<&str> = targets[index].features.keys().map(String::as_str).collect();
+        let Some(def) = product.features.get(name) else {
+            let known: Vec<&str> = product.features.keys().map(String::as_str).collect();
             if known.is_empty() {
                 bail!(
-                    "产品 {product}@{series} 没有 feature {name}，\
+                    "产品 {product_name}@{series} 没有 feature {name}，\
                      产品 recipe 没有声明任何 feature"
                 );
             }
             bail!(
-                "产品 {product}@{series} 没有 feature {name}，\
+                "产品 {product_name}@{series} 没有 feature {name}，\
                  产品 recipe 只有：{}",
                 known.join(", ")
             );
         };
+        match availability.get(name) {
+            Some(FeatureAvailability::Available) => {}
+            Some(FeatureAvailability::Unavailable { reason }) => {
+                if explicit.iter().any(|item| item == name) {
+                    bail!("{reason}；显式选择的 feature 必须满足这些条件");
+                }
+                eprintln!(
+                    "注意: 产品 {product_name}@{series} 的默认 feature {name} 不可用，\
+                     已跳过：{reason}"
+                );
+                continue;
+            }
+            None => continue,
+        }
         for need in &def.needs {
-            let id = format!("dep:{need}");
-            if !targets.iter().any(|t| t.id() == id) {
+            let dep_id = format!("dep:{need}");
+            if reg.get(&dep_id).is_none() {
                 bail!(
-                    "产品 {product}@{series} 的 feature {name} 需要 dep:{need}，\
+                    "产品 {product_name}@{series} 的 feature {name} 需要 dep:{need}，\
                      但 bundle [deps] 里没有绑定它；补一行 {need} = \"<线>\""
                 );
             }
-            let need = Need::from(need.as_str());
-            if !targets[index].needs.contains(&need) {
-                targets[index].needs.push(need);
+            if !product.needs.iter().any(|decl| decl == need)
+                && !needs.iter().any(|decl| decl == need)
+            {
+                needs.push(Need::from(need.as_str()));
             }
         }
-        // feature 的两种写法都不能和产品已有的同名选项撞车：撞了最终会生成两条
-        // 同名参数，单值选项被后者覆盖。
-        for key in def.configure_options.keys() {
-            if configure_has_option(targets[index].declared_configure(), key) {
-                bail!(
-                    "产品 {product}@{series} 的 feature {name} 的 configure_options[{key}] \
-                     与产品的 configure 参数冲突；同一个选项只能选一种写法"
-                );
+        for arg in &def.configure {
+            if !configure.contains(arg) {
+                configure.push(arg.clone());
             }
         }
-        for key in targets[index].configure_options.keys() {
-            if configure_has_option(&def.configure, key) {
-                bail!(
-                    "产品 {product}@{series} 的 feature {name} 的 configure 参数 {key}=... \
-                     与产品的 configure_options[{key}] 冲突；同一个选项只能选一种写法"
-                );
-            }
-        }
-        targets[index]
-            .declared_configure_mut()
-            .extend(def.configure.iter().cloned());
         for (key, values) in &def.configure_options {
-            targets[index]
-                .configure_options
+            options
                 .entry(key.clone())
                 .or_default()
                 .extend(values.iter().cloned());
         }
+        for artifact in &def.artifacts {
+            if !artifacts.contains(artifact) {
+                artifacts.push(artifact.clone());
+            }
+        }
+        verify.extend(def.verify.iter().cloned());
+        selected.push(name.clone());
     }
-    targets[index].selected_features = enabled.to_vec();
+    // 未选中的 feature 也要应用关闭参数，避免上游默认 ON 的选项被悄悄编进来。
+    for (name, def) in &product.features {
+        if selected.iter().any(|item| item == name) {
+            continue;
+        }
+        if !matches!(availability.get(name), Some(FeatureAvailability::Available)) {
+            continue;
+        }
+        for arg in &def.disable {
+            if !configure.contains(arg) {
+                configure.push(arg.clone());
+            }
+        }
+    }
+
+    let target = reg
+        .targets
+        .get_mut(&id)
+        .ok_or_else(|| anyhow::anyhow!("没有找到产品 {product_name}@{series} 的 recipe"))?;
+    target.declared_configure_mut().extend(configure);
+    for (key, values) in options {
+        target
+            .configure_options
+            .entry(key)
+            .or_default()
+            .extend(values);
+    }
+    target.needs.extend(needs);
+    target.artifacts.extend(artifacts);
+    target.feature_verify.extend(verify);
+    target.selected_features = selected;
     Ok(())
 }
 
@@ -4636,6 +4801,7 @@ mod tests {
             &metas,
             &bindings,
             &bundle.features,
+            &[],
             &ctx,
             &crate::platform::PlatformContext::default(),
         )?;
@@ -5376,58 +5542,188 @@ gd = { ref = "component_presets.gd", mode = "shared" }
 
     #[test]
     fn product_features_merge_needs_and_configure() {
-        let mut product = Target {
-            kind: Kind::Product,
-            name: "demo".to_owned(),
-            series: "1.0".to_owned(),
-            needs: vec![Need::from("zlib")],
-            build: Some(crate::flow::BuildFlow::Autoconf(
-                crate::flow::AutoconfFlow {
-                    script: "./configure".to_owned(),
-                    configure: vec!["--prefix={tree}".to_owned()],
-                    make: vec![],
-                    shared: None,
-                    static_: None,
+        fn demo() -> Vec<Target> {
+            let mut product = Target {
+                kind: Kind::Product,
+                name: "demo".to_owned(),
+                series: "1.0".to_owned(),
+                needs: vec![Need::from("zlib")],
+                build: Some(crate::flow::BuildFlow::Autoconf(
+                    crate::flow::AutoconfFlow {
+                        script: "./configure".to_owned(),
+                        configure: vec!["--prefix={tree}".to_owned()],
+                        make: vec![],
+                        shared: None,
+                        static_: None,
+                    },
+                )),
+                ..Target::default()
+            };
+            product.features.insert(
+                "xcrypt".to_owned(),
+                Feature {
+                    needs: vec!["libxcrypt".to_owned()],
+                    configure: vec!["--with-ld-opt=-L{dep:libxcrypt}/lib".to_owned()],
+                    ..Feature::default()
                 },
-            )),
-            ..Target::default()
-        };
-        product.features.insert(
-            "xcrypt".to_owned(),
-            Feature {
-                needs: vec!["libxcrypt".to_owned()],
-                configure: vec!["--with-ld-opt=-L{dep:libxcrypt}/lib".to_owned()],
-                ..Feature::default()
-            },
-        );
-        let dep = Target {
-            kind: Kind::Dep,
-            name: "libxcrypt".to_owned(),
-            version: "4.5.2".to_owned(),
-            ..Target::default()
-        };
-        let mut targets = vec![product, dep];
+            );
+            let dep = Target {
+                kind: Kind::Dep,
+                name: "libxcrypt".to_owned(),
+                version: "4.5.2".to_owned(),
+                ..Target::default()
+            };
+            vec![product, dep]
+        }
 
-        apply_product_features(&mut targets, "demo", "1.0", &[]).unwrap();
-        assert_eq!(targets[0].needs, ["zlib".to_owned()]);
+        let mut reg = Registry::from_targets(demo()).unwrap();
+        apply_product_features(&mut reg, "demo", "1.0", &[], &[]).unwrap();
+        assert_eq!(reg.product("demo").unwrap().needs, ["zlib".to_owned()]);
 
-        apply_product_features(&mut targets, "demo", "1.0", &["xcrypt".to_owned()]).unwrap();
+        let mut reg = Registry::from_targets(demo()).unwrap();
+        apply_product_features(
+            &mut reg,
+            "demo",
+            "1.0",
+            &["xcrypt".to_owned()],
+            &["xcrypt".to_owned()],
+        )
+        .unwrap();
+        let product = reg.product("demo").unwrap();
+        assert_eq!(product.needs, ["zlib".to_owned(), "libxcrypt".to_owned()]);
         assert_eq!(
-            targets[0].needs,
-            ["zlib".to_owned(), "libxcrypt".to_owned()]
-        );
-        assert_eq!(
-            targets[0].declared_configure(),
+            product.declared_configure(),
             [
                 "--prefix={tree}".to_owned(),
                 "--with-ld-opt=-L{dep:libxcrypt}/lib".to_owned()
             ]
         );
 
-        let err = apply_product_features(&mut targets, "demo", "1.0", &["missing".to_owned()])
-            .unwrap_err()
-            .to_string();
+        let mut reg = Registry::from_targets(demo()).unwrap();
+        let err = apply_product_features(
+            &mut reg,
+            "demo",
+            "1.0",
+            &["missing".to_owned()],
+            &["missing".to_owned()],
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("只有：xcrypt"), "{err}");
+    }
+
+    #[test]
+    fn unselected_product_feature_applies_disable() {
+        let mut product = demo_product();
+        product.features.insert(
+            "rocksdb".to_owned(),
+            Feature {
+                configure: vec!["-DWITH_ROCKSDB=ON".to_owned()],
+                disable: vec!["-DWITH_ROCKSDB=OFF".to_owned()],
+                artifacts: vec!["lib/plugin/{name}.so".to_owned()],
+                verify: vec!["{tree}/bin/demo --version".to_owned()],
+                desc: "RocksDB 存储引擎".to_owned(),
+                ..Feature::default()
+            },
+        );
+
+        let mut reg = Registry::from_targets(vec![product]).unwrap();
+        apply_product_features(&mut reg, "demo", "1.0", &[], &[]).unwrap();
+        let product = reg.product("demo").unwrap();
+        assert_eq!(
+            product.declared_configure(),
+            ["--prefix={tree}", "-DWITH_ROCKSDB=OFF"]
+        );
+        assert!(product.artifacts.is_empty());
+        assert!(product.feature_verify.is_empty());
+        assert!(product.selected_features.is_empty());
+    }
+
+    #[test]
+    fn selected_product_feature_contributes_artifacts_and_verify() {
+        let mut product = demo_product();
+        product.features.insert(
+            "rocksdb".to_owned(),
+            Feature {
+                configure: vec!["-DWITH_ROCKSDB=ON".to_owned()],
+                disable: vec!["-DWITH_ROCKSDB=OFF".to_owned()],
+                artifacts: vec!["lib/plugin/{name}.so".to_owned()],
+                verify: vec!["{tree}/bin/demo --version".to_owned()],
+                desc: "RocksDB 存储引擎".to_owned(),
+                ..Feature::default()
+            },
+        );
+
+        let mut reg = Registry::from_targets(vec![product]).unwrap();
+        apply_product_features(
+            &mut reg,
+            "demo",
+            "1.0",
+            &["rocksdb".to_owned()],
+            &["rocksdb".to_owned()],
+        )
+        .unwrap();
+        let product = reg.product("demo").unwrap();
+        assert_eq!(
+            product.declared_configure(),
+            ["--prefix={tree}", "-DWITH_ROCKSDB=ON"]
+        );
+        assert_eq!(product.artifacts, ["lib/plugin/{name}.so"]);
+        assert_eq!(product.feature_verify, ["{tree}/bin/demo --version"]);
+        assert_eq!(product.selected_features, ["rocksdb"]);
+    }
+
+    #[test]
+    fn unavailable_default_product_feature_is_skipped() {
+        let mut product = demo_product();
+        product.features.insert(
+            "ndb".to_owned(),
+            Feature {
+                configure: vec!["-DWITH_NDB=ON".to_owned()],
+                disable: vec!["-DWITH_NDB=OFF".to_owned()],
+                requires: Requires {
+                    product: vec!["9.0".to_owned()],
+                    ..Requires::default()
+                },
+                ..Feature::default()
+            },
+        );
+
+        let mut reg = Registry::from_targets(vec![product]).unwrap();
+        apply_product_features(&mut reg, "demo", "1.0", &["ndb".to_owned()], &[]).unwrap();
+        let product = reg.product("demo").unwrap();
+        // 不可用的默认项既不加 configure，也不加 disable。
+        assert_eq!(product.declared_configure(), ["--prefix={tree}"]);
+        assert!(product.selected_features.is_empty());
+    }
+
+    #[test]
+    fn unavailable_explicit_product_feature_is_an_error() {
+        let mut product = demo_product();
+        product.features.insert(
+            "ndb".to_owned(),
+            Feature {
+                configure: vec!["-DWITH_NDB=ON".to_owned()],
+                requires: Requires {
+                    product: vec!["9.0".to_owned()],
+                    ..Requires::default()
+                },
+                ..Feature::default()
+            },
+        );
+
+        let mut reg = Registry::from_targets(vec![product]).unwrap();
+        let err = apply_product_features(
+            &mut reg,
+            "demo",
+            "1.0",
+            &["ndb".to_owned()],
+            &["ndb".to_owned()],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("需要产品系列 9.0"), "{err}");
+        assert!(err.contains("显式选择的 feature"), "{err}");
     }
 
     fn demo_product() -> Target {
@@ -5481,30 +5777,32 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                 },
             );
         }
-        let mut targets = vec![product];
+        let mut reg = Registry::from_targets(vec![product]).unwrap();
 
         // feature 未启用时只有基础值；重复的值不去重。
-        apply_product_features(&mut targets, "demo", "1.0", &[]).unwrap();
+        apply_product_features(&mut reg, "demo", "1.0", &[], &[]).unwrap();
         assert_eq!(
-            targets[0].configure_options["--with-ld-opt"],
+            reg.product("demo").unwrap().configure_options["--with-ld-opt"],
             ["-Lbase", "-Lbase"]
         );
 
         // 值按 feature 的启用顺序追加：b 在前，b 的两个值保持声明顺序；
         // 不同 key 互不影响，普通 configure 也不变。
         apply_product_features(
-            &mut targets,
+            &mut reg,
             "demo",
             "1.0",
             &["b".to_owned(), "a".to_owned()],
+            &["b".to_owned(), "a".to_owned()],
         )
         .unwrap();
+        let product = reg.product("demo").unwrap();
         assert_eq!(
-            targets[0].configure_options["--with-ld-opt"],
+            product.configure_options["--with-ld-opt"],
             ["-Lbase", "-Lbase", "-Lb1", "-Lb2", "-La"]
         );
-        assert_eq!(targets[0].configure_options["--with-cc-opt"], ["-Ibase"]);
-        assert_eq!(targets[0].declared_configure(), ["--prefix={tree}"]);
+        assert_eq!(product.configure_options["--with-cc-opt"], ["-Ibase"]);
+        assert_eq!(product.declared_configure(), ["--prefix={tree}"]);
     }
 
     #[test]
@@ -5612,6 +5910,62 @@ gd = { ref = "component_presets.gd", mode = "shared" }
     }
 
     #[test]
+    fn component_feature_allows_disable_but_not_product_fields() {
+        let mut component = Target {
+            kind: Kind::Component,
+            name: "demo".to_owned(),
+            product: "php".to_owned(),
+            source: "bundled".to_owned(),
+            version: "1.0".to_owned(),
+            modes: vec!["static".to_owned()],
+            default_mode: "static".to_owned(),
+            ..Target::default()
+        };
+        component.features.insert(
+            "argon2".to_owned(),
+            Feature {
+                configure: vec!["--with-argon2".to_owned()],
+                disable: vec!["--without-argon2".to_owned()],
+                ..Feature::default()
+            },
+        );
+        component.validate(Path::new("demo.star")).unwrap();
+
+        component.features.get_mut("argon2").unwrap().artifacts = vec!["lib/x.so".to_owned()];
+        let err = component
+            .validate(Path::new("demo.star"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("只用于产品 feature"), "{err}");
+    }
+
+    #[test]
+    fn product_feature_artifacts_and_verify_are_validated() {
+        let mut product = demo_product();
+        product.features.insert(
+            "rocksdb".to_owned(),
+            Feature {
+                artifacts: vec!["/abs/ha_rocksdb.so".to_owned()],
+                ..Feature::default()
+            },
+        );
+        let err = product
+            .validate(Path::new("demo.star"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("安装树内的相对路径"), "{err}");
+
+        product.features.get_mut("rocksdb").unwrap().artifacts =
+            vec!["lib/plugin/ha_rocksdb.so".to_owned()];
+        product.features.get_mut("rocksdb").unwrap().verify = vec!["  ".to_owned()];
+        let err = product
+            .validate(Path::new("demo.star"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("verify 里有空命令"), "{err}");
+    }
+
+    #[test]
     fn feature_configure_options_conflict_with_product_configure() {
         let mut product = demo_product();
         product
@@ -5624,8 +5978,8 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                 ..Feature::default()
             },
         );
-        let mut targets = vec![product];
-        let err = apply_product_features(&mut targets, "demo", "1.0", &["xcrypt".to_owned()])
+        let err = product
+            .validate(Path::new("demo.star"))
             .unwrap_err()
             .to_string();
         assert!(err.contains("冲突"), "{err}");
@@ -5681,10 +6035,16 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                 ..Feature::default()
             },
         );
-        let mut targets = vec![product];
-        let err = apply_product_features(&mut targets, "demo", "1.0", &["xcrypt".to_owned()])
-            .unwrap_err()
-            .to_string();
+        let mut reg = Registry::from_targets(vec![product]).unwrap();
+        let err = apply_product_features(
+            &mut reg,
+            "demo",
+            "1.0",
+            &["xcrypt".to_owned()],
+            &["xcrypt".to_owned()],
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("bundle [deps]"), "{err}");
     }
 
@@ -5715,6 +6075,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             &version,
             &metas,
             &bindings,
+            &[],
             &[],
             &ctx,
             &crate::platform::PlatformContext::default(),

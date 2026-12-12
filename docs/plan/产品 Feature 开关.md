@@ -1,7 +1,7 @@
 # 产品 Feature 开关
 
-状态：方案，未实现（M1 选择层已落地；M2 及以后未实现）。实施后按第 12 节同步
-现行文档；文档与代码冲突时以代码实际行为为准。
+状态：方案，未实现（M1 选择层、M2 Feature 能力与 rocksdb 已落地；M2.5 及以后未实现）。
+实施后按第 12 节同步现行文档；文档与代码冲突时以代码实际行为为准。
 
 ## 1. 目标
 
@@ -109,7 +109,7 @@ features = {
 | `requires` | 放开 | 支持 `product` / `platform` / `commands` / `dep`，语义与组件 feature 相同 |
 | `artifacts` | 新增 | 选中时并入产品产物，参与签名和 rpath |
 | `verify` | 新增 | 选中时在安装后执行；每个元素是一条完整命令，支持 `{tree}` |
-| `desc` | 新增 | 展示在 `list` / `plan`；不参与构建 |
+| `desc` | 新增 | 展示在 `list`；不参与构建 |
 
 约束：
 
@@ -477,7 +477,7 @@ M1 验收结果（2026-12-12，本机 Fedora / GCC 15）：
 - `list nginx@1.31` 打印 `feature / default / current` 表；`plan` 文本和 JSON 都
   带本次启用的 feature。
 
-### M2：Feature 能力 + rocksdb
+### M2：Feature 能力 + rocksdb（已实现）
 
 本阶段仍用 M1 的隐式追加语义；`...` 留到 M2.5。
 
@@ -495,6 +495,21 @@ M1 验收结果（2026-12-12，本机 Fedora / GCC 15）：
   - 完整 install，`lib/plugin/ha_rocksdb.so` 存在，服务能启动并看到 ROCKSDB；
   - `scheme` 往返一致，重复 install 提示方案一致；
   - 单元 / 集成测试、clippy、fmt 全绿。
+
+M2 验收结果（2026-12-12，本机 Fedora / GCC 15）：
+
+- 默认 `plan greatsql@8.4`：产品 `features` 为空，configure 带
+  `-DWITH_ROCKSDB=OFF`，artifacts 只有 `bin/mysqld`。
+- `plan greatsql@8.4 --feature rocksdb`：产品 `features = ["rocksdb"]`，configure
+  只有 `-DWITH_ROCKSDB=ON`，artifacts 增加 `lib/plugin/ha_rocksdb.so`。
+- 完整 `install --feature rocksdb --reinstall` 成功；插件 53 MB，`readelf -d`
+  有正常 NEEDED；`mysqld --initialize-insecure` 后启动，`SHOW ENGINES` 开始没有
+  `ROCKSDB`（插件不自动加载），执行
+  `INSTALL PLUGIN rocksdb SONAME 'ha_rocksdb.so'` 后出现 `ROCKSDB YES`。
+- `scheme greatsql@8.4` 输出 `--feature rocksdb`，state 的 `features` 也是
+  `["rocksdb"]`。
+- `cargo test --workspace` 全绿；`cargo clippy --workspace --all-targets -- -D warnings`
+  和 `cargo fmt --all -- --check` 通过。
 
 ### M2.5：统一 Feature 表达式（`...`）
 

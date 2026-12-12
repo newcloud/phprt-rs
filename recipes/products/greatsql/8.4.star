@@ -175,7 +175,6 @@ def target(ctx):
             "-DWITH_UNIT_TESTS=OFF",
             "-DWITH_ROUTER=OFF",
             "-DWITH_NDB=OFF",
-            "-DWITH_ROCKSDB=OFF",
             # Percona 的 UUID_VX UDF 固定链接 -latomic；镜像里不一定有
             # libatomic 运行时（Fedora 的 gcc 只有指向 /usr/lib64 的链接脚本）。
             "-DWITH_UUID_VX_UDF=OFF",
@@ -213,6 +212,14 @@ def target(ctx):
         ],
     ),
         artifacts = ["bin/mysqld"],
+        features = {
+            "rocksdb": feature(
+                configure = ["-DWITH_ROCKSDB=ON"],
+                disable = ["-DWITH_ROCKSDB=OFF"],
+                artifacts = ["lib/plugin/ha_rocksdb.so"],
+                desc = "RocksDB 存储引擎（MyRocks）",
+            ),
+        },
         profile = PROFILE,
         desc = "GreatSQL 8.4 数据库服务端和客户端（MySQL 8.4 LTS 分支）",
     )

@@ -292,18 +292,23 @@ default_answer = "y"
 
 持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。
 
-`--feature` 控制产品自己的布尔编译开关（如 nginx 的 `xcrypt`）：
+`--feature` 控制产品自己的布尔编译开关（如 nginx 的 `xcrypt`、GreatSQL 的 `rocksdb`）：
 
 ```bash
 phprt install nginx@1.31 --feature='-xcrypt'      # 关掉 bundle 默认开启的 xcrypt
 phprt install nginx@1.31 --feature xcrypt          # 再开回来，抵消历史负项
 phprt install nginx@1.31 --feature=                # 清空显式选择，回到 bundle 默认
-phprt list nginx@1.31                              # 看每个 feature 的默认值 / 当前值
+phprt install greatsql@8.4 --feature rocksdb       # 编入 RocksDB 存储引擎
+phprt list greatsql@8.4                            # 看每个 feature 的默认值 / 当前值 / 说明
 ```
 
 - 不写 `--feature` 时按 bundle 默认值构建，默认行为不变。
 - 显式意向写进 `state.json` 的 `features`；bundle 默认值不写回 state。
 - 正向项合并进 state，`-名字` 抵消历史正向项；同名以最后一次写的符号为准。
+- 未选中的 feature 会应用 recipe 里声明的关闭参数（如 `-DWITH_ROCKSDB=OFF`），
+  避免上游默认 ON 的选项被悄悄编进来。
+- 选中的 feature 可以带入依赖、额外 configure 参数、产物和安装后验证；产物直接
+  落在同一个安装树，不需要另装一个产品。
 - 改变 feature 集合会改变方案和指纹，`install` 会提示用 `--reinstall` 覆盖旧安装树。
 
 `--static` 是一次性的静态构建意向：
@@ -1025,12 +1030,13 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 ### 5.2 格式
 
-当前 schema 版本是 5；`sections` / `thread_safety` / `tools` / `build` / `default_static`
-是可选字段，旧文件没有它们时沿用 bundle 默认值 / 重新解析工具 / 按宿主构建：
+当前 schema 版本是 8；`sections` / `thread_safety` / `features` / `tools` / `build` /
+`default_static` 是可选字段，旧文件没有它们时沿用 bundle 默认值 / 重新解析工具 /
+按宿主构建：
 
 ```json
 {
-  "version": 5,
+  "version": 8,
   "active": true,
   "product": "php",
   "series": "8.5",
@@ -1096,7 +1102,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，固定 5；v3 / v4 文件和旧 jpeg 包名读取时自动迁移，更旧的直接报错 |
+| `version` | schema 版本，当前 8；v3–v7 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值），更旧的直接报错 |
 | `active` | 方案是否已经初始化。false 时下次 `run_body` 按当前 EffectiveBundle seed 默认组件；写过方案（包括空方案）后 `components` 就是权威列表 |
 | `product` / `series` | 这份状态所属的产品和系列 |
 | `installed_version` | 最近一次成功安装的产品补丁版本；默认解析沿用它，`update` 才前进 |
@@ -1104,6 +1110,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `sections` | 产品段选择：段名 → 条目名 → 配置名 → 值；空/缺失表示沿用 bundle 的 `[段名] default` |
 | `thread_safety` | 产品线程模型；空/缺失表示沿用 bundle 的 `[thread_safety] default` |
 | `configure` | 追加给 PHP configure 的参数；CLI 给了就整体替换，没给沿用；空/缺失表示没有 |
+| `features` | 产品 feature 的显式意向：正向名字开启，`-名字` 关闭；bundle 默认值不写进来 |
 | `inputs` | 产品输入的实际值：输入名 → 绝对路径。目前只有 FrankenPHP 的 `php_path`；CLI 给了就覆盖，没给沿用；空/缺失表示没有 |
 | 旧 `targets` / `sapi` 键 | 读取时按 `sections.sapi` 处理；写回只写 `sections` |
 | `components.<名字>.line` | 实际使用的版本线，如 6.2；bundled 组件为空 |

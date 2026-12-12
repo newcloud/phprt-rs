@@ -878,10 +878,14 @@ TARGETS = {
 - 没有源码包的产品可以没有 `profile.modes`，但也不能有 bundled 组件。
 - `needs` / `deps`：产品链接和运行时需要的依赖库，以及要转给它们的 feature。
 - `features`：产品自己的可选开关，`feature(needs=[...], configure=[...],
-  configure_options={...})`。目前只支持 `needs` / `configure` / `configure_options`；
-  `disable` / `requires` 写了直接报错（等产品 feature 的后续阶段放开）。`needs` 只在
-  feature 启用时并进产品的依赖闭包，`configure` 追加到产品自己的参数列表，
-  `configure_options` 按选项名合并值。默认启用集合只写在 bundle 的 `features`，
+  configure_options={...}, disable=[...], requires={...}, artifacts=[...],
+  verify=[...], desc="...")`。`needs` 只在 feature 启用时并进产品的依赖闭包，
+  `configure` 追加到产品自己的参数列表，`configure_options` 按选项名合并值；
+  未选中且可用时 `disable` 追加关闭参数；选中时 `artifacts` 并入产品产物、`verify`
+  在安装后逐条执行（每条是一个完整 shell 命令，支持 `{tree}`）；`desc` 显示在
+  `list`，不参与构建。`artifacts` 只支持 `{name}`，是安装树相对路径。
+  `requires` 支持 product / platform / commands / dep，显式选择不满足时报错，
+  bundle 默认不满足时提示并丢弃。默认启用集合只写在 bundle 的 `features`，
   recipe 不写默认。用户用 `--feature 名字` / `--feature -名字` 显式开关，显式意向
   记进 `state.json` 的 `features`；本次启用集合 = bundle 默认 + state 正负项。bundle
   默认值不写回 state，改了 bundle 下次构建会跟着变。
@@ -1018,11 +1022,17 @@ TARGETS = {
 8. product 的 `toolchain` 至少要声明 `gcc` / `gxx` 之一；每个档位必须有 min 或 max，
    同一项里的档位不能重叠，`gcc` 档位不能写 `cxxflags`、`gxx` 档位不能写 `cflags`。
 8.1 product 的 `features` 名非空，`needs` 每项非空；`need()` 的 `sources` 只能
-   是 managed / bundled / system；`disable` / `requires` 必须为空；
+   是 managed / bundled / system。`disable` / `requires` 支持，其中
+   `requires.dep` 的 key 必须在 `needs` 里，`requires` 里的系列 / 命令 / 线非空；
+   `artifacts` 是安装树相对路径、只支持 `{name}`；`verify` 每条非空、只支持
+   `{tree}`；`desc` 只用于展示。
    `configure_options` 的 key 必须是不带值的选项名，每项值非空且恰好是一个参数；
    同一个选项不能同时出现在 `configure` 和 `configure_options` 里（product 和它的
-   feature 都检查）；feature 的 `needs` 必须能在 bundle `[deps]` 里绑定到同名 dep，
-   否则报错。
+   feature 都检查），也不能同时由产品基础 `configure` 和某个 feature 的
+   `configure` / `disable` 声明；feature 的 `needs` 必须能在 bundle `[deps]` 里
+   绑定到同名 dep，否则报错。组件的 feature 允许 `disable`，但不允许
+   `configure_options` / `artifacts` / `verify` / `desc`；dep 的 feature 只允许
+   `needs` / `configure` / `disable` / `requires.commands` / `requires.platform`。
 9. product 的 `domain` 段名、条目名、配置项名、类型、`{value}` 模板必须合法；
    `requires` / `conflicts` 不能为空、不能重复、不能包含自己，`on_fail` 只支持
    `error_msg`；`thread_safety` 的 `support` 与同名条目必须一一对应。声明了段时，

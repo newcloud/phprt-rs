@@ -1150,6 +1150,7 @@ fn run_body(
         &metas,
         &bindings,
         &product_features,
+        &project.features,
         &ctx,
         &platform,
     )?;
@@ -1306,6 +1307,7 @@ fn run_body(
                 &metas,
                 &bindings,
                 &product_features,
+                &project.features,
                 &ctx,
                 &platform,
             )?;
