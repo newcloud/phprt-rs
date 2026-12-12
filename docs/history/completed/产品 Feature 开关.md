@@ -1,8 +1,12 @@
 # 产品 Feature 开关
 
-状态：方案（M1 选择层、M2 Feature 能力与 rocksdb、M2.5 集合表达式、M3 router
-已落地；M4 文档收尾未完成）。
-实施后按第 12 节同步现行文档；文档与代码冲突时以代码实际行为为准。
+状态：已完成（2026-12-12，8287984）。M1 选择层、M2 Feature 能力与 GreatSQL
+rocksdb、M2.5 三层 `...` 表达式、M3 router、M4 文档同步均已落地。仅作历史；
+现行行为见 [manual/USER.md](../../manual/USER.md)、
+[manual/GREATSQL.md](../../manual/GREATSQL.md)、
+[design/FEATURES.md](../../design/FEATURES.md)、
+[design/CONTRACT.md](../../design/CONTRACT.md)。
+M5（NDB、CMake 选项盘点）仍未实现，不在本方案范围内。
 
 ## 1. 目标
 
@@ -609,11 +613,25 @@ M3 实现结果（2026-12-12）：
   没有 `not found`；router 私有库和 OpenSSL 都从安装树解析。
 - 记录见 `tests/ci/history/20261212-2100-greatsql-router-feature/`。
 
-### M4：文档与通用性
+### M4：文档与通用性（已实现）
 
 - 用 nginx `xcrypt` 和 GreatSQL `rocksdb` / `router` 复核 M1-M3（含 M2.5）的行为。
 - 同步 FEATURES / CONTRACT / USER / GREATSQL 手册。
 - 方案从 `plan/` 移到 `history/completed/`。
+
+M4 结果（2026-12-12）：
+
+- 用 release 二进制重跑两份验证脚本：
+  `tests/ci/history/20261212-2030-feature-expression/`（nginx xcrypt、php 依赖
+  feature）和 `tests/ci/history/20261212-2100-greatsql-router-feature/`
+  （router 的 plan / scheme / 安装树），全部通过。
+- 现行文档已和实现对齐：`design/FEATURES.md` 的产品 feature 示例包含
+  rocksdb / router；`manual/USER.md` 的 `--feature` 说明和示例；`manual/GREATSQL.md`
+  把 router 从固定关闭表移到产品 feature 段落；`design/CONTRACT.md` /
+  `design/SOLVER.md` / `design/PRODUCT.md` 的 `...` 求值和依赖默认值规则在 M2.5
+  已同步。
+- 方案移到 `docs/history/completed/产品 Feature 开关.md`；`docs/README.md` 的
+  未实现方案表删除对应行。M5（NDB、CMake 选项盘点）仍不在本次范围。
 
 ### M5（后续，不在本次）
 
