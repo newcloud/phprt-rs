@@ -1,7 +1,7 @@
 # 产品 Feature 开关
 
-状态：方案，未实现。实施后按第 12 节同步现行文档；文档与代码冲突时以代码实际
-行为为准。
+状态：方案，未实现（M1 选择层已落地，M2-M5 未实现）。实施后按第 12 节同步现行
+文档；文档与代码冲突时以代码实际行为为准。
 
 ## 1. 目标
 
@@ -83,13 +83,7 @@ features = {
         configure = ["-DWITH_ROUTER=ON"],
         disable   = ["-DWITH_ROUTER=OFF"],
         artifacts = ["bin/mysqlrouter"],
-        verify    = ["{tree}/bin/mysqlrouter", "--version"],
-    ),
-    # 候选，暂不实现；保留在方案里用于评估产物和成本
-    "ndb": feature(
-        configure = ["-DWITH_NDB=ON", "-DWITH_NDB_JAVA=OFF"],
-        disable   = ["-DWITH_NDB=OFF"],
-        artifacts = ["bin/ndb_mgmd", "bin/ndbd", "lib/plugin/ha_ndbcluster.so"],
+        verify    = ["{tree}/bin/mysqlrouter --version"],
     ),
 }
 ```
@@ -104,7 +98,7 @@ features = {
 | `disable` | 放开 | 未选中且可用时追加；允许为空（上游默认就是 OFF 的 feature 可以不写） |
 | `requires` | 放开 | 支持 `product` / `platform` / `commands` / `dep`，语义与组件 feature 相同 |
 | `artifacts` | 新增 | 选中时并入产品产物，参与签名和 rpath |
-| `verify` | 新增 | 选中时在安装后执行；一行程序加参数，支持 `{tree}` |
+| `verify` | 新增 | 选中时在安装后执行；每个元素是一条完整命令，支持 `{tree}` |
 | `desc` | 新增 | 展示在 `list` / `plan`；不参与构建 |
 
 约束：
@@ -114,7 +108,8 @@ features = {
   `-DWITH_X=OFF` 同名）。撞了直接报错，避免两条同名参数。
 - `disable` 里的选项和 `configure` 里的选项可以是同一个名字，因为它们不会同时生效。
 - `artifacts` 是安装树相对路径，只支持 `{name}` 占位符，不展开 `{tree}` / `{dep:...}`。
-- `verify` 一行一个命令；`{tree}` 由构建器替换成安装树绝对路径。
+- `verify` 每个元素是一条完整命令（程序和参数写在同一串里，交给 shell 执行），
+  `{tree}` 由构建器替换成安装树绝对路径。需要验多个二进制时写多个元素。
 
 ### 4.2 选中 / 未选中 / 不可用
 
@@ -132,14 +127,8 @@ features = {
 
 - 产品 recipe 只声明 feature，不写默认值；默认集合仍然只写在 bundle 的
   `features = ["名字", ...]`。
-- 有效集合：
-
-```text
-enabled = bundle.features
-        + state.features 里的正向项
-        - state.features 里的 `-名字`
-再合并本次 CLI 的 `--feature` 项（正负都算）。
-```
+- 有效集合只用一套算法，见第 6 节：先把 CLI 合进 `state.features`，再以
+  `bundle.features` 为基底应用 `state.features`。不要在两处各算一次。
 
 - CLI / state 显式选择优先级高于 bundle 默认值；`-名字` 可以关掉 bundle 默认值。
 - 不可用的默认 feature：提示一次并跳过；不可用的显式正选项：报错。
@@ -190,8 +179,8 @@ phprt scheme greatsql@8.4
 - `--feature` 接受逗号分隔，也可重复；空项报错。
 - `--feature` 正向项合并进 state；`-名字` 记进 state 并抵消历史正向项；同一项后写的
   符号为准。合并函数复用 `recipe::merge_dep_features`，和 dep feature 一致。
-- `--feature=`（空值）清空 `ProjectState.features`，有效集合回到 bundle 默认；不清
-  组件和依赖。
+- `--feature=`（整个值就是空）清空 `ProjectState.features`，有效集合回到 bundle
+  默认；不清组件和依赖。只有整个值为空才表示清空；非空值里的空项（`a,,b`）仍然报错。
 - `--reset` 也清空 `ProjectState.features`。
 - 只出现在 `plan` / `install` / `update`；`add` / `remove` / `scheme` 使用 state 里
   已保存的选择。`add` / `remove` 不会改动产品 feature。
@@ -211,7 +200,11 @@ pub features: Vec<String>,
 
 - 形状和语义与 `DepState.features` 一致（`src/state.rs:49`）：正向名字表示开启，
   `-名字` 表示关闭；排序去重后保存。
-- `state_version` 从 7 升到 8。旧 state 没有这个字段，读成空；迁移不做转换。
+- `state_version` 从 7 升到 8。`ProjectState::load` 对版本不等于当前值的文件直接
+  报“旧格式”，现有迁移分支只覆盖 `3/4/5/(4..=6)`，所以必须显式加一条
+  `if version == 7 { value["version"] = 8 }`（或把范围放宽到 `(4..=7)`），让 v7
+  state 静默迁移：`features` 读成空，其余字段不变。漏掉这条会让所有已有安装报
+  “删除 state 重新安装”。
 - `reset_to_defaults` 清空 `features`。
 - `validate` 检查每个名字（去掉 `-`）都在产品 `features` 里；正向项检查可用性，
   关闭项只检查名字存在。
@@ -291,17 +284,24 @@ recipe。
 
 ### 10.1 GreatSQL
 
-本次把 `rocksdb` / `router` 两个固定关闭的开关移进 `features`：
+GreatSQL 有两个上游默认 ON、当前靠基础 `configure` 里的 `-D...=OFF` 强制关闭的开关：
 
-| feature | configure | disable | artifacts |
-| --- | --- | --- | --- |
-| `rocksdb` | `-DWITH_ROCKSDB=ON` | `-DWITH_ROCKSDB=OFF` | `lib/plugin/ha_rocksdb.so` |
-| `router` | `-DWITH_ROUTER=ON` | `-DWITH_ROUTER=OFF` | `bin/mysqlrouter`，其余待盘点 |
+| feature | 上游默认 | configure | disable | artifacts |
+| --- | --- | --- | --- | --- |
+| `rocksdb` | ON | `-DWITH_ROCKSDB=ON` | `-DWITH_ROCKSDB=OFF` | `lib/plugin/ha_rocksdb.so` |
+| `router` | ON | `-DWITH_ROUTER=ON` | `-DWITH_ROUTER=OFF` | `bin/mysqlrouter`，其余待盘点 |
 
-从产品基础 `configure` 里删掉 `-DWITH_ROCKSDB=OFF` / `-DWITH_ROUTER=OFF`，改由
-feature 的 `disable` 生成；`-DWITH_NDB=OFF` 继续固定，见 10.4。
-默认 bundle `features` 为空，所以默认构建参数和现在等价，只是参数顺序和签名会变，
-第一次升级会触发一次产品重编。
+两个 feature 按阶段分别迁移，不能一次把两条基础 OFF 都删掉：
+
+- M2 只删 `-DWITH_ROCKSDB=OFF`，由 `rocksdb` 的 `disable` 生成；
+  `-DWITH_ROUTER=OFF` 继续留在基础 `configure`。
+- M3 删 `-DWITH_ROUTER=OFF`，由 `router` 的 `disable` 生成。
+
+如果在 M3 之前就删掉 `-DWITH_ROUTER=OFF`，而 router feature 还没声明，Router 会按
+上游默认 ON 被悄悄编出来，改变默认行为。`-DWITH_NDB=OFF` 继续固定，见 10.4。
+
+默认 bundle `features` 为空，所以每个阶段的默认构建参数和迁移前等价，只是参数顺序
+和签名会变，第一次升级会触发一次产品重编。
 
 其余固定关闭的选项（认证、NUMA、systemd、PAM、UUID UDF 等）本次不动；后续按同一张
 表加 feature，或者继续固定。
@@ -344,9 +344,14 @@ NDB 的开关、产物和成本先写在方案里，不进入本次阶段；核�
 
 ## 11. 分阶段
 
-### M1：选择层 + nginx xcrypt
+### M1：选择层 + nginx xcrypt（已实现）
 
 只做“选择和记录”，不新增 feature 能力；用 nginx 已有的 `xcrypt` 验证。
+
+实现落点：`ComponentArgs.feature`、`parse_cli_features` / `effective_product_features`
+（`src/main.rs`）、`ProjectState.features` 与 v7→v8 迁移（`src/state.rs`）、
+`Target.selected_features`（`src/recipe.rs`）、`scheme` / `scheme_digest` /
+`list` / `plan` 展示（`src/marker.rs`、`src/render.rs`）。
 
 - `--feature`、`ProjectState.features`、state v8、scheme、digest、list / plan。
 - 产品 feature 仍只支持现有的 `needs` / `configure` / `configure_options`；
@@ -361,8 +366,20 @@ NDB 的开关、产物和成本先写在方案里，不进入本次阶段；核�
     的 NEEDED，关闭构建命中宿主的 `libcrypt.so`；
   - `scheme nginx@1.31`：默认不输出 `--feature`；关闭后输出
     `--feature=-xcrypt`；再 `--feature xcrypt` 抵消负项；`--feature=` 清空；
-  - `list nginx@1.31` 显示 `xcrypt` 的默认值、当前值和说明；
+  - `list nginx@1.31` 显示 `xcrypt` 的默认值和当前值（`desc` 列在 M2 加）；
   - 单元 / 集成测试、clippy、fmt 全绿。
+
+M1 验收结果（2026-12-12，本机 Fedora / GCC 15）：
+
+- 默认 install：`readelf -d sbin/nginx` 只有 `libcrypto.so.3`，没有 `libcrypt.so`
+  的 NEEDED；`libxcrypt` 在依赖闭包，`--with-ld-opt` 带它的 `-L`。
+- `--feature=-xcrypt --reinstall`：`libxcrypt` 退出闭包，`--with-ld-opt` 不再带
+  它的 `-L`，`readelf` 出现宿主 `libcrypt.so.2`；state 记 `["-xcrypt"]`。
+- `--feature xcrypt --reinstall`：负项被抵消，state 记 `["xcrypt"]`，`scheme`
+  输出 `--feature xcrypt`，NEEDED 回到静态链。
+- `--feature= --reinstall`：state 不再有 `features`，`scheme` 不输出 `--feature`。
+- `list nginx@1.31` 打印 `feature / default / current` 表；`plan` 文本和 JSON 都
+  带本次启用的 feature。
 
 ### M2：Feature 能力 + rocksdb
 
@@ -370,7 +387,9 @@ NDB 的开关、产物和成本先写在方案里，不进入本次阶段；核�
 - `apply_product_features` 对未选中且可用的 feature 应用 `disable`；不再在
   effective 集合为空时提前返回。
 - `artifacts` 进入签名 / rpath / 安装树记录；`verify` 在安装后执行。
-- GreatSQL 只迁移 `rocksdb`；`router` 继续固定关闭，`ndb` 仍按 10.4 不开发。
+- GreatSQL 只迁移 `rocksdb`：删基础 `configure` 里的 `-DWITH_ROCKSDB=OFF`，改由
+  feature 的 `disable` 生成；`-DWITH_ROUTER=OFF` 继续留在基础 `configure`，
+  `ndb` 仍按 10.4 不开发。
 - 验收：
   - 默认 `plan` 带 `-DWITH_ROCKSDB=OFF`；
   - `--feature rocksdb` 只带 `-DWITH_ROCKSDB=ON`，没有 OFF；
@@ -380,7 +399,8 @@ NDB 的开关、产物和成本先写在方案里，不进入本次阶段；核�
 
 ### M3：router
 
-- GreatSQL 迁移 `router`，补齐 artifacts 和 verify。
+- GreatSQL 迁移 `router`：删基础 `configure` 里的 `-DWITH_ROUTER=OFF`，补齐
+  artifacts 和 verify。
 - 验收：`bin/mysqlrouter --version` 可执行，运行库从安装树解析，`scheme` 往返。
 
 ### M4：文档与通用性
@@ -401,7 +421,8 @@ NDB 的开关、产物和成本先写在方案里，不进入本次阶段；核�
 测试：
 
 - `src/recipe.rs`：产品 feature 的字段校验、同名选项冲突、`disable` 应用。
-- `src/state.rs`：v8 迁移、`features` 合并、`reset`、`validate`。
+- `src/state.rs`：v7 → v8 迁移（旧文件能正常加载、`features` 为空）、`features`
+  合并、`reset`、`validate`。
 - `src/marker.rs`：`scheme` 文本、`scheme_digest`。
 - 新增集成测试 `tests/product_feature.rs`：
   - 默认 plan / `--feature` plan 的 configure 差异；
@@ -441,8 +462,8 @@ NDB 的开关、产物和成本先写在方案里，不进入本次阶段；核�
 - **可用性判定位置**：产品 feature 在 registry 建好前应用；需要把产品系列 / 平台 /
   宿主命令 / 依赖线作为事实传入。若实现复杂，可把应用点后移，但要保证
   `needs` 进入依赖闭包前已经生效。
-- **verify 的形状**：一个 feature 一条命令还是多条？本方案先按一条设计；如果 NDB
-  需要验多个二进制，再改成列表。
+- **verify 的形状**：每条元素是一条完整命令，程序和参数写在同一串里；需要验多个
+  二进制就写多个元素。不采用“argv 数组”形状，避免示例被误解成多条命令。
 - **NDB 成本**：本次不开发；如果后续决定做，`WITH_NDB=ON` 默认会带
   `WITH_NDB_JAVA=ON`，必须显式关掉；构建量大，可能需要单独 CI 或标记为实验性。
 - **Router 产物**：`bin/mysqlrouter` 之外可能还有 `lib/mysqlrouter/` 下的私有库，
@@ -454,7 +475,7 @@ NDB 的开关、产物和成本先写在方案里，不进入本次阶段；核�
 
 1. `--feature` 同时接受逗号分隔和重复传参；每条值里的名字按字典序导出，负项保留
    `-` 前缀。规范形式是 `--feature a,-b`；只有负项时 `--feature=-b`。
-2. `Feature.verify` 先按“一条命令”设计；如果后续要验多个二进制（例如 NDB），再把
-   字段改成命令列表，不在 M2 预留两种形式。
+2. `Feature.verify` 是“每条元素一条完整命令”的列表；单个 feature 通常只写一条，
+   需要验多个二进制（例如 NDB）就写多个元素，程序加参数放在同一条字符串里。
 3. 产品 feature 的 `requires.dep` 允许；key 必须在 `needs` 里，和组件 feature 一致。
 4. `plan --json` 在 M1 就带产品 feature；`list` 只保留文本，当前也没有 JSON 输出。
