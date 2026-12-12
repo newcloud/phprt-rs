@@ -1638,18 +1638,11 @@ pub fn product_features_text(product: &Target, defaults: &[String], state: &[Str
         return String::new();
     }
     let default_set: BTreeSet<&str> = defaults.iter().map(String::as_str).collect();
-    let mut effective: BTreeSet<String> =
-        default_set.iter().map(|item| (*item).to_owned()).collect();
-    for item in state {
-        match item.strip_prefix('-') {
-            Some(name) => {
-                effective.remove(name);
-            }
-            None => {
-                effective.insert(item.clone());
-            }
-        }
-    }
+    let effective: BTreeSet<String> = crate::spec::FeatureExpr::parse(state)
+        .map(|expr| expr.eval(defaults))
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     let with_desc = product
         .features
         .values()

@@ -264,7 +264,7 @@ fn add_that_changes_dep_features_applies_to_an_existing_component() {
     .unwrap();
     assert_eq!(
         state["deps"]["jpeg"]["features"],
-        serde_json::json!(["-simd"])
+        serde_json::json!(["...", "-simd"])
     );
 
     // 同样的输入再来一次：没有变化，按 no-op 返回。
@@ -596,6 +596,7 @@ fn conflicts_fire_for_static_only_dep() {
 }
 
 #[test]
+#[ignore = "slow: 逐个坏 recipe 跑一次完整加载；完整验收用 cargo test -- --include-ignored"]
 fn constraint_declarations_are_validated() {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
     // (用例名, 原文, 替换后, 期望错误片段)

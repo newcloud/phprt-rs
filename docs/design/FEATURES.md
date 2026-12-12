@@ -64,9 +64,13 @@ component:openssl
 | --- | --- | --- |
 | 归谁 | PHP 扩展自己 | 依赖库 |
 | 怎么开 | `--component 组件=feature:[名字]` | `--component 组件=dep:依赖[名字]` 或 `--dep '依赖=feature:[名字]'` |
-| 怎么关 | `feature:[]` 或省略 | `--component 组件=dep:依赖[-名字]` 或 `--dep '依赖=feature:[-名字]'` |
+| 怎么关 | `feature:[]`、`feature:[...,-名字]` 或省略 | `dep:依赖[-名字]`（delta）或 `--dep '依赖=feature:[...,-名字]'` |
 | 声明位置 | component 的 `features` | dep 的 `features` |
 | 例子 | openssl 的 `argon2` | libcurl 的 `ssl` / `nghttp2` |
+
+三层列表都支持 `...` / `-名字` / `[]` 集合表达式，区别和组合规则见 2.3。
+组件 `dep:NAME[...]` 是 delta；`--dep 'NAME=feature:[...]'` 没有 `...` 时替换依赖的
+完整集合，需要保留默认值时写 `...`。
 
 依赖库的 `features.*.configure` 是该 feature 打开时给**库**的编译参数；`disable` 是没打开时给库的
 关闭参数。组件 feature 也支持 `disable`：未选中且可用时追加到组件 / 产品 configure，
@@ -125,17 +129,50 @@ features = []
   命令，支持 `{tree}`；`desc` 只显示在 `list`。
 - 可用性由 `requires` 决定：产品系列、原生平台、宿主命令、依赖线。显式选中的
   feature 不可用直接报错；bundle 默认值不可用时提示并跳过。
-- 本次启用集合 = `bundle.features` + `state.features` 的正向项 − 负向项；CLI
-  `--feature` 先合进 state 再计算。state 只保存显式意向，bundle 默认值不写回。
+- 本次启用集合 = `bundle.features` 上求值 state / CLI 的集合表达式（见 2.3）。
+  state 只保存表达式，bundle 默认值不写回；`--feature=` 清空表达式，回到 bundle 默认。
 - 开关会进 `scheme` 和方案指纹：只改 feature 集合也会让 `install` 认为方案变化，
   提示用 `--reinstall` 覆盖。选择变化只重编产品，依赖按现有缓存复用。
 - 典型用途是「把上游同一个产品的可选后端 / 工具编进同一棵安装树」：GreatSQL 的
-  `rocksdb` 默认关、`--feature rocksdb` 打开，产物是产品树里的插件 `.so`，不需要
-  额外装一个产品。
+  `rocksdb` 默认关、`--feature '...,rocksdb'` 在默认集合上打开，产物是产品树里的
+  插件 `.so`，不需要额外装一个产品。
 - PHP 7.4 / 8.0 / 8.1 也用同名 feature `xcrypt`，但只写 `needs`：PHP 的
   configure 和 Makefile 都使用 `LDFLAGS`，构建环境已经把依赖的 `-L` 注进去，
   不需要像 nginx 那样用 `--with-ld-opt` 指路径。8.2 起 PHP 默认用自带的 crypt
   实现，不再链接系统 libcrypt，所以不启用这个 feature。
+
+### 2.3 三层共用的集合表达式
+
+产品、组件、依赖三层的 feature 列表使用同一套语法：
+
+```text
+FeatureList := Item ("," Item)*
+Item        := "..." | NAME | "-" NAME
+```
+
+- 有 `...`：在本层 base 上加减；没有 `...`：结果就是列出的集合（替换）。
+- `[]`：显式空集合；空表达式（不写）表示沿用 base。
+- 同一列表里 `x` / `-x` 同时出现直接报错；未知名字报错；`..` / `....` 报错。
+- 规范顺序：`...` 在最前，正项按名字排序，负项按名字排序。
+
+| 层 | base | state 表达式 | CLI 表达式 |
+| --- | --- | --- | --- |
+| 产品 | bundle `features` | `ProjectState.features` | `--feature` |
+| 组件 | bundle preset `features` | `ComponentState.features` | `component=feature:[...]` |
+| 依赖 | bundle `[dep_features]` | `DepState.features` | `--dep 'x=feature:[...]'` |
+
+- 组件的 `dep:NAME[...]` 和产品 recipe 的 `deps` 是**请求**，始终按 delta 处理：
+  在 base 上加减，不会把依赖的默认值替换掉。要替换依赖的完整集合，用
+  `--dep 'NAME=feature:[...]'`。
+- 组件没有 `...` 时仍然是替换 preset / state；组件 state 的空列表表示显式空，
+  preset 只在组件还没有 state 时生效。
+- bundle `[dep_features]` 在产品 / 系列层允许 `-名字` 减掉全局默认；同一名字以后写
+  的层为准。产品 / 系列层的 key 必须是真实依赖槽，写错直接报错。
+- state schema 为 v9：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的
+  隐式追加行为；组件 state 不动。
+- `scheme` 导出 state 里的表达式（含 `...`、`[]`），不导出 bundle 默认值；
+  `--feature=` 只清空产品表达式，`--feature '[]'` 才是显式空集合。
+
 
 #### 可组合的 configure 选项：`configure_options`
 
@@ -335,10 +372,13 @@ libjpeg-turbo = ["simd"]
 决定来源。全局默认不可用只 warning 并跳过；产品 / 系列默认和用户显式选择不可用都报错。
 默认 Feature 只在对应依赖真正进入最终依赖图时检查和应用，不会引入新依赖。
 
-`dep:依赖[-名字]` 和 `--dep '依赖=feature:[-名字]'` 是显式关闭，优先级高于所有默认值：
-它写进 state 的 `features`（保留 `-` 前缀），构建前从集合里去掉，下游只看到真正的
-feature 名。后来写 `dep:依赖[名字]` 或 `--dep '依赖=feature:[名字]'` 会去掉同一个关闭项；
-同一方括号里既开又关直接报错。
+- 产品 / 系列 `[dep_features]` 允许 `-名字` 减掉全局默认；同一名字以后写的层为准
+  （系列 > 产品 > 全局）。
+- 组件的 `dep:依赖[-名字]` 是 delta，显式关闭优先于其他组件请求和默认值；
+  `--dep '依赖=feature:[...,-名字]'` 在默认 / state 上只关掉这一个，
+  `--dep '依赖=feature:[-名字]'` 没有 `...`，是精确空集合（会清掉其他默认值）。
+- 显式表达式写进 state 的 `features`；`[]` 表示显式空，构建前求值，下游只看到真正的
+  feature 名。同一方括号里既开又关直接报错。
 
 四条判据，从强到弱：
 

@@ -45,6 +45,7 @@ fn stderr(output: &Output) -> String {
 }
 
 #[test]
+#[ignore = "slow: 覆盖 7.4–8.4 的全部系列；完整验收用 cargo test -- --include-ignored"]
 fn legacy_series_plan_opcache_as_shared() {
     for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"] {
         let target = format!("php@{series}");

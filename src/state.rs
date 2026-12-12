@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, product: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    8
+    9
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -28,10 +28,10 @@ pub struct ComponentState {
     pub mode: String,
     #[serde(default)]
     pub installed: bool,
-    /// 依赖名 -> 转给该依赖的 feature。
+    /// 依赖名 -> 转给该依赖的 feature 表达式（delta）。
     #[serde(default)]
     pub deps: BTreeMap<String, Vec<String>>,
-    /// 组件自己的 feature。
+    /// 组件自己的 feature 表达式；空列表表示显式空。
     #[serde(default)]
     pub features: Vec<String>,
 }
@@ -45,6 +45,7 @@ pub struct DepState {
     pub line: String,
     #[serde(default)]
     pub version: String,
+    /// 依赖自己的 feature 表达式；`...` 引用 bundle 默认，`[]` 是显式空。
     #[serde(default)]
     pub features: Vec<String>,
     /// 实际构建的变体：`shared` / `static`，排序去重；空表示不区分变体。
@@ -148,7 +149,8 @@ pub struct ProjectState {
     /// 产品额外 configure 参数；空表示没有。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub configure: Vec<String>,
-    /// 产品 feature 的显式意向：正向名字开启，`-名字` 关闭；bundle 默认值不写进来。
+    /// 产品 feature 的集合表达式：`...` 引用 bundle 默认，`名字` / `-名字` 加减；
+    /// 空列表表示没写，`["[]"]` 表示显式空。bundle 默认值不写进来。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     /// 产品输入的实际值（输入名 -> 绝对路径）；空表示没有输入。
@@ -296,6 +298,36 @@ fn migrate_jpeg_package(value: &mut serde_json::Value) {
     }
 }
 
+/// v8 -> v9：产品 / 依赖的旧 feature 列表是隐式追加，非空时前补 `...` 保持旧行为；
+/// 组件 state 本来就是替换语义，不补。显式空集合在旧 state 里不存在。
+fn migrate_features_v9(value: &mut serde_json::Value) {
+    fn prepend_base(items: &mut Vec<serde_json::Value>) {
+        if items.is_empty() || items.iter().any(|item| item.as_str() == Some("...")) {
+            return;
+        }
+        items.insert(0, serde_json::Value::String("...".into()));
+    }
+    if let Some(items) = value
+        .get_mut("features")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        prepend_base(items);
+    }
+    if let Some(deps) = value
+        .get_mut("deps")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for dep in deps.values_mut() {
+            if let Some(items) = dep
+                .get_mut("features")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                prepend_base(items);
+            }
+        }
+    }
+}
+
 fn split_legacy_line(slot: &str, line: &str) -> (String, String) {
     match line.split_once('@') {
         Some((package, line)) if !package.is_empty() && !line.is_empty() => {
@@ -332,6 +364,11 @@ impl ProjectState {
             // v6 -> v7：依赖新增显式 source / variant。旧 state 没有显式意图，
             // 留空即可：source 空按 managed 生效，variant 空表示自动推导。
             // v7 -> v8：产品新增显式 feature 意向，旧 state 没有就留空。
+            value["version"] = serde_json::Value::from(state_version());
+        }
+        if (3..=8).contains(&version) {
+            // v8 -> v9：产品和依赖的 feature 改成集合表达式；旧值等价于 `...` + 旧项。
+            migrate_features_v9(&mut value);
             value["version"] = serde_json::Value::from(state_version());
         }
         migrate_jpeg_package(&mut value);
@@ -441,14 +478,24 @@ impl ProjectState {
                     anyhow::anyhow!("state.json 里 component:{name} 的 dep:{dep_name} 不存在")
                 })?;
                 for f in feats {
+                    if f == "..." || f == "[]" {
+                        continue;
+                    }
                     let name = f.strip_prefix('-').unwrap_or(f);
                     if !dep.features.contains_key(name) {
                         bail!("state.json 里 dep:{} 没有 feature {name}", dep.name);
                     }
                 }
             }
+            crate::spec::FeatureExpr::parse(&state.features).with_context(|| {
+                format!("state.json 里 component:{name} 的 feature 表达式不合法")
+            })?;
             for feature in &state.features {
-                if !component.features.contains_key(feature) {
+                if feature == "..." || feature == "[]" {
+                    continue;
+                }
+                let name = feature.strip_prefix('-').unwrap_or(feature);
+                if !component.features.contains_key(name) {
                     let available: Vec<&str> =
                         component.features.keys().map(String::as_str).collect();
                     let hint = if available.is_empty() {
@@ -456,10 +503,13 @@ impl ProjectState {
                     } else {
                         available.join(", ")
                     };
-                    bail!("state.json 里 component:{name} 没有 feature {feature}（可用：{hint}）");
+                    bail!("state.json 里 component:{name} 没有 feature {name}（可用：{hint}）");
                 }
-                if let Err(err) = crate::recipe::require_feature_available(reg, component, feature)
-                {
+                if feature.starts_with('-') {
+                    // 关闭项只抵消默认值，不要求宿主条件。
+                    continue;
+                }
+                if let Err(err) = crate::recipe::require_feature_available(reg, component, name) {
                     bail!("state.json 里 {err}；改 state 或换依赖线后重试");
                 }
             }
@@ -496,7 +546,12 @@ impl ProjectState {
                     "state.json 里 dep:{name} 的 variant={variant} 不合法，只能是 shared 或 static"
                 );
             }
+            crate::spec::FeatureExpr::parse(&dep.features)
+                .with_context(|| format!("state.json 里 dep:{name} 的 feature 表达式不合法"))?;
             for f in &dep.features {
+                if f == "..." || f == "[]" {
+                    continue;
+                }
                 let feature = f.strip_prefix('-').unwrap_or(f);
                 if !target.features.contains_key(feature) {
                     bail!("state.json 里 dep:{name} 没有 feature {feature}");
@@ -516,8 +571,13 @@ impl ProjectState {
             }
         }
         if !self.features.is_empty() {
+            crate::spec::FeatureExpr::parse(&self.features)
+                .context("state.json 里产品的 feature 表达式不合法")?;
             let product = reg.product(&self.product)?;
             for item in &self.features {
+                if item == "..." || item == "[]" {
+                    continue;
+                }
                 let name = item.strip_prefix('-').unwrap_or(item);
                 if !product.features.contains_key(name) {
                     let available: Vec<&str> =
@@ -589,26 +649,31 @@ impl ProjectState {
                 if spec.mode.is_none() && !state.mode.is_empty() {
                     spec.mode = Some(state.mode.clone());
                 }
-                // 先铺 state，再让 CLI 覆盖：显式 `dep:x[-f]` 要去掉历史的 `f`，
-                // 显式 `dep:x[f]` 也要能去掉历史的 `-f`。
+                // 先铺 state，再让 CLI 覆盖：组件 dep 列表是 delta，保存时也按
+                // `...` 表达式写回，避免把 bundle 默认值烘焙成具体集合。
                 let mut deps = state.deps.clone();
                 for (dep, feats) in &spec.deps {
+                    if feats.is_empty() {
+                        continue;
+                    }
                     let entry = deps.entry(dep.clone()).or_default();
-                    crate::recipe::merge_dep_features(entry, feats);
+                    let mut expr = crate::spec::FeatureExpr::parse(entry).with_context(|| {
+                        format!("state.json 里 component:{name} 的 dep:{dep} 表达式不合法")
+                    })?;
+                    if !expr.extend {
+                        expr.extend = true;
+                    }
+                    let cli = crate::spec::FeatureExpr::parse(feats)
+                        .with_context(|| format!("component:{name} 的 dep:{dep} 表达式不合法"))?;
+                    expr.merge_delta(&cli);
+                    *entry = expr.to_tokens();
                 }
                 spec.deps = deps;
-                // feature 只增不减会让默认值关不掉；CLI 显式写了就以 CLI 为准。
-                if spec.features.is_none() {
-                    spec.features = Some(state.features.iter().cloned().collect());
-                }
             } else if let Some(preset) = presets.per_component.get(name) {
-                // 首次选择这个组件：CLI 没写的 feature/mode 用 preset 补齐。
+                // 首次选择这个组件：CLI 没写的 mode 用 preset 补齐。
                 let explicit_deps: BTreeSet<String> = spec.deps.keys().cloned().collect();
                 if spec.mode.is_none() {
                     spec.mode = preset.mode.clone();
-                }
-                if spec.features.is_none() {
-                    spec.features = preset.features.clone();
                 }
                 for (dep, feats) in &preset.deps {
                     if explicit_deps.contains(dep) {
@@ -622,25 +687,60 @@ impl ProjectState {
                     }
                 }
             }
+            // 组件 dep 列表统一成 delta 表达式；state / scheme 里都能稳定往返。
+            for feats in spec.deps.values_mut() {
+                let expr = crate::spec::FeatureExpr::parse(feats).unwrap_or_default();
+                if expr.is_unset() || expr.empty {
+                    feats.clear();
+                    continue;
+                }
+                let mut expr = expr;
+                expr.extend = true;
+                *feats = expr.to_tokens();
+            }
+            // 组件 feature：preset 是 base，state 表达式在其上求值，CLI 再合成。
+            // 没有 `...` 的表达式是替换，所以旧 state 的具体集合不受 preset 影响。
+            let preset_features: Vec<String> = presets
+                .per_component
+                .get(name)
+                .and_then(|preset| preset.features.as_ref())
+                .map(|set| set.iter().cloned().collect())
+                .unwrap_or_default();
+            let state_expr = match self.components.get(name) {
+                // 已有组件 state 的空列表是“显式空”，preset 只在没有 state 时生效。
+                Some(state) if state.features.is_empty() => crate::spec::FeatureExpr {
+                    empty: true,
+                    ..Default::default()
+                },
+                Some(state) => {
+                    crate::spec::FeatureExpr::parse(&state.features).with_context(|| {
+                        format!("state.json 里 component:{name} 的 feature 表达式不合法")
+                    })?
+                }
+                None => crate::spec::FeatureExpr::default(),
+            };
+            let cli_expr = spec.feature_expr.clone().unwrap_or_default();
+            let composed = state_expr.compose(&cli_expr);
+            spec.features = Some(composed.eval(&preset_features).into_iter().collect());
+            spec.feature_expr = Some(composed);
             // 没写 mode / feature 的组件在这里补上解析后的值：state 保存的是
             // 解析结果，标记里的方案命令和指纹也必须按同一份结果渲染，否则首装后
             // 重跑同一条 install 会算出不同的方案，被误判成“已装方案与本次不同”。
             if spec.mode.is_none() && !component.default_mode.is_empty() {
                 spec.mode = Some(component.default_mode.clone());
             }
-            if spec.features.is_none() {
-                spec.features = Some(BTreeSet::new());
-            }
             out.per_component.insert(name.clone(), spec);
         }
-        // 依赖级意图：先铺 state 记住的，再让 CLI 覆盖同一维度。
+        // 依赖级意图：先铺 state 表达式，再让 CLI 表达式合成（没有 `...` 时替换）。
         for (name, dep) in &self.deps {
             let intent = out.dep_intents.entry(name.clone()).or_default();
             if !dep.source.is_empty() {
                 intent.source = Some(dep.source.clone());
             }
             intent.variant = dep.variant.clone();
-            intent.features = dep.features.clone();
+            intent.features = crate::spec::FeatureExpr::parse(&dep.features)
+                .with_context(|| format!("state.json 里 dep:{name} 的 feature 表达式不合法"))?
+                .to_tokens();
         }
         for (name, cli_intent) in &cli.dep_intents {
             let intent = out.dep_intents.entry(name.clone()).or_default();
@@ -650,7 +750,11 @@ impl ProjectState {
             if cli_intent.variant.is_some() {
                 intent.variant = cli_intent.variant.clone();
             }
-            crate::recipe::merge_dep_features(&mut intent.features, &cli_intent.features);
+            let state_expr = crate::spec::FeatureExpr::parse(&intent.features)
+                .with_context(|| format!("dep:{name} 的 feature 表达式不合法"))?;
+            let cli_expr = crate::spec::FeatureExpr::parse(&cli_intent.features)
+                .with_context(|| format!("--dep {name} 的 feature 表达式不合法"))?;
+            intent.features = state_expr.compose(&cli_expr).to_tokens();
         }
         out.dep_intents
             .retain(|_, intent| *intent != crate::recipe::DepIntent::default());
@@ -723,10 +827,16 @@ impl ProjectState {
             entry.line = component.line.clone();
             entry.version = component.version.clone();
             entry.deps = spec.deps;
-            entry.features = spec
-                .features
-                .map(|set| set.into_iter().collect())
-                .unwrap_or_default();
+            entry.features = match &spec.feature_expr {
+                // 没写表达式时把本次求值结果存成具体集合；preset 只在首次生效。
+                Some(expr) if !expr.is_unset() => expr.to_tokens(),
+                _ => {
+                    let mut tokens: Vec<String> = spec.features.iter().flatten().cloned().collect();
+                    tokens.sort();
+                    tokens.dedup();
+                    tokens
+                }
+            };
         }
         // 方案之外的组件不留在状态里。
         self.components.retain(|name, _| names.contains(name));
@@ -741,11 +851,14 @@ impl ProjectState {
                 .components
                 .iter()
                 .map(|(name, entry)| {
+                    let expr = crate::spec::FeatureExpr::parse(&entry.features).unwrap_or_default();
+                    let resolved: BTreeSet<String> = expr.eval(&[]).into_iter().collect();
                     (
                         name.clone(),
                         ComponentSpec {
                             mode: (!entry.mode.is_empty()).then(|| entry.mode.clone()),
-                            features: Some(entry.features.iter().cloned().collect()),
+                            features: Some(resolved),
+                            feature_expr: Some(expr),
                             deps: entry.deps.clone(),
                             version: None,
                         },
@@ -772,29 +885,6 @@ impl ProjectState {
                 intents
             },
         }
-    }
-
-    pub fn merged_features(
-        &self,
-        current: BTreeMap<String, Vec<String>>,
-    ) -> BTreeMap<String, Vec<String>> {
-        let mut out: BTreeMap<String, Vec<String>> = self
-            .deps
-            .iter()
-            .map(|(name, dep)| (name.clone(), dep.features.clone()))
-            .collect();
-        for (name, feats) in current {
-            let entry = out.entry(name).or_default();
-            // current 是本次选择的计算结果，同一 feature 的开关以它为准：
-            // `add dep:x[-f]` 能关掉 state 里历史开启的 f，反之亦然。
-            crate::recipe::merge_dep_features(entry, &feats);
-        }
-        for feats in out.values_mut() {
-            feats.sort();
-            feats.dedup();
-        }
-        out.retain(|_, feats| !feats.is_empty());
-        out
     }
 
     /// 用本次闭包重建 deps 状态；重编成功后才能覆盖 line / version。
@@ -1133,27 +1223,6 @@ mod tests {
     }
 
     #[test]
-    fn merged_features_never_shrink() {
-        let mut state = ProjectState::default();
-        state.deps.insert(
-            "libcurl".into(),
-            DepState {
-                package: String::new(),
-                line: "8.23".into(),
-                version: "1.0".into(),
-                features: vec!["nghttp2".into()],
-                variants: Vec::new(),
-                ..DepState::default()
-            },
-        );
-        let merged = state.merged_features(BTreeMap::from([(
-            "libcurl".to_string(),
-            vec!["ssl".to_string()],
-        )]));
-        assert_eq!(merged["libcurl"], vec!["nghttp2", "ssl"]);
-    }
-
-    #[test]
     fn explicit_disable_overrides_state_and_can_be_re_enabled() {
         let reg = registry();
         let mut state = ProjectState::default();
@@ -1170,13 +1239,13 @@ mod tests {
         let sel = state
             .effective_selection(&reg, &cli, &Selection::default(), &names)
             .unwrap();
-        assert_eq!(sel.features(&reg)["libcurl"], vec!["-ssl"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["...", "-ssl"]);
 
         let cli = Selection::parse(&reg, &["curl=dep:libcurl[ssl]".into()]).unwrap();
         let sel = state
             .effective_selection(&reg, &cli, &Selection::default(), &names)
             .unwrap();
-        assert_eq!(sel.features(&reg)["libcurl"], vec!["ssl"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["...", "ssl"]);
     }
 
     #[test]
@@ -1199,7 +1268,7 @@ mod tests {
             .effective_selection(&reg, &cli, &Selection::default(), &names)
             .unwrap();
         assert_eq!(names, vec!["curl", "swoole"]);
-        assert_eq!(sel.features(&reg)["libcurl"], vec!["nghttp2"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["...", "nghttp2"]);
         assert_eq!(sel.mode_of(reg.component("swoole").unwrap()), "shared");
     }
 
@@ -1274,6 +1343,56 @@ mod tests {
             sel.features_of(reg.component("curl").unwrap()),
             Some(&BTreeSet::new())
         );
+    }
+
+    #[test]
+    fn component_feature_expression_extends_or_replaces_preset() {
+        let mut reg = registry();
+        let curl = reg.targets.get_mut("component:curl").unwrap();
+        for name in ["a", "b", "c"] {
+            curl.features
+                .insert(name.into(), crate::recipe::Feature::default());
+        }
+        let presets = Selection {
+            per_component: BTreeMap::from([(
+                "curl".to_owned(),
+                ComponentSpec {
+                    features: Some(BTreeSet::from(["a".to_owned(), "b".to_owned()])),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        let names = vec!["curl".to_owned()];
+        let features = |cli: &[&str]| {
+            let cli = Selection::parse(
+                &reg,
+                &cli.iter()
+                    .map(|item| (*item).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            let sel = ProjectState::default()
+                .effective_selection(&reg, &cli, &presets, &names)
+                .unwrap();
+            let mut out: Vec<String> = sel
+                .features_of(reg.component("curl").unwrap())
+                .unwrap()
+                .iter()
+                .cloned()
+                .collect();
+            out.sort();
+            out
+        };
+
+        // 没写：preset。
+        assert_eq!(features(&[]), ["a", "b"]);
+        // `...`：preset + c。
+        assert_eq!(features(&["curl=feature:[...,c]"]), ["a", "b", "c"]);
+        // 没有 `...`：替换 preset。
+        assert_eq!(features(&["curl=feature:[c]"]), ["c"]);
+        // 显式空。
+        assert!(features(&["curl=feature:[]"]).is_empty());
     }
 
     #[test]
@@ -1536,11 +1655,34 @@ mod tests {
         )
         .unwrap();
         let state = ProjectState::load(&path).unwrap();
-        assert_eq!(state.version, 8);
+        assert_eq!(state.version, 9);
         assert!(state.features.is_empty());
         state.save(&path).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("\"version\": 8"), "{saved}");
+        assert!(saved.contains("\"version\": 9"), "{saved}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v8_features_are_migrated_to_base_expressions() {
+        let path = std::env::temp_dir().join(format!("phprt-state-v8-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 8, "active": true, "product": "nginx", "series": "1.31",
+              "installed_version": "1.31.10",
+              "features": ["-xcrypt"],
+              "components": {"curl": {"features": ["argon2"]}},
+              "deps": {"libcurl": {"features": ["-ssl"]}}
+            }"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.version, 9);
+        assert_eq!(state.features, ["...", "-xcrypt"]);
+        assert_eq!(state.deps["libcurl"].features, ["...", "-ssl"]);
+        // 组件本来就是替换语义，不补 ...。
+        assert_eq!(state.components["curl"].features, ["argon2"]);
         let _ = std::fs::remove_file(&path);
     }
 

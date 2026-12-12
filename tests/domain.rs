@@ -293,6 +293,7 @@ fn unknown_thread_safety_is_an_error() {
 }
 
 #[test]
+#[ignore = "slow: 覆盖 7.4–8.5 的全部系列；完整验收用 cargo test -- --include-ignored"]
 fn embed_is_available_before_86_without_cli() {
     let fixture = Fixture::new("embed-old-series");
     for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"] {
@@ -326,6 +327,7 @@ fn embed_is_available_before_86_without_cli() {
 }
 
 #[test]
+#[ignore = "slow: 覆盖 7.4–8.5 的全部系列；完整验收用 cargo test -- --include-ignored"]
 fn embed_static_is_available_before_86() {
     let fixture = Fixture::new("embed-static-old-series");
     for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"] {

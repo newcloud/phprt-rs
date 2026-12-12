@@ -2105,8 +2105,12 @@ pub struct ComponentSpec {
     /// 依赖名 -> 转给该依赖的 feature 列表；`-名字` 表示显式关闭。
     pub deps: BTreeMap<String, Vec<String>>,
     /// `feature:[...]` 选中的组件自己的 feature；None 表示没写，
-    /// Some(空) 表示显式关闭（用于关掉 bundle 默认值）。
+    /// Some(空) 表示显式关闭（用于关掉 bundle 默认值）。这里是求值后的集合，
+    /// 供构建和 plan 使用；state / scheme 保存 `feature_expr`。
     pub features: Option<BTreeSet<String>>,
+    /// 组件 feature 的表达式；`...` 指向 bundle preset / state。
+    #[serde(skip)]
+    pub feature_expr: Option<crate::spec::FeatureExpr>,
     /// `version:6.2` 指定的版本线；只在这里记录，绑定在加载 recipe 前完成。
     pub version: Option<String>,
 }
@@ -2301,11 +2305,10 @@ impl Selection {
                             "component:{name} 的 feature: 后面必须写方括号，例如 feature:[argon2]"
                         );
                     };
-                    let set = component_spec.features.get_or_insert_with(BTreeSet::new);
-                    for feature in items {
-                        if feature.is_empty() {
-                            bail!("component:{name} 的 feature 列表里有空项");
-                        }
+                    let expr = crate::spec::FeatureExpr::from_list(items).map_err(|err| {
+                        anyhow!("component:{name} 的 feature 表达式不合法：{err}")
+                    })?;
+                    for feature in &expr.on {
                         if !component.features.contains_key(feature) {
                             let available: Vec<&str> =
                                 component.features.keys().map(String::as_str).collect();
@@ -2317,8 +2320,21 @@ impl Selection {
                             bail!("component:{name} 没有 feature {feature}（可用：{hint}）");
                         }
                         require_feature_available(reg, component, feature)?;
-                        set.insert(feature.clone());
                     }
+                    for feature in &expr.off {
+                        if !component.features.contains_key(feature) {
+                            let available: Vec<&str> =
+                                component.features.keys().map(String::as_str).collect();
+                            let hint = if available.is_empty() {
+                                "无".to_owned()
+                            } else {
+                                available.join(", ")
+                            };
+                            bail!("component:{name} 没有 feature {feature}（可用：{hint}）");
+                        }
+                    }
+                    component_spec.features = Some(expr.on.clone());
+                    component_spec.feature_expr = Some(expr);
                 }
                 "version" => {
                     let SpecValue::Scalar(version) = &attr.value else {
@@ -2365,19 +2381,17 @@ impl Selection {
                 }
             }
             if let Some(dep) = reg.get(&format!("dep:{}", spec.name)) {
-                for raw in &spec.features {
-                    let (off, feature) = match raw.strip_prefix('-') {
-                        Some(feature) => (true, feature),
-                        None => (false, raw.as_str()),
-                    };
-                    if feature.is_empty() {
-                        bail!("--dep {} 的 feature 列表里有空的关闭项", spec.name);
-                    }
+                let expr = crate::spec::FeatureExpr::parse(&spec.features)
+                    .map_err(|err| anyhow!("--dep {} 的 feature 表达式不合法：{err}", spec.name))?;
+                for feature in &expr.on {
                     if !dep.features.contains_key(feature) {
                         bail!("dep:{} 契约没有 feature {feature}", spec.name);
                     }
-                    if !off {
-                        require_feature_available(reg, dep, feature)?;
+                    require_feature_available(reg, dep, feature)?;
+                }
+                for feature in &expr.off {
+                    if !dep.features.contains_key(feature) {
+                        bail!("dep:{} 契约没有 feature {feature}", spec.name);
                     }
                 }
             }
@@ -2434,76 +2448,41 @@ impl Selection {
         out
     }
 
-    /// 本次选择给各 dep 带来的 feature 并集。
+    /// 本次选择给各 dep 带来的 feature 表达式 token。
     ///
-    /// `-名字` 表示显式关闭；同一依赖被多个组件同时开启和关闭时以关闭为准，
-    /// 避免并集把关闭请求静默吃掉。
+    /// 组件的 `dep:NAME[...]` 和产品 `deps` 是请求：只在 base 上加减；`--dep` /
+    /// state 是依赖自己的表达式，没有 `...` 时替换。这里先把所有组件的请求合成
+    /// 一个 delta，再让 state / CLI 表达式最后合成，保证显式选择优先。
     pub fn features(&self, reg: &Registry) -> BTreeMap<String, Vec<String>> {
-        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for component in reg.of_kind(Kind::Component) {
+        let mut deltas: BTreeMap<String, crate::spec::FeatureExpr> = BTreeMap::new();
+        let mut components: Vec<&Target> = reg.of_kind(Kind::Component).collect();
+        components.sort_by(|left, right| left.name.cmp(&right.name));
+        for component in components {
             for (dep, feats) in self.deps_of(component) {
-                if !component.dep_configure.contains_key(dep) || feats.is_empty() {
+                if !component.dep_configure.contains_key(dep) {
                     continue;
                 }
-                let entry = out.entry(dep.clone()).or_default();
-                for f in feats {
-                    if !entry.contains(f) {
-                        entry.push(f.clone());
-                    }
-                }
+                let delta = crate::spec::FeatureExpr::parse(feats).unwrap_or_default();
+                deltas.entry(dep.clone()).or_default().merge_request(&delta);
             }
         }
-        for feats in out.values_mut() {
-            let (on, off) = split_dep_features(feats);
-            feats.clear();
-            feats.extend(on.into_iter().filter(|name| !off.contains(name)));
-            feats.extend(off.into_iter().map(|name| format!("-{name}")));
-            feats.sort();
-        }
-        // `--dep 'x=feature:[...]'` 与组件 `dep:` 转授汇到同一张表：显式开关最后
-        // 合并，同一 feature 以它为准。
-        for (dep, intent) in &self.dep_intents {
-            if intent.features.is_empty() {
+
+        let mut names: BTreeSet<String> = deltas.keys().cloned().collect();
+        names.extend(self.dep_intents.keys().cloned());
+        let mut out = BTreeMap::new();
+        for dep in names {
+            let mut expr = deltas.get(&dep).cloned().unwrap_or_default();
+            if let Some(intent) = self.dep_intents.get(&dep) {
+                let user = crate::spec::FeatureExpr::parse(&intent.features).unwrap_or_default();
+                expr = expr.compose(&user);
+            }
+            if expr.is_unset() {
                 continue;
             }
-            let entry = out.entry(dep.clone()).or_default();
-            merge_dep_features(entry, &intent.features);
+            out.insert(dep, expr.to_tokens());
         }
         out
     }
-}
-
-/// 依赖 feature 列表里的符号：`名字` 表示启用，`-名字` 表示显式关闭。
-///
-/// 返回（启用的名字, 关闭的名字）。同名项两边都有时按关闭处理——正常解析会拒绝
-/// 这种写法，这里兜底手改过的 state。
-pub fn split_dep_features(list: &[String]) -> (Vec<String>, BTreeSet<String>) {
-    let mut on = Vec::new();
-    let mut off = BTreeSet::new();
-    for item in list {
-        match item.strip_prefix('-') {
-            Some(name) if !name.is_empty() => {
-                off.insert(name.to_owned());
-            }
-            _ => on.push(item.clone()),
-        }
-    }
-    on.retain(|name| !off.contains(name));
-    (on, off)
-}
-
-/// 把 `incoming` 合并进 `base`，同名项以后写的符号为准。
-///
-/// 用于 CLI 覆盖 state：显式 `[simd]` 去掉历史 `-simd`，显式 `[-simd]` 去掉历史
-/// `simd`。`base` 保持排序，便于 state 和方案文本稳定。
-pub fn merge_dep_features(base: &mut Vec<String>, incoming: &[String]) {
-    for item in incoming {
-        let name = item.strip_prefix('-').unwrap_or(item);
-        base.retain(|existing| existing.strip_prefix('-').unwrap_or(existing) != name);
-        base.push(item.clone());
-    }
-    base.sort();
-    base.dedup();
 }
 
 /// `dep:NAME` 或 `dep:NAME[f1,-f2]`；名字是依赖名，方括号里的 feature 转给该依赖，
@@ -2543,50 +2522,26 @@ fn parse_dep(
             ),
         })?;
 
-    let mut features = Vec::new();
-    let mut enabled = BTreeSet::new();
-    let mut disabled = BTreeSet::new();
-    for raw in list {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            bail!(
-                "component:{} 的 dep:{name} 的 feature 列表里有空项",
-                component.name
-            );
-        }
-        let (off, f) = match raw.strip_prefix('-') {
-            Some(rest) => (true, rest),
-            None => (false, raw),
-        };
-        if f.is_empty() {
-            bail!(
-                "component:{} 的 dep:{name} 的 feature 列表里有空的关闭项",
-                component.name
-            );
-        }
+    let expr = crate::spec::FeatureExpr::parse(list).map_err(|err| {
+        anyhow!(
+            "component:{} 的 dep:{name} 的 feature 表达式不合法：{err}",
+            component.name
+        )
+    })?;
+    for f in &expr.on {
         if !dep.features.contains_key(f) {
             bail!("dep:{} 契约没有 feature {f}", dep.name);
         }
         // 关闭一个本来就不选的 feature 不需要它的宿主命令；
         // 只有真正启用时才检查 requires.commands。
-        if !off {
-            require_feature_available(reg, dep, f)?;
-            enabled.insert(f.to_owned());
-        } else {
-            disabled.insert(f.to_owned());
-        }
-        let entry = if off { format!("-{f}") } else { f.to_owned() };
-        if !features.iter().any(|x| x == &entry) {
-            features.push(entry);
+        require_feature_available(reg, dep, f)?;
+    }
+    for f in &expr.off {
+        if !dep.features.contains_key(f) {
+            bail!("dep:{} 契约没有 feature {f}", dep.name);
         }
     }
-    if let Some(feature) = enabled.intersection(&disabled).next() {
-        bail!(
-            "component:{} 的 dep:{name} 同时启用了 feature {feature} 和关闭了它；二选一",
-            component.name
-        );
-    }
-    Ok((name.to_owned(), features))
+    Ok((name.to_owned(), expr.to_tokens()))
 }
 
 /// Feature 在当前环境的可用性。

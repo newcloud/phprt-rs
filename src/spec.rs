@@ -16,7 +16,282 @@
 //! `--dep zlib=1.3` 这类没有 `属性:` 的旧写法解析成 [`Spec::bare`]，由语义层
 //! 当作兼容简写处理。
 
+use std::collections::BTreeSet;
+
 use anyhow::{Result, bail};
+
+/// 三层 feature 共用的集合表达式。
+///
+/// 语法：`FeatureList := Item ("," Item)*`，`Item := "..." | NAME | "-" NAME`。
+/// `...` 表示“本层不写这个表达式时的集合”（base）；没有 `...` 时结果就是列出的
+/// 集合（替换）；`[]` 是显式空集合。这里只做语法和归一化，不检查 feature 名是否
+/// 存在，也不判断可用性。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeatureExpr {
+    /// 显式空集合 `[]`；和“没写表达式”不同。
+    pub empty: bool,
+    /// 写了 `...`：在本层 base 上加减。
+    pub extend: bool,
+    pub on: BTreeSet<String>,
+    pub off: BTreeSet<String>,
+}
+
+impl FeatureExpr {
+    /// 解析 state / CLI 已经切分好的 token 列表；空列表表示没写表达式。
+    pub fn parse(items: &[String]) -> Result<Self> {
+        Self::parse_with(items, false)
+    }
+
+    /// 解析 `feature:[...]` 方括号里的列表；空列表是显式空集合。
+    pub fn from_list(items: &[String]) -> Result<Self> {
+        Self::parse_with(items, true)
+    }
+
+    fn parse_with(items: &[String], empty_list_is_explicit: bool) -> Result<Self> {
+        if items.is_empty() {
+            return Ok(if empty_list_is_explicit {
+                Self {
+                    empty: true,
+                    ..Self::default()
+                }
+            } else {
+                Self::default()
+            });
+        }
+        let mut expr = Self::default();
+        let mut empty_seen = false;
+        for raw in items {
+            let item = raw.trim();
+            if item.is_empty() {
+                bail!("feature 列表里有空项");
+            }
+            if item == "[]" {
+                if items.len() != 1 {
+                    bail!("feature 列表里的 [] 只能单独出现");
+                }
+                empty_seen = true;
+                continue;
+            }
+            if item.starts_with("..") {
+                if item == "..." {
+                    expr.extend = true;
+                    continue;
+                }
+                bail!("feature 列表里的 {item} 不合法；只有 ... 表示本层 base");
+            }
+            if item == "-" {
+                bail!("feature 列表里的 - 后面缺少名字");
+            }
+            if let Some(name) = item.strip_prefix('-') {
+                if name.is_empty() {
+                    bail!("feature 列表里的 - 后面缺少名字");
+                }
+                if name == "..." {
+                    bail!("feature 列表里不能用 -...；... 只表示本层 base");
+                }
+                if expr.on.contains(name) {
+                    bail!("feature 列表里不能同时开关 {name}");
+                }
+                expr.off.insert(name.to_owned());
+            } else {
+                if item == "..." {
+                    expr.extend = true;
+                    continue;
+                }
+                if expr.off.contains(item) {
+                    bail!("feature 列表里不能同时开关 {item}");
+                }
+                expr.on.insert(item.to_owned());
+            }
+        }
+        if empty_seen {
+            expr.empty = true;
+        }
+        Ok(expr)
+    }
+
+    /// 没写表达式：求值就是 base。
+    pub fn is_unset(&self) -> bool {
+        !self.empty && !self.extend && self.on.is_empty() && self.off.is_empty()
+    }
+
+    /// 规范化 token 列表；显式空集合写成 `["[]"]`，没写表达式是空列表。
+    pub fn to_tokens(&self) -> Vec<String> {
+        if self.empty {
+            return vec!["[]".to_owned()];
+        }
+        if self.is_unset() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if self.extend {
+            out.push("...".to_owned());
+        }
+        out.extend(self.on.iter().cloned());
+        out.extend(self.off.iter().map(|name| format!("-{name}")));
+        out
+    }
+
+    /// 在 base 上求值。base 里的 `-名字` 表示默认关闭。
+    pub fn eval(&self, base: &[String]) -> Vec<String> {
+        if self.empty {
+            return Vec::new();
+        }
+        let mut out: Vec<String> = Vec::new();
+        let mut base_off: BTreeSet<&str> = BTreeSet::new();
+        for item in base {
+            match item.strip_prefix('-') {
+                Some(name) => {
+                    base_off.insert(name);
+                }
+                None => out.push(item.clone()),
+            }
+        }
+        if self.is_unset() {
+            out.retain(|name| !base_off.contains(name.as_str()));
+            return out;
+        }
+        if !self.extend {
+            return self.on.iter().cloned().collect();
+        }
+        out.retain(|name| !base_off.contains(name.as_str()) && !self.off.contains(name));
+        for name in &self.off {
+            out.retain(|item| item != name);
+        }
+        for name in &self.on {
+            if !out.contains(name) {
+                out.push(name.clone());
+            }
+        }
+        out
+    }
+
+    /// 把 CLI 表达式合成到 state 表达式上。
+    ///
+    /// - CLI 没写：state 不变；
+    /// - CLI 没有 `...`：替换 state；
+    /// - CLI 有 `...`、state 也有 `...`：两个 delta 合并，后写的符号为准；
+    /// - CLI 有 `...`、state 是替换：把 CLI 求值到 state 的具体集合上，存替换结果。
+    pub fn compose(&self, cli: &FeatureExpr) -> FeatureExpr {
+        if cli.is_unset() {
+            return self.clone();
+        }
+        if cli.empty || !cli.extend {
+            return cli.clone();
+        }
+        if self.is_unset() {
+            return cli.clone();
+        }
+        if self.empty {
+            return Self {
+                empty: cli.on.is_empty(),
+                extend: false,
+                on: cli.on.clone(),
+                off: BTreeSet::new(),
+            };
+        }
+        if self.extend {
+            let mut out = self.clone();
+            for name in &cli.on {
+                out.off.remove(name);
+                out.on.insert(name.clone());
+            }
+            for name in &cli.off {
+                out.on.remove(name);
+                out.off.insert(name.clone());
+            }
+            out.empty = false;
+            return out;
+        }
+        // state 是具体替换集合：把 CLI 的加减落成新的替换集合。
+        let mut on = self.on.clone();
+        for name in &cli.off {
+            on.remove(name);
+        }
+        for name in &cli.on {
+            on.insert(name.clone());
+        }
+        Self {
+            empty: on.is_empty(),
+            extend: false,
+            on,
+            off: BTreeSet::new(),
+        }
+    }
+
+    /// 把一个 delta 列表合并进表达式。
+    ///
+    /// 组件的 `dep:NAME[...]`、产品 recipe 的 `deps` 和 bundle preset 都是“请求”：
+    /// 它们只在 base 上加减，不会把依赖的默认值替换掉。空表达式不产生动作。
+    pub fn merge_delta(&mut self, delta: &FeatureExpr) {
+        if delta.is_unset() {
+            return;
+        }
+        if delta.empty {
+            self.empty = true;
+            self.extend = false;
+            self.on.clear();
+            self.off.clear();
+            return;
+        }
+        if self.empty {
+            // 显式空之后再来的请求：重新用 `...` 表达，保证默认值仍然生效。
+            self.empty = false;
+            self.extend = true;
+        } else if self.is_unset() {
+            self.extend = true;
+        }
+        for name in &delta.on {
+            self.off.remove(name);
+            self.on.insert(name.clone());
+        }
+        for name in &delta.off {
+            self.on.remove(name);
+            self.off.insert(name.clone());
+        }
+    }
+
+    /// 多个消费者对同一依赖的请求：显式关闭优先，避免并集把关闭请求吃掉。
+    ///
+    /// 和 [`merge_delta`](Self::merge_delta) 的区别只在同名冲突：这里 `-名字`
+    /// 一旦出现，后面的正项不会重新打开；用于组件 `dep:` / 产品 `deps`。
+    pub fn merge_request(&mut self, delta: &FeatureExpr) {
+        if delta.is_unset() {
+            return;
+        }
+        if delta.empty {
+            self.empty = true;
+            self.extend = false;
+            self.on.clear();
+            self.off.clear();
+            return;
+        }
+        if self.empty {
+            self.empty = false;
+            self.extend = true;
+        } else if self.is_unset() {
+            self.extend = true;
+        }
+        for name in &delta.off {
+            self.on.remove(name);
+            self.off.insert(name.clone());
+        }
+        for name in &delta.on {
+            if !self.off.contains(name) {
+                self.on.insert(name.clone());
+            }
+        }
+    }
+
+    /// 表达式里显式写出的正项；`...` 带进来的 base 不算。
+    pub fn explicit_on(&self) -> BTreeSet<String> {
+        if self.is_unset() || self.empty {
+            BTreeSet::new()
+        } else {
+            self.on.clone()
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpecList {
@@ -402,5 +677,108 @@ mod tests {
             "curl=mode:shared,dep:libcurl[ssl,nghttp2],feature:[]"
         );
         assert_eq!(list("zlib=1.3")[0].render(), "zlib=1.3");
+    }
+
+    fn feature(items: &[&str]) -> FeatureExpr {
+        let owned: Vec<String> = items.iter().map(|item| (*item).to_owned()).collect();
+        FeatureExpr::parse(&owned).unwrap()
+    }
+
+    fn eval(items: &[&str], base: &[&str]) -> Vec<String> {
+        let base: Vec<String> = base.iter().map(|item| (*item).to_owned()).collect();
+        feature(items).eval(&base)
+    }
+
+    #[test]
+    fn feature_expression_parses_tokens() {
+        let expr = feature(&["a", "-b", "..."]);
+        assert!(expr.extend);
+        assert_eq!(expr.on, BTreeSet::from(["a".to_owned()]));
+        assert_eq!(expr.off, BTreeSet::from(["b".to_owned()]));
+        assert_eq!(expr.to_tokens(), ["...", "a", "-b"]);
+
+        assert!(feature(&[]).is_unset());
+        assert!(FeatureExpr::from_list(&[]).unwrap().empty);
+        assert_eq!(feature(&["[]"]).to_tokens(), ["[]"]);
+    }
+
+    #[test]
+    fn feature_expression_rejects_bad_tokens() {
+        for (items, needle) in [
+            (vec![".."], "只有 ... 表示本层 base"),
+            (vec!["...."], "只有 ... 表示本层 base"),
+            (vec!["-"], "- 后面缺少名字"),
+            (vec!["-..."], "不能用 -..."),
+            (vec!["a", "-a"], "不能同时开关 a"),
+            (vec!["[]", "a"], "[] 只能单独出现"),
+        ] {
+            let owned: Vec<String> = items.iter().map(|item| (*item).to_owned()).collect();
+            let err = FeatureExpr::parse(&owned).unwrap_err().to_string();
+            assert!(err.contains(needle), "{items:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn feature_expression_eval_follows_base_and_replace() {
+        assert_eq!(eval(&[], &["a", "b"]), ["a", "b"]);
+        assert_eq!(eval(&["..."], &["a", "b"]), ["a", "b"]);
+        assert_eq!(eval(&["...", "c", "-b"], &["a", "b"]), ["a", "c"]);
+        assert_eq!(eval(&["c"], &["a", "b"]), ["c"]);
+        assert_eq!(eval(&["[]"], &["a", "b"]), Vec::<String>::new());
+        assert_eq!(eval(&["-a"], &["a", "b"]), Vec::<String>::new());
+        assert_eq!(eval(&[], &["a", "-b", "b"]), ["a"]);
+    }
+
+    #[test]
+    fn feature_expression_compose_follows_the_table() {
+        // CLI 没有 ...：替换。
+        assert_eq!(feature(&["b"]).compose(&feature(&["a"])).to_tokens(), ["a"]);
+        // 两边都有 ...：delta 合并，后写的符号为准。
+        assert_eq!(
+            feature(&["...", "-x"])
+                .compose(&feature(&["...", "x", "b"]))
+                .to_tokens(),
+            ["...", "b", "x"]
+        );
+        // state 是替换：把 CLI 求值到 state 的具体集合上。
+        assert_eq!(
+            feature(&["a"])
+                .compose(&feature(&["...", "-a", "b"]))
+                .to_tokens(),
+            ["b"]
+        );
+        assert_eq!(
+            feature(&["a"])
+                .compose(&feature(&["...", "-a"]))
+                .to_tokens(),
+            ["[]"]
+        );
+        // CLI 是 ...、state 没写：留下 CLI 表达式。
+        assert_eq!(
+            feature(&[]).compose(&feature(&["...", "a"])).to_tokens(),
+            ["...", "a"]
+        );
+        // CLI 显式空：替换成空。
+        assert!(feature(&["a"]).compose(&feature(&["[]"])).empty);
+    }
+
+    #[test]
+    fn feature_expression_delta_keeps_base_and_later_wins() {
+        let mut expr = FeatureExpr::default();
+        expr.merge_delta(&feature(&["ssl"]));
+        assert_eq!(expr.to_tokens(), ["...", "ssl"]);
+        expr.merge_delta(&feature(&["nghttp2", "-ssl"]));
+        assert_eq!(expr.to_tokens(), ["...", "nghttp2", "-ssl"]);
+        expr.merge_delta(&feature(&["ssl"]));
+        assert_eq!(expr.to_tokens(), ["...", "nghttp2", "ssl"]);
+    }
+
+    #[test]
+    fn feature_expression_request_keeps_explicit_disable() {
+        let mut expr = FeatureExpr::default();
+        expr.merge_request(&feature(&["ssl"]));
+        expr.merge_request(&feature(&["-ssl"]));
+        expr.merge_request(&feature(&["ssl"]));
+        assert_eq!(expr.to_tokens(), ["...", "-ssl"]);
     }
 }

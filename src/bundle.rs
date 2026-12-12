@@ -623,17 +623,32 @@ fn parse_dep_features(
             .as_array()
             .ok_or_else(|| anyhow!("{} 的 {label}.{name} 必须是数组", path.display()))?;
         let mut features: Vec<String> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         for item in list {
             let feature = item
                 .as_str()
                 .ok_or_else(|| anyhow!("{} 的 {label}.{name} 里必须是字符串", path.display()))?;
+            let (negative, feature) = match feature.strip_prefix('-') {
+                Some(inner) => (true, inner),
+                None => (false, feature),
+            };
             if feature.is_empty() {
                 bail!("{} 的 {label}.{name} 里有空名字", path.display());
             }
-            if features.iter().any(|other| other == feature) {
+            if feature == "..." || feature == "[]" {
+                bail!(
+                    "{} 的 {label}.{name} 里不能写 {feature}；bundle 默认值只写具体名字",
+                    path.display()
+                );
+            }
+            if !seen.insert(feature.to_owned()) {
                 bail!("{} 的 {label}.{name} 重复: {feature}", path.display());
             }
-            features.push(feature.to_owned());
+            features.push(if negative {
+                format!("-{feature}")
+            } else {
+                feature.to_owned()
+            });
         }
         out.insert(name.clone(), features);
     }
@@ -890,13 +905,20 @@ fn merge_targets(
 
         for (key, features) in &table.dep_features {
             let set = out.dep_features.entry(key.clone()).or_default();
-            for feature in features {
-                set.entry(feature.clone())
-                    .or_insert_with(|| DepFeatureDefault {
-                        feature: feature.clone(),
+            for raw in features {
+                let (negative, feature) = match raw.strip_prefix('-') {
+                    Some(name) => (true, name),
+                    None => (false, raw.as_str()),
+                };
+                set.insert(
+                    feature.to_owned(),
+                    DepFeatureDefault {
+                        feature: feature.to_owned(),
+                        negative,
                         source: layer,
                         source_file: file.to_path_buf(),
-                    });
+                    },
+                );
             }
         }
 
@@ -1232,11 +1254,16 @@ fn add_features(
 ) {
     for (key, features) in raw {
         let set = map.entry(key.clone()).or_default();
-        for feature in features {
+        for raw in features {
+            let (negative, feature) = match raw.strip_prefix('-') {
+                Some(name) => (true, name),
+                None => (false, raw.as_str()),
+            };
             set.insert(
-                feature.clone(),
+                feature.to_owned(),
                 DepFeatureDefault {
-                    feature: feature.clone(),
+                    feature: feature.to_owned(),
+                    negative,
                     source: layer,
                     source_file: file.to_path_buf(),
                 },

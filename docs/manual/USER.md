@@ -281,7 +281,7 @@ default_answer = "y"
 | --- | --- |
 | `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
 | `--dep <SPEC>` | 依赖槽的选择：`槽=版本线` / `槽=包@版本线` 简写，或 `槽=version:线,provider:包,source:来源,variant:形态,feature:[开关]`；可重复，也可用 `;` 写多条 |
-| `--feature <SPEC>` | 产品 feature：`名字` 开启，`-名字` 关闭；逗号分隔或重复。`--feature=` 清空显式选择；成功后写进 state |
+| `--feature <SPEC>` | 产品 feature 集合表达式：`名字` 开启，`-名字` 关闭，`...` 表示 bundle 默认集合；逗号分隔或重复。`--feature=` 清空表达式，`--feature '[]'` 是显式空集合；成功后写进 state |
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
 | `--static` | 静态构建意图（PHP / nginx）：能 fold 的组件选 `static` 编入产品本体；主 unit 的依赖建 static 变体；本次 CLI 显式写了 mode（`shared` / `dynamic`）的组件除外；违反组件声明的 `constraints`（`conflicts()`）时直接报错；不触发 embed SAPI |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`、`cli,embed-static`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
@@ -295,16 +295,21 @@ default_answer = "y"
 `--feature` 控制产品自己的布尔编译开关（如 nginx 的 `xcrypt`、GreatSQL 的 `rocksdb`）：
 
 ```bash
-phprt install nginx@1.31 --feature='-xcrypt'      # 关掉 bundle 默认开启的 xcrypt
-phprt install nginx@1.31 --feature xcrypt          # 再开回来，抵消历史负项
-phprt install nginx@1.31 --feature=                # 清空显式选择，回到 bundle 默认
-phprt install greatsql@8.4 --feature rocksdb       # 编入 RocksDB 存储引擎
+phprt install nginx@1.31 --feature='...,-xcrypt'   # 在 bundle 默认集合上关掉 xcrypt
+phprt install nginx@1.31 --feature '...,xcrypt'    # 在默认集合上开 xcrypt
+phprt install nginx@1.31 --feature xcrypt          # 精确集合，只有 xcrypt
+phprt install nginx@1.31 --feature '[]'            # 显式空集合，一个都不开
+phprt install nginx@1.31 --feature=                # 清空表达式，回到 bundle 默认
+phprt install greatsql@8.4 --feature '...,rocksdb' # 默认集合再加 RocksDB
 phprt list greatsql@8.4                            # 看每个 feature 的默认值 / 当前值 / 说明
 ```
 
+- 语法是 `...` / `名字` / `-名字`，逗号分隔，也可重复；有 `...` 就在 bundle 默认
+  集合上加减，没有 `...` 就是列出的精确集合，`[]` 是显式空集合。
+- 多个 `--feature` 按顺序合成，后一个的 `...` 指向前一个的结果；同一列表里
+  `x` 和 `-x` 同时出现直接报错。
 - 不写 `--feature` 时按 bundle 默认值构建，默认行为不变。
-- 显式意向写进 `state.json` 的 `features`；bundle 默认值不写回 state。
-- 正向项合并进 state，`-名字` 抵消历史正向项；同名以最后一次写的符号为准。
+- 表达式写进 `state.json` 的 `features`；bundle 默认值不写回 state。
 - 未选中的 feature 会应用 recipe 里声明的关闭参数（如 `-DWITH_ROCKSDB=OFF`），
   避免上游默认 ON 的选项被悄悄编进来。
 - 选中的 feature 可以带入依赖、额外 configure 参数、产物和安装后验证；产物直接
@@ -434,9 +439,9 @@ spec := 名字 [= 属性:值 [, 属性:值 ...]]
 5. 名字后面的 `=` 和 `:` 等价：`curl=mode:shared` 和 `curl:mode:shared`。
 6. `mode:` 的取值由产品 profile 定义：PHP 是 `static` / `shared`，nginx 是 `static` / `dynamic`。不写时用组件的 `default_mode`；组件没写这个字段才按 source 取默认值（PHP：bundled→static、external→shared；nginx：bundled→static、external→dynamic）。
 7. `dep:依赖` 打开这个依赖的集成：按 recipe 的 `dep_configure` 给组件加参数，不向依赖传 feature。
-8. `dep:依赖[a,b]` 在打开集成的同时把 `a`、`b` 转给该依赖；feature 之间也可以用 `+`。
-9. `dep:依赖[-a]` 显式关闭依赖 feature `a`，包括 bundle 里的默认值（例如关掉 x86_64 默认开的 libjpeg-turbo `simd`）。关闭项会写进 state，后续命令继续生效；再写 `dep:依赖[a]` 会重新打开。同一个方括号里同时开和关 `a` 直接报错。
-10. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库（如 `swoole=feature:[cares]` 会编 `c-ares`）。必须带方括号；关闭全部 feature 写 `feature:[]`。
+8. `dep:依赖[a,b]` 在打开集成的同时把 `a`、`b` 转给该依赖；feature 之间也可以用 `+`。组件 `dep:` 列表是 delta：只在依赖的默认集合上加减，不会把默认值替换掉。
+9. `dep:依赖[-a]` 显式关闭依赖 feature `a`，包括 bundle 里的默认值（例如关掉 x86_64 默认开的 libjpeg-turbo `simd`）。关闭项会写进 state，后续命令继续生效；再写 `dep:依赖[a]` 会重新打开。同一个方括号里同时开和关 `a` 直接报错。需要保留默认值时也写 `dep:依赖[...,a]`。
+10. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库（如 `swoole=feature:[cares]` 会编 `c-ares`）。必须带方括号；关闭全部 feature 写 `feature:[]`。组件 feature 支持 `...`：`feature:[...,a]` 在 preset / state 上追加，`feature:[a]` 是精确集合。
 11. `feature:` 在一次 spec 里只能出现一次，多个 feature 写在同一个方括号里；重复写同一个属性会报错。
 12. 条件 feature（如 openssl 的 `argon2`）在产品系列、依赖线或原生平台不满足时直接报错，并说明缺哪一条；错误文本会带上 Recipe 文件、`requires` 字段和当前平台事实。
 13. 不写 `feature:` 时，首次选中的组件使用 bundle 的 `[component_presets]`；写了就覆盖 preset。
@@ -492,18 +497,24 @@ phprt install php@8.5 --dep 'openssl=version:4.0;zlib=provider:zlib-ng-compat,ve
 | `provider` | 包名 | 实际提供该依赖槽的包，如 `zlib-ng-compat`；必须和 `version:` 一起用 |
 | `source` | `managed` / `bundled` / `system` | 谁来提供这个库 |
 | `variant` | `shared` / `static` | 依赖构建成静态库还是动态库 |
-| `feature` | `[开关,...]` | 依赖自己的 feature；`-名字` 表示显式关闭 |
+| `feature` | `[开关,...]` | 依赖自己的 feature；`-名字` 显式关闭，`...` 表示默认集合，`[]` 是显式空集合 |
 
 - `source` 有 `managed` / `bundled` / `system` 三种。只有产品 / 组件在 recipe 的 `need()` 里为该槽声明了来源，才可以选 `source:`；没有声明的槽只能是 managed，写了会报错（例如 `component:intl 的 icu 没有声明来源`）。
 - 默认链是 CLI > state > bundle 的 `[dep_sources]`。消费边只允许一个来源且 bundle 没写默认时直接用；允许多个来源却没人选时直接报错，不猜。
 - `managed`：phprt 独立构建，进共享 opt，可复用。`bundled`：产品源码自带。`system`：宿主提供。后两者都等价于没有这个依赖：不选线、不下载 / 解压 / 构建、不生成节点，只把消费边给的那条 configure 参数交给上游。
 - 版本线只对 `managed` 有意义。来源是 bundled / system 时写 `--dep 名字=<线>` 会报错；要 phprt 构建请写 `--dep '名字=source:managed,version:<线>'`。
 - `variant` 和组件的 `mode` 不是一回事：`mode` 说组件怎么挂，`variant` 说依赖产哪种库。显式 `variant:` 覆盖按 link unit 自动推导的结果；recipe 没声明这种变体时报错。
-- `feature` 和组件的 `dep:依赖[...]` 汇到同一张依赖 feature 表；显式 `-名字` 覆盖 bundle 默认和其他组件转授。名字必须是依赖契约里存在的 feature。
+- `feature` 的三层规则和产品 `--feature` 一致：没有 `...` 时是精确集合（替换 bundle
+  默认和 state），有 `...` 时在默认 / state 上加减，`[]` 是显式空集合。组件
+  `dep:依赖[...]` 不同：它始终是 delta，只在默认集合上加减。名字必须是依赖契约里
+  存在的 feature；显式开关写进 state，后续命令继续生效。
 
 ```bash
-# 关掉 gd 的 jpeg 依赖默认 SIMD（不经过 gd 的 dep: 转授）
-phprt install php@8.6 --component gd --dep 'jpeg=feature:[-simd]'
+# 关掉 gd 的 jpeg 依赖默认 SIMD（保留其他默认值；jpeg 目前只有 simd）
+phprt install php@8.6 --component gd --dep 'jpeg=feature:[...,-simd]'
+
+# 在 libcurl 默认集合上追加 brotli
+phprt install php@8.5 --component curl --dep 'libcurl=feature:[...,brotli]'
 
 # 让动态 curl 扩展链接静态 libcurl
 phprt install php@8.5 --component curl=mode:shared --dep 'libcurl=variant:static'
@@ -1030,13 +1041,13 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 ### 5.2 格式
 
-当前 schema 版本是 8；`sections` / `thread_safety` / `features` / `tools` / `build` /
+当前 schema 版本是 9；`sections` / `thread_safety` / `features` / `tools` / `build` /
 `default_static` 是可选字段，旧文件没有它们时沿用 bundle 默认值 / 重新解析工具 /
 按宿主构建：
 
 ```json
 {
-  "version": 8,
+  "version": 9,
   "active": true,
   "product": "php",
   "series": "8.5",
@@ -1065,7 +1076,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
       "version": "6.2.5",
       "mode": "shared",
       "installed": true,
-      "deps": { "libcurl": ["ssl"] },
+      "deps": { "libcurl": ["...", "ssl"] },
       "features": []
     },
     "openssl": {
@@ -1102,7 +1113,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，当前 8；v3–v7 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值），更旧的直接报错 |
+| `version` | schema 版本，当前 9；v3–v8 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`），更旧的直接报错 |
 | `active` | 方案是否已经初始化。false 时下次 `run_body` 按当前 EffectiveBundle seed 默认组件；写过方案（包括空方案）后 `components` 就是权威列表 |
 | `product` / `series` | 这份状态所属的产品和系列 |
 | `installed_version` | 最近一次成功安装的产品补丁版本；默认解析沿用它，`update` 才前进 |
@@ -1110,7 +1121,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `sections` | 产品段选择：段名 → 条目名 → 配置名 → 值；空/缺失表示沿用 bundle 的 `[段名] default` |
 | `thread_safety` | 产品线程模型；空/缺失表示沿用 bundle 的 `[thread_safety] default` |
 | `configure` | 追加给 PHP configure 的参数；CLI 给了就整体替换，没给沿用；空/缺失表示没有 |
-| `features` | 产品 feature 的显式意向：正向名字开启，`-名字` 关闭；bundle 默认值不写进来 |
+| `features` | 产品 feature 的集合表达式：`...` 引用 bundle 默认，`名字` / `-名字` 加减，`[]` 显式空；bundle 默认值不写进来 |
 | `inputs` | 产品输入的实际值：输入名 → 绝对路径。目前只有 FrankenPHP 的 `php_path`；CLI 给了就覆盖，没给沿用；空/缺失表示没有 |
 | 旧 `targets` / `sapi` 键 | 读取时按 `sections.sapi` 处理；写回只写 `sections` |
 | `components.<名字>.line` | 实际使用的版本线，如 6.2；bundled 组件为空 |
@@ -1118,11 +1129,11 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `components.<名字>.mode` | 当前挂载方式，如 static / shared / dynamic；没显式选时写解析后的默认值 |
 | `components.<名字>.installed` | 是否已经编译安装并通过产品启动校验 |
 | `components.<名字>.deps` | 依赖名 → 转给它的 feature |
-| `components.<名字>.features` | 组件自己的 feature |
+| `components.<名字>.features` | 组件自己的 feature 表达式；空列表表示显式空，preset 只在没有 state 时生效 |
 | `deps.<名字>.package` | 具体包（recipe 名）；与依赖槽同名时也写出来，如 `zlib-ng-compat` |
 | `deps.<名字>.line` | 源码段的线，如 `2.3`；源码段由 recipe 的 `CATALOG` 决定，不进 state；逻辑线由解析时求交 |
 | `deps.<名字>.version` | 依赖实际补丁；`--lock` 把它当作精确版本，如 `2.3.3` |
-| `deps.<名字>.features` | 当前构建使用的 feature 并集 |
+| `deps.<名字>.features` | 依赖 feature 的集合表达式；组件 `dep:` 的 delta 合成后写在这里 |
 | `deps.<名字>.variants` | 实际构建的变体集合：`["shared"]`、`["static"]` 或两者；省略时表示这个依赖不区分变体 |
 | `tools` | 上次构建实际解析到的工具：`name` / `version` / `provider`（`host` / `store`）；旧文件没有这个字段 |
 | `default_static` | 上次构建设定的静态意向；`--static` 时为 true。只影响后续增量构建、`add` 的默认挂载方式和主 link unit 的链接方式 |
@@ -1243,12 +1254,14 @@ CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有�
 
 ### 5.5 feature 规则
 
-- `add` / `install` / `update`：`deps.features` 取并集，只增不减。
-- `dep:依赖[-名字]` 是显式关闭：以 `-名字` 记进 state，抵消历史选择与 bundle 默认值；
-  之后写 `dep:依赖[名字]` 会去掉这个关闭项。
-- 多个组件对同一个依赖给出相反请求时，关闭优先。
+- 产品和依赖的 `features` 保存集合表达式，不保存求值结果；`...` 引用 bundle 默认，
+  `[]` 是显式空集合。`--feature=` 只清空产品表达式。
+- 组件 `dep:依赖[...]` 和产品 recipe 的 `deps` 是 delta：在默认集合上加减；多个组件
+  对同一个依赖给出相反请求时，显式关闭优先。
+- `--dep '依赖=feature:[...]'` 是依赖自己的表达式：没有 `...` 时替换 state / 默认值；
+  `dep:依赖[-名字]` 是显式关闭，写进 state 后继续生效。
 - 组件自己的 `features` 以显式选择为准：CLI 写了 `feature:[...]`（包括 `feature:[]`）
-  就覆盖 state 里的值，没写就沿用 state；没有 state 时用 `[component_presets]`。
+  就覆盖 state 里的表达式，没写就沿用；没有 state 时用 `[component_presets]`。
 - `remove`：按剩余组件的 dep 重新计算，允许收窄。
 - 状态里记录了每个组件的 `deps` / `features`，所以 `add` 不会冲掉其他组件之前的选择。
 - 状态里有、recipe 里没有的组件或 feature → 报错，要求手工处理。
@@ -1967,7 +1980,7 @@ phprt update php@8.5
 
 ```bash
 phprt install php@8.5.12 \
-  'openssl=mode:static,feature:[argon2],curl=mode:static,dep:libcurl[ssl],swoole=mode:shared,version:6.2.5,zlib=mode:static' \
+  'openssl=mode:static,feature:[argon2],curl=mode:static,dep:libcurl[...,ssl],swoole=mode:shared,version:6.2.5,zlib=mode:static' \
   --dep libcurl=8.23.0 --dep openssl=3.5.9 --dep zlib=zlib-ng-compat@2.3.3
 ```
 

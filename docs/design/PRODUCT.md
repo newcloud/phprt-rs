@@ -355,7 +355,8 @@ TARGET = product(
 - 产品层可以写顶层组件线、`features`、`[deps]`、`[dep_sources]`、`[dep_features]`、
   `[component_presets]`、`[default_components]` 和 domain 段。
 - 系列层覆盖产品层的标量（组件线、`mode`、`thread_safety.default` 等）；
-  `features`、`dep_features`、`default_components` 的 Feature 集合取并集。
+  `features`、`dep_features`、`default_components` 的 Feature 集合按名字合并，
+  后写的层覆盖前写的层；`dep_features` 可以用 `-名字` 减掉低层默认。
 - `default_components` 使用 `ref` 时，跨层必须指向同一个 `component_presets.<同名组件>`；
   系列层可以覆盖 `mode`，但不能再写 inline `features` / `deps`。
 - `[target...]` 平台表只能覆盖 `deps` / `dep_features` / `default_components` 和

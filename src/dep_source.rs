@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
 
-use crate::recipe::{DepSource, Kind, RecipeMeta, Registry, split_dep_features};
+use crate::recipe::{DepSource, Kind, RecipeMeta, Registry};
 
 /// 消费边：一个槽来自哪条 `needs` / `dep_configure` / feature 声明。
 #[derive(Debug, Clone)]
@@ -195,8 +195,11 @@ fn enabled_features(
     dep_defaults: &crate::plan::DepFeatureDefaults,
 ) -> BTreeSet<String> {
     let raw = features.get(&target.name).cloned().unwrap_or_default();
-    let (enabled, disabled) = split_dep_features(&raw);
-    let mut out: BTreeSet<String> = enabled.into_iter().collect();
+    let expr = crate::spec::FeatureExpr::parse(&raw).unwrap_or_default();
+    let mut out: BTreeSet<String> = expr.on.clone();
+    if !expr.extend && !expr.is_unset() {
+        return out;
+    }
     let package = if target.package.is_empty() {
         target.name.as_str()
     } else {
@@ -204,7 +207,7 @@ fn enabled_features(
     };
     if let Some(defaults) = dep_defaults.get(package) {
         for def in defaults.values() {
-            if disabled.contains(&def.feature) || out.contains(&def.feature) {
+            if def.negative || expr.off.contains(&def.feature) {
                 continue;
             }
             // 不在这里重跑 requires；多算一个 feature 只会收紧来源约束。

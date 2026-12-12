@@ -307,10 +307,16 @@ configure 之后。非 managed 的参数不能包含 `{dep:名字}`（没有前�
 dep recipe **不声明来源**；能力属于使用它的产品 / 组件。
 - 全局 `dep_features` 的 key 是**具体 dep 包名**；产品 / 系列层的 key 是**依赖槽名**。
   后者通过 `Bindings.lines[slot].package` 映射到实际包后再应用。
+- 产品 / 系列层的槽名必须是真实依赖槽（`[deps]` 或组件 `dep_configure` 能指向的槽），
+  写错直接报错；全局层的 key 必须是 `dep/*.star` 的包名。
+- 默认值允许 `-名字`：在产品 / 系列层减掉全局默认。同一 feature 以后写的层为准
+  （系列 > 产品 > 全局），同层后写的表 / target 覆盖先写的。
 - 默认值来源会保留：全局不可用的默认 Feature 只 warning 并跳过；产品 / 系列不可用
   直接报错，并在信息里指出源文件。
 - 默认 Feature 只对进入最终依赖图的包生效，会参与本次构建的 configure；不会写入
   `state.deps`，删掉 Bundle 默认后下一次求解就不再启用。
+- 用户 `--dep 'x=feature:[...]'` / state 是依赖自己的集合表达式：没有 `...` 时替换
+  默认值，`[]` 是显式空；组件 `dep:NAME[...]` 和产品 recipe 的 `deps` 始终是 delta。
 
 ```toml
 # recipes/bundles/defaults.toml：跨产品共享
@@ -393,7 +399,8 @@ libxml = {}
   bundled 组件（如 `openssl`、`curl`、`libxml`）没有自己的版本线，不能写在顶层。
 - `features = ["名字", ...]`：默认启用的**产品 feature**；名字必须是当前产品 recipe
   `features` 的键。不写就是一个都不开，和组件默认集合无关。CLI 的 `--feature`
-  和 state 的正负项叠加在这个默认集合上，`--feature=-名字` 可以关掉这里的默认项。
+  和 state 是集合表达式：没有 `...` 时替换这里的默认集合，`...` 表示在默认集合上
+  加减，`[]` 是显式空；`--feature=-名字` 可以关掉这里的默认项。
 - `[deps]` 只写依赖槽，key 必须是同名 `dep/*.star` 或 provider 声明能填的槽；值是该槽
   在 catalog 里的线。bundled 组件的同名库版本写在这里，例如 `openssl = "3.5"` 指
   OpenSSL 库，不是 PHP 的 openssl 组件。
@@ -430,8 +437,9 @@ libxml = {}
   bundled 组件还要带 `=mode:shared` / `=mode:static`，和普通 `add` 规则一致。
 - seed 只发生在最终执行环境的 `run_body`：OCI 的 `buildimages use` / 转发准备只写构建
   环境和 rootfs 家族配置，不提前写入默认组件，也不把 State 标记为 active。
-- 选中组件时的 feature 优先级：CLI 显式 `feature:[...]`（含 `[]`） > state >
-  `[component_presets]` > 空。preset 只在组件还没有 state 时生效。
+- 选中组件时的 feature 优先级：CLI 显式 `feature:[...]` > state > `[component_presets]`
+  > 空。三层都写集合表达式：`...` 表示在下一层上加减，没有 `...` 是替换，`[]` 是
+  显式空。preset 只在组件还没有 state 时生效；已有 state 的空列表表示显式空。
 
 ## 3.5 Build Flow
 
@@ -549,9 +557,10 @@ TARGET = target
   bundle `[dep_sources]` 提供。详见 §3 的依赖来源说明。
 
 - `features` 由组件的 `dep:NAME[feature]` 或 `--dep 'NAME=feature:[...]'` 启用，
-  `dep:NAME[-feature]` / `--dep 'NAME=feature:[-feature]'` 显式关闭（也用来抵消
+  `dep:NAME[-feature]` / `--dep 'NAME=feature:[...,-feature]'` 显式关闭（也用来抵消
   bundle 默认值）；没启用的 feature 会应用它的 `disable` 参数（用来关掉上游的自动
-  探测），没有 `disable` 就不传。
+  探测），没有 `disable` 就不传。组件的 `dep:` 列表是 delta；`--dep` 的列表是依赖
+  自己的集合表达式，没有 `...` 时替换默认值，`[]` 是显式空。
 - dep 的 feature 允许写 `requires.commands`（宿主机命令）；不允许 `requires.product` /
   `requires.dep`。例如 libjpeg 的 SIMD：
 
@@ -886,9 +895,10 @@ TARGETS = {
   `list`，不参与构建。`artifacts` 只支持 `{name}`，是安装树相对路径。
   `requires` 支持 product / platform / commands / dep，显式选择不满足时报错，
   bundle 默认不满足时提示并丢弃。默认启用集合只写在 bundle 的 `features`，
-  recipe 不写默认。用户用 `--feature 名字` / `--feature -名字` 显式开关，显式意向
-  记进 `state.json` 的 `features`；本次启用集合 = bundle 默认 + state 正负项。bundle
-  默认值不写回 state，改了 bundle 下次构建会跟着变。
+  recipe 不写默认。用户用 `--feature` 写集合表达式：`...` 引用 bundle 默认，
+  `名字` / `-名字` 加减，没有 `...` 时是精确集合，`[]` 是显式空。表达式记进
+  `state.json` 的 `features`；本次启用集合 = 在 bundle 默认上求值 state / CLI。
+  bundle 默认值不写回 state，改了 bundle 下次构建会跟着变。
 - `configure_options`：产品里「选项名 → 参数值列表」的可组合 configure 选项，只用于
   单值选项（如 nginx 的 `--with-ld-opt`）。`configure` 里的参数原样生成，这里每个选项
   只生成一条 `选项名=值 值 ...`；同一个选项不能同时写进 `configure`。

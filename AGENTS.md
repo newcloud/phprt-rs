@@ -167,6 +167,35 @@ cargo build --workspace --release
 # CI（`.github/workflows/ci.yml`）只在推送 v* tag 时打包发版，不跑测试；
 # 所以这四条必须在本地跑完再推。
 
+# 完整验收：把标了 #[ignore = "slow: ..."] 的矩阵测试一起跑。
+# 发布前、改 recipes / solver / feature 语义时必须跑这一条。
+cargo test --workspace -- --include-ignored
+```
+
+### 慢测试
+
+日常迭代用默认的 `cargo test --workspace`，它会跳过带
+`#[ignore = "slow: ..."]` 的测试；这些测试覆盖完整产品系列矩阵或逐个坏 recipe
+加载，单条要 10 秒以上，全部跑一遍会占掉大部分测试时间：
+
+| 测试 | 为什么慢 |
+| --- | --- |
+| `tests/recipe_smoke.rs::every_product_series_plans` | 每个产品系列都跑一次完整 `plan` |
+| `tests/domain.rs::embed_is_available_before_86_without_cli` | 7.4–8.5 每个系列各跑一次 `plan` |
+| `tests/domain.rs::embed_static_is_available_before_86` | 同上，静态 embed 全系列 |
+| `tests/opcache.rs::legacy_series_plan_opcache_as_shared` | 7.4–8.4 每个系列各跑一次 `plan` |
+| `tests/static_plan.rs::constraint_declarations_are_validated` | 每个坏 recipe 用例都重新加载一次 recipes |
+
+只跑某一条慢测试：
+
+```bash
+cargo test --test recipe_smoke every_product_series_plans -- --ignored
+```
+
+新增慢测试时同样写 `#[ignore = "slow: <原因>"]`，并更新这张表；不要用环境变量
+或 `#[cfg]` 做隐式跳过，默认跳过和显式运行必须一眼能看出来。
+
+
 cargo run -- audit php@8.5                        # 上游开关必须全部处置
 cargo run -- install php@8.5                      # 默认组件 + PHP
 cargo run -- install php@8.5 --sapi cli --disable-default-component openssl --disable-default-component curl --disable-default-component libxml  # 只装 PHP

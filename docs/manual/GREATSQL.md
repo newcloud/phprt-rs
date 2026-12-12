@@ -155,7 +155,8 @@ $TREE/bin/mysqld --defaults-file="$PWD/my.cnf"
 需要 MyRocks 时显式打开：
 
 ```bash
-phprt install greatsql@8.4 --feature rocksdb
+phprt install greatsql@8.4 --feature rocksdb          # 精确集合：只开 rocksdb
+phprt install greatsql@8.4 --feature '...,rocksdb'    # 在 bundle 默认集合上追加
 ```
 
 选中后只生成 `-DWITH_ROCKSDB=ON`，产物 `lib/plugin/ha_rocksdb.so` 和 `bin/mysqld`

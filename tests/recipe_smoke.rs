@@ -47,6 +47,7 @@ fn product_series() -> Vec<String> {
 }
 
 #[test]
+#[ignore = "slow: 逐个产品系列跑完整 plan；完整验收用 cargo test -- --include-ignored"]
 fn every_product_series_plans() {
     let root = std::env::temp_dir().join(format!("phprt-recipe-smoke-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);

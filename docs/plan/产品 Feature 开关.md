@@ -1,6 +1,7 @@
 # 产品 Feature 开关
 
-状态：方案，未实现（M1 选择层、M2 Feature 能力与 rocksdb 已落地；M2.5 及以后未实现）。
+状态：方案（M1 选择层、M2 Feature 能力与 rocksdb、M2.5 集合表达式已落地；
+M3 router、M4 文档未实现）。
 实施后按第 12 节同步现行文档；文档与代码冲突时以代码实际行为为准。
 
 ## 1. 目标
@@ -210,8 +211,7 @@ shell 引号：`--feature` 的裸列表可以不加引号；组件 / 依赖的 `
 
 ## 5. CLI
 
-M2 阶段仍沿用 M1 的隐式追加语义（`--feature rocksdb` = 默认 + rocksdb）；
-M2.5 完成后改成下面的集合表达式语义。
+M2.5 已实现，以下是现行集合表达式语义；M1 的隐式追加只保留在 v8 state 的迁移里。
 
 ```bash
 # 查看有哪些开关、默认值、当前值
@@ -511,7 +511,7 @@ M2 验收结果（2026-12-12，本机 Fedora / GCC 15）：
 - `cargo test --workspace` 全绿；`cargo clippy --workspace --all-targets -- -D warnings`
   和 `cargo fmt --all -- --check` 通过。
 
-### M2.5：统一 Feature 表达式（`...`）
+### M2.5：统一 Feature 表达式（`...`）（已实现）
 
 独立阶段，行为变更 + state v9 迁移，不和 M2 混在一个提交里。
 
@@ -530,6 +530,28 @@ M2 验收结果（2026-12-12，本机 Fedora / GCC 15）：
   - 组件 / 依赖例子：`gd=feature:[...,jpeg]`、`libcurl=feature:[...,brotli]`；
   - `scheme` 往返保留 `...`；
   - 单元 / 集成测试、clippy、fmt 全绿。
+
+M2.5 实现结果（2026-12-12）：
+
+- `spec::FeatureExpr` 提供解析、规范化、`eval`、`compose`、`merge_delta` /
+  `merge_request`；`[]` 用 `["[]"]` 持久化，规范顺序 `...`、正项、负项。
+- 产品：`--feature` 多个参数按顺序合成，`--feature=` 清空 state 表达式；
+  `list` / `plan` / `scheme` / 指纹都使用同一份求得集合或表达式。
+- 组件：`ComponentSpec.feature_expr` 保存表达式；preset 是 base，state 为空表示
+  显式空；`sync_selection` 在表达式未写时落具体集合，preset 只在首次生效。
+- 依赖：state / `--dep` 是集合表达式；组件 `dep:` 和产品 `deps` 是 delta，显式关闭
+  优先。`--dep feature:[]` 现在能清空默认值。
+- bundle `[dep_features]` 支持 `-名字`，产品 / 系列槽名和全局包名都做校验。
+- state v8→v9 给产品 / 依赖的旧 feature 列表补 `...`，组件不动。
+- 新增 `tests/feature_expression.rs` 覆盖依赖 delta / 替换 / 显式空和 scheme 往返；
+  单元测试补 v8→v9 迁移、`...` 冲突、`merge_delta` / `merge_request`。
+- nginx 完整构建两次：`--feature '...,-xcrypt'` 时没有 `dep:libxcrypt`，产物动态
+  链接系统 `libcrypt.so.2`；`--feature '...,xcrypt'` 时静态链入 libcrypt.a，
+  `readelf -d` 没有 libcrypt。scheme / state 都是 `["...", ...]` 表达式。
+  记录见 `tests/ci/history/20261212-2030-feature-expression/`。
+- `cargo test --workspace`、clippy `-D warnings`、fmt 全绿；慢测试用 `#[ignore]`
+  标记，完整跑法见 AGENTS.md §5。
+
 
 ### M3：router
 

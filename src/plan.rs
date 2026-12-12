@@ -6,6 +6,7 @@ use crate::bind::{BundleLayer, DepFeatureDefault};
 use crate::recipe::{
     DepSource, FeatureAvailability, Kind, Registry, Selection, Strategy, Target, feature_available,
 };
+use crate::spec::FeatureExpr;
 
 /// `bind::resolve_dep_feature_defaults` 的结果：具体包名 -> Feature -> 来源。
 ///
@@ -58,6 +59,67 @@ fn warn_once(text: String) {
     }
 }
 
+/// 求一个依赖本次启用的 feature 集合。
+///
+/// `raw` 是 state / CLI 保存的集合表达式；Bundle 默认是 base。没有 `...` 的表达式
+/// 直接替换 base，`[]` 是显式空集合；`...` 在 base 上加减。默认值的不可用策略和
+/// 以前一致：全局默认提示并跳过，产品 / 系列默认直接报错。
+pub fn eval_dep_features(
+    reg: &Registry,
+    target: &Target,
+    raw: &[String],
+    dep_defaults: &DepFeatureDefaults,
+) -> Result<Vec<String>> {
+    let expr = FeatureExpr::parse(raw)
+        .map_err(|err| anyhow!("{} 的 feature 表达式不合法：{err}", target.id()))?;
+    // 替换 / 显式空：base 不参与，也不需要检查默认值。
+    if !expr.extend && !expr.is_unset() {
+        let mut out: Vec<String> = expr.on.iter().cloned().collect();
+        out.sort();
+        out.dedup();
+        return Ok(out);
+    }
+
+    let package = if target.package.is_empty() {
+        target.name.as_str()
+    } else {
+        target.package.as_str()
+    };
+    let mut base: Vec<String> = Vec::new();
+    if let Some(defaults) = dep_defaults.get(package) {
+        for def in defaults.values() {
+            // 用户显式开关的同名项优先，不再消费这条默认值。
+            if expr.on.contains(&def.feature) || expr.off.contains(&def.feature) {
+                continue;
+            }
+            if def.negative {
+                if !target.features.contains_key(&def.feature) {
+                    let text = format!(
+                        "{} 没有 feature {}；该默认来自 {}",
+                        target.id(),
+                        def.feature,
+                        def.source_file.display()
+                    );
+                    match def.source {
+                        BundleLayer::Global => warn_once(text),
+                        _ => bail!("{text}"),
+                    }
+                } else {
+                    base.push(format!("-{}", def.feature));
+                }
+                continue;
+            }
+            if apply_default_feature(reg, target, &def.feature, def)? {
+                base.push(def.feature.clone());
+            }
+        }
+    }
+    let mut out = expr.eval(&base);
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 fn strategy(reg: &Registry, component: &Target, sel: &Selection) -> Result<Strategy> {
     let mode = sel.mode_of(component);
     reg.product_mode(component, &mode)?.strategy_kind()
@@ -100,29 +162,9 @@ fn children(
                 out.push(dep_child(reg, t, need, "needs")?);
             }
             let raw = features.get(&t.name).cloned().unwrap_or_default();
-            // `-名字` 是显式关闭：不参与 needs，也不许 bundle 默认值重新打开。
-            let (mut enabled, disabled) = crate::recipe::split_dep_features(&raw);
             // Bundle 默认 Feature 只在真正访问这个 dep 节点时消费；
             // 没进最终依赖闭包的包不检查、不提示。
-            let package = if t.package.is_empty() {
-                t.name.as_str()
-            } else {
-                t.package.as_str()
-            };
-            if let Some(defaults) = dep_defaults.get(package) {
-                for def in defaults.values() {
-                    let name = &def.feature;
-                    if disabled.contains(name) {
-                        continue; // 用户显式关闭优先于任何默认值。
-                    }
-                    if enabled.iter().any(|item| item == name) {
-                        continue; // 用户已明确选择，来源优先级更高，且已检查过。
-                    }
-                    if apply_default_feature(reg, t, name, def)? {
-                        enabled.push(name.clone());
-                    }
-                }
-            }
+            let enabled = eval_dep_features(reg, t, &raw, dep_defaults)?;
             for name in &enabled {
                 if let Some(f) = t.features.get(name) {
                     for need in f.needs.iter().filter(|need| built_here(reg, need)) {
@@ -317,39 +359,28 @@ pub fn with_dep_defaults(
         if target.kind != Kind::Dep {
             continue;
         }
-        let package = if target.package.is_empty() {
-            target.name.as_str()
-        } else {
-            target.package.as_str()
-        };
-        let Some(defaults) = dep_defaults.get(package) else {
+        let raw = features.get(&target.name).cloned().unwrap_or_default();
+        if raw.is_empty() && !dep_defaults.contains_key(package_of(target)) {
             continue;
-        };
-        // 显式关闭的 feature 不铺默认值；这里只处理启用集合。
-        let disabled = out
-            .get(&target.name)
-            .map(|list| crate::recipe::split_dep_features(list).1)
-            .unwrap_or_default();
-        let enabled = out.entry(target.name.clone()).or_default();
-        for def in defaults.values() {
-            if disabled.contains(&def.feature) {
-                continue;
-            }
-            if enabled.iter().any(|item| item == &def.feature) {
-                continue;
-            }
-            if apply_default_feature(reg, target, &def.feature, def)? {
-                enabled.push(def.feature.clone());
-            }
         }
+        let enabled = eval_dep_features(reg, target, &raw, dep_defaults)?;
+        out.insert(target.name.clone(), enabled);
     }
-    // 下游（render / build）只接受真正的 feature 名，`-名字` 到此为止。
+    // 下游（render / build）只接受真正的 feature 名，`-名字` / `...` 到此为止。
     for feats in out.values_mut() {
-        feats.retain(|item| !item.starts_with('-'));
+        feats.retain(|item| !item.starts_with('-') && item != "...");
         feats.sort();
         feats.dedup();
     }
     Ok(out)
+}
+
+fn package_of(target: &Target) -> &str {
+    if target.package.is_empty() {
+        &target.name
+    } else {
+        &target.package
+    }
 }
 
 #[cfg(test)]
@@ -611,7 +642,7 @@ mod tests {
             ],
         );
         let features = sel.features(&reg);
-        assert_eq!(features["libcurl"], vec!["nghttp2", "ssl"]);
+        assert_eq!(features["libcurl"], vec!["...", "nghttp2", "ssl"]);
 
         let order = ids(&resolve(
             &reg,
@@ -631,12 +662,12 @@ mod tests {
     fn dep_features_can_be_explicitly_disabled() {
         let reg = fixture();
         let sel = selection(&reg, &["curl=dep:libcurl[-ssl]"]);
-        assert_eq!(sel.features(&reg)["libcurl"], vec!["-ssl"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["...", "-ssl"]);
 
         let err = Selection::parse(&reg, &["curl=dep:libcurl[ssl,-ssl]".into()])
             .unwrap_err()
             .to_string();
-        assert!(err.contains("同时启用了 feature ssl"), "{err}");
+        assert!(err.contains("不能同时开关 ssl"), "{err}");
     }
 
     /// 多个组件对同一依赖给出相反请求：关闭优先，并集不能把它吃掉。
@@ -644,7 +675,7 @@ mod tests {
     fn dep_feature_disable_wins_across_components() {
         let reg = fixture();
         let sel = selection(&reg, &["curl=dep:libcurl[ssl]", "swoole=dep:libcurl[-ssl]"]);
-        assert_eq!(sel.features(&reg)["libcurl"], vec!["-ssl"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["...", "-ssl"]);
     }
 
     /// 显式关闭的 feature 不铺默认值；build_features 里也不保留 `-名字`。
@@ -932,6 +963,7 @@ mod tests {
                 feature.to_owned(),
                 DepFeatureDefault {
                     feature: feature.to_owned(),
+                    negative: false,
                     source,
                     source_file: file.into(),
                 },
@@ -994,6 +1026,7 @@ mod tests {
         let mut bundle = crate::bundle::Bundle::default();
         let mk = |source: BundleLayer, file: &str| DepFeatureDefault {
             feature: "quantum".into(),
+            negative: false,
             source,
             source_file: file.into(),
         };
@@ -1165,5 +1198,40 @@ mod tests {
                 "{source} 不应生成 dep:libcurl 构建节点"
             );
         }
+    }
+
+    #[test]
+    fn negative_default_in_a_stronger_layer_cancels_global_default() {
+        let reg = fixture();
+        let target = reg.get("dep:libcurl").unwrap();
+        let def = |feature: &str, source: BundleLayer, negative: bool| DepFeatureDefault {
+            feature: feature.into(),
+            negative,
+            source,
+            source_file: "bundle.toml".into(),
+        };
+        let mut defaults: DepFeatureDefaults = BTreeMap::new();
+        let mut set: BTreeMap<String, DepFeatureDefault> = BTreeMap::new();
+        set.insert("ssl".into(), def("ssl", BundleLayer::Global, false));
+        set.insert("nghttp2".into(), def("nghttp2", BundleLayer::Global, false));
+        // 系列层用负默认减掉全局的 ssl。
+        set.insert("ssl".into(), def("ssl", BundleLayer::Series, true));
+        defaults.insert("libcurl".into(), set);
+
+        assert_eq!(
+            eval_dep_features(&reg, target, &[], &defaults).unwrap(),
+            ["nghttp2"]
+        );
+        // 显式开启可以抵消负默认。
+        assert_eq!(
+            eval_dep_features(&reg, target, &["ssl".into()], &defaults).unwrap(),
+            ["ssl"]
+        );
+        // 显式空集合连默认值一起清掉。
+        assert!(
+            eval_dep_features(&reg, target, &["[]".into()], &defaults)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

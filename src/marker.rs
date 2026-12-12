@@ -11,7 +11,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use crate::recipe::{Kind, Selection, Target, TargetSelection};
+use crate::recipe::{ComponentSpec, Kind, Selection, Target, TargetSelection};
 use crate::spec::{Spec, SpecAttribute, SpecValue};
 
 pub const FILE_NAME: &str = ".phprt-installed";
@@ -371,12 +371,12 @@ fn render_scheme(
                 value: SpecValue::Scalar(mode.clone()),
             });
         }
-        if let Some(features) = &spec.features
+        if let Some(features) = feature_tokens(spec)
             && !features.is_empty()
         {
             attributes.push(SpecAttribute {
                 key: "feature".to_owned(),
-                value: SpecValue::List(features.iter().cloned().collect()),
+                value: SpecValue::List(features),
             });
         }
         for (dep, features) in &spec.deps {
@@ -547,6 +547,15 @@ fn render_product_features(features: &[String]) -> String {
     }
 }
 
+/// 组件 feature 的导出 token：表达式优先，其次求值后的集合；都没写时 None。
+fn feature_tokens(spec: &ComponentSpec) -> Option<Vec<String>> {
+    match (&spec.feature_expr, &spec.features) {
+        (Some(expr), _) => Some(expr.to_tokens()),
+        (None, Some(set)) => Some(set.iter().cloned().collect()),
+        (None, None) => None,
+    }
+}
+
 /// 方案指纹：只含用户输入——组件名、mode、feature、依赖转授、版本线、绑定。
 /// 不含补丁号、解析出的依赖线交集、configure 参数、环境变量。
 pub fn scheme_digest(
@@ -573,9 +582,12 @@ pub fn scheme_digest(
     for (name, spec) in &sel.per_component {
         text.push_str(&format!("component={name}\n"));
         text.push_str(&format!("mode={}\n", spec.mode.as_deref().unwrap_or("")));
-        match &spec.features {
+        match feature_tokens(spec) {
             Some(features) => {
-                text.push_str("features=on\n");
+                // `[]` 和“没写/空集合”对构建等价，指纹不区分这两种写法。
+                let features: Vec<String> =
+                    features.into_iter().filter(|item| item != "[]").collect();
+                text.push_str("features=expression\n");
                 for feature in features {
                     text.push_str(&format!("feature={feature}\n"));
                 }

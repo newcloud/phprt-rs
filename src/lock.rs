@@ -118,31 +118,10 @@ pub fn parse_dep_specs(args: &[String]) -> Result<Vec<DepSpec>> {
                             spec.name
                         );
                     };
-                    let mut enabled = std::collections::BTreeSet::new();
-                    let mut disabled = std::collections::BTreeSet::new();
-                    for item in items {
-                        if item.is_empty() {
-                            anyhow::bail!("--dep {} 的 feature 列表里有空项", spec.name);
-                        }
-                        match item.strip_prefix('-') {
-                            Some(name) if !name.is_empty() => {
-                                disabled.insert(name);
-                            }
-                            Some(_) => {
-                                anyhow::bail!("--dep {} 的 feature 列表里有空的关闭项", spec.name)
-                            }
-                            None => {
-                                enabled.insert(item.as_str());
-                            }
-                        }
-                    }
-                    if let Some(feature) = enabled.intersection(&disabled).next() {
-                        anyhow::bail!(
-                            "--dep {} 同时启用了 feature {feature} 和关闭了它；二选一",
-                            spec.name
-                        );
-                    }
-                    dep.features = items.clone();
+                    let expr = crate::spec::FeatureExpr::from_list(items).map_err(|err| {
+                        anyhow::anyhow!("--dep {} 的 feature 表达式不合法：{err}", spec.name)
+                    })?;
+                    dep.features = expr.to_tokens();
                 }
                 "variant" => {
                     let crate::spec::SpecValue::Scalar(value) = &attr.value else {
@@ -723,7 +702,7 @@ mod tests {
             ("icu=feature:[-simd,]", "feature 列表里有空项"),
             ("icu=unknown:1", "未知属性"),
             ("openssl", "写法不合法"),
-            ("jpeg=feature:[simd,-simd]", "同时启用了 feature"),
+            ("jpeg=feature:[simd,-simd]", "不能同时开关 simd"),
         ] {
             let err = parse_dep_specs(&[text.to_owned()]).unwrap_err().to_string();
             assert!(err.contains(want), "{text}: {err}");

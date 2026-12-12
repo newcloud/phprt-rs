@@ -92,6 +92,19 @@ impl Fixture {
             "deps": {}
         })
     }
+
+    fn state_v9(&self, features: Value) -> Value {
+        serde_json::json!({
+            "version": 9,
+            "active": true,
+            "product": "nginx",
+            "series": "1.31",
+            "installed_version": "1.31.10",
+            "features": features,
+            "components": {},
+            "deps": {}
+        })
+    }
 }
 
 impl Drop for Fixture {
@@ -203,7 +216,7 @@ fn scheme_exports_explicit_features() {
         String::from_utf8_lossy(&out.stderr)
     );
     let command = String::from_utf8_lossy(&out.stdout);
-    assert!(command.contains("--feature=-xcrypt"), "{command}");
+    assert!(command.contains("--feature '...,-xcrypt'"), "{command}");
 
     f.write_state(f.state(serde_json::json!(["xcrypt"])));
     let out = f.run(&["scheme", "nginx@1.31"]);
@@ -213,7 +226,61 @@ fn scheme_exports_explicit_features() {
         String::from_utf8_lossy(&out.stderr)
     );
     let command = String::from_utf8_lossy(&out.stdout);
-    assert!(command.contains("--feature xcrypt"), "{command}");
+    assert!(command.contains("--feature '...,xcrypt'"), "{command}");
+}
+
+#[test]
+fn feature_expression_replaces_or_extends_bundle_defaults() {
+    let f = Fixture::new("expr");
+
+    // 没有 ... 是精确集合：不带 xcrypt。
+    let sim = f.plan_json(&["plan", "nginx@1.31", "--feature", "[]", "--json"]);
+    assert!(sim.get("features").is_none(), "{sim}");
+    let configure = nginx_configure(&sim);
+    assert!(!configure.contains("libxcrypt"), "{configure}");
+
+    // 在默认集合上减掉 xcrypt。
+    let sim = f.plan_json(&["plan", "nginx@1.31", "--feature=...,-xcrypt", "--json"]);
+    assert!(sim.get("features").is_none(), "{sim}");
+
+    // 没有 ... 的负项等价于精确空集合；M1 的 `--feature=-xcrypt` 仍能关闭默认值。
+    let sim = f.plan_json(&["plan", "nginx@1.31", "--feature=-xcrypt", "--json"]);
+    assert!(sim.get("features").is_none(), "{sim}");
+}
+
+#[test]
+fn feature_equals_clears_state_and_returns_to_bundle_defaults() {
+    let f = Fixture::new("clear");
+    f.write_state(f.state_v9(serde_json::json!(["...", "-xcrypt"])));
+    let sim = f.plan_json(&["plan", "nginx@1.31", "--json"]);
+    assert!(sim.get("features").is_none(), "{sim}");
+
+    let sim = f.plan_json(&["plan", "nginx@1.31", "--feature=", "--json"]);
+    assert_eq!(sim["features"], serde_json::json!(["xcrypt"]), "{sim}");
+}
+
+#[test]
+fn scheme_exports_explicit_empty_and_base_reference() {
+    let f = Fixture::new("scheme-expr");
+    f.write_state(f.state_v9(serde_json::json!(["[]"])));
+    let out = f.run(&["scheme", "nginx@1.31"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let command = String::from_utf8_lossy(&out.stdout);
+    assert!(command.contains("--feature '[]'"), "{command}");
+
+    f.write_state(f.state_v9(serde_json::json!(["...", "-xcrypt"])));
+    let out = f.run(&["scheme", "nginx@1.31"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let command = String::from_utf8_lossy(&out.stdout);
+    assert!(command.contains("--feature '...,-xcrypt'"), "{command}");
 }
 
 #[test]
@@ -271,7 +338,7 @@ fn greatsql_scheme_roundtrips_rocksdb() {
         String::from_utf8_lossy(&out.stderr)
     );
     let command = String::from_utf8_lossy(&out.stdout);
-    assert!(command.contains("--feature rocksdb"), "{command}");
+    assert!(command.contains("--feature '...,rocksdb'"), "{command}");
 }
 
 #[test]

@@ -21,6 +21,8 @@ pub enum BundleLayer {
 #[derive(Debug, Clone)]
 pub struct DepFeatureDefault {
     pub feature: String,
+    /// `-名字`：在底层默认上减掉这个 feature。
+    pub negative: bool,
     pub source: BundleLayer,
     /// 声明这条默认的 Bundle 文件，用于错误信息指路。
     pub source_file: PathBuf,
@@ -390,6 +392,25 @@ pub fn resolve(
     for name in bundle.component_lines.keys() {
         if bundle.dep_lines.contains_key(name) {
             bail!("bundle 里的 {name} 同时写在了顶层和 [deps]");
+        }
+    }
+    // `[dep_features]` 的 key 语义：全局是具体包名，产品 / 系列是依赖槽。
+    for package in bundle.global_dep_features.keys() {
+        if !metas
+            .iter()
+            .any(|meta| meta.kind == Kind::Dep && &meta.name == package)
+        {
+            bail!("bundle 全局 [dep_features] 里的 {package} 不是依赖包名");
+        }
+    }
+    for (namespace, label) in [
+        (&bundle.product_dep_features, "产品层"),
+        (&bundle.series_dep_features, "系列层"),
+    ] {
+        for slot in namespace.keys() {
+            if !slot_exists(metas, slot) {
+                bail!("bundle {label} [dep_features] 里的 {slot} 不是依赖槽");
+            }
         }
     }
     let mut defaults: BTreeMap<String, SlotChoice> = bundle
@@ -1473,6 +1494,7 @@ mod tests {
         let mut bundle = Bundle::default();
         let def = |feature: &str, source: BundleLayer| DepFeatureDefault {
             feature: feature.into(),
+            negative: false,
             source,
             source_file: PathBuf::from("bundle.toml"),
         };
@@ -1564,6 +1586,7 @@ mod tests {
                 "turbo".into(),
                 DepFeatureDefault {
                     feature: "turbo".into(),
+                    negative: false,
                     source: BundleLayer::Product,
                     source_file: PathBuf::from("bundles/php/defaults.toml"),
                 },
