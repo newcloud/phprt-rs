@@ -485,6 +485,31 @@ dep 提供的 SONAME 解析到非预期目录就报错，见
 [DEPENDENCY-LAYOUT.md](../history/completed/DEPENDENCY-LAYOUT.md) §7.3。两边分工：
 pkg-config 管声明，审计管实际。
 
+### 7.2.2 依赖来源
+
+来源能力属于使用依赖的产品 / 组件，不属于库本身。新增一个可切换来源的依赖时：
+
+```python
+needs = [
+    need(
+        "icu",
+        sources = ["bundled", "managed", "system"],
+        configure = {
+            "bundled": ["-DWITH_ICU=bundled"],
+            "managed": ["-DWITH_ICU={dep:icu}"],
+            "system":  ["-DWITH_ICU=system"],
+        },
+    ),
+]
+```
+
+- 只想要 managed 的依赖继续写裸字符串（`needs = ["libaio"]`），不要写
+  `need(..., sources=["managed"])`。
+- 默认来源写 bundle `[dep_sources]`；多来源的槽没有默认会直接报错。
+- `bundled` / `system` 等价于没有这个依赖：不选线、不加载 dep recipe、不下载 /
+  构建。参数里不能出现 `{dep:名字}`。
+- 版本线只对 managed 有意义；非 managed 时写 `--dep 名字=<线>` 会报错。
+
 ### 7.3 PHP 版本事实
 
 新增或适配一个 PHP 版本时，在 `recipes/products/php/<系列>.star` 写两组常量：
@@ -540,7 +565,7 @@ PHP 升级时会把扩展移出核心或并入核心。7.4 ~ 8.6 范围内的例
 
 默认集合可以写在三层 Bundle：
 
-- `recipes/bundles/defaults.toml`：跨产品共享的 `[deps]` / `[dep_features]`；
+- `recipes/bundles/defaults.toml`：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]`；
 - `recipes/bundles/<产品>/defaults.toml`：该产品所有系列共享的默认；
 - `recipes/bundles/<产品>/<系列>.toml`：系列默认和覆盖。
 
@@ -722,7 +747,8 @@ loading 时会直接拒绝下列写法，不会静默忽略：
 | bundle | 组件默认线必须在 `LINES[线].product` 里包含该系列，且线在 catalog 里；写错直接报错，不会自动改用唯一可用线 |
 | bundle 平台表 | 只允许 `[target...]` 覆盖 `deps` / `dep_features` / `default_components` 和白名单 domain 默认；未知键、越界 cfg key、同层标量冲突都直接报错；`target` 不进入 domain |
 | recipe 平台声明 | `PLATFORM` / `LINES.<线>.platform` / `requires.platform` 只允许 Target 键；产品平台不满足立即报错，组件 / 依赖只在进入最终依赖图后检查 |
-| dep | 必须有 version / url；不能写产品 / 组件字段、`prepare`、`dep_configure` |
+| dep | 必须有 version / url；不能写产品 / 组件字段、`prepare`、`dep_configure`、`dependency_sources` |
+| 依赖来源 | 能力写在消费边的 `need(name, sources=[...], configure={来源: [...]})`；`sources` 非空、每个来源都要有参数；dep recipe 不声明来源 |
 | 产品系列 | 必须同时有 `products/<产品>/<系列>.star` 和 `bundles/<产品>/<系列>.toml`；catalog 系列集合要和 recipe 一致；catalog 没有该产品段时 recipe 必须写 `version` |
 
 新增后至少跑：

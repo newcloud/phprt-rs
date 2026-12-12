@@ -6,6 +6,7 @@ mod buildenv;
 mod bundle;
 mod catalog;
 mod config;
+mod dep_source;
 mod domain;
 mod elf;
 mod flow;
@@ -23,6 +24,7 @@ mod recipe;
 mod render;
 mod sections;
 mod sources;
+mod spec;
 mod state;
 mod toolchain;
 mod tools;
@@ -36,7 +38,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 
-use crate::bundle::{BundleLayers, validate_product_defaults};
+use crate::bundle::{Bundle, BundleLayers, validate_product_defaults};
 use crate::catalog::Catalog;
 use crate::platform::PlatformContext;
 use crate::recipe::{Kind, RawComponent, RecipeMeta, Registry, Selection, Strategy, Target};
@@ -977,6 +979,10 @@ fn run_body(
 
     let raw = match &scheme_list {
         Some(list) => recipe::preparse_scheme(list)?,
+        // add 一次只加一个组件；`;` 在 add 里不等于多条命令。
+        None if matches!(&cli.cmd, Cmd::Add { .. }) => {
+            recipe::preparse_single(&components.component)?
+        }
         None => recipe::preparse(&components.component)?,
     };
     let mut disabled_defaults = BTreeSet::new();
@@ -1005,7 +1011,7 @@ fn run_body(
         }
     }
 
-    let cli_pins = pins_from_cli(&catalog, &raw, &components.dep, &metas)?;
+    let (cli_pins, dep_specs) = pins_from_cli(&catalog, &raw, &components.dep, &metas)?;
 
     // 方案列表是完整方案：直接替换，不补 bundle 默认集。
     // 这里只按名字铺开，mode / feature / dep 在 recipe 加载后由 parse_scheme 校验。
@@ -1086,6 +1092,25 @@ fn run_body(
     for (name, pin) in &cli_pins {
         prelim_lines.insert(name.clone(), pin.choice.clone());
     }
+    // 来源在选线之前解析：非 managed 的槽不绑定线、不加载 dep recipe。
+    let mut dep_sources = effective_dep_sources(&bundle, &project, &dep_specs);
+    crate::dep_source::infer_product_sources(&metas, &product_name, &series, &mut dep_sources)?;
+    for spec in &dep_specs {
+        let managed = dep_sources
+            .get(&spec.name)
+            .copied()
+            .unwrap_or(recipe::DepSource::Managed)
+            == recipe::DepSource::Managed;
+        if spec.version.is_some() && !managed {
+            bail!(
+                "--dep {} 指定了版本线，但来源不是 managed；版本线只对 managed 有意义。\
+                 需要 phprt 构建请写 --dep '{}=source:managed,version:<线>'",
+                spec.name,
+                spec.name
+            );
+        }
+    }
+    let cli_source_slots = crate::dep_source::cli_slots(&dep_specs);
     let mut bindings = bind::resolve(
         &catalog,
         &bundle,
@@ -1098,11 +1123,13 @@ fn run_body(
             versions: BTreeMap::new(),
         },
         &platform,
+        &dep_sources,
     )?;
     // 三层 Bundle 的默认依赖 Feature：plan 只在真正访问 dep 节点时消费。
     let mut dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
 
     let mut ctx = bind::context(&product_name, &series, &version, &bindings);
+    ctx["dep_sources"] = dep_sources_json(&dep_sources);
     let mut reg = recipe::load_targets(
         recipes,
         &catalog,
@@ -1204,6 +1231,7 @@ fn run_body(
         Some(list) => recipe::parse_scheme(&reg, list)?,
         None => Selection::parse(&reg, &components.component)?,
     };
+    cli_sel.apply_dep_specs(&reg, &dep_specs)?;
     if static_intent {
         expand_static_modes(&reg, &mut cli_sel, &selected)?;
     }
@@ -1216,7 +1244,16 @@ fn run_body(
         project.apply_scheme(&mut reg, &names)?;
         let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
         let features = reg_features(&reg, &sel, &project);
+        crate::dep_source::apply_configure(&mut reg, &dep_sources)?;
         let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
+        crate::dep_source::validate(
+            &order,
+            &sel,
+            &dep_sources,
+            &features,
+            &dep_defaults,
+            &cli_source_slots,
+        )?;
         let desired: BTreeSet<String> = order.iter().map(|target| target.name.clone()).collect();
         let bundled_set: BTreeSet<String> = bundled.iter().cloned().collect();
         let pins = lock::effective_pins(&project, &desired, &bundled_set, &cli_pins, lock);
@@ -1244,8 +1281,10 @@ fn run_body(
                 &selected,
                 &pins,
                 &platform,
+                &dep_sources,
             )?;
             ctx = bind::context(&product_name, &series, &version, &bindings);
+            ctx["dep_sources"] = dep_sources_json(&dep_sources);
             dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
             reg = recipe::load_targets(
                 recipes,
@@ -1264,6 +1303,7 @@ fn run_body(
                 Some(list) => recipe::parse_scheme(&reg, list)?,
                 None => Selection::parse(&reg, &components.component)?,
             };
+            cli_sel.apply_dep_specs(&reg, &dep_specs)?;
             if static_intent {
                 expand_static_modes(&reg, &mut cli_sel, &selected)?;
             }
@@ -1277,12 +1317,21 @@ fn run_body(
             project.apply_scheme(&mut reg, &names)?;
             let sel_after = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
             let features_after = reg_features(&reg, &sel_after, &project);
+            crate::dep_source::apply_configure(&mut reg, &dep_sources)?;
             let order_after = plan::resolve(
                 &reg,
                 &product_id,
                 &sel_after,
                 &features_after,
                 &dep_defaults,
+            )?;
+            crate::dep_source::validate(
+                &order_after,
+                &sel_after,
+                &dep_sources,
+                &features_after,
+                &dep_defaults,
+                &cli_source_slots,
             )?;
             let inputs_after = plan::inputs(
                 &reg,
@@ -1315,7 +1364,16 @@ fn run_body(
         project.apply_scheme(&mut reg, &names)?;
         let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
         let features = reg_features(&reg, &sel, &project);
+        crate::dep_source::apply_configure(&mut reg, &dep_sources)?;
         let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
+        crate::dep_source::validate(
+            &order,
+            &sel,
+            &dep_sources,
+            &features,
+            &dep_defaults,
+            &cli_source_slots,
+        )?;
         let will_build = match &cli.cmd {
             Cmd::Install { .. } => {
                 install_would_build(
@@ -1706,7 +1764,7 @@ fn run_body(
                 .as_ref()
                 .expect("非 --downloads 一定先做过复用判定")
                 .requests();
-            project.set_deps(&prepared.order, &features, requests);
+            project.set_deps(&prepared.order, &features, requests, &sel.dep_intents);
             project.set_tools(&prepared.tools);
             project.set_installed_all();
             project.default_static = static_intent;
@@ -1796,6 +1854,7 @@ fn run_body(
         Cmd::Audit { .. } => {
             let names = scheme_names(&project, &raw, None);
             project.apply_scheme(&mut reg, &names)?;
+            crate::dep_source::apply_configure(&mut reg, &dep_sources)?;
             let product = reg.product_any()?.clone();
             let report = audit::run(
                 &reg,
@@ -1899,10 +1958,19 @@ fn run_body(
                 force,
             )?;
 
-            // 已在方案里、产物齐全：不重复加，也不重编（--force 才重编）。
+            // 已在方案里、产物齐全：只有本次 CLI 没有带来任何变化才不重复加。
+            // `add 'zip=dep:libzip[-compression]'` 对这种已在方案里的组件必须生效，
+            // 不能因为组件名已存在就提前返回。
             if in_scheme && !force {
-                println!("{name} 已在方案里（{mode}），产物齐全");
-                return Ok(RunOutcome::Done);
+                let names = scheme_names(&project, &raw, None);
+                let effective = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
+                let current = project.as_selection();
+                let same = effective.per_component.get(&name) == current.per_component.get(&name)
+                    && effective.dep_intents == current.dep_intents;
+                if same {
+                    println!("{name} 已在方案里（{mode}），产物齐全");
+                    return Ok(RunOutcome::Done);
+                }
             }
 
             // 静态组件要把产品整个重编，和 remove 一样先提示代价、确认。
@@ -1965,7 +2033,7 @@ fn run_body(
                     &order,
                     variant::main_variant(static_intent),
                 )?;
-                project.set_deps(&order, &features, &requests);
+                project.set_deps(&order, &features, &requests, &sel.dep_intents);
                 project.save(&state_file)?;
                 println!();
                 println!(
@@ -2062,7 +2130,7 @@ fn run_body(
                 .as_ref()
                 .expect("非 --downloads 一定先做过复用判定")
                 .requests();
-            project.set_deps(&prepared.order, &features, requests);
+            project.set_deps(&prepared.order, &features, requests, &sel.dep_intents);
             project.set_tools(&prepared.tools);
             project.set_installed_all();
             project.save(&state_file)?;
@@ -2269,7 +2337,7 @@ fn run_body(
                     &order,
                     variant::main_variant(static_intent),
                 )?;
-                project.set_deps(&order, &features, &requests);
+                project.set_deps(&order, &features, &requests, &sel.dep_intents);
             } else {
                 // 不重编时不要按当前 catalog 重写版本：记录的是上次真正编过的补丁。
                 project.prune_deps(&order, &features);
@@ -2860,7 +2928,7 @@ fn pins_from_cli(
     raw: &[RawComponent],
     deps: &[String],
     metas: &[RecipeMeta],
-) -> Result<BTreeMap<String, lock::CliPin>> {
+) -> Result<(BTreeMap<String, lock::CliPin>, Vec<lock::DepSpec>)> {
     let mut pins = BTreeMap::new();
     for component in raw {
         if let Some(version) = &component.version {
@@ -2891,14 +2959,13 @@ fn pins_from_cli(
             );
         }
     }
-    for spec in deps {
-        let (name, value) = spec
-            .find(['=', ':'])
-            .map(|i| (&spec[..i], &spec[i + 1..]))
-            .ok_or_else(|| anyhow!("--dep {spec} 写法不合法，应为 NAME=LINE"))?;
-        let value = value.strip_prefix("version:").unwrap_or(value);
-        if name.is_empty() || value.is_empty() {
-            bail!("--dep {spec} 写法不合法，应为 NAME=LINE");
+    let dep_specs = lock::parse_dep_specs(deps)?;
+    for spec in &dep_specs {
+        let name = spec.name.as_str();
+        // 只有来源的 spec 可能指向没有 dep recipe 的槽（例如 GreatSQL 的 lz4），
+        // 槽是否被消费边引用留到 recipe 加载后按 sources 校验。
+        if !spec.needs_pin() && spec.features.is_empty() {
+            continue;
         }
         if let Some(meta) = metas
             .iter()
@@ -2907,21 +2974,26 @@ fn pins_from_cli(
             if meta.is_provider() {
                 bail!(
                     "「{name}」是 provider 包，不能直接选择；\
-                     请用 --dep {}={name}@<线> 通过依赖槽选择",
+                     请用 --dep {}=provider:{name},version:<线> 通过依赖槽选择",
                     meta.provider_slot().unwrap_or("依赖名")
                 );
             }
         } else if !bind::slot_exists(metas, name) {
             bail!("--dep {name} 不是依赖库");
         }
-        let pin = lock::cli_pin(catalog, metas, name, value)?;
+        // feature 名字在 recipe 加载后由 Selection::apply_dep_specs 按真实
+        // contract 校验（dep 的 TARGET 是函数，元数据里没有 features）。
+        if !spec.needs_pin() {
+            continue;
+        }
+        let pin = lock::pin(catalog, metas, spec)?;
         bind::resolve_choice(catalog, metas, name, &pin.choice)
-            .map_err(|err| anyhow::anyhow!("--dep {name}={value} 不合法：{err}"))?;
+            .map_err(|err| anyhow::anyhow!("--dep {name}={} 不合法：{err}", spec.render_value()))?;
         if pins.insert(name.to_owned(), pin).is_some() {
             bail!("--dep 里重复指定了 {name}");
         }
     }
-    Ok(pins)
+    Ok((pins, dep_specs))
 }
 
 /// 写回 state.bindings 时只存版本线；精确补丁属于一次解析结果，不进 bindings。
@@ -3298,6 +3370,45 @@ fn scheme_names(
     names
 }
 
+/// 依赖来源的生效值：CLI > State > Bundle > managed。
+fn effective_dep_sources(
+    bundle: &Bundle,
+    project: &ProjectState,
+    specs: &[lock::DepSpec],
+) -> BTreeMap<String, recipe::DepSource> {
+    let mut out: BTreeMap<String, recipe::DepSource> = BTreeMap::new();
+    for (slot, source) in &bundle.dep_sources {
+        if let Some(source) = recipe::DepSource::parse(source) {
+            out.insert(slot.clone(), source);
+        }
+    }
+    for (slot, dep) in &project.deps {
+        if let Some(source) = recipe::DepSource::parse(&dep.source) {
+            out.insert(slot.clone(), source);
+        }
+    }
+    for spec in specs {
+        if let Some(source) = spec.source.as_deref().and_then(recipe::DepSource::parse) {
+            out.insert(spec.name.clone(), source);
+        }
+    }
+    out
+}
+
+fn dep_sources_json(sources: &BTreeMap<String, recipe::DepSource>) -> serde_json::Value {
+    serde_json::Value::Object(
+        sources
+            .iter()
+            .map(|(slot, source)| {
+                (
+                    slot.clone(),
+                    serde_json::Value::String(source.as_str().to_owned()),
+                )
+            })
+            .collect(),
+    )
+}
+
 fn reg_features(
     reg: &Registry,
     sel: &Selection,
@@ -3574,7 +3685,9 @@ mod tests {
 
     #[test]
     fn component_version_only_applies_to_versioned_components() {
-        let pins = pins_from_cli(&catalog(), &[raw("swoole", "6.0")], &[], &metas()).unwrap();
+        let pins = pins_from_cli(&catalog(), &[raw("swoole", "6.0")], &[], &metas())
+            .unwrap()
+            .0;
         assert_eq!(pins["swoole"].choice, bind::SlotChoice::bare("6.0"));
 
         let err = pins_from_cli(&catalog(), &[raw("openssl", "4.0")], &[], &metas())
@@ -3591,7 +3704,9 @@ mod tests {
 
     #[test]
     fn dep_pin_only_accepts_dependency_recipes() {
-        let pins = pins_from_cli(&catalog(), &[], &["openssl=4.0".to_owned()], &metas()).unwrap();
+        let pins = pins_from_cli(&catalog(), &[], &["openssl=4.0".to_owned()], &metas())
+            .unwrap()
+            .0;
         assert_eq!(pins["openssl"].choice, bind::SlotChoice::bare("4.0"));
 
         let err = pins_from_cli(&catalog(), &[], &["swoole=6.0".to_owned()], &metas())
@@ -3699,7 +3814,7 @@ mod tests {
         );
         assert_eq!(
             line,
-            "phprt install php@8.5 'curl=mode:static,dep:libcurl[ssl],gd=mode:static,feature:[jpeg],swoole=mode:shared,version:6.2,zip=mode:shared,dep:libzip[encryption]' --dep openssl=3.5"
+            "phprt install php@8.5 'curl=mode:static,dep:libcurl[ssl];gd=mode:static,feature:[jpeg];swoole=mode:shared,version:6.2;zip=mode:shared,dep:libzip[encryption]' --dep openssl=3.5"
         );
     }
 
@@ -3740,6 +3855,7 @@ mod tests {
                 version: "3.5.9".to_owned(),
                 features: Vec::new(),
                 variants: Vec::new(),
+                ..crate::state::DepState::default()
             },
         );
 
@@ -3907,6 +4023,7 @@ mod tests {
                 version: "2.3.2".to_owned(),
                 features: Vec::new(),
                 variants: Vec::new(),
+                ..crate::state::DepState::default()
             },
         );
         project.components.insert(

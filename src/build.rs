@@ -167,6 +167,39 @@ pub fn variant_requests(
             );
         }
     }
+    // 显式 `--dep name=variant:...` 覆盖自动推导；recipe 没声明这种变体时
+    // 直接报错，不静默换成它能编的另一种。
+    for (name, intent) in &sel.dep_intents {
+        let Some(text) = &intent.variant else {
+            continue;
+        };
+        let Some(variant) = Variant::parse(text) else {
+            continue;
+        };
+        let Some(target) = order
+            .iter()
+            .find(|target| target.kind == Kind::Dep && &target.name == name)
+        else {
+            // 不在本次闭包里的依赖不参与构建，和版本 pin 一样忽略。
+            continue;
+        };
+        let available = variant::declared(target);
+        if available.is_empty() {
+            bail!("dep:{name} 不区分变体，不能指定 variant:{variant}");
+        }
+        if !available.contains(&variant) {
+            let declared: Vec<&str> = available.iter().map(|item| item.as_str()).collect();
+            bail!(
+                "--dep {name} 指定了 variant:{variant}，\
+                 但 dep:{name} 只声明 {}",
+                declared.join(" / ")
+            );
+        }
+        out.insert(
+            name.clone(),
+            BTreeMap::from([(Some(variant), "显式 --dep variant:".to_owned())]),
+        );
+    }
     for target in order.iter().filter(|t| t.kind == Kind::Dep) {
         let Some(items) = out.get_mut(&target.name) else {
             bail!("依赖 {} 不属于任何 link unit", target.name);
@@ -200,7 +233,7 @@ pub fn variant_requests(
         let Some(items) = out.get(&rule.dep) else {
             continue;
         };
-        let Some(unit) = items.get(&Some(rule.linkage)) else {
+        let Some(unit) = items.get(&Some(rule.variant)) else {
             continue;
         };
         bail!("{}", conflict_message(reg, rule, unit)?);
@@ -213,7 +246,7 @@ fn conflict_message(reg: &Registry, rule: &variant::Rule, unit: &str) -> Result<
     let target = reg
         .get(&format!("dep:{}", rule.dep))
         .ok_or_else(|| anyhow::anyhow!("依赖 {} 不在 registry 里", rule.dep))?;
-    let allowed = variant::allowed_variants(target, &[rule.linkage]);
+    let allowed = variant::allowed_variants(target, &[rule.variant]);
     let allowed: Vec<String> = allowed
         .iter()
         .map(|item| item.as_str().to_owned())
@@ -231,7 +264,7 @@ fn conflict_message(reg: &Registry, rule: &variant::Rule, unit: &str) -> Result<
         format!("改用 {}，或去掉 --static", others.join(" / "))
     };
     let head = if allowed.is_empty() {
-        format!("dep:{} 不能再以 {} 构建", rule.dep, rule.linkage)
+        format!("dep:{} 不能再以 {} 构建", rule.dep, rule.variant)
     } else {
         format!("dep:{} 只支持 {} 变体", rule.dep, allowed.join(" / "))
     };
@@ -242,7 +275,7 @@ fn conflict_message(reg: &Registry, rule: &variant::Rule, unit: &str) -> Result<
         variant::unit_label(&rule.unit),
         rule.by,
         rule.mode,
-        rule.linkage
+        rule.variant
     );
     if rule.reason.is_empty() {
         message.push_str(&format!("\n  规则：{}（{}）", rule.recipe, rule.id));
@@ -2029,6 +2062,10 @@ fn walk_dep(
     name: &str,
     out: &mut BTreeSet<String>,
 ) {
+    // bundled / system 由产品源码或宿主提供，不进构建闭包。
+    if reg.dep_source(name) != crate::recipe::DepSource::Managed {
+        return;
+    }
     if !out.insert(name.to_owned()) {
         return;
     }
@@ -3581,7 +3618,10 @@ mod tests {
             name: name.into(),
             version: "1".into(),
             url: format!("https://example.com/{name}.tar.gz"),
-            needs: needs.iter().map(|s| s.to_string()).collect(),
+            needs: needs
+                .iter()
+                .map(|s| crate::recipe::Need::from(*s))
+                .collect(),
             build: autoconf_flow(&["--prefix={prefix}"]),
             ..blank()
         }
@@ -3612,7 +3652,10 @@ mod tests {
             source: "bundled".into(),
             modes: vec!["static".into(), "shared".into()],
             default_mode: "static".into(),
-            needs: needs.iter().map(|s| s.to_string()).collect(),
+            needs: needs
+                .iter()
+                .map(|s| crate::recipe::Need::from(*s))
+                .collect(),
             tools: tools
                 .iter()
                 .map(|s| crate::recipe::ToolSpec {
@@ -3640,7 +3683,10 @@ mod tests {
             default_mode: "shared".into(),
             version: "1.0".into(),
             url: format!("https://pecl.php.net/get/{name}-1.0.tgz"),
-            needs: needs.iter().map(|s| s.to_string()).collect(),
+            needs: needs
+                .iter()
+                .map(|s| crate::recipe::Need::from(*s))
+                .collect(),
             tools: tools
                 .iter()
                 .map(|s| crate::recipe::ToolSpec {
@@ -5233,6 +5279,58 @@ mod tests {
         .unwrap();
         assert!(requests["static-only"].contains_key(&Some(Variant::Static)));
         assert!(!requests["static-only"].contains_key(&Some(Variant::Shared)));
+    }
+
+    #[test]
+    fn explicit_variant_overrides_automatic_requests() {
+        let mut prod = product(&[]);
+        prod.needs = vec!["openssl".into()];
+        let reg = Registry::from_targets(vec![dep("openssl", &[]), prod]).unwrap();
+        let order: Vec<&Target> = ["dep:openssl", "product:php@8.5.12"]
+            .iter()
+            .map(|id| reg.get(id).unwrap())
+            .collect();
+        let mut sel = Selection::default();
+        sel.dep_intents.insert(
+            "openssl".into(),
+            crate::recipe::DepIntent {
+                variant: Some("static".into()),
+                ..Default::default()
+            },
+        );
+        let requests =
+            variant_requests(&reg, &sel, &BTreeMap::new(), &order, Variant::Shared).unwrap();
+        assert_eq!(
+            requests["openssl"].keys().copied().collect::<Vec<_>>(),
+            vec![Some(Variant::Static)]
+        );
+    }
+
+    #[test]
+    fn explicit_variant_must_be_declared_by_the_dep() {
+        let mut static_only = dep("static-only", &[]);
+        if let Some(crate::flow::BuildFlow::Autoconf(flow)) = &mut static_only.build {
+            flow.shared = None;
+        }
+        let mut prod = product(&[]);
+        prod.needs = vec!["static-only".into()];
+        let reg = Registry::from_targets(vec![static_only, prod]).unwrap();
+        let order: Vec<&Target> = ["dep:static-only", "product:php@8.5.12"]
+            .iter()
+            .map(|id| reg.get(id).unwrap())
+            .collect();
+        let mut sel = Selection::default();
+        sel.dep_intents.insert(
+            "static-only".into(),
+            crate::recipe::DepIntent {
+                variant: Some("shared".into()),
+                ..Default::default()
+            },
+        );
+        let err = variant_requests(&reg, &sel, &BTreeMap::new(), &order, Variant::Shared)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("只声明 static"), "{err}");
     }
 
     #[test]

@@ -63,7 +63,8 @@ recipes/bundles/<产品>/<系列>.toml      默认方案
    再改坏源码。
 7. **不新增没要求的参数和行为。** 只实现明确说出的用法；能由领域常识或现有契约推出的
    默认值，直接定下来并写进契约。
-8. **dep recipe 不写产品关系。** 产品与库版本的对应写在消费组件或产品 recipe。
+8. **dep recipe 不写产品关系，也不写来源能力。** 产品与库版本的对应、能否用
+   bundled / system，都写在消费组件或产品 recipe 的 `need()` 里。
 9. **Dep / Tool / Product 必须声明 `build`。** 用 `autoconf(...)` / `cmake(...)` /
    `script(...)`；不再写旧的 `configure` / `make` 字段。预编译 Tool 和宿主专用 Tool
    （catalog 没有同名条目）例外；Component 不允许 `build`。
@@ -75,6 +76,7 @@ recipes/bundles/<产品>/<系列>.toml      默认方案
 | 产品、SAPI、线程模型、模块等 domain | `products/<产品>/<系列>.star` 的 `product(domain = {...})`；默认值在 bundle `[段名] default` |
 | 组件自己的版本线、依赖约束、feature | `components/<产品>/<名字>.star` 的 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES` / `feature(...)` |
 | 依赖库构建参数 | `dep/<名字>.star` 的 `dep(...)` / `target(ctx)` |
+| 依赖来源能力、每个来源的 configure | 消费产品 / 组件 recipe 的 `need(...)`；默认来源在 bundle `[dep_sources]` |
 | 默认组件、默认依赖线、组件 preset | `bundles/<产品>/<系列>.toml` 的 `[default_components]`、`[deps]`、`[component_presets]` |
 | 产品共享 profile、工具、安装后动作、入口模板 | `products/<产品>/_profile.star` 的 `PROFILE` 与 `post_install` |
 | 补丁、源码地址 | 只改 `recipes/catalog.toml` |

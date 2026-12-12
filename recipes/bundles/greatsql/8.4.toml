@@ -5,3 +5,20 @@ product = "greatsql"
 openssl = "3.5"
 libaio = "0.3"
 ncurses = "6.5"
+icu = "73.2"
+libcurl = "8.23"
+
+# 依赖来源默认值：只有这里写默认，recipe 不写。
+# bundled = 源码包自带；managed = phprt 构建；system = 宿主提供。
+# 多来源的槽必须在这里给默认，否则 plan 会报错而不是猜。
+[dep_sources]
+openssl = "managed"
+zlib = "managed"
+zstd = "managed"
+icu = "managed"
+libcurl = "managed"
+lz4 = "bundled"
+protobuf = "bundled"
+rapidjson = "bundled"
+editline = "bundled"
+tirpc = "bundled"

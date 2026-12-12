@@ -280,7 +280,7 @@ default_answer = "y"
 | 参数 | 说明 |
 | --- | --- |
 | `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
-| `--dep <SLOT=[PACKAGE@]LINE>` | 绑定依赖槽的版本线；可写成 `包@线`；可重复 |
+| `--dep <SPEC>` | 依赖槽的选择：`槽=版本线` / `槽=包@版本线` 简写，或 `槽=version:线,provider:包,source:来源,variant:形态,feature:[开关]`；可重复，也可用 `;` 写多条 |
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
 | `--static` | 静态构建意图（PHP / nginx）：能 fold 的组件选 `static` 编入产品本体；主 unit 的依赖建 static 变体；本次 CLI 显式写了 mode（`shared` / `dynamic`）的组件除外；违反组件声明的 `constraints`（`conflicts()`）时直接报错；不触发 embed SAPI |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`、`cli,embed-static`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
@@ -397,30 +397,31 @@ phprt install nginx@1.30 --component ngx-brotli
 ```
 
 ```text
-spec := 名字
-      | 名字=mode:挂载方式
-      | 名字=dep:依赖
-      | 名字=dep:依赖[feature,...]
-      | 名字=feature:[名字,...]
-      | 名字=version:线
-      | 上述选项的任意组合，用逗号分隔
+spec := 名字 [= 属性:值 [, 属性:值 ...]]
+
+属性 := mode:挂载方式
+      | dep:依赖[feature,...]
+      | feature:[名字,...]
+      | version:线
 ```
 
 解析规则：
 
-1. 一次只写一个组件；多个组件分多条命令。`a,b` 会报“一次只能指定一个组件”。
-2. 按逗号切分，但 `[...]` 里的逗号不切；`mode:` / `dep:` / `feature:` / `version:` 开头的片段并入前一个组件。
-3. 名字后面的 `=` 和 `:` 等价：`curl=mode:shared` 和 `curl:mode:shared`。
-4. `mode:` 的取值由产品 profile 定义：PHP 是 `static` / `shared`，nginx 是 `static` / `dynamic`。不写时用组件的 `default_mode`；组件没写这个字段才按 source 取默认值（PHP：bundled→static、external→shared；nginx：bundled→static、external→dynamic）。
-5. `dep:依赖` 打开这个依赖的集成：按 recipe 的 `dep_configure` 给组件加参数，不向依赖传 feature。
-6. `dep:依赖[a,b]` 在打开集成的同时把 `a`、`b` 转给该依赖；feature 之间也可以用 `+`。
-7. `dep:依赖[-a]` 显式关闭依赖 feature `a`，包括 bundle 里的默认值（例如关掉 x86_64 默认开的 libjpeg-turbo `simd`）。关闭项会写进 state，后续命令继续生效；再写 `dep:依赖[a]` 会重新打开。同一个方括号里同时开和关 `a` 直接报错。
-8. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库（如 `swoole=feature:[cares]` 会编 `c-ares`）。必须带方括号；关闭全部 feature 写 `feature:[]`。
-9. `feature:` 可以出现多次，取并集；跨列表重复的 feature 会去重。
-10. 条件 feature（如 openssl 的 `argon2`）在产品系列、依赖线或原生平台不满足时直接报错，并说明缺哪一条；错误文本会带上 Recipe 文件、`requires` 字段和当前平台事实。
-11. 不写 `feature:` 时，首次选中的组件使用 bundle 的 `[component_presets]`；写了就覆盖 preset。
-12. `version:线` 指定组件自己的版本线；依赖库用 `--dep`。
-13. 同一个组件只能出现一次；同一个依赖、同一个 version 只能出现一次。
+1. `--component` 和 `install` 的位置方案列表都可以写多个组件：用 `;` 分隔，也可以重复传 `--component`，两种写法等价。`[...]` 里的分号不参与切分。
+2. `add` 一次只加一个组件；多个组件请分多条命令。`add 'a;b'` 会报“一次只能指定一个组件”。
+3. `--dep` 同理：`--dep 'a=...;b=...'` 里的 `;` 分隔多个依赖，和重复传 `--dep` 等价。
+4. 旧的逗号方案列表继续可读，`mode:` / `dep:` / `feature:` / `version:` 开头的片段并入前一个组件。
+5. 名字后面的 `=` 和 `:` 等价：`curl=mode:shared` 和 `curl:mode:shared`。
+6. `mode:` 的取值由产品 profile 定义：PHP 是 `static` / `shared`，nginx 是 `static` / `dynamic`。不写时用组件的 `default_mode`；组件没写这个字段才按 source 取默认值（PHP：bundled→static、external→shared；nginx：bundled→static、external→dynamic）。
+7. `dep:依赖` 打开这个依赖的集成：按 recipe 的 `dep_configure` 给组件加参数，不向依赖传 feature。
+8. `dep:依赖[a,b]` 在打开集成的同时把 `a`、`b` 转给该依赖；feature 之间也可以用 `+`。
+9. `dep:依赖[-a]` 显式关闭依赖 feature `a`，包括 bundle 里的默认值（例如关掉 x86_64 默认开的 libjpeg-turbo `simd`）。关闭项会写进 state，后续命令继续生效；再写 `dep:依赖[a]` 会重新打开。同一个方括号里同时开和关 `a` 直接报错。
+10. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库（如 `swoole=feature:[cares]` 会编 `c-ares`）。必须带方括号；关闭全部 feature 写 `feature:[]`。
+11. `feature:` 在一次 spec 里只能出现一次，多个 feature 写在同一个方括号里；重复写同一个属性会报错。
+12. 条件 feature（如 openssl 的 `argon2`）在产品系列、依赖线或原生平台不满足时直接报错，并说明缺哪一条；错误文本会带上 Recipe 文件、`requires` 字段和当前平台事实。
+13. 不写 `feature:` 时，首次选中的组件使用 bundle 的 `[component_presets]`；写了就覆盖 preset。
+14. `version:线` 指定组件自己的版本线；依赖库用 `--dep`。
+15. 同一个组件只能出现一次；同一个依赖、同一个 version 只能出现一次；`dep:` 按依赖名区分，同名的两条也报错。
 
 示例：
 
@@ -444,6 +445,52 @@ phprt install nginx@1.29
 
 # Brotli 压缩（ngx_http_brotli_filter_module / ngx_http_brotli_static_module）
 phprt install nginx@1.30 --component ngx-brotli
+```
+
+### 3.3.1 依赖 spec（`--dep`）
+
+`--dep` 选择依赖槽。版本线和旧写法等价：
+
+```bash
+phprt install php@8.5 --dep openssl=4.0
+phprt install php@8.5 --dep 'openssl=version:4.0'
+phprt install php@8.5 --dep 'zlib=zlib-ng-compat@2.3'
+phprt install php@8.5 --dep 'zlib=provider:zlib-ng-compat,version:2.3'
+```
+
+一次写多条用 `;`（等价于重复 `--dep`）：
+
+```bash
+phprt install php@8.5 --dep 'openssl=version:4.0;zlib=provider:zlib-ng-compat,version:2.3'
+```
+
+属性表：
+
+| 属性 | 值 | 含义 |
+| --- | --- | --- |
+| `version` | 版本线或补丁 | 依赖槽的版本线；也可以写精确补丁 |
+| `provider` | 包名 | 实际提供该依赖槽的包，如 `zlib-ng-compat`；必须和 `version:` 一起用 |
+| `source` | `managed` / `bundled` / `system` | 谁来提供这个库 |
+| `variant` | `shared` / `static` | 依赖构建成静态库还是动态库 |
+| `feature` | `[开关,...]` | 依赖自己的 feature；`-名字` 表示显式关闭 |
+
+- `source` 有 `managed` / `bundled` / `system` 三种。只有产品 / 组件在 recipe 的 `need()` 里为该槽声明了来源，才可以选 `source:`；没有声明的槽只能是 managed，写了会报错（例如 `component:intl 的 icu 没有声明来源`）。
+- 默认链是 CLI > state > bundle 的 `[dep_sources]`。消费边只允许一个来源且 bundle 没写默认时直接用；允许多个来源却没人选时直接报错，不猜。
+- `managed`：phprt 独立构建，进共享 opt，可复用。`bundled`：产品源码自带。`system`：宿主提供。后两者都等价于没有这个依赖：不选线、不下载 / 解压 / 构建、不生成节点，只把消费边给的那条 configure 参数交给上游。
+- 版本线只对 `managed` 有意义。来源是 bundled / system 时写 `--dep 名字=<线>` 会报错；要 phprt 构建请写 `--dep '名字=source:managed,version:<线>'`。
+- `variant` 和组件的 `mode` 不是一回事：`mode` 说组件怎么挂，`variant` 说依赖产哪种库。显式 `variant:` 覆盖按 link unit 自动推导的结果；recipe 没声明这种变体时报错。
+- `feature` 和组件的 `dep:依赖[...]` 汇到同一张依赖 feature 表；显式 `-名字` 覆盖 bundle 默认和其他组件转授。名字必须是依赖契约里存在的 feature。
+
+```bash
+# 关掉 gd 的 jpeg 依赖默认 SIMD（不经过 gd 的 dep: 转授）
+phprt install php@8.6 --component gd --dep 'jpeg=feature:[-simd]'
+
+# 让动态 curl 扩展链接静态 libcurl
+phprt install php@8.5 --component curl=mode:shared --dep 'libcurl=variant:static'
+
+# GreatSQL 的 ICU 改用 phprt 构建或宿主提供
+phprt install greatsql@8.4 --dep 'icu=source:managed'
+phprt install greatsql@8.4 --dep 'icu=source:system'
 ```
 
 <a id="build-targets"></a>
@@ -474,6 +521,7 @@ phprt plan php@8.5 --sapi="fpm"
 - 8.5 起 PHP 的 opcache 强制静态编入：`remove opcache` 或 `--disable-default-component opcache` 只改方案 / state，`php -m` 仍然有 `Zend OPcache`；7.4~8.4 的 opcache 是 shared，可以真正移除。
 - 名字可以逗号分隔，逗号后的空格可写可不写：`openssl,curl`、`openssl, curl` 等价；连续逗号（`openssl,,curl`）、重复名字、不在默认集里的名字都直接报错。
 - 和 `--component` 同名同时出现 → 报错。
+- `scheme` 导出的组件之间用 `;` 分隔，旧的逗号列表仍可读；依赖的显式 `source` / `provider` / `variant` / `feature` 用属性形式导出，只有版本线时保留 `--dep 槽=线` 简写。
 - `install` / `update` 默认把方案写进状态；`--downloads` 不写。
 - `plan` / `graph` 只做本次预览，不写状态。
 - `add` 持久化添加并立即编译；`remove` 持久化移除并删产物。

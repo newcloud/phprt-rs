@@ -156,7 +156,7 @@ pub struct Rule {
     /// 方向：目前只有 `parent`。
     pub unit: String,
     /// 不允许的链接方式。
-    pub linkage: Variant,
+    pub variant: Variant,
     /// 声明这条约束的组件名。
     pub by: String,
     /// 声明生效的挂载方式。
@@ -191,14 +191,14 @@ pub fn active_conflicts(sel: &Selection, order: &[&Target]) -> Vec<Rule> {
             if rule.when.mode != mode {
                 continue;
             }
-            let Some(linkage) = Variant::parse(&rule.fact.linkage) else {
+            let Some(variant) = Variant::parse(&rule.fact.variant) else {
                 continue;
             };
             out.push(Rule {
                 id: rule.id.clone(),
                 dep: rule.fact.dep.clone(),
                 unit: rule.fact.unit.clone(),
-                linkage,
+                variant,
                 by: target.name.clone(),
                 mode: mode.clone(),
                 reason: rule.reason.clone(),

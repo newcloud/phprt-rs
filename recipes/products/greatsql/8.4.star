@@ -15,6 +15,8 @@ LINES = {
         "openssl": ["3.5"],
         "libaio": ["0.3"],
         "ncurses": ["6.5"],
+        # managed ICU 的允许线；bundled / system 时不参与选线。
+        "icu": ["73.2"],
     },
 }
 
@@ -23,12 +25,111 @@ TOOLCHAIN = toolchain(
     gxx = [toolchain_range(min = "11")],
 )
 
-TARGET = product(
-    name = "greatsql",
-    toolchain = TOOLCHAIN,
-    series = "8.4",
-    needs = ["openssl", "libaio", "ncurses"],
-    build = cmake(
+def target(ctx):
+    return product(
+        name = "greatsql",
+        toolchain = TOOLCHAIN,
+        series = "8.4",
+        # 依赖来源能力写在消费边：sources 是能接受的来源，configure 是每种来源
+        # 追加给 CMake 的参数。默认来源在 bundle 的 [dep_sources]，这里不写默认。
+        needs = [
+            need(
+                "openssl",
+                sources = ["managed", "system"],
+                configure = {
+                    "managed": ["-DWITH_SSL={dep:openssl}"],
+                    "system": ["-DWITH_SSL=system"],
+                },
+            ),
+            # libaio / ncurses 的参数编在 CMAKE_C_FLAGS / LINKER_FLAGS 里，
+            # 继续按 managed-only 的裸声明处理。
+            "libaio",
+            "ncurses",
+            need(
+                "zlib",
+                sources = ["bundled", "managed", "system"],
+                # MySQL 的 cmake/zlib.cmake 只认 bundled / system；phprt 构建的
+                # 依赖按 system 交给 FindZLIB，用 ZLIB_ROOT 指向 phprt 前缀。
+                configure = {
+                    "bundled": ["-DWITH_ZLIB=bundled"],
+                    "managed": ["-DWITH_ZLIB=system", "-DZLIB_ROOT={dep:zlib}"],
+                    "system": ["-DWITH_ZLIB=system"],
+                },
+            ),
+            need(
+                "zstd",
+                sources = ["bundled", "managed", "system"],
+                # cmake/zstd.cmake 同样只认 bundled / system；用 CMAKE_PREFIX_PATH
+                # 让 FIND_PATH / FIND_LIBRARY 在 phprt 前缀里找 zstd.h / libzstd。
+                configure = {
+                    "bundled": ["-DWITH_ZSTD=bundled"],
+                    "managed": [
+                        "-DWITH_ZSTD=system",
+                        "-DCMAKE_PREFIX_PATH={dep:zstd}",
+                    ],
+                    "system": ["-DWITH_ZSTD=system"],
+                },
+            ),
+            need(
+                "icu",
+                sources = ["bundled", "managed", "system"],
+                configure = {
+                    "bundled": ["-DWITH_ICU=bundled"],
+                    "managed": ["-DWITH_ICU={dep:icu}"],
+                    "system": ["-DWITH_ICU=system"],
+                },
+            ),
+            need(
+                "libcurl",
+                sources = ["bundled", "managed", "system"],
+                configure = {
+                    "bundled": ["-DWITH_CURL=bundled"],
+                    "managed": ["-DWITH_CURL={dep:libcurl}"],
+                    "system": ["-DWITH_CURL=system"],
+                },
+            ),
+            need(
+                "lz4",
+                sources = ["bundled", "system"],
+                configure = {
+                    "bundled": ["-DWITH_LZ4=bundled"],
+                    "system": ["-DWITH_LZ4=system"],
+                },
+            ),
+            need(
+                "protobuf",
+                sources = ["bundled", "system"],
+                configure = {
+                    "bundled": ["-DWITH_PROTOBUF=bundled"],
+                    "system": ["-DWITH_PROTOBUF=system"],
+                },
+            ),
+            need(
+                "rapidjson",
+                sources = ["bundled", "system"],
+                configure = {
+                    "bundled": ["-DWITH_RAPIDJSON=bundled"],
+                    "system": ["-DWITH_RAPIDJSON=system"],
+                },
+            ),
+            need(
+                "editline",
+                sources = ["bundled", "system"],
+                configure = {
+                    "bundled": ["-DWITH_EDITLINE=bundled"],
+                    "system": ["-DWITH_EDITLINE=system"],
+                },
+            ),
+            need(
+                "tirpc",
+                sources = ["bundled", "system"],
+                configure = {
+                    "bundled": ["-DWITH_TIRPC=bundled"],
+                    "system": ["-DWITH_TIRPC=system"],
+                },
+            ),
+        ],
+        build = cmake(
         configure = [
             "-DBUILD_CONFIG=mysql_release",
             "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
@@ -36,19 +137,9 @@ TARGET = product(
             # CMake 4 会直接拒绝；把它拉回 3.5 策略继续配置。
             "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
             "-DINSTALL_LAYOUT=STANDALONE",
-            "-DWITH_SSL={dep:openssl}",
             "-DCURSES_INCLUDE_PATH={dep:ncurses}/include/ncurses",
             "-DCURSES_LIBRARY={dep:ncurses}/lib/libncurses.so",
             "-DCURSES_NCURSES_LIBRARY={dep:ncurses}/lib/libncurses.so",
-            "-DWITH_ZLIB=bundled",
-            "-DWITH_LZ4=bundled",
-            "-DWITH_ZSTD=bundled",
-            "-DWITH_ICU=bundled",
-            "-DWITH_PROTOBUF=bundled",
-            "-DWITH_RAPIDJSON=bundled",
-            "-DWITH_TIRPC=bundled",
-            "-DWITH_EDITLINE=bundled",
-            "-DWITH_CURL=bundled",
             "-DWITH_FIDO=none",
             "-DWITH_UNIT_TESTS=OFF",
             "-DWITH_ROUTER=OFF",
@@ -90,7 +181,10 @@ TARGET = product(
             "-DCMAKE_MODULE_LINKER_FLAGS=-L{dep:libaio}/lib -Wl,-rpath,{dep:libaio}/lib",
         ],
     ),
-    artifacts = ["bin/mysqld"],
-    profile = PROFILE,
-    desc = "GreatSQL 8.4 数据库服务端和客户端（MySQL 8.4 LTS 分支）",
-)
+        artifacts = ["bin/mysqld"],
+        profile = PROFILE,
+        desc = "GreatSQL 8.4 数据库服务端和客户端（MySQL 8.4 LTS 分支）",
+    )
+
+
+TARGET = target

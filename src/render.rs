@@ -58,7 +58,7 @@ pub struct Constraint {
     /// 方向：目前只有 `parent`。
     pub unit: String,
     /// 不允许的链接方式。
-    pub linkage: String,
+    pub variant: String,
     /// 允许的变体（dep 声明的变体去掉被禁止的）；目前一般只剩 `shared`。
     pub only: Vec<String>,
     /// 声明方组件。
@@ -257,8 +257,8 @@ pub fn build(
                 id: rule.id,
                 dep: rule.dep,
                 unit: rule.unit,
-                linkage: rule.linkage.as_str().to_owned(),
-                only: crate::variant::allowed_variants(target, &[rule.linkage])
+                variant: rule.variant.as_str().to_owned(),
+                only: crate::variant::allowed_variants(target, &[rule.variant])
                     .iter()
                     .map(|item| item.as_str().to_owned())
                     .collect(),
@@ -399,7 +399,13 @@ pub fn build(
         };
         let mut make = Vec::new();
 
-        let mut needs: Vec<String> = t.needs.iter().map(|n| format!("dep:{n}")).collect();
+        // 非 managed 的槽不生成节点，也不列在 needs 里（等价于没有这个依赖）。
+        let mut needs: Vec<String> = t
+            .needs
+            .iter()
+            .filter(|need| reg.dep_source(need.name()) == crate::recipe::DepSource::Managed)
+            .map(|n| format!("dep:{n}"))
+            .collect();
         if t.kind == Kind::Component {
             for need in sel.feature_needs(t) {
                 let id = format!("dep:{need}");

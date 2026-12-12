@@ -69,7 +69,7 @@ constraints = [
     conflicts(
         id = "pcre2-dynamic-module",
         when = {"mode": "dynamic"},
-        fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"},
+        fact = {"unit": "parent", "dep": "pcre2", "variant": "static"},
         reason = "…",
     ),
 ]

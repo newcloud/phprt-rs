@@ -31,7 +31,7 @@ def target(ctx):
             conflicts(
                 id = "pcre2-dynamic-module",
                 when = {"mode": "dynamic"},
-                fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"},
+                fact = {"unit": "parent", "dep": "pcre2", "variant": "static"},
                 reason = "Nginx 使用 --static 时会将 PCRE2 静态链接到主程序，可能导致动态 lua_nginx_module 缺少所需符号。请移除 --static，或单独将 PCRE2 配置为 shared。",
             ),
         ],

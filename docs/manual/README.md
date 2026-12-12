@@ -53,6 +53,8 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | 加扩展 | `phprt add php@8.5 swoole` | [PHP.md](PHP.md) |
 | 本次方案临时加扩展 | `phprt install php@8.5 --component swoole` | [USER.md](USER.md) |
 | 本次换依赖线 | `phprt install php@8.5 --dep openssl=4.0` | [RECIPES.md](RECIPES.md) |
+| 开关依赖自己的 feature | `phprt install php@8.6 --component gd --dep 'jpeg=feature:[-simd]'` | [USER.md](USER.md) |
+| 换依赖来源 | `phprt install greatsql@8.4 --dep 'icu=source:managed'` | [USER.md](USER.md) |
 | 换组件版本线 | `phprt install php@8.2 --component swoole=version:6.0` | [RECIPES.md](RECIPES.md) |
 | 升到该系列最新补丁 | `phprt update php@8.5` | [USER.md](USER.md) |
 | 改 recipes 默认值 | 编辑 `recipes/bundles/php/8.5.toml` 的 `[deps]` 或顶层组件线 | [RECIPES.md](RECIPES.md) |

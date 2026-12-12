@@ -63,8 +63,8 @@ component:openssl
 | | 组件 feature | 依赖 feature |
 | --- | --- | --- |
 | 归谁 | PHP 扩展自己 | 依赖库 |
-| 怎么开 | `--component 组件=feature:[名字]` | `--component 组件=dep:依赖[名字]` |
-| 怎么关 | `feature:[]` 或省略 | `--component 组件=dep:依赖[-名字]` |
+| 怎么开 | `--component 组件=feature:[名字]` | `--component 组件=dep:依赖[名字]` 或 `--dep '依赖=feature:[名字]'` |
+| 怎么关 | `feature:[]` 或省略 | `--component 组件=dep:依赖[-名字]` 或 `--dep '依赖=feature:[-名字]'` |
 | 声明位置 | component 的 `features` | dep 的 `features` |
 | 例子 | openssl 的 `argon2` | libcurl 的 `ssl` / `nghttp2` |
 
@@ -321,9 +321,10 @@ libjpeg-turbo = ["simd"]
 决定来源。全局默认不可用只 warning 并跳过；产品 / 系列默认和用户显式选择不可用都报错。
 默认 Feature 只在对应依赖真正进入最终依赖图时检查和应用，不会引入新依赖。
 
-`dep:依赖[-名字]` 是显式关闭，优先级高于所有默认值：它写进 state 的 `features`（保留
-`-` 前缀），构建前从集合里去掉，下游只看到真正的 feature 名。后来写
-`dep:依赖[名字]` 会去掉同一个关闭项；同一方括号里既开又关直接报错。
+`dep:依赖[-名字]` 和 `--dep '依赖=feature:[-名字]'` 是显式关闭，优先级高于所有默认值：
+它写进 state 的 `features`（保留 `-` 前缀），构建前从集合里去掉，下游只看到真正的
+feature 名。后来写 `dep:依赖[名字]` 或 `--dep '依赖=feature:[名字]'` 会去掉同一个关闭项；
+同一方括号里既开又关直接报错。
 
 四条判据，从强到弱：
 

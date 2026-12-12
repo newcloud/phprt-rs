@@ -11,6 +11,7 @@ use starlark::syntax::{AstModule, Dialect};
 use crate::bind::Bindings;
 use crate::catalog::Catalog;
 use crate::platform::{PlatformContext, PlatformDecl, Scope, platform_false};
+use crate::spec::{self, SpecValue};
 
 /// 三层目标：产品、组件、依赖库。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -39,6 +40,129 @@ impl Kind {
 pub enum Strategy {
     Fold,
     Standalone,
+}
+
+/// 依赖来源：谁来提供这个库。
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum DepSource {
+    /// phprt 独立构建，进共享 opt，可复用。
+    #[default]
+    Managed,
+    /// 产品源码自带，不生成独立构建任务。
+    Bundled,
+    /// 宿主提供，不构建。
+    System,
+}
+
+impl DepSource {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "managed" => Some(DepSource::Managed),
+            "bundled" => Some(DepSource::Bundled),
+            "system" => Some(DepSource::System),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DepSource::Managed => "managed",
+            DepSource::Bundled => "bundled",
+            DepSource::System => "system",
+        }
+    }
+}
+
+impl std::fmt::Display for DepSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// 消费边：裸字符串是只有 managed 的旧写法。
+///
+/// `need(...)` 在消费方声明这个槽能接受的来源和每个来源对应的 configure 参数。
+/// dep recipe 不声明来源；来源能力属于使用它的产品 / 组件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Need {
+    Slot(String),
+    Spec(NeedSpec),
+}
+
+/// `need(名字, sources = [...], configure = {来源: [参数]})`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeedSpec {
+    pub name: String,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// 来源 -> 追加到消费方 configure 的参数。
+    #[serde(default)]
+    pub configure: BTreeMap<String, Vec<String>>,
+}
+
+impl Need {
+    pub fn name(&self) -> &str {
+        match self {
+            Need::Slot(name) => name,
+            Need::Spec(spec) => &spec.name,
+        }
+    }
+
+    pub fn spec(&self) -> Option<&NeedSpec> {
+        match self {
+            Need::Slot(_) => None,
+            Need::Spec(spec) => Some(spec),
+        }
+    }
+}
+
+impl From<String> for Need {
+    fn from(name: String) -> Self {
+        Need::Slot(name)
+    }
+}
+
+impl From<&str> for Need {
+    fn from(name: &str) -> Self {
+        Need::Slot(name.to_owned())
+    }
+}
+
+impl std::fmt::Display for Need {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl std::ops::Deref for Need {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.name()
+    }
+}
+
+impl PartialEq<str> for Need {
+    fn eq(&self, other: &str) -> bool {
+        self.name() == other
+    }
+}
+
+impl PartialEq<&str> for Need {
+    fn eq(&self, other: &&str) -> bool {
+        self.name() == *other
+    }
+}
+
+impl PartialEq<String> for Need {
+    fn eq(&self, other: &String) -> bool {
+        self.name() == other
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -513,6 +637,64 @@ fn validate_configure_options(
     Ok(())
 }
 
+/// 校验 `needs` 里的消费边声明。
+///
+/// 裸字符串保持旧的 managed-only 依赖语义；`need()` 必须写 `sources`，且每个来源
+/// 都要有对应的 configure 参数，不允许少写或写多。
+fn validate_needs(needs: &[Need], at: &str) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for need in needs {
+        let name = need.name();
+        if name.is_empty() {
+            bail!("{at}: needs 里有空名字");
+        }
+        if !seen.insert(name) {
+            bail!("{at}: needs 重复声明了 {name}");
+        }
+        let Some(spec) = need.spec() else {
+            continue;
+        };
+        if spec.sources.is_empty() {
+            bail!("{at}: need({name}) 必须声明 sources");
+        }
+        let mut sources = BTreeSet::new();
+        for source in &spec.sources {
+            if DepSource::parse(source).is_none() {
+                bail!(
+                    "{at}: need({name}) 的 sources 里 {source} 不合法，\
+                     只能是 managed / bundled / system"
+                );
+            }
+            if !sources.insert(source.as_str()) {
+                bail!("{at}: need({name}) 的 sources 重复声明了 {source}");
+            }
+        }
+        for (source, args) in &spec.configure {
+            if !sources.contains(source.as_str()) {
+                bail!("{at}: need({name}) 的 configure 里 {source} 不在 sources 里");
+            }
+            if args.is_empty() {
+                bail!("{at}: need({name}) 的 configure.{source} 不能为空");
+            }
+            if args.iter().any(|arg| arg.is_empty()) {
+                bail!("{at}: need({name}) 的 configure.{source} 里有空参数");
+            }
+            if source != "managed" && args.iter().any(|arg| arg.contains("{dep:")) {
+                bail!(
+                    "{at}: need({name}) 的 configure.{source} 不能包含 {{dep:...}}；\
+                     只有 managed 才有依赖前缀"
+                );
+            }
+        }
+        for source in &spec.sources {
+            if !spec.configure.contains_key(source) {
+                bail!("{at}: need({name}) 缺少 configure.{source}");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_tools(tools: &[ToolSpec], at: &str) -> Result<()> {
     for tool in tools {
         if tool.name.is_empty() {
@@ -845,7 +1027,7 @@ pub struct ConstraintFact {
     /// 依赖槽名。
     pub dep: String,
     /// 链接方式：`shared` / `static`。
-    pub linkage: String,
+    pub variant: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -860,7 +1042,7 @@ pub struct Target {
     #[serde(default)]
     pub sha256: String,
     #[serde(default)]
-    pub needs: Vec<String>,
+    pub needs: Vec<Need>,
     /// 构建期工具要求（dep / component / tool）；参与构建顺序和 PATH，不参与链接。
     #[serde(default)]
     pub tools: Vec<ToolSpec>,
@@ -929,7 +1111,7 @@ pub struct Target {
     /// 组件声明对父产品的链接约束；只有 component 可以写。
     ///
     /// `when` 成立（组件按该 mode 挂载）且 `fact` 成立（父产品主 unit 以
-    /// `fact.linkage` 构建 `fact.dep`）时报错，不改写请求、不自动换变体。
+    /// `fact.variant` 构建 `fact.dep`）时报错，不改写请求、不自动换变体。
     #[serde(default)]
     pub constraints: Vec<ConstraintDecl>,
     /// 依赖集成：依赖名 -> 选中该依赖时额外加给组件的 configure 参数。
@@ -1077,6 +1259,7 @@ impl Target {
         if self.prebuilt && self.kind != Kind::Tool {
             bail!("{at}: 只有 tool 能声明 prebuilt");
         }
+        validate_needs(&self.needs, &at.to_string())?;
         if let Some(policy) = &self.rebuild {
             if !matches!(policy.as_str(), "incremental" | "fresh") {
                 bail!(
@@ -1222,12 +1405,12 @@ impl Target {
                             rule.id
                         );
                     }
-                    if !matches!(rule.fact.linkage.as_str(), "shared" | "static") {
+                    if !matches!(rule.fact.variant.as_str(), "shared" | "static") {
                         bail!(
-                            "{at}: component:{} 的约束 {} 的 fact.linkage={} 不合法，只能是 shared 或 static",
+                            "{at}: component:{} 的约束 {} 的 fact.variant={} 不合法，只能是 shared 或 static",
                             self.name,
                             rule.id,
-                            rule.fact.linkage
+                            rule.fact.variant
                         );
                     }
                 }
@@ -1723,6 +1906,9 @@ pub struct RecipeMeta {
     pub features: BTreeMap<String, Vec<String>>,
     /// 组件 TARGET 的 `dep_configure` 键：这个组件可集成的依赖名。
     pub dep_configure: Vec<String>,
+    /// TARGET `needs` 里 `need()` 声明的来源集合：槽 -> 允许来源。
+    /// 裸字符串不在这里（它们是 managed-only 简写，不进入来源维度）。
+    pub need_sources: BTreeMap<String, Vec<String>>,
     /// 产品 TARGET 的 `domain` 段名；其他 recipe 为空。
     pub domain_sections: Vec<String>,
 }
@@ -1803,7 +1989,7 @@ pub fn feature_platform_decl(target: &Target, name: &str, expr: &str) -> Platfor
     )
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ComponentSpec {
     pub mode: Option<String>,
     /// 依赖名 -> 转给该依赖的 feature 列表；`-名字` 表示显式关闭。
@@ -1823,7 +2009,14 @@ pub struct RawComponent {
 }
 
 /// 只解析组件 spec 的名字和 `version:`，不依赖 recipe。
+///
+/// 一个参数值里可以写多个组件（`;` 分隔），和重复传参等价。
 pub fn preparse(specs: &[String]) -> Result<Vec<RawComponent>> {
+    preparse_with(specs, true)
+}
+
+/// 一次只允许一个组件；`add` 用这个。
+pub fn preparse_single(specs: &[String]) -> Result<Vec<RawComponent>> {
     preparse_with(specs, false)
 }
 
@@ -1836,197 +2029,257 @@ fn preparse_with(specs: &[String], multiple: bool) -> Result<Vec<RawComponent>> 
     let mut out: Vec<RawComponent> = Vec::new();
     let mut seen: BTreeMap<String, ()> = BTreeMap::new();
 
-    for spec in specs {
-        let mut current: Option<usize> = None;
-        for raw in split_top(spec, ',')? {
-            let part = raw.trim();
-            if part.is_empty() {
-                bail!("组件 spec {spec} 里有空的片段");
+    for text in specs {
+        let chunks = component_spec_chunks(text)?;
+        if !multiple && chunks.len() > 1 {
+            bail!(
+                "一次只能指定一个组件：{text} 里的 {} 是第二个组件名；\
+                 多个组件请分多条命令",
+                chunks[1]
+            );
+        }
+        for chunk in chunks {
+            let spec = spec::parse_spec(&chunk)?;
+            if seen.insert(spec.name.clone(), ()).is_some() {
+                bail!("组件 spec 里重复指定了组件 {}", spec.name);
             }
-            if part.starts_with("mode:")
-                || part.starts_with("dep:")
-                || part.starts_with("feature:")
-                || part.starts_with("version:")
-            {
-                let Some(idx) = current else {
-                    bail!("组件 spec {spec} 的第一个片段不能是 {part}");
-                };
-                if let Some(version) = part.strip_prefix("version:") {
-                    if version.is_empty() {
-                        bail!("组件 spec {spec} 的 version: 后面缺少版本线");
-                    }
-                    if out[idx].version.replace(version.to_owned()).is_some() {
-                        bail!("组件 spec 里重复指定了 {} 的版本线", out[idx].name);
-                    }
-                }
-                continue;
-            }
-            if current.is_some() && !multiple {
-                bail!(
-                    "一次只能指定一个组件：{spec} 里的 {part} 是第二个组件名；\
-                     多个组件请分多条命令"
-                );
-            }
-
-            let (name, value) = match part.find(['=', ':']) {
-                Some(i) => (&part[..i], Some(&part[i + 1..])),
-                None => (part, None),
+            let version = match spec.scalar("version") {
+                Some(version) if !version.is_empty() => Some(version.to_owned()),
+                Some(_) => bail!("组件 {} 的 version: 后面缺少版本线", spec.name),
+                None => None,
             };
-            if name.is_empty() {
-                bail!("组件 spec {part} 缺少组件名");
-            }
-            if seen.insert(name.to_owned(), ()).is_some() {
-                bail!("组件 spec 里重复指定了组件 {name}");
-            }
-            let mut component = RawComponent {
-                name: name.to_owned(),
-                version: None,
-            };
-            if let Some(value) = value {
-                if value.is_empty() {
-                    bail!("组件 {name} 的选项是空的");
-                }
-                if let Some(version) = value.strip_prefix("version:") {
-                    if version.is_empty() {
-                        bail!("组件 {name} 的 version: 后面缺少版本线");
-                    }
-                    component.version = Some(version.to_owned());
-                }
-            }
-            current = Some(out.len());
-            out.push(component);
+            out.push(RawComponent {
+                name: spec.name,
+                version,
+            });
         }
     }
     Ok(out)
+}
+
+/// 一个命令行值里的组件 spec 文本。
+///
+/// `;` 是统一语法里的 Spec 分隔符；逗号仍按旧规则区分「新组件」和「上一个组件的
+/// 选项」，保证 `install ... 'curl=...,gd=...'` 这类方案列表继续可读。
+fn component_spec_chunks(text: &str) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for segment in split_top(text, ';')? {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            bail!("组件 spec {text} 里有空的片段");
+        }
+        let mut chunks: Vec<String> = Vec::new();
+        for raw in split_top(segment, ',')? {
+            let part = raw.trim();
+            if part.is_empty() {
+                bail!("组件 spec {text} 里有空的片段");
+            }
+            if is_component_option(part) {
+                let Some(last) = chunks.last_mut() else {
+                    bail!("组件 spec {text} 的第一个片段不能是 {part}");
+                };
+                last.push(',');
+                last.push_str(part);
+            } else {
+                chunks.push(part.to_owned());
+            }
+        }
+        out.extend(chunks);
+    }
+    Ok(out)
+}
+
+fn is_component_option(part: &str) -> bool {
+    ["mode:", "dep:", "feature:", "version:"]
+        .iter()
+        .any(|prefix| part.starts_with(prefix))
+}
+
+/// 一条依赖的显式意图；和具体的版本绑定分开保存，互不覆盖。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DepIntent {
+    /// 依赖来源：managed / bundled / system。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// 显式库形态：shared / static；None 表示按 link unit 自动推导。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// `[f1,-f2]`：依赖自己的开关。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 /// 命令行 `--component` 的选择结果。
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Selection {
     pub per_component: BTreeMap<String, ComponentSpec>,
+    /// `--dep` 的依赖级意图，按依赖槽名索引。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dep_intents: BTreeMap<String, DepIntent>,
 }
 
-/// 解析一份完整方案列表：逗号分隔多个组件，选项并入前一个组件。
-/// 与 `--component` 的唯一区别是这里允许一次写多个组件。
+/// 解析一份完整方案列表：`;` 分隔组件，逗号方案列表仍兼容。
 pub fn parse_scheme(reg: &Registry, list: &str) -> Result<Selection> {
     if list.trim().is_empty() {
         return Ok(Selection::default());
     }
-    let mut specs: Vec<String> = Vec::new();
-    for raw in split_top(list, ',')? {
-        let part = raw.trim();
-        if part.is_empty() {
-            bail!("方案列表 {list} 里有空的片段");
-        }
-        let is_option = part.starts_with("mode:")
-            || part.starts_with("dep:")
-            || part.starts_with("feature:")
-            || part.starts_with("version:");
-        match (specs.last_mut(), is_option) {
-            (Some(last), true) => {
-                last.push(',');
-                last.push_str(part);
-            }
-            (None, true) => bail!("方案列表 {list} 的第一个片段不能是 {part}"),
-            _ => specs.push(part.to_owned()),
-        }
-    }
-    Selection::parse(reg, &specs)
+    Selection::parse(reg, &[list.to_owned()])
 }
 
 impl Selection {
+    /// 解析一组组件 spec；一个参数值里可以写多个组件（`;` 分隔），
+    /// 和重复传参等价。
     pub fn parse(reg: &Registry, specs: &[String]) -> Result<Self> {
         let mut sel = Selection::default();
-
-        for spec in specs {
-            // 逗号既分隔组件，也分隔同一个组件的选项；[] 里的逗号不参与切分。
-            let mut chunks: Vec<String> = Vec::new();
-            for raw in split_top(spec, ',')? {
-                let part = raw.trim();
-                if part.is_empty() {
-                    bail!("组件 spec {spec} 里有空的片段");
-                }
-                if part.starts_with("mode:")
-                    || part.starts_with("dep:")
-                    || part.starts_with("feature:")
-                    || part.starts_with("version:")
-                {
-                    let Some(last) = chunks.last_mut() else {
-                        bail!("组件 spec {spec} 的第一个片段不能是 {part}");
-                    };
-                    last.push(',');
-                    last.push_str(part);
-                } else {
-                    if !chunks.is_empty() {
-                        bail!(
-                            "一次只能指定一个组件：{spec} 里的 {part} 是第二个组件名；\
-                             多个组件请分多条命令"
-                        );
-                    }
-                    chunks.push(part.to_owned());
-                }
-            }
-
-            for chunk in chunks {
-                let (name, value) = match chunk.find(['=', ':']) {
-                    Some(i) => (&chunk[..i], Some(&chunk[i + 1..])),
-                    None => (chunk.as_str(), None),
-                };
-                if name.is_empty() {
-                    bail!("组件 spec {chunk} 缺少组件名");
-                }
-                let component = reg.component(name)?;
-                if sel.per_component.contains_key(name) {
-                    bail!("组件 spec 里重复指定了组件 {name}");
-                }
-
-                let mut spec = ComponentSpec::default();
-                if let Some(value) = value {
-                    if value.is_empty() {
-                        bail!("组件 {name} 的选项是空的");
-                    }
-                    for item in split_top(value, ',')? {
-                        let item = item.trim();
-                        if let Some(m) = item.strip_prefix("mode:") {
-                            if !component.modes.iter().any(|mode| mode == m) {
-                                bail!(
-                                    "component:{name} 契约不支持 mode:{m}（支持：{}）",
-                                    component.modes.join(",")
-                                );
-                            }
-                            reg.product_mode(component, m)?;
-                            spec.mode = Some(m.to_owned());
-                        } else if let Some(rest) = item.strip_prefix("dep:") {
-                            let (dep, features) = parse_dep(reg, component, rest)?;
-                            if spec.deps.insert(dep.clone(), features).is_some() {
-                                bail!("组件 {name} 里重复指定了 dep:{dep}");
-                            }
-                        } else if let Some(rest) = item.strip_prefix("feature:") {
-                            let feats = parse_feature(reg, component, rest)?;
-                            let set = spec.features.get_or_insert_with(BTreeSet::new);
-                            for f in feats {
-                                set.insert(f);
-                            }
-                        } else if let Some(version) = item.strip_prefix("version:") {
-                            if version.is_empty() {
-                                bail!("组件 {name} 的 version: 后面缺少版本线");
-                            }
-                            if spec.version.replace(version.to_owned()).is_some() {
-                                bail!("组件 {name} 里重复指定了 version:");
-                            }
-                        } else {
-                            bail!(
-                                "组件 {name} 里未知选项 {item}\
-                                 （只支持 mode: / dep: / feature: / version:）"
-                            );
-                        }
-                    }
-                }
-
-                sel.per_component.insert(name.to_owned(), spec);
+        for text in specs {
+            for chunk in component_spec_chunks(text)? {
+                sel.add_component(reg, &chunk)?;
             }
         }
         Ok(sel)
+    }
+
+    fn add_component(&mut self, reg: &Registry, text: &str) -> Result<()> {
+        let parsed = spec::parse_spec(text)?;
+        let name = parsed.name.clone();
+        if self.per_component.contains_key(&name) {
+            bail!("组件 spec 里重复指定了组件 {name}");
+        }
+        let component = reg.component(&name)?;
+        if let Some(bare) = &parsed.bare {
+            if bare.is_empty() {
+                bail!("组件 {name} 的选项是空的");
+            }
+            bail!(
+                "组件 {name} 里未知选项 {bare}\
+                 （只支持 mode: / dep: / feature: / version:）"
+            );
+        }
+
+        let mut component_spec = ComponentSpec::default();
+        for attr in &parsed.attributes {
+            match attr.key.as_str() {
+                "mode" => {
+                    let SpecValue::Scalar(m) = &attr.value else {
+                        bail!("组件 {name} 的 mode: 只接受一个值");
+                    };
+                    if !component.modes.iter().any(|mode| mode == m) {
+                        bail!(
+                            "component:{name} 契约不支持 mode:{m}（支持：{}）",
+                            component.modes.join(",")
+                        );
+                    }
+                    reg.product_mode(component, m)?;
+                    component_spec.mode = Some(m.clone());
+                }
+                "dep" => {
+                    let SpecValue::DepFeatures {
+                        name: dep_name,
+                        features,
+                    } = &attr.value
+                    else {
+                        bail!("component:{name} 的 dep: 写法不完整：{}", attr.render());
+                    };
+                    let (dep, features) = parse_dep(reg, component, dep_name, features)?;
+                    if component_spec.deps.insert(dep.clone(), features).is_some() {
+                        bail!("组件 {name} 里重复指定了 dep:{dep}");
+                    }
+                }
+                "feature" => {
+                    let SpecValue::List(items) = &attr.value else {
+                        bail!(
+                            "component:{name} 的 feature: 后面必须写方括号，例如 feature:[argon2]"
+                        );
+                    };
+                    let set = component_spec.features.get_or_insert_with(BTreeSet::new);
+                    for feature in items {
+                        if feature.is_empty() {
+                            bail!("component:{name} 的 feature 列表里有空项");
+                        }
+                        if !component.features.contains_key(feature) {
+                            let available: Vec<&str> =
+                                component.features.keys().map(String::as_str).collect();
+                            let hint = if available.is_empty() {
+                                "无".to_owned()
+                            } else {
+                                available.join(", ")
+                            };
+                            bail!("component:{name} 没有 feature {feature}（可用：{hint}）");
+                        }
+                        require_feature_available(reg, component, feature)?;
+                        set.insert(feature.clone());
+                    }
+                }
+                "version" => {
+                    let SpecValue::Scalar(version) = &attr.value else {
+                        bail!("组件 {name} 的 version: 只接受一个版本线");
+                    };
+                    if version.is_empty() {
+                        bail!("组件 {name} 的 version: 后面缺少版本线");
+                    }
+                    component_spec.version = Some(version.clone());
+                }
+                other => bail!(
+                    "组件 {name} 里未知选项 {other}\
+                     （只支持 mode: / dep: / feature: / version:）"
+                ),
+            }
+        }
+
+        self.per_component.insert(name, component_spec);
+        Ok(())
+    }
+
+    /// 把 `--dep` 的依赖级意图并进本次选择；在 recipe 加载后调用。
+    pub fn apply_dep_specs(
+        &mut self,
+        reg: &Registry,
+        specs: &[crate::lock::DepSpec],
+    ) -> Result<()> {
+        for spec in specs {
+            let source = reg.dep_source(&spec.name);
+            if source != DepSource::Managed {
+                if !spec.features.is_empty() {
+                    bail!(
+                        "--dep {} 指定了 feature，但来源是 {source}；\
+                         feature 只对 phprt 构建的依赖有意义",
+                        spec.name
+                    );
+                }
+                if spec.variant.is_some() {
+                    bail!(
+                        "--dep {} 指定了 variant，但来源是 {source}；\
+                         变体只对 phprt 构建的依赖有意义",
+                        spec.name
+                    );
+                }
+            }
+            if let Some(dep) = reg.get(&format!("dep:{}", spec.name)) {
+                for raw in &spec.features {
+                    let (off, feature) = match raw.strip_prefix('-') {
+                        Some(feature) => (true, feature),
+                        None => (false, raw.as_str()),
+                    };
+                    if feature.is_empty() {
+                        bail!("--dep {} 的 feature 列表里有空的关闭项", spec.name);
+                    }
+                    if !dep.features.contains_key(feature) {
+                        bail!("dep:{} 契约没有 feature {feature}", spec.name);
+                    }
+                    if !off {
+                        require_feature_available(reg, dep, feature)?;
+                    }
+                }
+            }
+            let intent = self.dep_intents.entry(spec.name.clone()).or_default();
+            if !spec.features.is_empty() {
+                intent.features = spec.features.clone();
+            }
+            if spec.variant.is_some() {
+                intent.variant = spec.variant.clone();
+            }
+        }
+        Ok(())
     }
 
     pub fn mode_of(&self, component: &Target) -> String {
@@ -2094,6 +2347,15 @@ impl Selection {
             feats.extend(off.into_iter().map(|name| format!("-{name}")));
             feats.sort();
         }
+        // `--dep 'x=feature:[...]'` 与组件 `dep:` 转授汇到同一张表：显式开关最后
+        // 合并，同一 feature 以它为准。
+        for (dep, intent) in &self.dep_intents {
+            if intent.features.is_empty() {
+                continue;
+            }
+            let entry = out.entry(dep.clone()).or_default();
+            merge_dep_features(entry, &intent.features);
+        }
         out
     }
 }
@@ -2133,19 +2395,12 @@ pub fn merge_dep_features(base: &mut Vec<String>, incoming: &[String]) {
 
 /// `dep:NAME` 或 `dep:NAME[f1,-f2]`；名字是依赖名，方括号里的 feature 转给该依赖，
 /// 前缀 `-` 表示把这个 feature 关掉（包括 bundle 默认值）。
-fn parse_dep(reg: &Registry, component: &Target, rest: &str) -> Result<(String, Vec<String>)> {
-    let (name, list) = match rest.find('[') {
-        Some(i) => {
-            if !rest.ends_with(']') {
-                bail!(
-                    "component:{} 的 dep: 写法不完整：dep:{rest}",
-                    component.name
-                );
-            }
-            (&rest[..i], Some(&rest[i + 1..rest.len() - 1]))
-        }
-        None => (rest, None),
-    };
+fn parse_dep(
+    reg: &Registry,
+    component: &Target,
+    name: &str,
+    list: &[String],
+) -> Result<(String, Vec<String>)> {
     if name.is_empty() {
         bail!("component:{} 的 dep: 后面缺少依赖名", component.name);
     }
@@ -2178,40 +2433,38 @@ fn parse_dep(reg: &Registry, component: &Target, rest: &str) -> Result<(String, 
     let mut features = Vec::new();
     let mut enabled = BTreeSet::new();
     let mut disabled = BTreeSet::new();
-    if let Some(list) = list {
-        for raw in list.split([',', '+']) {
-            let raw = raw.trim();
-            if raw.is_empty() {
-                bail!(
-                    "component:{} 的 dep:{name} 的 feature 列表里有空项",
-                    component.name
-                );
-            }
-            let (off, f) = match raw.strip_prefix('-') {
-                Some(rest) => (true, rest),
-                None => (false, raw),
-            };
-            if f.is_empty() {
-                bail!(
-                    "component:{} 的 dep:{name} 的 feature 列表里有空的关闭项",
-                    component.name
-                );
-            }
-            if !dep.features.contains_key(f) {
-                bail!("dep:{} 契约没有 feature {f}", dep.name);
-            }
-            // 关闭一个本来就不选的 feature 不需要它的宿主命令；
-            // 只有真正启用时才检查 requires.commands。
-            if !off {
-                require_feature_available(reg, dep, f)?;
-                enabled.insert(f.to_owned());
-            } else {
-                disabled.insert(f.to_owned());
-            }
-            let entry = if off { format!("-{f}") } else { f.to_owned() };
-            if !features.iter().any(|x| x == &entry) {
-                features.push(entry);
-            }
+    for raw in list {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            bail!(
+                "component:{} 的 dep:{name} 的 feature 列表里有空项",
+                component.name
+            );
+        }
+        let (off, f) = match raw.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, raw),
+        };
+        if f.is_empty() {
+            bail!(
+                "component:{} 的 dep:{name} 的 feature 列表里有空的关闭项",
+                component.name
+            );
+        }
+        if !dep.features.contains_key(f) {
+            bail!("dep:{} 契约没有 feature {f}", dep.name);
+        }
+        // 关闭一个本来就不选的 feature 不需要它的宿主命令；
+        // 只有真正启用时才检查 requires.commands。
+        if !off {
+            require_feature_available(reg, dep, f)?;
+            enabled.insert(f.to_owned());
+        } else {
+            disabled.insert(f.to_owned());
+        }
+        let entry = if off { format!("-{f}") } else { f.to_owned() };
+        if !features.iter().any(|x| x == &entry) {
+            features.push(entry);
         }
     }
     if let Some(feature) = enabled.intersection(&disabled).next() {
@@ -2221,50 +2474,6 @@ fn parse_dep(reg: &Registry, component: &Target, rest: &str) -> Result<(String, 
         );
     }
     Ok((name.to_owned(), features))
-}
-
-/// `feature:[f1,f2]`；必须带方括号，空列表表示显式关闭全部 feature。
-fn parse_feature(reg: &Registry, component: &Target, rest: &str) -> Result<Vec<String>> {
-    let list = match rest.strip_prefix('[') {
-        Some(inner) => inner.strip_suffix(']').ok_or_else(|| {
-            anyhow!(
-                "component:{} 的 feature: 写法不完整：feature:{rest}",
-                component.name
-            )
-        })?,
-        None => bail!(
-            "component:{} 的 feature: 后面必须写方括号，例如 feature:[argon2]",
-            component.name
-        ),
-    };
-
-    let mut features = Vec::new();
-    if list.trim().is_empty() {
-        return Ok(features);
-    }
-    for f in list.split(',') {
-        let f = f.trim();
-        if f.is_empty() {
-            bail!("component:{} 的 feature 列表里有空项", component.name);
-        }
-        if !component.features.contains_key(f) {
-            let available: Vec<&str> = component.features.keys().map(String::as_str).collect();
-            let hint = if available.is_empty() {
-                "无".to_owned()
-            } else {
-                available.join(", ")
-            };
-            bail!(
-                "component:{} 没有 feature {f}（可用：{hint}）",
-                component.name
-            );
-        }
-        require_feature_available(reg, component, f)?;
-        if !features.iter().any(|x| x == f) {
-            features.push(f.to_owned());
-        }
-    }
-    Ok(features)
 }
 
 /// Feature 在当前环境的可用性。
@@ -2396,6 +2605,8 @@ pub struct Registry {
     /// catalog 里每个依赖可用的版本线。只用于激活组件引用了未绑定依赖时的
     /// `--dep` 提示，不参与求解。
     pub dep_lines: BTreeMap<String, BTreeSet<String>>,
+    /// 依赖槽 -> 本次生效的来源；只在 recipe 加载时从 ctx 注入。
+    pub dep_sources: BTreeMap<String, DepSource>,
 }
 
 impl Registry {
@@ -2413,6 +2624,7 @@ impl Registry {
             platform: PlatformContext::default(),
             host_tools: BTreeMap::new(),
             dep_lines: BTreeMap::new(),
+            dep_sources: BTreeMap::new(),
         };
         reg.validate_refs()?;
         Ok(reg)
@@ -2420,6 +2632,14 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Option<&Target> {
         self.targets.get(id)
+    }
+
+    /// 依赖槽的生效来源；没注入时按 managed。
+    pub fn dep_source(&self, slot: &str) -> DepSource {
+        self.dep_sources
+            .get(slot)
+            .copied()
+            .unwrap_or(DepSource::Managed)
     }
 
     /// 激活节点引用了没有绑定的依赖时，给 `--dep` 提示。
@@ -2528,7 +2748,11 @@ impl Registry {
     /// 组件约束的 `fact.unit = "parent"` 只允许指向这里；「registry 里恰好有同名
     /// dep」不算，只被别的组件带进来的依赖也不算。
     pub fn product_dep_slots(&self, product: &Target) -> BTreeSet<String> {
-        let mut out: BTreeSet<String> = product.needs.iter().cloned().collect();
+        let mut out: BTreeSet<String> = product
+            .needs
+            .iter()
+            .map(|need| need.name().to_owned())
+            .collect();
         out.extend(product.deps.keys().cloned());
         for feature in product.features.values() {
             out.extend(feature.needs.iter().cloned());
@@ -2626,11 +2850,21 @@ impl Registry {
 /// Feature 名字（带 `needs` 依赖槽）、组件可集成的依赖名、产品 domain 段名。
 ///
 /// 只读声明，不重新求值、不联网、不构建；没有 TARGET（函数 TARGET）返回空索引。
-fn target_index(
-    target: Option<&serde_json::Value>,
-) -> (BTreeMap<String, Vec<String>>, Vec<String>, Vec<String>) {
+struct TargetIndex {
+    features: BTreeMap<String, Vec<String>>,
+    dep_configure: Vec<String>,
+    need_sources: BTreeMap<String, Vec<String>>,
+    domain_sections: Vec<String>,
+}
+
+fn target_index(target: Option<&serde_json::Value>) -> TargetIndex {
     let Some(value) = target.and_then(|v| v.as_object()) else {
-        return (BTreeMap::new(), Vec::new(), Vec::new());
+        return TargetIndex {
+            features: BTreeMap::new(),
+            dep_configure: Vec::new(),
+            need_sources: BTreeMap::new(),
+            domain_sections: Vec::new(),
+        };
     };
 
     let mut features = BTreeMap::new();
@@ -2656,13 +2890,41 @@ fn target_index(
         .map(|obj| obj.keys().cloned().collect())
         .unwrap_or_default();
 
+    let mut need_sources = BTreeMap::new();
+    if let Some(items) = value.get("needs").and_then(|v| v.as_array()) {
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let Some(name) = obj.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let sources = obj
+                .get("sources")
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            need_sources.insert(name.to_owned(), sources);
+        }
+    }
+
     let domain_sections = value
         .get("domain")
         .and_then(|v| v.as_object())
         .map(|obj| obj.keys().cloned().collect())
         .unwrap_or_default();
 
-    (features, dep_configure, domain_sections)
+    TargetIndex {
+        features,
+        dep_configure,
+        need_sources,
+        domain_sections,
+    }
 }
 
 pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
@@ -2682,6 +2944,7 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
             &src,
             &globals,
             &dialect,
+            file.kind,
         )?;
         let lines = match raw.lines_json {
             Some(value) => parse_lines(value)
@@ -2758,14 +3021,13 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
 
         let mut bundled = Vec::new();
         let mut version = String::new();
-        let (features, dep_configure, domain_sections) = target_index(raw.target_json.as_ref());
+        let TargetIndex {
+            features,
+            dep_configure,
+            need_sources,
+            domain_sections,
+        } = target_index(raw.target_json.as_ref());
         if file.kind == Kind::Product {
-            if raw.is_function {
-                bail!(
-                    "{}: 产品 recipe 的 TARGET 必须直接是 product(...)，不能是函数",
-                    file.path.display()
-                );
-            }
             let value = raw
                 .target_json
                 .ok_or_else(|| anyhow!("{}: 缺少 TARGET", file.path.display()))?;
@@ -2847,6 +3109,7 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
             catalog: catalog_name,
             features,
             dep_configure,
+            need_sources,
             domain_sections,
         });
     }
@@ -3354,6 +3617,18 @@ pub fn load_targets(
             }
         }
     }
+    // 本次生效的依赖来源；只放进 registry，plan / link 闭包按它跳过 bundled / system。
+    if let Some(sources) = base_ctx
+        .get("dep_sources")
+        .and_then(|value| value.as_object())
+    {
+        for (slot, value) in sources {
+            let Some(source) = value.as_str().and_then(DepSource::parse) else {
+                continue;
+            };
+            reg.dep_sources.insert(slot.clone(), source);
+        }
+    }
     Ok(reg)
 }
 
@@ -3398,8 +3673,9 @@ fn apply_product_features(
                      但 bundle [deps] 里没有绑定它；补一行 {need} = \"<线>\""
                 );
             }
-            if !targets[index].needs.contains(need) {
-                targets[index].needs.push(need.clone());
+            let need = Need::from(need.as_str());
+            if !targets[index].needs.contains(&need) {
+                targets[index].needs.push(need);
             }
         }
         // feature 的两种写法都不能和产品已有的同名选项撞车：撞了最终会生成两条
@@ -3693,6 +3969,7 @@ fn eval_meta(
     src: &str,
     globals: &Globals,
     dialect: &Dialect,
+    kind: Kind,
 ) -> Result<MetaRaw> {
     let name = path.display().to_string();
     let ast_defs = AstModule::parse("defs.star", defs.to_owned(), dialect)
@@ -3715,7 +3992,36 @@ fn eval_meta(
             .get("TARGET")
             .ok_or_else(|| anyhow!("{name} 没有定义顶层 TARGET"))?;
         let is_function = target.get_type() == "function";
-        let target_json = if is_function {
+        let target_json = if is_function && kind == Kind::Product {
+            // 产品也可以写成 target(ctx)。元数据阶段还没有真实绑定，先用一个
+            // 只含空依赖的 ctx 求一遍；依赖来源取默认值，足够建 bundled /
+            // domain 索引。真正的 ctx 在 load_targets 里再求一次。
+            let ctx = serde_json::json!({
+                "product": "",
+                "product_series": "",
+                "product_version": "",
+                "bindings": {},
+                "deps": {},
+                "dep_sources": {},
+                "host": {},
+            });
+            let ctx_src = format!("ctx = {}", starlark_literal(&ctx));
+            let ast_ctx = AstModule::parse("<meta-ctx>", ctx_src, dialect)
+                .map_err(|e| anyhow!("{name}: 注入 ctx 失败: {e}"))?;
+            eval.eval_module(ast_ctx, globals)
+                .map_err(|e| anyhow!("{name}: 注入 ctx 失败: {e}"))?;
+            let ctx_value = module
+                .get("ctx")
+                .ok_or_else(|| anyhow!("{name}: TARGET 是函数，但 ctx 不存在"))?;
+            let value = eval
+                .eval_function(target, &[ctx_value], &[])
+                .map_err(|e| anyhow!("{name}: 调用 target(ctx) 失败: {e}"))?;
+            Some(
+                value
+                    .to_json_value()
+                    .with_context(|| format!("{name}: TARGET 无法转成 JSON"))?,
+            )
+        } else if is_function {
             None
         } else {
             Some(
@@ -4310,6 +4616,7 @@ mod tests {
                 versions: BTreeMap::new(),
             },
             &platform,
+            &BTreeMap::new(),
         )?;
         let version = catalog.product_version_for(product, series, series)?;
         let ctx = bind::context(product, series, &version, &bindings);
@@ -4696,7 +5003,7 @@ mod tests {
             assert_eq!(swoole.line, bindings.lines["swoole"].virtual_line);
             assert_eq!(swoole.version, bindings.artifacts["swoole"].version);
             assert!(
-                swoole.needs.contains(&"openssl".to_owned()),
+                swoole.needs.contains(&Need::from("openssl")),
                 "{series} swoole 应该依赖 openssl"
             );
             assert_eq!(
@@ -4748,8 +5055,14 @@ mod tests {
     }
 
     #[test]
-    fn preparse_rejects_two_components_in_one_spec() {
-        let err = preparse(&["curl,openssl=version:4.0".to_owned()])
+    fn preparse_reads_two_components_in_one_spec() {
+        let raw = preparse(&["curl,openssl=version:4.0".to_owned()]).unwrap();
+        let names: Vec<&str> = raw.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, vec!["curl", "openssl"]);
+        assert_eq!(raw[1].version.as_deref(), Some("4.0"));
+
+        // add 走 preparse_single，仍然只接受一个组件。
+        let err = preparse_single(&["a,b".to_owned()])
             .unwrap_err()
             .to_string();
         assert!(err.contains("一次只能指定一个组件"), "{err}");
@@ -5015,6 +5328,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
                 versions: BTreeMap::new(),
             },
             &crate::platform::PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap_err()
         .to_string();
@@ -5059,7 +5373,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             kind: Kind::Product,
             name: "demo".to_owned(),
             series: "1.0".to_owned(),
-            needs: vec!["zlib".to_owned()],
+            needs: vec![Need::from("zlib")],
             build: Some(crate::flow::BuildFlow::Autoconf(
                 crate::flow::AutoconfFlow {
                     script: "./configure".to_owned(),
@@ -5381,6 +5695,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             &[],
             &crate::lock::EffectivePins::default(),
             &crate::platform::PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap();
         let version = catalog.product_version_for("php", "8.5", "8.5").unwrap();
@@ -5567,6 +5882,99 @@ TARGET = target
     }
 
     #[test]
+    fn need_spec_parses_from_a_recipe_dict_and_a_bare_slot() {
+        let slot: Need = serde_json::from_value(serde_json::json!("zlib")).unwrap();
+        assert_eq!(slot, Need::Slot("zlib".into()));
+
+        let spec: Need = serde_json::from_value(serde_json::json!({
+            "name": "icu",
+            "sources": ["bundled", "managed", "system"],
+            "configure": {
+                "bundled": ["-DWITH_ICU=bundled"],
+                "managed": ["-DWITH_ICU={dep:icu}"],
+                "system": ["-DWITH_ICU=system"],
+            },
+        }))
+        .unwrap();
+        assert_eq!(spec.name(), "icu");
+        assert_eq!(spec.spec().unwrap().sources.len(), 3);
+    }
+
+    #[test]
+    fn need_spec_must_cover_every_source() {
+        let need = Need::Spec(NeedSpec {
+            name: "icu".to_owned(),
+            sources: vec!["bundled".to_owned(), "managed".to_owned()],
+            configure: BTreeMap::from([(
+                "bundled".to_owned(),
+                vec!["-DWITH_ICU=bundled".to_owned()],
+            )]),
+        });
+        let err = validate_needs(&[need], "fixture").unwrap_err().to_string();
+        assert!(err.contains("缺少 configure.managed"), "{err}");
+    }
+
+    #[test]
+    fn need_spec_rejects_unknown_and_extra_sources() {
+        let unknown = Need::Spec(NeedSpec {
+            name: "icu".to_owned(),
+            sources: vec!["dynamic".to_owned()],
+            configure: BTreeMap::from([(
+                "dynamic".to_owned(),
+                vec!["-DWITH_ICU=dynamic".to_owned()],
+            )]),
+        });
+        let err = validate_needs(&[unknown], "fixture")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("不合法"), "{err}");
+
+        let extra = Need::Spec(NeedSpec {
+            name: "icu".to_owned(),
+            sources: vec!["managed".to_owned()],
+            configure: BTreeMap::from([
+                (
+                    "managed".to_owned(),
+                    vec!["-DWITH_ICU={dep:icu}".to_owned()],
+                ),
+                ("system".to_owned(), vec!["-DWITH_ICU=system".to_owned()]),
+            ]),
+        });
+        let err = validate_needs(&[extra], "fixture").unwrap_err().to_string();
+        assert!(err.contains("不在 sources 里"), "{err}");
+    }
+
+    #[test]
+    fn need_spec_rejects_dep_prefix_for_non_managed_sources() {
+        let need = Need::Spec(NeedSpec {
+            name: "icu".to_owned(),
+            sources: vec!["system".to_owned()],
+            configure: BTreeMap::from([(
+                "system".to_owned(),
+                vec!["-DWITH_ICU={dep:icu}".to_owned()],
+            )]),
+        });
+        let err = validate_needs(&[need], "fixture").unwrap_err().to_string();
+        assert!(err.contains("{dep:...}"), "{err}");
+    }
+
+    #[test]
+    fn need_spec_requires_sources_and_unique_names() {
+        let empty = Need::Spec(NeedSpec {
+            name: "icu".to_owned(),
+            sources: Vec::new(),
+            configure: BTreeMap::new(),
+        });
+        let err = validate_needs(&[empty], "fixture").unwrap_err().to_string();
+        assert!(err.contains("必须声明 sources"), "{err}");
+
+        let err = validate_needs(&[Need::from("zlib"), Need::from("zlib")], "fixture")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("重复声明了 zlib"), "{err}");
+    }
+
+    #[test]
     fn compilers_are_toolchain_not_tools() {
         for name in ["gcc", "g++", "gxx", "cc", "c++"] {
             let tools = vec![ToolSpec {
@@ -5591,8 +5999,14 @@ TARGET = target
         assert_eq!(names, vec!["curl", "zip", "swoole"]);
         assert_eq!(raw[2].version.as_deref(), Some("6.2"));
 
-        // 单组件 spec 仍然只接受一个组件。
-        let err = preparse(&["a,b".to_owned()]).unwrap_err().to_string();
+        // `;` 和重复参数等价；单组件命令走 preparse_single。
+        let raw = preparse(&["curl=mode:shared;zip=mode:shared".to_owned()]).unwrap();
+        let names: Vec<&str> = raw.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, vec!["curl", "zip"]);
+
+        let err = preparse_single(&["a,b".to_owned()])
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("一次只能指定一个组件"), "{err}");
     }
 

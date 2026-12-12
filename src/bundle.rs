@@ -20,7 +20,7 @@ use crate::bind::{BundleLayer, DepFeatureDefault, FeatureSet};
 use crate::catalog::Catalog;
 use crate::lock::EffectivePins;
 use crate::platform::{PlatformContext, PlatformDecl, Scope};
-use crate::recipe::{ComponentSpec, Kind, RecipeMeta, Registry, Selection};
+use crate::recipe::{ComponentSpec, DepSource, Kind, RecipeMeta, Registry, Selection};
 
 /// 三层合并后的有效 Bundle；Resolver 和后续流程只读这一份。
 ///
@@ -37,6 +37,8 @@ pub struct Bundle {
     pub dep_lines: BTreeMap<String, String>,
     /// 每条依赖默认线的来源层和声明文件。
     pub dep_line_source: BTreeMap<String, Sourced>,
+    /// 依赖槽 -> 默认来源（managed / bundled / system）。
+    pub dep_sources: BTreeMap<String, String>,
     pub component_presets: BTreeMap<String, ComponentDefault>,
     pub default_components: BTreeMap<String, ComponentDefault>,
     /// `domain` 段名 -> 段默认值，原样保存（如 `[sapi] default`、`[thread_safety] default`）。
@@ -89,6 +91,8 @@ pub struct GlobalBundle {
     pub source_file: PathBuf,
     /// 依赖槽 -> 默认版本线。
     pub deps: BTreeMap<String, String>,
+    /// 依赖槽 -> 默认来源。
+    pub dep_sources: BTreeMap<String, String>,
     /// 具体包名（`Kind::Dep` recipe 名）-> 默认 Feature 列表。
     pub dep_features: BTreeMap<String, Vec<String>>,
     /// Linker 偏好；只在全局层允许。
@@ -107,6 +111,8 @@ pub struct ProductBundle {
     pub features: Vec<String>,
     /// 依赖槽 -> 默认版本线。
     pub deps: BTreeMap<String, String>,
+    /// 依赖槽 -> 默认来源。
+    pub dep_sources: BTreeMap<String, String>,
     /// 依赖槽 -> 默认 Feature 列表。
     pub dep_features: BTreeMap<String, Vec<String>>,
     pub component_presets: BTreeMap<String, ComponentDefault>,
@@ -312,6 +318,7 @@ struct ParsedLayer {
     component_lines: BTreeMap<String, String>,
     features: Vec<String>,
     deps: BTreeMap<String, String>,
+    dep_sources: BTreeMap<String, String>,
     dep_features: BTreeMap<String, Vec<String>>,
     linker: Option<String>,
     linker_fallback: Vec<String>,
@@ -326,6 +333,7 @@ impl ParsedLayer {
         GlobalBundle {
             source_file: path.to_path_buf(),
             deps: self.deps,
+            dep_sources: self.dep_sources,
             dep_features: self.dep_features,
             linker: self.linker,
             linker_fallback: self.linker_fallback,
@@ -340,6 +348,7 @@ impl ParsedLayer {
             component_lines: self.component_lines,
             features: self.features,
             deps: self.deps,
+            dep_sources: self.dep_sources,
             dep_features: self.dep_features,
             component_presets: self.component_presets,
             default_components: self.default_components,
@@ -385,6 +394,8 @@ fn parse_layer(
         if layer == BundleLayer::Global {
             if key == "deps" {
                 out.deps = parse_dep_lines(value, path, "[deps]")?;
+            } else if key == "dep_sources" {
+                out.dep_sources = parse_dep_sources(value, path)?;
             } else if key == "dep_features" {
                 out.dep_features = parse_dep_features(value, path, "[dep_features]")?;
             } else if key == "toolchain" {
@@ -395,7 +406,7 @@ fn parse_layer(
                 out.target = parse_target(value, path, ctx, layer, None)?;
             } else {
                 bail!(
-                    "{} 的 {key} 不是全局 Bundle 允许的字段（允许：[toolchain]、[deps]、[dep_features]、[target...]）",
+                    "{} 的 {key} 不是全局 Bundle 允许的字段（允许：[toolchain]、[deps]、[dep_sources]、[dep_features]、[target...]）",
                     path.display()
                 );
             }
@@ -416,6 +427,8 @@ fn parse_layer(
             out.features = parse_features(value, path)?;
         } else if key == "deps" {
             out.deps = parse_dep_lines(value, path, "[deps]")?;
+        } else if key == "dep_sources" {
+            out.dep_sources = parse_dep_sources(value, path)?;
         } else if key == "dep_features" {
             out.dep_features = parse_dep_features(value, path, "[dep_features]")?;
         } else if key == "component_presets" {
@@ -487,6 +500,30 @@ fn parse_dep_lines(
             path.display()
         )
     })
+}
+
+/// `[dep_sources]`：依赖槽 -> managed / bundled / system。
+fn parse_dep_sources(value: toml::Value, path: &Path) -> Result<BTreeMap<String, String>> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{} 的 [dep_sources] 必须是表", path.display()))?;
+    let mut out = BTreeMap::new();
+    for (slot, value) in table {
+        if slot.is_empty() {
+            bail!("{} 的 [dep_sources] 里有空名字", path.display());
+        }
+        let source = value
+            .as_str()
+            .ok_or_else(|| anyhow!("{} 的 [dep_sources] 里 {slot} 必须是字符串", path.display()))?;
+        if DepSource::parse(source).is_none() {
+            bail!(
+                "{} 的 [dep_sources] 里 {slot}={source} 不合法，                 只能是 managed / bundled / system",
+                path.display()
+            );
+        }
+        out.insert(slot.clone(), source.to_owned());
+    }
+    Ok(out)
 }
 
 /// 全局层的 `[toolchain]`：Linker 偏好和有序回退。
@@ -959,6 +996,7 @@ struct Merged {
     feature_source: BTreeMap<String, Sourced>,
     dep_lines: BTreeMap<String, String>,
     dep_line_source: BTreeMap<String, Sourced>,
+    dep_sources: BTreeMap<String, String>,
     component_presets: BTreeMap<String, ComponentDefault>,
     default_components: BTreeMap<String, ComponentDefault>,
     domain: BTreeMap<String, toml::Value>,
@@ -1014,6 +1052,9 @@ impl Merged {
         for (slot, line) in &layer.deps {
             self.set_dep(slot, line, BundleLayer::Global, file);
         }
+        for (slot, source) in &layer.dep_sources {
+            self.dep_sources.insert(slot.clone(), source.clone());
+        }
         add_features(
             self.namespace_mut(BundleLayer::Global),
             &layer.dep_features,
@@ -1059,6 +1100,9 @@ impl Merged {
         }
         for (slot, line) in &layer.deps {
             self.set_dep(slot, line, which, file);
+        }
+        for (slot, source) in &layer.dep_sources {
+            self.dep_sources.insert(slot.clone(), source.clone());
         }
         add_features(self.namespace_mut(which), &layer.dep_features, which, file);
         for (name, def) in &layer.component_presets {
@@ -1166,6 +1210,7 @@ impl Merged {
             feature_source: self.feature_source,
             dep_lines: self.dep_lines,
             dep_line_source: self.dep_line_source,
+            dep_sources: self.dep_sources,
             component_presets: self.component_presets,
             default_components: self.default_components,
             domain: self.domain,
@@ -1238,6 +1283,13 @@ fn merge_domain(into: &mut BTreeMap<String, toml::Value>, section: &str, body: &
 // key 合法性（需要全仓 RecipeMeta）
 // ---------------------------------------------------------------------------
 
+/// 声明了来源能力的消费边（`need(...)`）；bundled / system 的槽可以没有 dep recipe。
+fn declared_source_slot(metas: &[RecipeMeta], name: &str) -> bool {
+    metas
+        .iter()
+        .any(|meta| meta.need_sources.contains_key(name))
+}
+
 fn is_dep_package(metas: &[RecipeMeta], name: &str) -> bool {
     metas
         .iter()
@@ -1250,6 +1302,14 @@ fn validate_global_keys(global: &GlobalBundle, metas: &[RecipeMeta]) -> Result<(
     for key in global.deps.keys() {
         if !crate::bind::slot_exists(metas, key) {
             bail!("{} 的 [deps] 里 {key} 不是依赖槽", file.display());
+        }
+    }
+    for key in global.dep_sources.keys() {
+        if !crate::bind::slot_exists(metas, key) && !declared_source_slot(metas, key) {
+            bail!(
+                "{} 的 [dep_sources] 里 {key} 没有 dep recipe，也没有消费边声明来源",
+                file.display()
+            );
         }
     }
     for key in global.dep_features.keys() {
@@ -1287,6 +1347,14 @@ fn validate_global_keys(global: &GlobalBundle, metas: &[RecipeMeta]) -> Result<(
 /// `[deps]` 的槽校验沿用 `bind::resolve` 的现有报错。
 fn validate_declared_keys(layer: &ProductBundle, metas: &[RecipeMeta]) -> Result<()> {
     let file = &layer.source_file;
+    for key in layer.dep_sources.keys() {
+        if !crate::bind::slot_exists(metas, key) && !declared_source_slot(metas, key) {
+            bail!(
+                "{} 的 [dep_sources] 里 {key} 没有 dep recipe，也没有消费边声明来源",
+                file.display()
+            );
+        }
+    }
     for key in layer.dep_features.keys() {
         if !crate::bind::slot_exists(metas, key) {
             bail!("{} 的 [dep_features] 里 {key} 不是依赖槽", file.display());
@@ -1453,6 +1521,14 @@ fn check_series_defaults(
     }
 
     // 6. 版本线、依赖槽和兼容约束：按默认组件跑一遍真实绑定。
+    //    来源在选线之前解析，非 managed 的槽不参与约束和默认线。
+    let mut sources: BTreeMap<String, DepSource> = BTreeMap::new();
+    for (slot, value) in &bundle.dep_sources {
+        if let Some(source) = DepSource::parse(value) {
+            sources.insert(slot.clone(), source);
+        }
+    }
+    crate::dep_source::infer_product_sources(metas, product, series, &mut sources)?;
     crate::bind::resolve(
         catalog,
         bundle,
@@ -1462,6 +1538,7 @@ fn check_series_defaults(
         &default_names,
         &EffectivePins::default(),
         ctx,
+        &sources,
     )
     .map_err(|err| anyhow!("{err}\n  依赖默认线来源：{}", line_origins(bundle)))?;
 

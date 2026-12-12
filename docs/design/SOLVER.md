@@ -220,15 +220,36 @@ for component in 方案里的 fold 组件:
 
 | 目标 | 子节点 |
 | --- | --- |
-| dep | `needs` 里的每个 `dep:*`，加上已启用 feature 的 `needs` |
-| component | `needs` 里的每个 `dep:*`；`feature` 的 needs；standalone 时加 `tools` |
-| product | `needs` 里的每个 `dep:*`（含 bundle `features` 默认启用的产品 feature 带进来的）、加上方案里 **fold** 的组件 |
+| dep | `needs` 里来源是 managed 的每个 `dep:*`，加上已启用 feature 的 managed `needs` |
+| component | `needs` 里来源是 managed 的 `dep:*`；feature 的 managed needs；standalone 时加 `tools` |
+| product | `needs` 里来源是 managed 的 `dep:*`（含 bundle `features` 默认启用的产品 feature 带进来的）、加上方案里 **fold** 的组件 |
 
 standalone 组件不进入产品的子节点，改为在产品之后单独展开，避免成环。
 `tools` 只影响构建顺序和 `PATH`，不参与 include/lib 计算。
 
 只有实际进入闭包的节点才解析 `needs` 和已启用的 feature：激活组件引用了没有绑定的
 依赖时报出组件、引用位置和候选线，并提示 `--dep`；未选中组件的声明不做运行时解析。
+
+### 5.1 依赖来源
+
+每个依赖槽有一个来源：`managed` / `bundled` / `system`。来源能力写在消费边的
+`need(name, sources=..., configure=...)`；dep recipe 不声明来源。默认链是
+**CLI `--dep source:` > state > bundle `[dep_sources]`**。
+
+- 消费边只允许一个来源且三层 bundle 都没写默认 → 直接用这个值。
+- 允许多个来源但没有默认 → 报错，不猜。
+- 同一槽的所有激活消费边取交集；没有 `sources` 的裸 `needs` 按 managed-only
+  参与交集。冲突报错，不自动改写。
+- 只有 managed 消费 `LINES` / `PRODUCT_DEP_LINES` 的线约束；非 managed 跳过选线，
+  不要求 `--dep` 给版本。
+- `managed`：正常进构建图，进共享 opt，可复用。
+- `bundled`：产品源码自带；`plan` 不为它生成 `dep:*` 节点。
+- `system`：宿主提供；同样不生成构建节点，产品 recipe 用系统路径。
+
+非 managed 等价于没有这个依赖：不选线、不加载 dep recipe（`TARGET` 不求值）、
+不下载 / 解压 / 构建，state 只保留来源意图。消费边的 `configure[source]` 在加载后
+追加到消费方自己的 configure，`{dep:名字}` 正常展开。依赖级的 `variant:` 覆盖见
+`build::variant_requests`，只对 managed 有意义。
 
 ## 6. 拓扑顺序
 
@@ -244,8 +265,9 @@ standalone 组件不进入产品的子节点，改为在产品之后单独展开
 
 ```text
 current(dep) = ∪ { 每个 component 的被选中 dep 方括号里的正向 feature }
+             ∪ --dep 'NAME=feature:[...]' 里的正向 feature
              ∪ 产品 deps 里声明的 feature
-               - 被选中的 dep 方括号里的 `-名字`
+               - 显式关闭的 `-名字`（组件 dep: 或 --dep feature:）
 ```
 
 最终构建集合：

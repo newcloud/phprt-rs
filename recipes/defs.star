@@ -52,6 +52,28 @@ def feature(needs = [], configure = [], configure_options = {}, disable = [], re
     }
 
 
+def need(name, sources, configure):
+    """消费边：这个依赖槽能接受哪些来源，以及每种来源追加的 configure 参数。
+
+    sources 只能是 managed / bundled / system，必须显式写；只想要 managed 的
+    依赖继续用裸字符串（`needs = ["openssl"]`），那是旧的 managed-only 简写。
+
+    configure 按来源给出追加到消费方 configure 的参数；每个来源都必须有一条。
+    非 managed 的参数不能包含 {dep:名字}（没有前缀可展开）。
+
+        need("icu",
+             sources = ["bundled", "managed", "system"],
+             configure = {
+                 "bundled": ["-DWITH_ICU=bundled"],
+                 "managed": ["-DWITH_ICU={dep:icu}"],
+                 "system":  ["-DWITH_ICU=system"],
+             })
+    """
+    if len(sources) == 0:
+        fail("need(...) 必须显式声明 sources；只有 managed 的依赖请用裸字符串")
+    return {"name": name, "sources": sources, "configure": configure}
+
+
 def autoconf(script = "./configure", configure = [], make = ["make", "make install"], shared = None, static = None):
     """标准 configure 脚本项目。
 
@@ -527,7 +549,7 @@ def component(
 
     conflicts 声明「when 成立时，fact 描述的组合不允许出现」。when 是规则何时
     生效（目前只支持 {"mode": "<mode>"}，必须是 modes 之一）；fact 是不允许成立
-    的事实（unit 目前只支持 "parent"，dep 是产品依赖槽名，linkage 是 shared 或
+    的事实（unit 目前只支持 "parent"，dep 是产品依赖槽名，variant 是 shared 或
     static）；reason 可选，只解释原因。命中时直接报错，不改写请求、不换变体。
     用于产出 .so、需要从主程序解析符号的组件（如 nginx dynamic 模块用的 pcre2）；
     编进产品本体的 mode 不需要这条约束。
@@ -568,7 +590,7 @@ def conflicts(id, fact, when, reason = ""):
     fact   不允许成立的事实：
              unit    "parent"（父产品主 unit）；其他值暂不支持。
              dep     依赖槽名；unit=parent 时必须在产品的依赖槽里。
-             linkage "shared" / "static"，dep 的链接方式。
+             variant "shared" / "static"，dep 的链接方式。
     reason 可选，只解释原因，不覆盖报错的首行、上下文和出路；
            为空时报错改为打印声明这条规则的 recipe 与 id。
     """

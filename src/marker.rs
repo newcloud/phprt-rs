@@ -12,6 +12,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::recipe::{Kind, Selection, Target, TargetSelection};
+use crate::spec::{Spec, SpecAttribute, SpecValue};
 
 pub const FILE_NAME: &str = ".phprt-installed";
 
@@ -328,6 +329,16 @@ fn choice_text(choice: &crate::bind::SlotChoice, slot: &str) -> String {
     }
 }
 
+/// 一条 `--dep` 的导出内容；只包含要写回命令的显式意图。
+#[derive(Debug, Default)]
+struct DepExport {
+    source: Option<String>,
+    provider: Option<String>,
+    version: Option<String>,
+    variant: Option<String>,
+    features: Vec<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_scheme(
     product: &str,
@@ -342,26 +353,33 @@ fn render_scheme(
     exact: Option<&BTreeMap<String, String>>,
     is_dep: &dyn Fn(&str) -> bool,
 ) -> String {
-    let mut specs = Vec::new();
+    let mut specs: Vec<Spec> = Vec::new();
     for (name, spec) in &sel.per_component {
-        let mut text = name.clone();
+        let mut attributes = Vec::new();
         if let Some(mode) = &spec.mode
             && !mode.is_empty()
         {
-            text.push_str(&format!("=mode:{mode}"));
+            attributes.push(SpecAttribute {
+                key: "mode".to_owned(),
+                value: SpecValue::Scalar(mode.clone()),
+            });
         }
         if let Some(features) = &spec.features
             && !features.is_empty()
         {
-            let list: Vec<&str> = features.iter().map(String::as_str).collect();
-            text.push_str(&format!(",feature:[{}]", list.join(",")));
+            attributes.push(SpecAttribute {
+                key: "feature".to_owned(),
+                value: SpecValue::List(features.iter().cloned().collect()),
+            });
         }
         for (dep, features) in &spec.deps {
-            if features.is_empty() {
-                text.push_str(&format!(",dep:{dep}"));
-            } else {
-                text.push_str(&format!(",dep:{dep}[{}]", features.join(",")));
-            }
+            attributes.push(SpecAttribute {
+                key: "dep".to_owned(),
+                value: SpecValue::DepFeatures {
+                    name: dep.clone(),
+                    features: features.clone(),
+                },
+            });
         }
         let pinned = exact
             .and_then(|exact| exact.get(name))
@@ -374,30 +392,89 @@ fn render_scheme(
                 .map(|choice| choice.line.clone())
         });
         if let Some(line) = line {
-            text.push_str(&format!(",version:{line}"));
+            attributes.push(SpecAttribute {
+                key: "version".to_owned(),
+                value: SpecValue::Scalar(line),
+            });
         }
-        specs.push(text);
+        specs.push(Spec {
+            name: name.clone(),
+            attributes,
+            bare: None,
+        });
     }
-    let mut pins = String::new();
+    // 依赖的显式意图：source / provider / version / variant / feature。
+    let mut dep_export: BTreeMap<String, DepExport> = BTreeMap::new();
+    for (name, intent) in &sel.dep_intents {
+        let entry = dep_export.entry(name.clone()).or_default();
+        entry.source = intent.source.clone();
+        entry.variant = intent.variant.clone();
+        entry.features = intent.features.clone();
+    }
     if let Some(exact) = exact {
         for (name, version) in exact {
-            if is_dep(name) {
-                // provider 的精确补丁也要带包名，不能退化成逻辑名的补丁。
-                let value = match bindings.get(name) {
-                    Some(choice) if !choice.package.is_empty() && choice.package != *name => {
-                        format!("{}@{version}", choice.package)
-                    }
-                    _ => version.clone(),
-                };
-                pins.push_str(&format!(" --dep {name}={value}"));
+            if !is_dep(name) {
+                continue;
+            }
+            let entry = dep_export.entry(name.clone()).or_default();
+            entry.version = Some(version.clone());
+            if let Some(choice) = bindings.get(name)
+                && !choice.package.is_empty()
+                && choice.package != *name
+            {
+                entry.provider = Some(choice.package.clone());
             }
         }
     }
     for (name, choice) in bindings {
-        let already_exact = exact.is_some_and(|exact| exact.contains_key(name));
-        if is_dep(name) && !already_exact {
-            pins.push_str(&format!(" --dep {name}={}", choice_text(choice, name)));
+        if !is_dep(name) {
+            continue;
         }
+        let already_exact = exact.is_some_and(|exact| exact.contains_key(name));
+        let entry = dep_export.entry(name.clone()).or_default();
+        if !already_exact {
+            entry.version = Some(choice.line.clone());
+        }
+        if !choice.package.is_empty() && choice.package != *name {
+            entry.provider = Some(choice.package.clone());
+        }
+    }
+    let mut pins = String::new();
+    for (name, dep) in &dep_export {
+        // 只有版本线且没有别的显式意图时保留旧简写，读起来短。
+        let simple = dep.source.is_none()
+            && dep.variant.is_none()
+            && dep.features.is_empty()
+            && dep.provider.is_none();
+        if simple {
+            if let Some(version) = &dep.version {
+                pins.push_str(&format!(" --dep {name}={version}"));
+            }
+            continue;
+        }
+        let mut attrs = Vec::new();
+        if let Some(source) = &dep.source
+            && source != "managed"
+        {
+            attrs.push(format!("source:{source}"));
+        }
+        if let Some(provider) = &dep.provider {
+            attrs.push(format!("provider:{provider}"));
+        }
+        if let Some(version) = &dep.version {
+            attrs.push(format!("version:{version}"));
+        }
+        if let Some(variant) = &dep.variant {
+            attrs.push(format!("variant:{variant}"));
+        }
+        if !dep.features.is_empty() {
+            attrs.push(format!("feature:[{}]", dep.features.join(",")));
+        }
+        if attrs.is_empty() {
+            continue;
+        }
+        let spec = format!("{name}={}", attrs.join(","));
+        pins.push_str(&format!(" --dep {}", crate::render::shell_quote(&spec)));
     }
     let target = match version {
         Some(version) => format!("{product}@{version}"),
@@ -426,7 +503,8 @@ fn render_scheme(
     let scheme = if specs.is_empty() {
         String::new()
     } else {
-        format!(" '{}'", specs.join(","))
+        let text: Vec<String> = specs.iter().map(Spec::render).collect();
+        format!(" '{}'", text.join(";"))
     };
     format!("phprt install {target}{scheme}{sections}{thread}{extra}{inputs}{pins}")
 }
@@ -469,6 +547,21 @@ pub fn scheme_digest(
     }
     for (name, choice) in bindings {
         text.push_str(&format!("binding={name}={}\n", choice_text(choice, name)));
+    }
+    // 依赖级意图也是用户输入：source / variant / feature 任一变化都要改变指纹。
+    for (name, intent) in &sel.dep_intents {
+        text.push_str(&format!("dep_intent={name}\n"));
+        if let Some(source) = &intent.source {
+            text.push_str(&format!("source={source}\n"));
+        }
+        if let Some(variant) = &intent.variant {
+            text.push_str(&format!("variant={variant}\n"));
+        }
+        let mut features: Vec<&String> = intent.features.iter().collect();
+        features.sort();
+        for feature in features {
+            text.push_str(&format!("dep_feature={feature}\n"));
+        }
     }
     digest(&text)
 }
@@ -1382,7 +1475,7 @@ mod tests {
             &BTreeMap::new(),
             &|_| false,
         );
-        assert!(command.contains("'gd,dep:jpeg[-simd]'"), "{command}");
+        assert!(command.contains("'gd=dep:jpeg[-simd]'"), "{command}");
 
         let mut enabled = Selection::default();
         enabled.per_component.insert(
@@ -1396,6 +1489,47 @@ mod tests {
             scheme_digest(&sel, &bindings, &empty_sections, ""),
             scheme_digest(&enabled, &bindings, &empty_sections, ""),
             "开/关同一个依赖 feature 必须得到不同指纹"
+        );
+    }
+
+    #[test]
+    fn scheme_command_exports_dep_intents() {
+        let mut sel = Selection::default();
+        sel.dep_intents.insert(
+            "icu".into(),
+            crate::recipe::DepIntent {
+                source: Some("system".into()),
+                variant: Some("static".into()),
+                features: vec!["-simd".into()],
+            },
+        );
+        let bindings =
+            BTreeMap::from([("openssl".to_string(), crate::bind::SlotChoice::bare("3.5"))]);
+        let sections = BTreeMap::new();
+        let command = scheme_command(
+            "php",
+            "8.6",
+            &sel,
+            &bindings,
+            &sections,
+            "",
+            &[],
+            &BTreeMap::new(),
+            &|name| name == "openssl" || name == "icu",
+        );
+        assert!(
+            command.contains("--dep 'icu=source:system,variant:static,feature:[-simd]'"),
+            "{command}"
+        );
+        // 只有版本线的依赖保留短写法。
+        assert!(command.contains("--dep openssl=3.5"), "{command}");
+
+        let mut other = sel.clone();
+        other.dep_intents.get_mut("icu").unwrap().source = Some("managed".into());
+        assert_ne!(
+            scheme_digest(&sel, &bindings, &sections, ""),
+            scheme_digest(&other, &bindings, &sections, ""),
+            "source 变化必须改变指纹"
         );
     }
 

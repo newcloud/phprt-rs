@@ -846,7 +846,9 @@ fn scheme_lock_round_trips_the_resolved_graph() {
     // 默认 provider 的补丁必须带包名。
     let zlib = source.catalog_max("zlib-ng", "2.3");
     assert!(
-        cmd.contains(&format!("--dep zlib=zlib-ng-compat@{zlib}")),
+        cmd.contains(&format!(
+            "--dep 'zlib=provider:zlib-ng-compat,version:{zlib}'"
+        )),
         "{cmd}"
     );
     assert!(!cmd.contains("libmemcached"), "{cmd}");

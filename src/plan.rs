@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow, bail};
 
 use crate::bind::{BundleLayer, DepFeatureDefault};
 use crate::recipe::{
-    FeatureAvailability, Kind, Registry, Selection, Strategy, Target, feature_available,
+    DepSource, FeatureAvailability, Kind, Registry, Selection, Strategy, Target, feature_available,
 };
 
 /// `bind::resolve_dep_feature_defaults` 的结果：具体包名 -> Feature -> 来源。
@@ -81,6 +81,11 @@ fn dep_child(reg: &Registry, consumer: &Target, dep: &str, what: &str) -> Result
     }
 }
 
+/// bundled / system 来源的依赖不进构建图：产品源码自带或由宿主提供。
+fn built_here(reg: &Registry, need: &str) -> bool {
+    reg.dep_source(need) == DepSource::Managed
+}
+
 fn children(
     reg: &Registry,
     t: &Target,
@@ -91,7 +96,7 @@ fn children(
     let mut out = Vec::new();
     match t.kind {
         Kind::Dep => {
-            for need in &t.needs {
+            for need in t.needs.iter().filter(|need| built_here(reg, need)) {
                 out.push(dep_child(reg, t, need, "needs")?);
             }
             let raw = features.get(&t.name).cloned().unwrap_or_default();
@@ -120,21 +125,21 @@ fn children(
             }
             for name in &enabled {
                 if let Some(f) = t.features.get(name) {
-                    for need in &f.needs {
+                    for need in f.needs.iter().filter(|need| built_here(reg, need)) {
                         out.push(dep_child(reg, t, need, &format!("feature {name}"))?);
                     }
                 }
             }
         }
         Kind::Component => {
-            for need in &t.needs {
+            for need in t.needs.iter().filter(|need| built_here(reg, need)) {
                 out.push(dep_child(reg, t, need, "needs")?);
             }
             // 选中的 feature 可能额外需要一个依赖库（如 swoole 的 cares）。
             if let Some(enabled) = sel.features_of(t) {
                 for name in enabled {
                     if let Some(f) = t.features.get(name) {
-                        for need in &f.needs {
+                        for need in f.needs.iter().filter(|need| built_here(reg, need)) {
                             out.push(dep_child(reg, t, need, &format!("feature {name}"))?);
                         }
                     }
@@ -142,7 +147,7 @@ fn children(
             }
         }
         Kind::Product => {
-            for need in &t.needs {
+            for need in t.needs.iter().filter(|need| built_here(reg, need)) {
                 out.push(dep_child(reg, t, need, "needs")?);
             }
             // 只有 fold 组件进产品本体的 configure；
@@ -245,6 +250,10 @@ pub fn resolve<'a>(
     // dep_configure 不参与遍历；激活组件声明了哪条依赖集成，就要求那条依赖已绑定。
     for target in &out {
         for dep in target.dep_configure.keys() {
+            // 非 managed 的槽没有绑定；来源是否允许由 dep_source 校验给出更准确的报错。
+            if !built_here(reg, dep) {
+                continue;
+            }
             dep_child(reg, target, dep, "dep_configure")?;
         }
     }
@@ -355,14 +364,17 @@ mod tests {
             name: name.into(),
             version: "1".into(),
             url: "https://example.com/x.tar.gz".into(),
-            needs: needs.iter().map(|s| s.to_string()).collect(),
+            needs: needs
+                .iter()
+                .map(|s| crate::recipe::Need::from(*s))
+                .collect(),
             ..blank()
         }
     }
 
     fn feature(needs: &[&str]) -> Feature {
         Feature {
-            needs: needs.iter().map(|s| s.to_string()).collect(),
+            needs: needs.iter().map(|s| (*s).to_owned()).collect(),
             configure: vec![],
             configure_options: Default::default(),
             disable: vec![],
@@ -379,7 +391,10 @@ mod tests {
             source: "bundled".into(),
             modes: vec!["static".into(), "shared".into()],
             default_mode: "static".into(),
-            needs: needs.iter().map(|s| s.to_string()).collect(),
+            needs: needs
+                .iter()
+                .map(|s| crate::recipe::Need::from(*s))
+                .collect(),
             modules: vec![name.into()],
             ini: format!("20-{name}.ini"),
             ..blank()
@@ -1114,5 +1129,36 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.starts_with("component:x 不支持当前平台"), "{err}");
+    }
+
+    #[test]
+    fn bundled_or_system_source_drops_the_dep_from_the_build_graph() {
+        let mut reg = fixture();
+        let sel = Selection::default();
+        let order = resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(ids(&order).contains(&"dep:libcurl".to_owned()));
+
+        for source in [DepSource::Bundled, DepSource::System] {
+            reg.dep_sources.insert("libcurl".into(), source);
+            let order = resolve(
+                &reg,
+                "product:php@8.5.12",
+                &sel,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+            )
+            .unwrap();
+            assert!(
+                !ids(&order).contains(&"dep:libcurl".to_owned()),
+                "{source} 不应生成 dep:libcurl 构建节点"
+            );
+        }
     }
 }

@@ -352,7 +352,7 @@ TARGET = product(
 - 产品默认文件可选；缺失时按空层处理，当前系列仍走正常的 EffectiveBundle 校验。
 - 产品默认文件存在时，loader 从 `RecipeMeta` 自动发现该产品全部系列，逐系列合并并
   校验最终配置；不要在产品默认文件里写 `series = [...]`。
-- 产品层可以写顶层组件线、`features`、`[deps]`、`[dep_features]`、
+- 产品层可以写顶层组件线、`features`、`[deps]`、`[dep_sources]`、`[dep_features]`、
   `[component_presets]`、`[default_components]` 和 domain 段。
 - 系列层覆盖产品层的标量（组件线、`mode`、`thread_safety.default` 等）；
   `features`、`dep_features`、`default_components` 的 Feature 集合取并集。

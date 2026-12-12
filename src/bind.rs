@@ -317,9 +317,21 @@ pub fn resolve(
     selected_components: &[String],
     pins: &EffectivePins,
     platform: &PlatformContext,
+    dep_sources: &BTreeMap<String, crate::recipe::DepSource>,
 ) -> Result<Bindings> {
+    // 非 managed 的槽不进入选线：不读 bundle / state / CLI 的线，不产生约束。
+    let managed = |slot: &str| {
+        dep_sources
+            .get(slot)
+            .copied()
+            .unwrap_or(crate::recipe::DepSource::Managed)
+            == crate::recipe::DepSource::Managed
+    };
     // 1. 显式指定的线必须存在；provider 包不能直接当依赖槽选择。
     for (name, choice) in &pins.lines {
+        if !managed(name) {
+            continue;
+        }
         reject_provider_slot(metas, name)?;
         let resolved = resolve_choice(catalog, metas, name, choice)
             .map_err(|err| anyhow::anyhow!("{name} 的显式版本线不合法：{err}"))?;
@@ -359,6 +371,9 @@ pub fn resolve(
         }
     }
     for (name, value) in &bundle.dep_lines {
+        if !managed(name) {
+            continue;
+        }
         reject_provider_slot(metas, name)?;
         if !slot_exists(metas, name) {
             if component_meta(metas, name).is_some() {
@@ -416,6 +431,9 @@ pub fn resolve(
     // 只有一条线但平台不支持：留到第 4 步给准确的平台错误。
     let mut platform_skipped: BTreeMap<String, String> = BTreeMap::new();
     for name in &slot_names {
+        if !managed(name) {
+            continue;
+        }
         // provider 包只通过依赖槽进入方案，不自动绑定成自己的槽。
         if metas
             .iter()
@@ -554,6 +572,9 @@ pub fn resolve(
             ));
         }
         for (dep, allowed) in &line_meta.deps {
+            if !managed(dep) {
+                continue;
+            }
             if !slot_exists(metas, dep) {
                 bail!("产品 {product}@{series} 依赖 {dep}，但没有能填这个槽的 recipe");
             }
@@ -590,6 +611,9 @@ pub fn resolve(
                 bail!("component:{component_name} 没有声明产品 {series} 的依赖兼容线");
             };
             for (dep, allowed) in deps {
+                if !managed(dep) {
+                    continue;
+                }
                 if !slot_exists(metas, dep) {
                     bail!(
                         "component:{component_name} 的 PRODUCT_DEP_LINES 引用了没有 recipe 的依赖槽 {dep}"
@@ -628,6 +652,9 @@ pub fn resolve(
             );
         };
         for (dep, allowed) in &line_meta.deps {
+            if !managed(dep) {
+                continue;
+            }
             if !slot_exists(metas, dep) {
                 bail!(
                     "component:{component_name} 的版本线 {} 依赖 {dep}，但没有能填这个槽的 recipe",
@@ -1001,6 +1028,7 @@ mod tests {
             &[],
             &EffectivePins::default(),
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap_err()
         .to_string();
@@ -1030,6 +1058,7 @@ mod tests {
             &["ssh2".to_owned()],
             &EffectivePins::default(),
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap();
         assert!(!bindings.lines.contains_key("ssh2"));
@@ -1054,6 +1083,7 @@ mod tests {
             &[],
             &pins,
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap();
         let bound = &bindings.lines["zlib"];
@@ -1079,6 +1109,7 @@ mod tests {
             &[],
             &pins,
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap_err()
         .to_string();
@@ -1102,6 +1133,7 @@ mod tests {
             &[],
             &pins,
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap();
         let bound = &bindings.lines["zlib"];
@@ -1148,6 +1180,7 @@ mod tests {
             &[],
             &EffectivePins::default(),
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap();
         let bound = &bindings.lines["jpeg"];
@@ -1181,6 +1214,7 @@ mod tests {
                 &[],
                 &pins,
                 &PlatformContext::default(),
+                &BTreeMap::new(),
             )
             .unwrap();
             let bound = &bindings.lines["jpeg"];
@@ -1208,6 +1242,7 @@ mod tests {
             &[],
             &pins,
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap_err()
         .to_string();
@@ -1228,6 +1263,7 @@ mod tests {
             &["gd".to_owned()],
             &EffectivePins::default(),
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(bindings.lines["jpeg"].line, "3.1");
@@ -1255,6 +1291,7 @@ mod tests {
             &["gd".to_owned()],
             &EffectivePins::default(),
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap_err()
         .to_string();
@@ -1282,6 +1319,7 @@ mod tests {
             &["gd".to_owned()],
             &EffectivePins::default(),
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(bindings.lines["jpeg"].package, "libjpeg-turbo");
@@ -1307,6 +1345,7 @@ mod tests {
             &[],
             &pins,
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap_err()
         .to_string();
@@ -1330,6 +1369,7 @@ mod tests {
             &[],
             &pins,
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap_err()
         .to_string();
@@ -1351,6 +1391,7 @@ mod tests {
             &[],
             &EffectivePins::default(),
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap_err()
         .to_string();
@@ -1375,6 +1416,7 @@ mod tests {
             &[],
             &EffectivePins::default(),
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap_err()
         .to_string();
@@ -1400,6 +1442,7 @@ mod tests {
             &[],
             &EffectivePins::default(),
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .expect("7.4 加载成功，只是不绑定 protobuf");
         assert!(!bindings.lines.contains_key("protobuf"));
@@ -1413,6 +1456,7 @@ mod tests {
             &["protobuf".to_owned()],
             &EffectivePins::default(),
             &PlatformContext::default(),
+            &BTreeMap::new(),
         )
         .unwrap_err()
         .to_string();

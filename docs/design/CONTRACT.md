@@ -238,9 +238,9 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - 缺失全局层 / 产品默认层按空配置处理；缺失系列文件仍然报错。
 - 产品默认文件存在时，按第一阶段 `RecipeMeta` 发现该产品的全部系列，逐系列合并
   Global + Product + Series 后做只读校验；不扫描 Bundle 目录，也不维护手写系列列表。
-- 全局层只允许顶层 `[toolchain]`、`[deps]`、`[dep_features]` 和
-  `[target...]` 下的这两个表；出现 `product`、组件线、产品 Feature、preset、
-  default_components、domain 字段或把 `[toolchain]` 写进产品 / 系列层都直接报错。
+- 全局层只允许顶层 `[toolchain]`、`[deps]`、`[dep_sources]`、`[dep_features]` 和
+  `[target...]` 下的 `deps` / `dep_features`；出现 `product`、组件线、产品 Feature、
+  preset、default_components、domain 字段或把 `[toolchain]` 写进产品 / 系列层都直接报错。
 - `[toolchain]` 只有 `linker` 和 `linker_fallback`，表达安装偏好和有序回退，属于
   Preference；`--linker` 是 Requirement。`system` 是保留值，不注入、不探测，只能
   显式写在回退链最后。空字符串报错。Linker 能力表和注入方式在
@@ -271,6 +271,40 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   `TARGET_CFLAGS`），recipe 必须自己把 `-fPIC` 传给构建；否则 static `.a` 链进
   `.so` 会报 `relocation ... can not be used when making a shared object`。
 
+- `[dep_sources]` 是依赖槽 -> 默认来源（`managed` / `bundled` / `system`）；三层沿
+  Global -> Product -> Series 覆盖。只有消费边用 `need()` 声明了来源的槽才参与来源
+  选择；没有声明的槽保持 managed-only，裸 `needs` 字符串不接受 `source:`。
+- 来源解析链：**CLI > state > bundle**。消费边只允许一个来源且三层都没有默认时
+  直接用；允许多个来源但没有默认时直接报错，不猜。产品 recipe 的 `need()` 在
+  选线前可见；组件 recipe 的 `needs` 要等 `target(ctx)` 求值后才可见，所以组件边
+  唯一来源不是 managed 时必须把默认写进 bundle，避免为了推断去加载 dep recipe。
+- 非 `managed` 的槽等价于没有这个依赖：不选线、不加载 dep recipe、不下载 / 解压 /
+  构建，也不生成节点。`[deps]` 里的线只对 managed 有意义；来源不是 managed 时忽略。
+  state 只记录显式的来源意图，没有线 / 版本。
+- 一个槽只有一个来源。所有激活的消费边取交集；没有 `sources` 的边按 managed-only
+  参与交集，冲突直接报错，不自动改写。
+- 只有 managed 消费 `LINES` / `PRODUCT_DEP_LINES` 的线约束；非 managed 跳过选线。
+
+消费边的写法：
+
+```python
+needs = [
+    "libaio",                       # 裸字符串 = managed-only 简写
+    need(
+        "icu",
+        sources = ["bundled", "managed", "system"],
+        configure = {
+            "bundled": ["-DWITH_ICU=bundled"],
+            "managed": ["-DWITH_ICU={dep:icu}"],
+            "system":  ["-DWITH_ICU=system"],
+        },
+    ),
+]
+```
+
+`need()` 必须写 `sources`；`configure` 要覆盖每个来源，参数追加到消费方自己的
+configure 之后。非 managed 的参数不能包含 `{dep:名字}`（没有前缀可展开）。
+dep recipe **不声明来源**；能力属于使用它的产品 / 组件。
 - 全局 `dep_features` 的 key 是**具体 dep 包名**；产品 / 系列层的 key 是**依赖槽名**。
   后者通过 `Bindings.lines[slot].package` 映射到实际包后再应用。
 - 默认值来源会保留：全局不可用的默认 Feature 只 warning 并跳过；产品 / 系列不可用
@@ -509,9 +543,14 @@ TARGET = target
 - `dep()` 自动给每个依赖加产品无关的基线 `make` / `ar` / `ranlib` / `sh`；recipe
   只写基线之外的命令。依赖不继承产品 profile 的 `tools`，所以同一依赖在不同产品下
   的 `build_id` 相同，可以跨产品复用 opt 条目。
-- `features` 由组件的 `dep:NAME[feature]` 间接启用，`dep:NAME[-feature]` 显式关闭
-  （也用来抵消 bundle 默认值）；没启用的 feature 会应用它的
-  `disable` 参数（用来关掉上游的自动探测），没有 `disable` 就不传。
+- dep recipe 不声明来源能力。它只描述能被构建成什么（线、变体、feature、产物）；
+  某个产品 / 组件能否用 bundled 或 system，由消费边的 `need()` 声明，默认值由
+  bundle `[dep_sources]` 提供。详见 §3 的依赖来源说明。
+
+- `features` 由组件的 `dep:NAME[feature]` 或 `--dep 'NAME=feature:[...]'` 启用，
+  `dep:NAME[-feature]` / `--dep 'NAME=feature:[-feature]'` 显式关闭（也用来抵消
+  bundle 默认值）；没启用的 feature 会应用它的 `disable` 参数（用来关掉上游的自动
+  探测），没有 `disable` 就不传。
 - dep 的 feature 允许写 `requires.commands`（宿主机命令）；不允许 `requires.product` /
   `requires.dep`。例如 libjpeg 的 SIMD：
 
@@ -660,7 +699,7 @@ TARGET = target
 - `constraints` 是组件对父产品的链接约束，元素由 `conflicts()` 构造：
   `when` 是生效条件（目前只有 `{"mode": "<mode>"}`，必须是 `modes` 之一）；
   `fact` 是不允许成立的事实（`unit` 目前只有 `"parent"`，`dep` 必须是产品依赖槽名，
-  `linkage` 是 `shared` / `static`）；`id` 必填且全仓唯一；`reason` 可选。只有
+  `variant` 是 `shared` / `static`）；`id` 必填且全仓唯一；`reason` 可选。只有
   component 能用。它不是依赖边，也不改组件自己的构建参数；只有选中的 mode 生效。
   它是校验：命中就报错，不改写请求；`plan` 的 `constraints` 段会显示声明项
   （`id` / 方向 / 不允许的链接方式 / 剩余可用变体）。`reason` 为空时报错改为打印
@@ -962,18 +1001,21 @@ TARGETS = {
 2. dep 不出现产品 / 组件字段。
 3. component 的 `product`、`source`、`modes`、默认 mode；external 必须有 version/url；
    component 不允许产品字段。
-4. `needs` 指向的 `dep:*` 存在。
+4. `needs` 指向的 `dep:*` 在 managed 时必须存在；非 managed 的槽不要求绑定或加载
+   dep recipe。`need()` 必须写非空 `sources`，每个来源都要有对应的 `configure`
+   参数，不能多也不能少；`sources` 里不能有重复。
 5. `tools` 每项名字非空，且不能是编译器（`gcc` / `g++` / `gxx` / `cc` / `c++`）；
    编译器只属于产品 `toolchain`。工具在解析阶段按 catalog 选择版本，不要求 registry
    里已有同名目标。`recipes/tools/` 也不允许编译器名。
-6. `features.*.needs` 指向的 `dep:*` 存在。
+6. `features.*.needs` 指向的 `dep:*` 在 managed 时必须存在。
 7. `dep_configure` 的 key 在 `needs` 或某个 feature 的 `needs` 里；component 的
    `features.*.requires.dep` 的 key 也在 `needs` 里。`requires.commands` 每项非空；
    dep 的 feature 只允许 `commands` 条件。`ignored` 只能出现在 dep / component 上，
    key 是 `--...` 选项，理由非空。
 8. product 的 `toolchain` 至少要声明 `gcc` / `gxx` 之一；每个档位必须有 min 或 max，
    同一项里的档位不能重叠，`gcc` 档位不能写 `cxxflags`、`gxx` 档位不能写 `cflags`。
-8.1 product 的 `features` 名非空，`needs` 每项非空；`disable` / `requires` 必须为空；
+8.1 product 的 `features` 名非空，`needs` 每项非空；`need()` 的 `sources` 只能
+   是 managed / bundled / system；`disable` / `requires` 必须为空；
    `configure_options` 的 key 必须是不带值的选项名，每项值非空且恰好是一个参数；
    同一个选项不能同时出现在 `configure` 和 `configure_options` 里（product 和它的
    feature 都检查）；feature 的 `needs` 必须能在 bundle `[deps]` 里绑定到同名 dep，

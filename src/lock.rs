@@ -27,6 +27,165 @@ pub struct CliPin {
     pub version: Option<String>,
 }
 
+/// 命令行 `--dep` 的一条选择。
+///
+/// `provider` / `version` 决定版本线；`source` / `variant` 是显式构建意图；
+/// `features` 是依赖自己的开关，不改变绑定。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DepSpec {
+    pub name: String,
+    /// 实际提供该依赖槽的包；None 表示默认提供者（同名包或唯一候选）。
+    pub provider: Option<String>,
+    pub version: Option<String>,
+    /// `[f1,-f2]`：启用 / 显式关闭依赖自己的 feature。
+    pub features: Vec<String>,
+    /// 显式库形态：shared / static；None 表示按 link unit 自动推导。
+    pub variant: Option<String>,
+    /// 依赖来源：managed / bundled / system；None 表示按默认链决定。
+    pub source: Option<String>,
+}
+
+impl DepSpec {
+    /// 只有带 provider / version 时才需要生成版本 pin。
+    pub fn needs_pin(&self) -> bool {
+        self.provider.is_some() || self.version.is_some()
+    }
+
+    /// 旧写法 `包@线` / `线`，用于错误信息和兼容测试。
+    pub fn render_value(&self) -> String {
+        match (&self.provider, &self.version) {
+            (Some(provider), Some(version)) => format!("{provider}@{version}"),
+            (None, Some(version)) => version.clone(),
+            _ => String::new(),
+        }
+    }
+}
+
+/// 解析所有 `--dep` 参数；参数之间和单个参数用 `;` 分隔都等价。
+pub fn parse_dep_specs(args: &[String]) -> Result<Vec<DepSpec>> {
+    let list = crate::spec::parse_spec_list(args)?;
+    let mut out = Vec::new();
+    for spec in list.specs {
+        let mut dep = DepSpec {
+            name: spec.name.clone(),
+            ..DepSpec::default()
+        };
+        if spec.bare.is_none() && spec.attributes.is_empty() {
+            anyhow::bail!(
+                "--dep {} 写法不合法，应为 槽=版本线 或 槽=属性:值",
+                spec.name
+            );
+        }
+        if let Some(bare) = &spec.bare {
+            if bare.is_empty() {
+                anyhow::bail!("--dep {} 的版本线不能为空", spec.name);
+            }
+            match bare.split_once('@') {
+                Some((package, line)) if !package.is_empty() && !line.is_empty() => {
+                    dep.provider = Some(package.to_owned());
+                    dep.version = Some(line.to_owned());
+                }
+                Some(_) => anyhow::bail!("{} 的版本线 {bare} 写法不合法，应为 包@线", spec.name),
+                None => dep.version = Some(bare.clone()),
+            }
+            out.push(dep);
+            continue;
+        }
+        for attr in &spec.attributes {
+            match attr.key.as_str() {
+                "provider" => {
+                    let crate::spec::SpecValue::Scalar(value) = &attr.value else {
+                        anyhow::bail!("--dep {} 的 provider: 只接受一个包名", spec.name);
+                    };
+                    if value.is_empty() {
+                        anyhow::bail!("--dep {} 的 provider: 后面缺少包名", spec.name);
+                    }
+                    dep.provider = Some(value.clone());
+                }
+                "version" => {
+                    let crate::spec::SpecValue::Scalar(value) = &attr.value else {
+                        anyhow::bail!("--dep {} 的 version: 只接受一个版本线", spec.name);
+                    };
+                    if value.is_empty() {
+                        anyhow::bail!("--dep {} 的 version: 后面缺少版本线", spec.name);
+                    }
+                    dep.version = Some(value.clone());
+                }
+                "feature" => {
+                    let crate::spec::SpecValue::List(items) = &attr.value else {
+                        anyhow::bail!(
+                            "--dep {} 的 feature: 后面必须写方括号，例如 feature:[-brotli]",
+                            spec.name
+                        );
+                    };
+                    let mut enabled = std::collections::BTreeSet::new();
+                    let mut disabled = std::collections::BTreeSet::new();
+                    for item in items {
+                        if item.is_empty() {
+                            anyhow::bail!("--dep {} 的 feature 列表里有空项", spec.name);
+                        }
+                        match item.strip_prefix('-') {
+                            Some(name) if !name.is_empty() => {
+                                disabled.insert(name);
+                            }
+                            Some(_) => {
+                                anyhow::bail!("--dep {} 的 feature 列表里有空的关闭项", spec.name)
+                            }
+                            None => {
+                                enabled.insert(item.as_str());
+                            }
+                        }
+                    }
+                    if let Some(feature) = enabled.intersection(&disabled).next() {
+                        anyhow::bail!(
+                            "--dep {} 同时启用了 feature {feature} 和关闭了它；二选一",
+                            spec.name
+                        );
+                    }
+                    dep.features = items.clone();
+                }
+                "variant" => {
+                    let crate::spec::SpecValue::Scalar(value) = &attr.value else {
+                        anyhow::bail!("--dep {} 的 variant: 只接受 shared 或 static", spec.name);
+                    };
+                    if !matches!(value.as_str(), "shared" | "static") {
+                        anyhow::bail!(
+                            "--dep {} 的 variant:{value} 不合法，只能是 shared 或 static",
+                            spec.name
+                        );
+                    }
+                    dep.variant = Some(value.clone());
+                }
+                "source" => {
+                    let crate::spec::SpecValue::Scalar(value) = &attr.value else {
+                        anyhow::bail!(
+                            "--dep {} 的 source: 只接受 managed / bundled / system",
+                            spec.name
+                        );
+                    };
+                    if !matches!(value.as_str(), "managed" | "bundled" | "system") {
+                        anyhow::bail!(
+                            "--dep {} 的 source:{value} 不合法，只能是 managed / bundled / system",
+                            spec.name
+                        );
+                    }
+                    dep.source = Some(value.clone());
+                }
+                other => anyhow::bail!(
+                    "--dep {} 里有未知属性 {other}\
+                     （只支持 source: / provider: / version: / variant: / feature:）",
+                    spec.name
+                ),
+            }
+        }
+        if dep.provider.is_some() && dep.version.is_none() {
+            anyhow::bail!("--dep {} 的 provider: 需要和 version: 一起用", spec.name);
+        }
+        out.push(dep);
+    }
+    Ok(out)
+}
+
 /// resolver 的锁定输入。`lines` 和 `versions` 都只包含当前方案里的名字。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EffectivePins {
@@ -44,19 +203,44 @@ pub fn cli_pin(
     value: &str,
 ) -> Result<CliPin> {
     let value = value.strip_prefix("version:").unwrap_or(value);
-    let (explicit, package, value) = match value.split_once('@') {
+    let (provider, version) = match value.split_once('@') {
         Some((package, line)) if !package.is_empty() && !line.is_empty() => {
-            (true, package.to_owned(), line.to_owned())
+            (Some(package.to_owned()), line.to_owned())
         }
         Some(_) => bail!("{name} 的版本线 {value} 写法不合法，应为 包@线"),
-        None if !value.is_empty() => (false, String::new(), value.to_owned()),
+        None if !value.is_empty() => (None, value.to_owned()),
         None => bail!("{name} 的版本线不能为空"),
     };
-    let package = if package.is_empty() {
-        crate::bind::default_package(catalog, metas, name)?
-    } else {
-        package
+    pin(
+        catalog,
+        metas,
+        &DepSpec {
+            name: name.to_owned(),
+            provider,
+            version: Some(version),
+            features: Vec::new(),
+            variant: None,
+            source: None,
+        },
+    )
+}
+
+/// 把一条解析好的 `--dep` 选择规范成线或补丁。
+pub fn pin(
+    catalog: &Catalog,
+    metas: &[crate::recipe::RecipeMeta],
+    spec: &DepSpec,
+) -> Result<CliPin> {
+    let name = spec.name.as_str();
+    let Some(version) = spec.version.as_deref() else {
+        bail!("{name} 的版本线不能为空");
     };
+    let explicit = spec.provider.is_some();
+    let package = match &spec.provider {
+        Some(package) => package.clone(),
+        None => crate::bind::default_package(catalog, metas, name)?,
+    };
+    let value = version.to_owned();
     let lines = catalog
         .lines(crate::bind::section_of(metas, &package))
         .ok_or_else(|| anyhow::anyhow!("「{package}」没有可选版本（catalog 里没有这个包）"))?;
@@ -77,7 +261,7 @@ pub fn cli_pin(
         if artifacts.iter().any(|artifact| artifact.version == value) {
             return Ok(CliPin {
                 choice: choice(line),
-                version: Some(value),
+                version: Some(value.clone()),
             });
         }
     }
@@ -507,6 +691,43 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("libxml2 2.15.0"), "{err}");
+    }
+
+    #[test]
+    fn dep_specs_accept_shorthand_and_attributes() {
+        let specs = parse_dep_specs(&[
+            "zlib=provider:zlib-ng-compat,version:2.3;".to_owned()
+                + "icu=source:system,variant:static,feature:[-simd]",
+            "openssl=3.5".to_owned(),
+        ])
+        .unwrap();
+        assert_eq!(specs.len(), 3);
+        assert_eq!(specs[0].name, "zlib");
+        assert_eq!(specs[0].provider.as_deref(), Some("zlib-ng-compat"));
+        assert_eq!(specs[0].version.as_deref(), Some("2.3"));
+        assert_eq!(specs[1].name, "icu");
+        assert_eq!(specs[1].source.as_deref(), Some("system"));
+        assert_eq!(specs[1].variant.as_deref(), Some("static"));
+        assert_eq!(specs[1].features, ["-simd"]);
+        assert_eq!(specs[2].name, "openssl");
+        assert_eq!(specs[2].version.as_deref(), Some("3.5"));
+        assert!(specs[2].provider.is_none());
+    }
+
+    #[test]
+    fn dep_spec_rejects_bad_source_variant_and_lonely_provider() {
+        for (text, want) in [
+            ("icu=source:host", "source:host 不合法"),
+            ("icu=variant:dynamic", "variant:dynamic 不合法"),
+            ("zlib=provider:zlib-ng-compat", "需要和 version: 一起用"),
+            ("icu=feature:[-simd,]", "feature 列表里有空项"),
+            ("icu=unknown:1", "未知属性"),
+            ("openssl", "写法不合法"),
+            ("jpeg=feature:[simd,-simd]", "同时启用了 feature"),
+        ] {
+            let err = parse_dep_specs(&[text.to_owned()]).unwrap_err().to_string();
+            assert!(err.contains(want), "{text}: {err}");
+        }
     }
 
     #[test]

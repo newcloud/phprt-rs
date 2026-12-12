@@ -303,7 +303,7 @@ prefix，状态和完成标记也放在里面。
 ## 8. 不变量
 
 1. 命令只接受一个 `产品@系列`；多产品 = 多条命令。
-2. 组件 spec 一次只写一个组件；多个组件分多条命令。
+2. `--component` 和位置方案列表都可以写多个组件（`;` 分隔或重复传参）；`add` 一次只加一个组件。
 3. 补丁号只出现在 catalog。
 4. 默认线只出现在 bundle；显式线来自 state / CLI。
 5. 默认段选择只出现在 bundle 的 `[段名] default`；段条目声明在产品系列 recipe。
@@ -344,7 +344,8 @@ src/
 ├── main.rs       CLI、命令分派、状态读写
 ├── catalog.rs    catalog.toml
 ├── patch_check.rs      用户命令的主线补丁检查、询问与写回（CATALOG-MODEL.md）
-├── recipe.rs     两阶段加载、契约校验（含 PROVIDES）、Registry、Selection
+├── spec.rs       构建选择的通用语法层：名字=属性:值，; / , / [] 切分，不依赖 recipe
+├── recipe.rs     两阶段加载、契约校验（含 PROVIDES）、Registry、Selection（组件语义）
 ├── sections.rs   段选择解析、校验、规范化、scheme/指纹文本
 ├── domain/       产品域：mod.rs 路由，php.rs / nginx.rs / frankenphp.rs 解释各自的声明
 ├── bundle.rs     三层 Bundle 解析 / 合并 / 平台表 / 跨系列校验
@@ -368,6 +369,9 @@ src/
 ├── layout.rs     源码 / 安装路径
 ├── sources.rs    下载清单
 └── config.rs     配置加载（内置默认 / phprt.toml / phprt.local.toml）、下载与 catalog 交互配置
+
+`--component` 和 `--dep` 共用 `spec.rs` 的语法层；组件语义在 `recipe::Selection`，
+依赖语义在 `lock::DepSpec`（provider / version / source / variant / feature）。
 
 crates/
 ├── buildimages/  OCI 镜像拉取 / 解包、用户级缓存、libcontainer 实例与 exec（BUILD-IMAGES.md）

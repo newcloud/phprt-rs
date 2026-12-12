@@ -228,6 +228,108 @@ fn add_before_install_uses_bundle_dep_defaults() {
 }
 
 #[test]
+fn add_that_changes_dep_features_applies_to_an_existing_component() {
+    let fixture = Fixture::new("add-dep-change");
+    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_phprt"))
+            .args(args)
+            .arg("--root")
+            .arg(&fixture.root)
+            .arg("--recipes")
+            .arg(&recipes)
+            .output()
+            .unwrap()
+    };
+
+    let out = run(&["add", "php@8.5", "gd=mode:shared"]);
+    assert!(
+        out.status.success(),
+        "首次 add 失败:
+{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 组件已在方案里，但依赖 feature 变了：必须生效，不能提前返回。
+    let out = run(&["add", "php@8.5", "gd=mode:shared,dep:jpeg[-simd]"]);
+    assert!(
+        out.status.success(),
+        "改写 dep feature 失败:
+{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let state: Value = serde_json::from_str(
+        &fs::read_to_string(fixture.root.join(".phprt/php-8.5/state.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        state["deps"]["jpeg"]["features"],
+        serde_json::json!(["-simd"])
+    );
+
+    // 同样的输入再来一次：没有变化，按 no-op 返回。
+    let out = run(&["add", "php@8.5", "gd=mode:shared,dep:jpeg[-simd]"]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("已在方案里"), "{stdout}");
+}
+
+#[test]
+fn greatsql_icu_source_switches_graph_and_configure() {
+    let root = std::env::temp_dir().join(format!("phprt-icu-source-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    let plan = |source: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_phprt"));
+        command
+            .args(["plan", "greatsql@8.4", "--json"])
+            .arg("--root")
+            .arg(&root)
+            .arg("--recipes")
+            .arg(&recipes);
+        if let Some(source) = source {
+            command.args(["--dep", &format!("icu=source:{source}")]);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "plan 失败:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let icu_arg = |plan: &Value| -> String {
+        let product = plan["order"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["kind"] == "product")
+            .unwrap();
+        strings(product, "configure")
+            .into_iter()
+            .find(|arg| arg.starts_with("-DWITH_ICU="))
+            .unwrap()
+    };
+
+    // 默认 managed：进构建图，版本跟随 bundle 的 73.2；不使用精确路径断言。
+    let managed = plan(None);
+    assert_eq!(nodes(&managed, "dep:icu").len(), 1);
+    assert!(icu_arg(&managed).starts_with("-DWITH_ICU=.phprt/opt/icu-"));
+
+    // bundled：不生成 dep:icu 节点。
+    let bundled = plan(Some("bundled"));
+    assert!(nodes(&bundled, "dep:icu").is_empty());
+    assert_eq!(icu_arg(&bundled), "-DWITH_ICU=bundled");
+
+    // system：不生成节点，交给 CMake。
+    let system = plan(Some("system"));
+    assert!(nodes(&system, "dep:icu").is_empty());
+    assert_eq!(icu_arg(&system), "-DWITH_ICU=system");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn variantless_deps_are_planned_once_without_variant() {
     // lua-resty-core / lua-resty-lrucache 是纯 Lua 包：没有 .a / .so，
     // shared / static 都不声明。plan 要能成功，并且只出现一个不带变体的节点。
@@ -334,7 +436,7 @@ fn conflicts_from_two_components_report_only_the_first() {
         &brotli,
         text.replace(
             "        prepare = prepare,\n",
-            "        prepare = prepare,\n        constraints = [\n            conflicts(\n                id = \"a-brotli-pcre2\",\n                when = {\"mode\": \"dynamic\"},\n                fact = {\"unit\": \"parent\", \"dep\": \"pcre2\", \"linkage\": \"static\"},\n            ),\n        ],\n",
+            "        prepare = prepare,\n        constraints = [\n            conflicts(\n                id = \"a-brotli-pcre2\",\n                when = {\"mode\": \"dynamic\"},\n                fact = {\"unit\": \"parent\", \"dep\": \"pcre2\", \"variant\": \"static\"},\n            ),\n        ],\n",
         ),
     )
     .unwrap();
@@ -415,7 +517,7 @@ fn constraints_are_reported_with_direction_and_identity() {
     assert_eq!(constraints[0]["id"], "pcre2-dynamic-module");
     assert_eq!(constraints[0]["dep"], "pcre2");
     assert_eq!(constraints[0]["unit"], "parent");
-    assert_eq!(constraints[0]["linkage"], "static");
+    assert_eq!(constraints[0]["variant"], "static");
     assert_eq!(constraints[0]["by"], "lua-nginx-module");
     assert_eq!(constraints[0]["mode"], "dynamic");
     assert_eq!(strings(&constraints[0], "only"), ["shared"]);
@@ -474,8 +576,8 @@ fn conflicts_fire_for_static_only_dep() {
     fs::write(
         &component,
         text.replace(
-            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"}"#,
-            r#"fact = {"unit": "parent", "dep": "libxcrypt", "linkage": "static"}"#,
+            r#"fact = {"unit": "parent", "dep": "pcre2", "variant": "static"}"#,
+            r#"fact = {"unit": "parent", "dep": "libxcrypt", "variant": "static"}"#,
         ),
     )
     .unwrap();
@@ -518,32 +620,32 @@ fn constraint_declarations_are_validated() {
         ),
         (
             "unit-self",
-            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"}"#,
-            r#"fact = {"unit": "self", "dep": "pcre2", "linkage": "static"}"#,
+            r#"fact = {"unit": "parent", "dep": "pcre2", "variant": "static"}"#,
+            r#"fact = {"unit": "self", "dep": "pcre2", "variant": "static"}"#,
             "fact.unit=self 暂不支持",
         ),
         (
             "unknown-fact-key",
-            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"}"#,
-            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static", "extra": "x"}"#,
+            r#"fact = {"unit": "parent", "dep": "pcre2", "variant": "static"}"#,
+            r#"fact = {"unit": "parent", "dep": "pcre2", "variant": "static", "extra": "x"}"#,
             "unknown field",
         ),
         (
-            "bad-linkage",
-            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"}"#,
-            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "both"}"#,
-            "fact.linkage=both 不合法",
+            "bad-variant",
+            r#"fact = {"unit": "parent", "dep": "pcre2", "variant": "static"}"#,
+            r#"fact = {"unit": "parent", "dep": "pcre2", "variant": "both"}"#,
+            "fact.variant=both 不合法",
         ),
         (
             "dep-not-in-slots",
-            r#"fact = {"unit": "parent", "dep": "pcre2", "linkage": "static"}"#,
-            r#"fact = {"unit": "parent", "dep": "brotli", "linkage": "static"}"#,
+            r#"fact = {"unit": "parent", "dep": "pcre2", "variant": "static"}"#,
+            r#"fact = {"unit": "parent", "dep": "brotli", "variant": "static"}"#,
             "不在产品 nginx 的依赖槽里",
         ),
         (
             "duplicate-id",
             "        constraints = [\n",
-            "        constraints = [\n            conflicts(id = \"pcre2-dynamic-module\", when = {\"mode\": \"dynamic\"}, fact = {\"unit\": \"parent\", \"dep\": \"pcre2\", \"linkage\": \"static\"}),\n",
+            "        constraints = [\n            conflicts(id = \"pcre2-dynamic-module\", when = {\"mode\": \"dynamic\"}, fact = {\"unit\": \"parent\", \"dep\": \"pcre2\", \"variant\": \"static\"}),\n",
             "约束 id 重复",
         ),
     ];

@@ -13,14 +13,48 @@ phprt install greatsql@8.4
 当前 catalog 的 8.4 线对应 8.4.4-5；安装树按 `.phprt/greatsql-<补丁>/` 区分。
 GreatSQL 不生成项目入口，直接用安装树里的二进制。
 
-构建只把 OpenSSL、libaio 和 ncurses 交给 phprt 的依赖构建；boost、zlib、zstd、lz4、ICU、
-protobuf、rapidjson、editline、libfido2 等用源码包内置版本。LDAP / Kerberos /
-WebAuthn / PAM 认证插件和 NUMA / systemd 支持关闭，宿主不需要对应的开发包。
+默认把 OpenSSL、libaio、ncurses、zlib、zstd、ICU、libcurl 交给 phprt 的依赖构建；
+boost、lz4、protobuf、rapidjson、editline、libfido2、libtirpc 用源码包内置版本。
+LDAP / Kerberos / WebAuthn / PAM 认证插件和 NUMA / systemd 支持关闭，宿主不需要
+对应的开发包。
+
+默认来源写在 `recipes/bundles/greatsql/8.4.toml` 的 `[dep_sources]`。要换某个库的来源：
+
+```bash
+phprt install greatsql@8.4 --dep 'icu=source:managed'    # 链接 .phprt/opt 里构建的 ICU
+phprt install greatsql@8.4 --dep 'icu=source:system'     # 交给 CMake 找宿主 ICU
+phprt install greatsql@8.4 --dep 'zstd=source:managed'   # 用 phprt 构建的 zstd
+phprt install greatsql@8.4 --dep 'lz4=source:system'     # 用宿主 lz4
+```
+
+各槽允许的来源：
+
+| 槽 | 允许的来源 |
+| --- | --- |
+| openssl | managed / system |
+| zlib、zstd、icu、libcurl | bundled / managed / system |
+| lz4、protobuf、rapidjson、editline、tirpc | bundled / system |
+| libaio、ncurses | managed（参数编在 CFLAGS / LDFLAGS 里） |
+
+非 managed 时不生成构建节点，也不下载 / 解压对应源码包；`-DWITH_*` 参数由产品
+recipe 按来源给出。版本线只对 managed 有意义。
+
+libcurl 的默认 feature（`ssl` / `nghttp2` / `zlib` / `libidn2`）是 managed-only 的
+消费边。切到 `--dep 'libcurl=source:managed'` 时，zlib 也必须是 managed，否则会报
+`dep:libcurl feature zlib（managed）… 只接受 managed`；一起写
+`--dep 'libcurl=source:managed;zlib=source:managed'` 即可。
 
 MySQL 的 `INSTALL_LAYOUT=STANDALONE` 会把 OpenSSL 的 `.so` 装进安装树的
 `lib/private/`；这些库由产品自管（`runtime.self_managed = ["openssl"]`），phprt
-不再复制一份到 `lib/phprt/`。libaio / ncurses 仍收进 `lib/phprt/`。二进制用
-`$ORIGIN` rpath 查找，不需要设置 `LD_LIBRARY_PATH`。
+不再复制一份到 `lib/phprt/`。libaio / ncurses / zlib / zstd / ICU / libcurl 由
+phprt 构建，收进 `lib/phprt/`。二进制用 `$ORIGIN` rpath 查找，不需要设置
+`LD_LIBRARY_PATH`。
+
+MySQL 的 `cmake/zlib.cmake`、`cmake/zstd.cmake` 只认 `bundled` / `system`，
+所以 managed 在 configure 里写成 `-DWITH_ZLIB=system` + `-DZLIB_ROOT=<前缀>`、
+`-DWITH_ZSTD=system` + `-DCMAKE_PREFIX_PATH=<前缀>`；直接给 `-DWITH_*=路径`
+会报 `WITH_ZLIB must be bundled or system`。ICU / libcurl / OpenSSL 的 CMake
+模块接受路径，继续按 `-DWITH_*=路径` 传。
 
 ## 2. 初始化数据目录
 
@@ -99,6 +133,8 @@ $TREE/bin/mysqld --defaults-file="$PWD/my.cnf"
 | `WITH_NUMA=OFF`、`WITH_SYSTEMD=OFF` | 需要 numactl / systemd 开发包 |
 | `WITH_UUID_VX_UDF=OFF` | 组件固定链接 `-latomic`，镜像里不一定有 libatomic 运行时 |
 
-源码包内置的 boost、zlib、zstd、lz4、ICU、protobuf、rapidjson、editline、
-libfido2、tirpc 仍然启用，不需要宿主提供。
+源码包内置的 boost、lz4、protobuf、rapidjson、editline、libfido2、tirpc 默认仍然启用，
+不需要宿主提供；zlib / zstd / ICU / libcurl 默认用 phprt 构建，可以用
+`--dep '<槽>=source:...'` 切到 bundled 或 system；OpenSSL 默认也是 phprt 构建，
+只支持 managed / system。
 

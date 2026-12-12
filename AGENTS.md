@@ -128,6 +128,11 @@
 - 产品共享 profile 写在 `products/<产品>/_profile.star`，只定义 `PROFILE`；
   系列 recipe 用 `profile = PROFILE`，差异用 `extend_profile(PROFILE, ...)` 覆盖
   （tools 按名字合并、env 按 key 合并，其他字段传了才替换）。
+- 依赖来源能力写在消费边：产品 / 组件 recipe 的 `needs` 里用
+  `need("icu", sources = [...], configure = {来源: [参数]})`，dep recipe 不声明来源。
+  默认来源写 bundle `[dep_sources]`，CLI 用 `--dep '槽=source:managed|bundled|system'`
+  覆盖。`bundled` / `system` 等价于没有这个依赖：不选线、不加载 dep recipe、不下载 /
+  构建、不生成节点；只有 managed 消费版本线。没声明来源的槽写 `source:` 直接报错。
 - bundle 的 `[deps]` 和 CLI 的 `--dep` 都是硬要求：与已选组件的版本线约束冲突时
   直接报错，不会自动换线；要换必须显式写 `--dep`，并同步改 bundle，别让默认线
   和组件选择长期不一致。

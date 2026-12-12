@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, product: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    6
+    7
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -50,6 +50,12 @@ pub struct DepState {
     /// 实际构建的变体：`shared` / `static`，排序去重；空表示不区分变体。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<String>,
+    /// 用户显式指定的来源：managed / bundled / system；空表示没写。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// 用户显式指定的库形态：shared / static；None 表示按 link unit 自动推导。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
 }
 
 impl DepState {
@@ -317,6 +323,10 @@ impl ProjectState {
         }
         if version == 4 || version == 5 {
             migrate_v5(&mut value);
+        }
+        if (4..=6).contains(&version) {
+            // v6 -> v7：依赖新增显式 source / variant。旧 state 没有显式意图，
+            // 留空即可：source 空按 managed 生效，variant 空表示自动推导。
             value["version"] = serde_json::Value::from(state_version());
         }
         migrate_jpeg_package(&mut value);
@@ -452,15 +462,33 @@ impl ProjectState {
             crate::sections::validate_section(reg, section, selection, "state.json")?;
         }
         for (name, dep) in &self.deps {
-            let target = reg
-                .get(&format!("dep:{name}"))
-                .ok_or_else(|| anyhow::anyhow!("state.json 里的 dep:{name} 不存在"))?;
+            let Some(target) = reg.get(&format!("dep:{name}")) else {
+                // bundled / system 来源的依赖不进构建图，只保留显式意图；
+                // 没有解析结果时不必要求 recipe 已加载。
+                if dep.line.is_empty() && dep.version.is_empty() {
+                    continue;
+                }
+                bail!("state.json 里的 dep:{name} 不存在");
+            };
             for variant in &dep.variants {
                 if !matches!(variant.as_str(), "shared" | "static") {
                     bail!(
                         "state.json 里 dep:{name} 的 variants 含 {variant}，只能是 shared 或 static"
                     );
                 }
+            }
+            if !dep.source.is_empty() && crate::recipe::DepSource::parse(&dep.source).is_none() {
+                bail!(
+                    "state.json 里 dep:{name} 的 source={} 不合法，只能是 managed / bundled / system",
+                    dep.source
+                );
+            }
+            if let Some(variant) = &dep.variant
+                && !matches!(variant.as_str(), "shared" | "static")
+            {
+                bail!(
+                    "state.json 里 dep:{name} 的 variant={variant} 不合法，只能是 shared 或 static"
+                );
             }
             for f in &dep.features {
                 let feature = f.strip_prefix('-').unwrap_or(f);
@@ -573,6 +601,27 @@ impl ProjectState {
             }
             out.per_component.insert(name.clone(), spec);
         }
+        // 依赖级意图：先铺 state 记住的，再让 CLI 覆盖同一维度。
+        for (name, dep) in &self.deps {
+            let intent = out.dep_intents.entry(name.clone()).or_default();
+            if !dep.source.is_empty() {
+                intent.source = Some(dep.source.clone());
+            }
+            intent.variant = dep.variant.clone();
+            intent.features = dep.features.clone();
+        }
+        for (name, cli_intent) in &cli.dep_intents {
+            let intent = out.dep_intents.entry(name.clone()).or_default();
+            if cli_intent.source.is_some() {
+                intent.source = cli_intent.source.clone();
+            }
+            if cli_intent.variant.is_some() {
+                intent.variant = cli_intent.variant.clone();
+            }
+            crate::recipe::merge_dep_features(&mut intent.features, &cli_intent.features);
+        }
+        out.dep_intents
+            .retain(|_, intent| *intent != crate::recipe::DepIntent::default());
         Ok(out)
     }
 
@@ -671,6 +720,25 @@ impl ProjectState {
                     )
                 })
                 .collect(),
+            dep_intents: {
+                let mut intents: BTreeMap<String, crate::recipe::DepIntent> = self
+                    .deps
+                    .iter()
+                    .map(|(name, dep)| {
+                        (
+                            name.clone(),
+                            crate::recipe::DepIntent {
+                                source: (!dep.source.is_empty()).then(|| dep.source.clone()),
+                                variant: dep.variant.clone(),
+                                features: dep.features.clone(),
+                            },
+                        )
+                    })
+                    .collect();
+                // 没有任何显式意图的依赖不占位置，和 effective_selection 的形状一致。
+                intents.retain(|_, intent| *intent != crate::recipe::DepIntent::default());
+                intents
+            },
         }
     }
 
@@ -703,11 +771,13 @@ impl ProjectState {
         order: &[&Target],
         features: &BTreeMap<String, Vec<String>>,
         requests: &crate::variant::Requests,
+        intents: &BTreeMap<String, crate::recipe::DepIntent>,
     ) {
         self.deps = order
             .iter()
             .filter(|t| t.kind == Kind::Dep)
             .map(|t| {
+                let intent = intents.get(&t.name);
                 (
                     t.name.clone(),
                     DepState {
@@ -720,10 +790,33 @@ impl ProjectState {
                             .flatten()
                             .map(|v| v.as_str().to_owned())
                             .collect(),
+                        source: intent
+                            .and_then(|intent| intent.source.clone())
+                            .unwrap_or_default(),
+                        variant: intent.and_then(|intent| intent.variant.clone()),
                     },
                 )
             })
             .collect();
+        // bundled / system 的依赖不进构建图，但显式来源仍要持久化：
+        // 只要 recipe 加载过这个 dep 节点，就把它记进 state。
+        for (name, intent) in intents {
+            if self.deps.contains_key(name) {
+                continue;
+            }
+            if intent.source.is_none() && intent.variant.is_none() && intent.features.is_empty() {
+                continue;
+            }
+            self.deps.insert(
+                name.clone(),
+                DepState {
+                    source: intent.source.clone().unwrap_or_default(),
+                    variant: intent.variant.clone(),
+                    features: intent.features.clone(),
+                    ..DepState::default()
+                },
+            );
+        }
     }
 
     /// 记录本次实际解析到的工具（host + built），按名字 / 版本排序。
@@ -760,7 +853,10 @@ impl ProjectState {
             .filter(|t| t.kind == Kind::Dep)
             .map(|t| t.name.as_str())
             .collect();
-        self.deps.retain(|name, _| needed.contains(name.as_str()));
+        // bundled / system 的依赖不在构建图里，但有显式来源 / 变体时保留。
+        self.deps.retain(|name, dep| {
+            needed.contains(name.as_str()) || !dep.source.is_empty() || dep.variant.is_some()
+        });
         for (name, dep) in self.deps.iter_mut() {
             dep.features = features.get(name).cloned().unwrap_or_default();
         }
@@ -1010,6 +1106,7 @@ mod tests {
                 version: "1.0".into(),
                 features: vec!["nghttp2".into()],
                 variants: Vec::new(),
+                ..DepState::default()
             },
         );
         let merged = state.merged_features(BTreeMap::from([(
@@ -1153,6 +1250,7 @@ mod tests {
                 version: "8.23.0".into(),
                 features: vec!["ssl".into(), "nghttp2".into()],
                 variants: Vec::new(),
+                ..DepState::default()
             },
         );
         // 已删除组件留下的历史依赖，这次闭包里没有。
@@ -1164,6 +1262,7 @@ mod tests {
                 version: "3.5.9".into(),
                 features: vec![],
                 variants: Vec::new(),
+                ..DepState::default()
             },
         );
 
@@ -1232,6 +1331,7 @@ mod tests {
                 version: "2.3.3".into(),
                 features: Vec::new(),
                 variants: Vec::new(),
+                ..DepState::default()
             },
         );
         state.inputs.insert("php_path".into(), "/opt/php".into());
@@ -1412,13 +1512,42 @@ mod tests {
                 .insert(Some(variant), "主 unit".to_owned());
         }
         let mut state = ProjectState::default();
-        state.set_deps(&[&dep], &BTreeMap::new(), &requests);
+        state.set_deps(&[&dep], &BTreeMap::new(), &requests, &BTreeMap::new());
         assert_eq!(state.deps["openssl"].variants, ["shared", "static"]);
 
         state.default_static = true;
         state.reset_to_defaults();
         assert!(!state.default_static);
     }
+    #[test]
+    fn set_deps_keeps_explicit_source_for_a_dep_outside_the_build_order() {
+        let mut state = ProjectState::default();
+        let intents = BTreeMap::from([(
+            "icu".to_owned(),
+            crate::recipe::DepIntent {
+                source: Some("system".to_owned()),
+                ..Default::default()
+            },
+        )]);
+        state.set_deps(
+            &[],
+            &BTreeMap::new(),
+            &crate::variant::Requests::new(),
+            &intents,
+        );
+        assert_eq!(state.deps["icu"].source, "system");
+
+        // 没有显式意图、也不在构建图里的依赖不写进 state。
+        state.deps.clear();
+        state.set_deps(
+            &[],
+            &BTreeMap::new(),
+            &crate::variant::Requests::new(),
+            &BTreeMap::new(),
+        );
+        assert!(state.deps.is_empty());
+    }
+
     #[test]
     fn v4_state_is_migrated_to_the_current_version() {
         let path = std::env::temp_dir().join(format!(
@@ -1439,6 +1568,30 @@ mod tests {
         assert_eq!(state.version, state_version());
         assert!(state.deps["openssl"].variants.is_empty());
         assert!(!state.default_static);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v6_state_keeps_deps_and_defaults_new_source_variant_fields() {
+        let path = std::env::temp_dir().join(format!(
+            "phprt-state-v6-migrate-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 6, "active": true, "product": "php", "series": "8.5",
+              "deps": {
+                "openssl": { "line": "3.5", "version": "3.5.9", "features": [], "variants": ["shared"] }
+              }
+            }"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.version, state_version());
+        assert!(state.deps["openssl"].source.is_empty());
+        assert!(state.deps["openssl"].variant.is_none());
+        assert_eq!(state.deps["openssl"].variants, ["shared"]);
         let _ = std::fs::remove_file(&path);
     }
 
