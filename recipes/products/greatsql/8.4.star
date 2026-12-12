@@ -21,6 +21,8 @@ LINES = {
         "lz4": ["1.10"],
         # managed rapidjson 的允许线；bundled / system 时不参与选线。
         "rapidjson": ["1.1"],
+        # managed libedit 的允许线；bundled / system 时不参与选线。
+        "editline": ["3.1"],
     },
 }
 
@@ -131,9 +133,16 @@ def target(ctx):
             ),
             need(
                 "editline",
-                sources = ["bundled", "system"],
+                sources = ["bundled", "managed", "system"],
+                # readline.cmake 在 system 模式下找 editline/readline.h 和 libedit；
+                # managed 用缓存变量直接指到 phprt 前缀。
                 configure = {
                     "bundled": ["-DWITH_EDITLINE=bundled"],
+                    "managed": [
+                        "-DWITH_EDITLINE=system",
+                        "-DFOUND_EDITLINE_READLINE={dep:editline}/include",
+                        "-DEDITLINE_LIBRARY={dep:editline}/lib/libedit.so",
+                    ],
                     "system": ["-DWITH_EDITLINE=system"],
                 },
             ),

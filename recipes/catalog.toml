@@ -301,6 +301,10 @@
 [rapidjson]
 "1.1" = [ { version = "1.1.0-06d58b9e", url = "https://github.com/Tencent/rapidjson/archive/06d58b9e848c650114556a23294d0b6440078c61.tar.gz", sha256 = "30d28bbe0bfff9d8dc5d3cf62799b6ee550499cc1520e44bdece81e002480d19" } ]
 
+# MySQL 源码包自带的 editline 是 libedit 20240808 的快照；managed 用同一个版本。
+[libedit]
+"3.1" = [ { version = "3.1-20240808", url = "https://thrysoee.dk/editline/libedit-20240808-3.1.tar.gz", sha256 = "5f0573349d77c4a48967191cdd6634dd7aa5f6398c6a57fe037cc02696d6099f" } ]
+
 [zstd]
 "1.6" = [ { version = "1.6.0", url = "https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz", sha256 = "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8" } ]
 

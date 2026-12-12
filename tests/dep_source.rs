@@ -267,6 +267,41 @@ fn greatsql_rapidjson_managed_uses_header_prefix() {
 }
 
 #[test]
+fn greatsql_editline_managed_uses_prefix() {
+    let root = new_root("editline");
+
+    let managed = plan(&root, &["--dep", "editline=source:managed"]);
+    assert!(dep_ids(&managed).iter().any(|id| id == "dep:editline"));
+    assert_eq!(
+        product_configure(&managed, "-DWITH_EDITLINE="),
+        "-DWITH_EDITLINE=system"
+    );
+    assert!(
+        product_configure(&managed, "-DFOUND_EDITLINE_READLINE=")
+            .starts_with("-DFOUND_EDITLINE_READLINE=.phprt/opt/libedit-")
+    );
+    assert!(product_configure(&managed, "-DEDITLINE_LIBRARY=").ends_with("/lib/libedit.so"));
+
+    let bundled = plan(&root, &["--dep", "editline=source:bundled"]);
+    assert!(!dep_ids(&bundled).iter().any(|id| id == "dep:editline"));
+    assert_eq!(
+        product_configure(&bundled, "-DWITH_EDITLINE="),
+        "-DWITH_EDITLINE=bundled"
+    );
+    assert!(!has_configure(&bundled, "-DFOUND_EDITLINE_READLINE="));
+
+    let system = plan(&root, &["--dep", "editline=source:system"]);
+    assert!(!dep_ids(&system).iter().any(|id| id == "dep:editline"));
+    assert_eq!(
+        product_configure(&system, "-DWITH_EDITLINE="),
+        "-DWITH_EDITLINE=system"
+    );
+    assert!(!has_configure(&system, "-DFOUND_EDITLINE_READLINE="));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn source_outside_the_consumer_edge_is_rejected() {
     let root = new_root("reject");
     // protobuf 只有 bundled / system，没有 dep recipe。
