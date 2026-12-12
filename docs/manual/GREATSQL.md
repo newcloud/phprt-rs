@@ -191,3 +191,25 @@ lz4、rapidjson、editline 和 tirpc 也默认用源码包内置版本，可以�
 phprt 构建，可以用 `--dep '<槽>=source:...'` 切到 bundled 或 system；OpenSSL
 默认也是 phprt 构建，只支持 managed / system。
 
+### 全部 feature 一起开
+
+当前只有 `rocksdb` 和 `router` 两个产品 feature。一次命令全部打开：
+
+```bash
+phprt install greatsql@8.4 --feature '...,rocksdb,router'
+```
+
+两个开关进同一轮 configure / make / install，产物落在同一棵安装树。装完直接检查：
+
+```bash
+TREE=.phprt/greatsql-8.4.4-5
+"$TREE/bin/mysqld" --version
+"$TREE/bin/mysqlrouter" --version
+ls "$TREE/lib/plugin/ha_rocksdb.so"
+phprt list greatsql@8.4          # rocksdb / router 的 current 都是 on
+```
+
+`...` 是 bundle 默认集合（当前为空），也可以写精确集合 `--feature rocksdb,router`。
+RocksDB 插件仍需首次 `INSTALL PLUGIN`，见本节前面；Router 的启动和配置见 MySQL
+Router 自带的文档。
+
