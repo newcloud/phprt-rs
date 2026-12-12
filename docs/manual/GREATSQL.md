@@ -29,6 +29,7 @@ phprt install greatsql@8.4 --dep 'lz4=source:system'     # 用宿主 lz4
 phprt install greatsql@8.4 --dep 'rapidjson=source:managed'  # 用 phprt 装的 rapidjson 头文件
 phprt install greatsql@8.4 --dep 'editline=source:managed'   # 用 phprt 构建的 libedit
 phprt install greatsql@8.4 --dep 'editline=source:system'    # 用宿主 libedit
+phprt install greatsql@8.4 --dep 'tirpc=source:managed'      # 用 phprt 构建的 libtirpc
 ```
 
 各槽允许的来源：
@@ -37,8 +38,8 @@ phprt install greatsql@8.4 --dep 'editline=source:system'    # 用宿主 libedit
 | --- | --- |
 | openssl | managed / system |
 | zlib、zstd、icu、libcurl | bundled / managed / system |
-| lz4、rapidjson、editline | bundled / managed / system |
-| protobuf、tirpc | bundled / system |
+| lz4、rapidjson、editline、tirpc | bundled / managed / system |
+| protobuf | bundled / system |
 | libaio、ncurses | managed（参数编在 CFLAGS / LDFLAGS 里） |
 
 非 managed 时不生成构建节点，也不下载 / 解压对应源码包；`-DWITH_*` 参数由产品
@@ -69,6 +70,10 @@ managed 在 configure 里写成 `-DWITH_ZLIB=system` + `-DZLIB_ROOT=<前缀>`、
 `-DEDITLINE_LIBRARY=<前缀>/lib/libedit.so`；直接给 `-DWITH_*=路径` 会报
 `WITH_ZLIB must be bundled or system`。ICU / libcurl / OpenSSL 的 CMake 模块
 接受路径，继续按 `-DWITH_*=路径` 传。
+
+tirpc 的 `cmake/rpc.cmake` 走 pkg-config：managed 只写
+`-DWITH_TIRPC=system`，`libtirpc.pc` 由 phprt 的 `PKG_CONFIG_PATH` 提供，不需要
+额外的 `-D` 变量。
 
 ## 2. 初始化数据目录
 
@@ -147,8 +152,8 @@ $TREE/bin/mysqld --defaults-file="$PWD/my.cnf"
 | `WITH_NUMA=OFF`、`WITH_SYSTEMD=OFF` | 需要 numactl / systemd 开发包 |
 | `WITH_UUID_VX_UDF=OFF` | 组件固定链接 `-latomic`，镜像里不一定有 libatomic 运行时 |
 
-源码包内置的 boost、protobuf、libfido2、tirpc 默认仍然启用，不需要宿主提供；
-lz4、rapidjson 和 editline 也默认用源码包内置版本，可以用
+源码包内置的 boost、protobuf、libfido2 默认仍然启用，不需要宿主提供；
+lz4、rapidjson、editline 和 tirpc 也默认用源码包内置版本，可以用
 `--dep '<槽>=source:managed'` 改成 phprt 构建。zlib / zstd / ICU / libcurl 默认用
 phprt 构建，可以用 `--dep '<槽>=source:...'` 切到 bundled 或 system；OpenSSL
 默认也是 phprt 构建，只支持 managed / system。

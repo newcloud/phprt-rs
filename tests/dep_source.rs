@@ -302,6 +302,36 @@ fn greatsql_editline_managed_uses_prefix() {
 }
 
 #[test]
+fn greatsql_tirpc_managed_uses_pkg_config() {
+    let root = new_root("tirpc");
+
+    let managed = plan(&root, &["--dep", "tirpc=source:managed"]);
+    assert!(dep_ids(&managed).iter().any(|id| id == "dep:tirpc"));
+    assert_eq!(
+        product_configure(&managed, "-DWITH_TIRPC="),
+        "-DWITH_TIRPC=system"
+    );
+    // pkg-config 由 build_env 的 PKG_CONFIG_PATH 覆盖，不额外加 -D 变量。
+    assert!(!has_configure(&managed, "-DTIRPC_INCLUDE_DIR="));
+
+    let bundled = plan(&root, &["--dep", "tirpc=source:bundled"]);
+    assert!(!dep_ids(&bundled).iter().any(|id| id == "dep:tirpc"));
+    assert_eq!(
+        product_configure(&bundled, "-DWITH_TIRPC="),
+        "-DWITH_TIRPC=bundled"
+    );
+
+    let system = plan(&root, &["--dep", "tirpc=source:system"]);
+    assert!(!dep_ids(&system).iter().any(|id| id == "dep:tirpc"));
+    assert_eq!(
+        product_configure(&system, "-DWITH_TIRPC="),
+        "-DWITH_TIRPC=system"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn source_outside_the_consumer_edge_is_rejected() {
     let root = new_root("reject");
     // protobuf 只有 bundled / system，没有 dep recipe。

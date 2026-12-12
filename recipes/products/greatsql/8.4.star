@@ -23,6 +23,8 @@ LINES = {
         "rapidjson": ["1.1"],
         # managed libedit 的允许线；bundled / system 时不参与选线。
         "editline": ["3.1"],
+        # managed libtirpc 的允许线；bundled / system 时不参与选线。
+        "tirpc": ["1.3"],
     },
 }
 
@@ -148,9 +150,12 @@ def target(ctx):
             ),
             need(
                 "tirpc",
-                sources = ["bundled", "system"],
+                sources = ["bundled", "managed", "system"],
+                # system 分支走 pkg-config；phprt 已把 dep 的 lib/pkgconfig
+                # 放进 PKG_CONFIG_PATH，managed 不需要额外变量。
                 configure = {
                     "bundled": ["-DWITH_TIRPC=bundled"],
+                    "managed": ["-DWITH_TIRPC=system"],
                     "system": ["-DWITH_TIRPC=system"],
                 },
             ),

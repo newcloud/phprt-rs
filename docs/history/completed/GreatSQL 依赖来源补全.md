@@ -1,11 +1,11 @@
 # GreatSQL 依赖来源补全
 
-状态：方案，未实现。lz4、rapidjson 和 editline 的 managed 已落地（2026-12-12），
-现行行为见 [manual/GREATSQL.md](../manual/GREATSQL.md)；余下 tirpc。
+状态：已完成（2026-12-12，本次工作区提交）。仅作历史；现行行为见
+[manual/GREATSQL.md](../../manual/GREATSQL.md)。
 
 本文只补 GreatSQL 8.4 剩下的依赖来源槽，不重做 `need()` 的声明模型。模型本身见
-[依赖来源声明的归属](../history/completed/依赖来源声明的归属.md) 和
-[构建选择的统一描述](../history/completed/构建选择的统一描述.md)。
+[依赖来源声明的归属](依赖来源声明的归属.md) 和
+[构建选择的统一描述](构建选择的统一描述.md)。
 
 ## 1. 现状
 
@@ -143,12 +143,19 @@ MySQL 的 CMake 模块对这 4 个槽都只认 `bundled` / `system`，所以 man
 
 ### M4：tirpc
 
-- 新增 `libtirpc` recipe；关掉可选后端，避免把 krb5 等拖进来。
+- 新增 `libtirpc` recipe；关掉 GSSAPI，避免把 krb5 等拖进来。
 - managed 只传 `-DWITH_TIRPC=system`，依靠 pkg-config 找 `.pc`。
+- libtirpc 1.3.5 的 `auth_none.c` 还是 K&R 风格，GCC 15 默认 C23 会报错；
+  recipe 在自己的 configure 里带 `CFLAGS=-O2 -std=gnu17`。
+- 不用 autoconf flow：libtirpc 的 `distclean` 会删掉 `Makefile.in`，参数变化后
+  再 configure 找不到输入文件；用 script flow，clean 只跑 `make clean`。
 - 验收：
   - 完整 install；
-  - 构建期不再需要 bundled tirpc 的 K&R 兼容写法；
-  - 另开一个提交去掉 `-std=gnu17` 这条 workaround，不和 recipe 改动混在一起。
+  - CMake 的 `pkgcfg_lib_TIRPC_tirpc` 指向 phprt 前缀，`ldd` 的 `libtirpc.so.3`
+    来自安装树；
+  - **全局的 `-std=gnu17` 暂时保留**：默认来源还是 bundled，MySQL 自带的 tirpc
+    仍需要它；只有把默认切到 managed，或给 libtirpc 打补丁去掉 K&R 原型后，
+    才能删除这条 workaround。
 
 ### M5：protobuf（不做）
 
@@ -181,12 +188,11 @@ MySQL 的 CMake 模块对这 4 个槽都只认 `bundled` / `system`，所以 man
 | libtirpc 拖入 krb5 等可选后端 | recipe 里显式关闭，保持最小依赖 |
 | 版本和源码包内置不一致 | 四个槽都对齐源码包内的版本，先求行为一致 |
 
-## 7. 落地后同步
+## 7. 落地结果
 
-- `docs/manual/GREATSQL.md`：来源表改成 lz4 / rapidjson / editline / tirpc 支持
-  managed，补 `--dep` 示例；protobuf 仍写 bundled / system。
-- 本文从 `docs/plan/` 移到 `docs/history/completed/`，更新 `docs/README.md` 的
-  未实现方案索引。
-- 如果之后决定把默认来源切成 managed：单独开方案，改
+- `docs/manual/GREATSQL.md` 的来源表、示例和 CMake 限制已同步。
+- 本文已从 `docs/plan/` 移到 `docs/history/completed/`，`docs/README.md` 的
+  未实现方案索引已移除，完成记录在 `docs/history/completed/README.md`。
+- 默认来源仍保持 bundled。如果之后决定切换：单独开方案，改
   `recipes/bundles/greatsql/8.4.toml` 的 `[dep_sources]`、手册示例和默认值测试，
-  不和本方案混在一起。
+  不和本次改动混在一起。
