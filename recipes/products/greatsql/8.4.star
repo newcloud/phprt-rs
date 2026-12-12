@@ -173,7 +173,6 @@ def target(ctx):
             "-DCURSES_NCURSES_LIBRARY={dep:ncurses}/lib/libncurses.so",
             "-DWITH_FIDO=none",
             "-DWITH_UNIT_TESTS=OFF",
-            "-DWITH_ROUTER=OFF",
             "-DWITH_NDB=OFF",
             # Percona 的 UUID_VX UDF 固定链接 -latomic；镜像里不一定有
             # libatomic 运行时（Fedora 的 gcc 只有指向 /usr/lib64 的链接脚本）。
@@ -218,6 +217,13 @@ def target(ctx):
                 disable = ["-DWITH_ROCKSDB=OFF"],
                 artifacts = ["lib/plugin/ha_rocksdb.so"],
                 desc = "RocksDB 存储引擎（MyRocks）",
+            ),
+            "router": feature(
+                configure = ["-DWITH_ROUTER=ON"],
+                disable = ["-DWITH_ROUTER=OFF"],
+                artifacts = ["bin/mysqlrouter", "bin/mysqlrouter_keyring"],
+                verify = ["{tree}/bin/mysqlrouter --version"],
+                desc = "MySQL Router（读写分离 / 高可用路由）",
             ),
         },
         profile = PROFILE,

@@ -145,7 +145,6 @@ $TREE/bin/mysqld --defaults-file="$PWD/my.cnf"
 
 | 选项 | 原因 |
 | --- | --- |
-| `WITH_ROUTER=OFF` | MySQL Router 是独立产品，不是数据库本体 |
 | `WITH_NDB=OFF` | NDB Cluster，单独产品 |
 | `WITH_AUTHENTICATION_LDAP=OFF`、`WITH_PERCONA_AUTHENTICATION_LDAP=OFF`、`WITH_AUTHENTICATION_KERBEROS=OFF`、`WITH_AUTHENTICATION_WEBAUTHN=OFF`、`WITH_PAM=OFF` | 需要 openldap / krb5 / libudev / pam 开发包 |
 | `WITH_NUMA=OFF`、`WITH_SYSTEMD=OFF` | 需要 numactl / systemd 开发包 |
@@ -169,6 +168,22 @@ SHOW ENGINES;
 
 `SHOW ENGINES` 里出现 `ROCKSDB` 即已启用；也可以在启动参数里写
 `--plugin-load-add=rocksdb=ha_rocksdb.so`。
+
+`WITH_ROUTER` 也是产品 feature，默认关闭（未选中时生成 `-DWITH_ROUTER=OFF`），
+需要 MySQL Router 时显式打开：
+
+```bash
+phprt install greatsql@8.4 --feature '...,router'
+phprt install greatsql@8.4 --feature '...,rocksdb,router'   # 和 RocksDB 一起开
+```
+
+选中后只生成 `-DWITH_ROUTER=ON`，同一次构建产出 `bin/mysqlrouter`、
+`bin/mysqlrouter_keyring`，以及 `lib/mysqlrouter/` 下的插件和私有库。安装完成后
+会自动执行 `bin/mysqlrouter --version` 验证入口可运行：
+
+```bash
+.phprt/greatsql-8.4.4-5/bin/mysqlrouter --version
+```
 
 源码包内置的 boost、protobuf、libfido2 默认仍然启用，不需要宿主提供；
 lz4、rapidjson、editline 和 tirpc 也默认用源码包内置版本，可以用

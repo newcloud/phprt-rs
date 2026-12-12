@@ -292,7 +292,7 @@ default_answer = "y"
 
 持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。
 
-`--feature` 控制产品自己的布尔编译开关（如 nginx 的 `xcrypt`、GreatSQL 的 `rocksdb`）：
+`--feature` 控制产品自己的布尔编译开关（如 nginx 的 `xcrypt`、GreatSQL 的 `rocksdb` / `router`）：
 
 ```bash
 phprt install nginx@1.31 --feature='...,-xcrypt'   # 在 bundle 默认集合上关掉 xcrypt
@@ -301,6 +301,7 @@ phprt install nginx@1.31 --feature xcrypt          # 精确集合，只有 xcryp
 phprt install nginx@1.31 --feature '[]'            # 显式空集合，一个都不开
 phprt install nginx@1.31 --feature=                # 清空表达式，回到 bundle 默认
 phprt install greatsql@8.4 --feature '...,rocksdb' # 默认集合再加 RocksDB
+phprt install greatsql@8.4 --feature '...,router'  # 默认集合再加 MySQL Router
 phprt list greatsql@8.4                            # 看每个 feature 的默认值 / 当前值 / 说明
 ```
 

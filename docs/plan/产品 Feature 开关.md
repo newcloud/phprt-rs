@@ -1,7 +1,7 @@
 # 产品 Feature 开关
 
-状态：方案（M1 选择层、M2 Feature 能力与 rocksdb、M2.5 集合表达式已落地；
-M3 router、M4 文档未实现）。
+状态：方案（M1 选择层、M2 Feature 能力与 rocksdb、M2.5 集合表达式、M3 router
+已落地；M4 文档收尾未完成）。
 实施后按第 12 节同步现行文档；文档与代码冲突时以代码实际行为为准。
 
 ## 1. 目标
@@ -553,11 +553,61 @@ M2.5 实现结果（2026-12-12）：
   标记，完整跑法见 AGENTS.md §5。
 
 
-### M3：router
+### M3：router（已实现）
 
 - GreatSQL 迁移 `router`：删基础 `configure` 里的 `-DWITH_ROUTER=OFF`，补齐
-  artifacts 和 verify。
-- 验收：`bin/mysqlrouter --version` 可执行，运行库从安装树解析，`scheme` 往返。
+  artifacts 和 verify：
+
+  ```python
+  "router": feature(
+      configure = ["-DWITH_ROUTER=ON"],
+      disable = ["-DWITH_ROUTER=OFF"],
+      artifacts = ["bin/mysqlrouter", "bin/mysqlrouter_keyring"],
+      verify = ["{tree}/bin/mysqlrouter --version"],
+      desc = "MySQL Router（读写分离 / 高可用路由）",
+  ),
+  ```
+
+- 安装布局：`INSTALL_LAYOUT=STANDALONE` 下 router 装 `bin/mysqlrouter`、
+  `bin/mysqlrouter_keyring`、`lib/mysqlrouter/*.so`（插件）、
+  `lib/mysqlrouter/private/*.so*`（router 私有库），还有 `var/lib/mysqlrouter`、
+  `run`、`docs/` 这些空目录和示例配置。上游的 rpath 规则是把同一串
+  `$ORIGIN` 路径写给所有 target，从 `lib/mysqlrouter/private` 出发找不到
+  `lib/private` 里的 OpenSSL。profile 的 `runtime.rpath` 补三条：
+
+  | glob | rpath |
+  | --- | --- |
+  | `bin/mysqlrouter*` | `$ORIGIN/../lib/mysqlrouter/private` |
+  | `lib/mysqlrouter/*.so*` | `$ORIGIN:$ORIGIN/private:$ORIGIN/../private:$ORIGIN/../phprt` |
+  | `lib/mysqlrouter/private/*.so*` | `$ORIGIN:$ORIGIN/../../private:$ORIGIN/../../phprt` |
+
+  插件之间按 SONAME 互相依赖（`rest_connection_pool.so` 等需要
+  `rest_api.so`），所以插件目录自己也进 rpath。`bin/*` 已有的
+  `$ORIGIN/../lib/private:$ORIGIN/../lib/phprt` 和 product-local 布局自动补的
+  `$ORIGIN/../lib/phprt` 仍然生效，只给 router 的两个入口多一条 private 目录。
+  不选 router 时这些 glob 匹配不到文件，其他产品产物不受影响。
+
+- artifacts 只登记两个入口；`lib/mysqlrouter/` 下的库靠 profile 的 glob 在
+  `patch_artifacts` 的 extras 阶段补 rpath，不逐个写进签名。
+- 验收：默认 `plan` 仍带 `-DWITH_ROUTER=OFF`、artifacts 只有 `bin/mysqld`；
+  `--feature router` 的 plan 只有 `-DWITH_ROUTER=ON`，artifacts 增加两个 bin；
+  完整构建后 `bin/mysqlrouter --version` 可执行，`readelf -d` 的 NEEDED 都能在
+  安装树内解析，`scheme` 往返保留选择。
+
+M3 实现结果（2026-12-12）：
+
+- `recipes/products/greatsql/8.4.star` 删除基础 `-DWITH_ROUTER=OFF`，新增
+  `router` feature；`_profile.star` 补 `bin/mysqlrouter*`、
+  `lib/mysqlrouter/*.so*`、`lib/mysqlrouter/private/*.so*` 三条 rpath。
+- 完整 `install greatsql@8.4 --feature '...,router' --reinstall`（state 已有
+  `...,rocksdb`）成功；state 为 `["...","rocksdb","router"]`，artifact 包含
+  `bin/mysqlrouter` / `bin/mysqlrouter_keyring`，`scheme` 往返保留选择。
+- `bin/mysqlrouter --version` 输出
+  `MySQL Router  Ver 8.4.4-5 for Linux on x86_64 (GreatSQL)`；安装后的 verify
+  自动执行。
+- `ldd` 检查两个入口、`lib/mysqlrouter/*.so` 和 `lib/mysqlrouter/private/*.so*`，
+  没有 `not found`；router 私有库和 OpenSSL 都从安装树解析。
+- 记录见 `tests/ci/history/20261212-2100-greatsql-router-feature/`。
 
 ### M4：文档与通用性
 

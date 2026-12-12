@@ -107,6 +107,13 @@ TARGET = product(
             artifacts = ["lib/plugin/ha_rocksdb.so"],
             desc = "RocksDB 存储引擎（MyRocks）",
         ),
+        "router": feature(
+            configure = ["-DWITH_ROUTER=ON"],
+            disable = ["-DWITH_ROUTER=OFF"],
+            artifacts = ["bin/mysqlrouter", "bin/mysqlrouter_keyring"],
+            verify = ["{tree}/bin/mysqlrouter --version"],
+            desc = "MySQL Router（读写分离 / 高可用路由）",
+        ),
     },
     build = cmake(configure = [...]),
 )
@@ -134,8 +141,8 @@ features = []
 - 开关会进 `scheme` 和方案指纹：只改 feature 集合也会让 `install` 认为方案变化，
   提示用 `--reinstall` 覆盖。选择变化只重编产品，依赖按现有缓存复用。
 - 典型用途是「把上游同一个产品的可选后端 / 工具编进同一棵安装树」：GreatSQL 的
-  `rocksdb` 默认关、`--feature '...,rocksdb'` 在默认集合上打开，产物是产品树里的
-  插件 `.so`，不需要额外装一个产品。
+  `rocksdb` / `router` 默认关，`--feature '...,rocksdb,router'` 在默认集合上打开，
+  产物是产品树里的插件 `.so` 和 `bin/mysqlrouter`，不需要额外装一个产品。
 - PHP 7.4 / 8.0 / 8.1 也用同名 feature `xcrypt`，但只写 `needs`：PHP 的
   configure 和 Makefile 都使用 `LDFLAGS`，构建环境已经把依赖的 `-L` 注进去，
   不需要像 nginx 那样用 `--with-ld-opt` 指路径。8.2 起 PHP 默认用自带的 crypt

@@ -300,13 +300,15 @@ fn v7_state_loads_and_list_shows_features() {
 }
 
 #[test]
-fn default_greatsql_plan_disables_rocksdb() {
+fn default_greatsql_plan_disables_rocksdb_and_router() {
     let f = Fixture::new("greatsql-default");
     let sim = f.plan_json(&["plan", "greatsql@8.4", "--json"]);
     assert!(sim.get("features").is_none(), "{sim}");
     let configure = greatsql_configure(&sim);
     assert!(configure.contains("-DWITH_ROCKSDB=OFF"), "{configure}");
     assert!(!configure.contains("-DWITH_ROCKSDB=ON"), "{configure}");
+    assert!(configure.contains("-DWITH_ROUTER=OFF"), "{configure}");
+    assert!(!configure.contains("-DWITH_ROUTER=ON"), "{configure}");
     let artifacts = greatsql_node(&sim)["artifacts"].as_array().unwrap();
     assert_eq!(artifacts, &[serde_json::json!("bin/mysqld")]);
 }
@@ -322,6 +324,30 @@ fn rocksdb_feature_switches_configure_and_artifacts() {
     let artifacts = greatsql_node(&sim)["artifacts"].as_array().unwrap();
     assert!(
         artifacts.contains(&serde_json::json!("lib/plugin/ha_rocksdb.so")),
+        "{artifacts:?}"
+    );
+}
+
+#[test]
+fn router_feature_switches_configure_and_artifacts() {
+    let f = Fixture::new("greatsql-router");
+    let sim = f.plan_json(&["plan", "greatsql@8.4", "--feature", "router", "--json"]);
+    assert_eq!(sim["features"], serde_json::json!(["router"]));
+    let configure = greatsql_configure(&sim);
+    assert!(configure.contains("-DWITH_ROUTER=ON"), "{configure}");
+    assert!(!configure.contains("-DWITH_ROUTER=OFF"), "{configure}");
+    assert!(configure.contains("-DWITH_ROCKSDB=OFF"), "{configure}");
+    let artifacts = greatsql_node(&sim)["artifacts"].as_array().unwrap();
+    assert!(
+        artifacts.contains(&serde_json::json!("bin/mysqlrouter")),
+        "{artifacts:?}"
+    );
+    assert!(
+        artifacts.contains(&serde_json::json!("bin/mysqlrouter_keyring")),
+        "{artifacts:?}"
+    );
+    assert!(
+        !artifacts.contains(&serde_json::json!("lib/plugin/ha_rocksdb.so")),
         "{artifacts:?}"
     );
 }
