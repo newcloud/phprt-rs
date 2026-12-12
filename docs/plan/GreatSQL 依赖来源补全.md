@@ -1,7 +1,7 @@
 # GreatSQL 依赖来源补全
 
-状态：方案，未实现。lz4 的 managed 已落地（2026-12-12），现行行为见
-[manual/GREATSQL.md](../manual/GREATSQL.md)；余下 rapidjson / editline / tirpc。
+状态：方案，未实现。lz4 和 rapidjson 的 managed 已落地（2026-12-12），现行行为见
+[manual/GREATSQL.md](../manual/GREATSQL.md)；余下 editline / tirpc。
 
 本文只补 GreatSQL 8.4 剩下的依赖来源槽，不重做 `need()` 的声明模型。模型本身见
 [依赖来源声明的归属](../history/completed/依赖来源声明的归属.md) 和
@@ -82,7 +82,7 @@ MySQL 的 CMake 模块对这 4 个槽都只认 `bundled` / `system`，所以 man
 | 槽 | package | 线 | 版本 |
 | --- | --- | --- | --- |
 | lz4 | `lz4` | 1.10 | 1.10.0（与源码包内置一致） |
-| rapidjson | `rapidjson` | 1.1 | 1.1.0（与源码包内置一致） |
+| rapidjson | `rapidjson` | 1.1 | 1.1.0-06d58b9e（源码包内置的 master 快照） |
 | editline | `libedit` | 3.1 | 3.1-20240808（与源码包内置的 fork 对齐） |
 | tirpc | `libtirpc` | 1.3 | 1.3.5（与源码包内置一致） |
 
@@ -122,6 +122,8 @@ MySQL 的 CMake 模块对这 4 个槽都只认 `bundled` / `system`，所以 man
 ### M2：rapidjson
 
 - 新增头文件 recipe，线 1.1；只安装 `include/rapidjson` 和许可证。
+- 版本必须跟源码包内置的快照一致（`1.1.0-06d58b9e`）：正式 1.1.0 缺少
+  `std::regex` 修复，MySQL 的 `HAVE_RAPIDJSON_WITH_STD_REGEX` 检查会失败。
 - 产品 `LINES`、bundle `[deps]`、`need(...)` 同 M1。
 - 验收：
   - plan 三来源断言通过；

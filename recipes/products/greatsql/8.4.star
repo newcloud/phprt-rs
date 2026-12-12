@@ -19,6 +19,8 @@ LINES = {
         "icu": ["73.2"],
         # managed lz4 的允许线；bundled / system 时不参与选线。
         "lz4": ["1.10"],
+        # managed rapidjson 的允许线；bundled / system 时不参与选线。
+        "rapidjson": ["1.1"],
     },
 }
 
@@ -116,9 +118,14 @@ def target(ctx):
             ),
             need(
                 "rapidjson",
-                sources = ["bundled", "system"],
+                sources = ["bundled", "managed", "system"],
+                # rapidjson 是头文件库；managed 用 system + 缓存变量指到前缀。
                 configure = {
                     "bundled": ["-DWITH_RAPIDJSON=bundled"],
+                    "managed": [
+                        "-DWITH_RAPIDJSON=system",
+                        "-DPATH_TO_RAPIDJSON={dep:rapidjson}/include",
+                    ],
                     "system": ["-DWITH_RAPIDJSON=system"],
                 },
             ),

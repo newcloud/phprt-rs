@@ -233,6 +233,40 @@ fn greatsql_lz4_managed_uses_cache_variables() {
 }
 
 #[test]
+fn greatsql_rapidjson_managed_uses_header_prefix() {
+    let root = new_root("rapidjson");
+
+    let managed = plan(&root, &["--dep", "rapidjson=source:managed"]);
+    assert!(dep_ids(&managed).iter().any(|id| id == "dep:rapidjson"));
+    assert_eq!(
+        product_configure(&managed, "-DWITH_RAPIDJSON="),
+        "-DWITH_RAPIDJSON=system"
+    );
+    assert!(
+        product_configure(&managed, "-DPATH_TO_RAPIDJSON=")
+            .starts_with("-DPATH_TO_RAPIDJSON=.phprt/opt/rapidjson-")
+    );
+
+    let bundled = plan(&root, &["--dep", "rapidjson=source:bundled"]);
+    assert!(!dep_ids(&bundled).iter().any(|id| id == "dep:rapidjson"));
+    assert_eq!(
+        product_configure(&bundled, "-DWITH_RAPIDJSON="),
+        "-DWITH_RAPIDJSON=bundled"
+    );
+    assert!(!has_configure(&bundled, "-DPATH_TO_RAPIDJSON="));
+
+    let system = plan(&root, &["--dep", "rapidjson=source:system"]);
+    assert!(!dep_ids(&system).iter().any(|id| id == "dep:rapidjson"));
+    assert_eq!(
+        product_configure(&system, "-DWITH_RAPIDJSON="),
+        "-DWITH_RAPIDJSON=system"
+    );
+    assert!(!has_configure(&system, "-DPATH_TO_RAPIDJSON="));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn source_outside_the_consumer_edge_is_rejected() {
     let root = new_root("reject");
     // protobuf 只有 bundled / system，没有 dep recipe。

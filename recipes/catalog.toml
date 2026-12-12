@@ -295,6 +295,12 @@
 [lz4]
 "1.10" = [ { version = "1.10.0", url = "https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz", sha256 = "537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b" } ]
 
+# MySQL 的 bundled rapidjson 不是 1.1.0 tag，而是 master 快照 06d58b9e；
+# 正式 1.1.0 缺少 std::regex 修复，system 模式会配置失败（见
+# extra/RAPIDJSON-README）。managed 用同一个快照。
+[rapidjson]
+"1.1" = [ { version = "1.1.0-06d58b9e", url = "https://github.com/Tencent/rapidjson/archive/06d58b9e848c650114556a23294d0b6440078c61.tar.gz", sha256 = "30d28bbe0bfff9d8dc5d3cf62799b6ee550499cc1520e44bdece81e002480d19" } ]
+
 [zstd]
 "1.6" = [ { version = "1.6.0", url = "https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz", sha256 = "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8" } ]
 

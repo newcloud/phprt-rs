@@ -26,6 +26,7 @@ phprt install greatsql@8.4 --dep 'icu=source:system'     # 交给 CMake 找宿�
 phprt install greatsql@8.4 --dep 'zstd=source:managed'   # 用 phprt 构建的 zstd
 phprt install greatsql@8.4 --dep 'lz4=source:managed'    # 用 phprt 构建的 lz4
 phprt install greatsql@8.4 --dep 'lz4=source:system'     # 用宿主 lz4
+phprt install greatsql@8.4 --dep 'rapidjson=source:managed'  # 用 phprt 装的 rapidjson 头文件
 ```
 
 各槽允许的来源：
@@ -34,12 +35,16 @@ phprt install greatsql@8.4 --dep 'lz4=source:system'     # 用宿主 lz4
 | --- | --- |
 | openssl | managed / system |
 | zlib、zstd、icu、libcurl | bundled / managed / system |
-| lz4 | bundled / managed / system |
-| protobuf、rapidjson、editline、tirpc | bundled / system |
+| lz4、rapidjson | bundled / managed / system |
+| protobuf、editline、tirpc | bundled / system |
 | libaio、ncurses | managed（参数编在 CFLAGS / LDFLAGS 里） |
 
 非 managed 时不生成构建节点，也不下载 / 解压对应源码包；`-DWITH_*` 参数由产品
 recipe 按来源给出。版本线只对 managed 有意义。
+
+rapidjson 的 managed 版本是源码包内置的 master 快照（`1.1.0-06d58b9e`），不是
+1.1.0 tag；正式 1.1.0 缺少 `std::regex` 修复，CMake 的
+`HAVE_RAPIDJSON_WITH_STD_REGEX` 检查会失败。
 
 libcurl 的默认 feature（`ssl` / `nghttp2` / `zlib` / `libidn2`）是 managed-only 的
 消费边。切到 `--dep 'libcurl=source:managed'` 时，zlib 也必须是 managed，否则会报
@@ -52,13 +57,14 @@ MySQL 的 `INSTALL_LAYOUT=STANDALONE` 会把 OpenSSL 的 `.so` 装进安装树�
 以及切到 managed 的 lz4，由 phprt 构建，收进 `lib/phprt/`。二进制用 `$ORIGIN`
 rpath 查找，不需要设置 `LD_LIBRARY_PATH`。
 
-MySQL 的 `cmake/zlib.cmake`、`cmake/zstd.cmake`、`cmake/lz4.cmake` 只认
-`bundled` / `system`，所以 managed 在 configure 里写成 `-DWITH_ZLIB=system` +
-`-DZLIB_ROOT=<前缀>`、`-DWITH_ZSTD=system` + `-DCMAKE_PREFIX_PATH=<前缀>`、
-`-DWITH_LZ4=system` + `-DLZ4_INCLUDE_DIR=<前缀>/include` +
-`-DLZ4_SYSTEM_LIBRARY=<前缀>/lib/liblz4.so`；直接给 `-DWITH_*=路径` 会报
-`WITH_ZLIB must be bundled or system`。ICU / libcurl / OpenSSL 的 CMake 模块
-接受路径，继续按 `-DWITH_*=路径` 传。
+MySQL 的 `cmake/zlib.cmake`、`cmake/zstd.cmake`、`cmake/lz4.cmake`、
+`cmake/rapidjson.cmake` 只认 `bundled` / `system`，所以 managed 在 configure 里
+写成 `-DWITH_ZLIB=system` + `-DZLIB_ROOT=<前缀>`、`-DWITH_ZSTD=system` +
+`-DCMAKE_PREFIX_PATH=<前缀>`、`-DWITH_LZ4=system` +
+`-DLZ4_INCLUDE_DIR=<前缀>/include` + `-DLZ4_SYSTEM_LIBRARY=<前缀>/lib/liblz4.so`、
+`-DWITH_RAPIDJSON=system` + `-DPATH_TO_RAPIDJSON=<前缀>/include`；直接给
+`-DWITH_*=路径` 会报 `WITH_ZLIB must be bundled or system`。ICU / libcurl /
+OpenSSL 的 CMake 模块接受路径，继续按 `-DWITH_*=路径` 传。
 
 ## 2. 初始化数据目录
 
@@ -137,9 +143,9 @@ $TREE/bin/mysqld --defaults-file="$PWD/my.cnf"
 | `WITH_NUMA=OFF`、`WITH_SYSTEMD=OFF` | 需要 numactl / systemd 开发包 |
 | `WITH_UUID_VX_UDF=OFF` | 组件固定链接 `-latomic`，镜像里不一定有 libatomic 运行时 |
 
-源码包内置的 boost、protobuf、rapidjson、editline、libfido2、tirpc 默认仍然启用，
-不需要宿主提供；lz4 也默认用源码包内置版本，可以用
-`--dep 'lz4=source:managed'` 改成 phprt 构建。zlib / zstd / ICU / libcurl 默认用
+源码包内置的 boost、protobuf、editline、libfido2、tirpc 默认仍然启用，不需要宿主
+提供；lz4 和 rapidjson 也默认用源码包内置版本，可以用
+`--dep '<槽>=source:managed'` 改成 phprt 构建。zlib / zstd / ICU / libcurl 默认用
 phprt 构建，可以用 `--dep '<槽>=source:...'` 切到 bundled 或 system；OpenSSL
 默认也是 phprt 构建，只支持 managed / system。
 
