@@ -15,14 +15,16 @@ phprt install greatsql@8.4 --feature rocksdb,router
 
 要同时满足：
 
-- 用户不需要像包管理器那样逐个安装 router / ndb；
+- 用户不需要像包管理器那样逐个安装 router 这类可选产物；
 - 默认行为不变：不写 `--feature` 时仍按 bundle 默认值构建；
 - 选择进 state、scheme 和方案指纹，导出的命令能重放；
 - feature 可以声明关闭参数、产物、安装后验证和可用条件；
 - 机制在 core，产品 recipe 只写数据；新增开关不改 Rust，也不给产品加专用 CLI。
 
-首批用例是 GreatSQL 的 `rocksdb` / `router` / `ndb`；`systemd` / `numa` / `PAM`
-后续按同一张表加。
+落地顺序是先用 nginx 已有的 `xcrypt` 验证选择层，再用 GreatSQL 的 `rocksdb` /
+`router` 验证 `disable` / `artifacts` / `verify`。`ndb` 只在方案里保留设计和成本，
+暂不排期，等机制落地后再决定是否开发；`systemd` / `numa` / `PAM` 同样后续按同一张
+表加。
 
 ## 2. 非目标
 
@@ -30,6 +32,7 @@ phprt install greatsql@8.4 --feature rocksdb,router
   configure，用户要的是“一个产品、一组开关”。
 - 不改组件 feature（`--component x=feature:[...]`）和依赖 feature
   （`--dep x=feature:[...]`）的语义。
+- 本次不实现 `ndb`；第 10.4 节保留它的开关、产物和成本，等核心机制落地后再决定。
 - 本次不实现 `systemd` / `numa` / `PAM` 的开关，只把它们作为后续用同一机制声明的
   示例。
 - 不做 CMake 选项盘点（`OPTION(WITH_*)` 与 recipe 声明的对账），见第 13 节。
@@ -82,6 +85,7 @@ features = {
         artifacts = ["bin/mysqlrouter"],
         verify    = ["{tree}/bin/mysqlrouter", "--version"],
     ),
+    # 候选，暂不实现；保留在方案里用于评估产物和成本
     "ndb": feature(
         configure = ["-DWITH_NDB=ON", "-DWITH_NDB_JAVA=OFF"],
         disable   = ["-DWITH_NDB=OFF"],
@@ -168,8 +172,8 @@ phprt plan greatsql@8.4 --feature rocksdb,router
 # 一次安装
 phprt install greatsql@8.4 --feature rocksdb,router
 
-# 追加 ndb；已有 rocksdb / router 保留
-phprt install greatsql@8.4 --feature ndb
+# 追加 router；已有 rocksdb 保留
+phprt install greatsql@8.4 --feature router
 
 # 关掉一个
 phprt install greatsql@8.4 --feature=-router
@@ -287,16 +291,15 @@ recipe。
 
 ### 10.1 GreatSQL
 
-把三个固定关闭的开关移进 `features`：
+本次把 `rocksdb` / `router` 两个固定关闭的开关移进 `features`：
 
 | feature | configure | disable | artifacts |
 | --- | --- | --- | --- |
 | `rocksdb` | `-DWITH_ROCKSDB=ON` | `-DWITH_ROCKSDB=OFF` | `lib/plugin/ha_rocksdb.so` |
 | `router` | `-DWITH_ROUTER=ON` | `-DWITH_ROUTER=OFF` | `bin/mysqlrouter`，其余待盘点 |
-| `ndb` | `-DWITH_NDB=ON`、`-DWITH_NDB_JAVA=OFF` | `-DWITH_NDB=OFF` | `bin/ndb_mgmd`、`bin/ndbd`、`lib/plugin/ha_ndbcluster.so`，其余待盘点 |
 
-从产品基础 `configure` 里删掉 `-DWITH_ROCKSDB=OFF` / `-DWITH_ROUTER=OFF` /
-`-DWITH_NDB=OFF`，改由 feature 的 `disable` 生成。
+从产品基础 `configure` 里删掉 `-DWITH_ROCKSDB=OFF` / `-DWITH_ROUTER=OFF`，改由
+feature 的 `disable` 生成；`-DWITH_NDB=OFF` 继续固定，见 10.4。
 默认 bundle `features` 为空，所以默认构建参数和现在等价，只是参数顺序和签名会变，
 第一次升级会触发一次产品重编。
 
@@ -322,13 +325,52 @@ phprt install nginx@1.31 --feature=-xcrypt
 - `numa` / `PAM` / 认证类：同样按布尔开关声明，`requires.commands` / `dep` 表达
   条件。能和依赖槽绑定的，走 `needs` + `requires.dep`。
 
+### 10.4 NDB（候选，暂不实现）
+
+NDB 的开关、产物和成本先写在方案里，不进入本次阶段；核心机制落地后再决定是否开发。
+
+| 项 | 值 |
+| --- | --- |
+| `configure` | `-DWITH_NDB=ON`、`-DWITH_NDB_JAVA=OFF` |
+| `disable` | `-DWITH_NDB=OFF` |
+| `artifacts` | `bin/ndb_mgmd`、`bin/ndbd`、`lib/plugin/ha_ndbcluster.so`，其余待盘点 |
+
+成本与风险：
+
+- `WITH_NDB=ON` 默认会带 `WITH_NDB_JAVA=ON`，必须显式关掉，否则会拉 JDK；
+- 构建量和安装树体积都大，可能需要单独的 CI 任务；
+- NDB 在 GCC 15 / CMake 4 下能否编过还没有验证；
+- 产物多，`runtime.rpath` 和 artifacts 清单需要在真正开发时盘点。
+
 ## 11. 分阶段
 
-### M1：核心开关 + rocksdb
+### M1：选择层 + nginx xcrypt
 
-- 扩展 `Feature`（`disable` / `requires` / `artifacts` / `verify` / `desc`）。
-- `--feature`、state v8、scheme、digest、list / plan。
-- GreatSQL 只迁移 `rocksdb`；`router` / `ndb` 继续固定关闭。
+只做“选择和记录”，不新增 feature 能力；用 nginx 已有的 `xcrypt` 验证。
+
+- `--feature`、`ProjectState.features`、state v8、scheme、digest、list / plan。
+- 产品 feature 仍只支持现有的 `needs` / `configure` / `configure_options`；
+  `disable` / `requires` / `artifacts` / `verify` 留到 M2。
+- 合并规则：bundle 默认 + state 正负项 + CLI；负项可以关掉 bundle 默认值。
+- 验收：
+  - 默认 `plan nginx@1.31`：`xcrypt` 生效，`libxcrypt` 在依赖闭包，
+    `--with-ld-opt` 含 `-L{dep:libxcrypt}/lib`；
+  - `plan nginx@1.31 --feature=-xcrypt`：`libxcrypt` 不在闭包，
+    `--with-ld-opt` 没有 libxcrypt 的 `-L`；
+  - 两种方式各做一次完整 install；默认构建的 `sbin/nginx` 没有 `libcrypt.so`
+    的 NEEDED，关闭构建命中宿主的 `libcrypt.so`；
+  - `scheme nginx@1.31`：默认不输出 `--feature`；关闭后输出
+    `--feature=-xcrypt`；再 `--feature xcrypt` 抵消负项；`--feature=` 清空；
+  - `list nginx@1.31` 显示 `xcrypt` 的默认值、当前值和说明；
+  - 单元 / 集成测试、clippy、fmt 全绿。
+
+### M2：Feature 能力 + rocksdb
+
+- `Feature` 增加 `disable` / `artifacts` / `verify`，放开 `requires`。
+- `apply_product_features` 对未选中且可用的 feature 应用 `disable`；不再在
+  effective 集合为空时提前返回。
+- `artifacts` 进入签名 / rpath / 安装树记录；`verify` 在安装后执行。
+- GreatSQL 只迁移 `rocksdb`；`router` 继续固定关闭，`ndb` 仍按 10.4 不开发。
 - 验收：
   - 默认 `plan` 带 `-DWITH_ROCKSDB=OFF`；
   - `--feature rocksdb` 只带 `-DWITH_ROCKSDB=ON`，没有 OFF；
@@ -336,26 +378,20 @@ phprt install nginx@1.31 --feature=-xcrypt
   - `scheme` 往返一致，重复 install 提示方案一致；
   - 单元 / 集成测试、clippy、fmt 全绿。
 
-### M2：产物、验证与 router
+### M3：router
 
-- `artifacts` 进入签名 / rpath / 安装树记录；`verify` 在安装后执行。
 - GreatSQL 迁移 `router`，补齐 artifacts 和 verify。
 - 验收：`bin/mysqlrouter --version` 可执行，运行库从安装树解析，`scheme` 往返。
 
-### M3：ndb
+### M4：文档与通用性
 
-- 迁移 `ndb`，固定 `-DWITH_NDB_JAVA=OFF`，盘点二进制 / 插件产物。
-- 验收：完整构建；`ndb_mgmd --version` 可执行；记录构建时间、磁盘占用和产物清单。
-- 如果 NDB 在 GCC 15 / CMake 4 下编不过，单独记录问题，不阻塞 M1 / M2。
-
-### M4：通用性验证与文档
-
-- 用 nginx `xcrypt` 验证默认开启 + CLI 关闭。
+- 用 nginx `xcrypt` 和 GreatSQL `rocksdb` / `router` 复核 M1-M3 的行为。
 - 同步 FEATURES / CONTRACT / USER / GREATSQL 手册。
 - 方案从 `plan/` 移到 `history/completed/`。
 
 ### M5（后续，不在本次）
 
+- NDB：见 10.4，等核心机制落地后再决定是否开发。
 - CMake 选项盘点：`audit = "cmake-options"` 扫描 `OPTION(WITH_*)`，每个选项必须是
   固定 / feature / ignored，否则报“未处理”。
 - `requires.pkg_config` 等更细的构建环境条件。
@@ -372,6 +408,13 @@ phprt install nginx@1.31 --feature=-xcrypt
   - 未知 feature、不可用 feature 的报错；
   - `--feature=` 清空、`--feature=-名字` 抵消 bundle 默认；
   - `scheme` 往返。
+- nginx 专项（M1，已有 feature，不需要改 recipe）：
+  - `plan nginx@1.31` 与 `--feature=-xcrypt` 的依赖闭包和
+    `--with-ld-opt` 差异；
+  - 两次完整构建，`readelf -d sbin/nginx` 检查 `libcrypt` 的 NEEDED；
+  - `scheme` 的默认 / 负项 / 抵消 / 清空四种状态。
+- GreatSQL 专项（M2 / M3）：`rocksdb` 的 disable / artifacts / 完整构建；
+  `router` 的产物和 verify。
 - `plan --json` 增加产品 feature 列表和它们贡献的 configure / artifacts；`list`
   只保留文本，不新增 JSON（当前 `list` 也没有 JSON）。
 - `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、
@@ -385,8 +428,8 @@ phprt install nginx@1.31 --feature=-xcrypt
 - `docs/design/CONTRACT.md`：产品 feature 字段、`ProjectState.features`、state v8、
   CLI 语法。
 - `docs/manual/USER.md`：`--feature` 一行、规则、示例、`list` / `plan` 输出。
-- `docs/manual/GREATSQL.md`：开关表、示例、构建成本；把“固定关掉”的说明改成
-  “默认关，可 `--feature` 打开”。
+- `docs/manual/GREATSQL.md`：开关表、示例、构建成本；把 `rocksdb` / `router` 的
+  “固定关掉”改成“默认关，可 `--feature` 打开”；`ndb` 仍写固定关闭。
 - `docs/README.md`：本方案登记；完成后移到 `history/completed/` 并更新索引。
 
 ## 13. 风险与未决
@@ -400,8 +443,8 @@ phprt install nginx@1.31 --feature=-xcrypt
   `needs` 进入依赖闭包前已经生效。
 - **verify 的形状**：一个 feature 一条命令还是多条？本方案先按一条设计；如果 NDB
   需要验多个二进制，再改成列表。
-- **NDB 成本**：`WITH_NDB=ON` 默认会带 `WITH_NDB_JAVA=ON`，必须显式关掉；构建量大，
-  可能需要单独 CI 或标记为实验性。
+- **NDB 成本**：本次不开发；如果后续决定做，`WITH_NDB=ON` 默认会带
+  `WITH_NDB_JAVA=ON`，必须显式关掉；构建量大，可能需要单独 CI 或标记为实验性。
 - **Router 产物**：`bin/mysqlrouter` 之外可能还有 `lib/mysqlrouter/` 下的私有库，
   需要在实际构建后盘点 artifacts 和 `runtime.rpath` 规则。
 - **与 domain 的边界**：产品 feature 只做布尔开关；带参数、互斥、安装动作的选择
@@ -411,7 +454,7 @@ phprt install nginx@1.31 --feature=-xcrypt
 
 1. `--feature` 同时接受逗号分隔和重复传参；每条值里的名字按字典序导出，负项保留
    `-` 前缀。规范形式是 `--feature a,-b`；只有负项时 `--feature=-b`。
-2. `Feature.verify` 先按“一条命令”设计；如果 NDB 需要验多个二进制，后续再把字段
-   改成命令列表，不在 M1 预留两种形式。
+2. `Feature.verify` 先按“一条命令”设计；如果后续要验多个二进制（例如 NDB），再把
+   字段改成命令列表，不在 M2 预留两种形式。
 3. 产品 feature 的 `requires.dep` 允许；key 必须在 `needs` 里，和组件 feature 一致。
 4. `plan --json` 在 M1 就带产品 feature；`list` 只保留文本，当前也没有 JSON 输出。
