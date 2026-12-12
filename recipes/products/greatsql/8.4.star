@@ -17,6 +17,8 @@ LINES = {
         "ncurses": ["6.5"],
         # managed ICU 的允许线；bundled / system 时不参与选线。
         "icu": ["73.2"],
+        # managed lz4 的允许线；bundled / system 时不参与选线。
+        "lz4": ["1.10"],
     },
 }
 
@@ -90,9 +92,17 @@ def target(ctx):
             ),
             need(
                 "lz4",
-                sources = ["bundled", "system"],
+                sources = ["bundled", "managed", "system"],
+                # cmake/lz4.cmake 只认 bundled / system；managed 用 system +
+                # 缓存变量指到 phprt 前缀。不要用 CMAKE_PREFIX_PATH：zstd 的
+                # managed 已经占用它，同名 -D 只保留最后一个。
                 configure = {
                     "bundled": ["-DWITH_LZ4=bundled"],
+                    "managed": [
+                        "-DWITH_LZ4=system",
+                        "-DLZ4_INCLUDE_DIR={dep:lz4}/include",
+                        "-DLZ4_SYSTEM_LIBRARY={dep:lz4}/lib/liblz4.so",
+                    ],
                     "system": ["-DWITH_LZ4=system"],
                 },
             ),

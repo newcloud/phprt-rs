@@ -292,6 +292,9 @@
 [xz]
 "5.8" = [ { version = "5.8.5", url = "https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.xz", sha256 = "753b33d20371fc0765e202763ef7771000b255fcb0b73951cf8c2baa86be47d2" } ]
 
+[lz4]
+"1.10" = [ { version = "1.10.0", url = "https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz", sha256 = "537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b" } ]
+
 [zstd]
 "1.6" = [ { version = "1.6.0", url = "https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz", sha256 = "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8" } ]
 

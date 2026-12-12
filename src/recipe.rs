@@ -2272,6 +2272,9 @@ impl Selection {
                 }
             }
             let intent = self.dep_intents.entry(spec.name.clone()).or_default();
+            if spec.source.is_some() {
+                intent.source = spec.source.clone();
+            }
             if !spec.features.is_empty() {
                 intent.features = spec.features.clone();
             }
@@ -6185,5 +6188,21 @@ mod build_type_tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("没有 static 变体"), "{err}");
+    }
+
+    #[test]
+    fn dep_spec_source_is_recorded_for_state_and_scheme() {
+        let reg = Registry::default();
+        let specs = crate::lock::parse_dep_specs(&["lz4=source:managed".to_owned()]).unwrap();
+        let mut sel = Selection::default();
+        sel.apply_dep_specs(&reg, &specs).unwrap();
+        // 显式来源要留在 dep_intents 里，set_deps 和 scheme 都从这里读；
+        // 只有没写 source 时才保持 None，按默认链决定。
+        assert_eq!(sel.dep_intents["lz4"].source.as_deref(), Some("managed"));
+
+        let specs = crate::lock::parse_dep_specs(&["lz4=version:1.10".to_owned()]).unwrap();
+        let mut sel = Selection::default();
+        sel.apply_dep_specs(&reg, &specs).unwrap();
+        assert!(sel.dep_intents["lz4"].source.is_none());
     }
 }

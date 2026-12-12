@@ -185,11 +185,59 @@ fn greatsql_source_switch_changes_graph_and_configure() {
 }
 
 #[test]
+fn greatsql_lz4_managed_uses_cache_variables() {
+    let root = new_root("lz4");
+
+    let managed = plan(&root, &["--dep", "lz4=source:managed"]);
+    assert!(dep_ids(&managed).iter().any(|id| id == "dep:lz4"));
+    assert_eq!(
+        product_configure(&managed, "-DWITH_LZ4="),
+        "-DWITH_LZ4=system"
+    );
+    assert!(
+        product_configure(&managed, "-DLZ4_INCLUDE_DIR=")
+            .starts_with("-DLZ4_INCLUDE_DIR=.phprt/opt/lz4-")
+    );
+    assert!(product_configure(&managed, "-DLZ4_SYSTEM_LIBRARY=").ends_with("/lib/liblz4.so"));
+    // zstd 的 managed 已经占用 CMAKE_PREFIX_PATH；lz4 不能再用同名变量。
+    let prefix_paths = managed["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["kind"] == "product")
+        .unwrap()["configure"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|arg| arg.as_str().unwrap().starts_with("-DCMAKE_PREFIX_PATH="))
+        .count();
+    assert_eq!(prefix_paths, 1, "CMAKE_PREFIX_PATH 只能有 zstd 那一份");
+
+    let bundled = plan(&root, &["--dep", "lz4=source:bundled"]);
+    assert!(!dep_ids(&bundled).iter().any(|id| id == "dep:lz4"));
+    assert_eq!(
+        product_configure(&bundled, "-DWITH_LZ4="),
+        "-DWITH_LZ4=bundled"
+    );
+    assert!(!has_configure(&bundled, "-DLZ4_INCLUDE_DIR="));
+
+    let system = plan(&root, &["--dep", "lz4=source:system"]);
+    assert!(!dep_ids(&system).iter().any(|id| id == "dep:lz4"));
+    assert_eq!(
+        product_configure(&system, "-DWITH_LZ4="),
+        "-DWITH_LZ4=system"
+    );
+    assert!(!has_configure(&system, "-DLZ4_INCLUDE_DIR="));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn source_outside_the_consumer_edge_is_rejected() {
     let root = new_root("reject");
-    // lz4 只有 bundled / system，没有 dep recipe。
-    let err = plan_err(&root, "greatsql@8.4", &["--dep", "lz4=source:managed"]);
-    assert!(err.contains("lz4 不接受 source:managed"), "{err}");
+    // protobuf 只有 bundled / system，没有 dep recipe。
+    let err = plan_err(&root, "greatsql@8.4", &["--dep", "protobuf=source:managed"]);
+    assert!(err.contains("protobuf 不接受 source:managed"), "{err}");
 
     // 版本线只对 managed 有意义：zlib 显式切成 bundled 后不能再给线。
     let err = plan_err(
@@ -317,6 +365,51 @@ fn scheme_exports_explicit_source_without_a_managed_line() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("--dep icu=source:system"), "{text}");
     assert!(!text.contains("version:73.2"), "{text}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn scheme_exports_explicit_managed_source() {
+    let root = new_root("scheme-managed");
+    let copied = root.join("recipes");
+    copy_dir(&recipes(), &copied);
+    let state_dir = root.join(".phprt/greatsql-8.4");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state = serde_json::json!({
+        "version": 7,
+        "active": true,
+        "product": "greatsql",
+        "series": "8.4",
+        "installed_version": "8.4.4-5",
+        "components": {},
+        "deps": {
+            "lz4": {
+                "package": "lz4",
+                "line": "1.10",
+                "version": "1.10.0",
+                "features": [],
+                "variants": ["shared"],
+                "source": "managed"
+            }
+        },
+    });
+    fs::write(
+        state_dir.join("state.json"),
+        serde_json::to_string_pretty(&state).unwrap(),
+    )
+    .unwrap();
+
+    let output = run(&root, &copied, &["scheme", "greatsql@8.4"]);
+    assert!(
+        output.status.success(),
+        "scheme 失败:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    // bundle 默认是 bundled；显式 managed 必须跟着命令导出，否则再执行时
+    // 会退回 bundled，scheme 往返丢信息。
+    assert!(text.contains("lz4=source:managed"), "{text}");
 
     let _ = fs::remove_dir_all(&root);
 }

@@ -1,6 +1,7 @@
 # GreatSQL 依赖来源补全
 
-状态：方案，未实现。
+状态：方案，未实现。lz4 的 managed 已落地（2026-12-12），现行行为见
+[manual/GREATSQL.md](../manual/GREATSQL.md)；余下 rapidjson / editline / tirpc。
 
 本文只补 GreatSQL 8.4 剩下的依赖来源槽，不重做 `need()` 的声明模型。模型本身见
 [依赖来源声明的归属](../history/completed/依赖来源声明的归属.md) 和

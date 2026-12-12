@@ -7,6 +7,7 @@ libaio = "0.3"
 ncurses = "6.5"
 icu = "73.2"
 libcurl = "8.23"
+lz4 = "1.10"
 
 # 依赖来源默认值：只有这里写默认，recipe 不写。
 # bundled = 源码包自带；managed = phprt 构建；system = 宿主提供。

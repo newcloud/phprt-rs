@@ -453,9 +453,7 @@ fn render_scheme(
             continue;
         }
         let mut attrs = Vec::new();
-        if let Some(source) = &dep.source
-            && source != "managed"
-        {
+        if let Some(source) = &dep.source {
             attrs.push(format!("source:{source}"));
         }
         if let Some(provider) = &dep.provider {
