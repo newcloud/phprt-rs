@@ -83,7 +83,8 @@ managed 在 configure 里写成 `-DWITH_ZLIB=system` + `-DZLIB_ROOT=<前缀>`、
 
 tirpc 的 `cmake/rpc.cmake` 走 pkg-config：managed 只写
 `-DWITH_TIRPC=system`，`libtirpc.pc` 由 phprt 的 `PKG_CONFIG_PATH` 提供，不需要
-额外的 `-D` 变量。
+额外的 `-D` 变量。`pkg-config` 已写进产品的 `tools`，build image 里缺这个命令时
+phprt 会自动安装（Debian 基础镜像默认不带）。
 
 protobuf 的 `cmake/protobuf.cmake` 同样只认 `bundled` / `system`；system 走
 `FIND_PACKAGE(Protobuf)`，managed 除了 `-DWITH_PROTOBUF=system` 还要把每一份都写成

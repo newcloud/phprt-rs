@@ -16,6 +16,7 @@ PROFILE = product_profile(
         "ar",
         "ranlib",
         tool("cmake", min = "3.19"),
+        tool("pkg-config", min = "0.29"),
         tool("perl", min = "5.20"),
         tool("patchelf", min = "0.13"),
         tool("rpcgen", min = "1.4"),

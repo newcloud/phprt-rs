@@ -403,6 +403,13 @@ fn greatsql_tirpc_managed_uses_pkg_config() {
     let root = new_root("tirpc");
 
     let managed = plan(&root, &["--dep", "tirpc=source:managed"]);
+    // cmake/rpc.cmake 的 MYSQL_CHECK_PKGCONFIG 无条件要求 pkg-config，必须由
+    // 产品 profile 声明，构建镜像才能自动装包；不能依赖镜像里恰好有。
+    let tools = managed["tools"].as_array().unwrap();
+    assert!(
+        tools.iter().any(|tool| tool["name"] == "pkg-config"),
+        "{tools:?}"
+    );
     assert!(dep_ids(&managed).iter().any(|id| id == "dep:tirpc"));
     assert_eq!(
         product_configure(&managed, "-DWITH_TIRPC="),
