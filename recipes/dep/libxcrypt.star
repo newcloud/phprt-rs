@@ -1,8 +1,9 @@
 def target(ctx):
     self = ctx["self"]
 
-    # 只装静态库。nginx / PHP 自己生成的 -lcrypt 会先命中 libcrypt.a，
-    # 产物不再带 DT_NEEDED libcrypt.so.1，换发行版也能直接运行。
+    # 同时声明 shared / static 两种能力；具体用哪种由依赖变体请求决定。
+    # --enable-obsolete-api=no 时 SONAME 是 libcrypt.so.2，只供 phprt 编译且带
+    # rpath 的消费者使用，不是宿主 libcrypt.so.1 的替代品。
     # obsolete API 只影响给旧二进制提供的 crypt@GLIBC_2.2.5 兼容符号，
     # 新编译的目标不需要。
     return dep(
@@ -17,13 +18,24 @@ def target(ctx):
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
-                "--disable-shared",
-                "--enable-static",
                 "--enable-obsolete-api=no",
             ],
-            static = {"on": [], "artifacts": ["lib/libcrypt.a"]},
+            shared = {
+                "on": ["--enable-shared"],
+                "off": ["--disable-shared"],
+                "artifacts": [
+                    "lib/libcrypt.so.2.0.0",
+                    "lib/libcrypt.so.2",
+                    "lib/libcrypt.so",
+                ],
+            },
+            static = {
+                "on": ["--enable-static"],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libcrypt.a"],
+            },
         ),
-        desc = "libxcrypt 静态库，供 nginx / PHP 的 crypt() 静态链接",
+        desc = "libxcrypt 库，供 nginx / PHP 的 crypt() 使用",
     )
 
 

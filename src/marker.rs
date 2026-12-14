@@ -684,6 +684,7 @@ pub fn inputs_digest(
         None,
         crate::config::DependencyLayout::ProductLocal,
         std::path::Path::new(""),
+        &BTreeMap::new(),
     )
 }
 
@@ -700,6 +701,7 @@ pub fn inputs_digest_with_linker(
     linker: Option<&crate::linker::Resolved>,
     layout: crate::config::DependencyLayout,
     opt_root: &std::path::Path,
+    dep_variants: &BTreeMap<String, String>,
 ) -> String {
     let mut canonical: BTreeMap<String, String> = BTreeMap::new();
     for node in nodes {
@@ -732,6 +734,9 @@ pub fn inputs_digest_with_linker(
         "selection={}\n",
         serde_json::to_string(sel).unwrap_or_default()
     ));
+    for (slot, variant) in dep_variants {
+        text.push_str(&format!("dep_variant={slot}={variant}\n"));
+    }
     text.push_str(&format!(
         "sections={}\n",
         serde_json::to_string(&sections).unwrap_or_default()
@@ -1332,6 +1337,7 @@ mod tests {
                 linker,
                 crate::config::DependencyLayout::ProductLocal,
                 std::path::Path::new(""),
+                &BTreeMap::new(),
             )
         };
         let base = digest(None);

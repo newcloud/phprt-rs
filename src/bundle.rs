@@ -39,6 +39,8 @@ pub struct Bundle {
     pub dep_line_source: BTreeMap<String, Sourced>,
     /// 依赖槽 -> 默认来源（managed / bundled / system）。
     pub dep_sources: BTreeMap<String, String>,
+    /// 依赖槽 -> 默认变体（shared / static）。
+    pub dep_variants: BTreeMap<String, String>,
     pub component_presets: BTreeMap<String, ComponentDefault>,
     pub default_components: BTreeMap<String, ComponentDefault>,
     /// `domain` 段名 -> 段默认值，原样保存（如 `[sapi] default`、`[thread_safety] default`）。
@@ -113,6 +115,8 @@ pub struct ProductBundle {
     pub deps: BTreeMap<String, String>,
     /// 依赖槽 -> 默认来源。
     pub dep_sources: BTreeMap<String, String>,
+    /// 依赖槽 -> 默认变体（shared / static）。
+    pub dep_variants: BTreeMap<String, String>,
     /// 依赖槽 -> 默认 Feature 列表。
     pub dep_features: BTreeMap<String, Vec<String>>,
     pub component_presets: BTreeMap<String, ComponentDefault>,
@@ -319,6 +323,7 @@ struct ParsedLayer {
     features: Vec<String>,
     deps: BTreeMap<String, String>,
     dep_sources: BTreeMap<String, String>,
+    dep_variants: BTreeMap<String, String>,
     dep_features: BTreeMap<String, Vec<String>>,
     linker: Option<String>,
     linker_fallback: Vec<String>,
@@ -349,6 +354,7 @@ impl ParsedLayer {
             features: self.features,
             deps: self.deps,
             dep_sources: self.dep_sources,
+            dep_variants: self.dep_variants,
             dep_features: self.dep_features,
             component_presets: self.component_presets,
             default_components: self.default_components,
@@ -429,6 +435,8 @@ fn parse_layer(
             out.deps = parse_dep_lines(value, path, "[deps]")?;
         } else if key == "dep_sources" {
             out.dep_sources = parse_dep_sources(value, path)?;
+        } else if key == "dep_variants" {
+            out.dep_variants = parse_dep_variants(value, path)?;
         } else if key == "dep_features" {
             out.dep_features = parse_dep_features(value, path, "[dep_features]")?;
         } else if key == "component_presets" {
@@ -522,6 +530,33 @@ fn parse_dep_sources(value: toml::Value, path: &Path) -> Result<BTreeMap<String,
             );
         }
         out.insert(slot.clone(), source.to_owned());
+    }
+    Ok(out)
+}
+
+/// `[dep_variants]`：依赖槽 -> shared / static。
+fn parse_dep_variants(value: toml::Value, path: &Path) -> Result<BTreeMap<String, String>> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{} 的 [dep_variants] 必须是表", path.display()))?;
+    let mut out = BTreeMap::new();
+    for (slot, value) in table {
+        if slot.is_empty() {
+            bail!("{} 的 [dep_variants] 里有空名字", path.display());
+        }
+        let variant = value.as_str().ok_or_else(|| {
+            anyhow!(
+                "{} 的 [dep_variants] 里 {slot} 必须是字符串",
+                path.display()
+            )
+        })?;
+        if !matches!(variant, "shared" | "static") {
+            bail!(
+                "{} 的 [dep_variants] 里 {slot}={variant} 不合法，只能是 shared / static",
+                path.display()
+            );
+        }
+        out.insert(slot.clone(), variant.to_owned());
     }
     Ok(out)
 }
@@ -1019,6 +1054,7 @@ struct Merged {
     dep_lines: BTreeMap<String, String>,
     dep_line_source: BTreeMap<String, Sourced>,
     dep_sources: BTreeMap<String, String>,
+    dep_variants: BTreeMap<String, String>,
     component_presets: BTreeMap<String, ComponentDefault>,
     default_components: BTreeMap<String, ComponentDefault>,
     domain: BTreeMap<String, toml::Value>,
@@ -1125,6 +1161,10 @@ impl Merged {
         }
         for (slot, source) in &layer.dep_sources {
             self.dep_sources.insert(slot.clone(), source.clone());
+        }
+        for (slot, variant) in &layer.dep_variants {
+            self.dep_variants.insert(slot.clone(), variant.clone());
+            self.mark(&format!("dep_variants.{slot}"), which, file);
         }
         add_features(self.namespace_mut(which), &layer.dep_features, which, file);
         for (name, def) in &layer.component_presets {
@@ -1233,6 +1273,7 @@ impl Merged {
             dep_lines: self.dep_lines,
             dep_line_source: self.dep_line_source,
             dep_sources: self.dep_sources,
+            dep_variants: self.dep_variants,
             component_presets: self.component_presets,
             default_components: self.default_components,
             domain: self.domain,
@@ -1380,6 +1421,11 @@ fn validate_declared_keys(layer: &ProductBundle, metas: &[RecipeMeta]) -> Result
                 "{} 的 [dep_sources] 里 {key} 没有 dep recipe，也没有消费边声明来源",
                 file.display()
             );
+        }
+    }
+    for key in layer.dep_variants.keys() {
+        if !crate::bind::slot_exists(metas, key) {
+            bail!("{} 的 [dep_variants] 里 {key} 不是依赖槽", file.display());
         }
     }
     for key in layer.dep_features.keys() {
@@ -1888,6 +1934,42 @@ mod tests {
             )
             .contains("必须是数组")
         );
+    }
+
+    #[test]
+    fn dep_variants_are_parsed_and_validated() {
+        let bundle = load_text(
+            "dep-variants",
+            "product = \"nginx\"\n[dep_variants]\nlibxcrypt = \"static\"\n",
+        )
+        .unwrap();
+        assert_eq!(bundle.dep_variants["libxcrypt"], "static");
+
+        let err = load_err(
+            "dep-variants-bad",
+            "product = \"nginx\"\n[dep_variants]\nlibxcrypt = \"dynamic\"\n",
+        );
+        assert!(err.contains("只能是 shared / static"), "{err}");
+
+        let err = load_err(
+            "dep-variants-type",
+            "product = \"nginx\"\n[dep_variants]\nlibxcrypt = 1\n",
+        );
+        assert!(err.contains("必须是字符串"), "{err}");
+    }
+
+    #[test]
+    fn global_bundle_rejects_dep_variants() {
+        let ctx = PlatformContext::current().unwrap();
+        let path = temp_path("global-dep-variants");
+        fs::write(&path, "\n[dep_variants]\nlibxcrypt = \"static\"\n").unwrap();
+        let raw = read_required(&path).unwrap();
+        let err = parse_layer(&path, raw, BundleLayer::Global, &ctx, None)
+            .unwrap_err()
+            .to_string();
+        let _ = fs::remove_file(&path);
+        assert!(err.contains("dep_variants"), "{err}");
+        assert!(err.contains("不是全局 Bundle 允许的字段"), "{err}");
     }
 
     #[test]

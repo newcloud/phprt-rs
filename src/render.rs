@@ -240,6 +240,7 @@ pub fn build(
     features: &BTreeMap<String, Vec<String>>,
     static_link: bool,
     layout: crate::config::DependencyLayout,
+    dep_variants: &BTreeMap<String, String>,
     prepared: &crate::Prepared<'_>,
 ) -> Result<Sim> {
     let product = reg.product_any()?;
@@ -248,7 +249,7 @@ pub fn build(
     } else {
         crate::variant::Variant::Shared
     };
-    let requests = crate::build::variant_requests(reg, sel, features, order, main)?;
+    let requests = crate::build::variant_requests(reg, sel, features, order, main, dep_variants)?;
     // 只用于展示：变体本身已经在 requests 里体现。
     let constraints: Vec<Constraint> = crate::variant::active_conflicts(sel, order)
         .into_iter()

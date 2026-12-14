@@ -381,6 +381,9 @@ pcre2 = "10.49"
 libxcrypt = "4.5"
 luajit = "2.1"
 brotli = "1.2"
+
+[dep_variants]
+libxcrypt = "static"
 ```
 
 zlib 由全局 `recipes/bundles/defaults.toml` 提供，产品层不再重复。

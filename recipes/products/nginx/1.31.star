@@ -3,8 +3,9 @@
 #
 # --with-cc-opt / --with-ld-opt 是单值选项（同一个选项出现两次，后一个覆盖前一个），
 # 所以用 configure_options 写：基础值和 feature 追加的值按顺序合并成一条参数。
-# Feature `xcrypt`（bundle 默认启用）把 libxcrypt 只编成静态库，nginx 的 -lcrypt
-# 命中 libcrypt.a，产物不再依赖宿主 libcrypt.so.1，Debian 编的包也能在 Fedora 上直接跑。
+# Feature `xcrypt`（bundle 默认启用）引入 libxcrypt 并追加 -L；libxcrypt 的默认
+# static 变体由 bundle 的 [dep_variants] 指定，nginx 的 -lcrypt 命中 libcrypt.a，
+# 产物不再依赖宿主 libcrypt.so.1，Debian 编的包也能在 Fedora 上直接跑。
 # 关掉 feature 时合并结果里没有 libxcrypt 的 -L，不会因为 deps/ 里留着上次的
 # libcrypt.a 又悄悄静态链进去。
 

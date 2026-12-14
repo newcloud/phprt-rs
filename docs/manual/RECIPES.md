@@ -26,8 +26,8 @@ recipes/
 | `recipes/toolchain.toml` | TOML | `[linkers.*]` 声明具名 Linker、探测命令和平台；`[flow.*.linker]` 声明每种 Build Flow 怎么注入 | bundle `[toolchain]` / `--linker` 选中的 Linker 按这里接入构建 |
 | `recipes/images.toml` | TOML | 构建镜像家族和 `[package_maps.*]` 命令 → 包名 | 宿主缺命令提示、容器自动装包 |
 | `recipes/bundles/defaults.toml` | TOML | 跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]` / `[target...]` | 所有产品可继承的依赖默认 |
-| `recipes/bundles/<产品>/defaults.toml` | TOML | 该产品所有系列共享的默认值 | 系列没有覆盖时提供默认值 |
-| `recipes/bundles/<产品>/<系列>.toml` | TOML | 这个系列的默认值：顶层组件版本线、`[deps]` 依赖线、`[dep_sources]` 依赖来源、域默认值、`[component_presets]`、`[default_components]` | 首次安装和没有显式选择时提供默认值 |
+| `recipes/bundles/<产品>/defaults.toml` | TOML | 该产品所有系列共享的默认值（含 `[dep_variants]`） | 系列没有覆盖时提供默认值 |
+| `recipes/bundles/<产品>/<系列>.toml` | TOML | 这个系列的默认值：顶层组件版本线、`[deps]` 依赖线、`[dep_sources]` 依赖来源、`[dep_variants]` 依赖变体、域默认值、`[component_presets]`、`[default_components]` | 首次安装和没有显式选择时提供默认值 |
 | `recipes/products/<产品>/<系列>.star` | Starlark | 产品怎么构建：`TARGET`、`bundled` / `bundled_disable`、`domain`、`TOOLCHAIN`、产品自己的 `LINES`、可选 `PLATFORM` | 构建产品本体，并声明产品支持哪些依赖线 / 平台 |
 | `recipes/components/<产品>/<名字>.star` | Starlark | 组件怎么构建：`modes`、`needs`、`features`、`prepare`，以及 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES` / `PLATFORM` | 选中该组件时参与方案和构建 |
 | `recipes/dep/<名字>.star` | Starlark | 依赖库怎么构建：`build`（autoconf / cmake / script）、依赖、产物 | 被产品 / 组件通过 `needs` 或 feature 引入 |
@@ -224,6 +224,22 @@ libcurl 的默认集对应 Fedora common 段；`brotli` / `libpsl` / `libssh` / 
 
 libtiff 的默认集对应 Fedora 43 的 `libtiff.spec`；`libdeflate` 是 Deflate 的加速
 后端，Fedora 不开，只在显式 `dep:libtiff[libdeflate]` 时启用。
+
+### 依赖库的默认变体
+
+产品 / 系列 bundle 的 `[dep_variants]` 按依赖槽指定默认构建成 `shared` 还是
+`static`；只在依赖进入本次 managed 依赖闭包时生效，不写入 state：
+
+```toml
+[dep_variants]
+libxcrypt = "static"
+```
+
+优先级为 CLI `--dep <槽>=variant:...` > state 显式 variant > `--static` 意向 >
+bundle `[dep_variants]` > link unit 自动推导。`static` 可把自然的 shared 请求改成
+static；`shared` 不会把 `--static` 意向降级。例如关掉 nginx 的 `xcrypt` feature 后
+libxcrypt 不在闭包里，这条默认值自动忽略；测试 shared 构建用
+`--dep 'libxcrypt=variant:shared'`。
 
 ## 5. 升补丁 / 加版本线
 

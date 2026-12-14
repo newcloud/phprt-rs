@@ -25,6 +25,9 @@ LINES = {
         "editline": ["3.1"],
         # managed libtirpc 的允许线；bundled / system 时不参与选线。
         "tirpc": ["1.3"],
+        # managed libprotobuf 的允许线；bundled / system 时不参与选线。
+        # 24.4 与源码包内置的 protobuf 同版本，构建出的库形状和官方包一致。
+        "libprotobuf": ["24"],
     },
 }
 
@@ -113,10 +116,36 @@ def target(ctx):
                 },
             ),
             need(
-                "protobuf",
-                sources = ["bundled", "system"],
+                "libprotobuf",
+                sources = ["bundled", "managed", "system"],
+                # cmake/protobuf.cmake 只认 bundled / system；system 走
+                # FIND_PACKAGE(Protobuf)，managed 用缓存变量把每一份都指到
+                # phprt 前缀（FindProtobuf 对已定义的 *_INCLUDE_DIR / *_LIBRARY
+                # 不再搜索，也不会先撞上宿主的那份）。
                 configure = {
                     "bundled": ["-DWITH_PROTOBUF=bundled"],
+                    "managed": [
+                        "-DWITH_PROTOBUF=system",
+                        "-DProtobuf_INCLUDE_DIR={dep:libprotobuf}/include",
+                        "-DProtobuf_LIBRARY={dep:libprotobuf}/lib/libprotobuf.so",
+                        "-DProtobuf_LITE_LIBRARY={dep:libprotobuf}/lib/libprotobuf-lite.so",
+                        "-DProtobuf_PROTOC_LIBRARY={dep:libprotobuf}/lib/libprotoc.so",
+                        "-DProtobuf_PROTOC_EXECUTABLE={dep:libprotobuf}/bin/protoc",
+                        # MySQL 用 FIND_LIBRARY_DEPENDENCIES（ldd）把 protobuf 的
+                        # 传递依赖写成不带路径的 -lprotobuf / -labsl_*（shared
+                        # abseil 时有 -labsl_*）；这些前缀不在链接器默认目录里，
+                        # 不补 -L 会撞上宿主的旧 protobuf。static abseil 时
+                        # libprotobuf*.so 不导出 NEEDED，但 libprotobuf recipe
+                        # 关了 version script，absl 符号直接从 libprotobuf*.so
+                        # 导出，消费方照常链 -lprotobuf 即可。
+                        # 这里用 config 专用的 linker flags：通用的
+                        # CMAKE_*_LINKER_FLAGS 已经被 libaio 的 -L / rpath 占用，
+                        # 同一个 -D 写两次只有最后一条生效。BUILD_CONFIG 固定是
+                        # mysql_release，对应的 CMAKE_BUILD_TYPE 就是 RelWithDebInfo。
+                        "-DCMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO=-L{dep:libprotobuf}/lib -L{dep:abseil}/lib",
+                        "-DCMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO=-L{dep:libprotobuf}/lib -L{dep:abseil}/lib",
+                        "-DCMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO=-L{dep:libprotobuf}/lib -L{dep:abseil}/lib",
+                    ],
                     "system": ["-DWITH_PROTOBUF=system"],
                 },
             ),
@@ -151,7 +180,7 @@ def target(ctx):
             need(
                 "tirpc",
                 sources = ["bundled", "managed", "system"],
-                # system 分支走 pkg-config；phprt 已把 dep 的 lib/pkgconfig
+                # system / managed 分支走 pkg-config；phprt 已把 dep 的 lib/pkgconfig
                 # 放进 PKG_CONFIG_PATH，managed 不需要额外变量。
                 configure = {
                     "bundled": ["-DWITH_TIRPC=bundled"],

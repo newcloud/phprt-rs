@@ -309,6 +309,20 @@
 [libtirpc]
 "1.3" = [ { version = "1.3.5", url = "https://downloads.sourceforge.net/project/libtirpc/libtirpc/1.3.5/libtirpc-1.3.5.tar.bz2", sha256 = "9b31370e5a38d3391bf37edfa22498e28fe2142467ae6be7a17c9068ec0bf12f" } ]
 
+# MySQL 的 protobuf：源码包内置 24.4，system 模式只要 3.5.0
+# （cmake/protobuf.cmake 的 MIN_PROTOBUF_VERSION_REQUIRED）。managed 用同一个
+# 24.4，24 起依赖 abseil，所以下面同时声明 abseil 线。
+# 段名用源码名 libprotobuf，和 [protobuf]（PECL 的 PHP 扩展）区分开。
+# abseil 只声明 protobuf 24.4 自带的那条线；发布页不附源码，用 tag 归档
+# （会跳 codeload，这里写稳定的 tag 地址）。
+[abseil]
+"20230802" = [ { version = "20230802.1", url = "https://github.com/abseil/abseil-cpp/archive/refs/tags/20230802.1.tar.gz", sha256 = "987ce98f02eefbaf930d6e38ab16aa05737234d7afbab2d5c4ea7adbe50c28ed" } ]
+
+# protobuf 22 起源码资产改名成 protobuf-<版本>.tar.gz（21 及以前是
+# protobuf-cpp-3.<版本>.tar.gz）；24.4 是 GreatSQL 8.4 源码包内置的版本。
+[libprotobuf]
+"24" = [ { version = "24.4", url = "https://github.com/protocolbuffers/protobuf/releases/download/v24.4/protobuf-24.4.tar.gz", sha256 = "616bb3536ac1fff3fb1a141450fa28b875e985712170ea7f1bfe5e5fc41e2cd8" } ]
+
 [zstd]
 "1.6" = [ { version = "1.6.0", url = "https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz", sha256 = "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8" } ]
 

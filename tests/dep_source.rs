@@ -60,6 +60,15 @@ fn dep_ids(plan: &Value) -> Vec<String> {
         .collect()
 }
 
+fn dep_node<'a>(plan: &'a Value, id: &str) -> &'a Value {
+    plan["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == id)
+        .unwrap_or_else(|| panic!("plan 里没有 {id}"))
+}
+
 fn product_configure(plan: &Value, prefix: &str) -> String {
     let product = plan["order"]
         .as_array()
@@ -302,6 +311,94 @@ fn greatsql_editline_managed_uses_prefix() {
 }
 
 #[test]
+fn greatsql_protobuf_managed_uses_prefix() {
+    let root = new_root("protobuf");
+
+    // 槽名是 libprotobuf：protobuf 已被 PHP 扩展组件占用。
+    let managed = plan(&root, &["--dep", "libprotobuf=source:managed"]);
+    assert!(dep_ids(&managed).iter().any(|id| id == "dep:libprotobuf"));
+    // 24 线的 protobuf 实现依赖 abseil，managed 时一起进构建闭包；
+    // GreatSQL 8.4 bundle 默认把 abseil 构建成 static，产物声明覆盖全部 .a。
+    let abseil = dep_node(&managed, "dep:abseil");
+    assert_eq!(abseil["variant"], "static");
+    assert_eq!(abseil["artifacts"], serde_json::json!(["lib/libabsl_*.a"]));
+    let libprotobuf = dep_node(&managed, "dep:libprotobuf");
+    assert_eq!(libprotobuf["variant"], "shared");
+    let protobuf_configure: Vec<&str> = libprotobuf["configure"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    assert!(
+        protobuf_configure.contains(&"-Dprotobuf_HAVE_LD_VERSION_SCRIPT=OFF"),
+        "{protobuf_configure:?}"
+    );
+    assert_eq!(
+        product_configure(&managed, "-DWITH_PROTOBUF="),
+        "-DWITH_PROTOBUF=system"
+    );
+    // MySQL 的 cmake/protobuf.cmake 走 FIND_PACKAGE(Protobuf)：managed 把每一份
+    // 都写成缓存变量，FindProtobuf 不再搜索，也就不会撞上宿主那份。
+    assert!(
+        product_configure(&managed, "-DProtobuf_INCLUDE_DIR=")
+            .starts_with("-DProtobuf_INCLUDE_DIR=.phprt/opt/libprotobuf-")
+    );
+    assert!(product_configure(&managed, "-DProtobuf_LIBRARY=").ends_with("/lib/libprotobuf.so"));
+    assert!(
+        product_configure(&managed, "-DProtobuf_LITE_LIBRARY=")
+            .ends_with("/lib/libprotobuf-lite.so")
+    );
+    assert!(
+        product_configure(&managed, "-DProtobuf_PROTOC_LIBRARY=").ends_with("/lib/libprotoc.so")
+    );
+    assert!(product_configure(&managed, "-DProtobuf_PROTOC_EXECUTABLE=").ends_with("/bin/protoc"));
+    // ldd 出来的依赖名不带路径，要给 config 专用 linker flags 补 -L，
+    // 否则 -lprotobuf / -labsl_* 会先撞上宿主的旧库。
+    let flags = product_configure(&managed, "-DCMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO=");
+    assert!(flags.contains("-L.phprt/opt/libprotobuf-"), "{flags}");
+    assert!(flags.contains("-L.phprt/opt/abseil-"), "{flags}");
+
+    // CLI 显式 variant 覆盖 bundle 默认值。
+    let shared = plan(
+        &root,
+        &[
+            "--dep",
+            "libprotobuf=source:managed",
+            "--dep",
+            "abseil=variant:shared",
+        ],
+    );
+    let abseil = dep_node(&shared, "dep:abseil");
+    assert_eq!(abseil["variant"], "shared");
+    assert_eq!(abseil["artifacts"], serde_json::json!(["lib/libabsl_*.so"]));
+
+    let bundled = plan(&root, &["--dep", "libprotobuf=source:bundled"]);
+    assert!(!dep_ids(&bundled).iter().any(|id| id == "dep:libprotobuf"));
+    assert!(!dep_ids(&bundled).iter().any(|id| id == "dep:abseil"));
+    assert_eq!(
+        product_configure(&bundled, "-DWITH_PROTOBUF="),
+        "-DWITH_PROTOBUF=bundled"
+    );
+    assert!(!has_configure(&bundled, "-DProtobuf_INCLUDE_DIR="));
+    assert!(!has_configure(
+        &bundled,
+        "-DCMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO="
+    ));
+
+    let system = plan(&root, &["--dep", "libprotobuf=source:system"]);
+    assert!(!dep_ids(&system).iter().any(|id| id == "dep:libprotobuf"));
+    assert!(!dep_ids(&system).iter().any(|id| id == "dep:abseil"));
+    assert_eq!(
+        product_configure(&system, "-DWITH_PROTOBUF="),
+        "-DWITH_PROTOBUF=system"
+    );
+    assert!(!has_configure(&system, "-DProtobuf_INCLUDE_DIR="));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn greatsql_tirpc_managed_uses_pkg_config() {
     let root = new_root("tirpc");
 
@@ -334,9 +431,9 @@ fn greatsql_tirpc_managed_uses_pkg_config() {
 #[test]
 fn source_outside_the_consumer_edge_is_rejected() {
     let root = new_root("reject");
-    // protobuf 只有 bundled / system，没有 dep recipe。
-    let err = plan_err(&root, "greatsql@8.4", &["--dep", "protobuf=source:managed"]);
-    assert!(err.contains("protobuf 不接受 source:managed"), "{err}");
+    // OpenSSL 的消费边只有 managed / system，没有 bundled。
+    let err = plan_err(&root, "greatsql@8.4", &["--dep", "openssl=source:bundled"]);
+    assert!(err.contains("openssl 不接受 source:bundled"), "{err}");
 
     // 版本线只对 managed 有意义：zlib 显式切成 bundled 后不能再给线。
     let err = plan_err(

@@ -37,6 +37,10 @@ libffi = "3.8"
 icu = "77.1"
 
 # 默认构建目标；由 --targets 覆盖。
+
+[dep_variants]
+libxcrypt = "static"
+
 [sapi]
 default = ["cli"]
 

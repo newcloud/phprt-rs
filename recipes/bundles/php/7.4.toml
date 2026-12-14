@@ -5,7 +5,6 @@ xdebug = "3.1"
 
 # 默认把 libxcrypt 静态链进 php；去掉这一项就回退到镜像自带的系统 libcrypt。
 features = ["xcrypt"]
-
 [deps]
 openssl = "1.1.1"
 libcurl = "7.88"
@@ -15,6 +14,10 @@ libffi = "3.8"
 icu = "73.2"
 
 # 默认构建目标；由 --targets 覆盖。
+
+[dep_variants]
+libxcrypt = "static"
+
 [sapi]
 default = ["cli"]
 

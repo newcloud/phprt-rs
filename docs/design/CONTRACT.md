@@ -240,7 +240,10 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   Global + Product + Series 后做只读校验；不扫描 Bundle 目录，也不维护手写系列列表。
 - 全局层只允许顶层 `[toolchain]`、`[deps]`、`[dep_sources]`、`[dep_features]` 和
   `[target...]` 下的 `deps` / `dep_features`；出现 `product`、组件线、产品 Feature、
-  preset、default_components、domain 字段或把 `[toolchain]` 写进产品 / 系列层都直接报错。
+  `[dep_variants]`、preset、default_components、domain 字段或把 `[toolchain]` 写进
+  产品 / 系列层都直接报错。
+- `[dep_variants]` 是依赖槽 -> 默认变体（`shared` / `static`），只允许写在产品默认层
+  和系列层，合并顺序同 `[dep_sources]`；只在依赖进入本次 managed 闭包时生效。
 - `[toolchain]` 只有 `linker` 和 `linker_fallback`，表达安装偏好和有序回退，属于
   Preference；`--linker` 是 Requirement。`system` 是保留值，不注入、不探测，只能
   显式写在回退链最后。空字符串报错。Linker 能力表和注入方式在
@@ -254,6 +257,8 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - 本次 CLI 显式 `mode:shared` 或 recipe 只声明 shared 的组件是独立 link unit，
   恒为 shared；bundle / state 记住的默认 `mode:shared` 会被 `--static` 改成 static。
 - 每个 dep 的实际变体是所有 unit 依赖闭包请求的并集；变体沿依赖边传播。
+- bundle 的 `[dep_variants]` 是默认值：`static` 把自然的 shared 请求改成 static，
+  `shared` 只作为默认值、不把 `--static` 意向降级；CLI/state 的显式 `variant:` 优先。
 - 组件可以声明 `constraints`（`conflicts()`），禁止父产品主 unit 以某个链接方式
   构建点名的 dep（例如 nginx 的 dynamic 模块要从主程序解析 pcre2 符号）。这是声明，
   不是默认行为：本次选择命中时直接报错，不会自动换成别的变体；默认的 shared 请求
@@ -284,6 +289,12 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - 一个槽只有一个来源。所有激活的消费边取交集；没有 `sources` 的边按 managed-only
   参与交集，冲突直接报错，不自动改写。
 - 只有 managed 消费 `LINES` / `PRODUCT_DEP_LINES` 的线约束；非 managed 跳过选线。
+- `[dep_variants]` 解析链：**CLI 显式 `--dep variant:` > state 显式 variant >
+  `--static` / `default_static` 静态意向 > bundle `[dep_variants]` > link unit 自动推导**。
+  bundle 的 `static` 可以把自然 shared 请求改成 static；bundle 的 `shared` 不把 static
+  意向降级。显式 variant 覆盖该 dep 的所有消费者；bundle 默认值不写入 state。
+- `[dep_variants]` 的槽名必须是真实依赖槽；bundle 指定的变体在 dep recipe 里未声明时，
+  在构建前报错并指出 bundle 来源，不静默 fallback。
 
 消费边的写法：
 
@@ -348,6 +359,10 @@ openssl = "3.5"
 # 产品 / 系列层按依赖槽索引。
 [dep_features]
 jpeg = ["simd"]
+
+# 依赖槽 -> 默认变体；只写 shared / static。
+[dep_variants]
+libxcrypt = "static"
 
 # 组件被选中时的默认 feature；不决定是否默认安装
 [component_presets]
@@ -468,7 +483,7 @@ build = autoconf(
 | --- | --- |
 | `on` | 选中该形态时追加到 configure 的参数 |
 | `off` | 选中另一种形态时追加到 configure 的参数（如 `--disable-shared`） |
-| `artifacts` | 该形态的产物，相对安装前缀 |
+| `artifacts` | 该形态的产物，相对安装前缀；允许 `*` 通配（只写在文件名一段） |
 
 - 选择 shared 追加 `shared.on + static.off`；选择 static 追加 `static.on + shared.off`；
   每个变体单独跑一遍 configure。`on` / `off` 空列表表示不追加参数，phprt 不自动
@@ -479,11 +494,17 @@ build = autoconf(
 - CMake 的 `build_dir` 可以写 `{variant}`（如 `{build}/libzip-build-{variant}`），
   每个变体用自己的构建子目录。
 - 上游能区分 `.so` / `.a` 的 dep 都应声明 shared / static；只声明一种表示该 dep
-  永远按那种形态使用（如 `libxcrypt` 只 static、`watcher` 只 shared）。两种都没
-  声明才报错。
+  永远按那种形态使用（如 `watcher` 只 shared）。两种都没声明才报错。libxcrypt
+  同时声明 shared / static，nginx 与 PHP 7.4～8.1 的 bundle 用 `[dep_variants]`
+  选择 static。
 - `Target.artifacts` 只放不随变体变化的产物（头文件、pkg-config、bin）；`.so` / `.a`
   写进对应变体的 `artifacts`，最终产物 = 基础 artifacts ∪ 本变体的 artifacts。
 - 只有 dep 能声明 shared / static；`on` / `off` 不能有空参数，`artifacts` 不能为空。
+- shared 的 `artifacts` 有两个用途：判定构建完成的产物检查，以及 `product-local`
+  布局的**收库白名单**（`deploy_libs` 只复制声明的产物、它们的软链链和指向它们的
+  SONAME 别名）。所以它必须覆盖该 dep 产出的**全部**运行时 `.so`：逐个写，或用
+  `lib/libfoo_*.so` 这类通配。少写不会构建失败，但 `product-local` 装出来的树会
+  缺库，运行时审计才会报错。
 - static 节点构建时通过 pkg-config 查询补 `--static`，拿到
   `Requires.private` / `Libs.private` 的传递链接参数；shared 节点不补，避免把
   静态库拉进 `.so`。由步骤环境变量 `PHPRT_PKG_STATIC=1` 触发。

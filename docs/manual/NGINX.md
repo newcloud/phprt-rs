@@ -13,6 +13,11 @@ phprt install nginx@1.29
 当前 catalog 的 1.29、1.30、1.31 线分别对应 1.29.8、1.30.8、1.31.10。安装树按
 `.phprt/nginx-<补丁>/` 区分；同时装多个系列时各用各的树。
 
+nginx 默认启用 `xcrypt` feature 引入 libxcrypt，并由 bundle 的
+`[dep_variants] libxcrypt = "static"` 静态链接；其余依赖保持 shared。用
+`--feature=-xcrypt` 关闭后改用系统 libcrypt，用
+`--dep 'libxcrypt=variant:shared'` 可测试 shared 变体。
+
 ## 1. 编译模块：`--modules`
 
 `--modules` 选的是 nginx 本体的上游编译模块，不是第三方动态模块。当前 1.29 系列

@@ -352,9 +352,12 @@ phprt install php@8.5 --static
   两者都受 `--static` 影响，但 `--static` 本身不改 sapi。
 - 意向写进 `state.default_static`，后续 `add` / 不带 `--static` 的 `install` 沿用；
   `install --reset` 清掉记住的意向。
-- 依赖只声明一种变体时按声明构建：例如 `libxcrypt` 只提供 `.a`，shared 组件也会
-  链接它的静态库；`watcher` 只提供 `.so`，静态主 unit 也会动态链接它。plan 会显示
-  实际变体。
+- 依赖的默认变体可以写在 bundle 的 `[dep_variants]`，例如 nginx 默认
+  `libxcrypt = "static"`：不带 `--static` 时 openssl / pcre2 / zlib 仍按 shared
+  构建，只有 libxcrypt 构建 static。bundle 默认值不写入 state；`--dep
+  'libxcrypt=variant:shared'` 可覆盖它。
+- 依赖只声明一种变体时按声明构建：例如 `watcher` 只提供 `.so`，静态主 unit 也会
+  动态链接它。plan 会显示实际变体。
 - 两种变体都不声明表示不区分变体：这类 dep 没有 `.a` / `.so`（如纯 Lua 数据包
   `lua-resty-core`），只构建一次，`plan` 里不显示变体，`build.json` 的 `variant`
   为空，`state.json` 的 `deps.<名字>.variants` 字段省略。
@@ -502,9 +505,10 @@ phprt install php@8.5 --dep 'openssl=version:4.0;zlib=provider:zlib-ng-compat,ve
 
 - `source` 有 `managed` / `bundled` / `system` 三种。只有产品 / 组件在 recipe 的 `need()` 里为该槽声明了来源，才可以选 `source:`；没有声明的槽只能是 managed，写了会报错（例如 `component:intl 的 icu 没有声明来源`）。
 - 默认链是 CLI > state > bundle 的 `[dep_sources]`。消费边只允许一个来源且 bundle 没写默认时直接用；允许多个来源却没人选时直接报错，不猜。
+- `[dep_variants]`（产品和系列 bundle）按依赖槽指定默认变体 `shared` / `static`；只在依赖进入本次 managed 闭包时生效，不写入 state，可用 `--dep '<槽>=variant:...'` 覆盖。
 - `managed`：phprt 独立构建，进共享 opt，可复用。`bundled`：产品源码自带。`system`：宿主提供。后两者都等价于没有这个依赖：不选线、不下载 / 解压 / 构建、不生成节点，只把消费边给的那条 configure 参数交给上游。
 - 版本线只对 `managed` 有意义。来源是 bundled / system 时写 `--dep 名字=<线>` 会报错；要 phprt 构建请写 `--dep '名字=source:managed,version:<线>'`。
-- `variant` 和组件的 `mode` 不是一回事：`mode` 说组件怎么挂，`variant` 说依赖产哪种库。显式 `variant:` 覆盖按 link unit 自动推导的结果；recipe 没声明这种变体时报错。
+- `variant` 和组件的 `mode` 不是一回事：`mode` 说组件怎么挂，`variant` 说依赖产哪种库。优先级是 CLI `--dep variant:` > state 显式 variant > `--static` / `default_static` 静态意向 > bundle `[dep_variants]` > 按 link unit 自动推导。显式 `variant:` 覆盖该 dep 的所有消费者；recipe 没声明这种变体时报错。
 - `feature` 的三层规则和产品 `--feature` 一致：没有 `...` 时是精确集合（替换 bundle
   默认和 state），有 `...` 时在默认 / state 上加减，`[]` 是显式空集合。组件
   `dep:依赖[...]` 不同：它始终是 delta，只在默认集合上加减。名字必须是依赖契约里

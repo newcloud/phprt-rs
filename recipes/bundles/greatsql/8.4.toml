@@ -11,6 +11,12 @@ lz4 = "1.10"
 rapidjson = "1.1"
 editline = "libedit@3.1"
 tirpc = "libtirpc@1.3"
+libprotobuf = "24"
+
+# managed libprotobuf 24 依赖 abseil；默认静态链进 libprotobuf*.so，
+# 不再把 85 个 libabsl_*.so 收进产品树。需要 shared 时用 --dep abseil=variant:shared。
+[dep_variants]
+abseil = "static"
 
 # 依赖来源默认值：只有这里写默认，recipe 不写。
 # bundled = 源码包自带；managed = phprt 构建；system = 宿主提供。
@@ -22,7 +28,7 @@ zstd = "managed"
 icu = "managed"
 libcurl = "managed"
 lz4 = "bundled"
-protobuf = "bundled"
+libprotobuf = "bundled"
 rapidjson = "bundled"
 editline = "bundled"
 tirpc = "bundled"

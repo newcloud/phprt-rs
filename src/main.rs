@@ -1551,6 +1551,7 @@ fn run_body(
                 &plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?,
                 static_intent,
                 dependency_layout,
+                &bundle.dep_variants,
                 &prepared,
             )?;
             if json {
@@ -1623,6 +1624,7 @@ fn run_body(
                 Some(&resolved),
                 dependency_layout,
                 &layout::opt_dir(&cli.root),
+                &bundle.dep_variants,
             );
             let prepared = prepare_order(
                 &reg,
@@ -1704,6 +1706,7 @@ fn run_body(
                 &build_features,
                 static_intent,
                 dependency_layout,
+                &bundle.dep_variants,
                 &prepared,
             )?;
             print!("{}", render::to_text(&sim));
@@ -1724,6 +1727,7 @@ fn run_body(
                 goruntime,
                 static_link: static_intent,
                 dependency_layout,
+                dep_variants: &bundle.dep_variants,
             };
             // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
             let _build_lock = if download.downloads {
@@ -2059,6 +2063,7 @@ fn run_body(
                     &build_features,
                     &order,
                     variant::main_variant(static_intent),
+                    &bundle.dep_variants,
                 )?;
                 project.set_deps(&order, &features, &requests, &sel.dep_intents);
                 project.save(&state_file)?;
@@ -2111,6 +2116,7 @@ fn run_body(
                 goruntime,
                 static_link: static_intent,
                 dependency_layout,
+                dep_variants: &bundle.dep_variants,
             };
             // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
             let _build_lock = if download.downloads {
@@ -2303,6 +2309,7 @@ fn run_body(
                     goruntime,
                     static_link: static_intent,
                     dependency_layout,
+                    dep_variants: &bundle.dep_variants,
                 };
                 // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
                 let _build_lock = if download.downloads {
@@ -2364,6 +2371,7 @@ fn run_body(
                     &build_features,
                     &order,
                     variant::main_variant(static_intent),
+                    &bundle.dep_variants,
                 )?;
                 project.set_deps(&order, &features, &requests, &sel.dep_intents);
             } else {
@@ -2389,6 +2397,7 @@ fn run_body(
                     Some(&resolved),
                     dependency_layout,
                     &layout::opt_dir(&cli.root),
+                    &bundle.dep_variants,
                 );
                 record.scheme_cmd = scheme.command.clone();
                 marker::write(&cli.root, &product_name, &tree_version, &record)?;

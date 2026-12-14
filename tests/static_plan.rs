@@ -153,6 +153,121 @@ fn default_plan_builds_only_shared_deps() {
     assert_eq!(ffi["strategy"], "standalone");
 }
 
+fn plan_product(product: &str, root: &Path, recipes: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_phprt"))
+        .args(["plan", product, "--json"])
+        .args(args)
+        .arg("--root")
+        .arg(root)
+        .arg("--recipes")
+        .arg(recipes)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn nginx_bundle_selects_libxcrypt_static() {
+    let root =
+        std::env::temp_dir().join(format!("phprt-dep-variants-nginx-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+
+    let output = plan_product("nginx@1.31", &root, &recipes, &[]);
+    assert!(
+        output.status.success(),
+        "plan 失败:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(node(&plan, "dep:libxcrypt")["variant"], "static");
+    assert_eq!(nodes(&plan, "dep:libxcrypt").len(), 1);
+    assert_eq!(node(&plan, "dep:openssl")["variant"], "shared");
+    assert_eq!(node(&plan, "dep:pcre2")["variant"], "shared");
+    assert_eq!(node(&plan, "dep:zlib")["variant"], "shared");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cli_dep_variant_overrides_bundle_default() {
+    let root = std::env::temp_dir().join(format!("phprt-dep-variants-cli-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+
+    for product in ["nginx@1.29", "nginx@1.30", "nginx@1.31"] {
+        for (arg, expected) in [
+            ("libxcrypt=variant:static", "static"),
+            ("libxcrypt=variant:shared", "shared"),
+        ] {
+            let output = plan_product(product, &root, &recipes, &["--dep", arg]);
+            assert!(
+                output.status.success(),
+                "{product} --dep {arg} plan 失败:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                nodes(&plan, "dep:libxcrypt").len(),
+                1,
+                "{product} --dep {arg}"
+            );
+            assert_eq!(
+                node(&plan, "dep:libxcrypt")["variant"],
+                expected,
+                "{product} --dep {arg}"
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn xcrypt_disabled_ignores_bundle_dep_variant() {
+    let root = std::env::temp_dir().join(format!("phprt-dep-variants-off-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+
+    let output = plan_product("nginx@1.31", &root, &recipes, &["--feature=-xcrypt"]);
+    assert!(
+        output.status.success(),
+        "plan 失败:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(nodes(&plan, "dep:libxcrypt").is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn php_legacy_bundles_keep_libxcrypt_static() {
+    let root = std::env::temp_dir().join(format!("phprt-dep-variants-php-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+
+    for product in ["php@7.4", "php@8.0", "php@8.1"] {
+        let output = plan_product(product, &root, &recipes, &[]);
+        assert!(
+            output.status.success(),
+            "{product} plan 失败:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            node(&plan, "dep:libxcrypt")["variant"],
+            "static",
+            "{product}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn shared_component_keeps_shared_deps_under_static() {
     let fixture = Fixture::new("mixed");
@@ -564,13 +679,18 @@ fn constraints_only_apply_to_the_declaring_mode() {
 
 #[test]
 fn conflicts_fire_for_static_only_dep() {
-    // libxcrypt 只声明 static：父产品只能以 static 构建它，规则一定命中。
+    // 复制 recipes 并把 libxcrypt 改回只声明 static，构造真正的单变体 dep。
     let fixture = Fixture::new("conflicts-no-shared");
     let recipes = fixture.root.join("recipes");
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes"),
         &recipes,
     );
+    let dep = recipes.join("dep/libxcrypt.star");
+    let text = fs::read_to_string(&dep).unwrap();
+    let start = text.find("            shared = {").unwrap();
+    let end = text[start..].find("            },\n").unwrap() + start + "            },\n".len();
+    fs::write(&dep, format!("{}{}", &text[..start], &text[end..])).unwrap();
     let component = recipes.join("components/nginx/lua-nginx-module.star");
     let text = fs::read_to_string(&component).unwrap();
     fs::write(

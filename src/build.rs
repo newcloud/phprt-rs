@@ -46,6 +46,8 @@ pub struct Options<'a> {
     pub static_link: bool,
     /// 运行时共享库布局；决定复制还是写 opt rpath。
     pub dependency_layout: DependencyLayout,
+    /// bundle `[dep_variants]` 的依赖槽默认变体。
+    pub dep_variants: &'a BTreeMap<String, String>,
 }
 
 /// `build::plan` 和 `build::run` 共用的路径口径。
@@ -143,6 +145,7 @@ pub fn variant_requests(
     features: &BTreeMap<String, Vec<String>>,
     order: &[&Target],
     main: Variant,
+    dep_variants: &BTreeMap<String, String>,
 ) -> Result<Requests> {
     let product = reg.product_any()?;
     let conflicts = variant::active_conflicts(sel, order);
@@ -199,6 +202,50 @@ pub fn variant_requests(
             name.clone(),
             BTreeMap::from([(Some(variant), "显式 --dep variant:".to_owned())]),
         );
+    }
+    // bundle 的 [dep_variants] 是默认值：显式 variant 已经覆盖则跳过；
+    // static 把自然 shared 请求改成 static，shared 不把 static 意向降级。
+    for (name, text) in dep_variants {
+        let Some(target) = order
+            .iter()
+            .find(|target| target.kind == Kind::Dep && &target.name == name)
+        else {
+            // 不在本次闭包里的依赖不参与构建，忽略默认值。
+            continue;
+        };
+        if sel
+            .dep_intents
+            .get(name)
+            .and_then(|intent| intent.variant.as_deref())
+            .is_some()
+        {
+            continue;
+        }
+        let Some(variant) = Variant::parse(text) else {
+            continue;
+        };
+        let available = variant::declared(target);
+        if available.is_empty() {
+            bail!("bundle [dep_variants] 指定了 {name}={text}，但 dep:{name} 不区分变体");
+        }
+        if !available.contains(&variant) {
+            let declared: Vec<&str> = available.iter().map(|item| item.as_str()).collect();
+            bail!(
+                "bundle [dep_variants] 指定了 {name}={text}，\
+                 但 dep:{name} 只声明 {}",
+                declared.join(" / ")
+            );
+        }
+        if variant == Variant::Static
+            && let Some(items) = out.get_mut(name)
+        {
+            let unit = items
+                .values()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| "bundle [dep_variants]".to_owned());
+            *items = BTreeMap::from([(Some(Variant::Static), unit)]);
+        }
     }
     for target in order.iter().filter(|t| t.kind == Kind::Dep) {
         let Some(items) = out.get_mut(&target.name) else {
@@ -873,6 +920,7 @@ pub fn run(
             opts.linker,
             opts.dependency_layout,
             &opt_dir,
+            opts.dep_variants,
         ),
         scheme_cmd: opts.scheme.command.clone(),
         toolchain: opts
@@ -904,7 +952,7 @@ pub fn plan(
     let product = reg.product_any()?;
     let paths = Paths::resolve(opts.root, product)?;
     let main = variant::main_variant(opts.static_link);
-    let requests = variant_requests(reg, sel, features, order, main)?;
+    let requests = variant_requests(reg, sel, features, order, main, opts.dep_variants)?;
     let mut deps: BTreeMap<DepKey, PlannedDep> = BTreeMap::new();
     let mut tools: BTreeMap<(String, String), PlannedTool> = BTreeMap::new();
     let mut dep_builds: BTreeMap<DepKey, DepEntry> = BTreeMap::new();
@@ -4660,6 +4708,7 @@ mod tests {
             goruntime: crate::config::GoRuntime::Auto,
             static_link: false,
             dependency_layout: crate::config::DependencyLayout::ProductLocal,
+            dep_variants: &BTreeMap::new(),
         };
         let sel = Selection::default();
         let features = BTreeMap::new();
@@ -5254,6 +5303,7 @@ mod tests {
             &BTreeMap::new(),
             &order,
             Variant::Static,
+            &BTreeMap::new(),
         )
         .unwrap();
         // 主 unit 的 openssl 要 static；独立组件 plugin 要 shared。
@@ -5287,6 +5337,7 @@ mod tests {
             &BTreeMap::new(),
             &order,
             Variant::Static,
+            &BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(requests["data"].len(), 1, "{:?}", requests["data"]);
@@ -5312,6 +5363,7 @@ mod tests {
             &BTreeMap::new(),
             &order,
             Variant::Shared,
+            &BTreeMap::new(),
         )
         .unwrap();
         assert!(requests["static-only"].contains_key(&Some(Variant::Static)));
@@ -5335,8 +5387,15 @@ mod tests {
                 ..Default::default()
             },
         );
-        let requests =
-            variant_requests(&reg, &sel, &BTreeMap::new(), &order, Variant::Shared).unwrap();
+        let requests = variant_requests(
+            &reg,
+            &sel,
+            &BTreeMap::new(),
+            &order,
+            Variant::Shared,
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(
             requests["openssl"].keys().copied().collect::<Vec<_>>(),
             vec![Some(Variant::Static)]
@@ -5364,9 +5423,127 @@ mod tests {
                 ..Default::default()
             },
         );
-        let err = variant_requests(&reg, &sel, &BTreeMap::new(), &order, Variant::Shared)
-            .unwrap_err()
-            .to_string();
+        let err = variant_requests(
+            &reg,
+            &sel,
+            &BTreeMap::new(),
+            &order,
+            Variant::Shared,
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("只声明 static"), "{err}");
+    }
+
+    #[test]
+    fn bundle_variant_can_select_static_for_shared_main_unit() {
+        let mut prod = product(&[]);
+        prod.needs = vec!["openssl".into()];
+        let reg = Registry::from_targets(vec![dep("openssl", &[]), prod]).unwrap();
+        let order: Vec<&Target> = ["dep:openssl", "product:php@8.5.12"]
+            .iter()
+            .map(|id| reg.get(id).unwrap())
+            .collect();
+        let variants = BTreeMap::from([("openssl".into(), "static".into())]);
+        let requests = variant_requests(
+            &reg,
+            &Selection::default(),
+            &BTreeMap::new(),
+            &order,
+            Variant::Shared,
+            &variants,
+        )
+        .unwrap();
+        assert_eq!(
+            requests["openssl"].keys().copied().collect::<Vec<_>>(),
+            vec![Some(Variant::Static)]
+        );
+    }
+
+    #[test]
+    fn bundle_shared_does_not_downgrade_static_intent() {
+        let mut prod = product(&[]);
+        prod.needs = vec!["openssl".into()];
+        let reg = Registry::from_targets(vec![dep("openssl", &[]), prod]).unwrap();
+        let order: Vec<&Target> = ["dep:openssl", "product:php@8.5.12"]
+            .iter()
+            .map(|id| reg.get(id).unwrap())
+            .collect();
+        let variants = BTreeMap::from([("openssl".into(), "shared".into())]);
+        let requests = variant_requests(
+            &reg,
+            &Selection::default(),
+            &BTreeMap::new(),
+            &order,
+            Variant::Static,
+            &variants,
+        )
+        .unwrap();
+        assert_eq!(
+            requests["openssl"].keys().copied().collect::<Vec<_>>(),
+            vec![Some(Variant::Static)]
+        );
+    }
+
+    #[test]
+    fn explicit_variant_overrides_bundle_default() {
+        let mut prod = product(&[]);
+        prod.needs = vec!["openssl".into()];
+        let reg = Registry::from_targets(vec![dep("openssl", &[]), prod]).unwrap();
+        let order: Vec<&Target> = ["dep:openssl", "product:php@8.5.12"]
+            .iter()
+            .map(|id| reg.get(id).unwrap())
+            .collect();
+        let mut sel = Selection::default();
+        sel.dep_intents.insert(
+            "openssl".into(),
+            crate::recipe::DepIntent {
+                variant: Some("shared".into()),
+                ..Default::default()
+            },
+        );
+        let variants = BTreeMap::from([("openssl".into(), "static".into())]);
+        let requests = variant_requests(
+            &reg,
+            &sel,
+            &BTreeMap::new(),
+            &order,
+            Variant::Shared,
+            &variants,
+        )
+        .unwrap();
+        assert_eq!(
+            requests["openssl"].keys().copied().collect::<Vec<_>>(),
+            vec![Some(Variant::Shared)]
+        );
+    }
+
+    #[test]
+    fn bundle_variant_must_be_declared_by_the_dep() {
+        let mut static_only = dep("static-only", &[]);
+        if let Some(crate::flow::BuildFlow::Autoconf(flow)) = &mut static_only.build {
+            flow.shared = None;
+        }
+        let mut prod = product(&[]);
+        prod.needs = vec!["static-only".into()];
+        let reg = Registry::from_targets(vec![static_only, prod]).unwrap();
+        let order: Vec<&Target> = ["dep:static-only", "product:php@8.5.12"]
+            .iter()
+            .map(|id| reg.get(id).unwrap())
+            .collect();
+        let variants = BTreeMap::from([("static-only".into(), "shared".into())]);
+        let err = variant_requests(
+            &reg,
+            &Selection::default(),
+            &BTreeMap::new(),
+            &order,
+            Variant::Shared,
+            &variants,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("bundle [dep_variants]"), "{err}");
         assert!(err.contains("只声明 static"), "{err}");
     }
 
