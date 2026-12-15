@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use phprt_source::Source;
 
+use crate::build::DepPlan;
 use crate::layout;
 use crate::recipe::Target;
 
@@ -14,6 +15,7 @@ pub fn collect(
     order: &[&Target],
     root: &Path,
     cache: &Path,
+    plan: Option<&DepPlan>,
 ) -> Result<Vec<Source>> {
     let mut sources = Vec::new();
     let mut seen: BTreeMap<PathBuf, String> = BTreeMap::new();
@@ -36,6 +38,16 @@ pub fn collect(
                 "缓存文件名冲突: {file_name}（{previous} 和 {}）",
                 target.url
             );
+        }
+        if target.kind == crate::recipe::Kind::Dep
+            && let Some(plan) = plan
+        {
+            for variant in crate::variant::variants_of(plan.requests(), &target.name) {
+                if let Some(source) = plan.dep_source(&target.name, variant) {
+                    sources.push(source.clone());
+                }
+            }
+            continue;
         }
         // 预编译工具直接解压到安装前缀，不再保留单独的源码目录。
         let unpack_display = if target.kind == crate::recipe::Kind::Tool && target.prebuilt {
@@ -103,7 +115,7 @@ mod tests {
             "https://example.com/uhdr/archive/v1.3.0.tar.gz",
         );
 
-        let sources = collect(&product(), &[&avif, &uhdr], root, cache).unwrap();
+        let sources = collect(&product(), &[&avif, &uhdr], root, cache, None).unwrap();
         assert_eq!(sources[0].archive, cache.join("libavif/v1.3.0.tar.gz"));
         assert_eq!(sources[1].archive, cache.join("libultrahdr/v1.3.0.tar.gz"));
     }
@@ -120,16 +132,16 @@ mod tests {
         zlib.package = "zlib-ng-compat".into();
         zlib.catalog = "zlib-ng".into();
 
-        let sources = collect(&product(), &[&zlib], root, cache).unwrap();
+        let sources = collect(&product(), &[&zlib], root, cache, None).unwrap();
         // 缓存和版本按源码段，构建目录按包，且跨产品共享。
         assert_eq!(sources[0].archive, cache.join("zlib-ng/2.3.3.tar.gz"));
         assert_eq!(
             sources[0].unpack,
-            root.join(".phprt/build/deps/src/zlib-ng-compat/2.3.3")
+            root.join(".phprt/build/deps/src/zlib-ng-compat/2.3.3-build_id/src")
         );
         assert_eq!(
             sources[0].unpack_display,
-            ".phprt/build/deps/src/zlib-ng-compat/2.3.3"
+            ".phprt/build/deps/src/zlib-ng-compat/2.3.3-build_id/src"
         );
     }
 
@@ -149,7 +161,7 @@ mod tests {
             "https://example.com/zlib/archive/v1.3.tar.gz",
         );
 
-        let sources = collect(&product(), &[&fresh, &plain], root, cache).unwrap();
+        let sources = collect(&product(), &[&fresh, &plain], root, cache, None).unwrap();
         assert!(sources[0].rebuild_fresh);
         assert!(!sources[1].rebuild_fresh);
     }
@@ -161,7 +173,7 @@ mod tests {
         let a = target(Kind::Dep, "foo", "https://example.com/a/v1.0.tar.gz");
         let b = target(Kind::Dep, "foo", "https://example.com/b/v1.0.tar.gz");
 
-        let err = collect(&product(), &[&a, &b], root, cache)
+        let err = collect(&product(), &[&a, &b], root, cache, None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("缓存文件名冲突"), "{err}");

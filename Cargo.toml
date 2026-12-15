@@ -46,6 +46,7 @@ edition = "2024"
 [dependencies]
 anyhow.workspace = true
 cargo-platform.workspace = true
+chrono.workspace = true
 clap.workspace = true
 goblin.workspace = true
 phprt-build.workspace = true

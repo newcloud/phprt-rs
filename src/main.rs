@@ -9,6 +9,7 @@ mod config;
 mod dep_source;
 mod domain;
 mod elf;
+mod filelock;
 mod flow;
 mod host_commands;
 mod image_family;
@@ -23,6 +24,7 @@ mod platform;
 mod recipe;
 mod render;
 mod sections;
+mod session;
 mod sources;
 mod spec;
 mod state;
@@ -892,6 +894,24 @@ fn run_body(
     // recipe 里，不能只用 catalog 归一。
     let metas = recipe::load_meta(recipes, &catalog)?;
     let series = recipe::product_series(&metas, &catalog, &product_name, &requested)?;
+    // 会修改产品树或产品状态的命令先拿 product 锁，覆盖现场判定、备份、安装和 state 保存。
+    // `--downloads` 只取源码，不碰产品现场，不拿 product 锁。
+    let modifies_product = match &cli.cmd {
+        Cmd::Install { .. } | Cmd::Update { .. } => {
+            !download.as_ref().is_some_and(|download| download.downloads)
+        }
+        Cmd::Add { .. } | Cmd::Remove { .. } => true,
+        _ => false,
+    };
+    let _product_lock = if modifies_product {
+        Some(filelock::lock(&layout::product_lock_path(
+            &cli.root,
+            &product_name,
+            &series,
+        ))?)
+    } else {
+        None
+    };
     let explicit_patch = requested != series;
     let product_meta = metas
         .iter()
@@ -1729,12 +1749,6 @@ fn run_body(
                 dependency_layout,
                 dep_variants: &bundle.dep_variants,
             };
-            // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
-            let _build_lock = if download.downloads {
-                None
-            } else {
-                Some(lock_build_dir(&cli.root)?)
-            };
             // 复用判定只在下载前做一次；`--downloads` 不判定，下载后直接返回。
             let dep_plan = if download.downloads {
                 None
@@ -2118,12 +2132,6 @@ fn run_body(
                 dependency_layout,
                 dep_variants: &bundle.dep_variants,
             };
-            // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
-            let _build_lock = if download.downloads {
-                None
-            } else {
-                Some(lock_build_dir(&cli.root)?)
-            };
             let dep_plan = if download.downloads {
                 None
             } else {
@@ -2310,12 +2318,6 @@ fn run_body(
                     static_link: static_intent,
                     dependency_layout,
                     dep_variants: &bundle.dep_variants,
-                };
-                // 依赖源码树跨产品共享：解压和编译串行，避免两个进程同时写同一棵树。
-                let _build_lock = if download.downloads {
-                    None
-                } else {
-                    Some(lock_build_dir(&cli.root)?)
                 };
                 let dep_plan = if download.downloads {
                     None
@@ -2581,34 +2583,6 @@ fn prepare_order<'a>(
     })
 }
 
-/// 构建目录的排它锁：解压和编译都会写共享的依赖源码树
-/// （`<build-dir>/deps/src`），同一时刻只允许一个 phprt 进程动它。
-///
-/// `--downloads` 不解压、不编译，调用方不要拿锁。
-fn lock_build_dir(root: &Path) -> Result<fs::File> {
-    let dir = root.join(layout::build_dir_name());
-    fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
-    let path = dir.join(".lock");
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("打不开 {}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => {
-            println!("构建目录正被另一个 phprt 占用，等它结束后继续…");
-            file.lock()
-                .with_context(|| format!("锁不住 {}", path.display()))?;
-        }
-        Err(std::fs::TryLockError::Error(err)) => {
-            return Err(err).with_context(|| format!("锁不住 {}", path.display()));
-        }
-    }
-    Ok(file)
-}
-
 /// 下载并解压；返回 true 表示这次只下载（`--downloads`），不继续编译。
 ///
 /// `plan` 是下载前做的复用判定：命中的依赖不下载、不解压。`--downloads` 永远
@@ -2623,7 +2597,7 @@ fn fetch_sources(
 ) -> Result<bool> {
     let cache = layout::downloads_dir(root);
     let product = reg.product_any()?;
-    let sources = sources::collect(product, order, root, &cache)?;
+    let sources = sources::collect(product, order, root, &cache, plan)?;
     // native / provider 可以共用同一个源码包：下载按 archive 去重，解压各做一次。
     let mut downloads = Vec::new();
     let mut seen = BTreeSet::new();
@@ -2632,10 +2606,10 @@ fn fetch_sources(
             downloads.push(source.clone());
         }
     }
-    // 复用判定只在正常安装里生效；`--downloads` 保持全量。
-    let (reuse_archives, reuse_unpack) = match plan.filter(|_| !download.downloads) {
+    // 下载复用判定只在正常安装里生效；`--downloads` 保持全量。
+    let reuse_archives = match plan.filter(|_| !download.downloads) {
         Some(plan) => {
-            // 一个 dep 的所有变体都可复用时，源码才不用再解压。
+            // 一个 dep 的所有变体都可复用时，源码才不用再下载。
             let ready = |name: &str| {
                 plan.requests().get(name).is_some_and(|items| {
                     !items.is_empty() && items.keys().all(|variant| plan.is_ready(name, *variant))
@@ -2650,7 +2624,7 @@ fn fetch_sources(
             }
             // 一个 archive 的所有节点都复用才跳过；provider / 共享源码段里有
             // 任一节点要重建，这个包就还得下载。
-            let archives: BTreeSet<PathBuf> = by_archive
+            by_archive
                 .into_iter()
                 .filter(|(_, group)| {
                     group
@@ -2658,13 +2632,7 @@ fn fetch_sources(
                         .all(|source| source.label == "deps" && ready(&source.name))
                 })
                 .map(|(archive, _)| archive.to_path_buf())
-                .collect();
-            let unpack: BTreeSet<String> = sources
-                .iter()
-                .filter(|source| source.label == "deps" && ready(&source.name))
-                .map(|source| source.unpack_display.clone())
-                .collect();
-            (archives, unpack)
+                .collect()
         }
         None => Default::default(),
     };
@@ -2687,7 +2655,12 @@ fn fetch_sources(
         return Ok(true);
     }
 
-    phprt_extract::run(&sources, &reuse_unpack, download.ui)?;
+    // 产品、组件和工具的源码在这里统一解压；依赖源码在各依赖的 dep 锁内按会话解压。
+    let non_dep: Vec<phprt_source::Source> = sources
+        .into_iter()
+        .filter(|source| source.label != "deps")
+        .collect();
+    phprt_extract::run(&non_dep, &BTreeSet::new(), download.ui)?;
     Ok(false)
 }
 

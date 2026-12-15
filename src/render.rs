@@ -289,7 +289,7 @@ pub fn build(
         .map(|t| {
             (
                 t.name.clone(),
-                format!("{opt_abs}/{}-<build_id>", t.build_key()),
+                format!("{opt_abs}/{}-{}-<build_id>", t.build_key(), t.version),
             )
         })
         .collect();
@@ -299,7 +299,7 @@ pub fn build(
         .map(|t| {
             (
                 t.name.clone(),
-                format!("{opt_dir}/{}-<build_id>", t.build_key()),
+                format!("{opt_dir}/{}-{}-<build_id>", t.build_key(), t.version),
             )
         })
         .collect();
@@ -366,7 +366,7 @@ pub fn build(
             Kind::Dep => dep_prefixes
                 .get(&t.name)
                 .cloned()
-                .unwrap_or_else(|| format!("{opt_dir}/{}-<build_id>", t.build_key())),
+                .unwrap_or_else(|| format!("{opt_dir}/{}-{}-<build_id>", t.build_key(), t.version)),
             Kind::Tool => format!("{tools_dir}/{}-{}", t.name, t.version),
             _ => tree.clone(),
         };

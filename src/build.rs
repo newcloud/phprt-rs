@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -5,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use phprt_build::{Cmd, Step};
+use phprt_build::{Action, Cmd, Handler, Step};
+use phprt_source::Source;
 use phprt_ui::Mode;
 
 use crate::actions;
@@ -15,6 +17,7 @@ use crate::layout;
 use crate::marker;
 use crate::recipe::{Kind, Registry, Selection, Strategy, Target};
 use crate::render::{self, Ctx};
+use crate::session;
 use crate::variant::{self, DepKey, DepVariant, Requests, Variant};
 
 pub struct Options<'a> {
@@ -88,10 +91,20 @@ struct PlannedDep {
     ready: bool,
     /// 相对前缀的产物模式。
     artifacts: Vec<String>,
+    /// 实际命令对应的变体节点（用于校验 configure 生成状态）。
+    target: Target,
+    /// 源码包与解压目标（工作区下的 `src/`）。
+    source: Source,
+    /// 工作区根：`<build-dir>/deps/src/<包名>/<stem>-<short8>/`。
+    workspace: PathBuf,
+    /// 源码根：`<workspace>/src`，也是构建 cwd 和 `{build}`。
     work: PathBuf,
+    /// 依赖日志：`dep-<name>-<version>[-variant]-<short8>.log`。
+    log: PathBuf,
+    /// 每条命令的实际步骤标签（configure / build / install / ...）。
+    labels: Vec<String>,
     /// 真实前缀下的构建命令；已复用时为空。
     commands: Vec<Cmd>,
-    clean: Vec<Cmd>,
     /// 执行前的环境（不含宿主 PATH / CFLAGS、sccache、GOPROXY）。
     env: BTreeMap<String, String>,
 }
@@ -125,6 +138,13 @@ impl DepPlan {
     /// 本次构建要物化的依赖变体。
     pub fn requests(&self) -> &Requests {
         &self.requests
+    }
+
+    /// 某个依赖变体对应的源码条目；下载和清单使用同一份工作区路径。
+    pub fn dep_source(&self, name: &str, variant: DepVariant) -> Option<&Source> {
+        self.deps
+            .get(&(name.to_owned(), variant))
+            .map(|dep| &dep.source)
     }
 }
 
@@ -360,10 +380,8 @@ pub fn run(
             .values()
             .any(|items| items.contains_key(&Some(Variant::Static))),
     )?;
-    // 依赖共享存储：<root>/<opt>/<包名>-<build_id 前 8 位>，跨产品复用。
+    // 依赖共享存储：<root>/<opt>/<包名>-<版本>-<build_id 前 8 位>，跨产品复用。
     let opt_dir = paths.opt.clone();
-    // 同一份存储上的构建串行执行：两个进程不会同时改同一条目。
-    let _store_lock = lock_opt_store(&opt_dir)?;
     // plan 的判定结果就是这次构建的依据：命令、环境、签名、依赖 build_id 都直接用。
     let dep_builds: BTreeMap<DepKey, DepEntry> = plan
         .deps
@@ -454,11 +472,12 @@ pub fn run(
                 cwd: planned.work.clone(),
                 copy_from: None,
                 commands: planned.commands.clone(),
+                labels: Vec::new(),
                 clean: planned.clean.clone(),
                 env,
                 artifacts,
                 sig: planned.sig.clone(),
-                log: step_log(&paths.build_dir, target),
+                log: step_log(&paths.build_dir, target, None),
                 reuse: None,
             });
             continue;
@@ -474,31 +493,6 @@ pub fn run(
                 .iter()
                 .map(|item| entry.prefix.join(item))
                 .collect();
-            // 执行前复验：只允许“升级”（期间被别的进程建好），不允许降级重编。
-            if opt_entry_ready(entry, &artifacts_abs) {
-                steps.push(Step {
-                    tag: step_tag(target),
-                    dep: Some(dep_key(&target.name, node_variant)),
-                    cwd: planned.work.clone(),
-                    copy_from: None,
-                    commands: Vec::new(),
-                    clean: Vec::new(),
-                    env: BTreeMap::new(),
-                    artifacts: Vec::new(),
-                    sig: String::new(),
-                    log: step_log(&paths.build_dir, target),
-                    reuse: Some("已复用".to_owned()),
-                });
-                continue;
-            }
-            if planned.ready {
-                bail!(
-                    "依赖 {} 的 opt 条目在计划后被删除；重新运行刚才的命令会重新下载源码",
-                    target.name
-                );
-            }
-            // 计划后到拿锁之间，别的进程可能用同一个短名建了另一个变体。
-            ensure_short_id_free(entry)?;
             let mut env = planned.env.clone();
             add_host_env(&mut env, &host, parallel);
             if let Some(sccache) = &sccache {
@@ -513,11 +507,12 @@ pub fn run(
                 cwd: planned.work.clone(),
                 copy_from: None,
                 commands: planned.commands.clone(),
-                clean: planned.clean.clone(),
+                labels: planned.labels.clone(),
+                clean: Vec::new(),
                 env,
                 artifacts: artifacts_abs,
-                sig: entry.record.clone(),
-                log: step_log(&paths.build_dir, target),
+                sig: String::new(),
+                log: planned.log.clone(),
                 reuse: None,
             });
             continue;
@@ -525,7 +520,12 @@ pub fn run(
 
         // dep 的前缀由 build_id 决定；先用占位符渲染一次，算出 build_id 后再换成真路径。
         let prefix = match target.kind {
-            Kind::Dep => layout::opt_prefix(&opt_dir, target.build_key(), BUILD_ID_PLACEHOLDER),
+            Kind::Dep => layout::opt_prefix(
+                &opt_dir,
+                target.build_key(),
+                &target.version,
+                BUILD_ID_PLACEHOLDER,
+            ),
             Kind::Tool => layout::tool_prefix(&tools_dir, &target.name, &target.version),
             _ => tree_path.clone(),
         };
@@ -824,11 +824,12 @@ pub fn run(
             cwd: work.clone(),
             copy_from,
             commands,
+            labels: Vec::new(),
             clean,
             env,
             artifacts,
             sig,
-            log: step_log(&paths.build_dir, target),
+            log: step_log(&paths.build_dir, target, None),
             reuse: None,
         });
     }
@@ -838,22 +839,17 @@ pub fn run(
         write_pkgconfig_wrapper(dir)?;
     }
 
-    // 依赖完成即写自己的 build.json：产品阶段失败时，已建好的依赖下次仍可复用。
-    let record_dep = |step: &Step| -> Result<()> {
-        let Some(key) = &step.dep else {
-            return Ok(());
-        };
-        let (name, variant) =
-            parse_dep_key(key).ok_or_else(|| anyhow::anyhow!("构建步骤里的依赖键不合法：{key}"))?;
-        let entry = dep_builds
-            .get(&(name, variant))
-            .ok_or_else(|| anyhow::anyhow!("构建记录里找不到依赖 {key}"))?;
-        write_dep_record(entry)
+    // 每个依赖步骤在 dep 锁内执行：复核 opt、恢复工作区/会话、写 build.json。
+    let handler = DepHandler {
+        root: &root,
+        ui: opts.ui,
+        deps: &plan.deps,
+        active: RefCell::new(None),
     };
     phprt_build::run_with(
         &steps,
         &phprt_build::Options { ui: opts.ui },
-        Some(&record_dep),
+        Some(&handler),
     )?;
     // 产品对 opt 条目的本地引用，供 GC 和增量重建使用；和 state / scheme 无关。
     write_dep_relations(&tree_path, &dep_builds)?;
@@ -1082,9 +1078,18 @@ fn plan_dep_variant(
     let target = &variant::target_for_variant(target, variant)?;
     // 不区分变体的 dep 没有自己的变体，依赖前缀按主 unit 取。
     let preferred = variant.unwrap_or(variant::main_variant(opts.static_link));
-    // 先用占位前缀渲染一次，规范化后得到 build.json；再按 build_id 换成真实前缀。
-    let mut prefix = layout::opt_prefix(&paths.opt, target.build_key(), BUILD_ID_PLACEHOLDER);
-    let work = work_dir(&paths.root, target, product, None, None);
+    // 先用占位前缀和占位工作区渲染一次，规范化后得到 build.json；
+    // 算出 build_id 后再换成真实前缀、带 short8 的工作区和源码根。
+    let mut prefix = layout::opt_prefix(
+        &paths.opt,
+        target.build_key(),
+        &target.version,
+        BUILD_ID_PLACEHOLDER,
+    );
+    let provisional_workspace = paths
+        .root
+        .join(layout::dep_workspace(target, BUILD_ID_PLACEHOLDER));
+    let provisional_work = provisional_workspace.join("src");
     let closure = link_closure(reg, sel, features, target)?;
     let link_prefixes: Vec<PathBuf> = closure
         .iter()
@@ -1106,7 +1111,7 @@ fn plan_dep_variant(
     let node_ctx = ctx(
         &paths.tree_display,
         &paths.root,
-        &work,
+        &provisional_work,
         &prefix,
         product,
         &ctx_deps(dep_builds, requests, Some(preferred)),
@@ -1133,7 +1138,7 @@ fn plan_dep_variant(
         crate::linker::append_env(&mut env, usage)?;
     }
 
-    let (provisional_commands, _) =
+    let (provisional_commands, _, _) =
         dep_build_commands(reg, target, features, &node_ctx, linker_usage.as_ref())?;
     let artifacts = artifacts_expanded(&target.dep_artifacts(), target);
     let provisional_artifacts: Vec<PathBuf> =
@@ -1142,7 +1147,7 @@ fn plan_dep_variant(
         &prefix,
         dep_builds,
         &paths.tree,
-        &work,
+        &provisional_work,
         &paths.root,
         &paths.opt,
     );
@@ -1162,20 +1167,19 @@ fn plan_dep_variant(
         &norm,
     )?;
     let build_id = sig_hash(&record);
-    prefix = layout::opt_prefix(&paths.opt, target.build_key(), &build_id);
+    prefix = layout::opt_prefix(&paths.opt, target.build_key(), &target.version, &build_id);
+    let workspace = paths.root.join(layout::dep_workspace(target, &build_id));
+    let work = workspace.join("src");
     let artifacts_abs: Vec<PathBuf> = artifacts.iter().map(|item| prefix.join(item)).collect();
     let entry = DepEntry {
         package: target.build_key().to_owned(),
         version: target.version.clone(),
         prefix: prefix.clone(),
-        build_id,
+        build_id: build_id.clone(),
         record,
     };
     let ready = opt_entry_ready(&entry, &artifacts_abs);
-    if !ready {
-        ensure_short_id_free(&entry)?;
-    }
-    let (commands, clean) = if ready {
+    let (commands, labels) = if ready {
         (Vec::new(), Vec::new())
     } else {
         let real_ctx = ctx(
@@ -1187,14 +1191,29 @@ fn plan_dep_variant(
             &ctx_deps(dep_builds, requests, Some(preferred)),
             &paths.opt,
         );
-        let (commands, mut clean) =
+        let (commands, labels, _) =
             dep_build_commands(reg, target, features, &real_ctx, linker_usage.as_ref())?;
-        // 前缀按内容寻址，只承载这一种构建；清掉它只是清本次的半成品。
-        clean.push(Cmd::Shell(format!(
-            "rm -rf {}",
-            render::shell_quote(&prefix.display().to_string())
-        )));
-        (commands, clean)
+        (commands, labels)
+    };
+    let log = step_log(
+        &paths.build_dir,
+        target,
+        Some(layout::short_build_id(&build_id)),
+    );
+    let cache = layout::downloads_dir(&paths.root);
+    let archive = layout::archive_path(&cache, target.cache_key(), &target.url)
+        .ok_or_else(|| anyhow::anyhow!("无法从 URL 得到缓存文件名: {}", target.url))?;
+    let unpack_display = layout::display_path(&paths.root, &work);
+    let source = Source {
+        label: layout::label(Kind::Dep).to_owned(),
+        name: target.name.clone(),
+        version: target.version.clone(),
+        url: target.url.clone(),
+        sha256: target.sha256.clone(),
+        archive,
+        unpack: work.clone(),
+        unpack_display,
+        rebuild_fresh: target.rebuild_fresh(),
     };
     Ok((
         entry.clone(),
@@ -1202,16 +1221,22 @@ fn plan_dep_variant(
             entry,
             ready,
             artifacts,
+            target: target.clone(),
+            source,
+            workspace,
             work,
+            log,
+            labels,
             commands,
-            clean,
             env,
         },
     ))
 }
 
 /// 一个节点日志的位置；工具、依赖和源码节点共用一套命名。
-fn step_log(build_dir: &Path, target: &Target) -> PathBuf {
+///
+/// 依赖日志额外带 `short8`：`dep-<name>-<version>[-variant]-<short8>.log`。
+fn step_log(build_dir: &Path, target: &Target, short_id: Option<&str>) -> PathBuf {
     let name = if target.name == target.version {
         target.name.clone()
     } else {
@@ -1221,9 +1246,11 @@ fn step_log(build_dir: &Path, target: &Target) -> PathBuf {
         .variant
         .map(|v| format!("-{}", v.as_str()))
         .unwrap_or_default();
-    build_dir
-        .join("logs")
-        .join(format!("{}-{name}{variant}.log", target.kind.as_str()))
+    let short = short_id.map(|id| format!("-{id}")).unwrap_or_default();
+    build_dir.join("logs").join(format!(
+        "{}-{name}{variant}{short}.log",
+        target.kind.as_str()
+    ))
 }
 
 /// 把产物模式（可含一个 `*`）展开成实际文件，相对安装树。
@@ -1736,12 +1763,12 @@ fn sig_hash(text: &str) -> String {
 }
 
 /// 目录名里的 build_id 占位：先用它渲染一次，hash 出来后再换成真值。
-const BUILD_ID_PLACEHOLDER: &str = "build_id";
+const BUILD_ID_PLACEHOLDER: &str = layout::BUILD_ID_PLACEHOLDER;
 
 /// 一个依赖条目：安装前缀和构建身份。
 #[derive(Clone)]
 struct DepEntry {
-    /// 具体包名（`build_key()`），目录名 `<包名>-<8 位 build_id>` 用它。
+    /// 具体包名（`build_key()`），目录名 `<包名>-<版本>-<8 位 build_id>` 用它。
     package: String,
     version: String,
     /// 真实安装前缀：头文件、`.so`、`.a` 都在这里。
@@ -1810,7 +1837,7 @@ fn dep_build_commands(
     features: &BTreeMap<String, Vec<String>>,
     ctx: &Ctx<'_>,
     usage: Option<&crate::linker::Usage>,
-) -> Result<(Vec<Cmd>, Vec<Cmd>)> {
+) -> Result<(Vec<Cmd>, Vec<String>, Vec<Cmd>)> {
     let extra = render::dep_configure(reg, target, features.get(&target.name), ctx)?;
     let flow = target
         .build
@@ -1821,16 +1848,62 @@ fn dep_build_commands(
         // 不区分变体：按 recipe 原样构建，没有变体开关，也没有库形态要清理。
         None => crate::flow::explain(flow, &extra, ctx, reg)?,
     };
+    let has_configure = plan.configure.is_some();
     if let Some(usage) = usage {
         crate::linker::apply_to_plan(usage, &mut plan)?;
     }
     let (mut commands, clean) = flow_commands(plan);
+    let mut labels = Vec::with_capacity(commands.len() + 1);
+    if has_configure {
+        labels.push("configure".to_owned());
+    }
+    for (index, cmd) in commands.iter().enumerate() {
+        if index == 0 && has_configure {
+            continue;
+        }
+        labels.push(dep_cmd_label(cmd));
+    }
     // 一个前缀只保留本变体的库形态。有些上游 Makefile（如 bzip2）无论开关都会
     // 同时装 .a / .so；这里在安装后清掉不属于本变体的那份，保证 -l 选择唯一。
     if let Some(variant) = target.variant {
         commands.push(variant_lib_cleanup(&ctx.prefix, variant));
+        labels.push("cleanup".to_owned());
     }
-    Ok((commands, clean))
+    Ok((commands, labels, clean))
+}
+
+/// 依赖命令的步骤标签：按命令内容给语义名，无法区分时取首词。
+fn dep_cmd_label(cmd: &Cmd) -> String {
+    match cmd {
+        Cmd::Program { program, .. } => Path::new(program)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(program)
+            .to_owned(),
+        Cmd::Shell(line) => {
+            let mut words = line.split_whitespace();
+            let first = words.next().unwrap_or("sh");
+            match first {
+                "make" => {
+                    if words.any(|word| word == "install" || word.starts_with("install")) {
+                        "install".to_owned()
+                    } else {
+                        "build".to_owned()
+                    }
+                }
+                "cmake" => {
+                    if line.contains("--build") {
+                        "build".to_owned()
+                    } else if line.contains("--install") {
+                        "install".to_owned()
+                    } else {
+                        "cmake".to_owned()
+                    }
+                }
+                other => other.to_owned(),
+            }
+        }
+    }
 }
 
 fn variant_lib_cleanup(prefix: &str, variant: Variant) -> Cmd {
@@ -1945,21 +2018,6 @@ fn dep_record(
     Ok(serde_json::to_string_pretty(&record)?)
 }
 
-/// 整份 opt 存储的排它锁；返回的句柄活到构建结束，所有写条目的构建串行执行。
-pub(crate) fn lock_opt_store(opt: &Path) -> Result<fs::File> {
-    fs::create_dir_all(opt).with_context(|| format!("建不了 {}", opt.display()))?;
-    let path = opt.join(".lock");
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("打不开 {}", path.display()))?;
-    file.lock()
-        .with_context(|| format!("锁不住 {}", path.display()))?;
-    Ok(file)
-}
-
 /// opt 条目是否可直接复用：记录一致、build_id 自洽、产物齐全。
 fn opt_entry_ready(entry: &DepEntry, artifacts: &[PathBuf]) -> bool {
     let Ok(existing) = fs::read_to_string(entry.prefix.join("build.json")) else {
@@ -2019,6 +2077,321 @@ fn write_dep_record(entry: &DepEntry) -> Result<()> {
     fs::create_dir_all(&entry.prefix)
         .with_context(|| format!("建不了 {}", entry.prefix.display()))?;
     fs::write(&path, &entry.record).with_context(|| format!("写不到 {}", path.display()))
+}
+
+/// 当前正在执行的依赖：持有 dep 锁和内存里的会话。
+struct ActiveDep {
+    key: DepKey,
+    _lock: fs::File,
+    session_path: PathBuf,
+    session: session::Session,
+}
+
+/// 依赖步骤的执行钩子：在 dep 锁内复核 opt、恢复工作区/会话、记录步骤并提交。
+struct DepHandler<'a> {
+    root: &'a Path,
+    ui: Mode,
+    deps: &'a BTreeMap<DepKey, PlannedDep>,
+    active: RefCell<Option<ActiveDep>>,
+}
+
+impl Handler for DepHandler<'_> {
+    fn prepare(&self, step: &Step) -> Result<Action> {
+        let Some(key_text) = &step.dep else {
+            return Ok(Action::Run { start: 0 });
+        };
+        let (name, variant) = parse_dep_key(key_text)
+            .ok_or_else(|| anyhow::anyhow!("构建步骤里的依赖键不合法：{key_text}"))?;
+        let key = (name, variant);
+        let planned = self
+            .deps
+            .get(&key)
+            .with_context(|| format!("构建计划里缺少依赖 {key_text}"))?;
+        let entry = &planned.entry;
+        let lock_path =
+            layout::dep_lock_path(self.root, &entry.package, &entry.version, &entry.build_id);
+        let lock = crate::filelock::lock(&lock_path)?;
+        let artifacts_abs: Vec<PathBuf> = planned
+            .artifacts
+            .iter()
+            .map(|item| entry.prefix.join(item))
+            .collect();
+        // 等待 dep 锁期间另一个进程可能已经建好；在锁内复核后再决定复用。
+        if opt_entry_ready(entry, &artifacts_abs) {
+            drop(lock);
+            return Ok(Action::Reuse("已复用".to_owned()));
+        }
+        if planned.ready {
+            bail!(
+                "依赖 {} 的 opt 条目在计划后被删除；重新运行刚才的命令会重新下载源码",
+                entry.package
+            );
+        }
+        ensure_short_id_free(entry)?;
+        // 只清理本 build_id 尚未提交的 opt 前缀残留，不碰源码和构建目录。
+        if entry.prefix.exists() {
+            fs::remove_dir_all(&entry.prefix)
+                .with_context(|| format!("删不掉 {}", entry.prefix.display()))?;
+        }
+        let session_path = planned.workspace.join(session::FILE_NAME);
+        let log_text = planned.log.display().to_string();
+        // 声明了 rebuild = "fresh" 的依赖需要构建时整目录重建，不做增量恢复。
+        if planned.source.rebuild_fresh && planned.workspace.exists() {
+            fs::remove_dir_all(&planned.workspace)
+                .with_context(|| format!("删不掉 {}", planned.workspace.display()))?;
+        }
+        let (session, need_extract, start) = if !planned.workspace.exists() {
+            let session = session::Session::initial(
+                &entry.build_id,
+                &log_text,
+                &planned.labels,
+                &entry.record,
+            )?;
+            fs::create_dir_all(&planned.workspace)
+                .with_context(|| format!("建不了 {}", planned.workspace.display()))?;
+            session::write(&session_path, &session)?;
+            (session, true, 0usize)
+        } else {
+            match session::read(&session_path) {
+                Ok(mut session) => {
+                    if session.build_id != entry.build_id {
+                        bail!(
+                            "依赖工作区 {} 的 build-session 属于另一个 build_id（{}），不能复用",
+                            planned.workspace.display(),
+                            session.build_id
+                        );
+                    }
+                    if !session.steps_match(&planned.labels) {
+                        // 会话结构和本次步骤对不上，按损坏处理：重新准备工作区。
+                        fs::remove_dir_all(&planned.workspace)
+                            .with_context(|| format!("删不掉 {}", planned.workspace.display()))?;
+                        let fresh = session::Session::initial(
+                            &entry.build_id,
+                            &log_text,
+                            &planned.labels,
+                            &entry.record,
+                        )?;
+                        fs::create_dir_all(&planned.workspace)
+                            .with_context(|| format!("建不了 {}", planned.workspace.display()))?;
+                        session::write(&session_path, &fresh)?;
+                        (fresh, true, 0usize)
+                    } else if session.extract != session::SUCCESS
+                        || !source_root_ready(&planned.work)
+                    {
+                        session.status = session::BUILDING.to_owned();
+                        session.phase = "extract".to_owned();
+                        session.extract = session::PENDING.to_owned();
+                        session.reset_steps();
+                        session::write(&session_path, &session)?;
+                        (session, true, 0usize)
+                    } else {
+                        let configure_ok = planned.labels.first().map(String::as_str)
+                            == Some("configure")
+                            && session
+                                .steps
+                                .first()
+                                .map(|item| item.status.as_str())
+                                .is_some_and(|status| {
+                                    status == session::SUCCESS || status == session::SKIPPED
+                                })
+                            && planned.commands.first().is_some_and(|cmd| {
+                                configure_state_valid(&planned.target, &planned.work, cmd)
+                            });
+                        let start = if configure_ok { 1 } else { 0 };
+                        session.status = session::BUILDING.to_owned();
+                        session.phase = planned.labels.get(start).cloned().unwrap_or_default();
+                        for (index, item) in session.steps.iter_mut().enumerate() {
+                            item.status = if index < start {
+                                session::SKIPPED.to_owned()
+                            } else {
+                                session::PENDING.to_owned()
+                            };
+                        }
+                        session::write(&session_path, &session)?;
+                        (session, false, start)
+                    }
+                }
+                Err(_) => {
+                    // session 缺失或损坏：无法确认工作区状态，删除后重新准备源码。
+                    if planned.workspace.exists() {
+                        fs::remove_dir_all(&planned.workspace)
+                            .with_context(|| format!("删不掉 {}", planned.workspace.display()))?;
+                    }
+                    let fresh = session::Session::initial(
+                        &entry.build_id,
+                        &log_text,
+                        &planned.labels,
+                        &entry.record,
+                    )?;
+                    fs::create_dir_all(&planned.workspace)
+                        .with_context(|| format!("建不了 {}", planned.workspace.display()))?;
+                    session::write(&session_path, &fresh)?;
+                    (fresh, true, 0usize)
+                }
+            }
+        };
+        *self.active.borrow_mut() = Some(ActiveDep {
+            key: key.clone(),
+            _lock: lock,
+            session_path: session_path.clone(),
+            session,
+        });
+        if need_extract {
+            let result =
+                phprt_extract::extract_with_session(&planned.source, Some(&session_path), self.ui);
+            if let Ok(reloaded) = session::read(&session_path)
+                && let Some(active) = self.active.borrow_mut().as_mut()
+            {
+                active.session = reloaded;
+            }
+            if let Err(err) = result {
+                if let Some(active) = self.active.borrow_mut().as_mut() {
+                    active.session.status = session::FAILED.to_owned();
+                    active.session.extract = session::FAILED.to_owned();
+                }
+                return Err(err);
+            }
+        }
+        Ok(Action::Run { start })
+    }
+
+    fn command_start(&self, step: &Step, index: usize, label: &str) -> Result<()> {
+        if step.dep.is_none() {
+            return Ok(());
+        }
+        let mut slot = self.active.borrow_mut();
+        let Some(active) = slot.as_mut() else {
+            return Ok(());
+        };
+        if let Some(item) = active.session.steps.get_mut(index) {
+            item.status = session::BUILDING.to_owned();
+        }
+        active.session.phase = label.to_owned();
+        active.session.status = session::BUILDING.to_owned();
+        session::write(&active.session_path, &active.session)
+    }
+
+    fn command_done(&self, step: &Step, index: usize, _label: &str) -> Result<()> {
+        if step.dep.is_none() {
+            return Ok(());
+        }
+        let mut slot = self.active.borrow_mut();
+        let Some(active) = slot.as_mut() else {
+            return Ok(());
+        };
+        if let Some(item) = active.session.steps.get_mut(index) {
+            item.status = session::SUCCESS.to_owned();
+        }
+        session::write(&active.session_path, &active.session)
+    }
+
+    fn command_failed(&self, step: &Step, index: usize, _label: &str) -> Result<()> {
+        if step.dep.is_none() {
+            return Ok(());
+        }
+        let mut slot = self.active.borrow_mut();
+        let Some(active) = slot.as_mut() else {
+            return Ok(());
+        };
+        if let Some(item) = active.session.steps.get_mut(index) {
+            item.status = session::FAILED.to_owned();
+        }
+        active.session.status = session::FAILED.to_owned();
+        session::write(&active.session_path, &active.session)
+    }
+
+    fn log_header(&self, step: &Step) -> Option<String> {
+        step.dep.as_ref()?;
+        let slot = self.active.borrow();
+        let build_id = slot
+            .as_ref()
+            .map(|active| active.session.build_id.as_str())
+            .unwrap_or("");
+        let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        Some(format!(
+            "===== {now} | {} | build_id={build_id} | status={} =====",
+            step.tag,
+            session::BUILDING
+        ))
+    }
+
+    fn complete(&self, step: &Step, reused: bool) -> Result<()> {
+        if step.dep.is_none() {
+            return Ok(());
+        }
+        let active = self.active.borrow_mut().take();
+        let Some(mut active) = active else {
+            return Ok(());
+        };
+        if !reused {
+            let planned = self
+                .deps
+                .get(&active.key)
+                .with_context(|| format!("构建计划里缺少依赖 {}", step.tag))?;
+            write_dep_record(&planned.entry)?;
+            active.session.status = session::SUCCESS.to_owned();
+            session::write(&active.session_path, &active.session)?;
+        }
+        Ok(())
+    }
+
+    fn fail(&self, step: &Step) -> Result<()> {
+        if step.dep.is_none() {
+            return Ok(());
+        }
+        let active = self.active.borrow_mut().take();
+        if let Some(mut active) = active {
+            active.session.status = session::FAILED.to_owned();
+            let _ = session::write(&active.session_path, &active.session);
+        }
+        Ok(())
+    }
+}
+
+/// 源码根存在且至少有一个条目。
+fn source_root_ready(work: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(work) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    fs::read_dir(work)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false)
+}
+
+/// 验证 configure 的生成结果是否还在：autoconf 看 Makefile，CMake 看 CMakeCache.txt。
+fn configure_state_valid(target: &Target, work: &Path, cmd: &Cmd) -> bool {
+    match target.build.as_ref() {
+        Some(crate::flow::BuildFlow::Autoconf(_)) => work.join("Makefile").is_file(),
+        Some(crate::flow::BuildFlow::Cmake(_)) => {
+            let Cmd::Program { program, args } = cmd else {
+                return false;
+            };
+            if Path::new(program)
+                .file_name()
+                .and_then(|name| name.to_str())
+                != Some("cmake")
+            {
+                return false;
+            }
+            let mut dir: Option<PathBuf> = None;
+            let mut iter = args.iter();
+            while let Some(arg) = iter.next() {
+                if arg == "-B" {
+                    dir = iter.next().map(PathBuf::from);
+                } else if let Some(rest) = arg.strip_prefix("-B") {
+                    dir = Some(PathBuf::from(rest));
+                }
+                if dir.is_some() {
+                    break;
+                }
+            }
+            dir.is_some_and(|dir| dir.join("CMakeCache.txt").is_file())
+        }
+        _ => false,
+    }
 }
 
 /// 依赖记录文件 `.phprt-deps.json`：记录本树链接的条目，只写不读，不进 state / scheme。
@@ -4791,6 +5164,397 @@ mod tests {
         ensure_short_id_free(&entry).unwrap();
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn demo_dep() -> Target {
+        let mut demo = dep("demo", &[]);
+        demo.version = "1.2.3".into();
+        demo.artifacts = vec!["lib/libdemo.so".into()];
+        demo.build = Some(crate::flow::BuildFlow::Autoconf(
+            crate::flow::AutoconfFlow {
+                script: "./configure".into(),
+                configure: vec!["--prefix={prefix}".into()],
+                make: vec!["./make.sh".into(), "./install.sh".into()],
+                shared: Some(crate::flow::BuildType::default()),
+                static_: None,
+            },
+        ));
+        demo
+    }
+
+    fn demo_plan(
+        root: &Path,
+        target: Target,
+    ) -> (Registry, crate::marker::Scheme, crate::tools::Resolution) {
+        let mut prod = product(&[]);
+        prod.needs = vec!["demo".into()];
+        let reg = Registry::from_targets(vec![target, prod]).unwrap();
+        let scheme = crate::marker::Scheme {
+            digest: String::new(),
+            command: String::new(),
+        };
+        let tools = crate::tools::Resolution::default();
+        let _ = root;
+        (reg, scheme, tools)
+    }
+
+    fn demo_options<'a>(
+        root: &'a Path,
+        scheme: &'a crate::marker::Scheme,
+        tools: &'a crate::tools::Resolution,
+    ) -> Options<'a> {
+        Options {
+            root,
+            recipes: root,
+            ui: Mode::Plain,
+            parallel: 1,
+            scheme,
+            tools,
+            toolchain: None,
+            linker: None,
+            backup: false,
+            build: "oci:test",
+            goproxy: None,
+            gocache: crate::config::GoCache::Local,
+            goruntime: crate::config::GoRuntime::Auto,
+            static_link: false,
+            dependency_layout: crate::config::DependencyLayout::ProductLocal,
+            dep_variants: {
+                static EMPTY: std::sync::OnceLock<BTreeMap<String, String>> =
+                    std::sync::OnceLock::new();
+                EMPTY.get_or_init(BTreeMap::new)
+            },
+        }
+    }
+
+    fn write_test_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, body).unwrap();
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    fn demo_step(planned: &PlannedDep) -> Step {
+        Step {
+            tag: step_tag(&planned.target),
+            dep: Some(dep_key("demo", Some(Variant::Shared))),
+            cwd: planned.work.clone(),
+            copy_from: None,
+            commands: planned.commands.clone(),
+            labels: planned.labels.clone(),
+            clean: Vec::new(),
+            env: BTreeMap::new(),
+            artifacts: planned
+                .artifacts
+                .iter()
+                .map(|item| planned.entry.prefix.join(item))
+                .collect(),
+            sig: String::new(),
+            log: planned.log.clone(),
+            reuse: None,
+        }
+    }
+
+    fn write_scripts(work: &Path, make_body: &str) {
+        write_test_script(
+            &work.join("configure"),
+            "#!/bin/sh\necho configure >> calls.log\nprefix=\"\"\nfor arg in \"$@\"; do\n  case \"$arg\" in --prefix=*) prefix=\"${arg#--prefix=}\";; esac\ndone\necho \"$prefix\" > prefix.txt\ntouch Makefile\n",
+        );
+        write_test_script(
+            &work.join("make.sh"),
+            &format!("#!/bin/sh\necho build >> calls.log\n{make_body}\n"),
+        );
+        write_test_script(
+            &work.join("install.sh"),
+            "#!/bin/sh\necho install >> calls.log\nprefix=$(cat prefix.txt)\nmkdir -p \"$prefix/lib\"\necho demo > \"$prefix/lib/libdemo.so\"\n",
+        );
+    }
+
+    #[test]
+    fn dep_failure_keeps_workspace_and_retry_resumes_without_configure() {
+        let root = std::env::temp_dir().join(format!("phprt-session-retry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let target = demo_dep();
+        let (reg, scheme, tools) = demo_plan(&root, target);
+        let mut opts = demo_options(&root, &scheme, &tools);
+        opts.root = &root;
+        let dep_target = reg.get("dep:demo").unwrap();
+        let order = [dep_target];
+        let sel = Selection::default();
+        let features = BTreeMap::new();
+        let first = plan(&reg, &order, &sel, &features, &opts).unwrap();
+        let key = ("demo".to_owned(), Some(Variant::Shared));
+        let planned = &first.deps[&key];
+        assert_eq!(planned.target.variant, Some(Variant::Shared));
+        assert!(planned.entry.prefix.ends_with(format!(
+            "demo-1.2.3-{}",
+            layout::short_build_id(&planned.entry.build_id)
+        )));
+        assert_eq!(
+            planned.workspace.join("src"),
+            planned.work,
+            "源码根必须是工作区下的 src"
+        );
+        let short = layout::short_build_id(&planned.entry.build_id);
+        assert!(
+            planned
+                .workspace
+                .ends_with(format!("deps/src/demo/demo-{short}")),
+            "{}",
+            planned.workspace.display()
+        );
+
+        // 模拟上次已解压并成功执行过 configure：Makefile 在，会话记录 configure=success。
+        fs::create_dir_all(&planned.work).unwrap();
+        write_scripts(&planned.work, "exit 7");
+        fs::write(
+            planned.work.join("prefix.txt"),
+            planned.entry.prefix.display().to_string(),
+        )
+        .unwrap();
+        fs::write(planned.work.join("Makefile"), b"").unwrap();
+        fs::write(planned.work.join("KEEP"), b"x").unwrap();
+        let mut session = session::Session::initial(
+            &planned.entry.build_id,
+            &planned.log.display().to_string(),
+            &planned.labels,
+            &planned.entry.record,
+        )
+        .unwrap();
+        session.extract = session::SUCCESS.into();
+        session.phase = "configure".into();
+        session.steps[0].status = session::SUCCESS.into();
+        let session_path = planned.workspace.join(session::FILE_NAME);
+        session::write(&session_path, &session).unwrap();
+
+        let step = demo_step(planned);
+        let handler = DepHandler {
+            root: &root,
+            ui: Mode::Plain,
+            deps: &first.deps,
+            active: RefCell::new(None),
+        };
+        let result = phprt_build::run_with(
+            std::slice::from_ref(&step),
+            &phprt_build::Options { ui: Mode::Plain },
+            Some(&handler),
+        );
+        assert!(result.is_err(), "make 失败应返回错误");
+        assert!(planned.work.join("KEEP").exists(), "失败后工作区应保留");
+        assert!(
+            !planned.work.join(".phprt-sig").exists(),
+            "依赖不写 .phprt-sig"
+        );
+        assert!(!planned.entry.prefix.join("build.json").exists());
+        assert_eq!(
+            fs::read_to_string(planned.work.join("calls.log")).unwrap(),
+            "build\n",
+            "configure 成功且 Makefile 在时应跳过 configure"
+        );
+        let failed = session::read(&session_path).unwrap();
+        assert_eq!(failed.status, session::FAILED);
+        assert_eq!(failed.steps[0].status, session::SKIPPED);
+        assert_eq!(failed.steps[1].status, session::FAILED);
+        assert_eq!(failed.steps[2].status, session::PENDING);
+        assert_eq!(
+            fs::read_to_string(&planned.log)
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("===== "))
+                .count(),
+            1
+        );
+
+        // 修好脚本后重跑：保留源码、不重跑 configure，日志追加且不覆盖旧记录。
+        write_scripts(&planned.work, "exit 0");
+        let handler = DepHandler {
+            root: &root,
+            ui: Mode::Plain,
+            deps: &first.deps,
+            active: RefCell::new(None),
+        };
+        phprt_build::run_with(
+            std::slice::from_ref(&step),
+            &phprt_build::Options { ui: Mode::Plain },
+            Some(&handler),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(planned.work.join("calls.log")).unwrap(),
+            "build\nbuild\ninstall\n"
+        );
+        assert!(planned.work.join("KEEP").exists());
+        let log = fs::read_to_string(&planned.log).unwrap();
+        assert_eq!(
+            log.lines()
+                .filter(|line| line.starts_with("===== "))
+                .count(),
+            2,
+            "重试应追加分隔头而不是覆盖日志"
+        );
+        assert!(
+            !log.contains("$ ./configure"),
+            "跳过 configure 不应写入命令"
+        );
+        let done = session::read(&session_path).unwrap();
+        assert_eq!(done.status, session::SUCCESS);
+        assert_eq!(done.extract, session::SUCCESS);
+        assert_eq!(done.steps[0].status, session::SKIPPED);
+        assert!(
+            done.steps[1..]
+                .iter()
+                .all(|item| item.status == session::SUCCESS)
+        );
+        let record = fs::read_to_string(planned.entry.prefix.join("build.json")).unwrap();
+        assert_eq!(record, planned.entry.record);
+        assert_eq!(
+            done.build,
+            serde_json::from_str::<serde_json::Value>(&record).unwrap()
+        );
+        let next = plan(&reg, &order, &sel, &features, &opts).unwrap();
+        assert!(next.is_ready("demo", Some(Variant::Shared)));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn damaged_session_recreates_workspace_and_mismatched_id_refuses() {
+        // 会话缺失/损坏：删除旧工作区重新创建，不把旧源码当可恢复。
+        let root = std::env::temp_dir().join(format!("phprt-session-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let target = demo_dep();
+        let (reg, scheme, tools) = demo_plan(&root, target);
+        let opts = demo_options(&root, &scheme, &tools);
+        let dep_target = reg.get("dep:demo").unwrap();
+        let order = [dep_target];
+        let sel = Selection::default();
+        let features = BTreeMap::new();
+        let planned_plan = plan(&reg, &order, &sel, &features, &opts).unwrap();
+        let key = ("demo".to_owned(), Some(Variant::Shared));
+        let planned = &planned_plan.deps[&key];
+        fs::create_dir_all(&planned.work).unwrap();
+        fs::write(planned.work.join("STALE"), b"old").unwrap();
+        let session_path = planned.workspace.join(session::FILE_NAME);
+        fs::write(&session_path, "not json").unwrap();
+        let step = demo_step(planned);
+        let handler = DepHandler {
+            root: &root,
+            ui: Mode::Plain,
+            deps: &planned_plan.deps,
+            active: RefCell::new(None),
+        };
+        let err = phprt_build::run_with(
+            std::slice::from_ref(&step),
+            &phprt_build::Options { ui: Mode::Plain },
+            Some(&handler),
+        )
+        .unwrap_err();
+        // 重新准备后因为没有源码包，解压报错；旧源码必须已经被清掉。
+        assert!(format!("{err:#}").contains("源码包不在缓存"), "{err:#}");
+        assert!(!planned.work.join("STALE").exists());
+        let failed = session::read(&session_path).unwrap();
+        assert_eq!(failed.status, session::FAILED);
+        assert_eq!(failed.extract, session::FAILED);
+
+        // 完整 build_id 不一致：报错且不覆盖已有工作区。
+        let root2 =
+            std::env::temp_dir().join(format!("phprt-session-mismatch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root2);
+        fs::create_dir_all(&root2).unwrap();
+        let target = demo_dep();
+        let (reg, scheme, tools) = demo_plan(&root2, target);
+        let opts = demo_options(&root2, &scheme, &tools);
+        let dep_target = reg.get("dep:demo").unwrap();
+        let order = [dep_target];
+        let planned_plan = plan(&reg, &order, &sel, &features, &opts).unwrap();
+        let planned = &planned_plan.deps[&key];
+        fs::create_dir_all(&planned.work).unwrap();
+        fs::write(planned.work.join("KEEP"), b"x").unwrap();
+        let mut other = session::Session::initial(
+            "deadbeef00000000000000000000000000000000000000000000000000000000",
+            &planned.log.display().to_string(),
+            &planned.labels,
+            &planned.entry.record,
+        )
+        .unwrap();
+        other.extract = session::SUCCESS.into();
+        let session_path = planned.workspace.join(session::FILE_NAME);
+        session::write(&session_path, &other).unwrap();
+        let step = demo_step(planned);
+        let handler = DepHandler {
+            root: &root2,
+            ui: Mode::Plain,
+            deps: &planned_plan.deps,
+            active: RefCell::new(None),
+        };
+        let err = phprt_build::run_with(
+            std::slice::from_ref(&step),
+            &phprt_build::Options { ui: Mode::Plain },
+            Some(&handler),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("属于另一个 build_id"), "{err}");
+        assert!(planned.work.join("KEEP").exists());
+        assert_eq!(
+            session::read(&session_path).unwrap().build_id,
+            other.build_id
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root2);
+    }
+
+    #[test]
+    fn rebuild_fresh_drops_old_workspace_before_extract() {
+        let root = std::env::temp_dir().join(format!("phprt-session-fresh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut target = demo_dep();
+        target.rebuild = Some("fresh".into());
+        let (reg, scheme, tools) = demo_plan(&root, target);
+        let opts = demo_options(&root, &scheme, &tools);
+        let dep_target = reg.get("dep:demo").unwrap();
+        let order = [dep_target];
+        let sel = Selection::default();
+        let features = BTreeMap::new();
+        let planned_plan = plan(&reg, &order, &sel, &features, &opts).unwrap();
+        let key = ("demo".to_owned(), Some(Variant::Shared));
+        let planned = &planned_plan.deps[&key];
+        assert!(planned.source.rebuild_fresh);
+        fs::create_dir_all(&planned.work).unwrap();
+        fs::write(planned.work.join("STALE"), b"old").unwrap();
+        let mut session = session::Session::initial(
+            &planned.entry.build_id,
+            &planned.log.display().to_string(),
+            &planned.labels,
+            &planned.entry.record,
+        )
+        .unwrap();
+        session.extract = session::SUCCESS.into();
+        session::write(&planned.workspace.join(session::FILE_NAME), &session).unwrap();
+        let step = demo_step(planned);
+        let handler = DepHandler {
+            root: &root,
+            ui: Mode::Plain,
+            deps: &planned_plan.deps,
+            active: RefCell::new(None),
+        };
+        let _ = phprt_build::run_with(
+            std::slice::from_ref(&step),
+            &phprt_build::Options { ui: Mode::Plain },
+            Some(&handler),
+        );
+        assert!(
+            !planned.workspace.join("src").join("STALE").exists(),
+            "fresh 应删除旧工作区后重新准备"
+        );
+        let failed = session::read(&planned.workspace.join(session::FILE_NAME)).unwrap();
+        assert_eq!(failed.extract, session::FAILED);
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

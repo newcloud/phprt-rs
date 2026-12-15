@@ -264,7 +264,7 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   不是默认行为：本次选择命中时直接报错，不会自动换成别的变体；默认的 shared 请求
   天然满足只禁止 static 的规则。编进产品本体的 mode（如 nginx `static`）不声明
   这条。
-- 一个变体对应一个真实前缀 `opt/<包名>-<8 位 build_id>` 和一份 `build.json`；
+- 一个变体对应一个真实前缀 `opt/<包名>-<版本>-<8 位 build_id>` 和一份 `build.json`；
   `build.json` 的 `variant` 参与 `build_id`。不再有 `static+shared`、`separate_builds`
   或静态链接视图。
 - dep 只声明一种变体时按声明构建（显式能力）；两种都不声明表示不区分变体：
@@ -525,6 +525,9 @@ build = autoconf(
   每个变体各用独立目录。使用 cmake flow 时 `tools` 必须声明 `"cmake"`。
 - `script.clean` 必须显式声明，不清理就写 `clean = []`；clean 无法可靠还原工作区时
   （例如 Makefile 不跟踪编译参数），用 dep 的 `rebuild = "fresh"`（见 §4）。
+- 依赖节点当前不再依赖或执行 recipe 的 `clean`：依赖按 `build_id` 隔离工作区，失败
+  重试保留工作区并由 `build-session` 恢复。`clean` 仍用于产品、组件和工具的签名变化
+  清理，字段本身待后续单独移除。
 - Component 不允许声明 `build`；它的构建方式仍由产品 profile 的 `modes[].steps` 声明。
 - 预编译 Tool 不写 `build`；宿主专用工具（catalog 没有同名条目，如 perl）也不需要。
 
@@ -564,7 +567,7 @@ TARGET = target
 字段：
 
 - `version` / `url` / `sha256` 由 ctx 注入。
-- 安装前缀是依赖共享存储里的条目：`<opt>/<包名>-<8 位 build_id>`；本地默认
+- 安装前缀是依赖共享存储里的条目：`<opt>/<包名>-<版本>-<8 位 build_id>`；本地默认
   `.phprt/opt`，全局默认 `~/phprtopt`。详见 [DEP-STORE.md](DEP-STORE.md)。
 - 禁止产品 / 组件字段。
 - `tools` 是这个依赖构建时需要的工具，如 `["cmake"]` 或
@@ -662,8 +665,9 @@ TARGET = target
   一个 provider 只填一个槽，因此每行内层必须恰好一个 key。
 - `ctx["self"]["line"]` 是包线，也是源码段的线（`2.3`）；state 的 `line` 是同一条，
   逻辑线（`1.3`）单独算。
-- 构建目录、安装前缀、构建身份用包名：依赖源码在 `deps/src/zlib-ng-compat/<stem>`
-  （跨产品共享），安装前缀 `opt/zlib-ng-compat-<8 位 build_id>`。下载缓存用源码段：
+- 构建目录、安装前缀、构建身份用包名：依赖工作区在
+  `deps/src/zlib-ng-compat/<stem>-<short8>/`（按 `build_id` 隔离，源码在 `src/`），
+  安装前缀 `opt/zlib-ng-compat-<版本>-<8 位 build_id>`。下载缓存用源码段：
   `downloads/zlib-ng/<archive>`，同一份源码只存一份。
 - 默认提供者是依赖槽的同名包；没有同名包时要求只有一个候选。显式写 `包@线` 才能换成
   provider。源码段名不是包：`--dep zlib=zlib-ng@2.3` 报错，要写
@@ -1016,7 +1020,7 @@ TARGETS = {
 | `{deps}` | 依赖共享存储的根（本地 `.phprt/opt`，全局 `~/phprtopt`） |
 | `{build}` | 当前节点的解包/构建目录 |
 | `{prefix}` | 当前节点的安装前缀 |
-| `{dep:名字}` | 当前节点变体的依赖前缀 `<opt>/<包名>-<8 位 build_id>` |
+| `{dep:名字}` | 当前节点变体的依赖前缀 `<opt>/<包名>-<版本>-<8 位 build_id>` |
 | `{source:名字}` | 对应 dep / component 的解压源码根 |
 | `{component_source}` | 仅 fold 模板：组件源码根 |
 | `{tool:名字}` | built 工具的安装前缀 `.phprt/build/tools/<名字>-<版本>`；宿主提供时不生成该 env 项 |

@@ -31,11 +31,10 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 # 本地模式（项目级）
 <root>/.phprt/                        # local_internal_dir
   opt/                                # opt_dir 默认
-    .lock                             # 构建排它锁
-    libzip-4af25fb8/                  # 条目：<包名>-<build_id 前 8 位>
+    libzip-1.12.1-4af25fb8/           # 条目：<包名>-<版本>-<build_id 前 8 位>
       build.json                      # 构建记录，build_id = hash(它)
       include/ lib/ lib/pkgconfig/ share/
-    zlib-ng-compat-b660c6a1/…
+    zlib-ng-compat-2.3.3-b660c6a1/…
   php-8.5.13/                         # 安装树（每补丁一个）
     lib/phprt/                        # 运行时 .so（从 opt 复制）
     .phprt-deps.json                  # 依赖记录（只写不读）
@@ -43,15 +42,23 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   build/
     build-php@8.5/
       php/php-8.5.13/
-    deps/ tools/
+    deps/src/zlib-ng-compat/2.3.3-b660c6a1/
+      build-session                   # 依赖工作区会话
+      src/                            # 解压后的源码根，构建 cwd 和 {build}
+    tools/src/                        # 工具源码（跨产品共享）
+    .locks/
+      product-php@8.5.lock            # 产品锁
+      dep-zlib-ng-compat-2.3.3-b660c6a1.lock  # 依赖锁
+    logs/ goruntime/
   downloads/
 
 # 全局模式
 ~/phprtopt/                           # global_opt_dir 默认
-  libzip-4af25fb8/build.json …
+  libzip-1.12.1-4af25fb8/build.json …
 ~/phprtbuild/                         # global_build_dir 默认
   build-php@8.5/php/php-8.5.13/       # 产品和组件源码
-  deps/src/ tools/src/                # 依赖和工具源码（跨产品共享）
+  deps/src/ tools/src/                # 依赖和工具源码
+  .locks/ logs/ goruntime/
 <prefix>/                             # --global --prefix 的目标
   .phprt-state.json  .phprt-deps.json
 ```
@@ -67,9 +74,8 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 `<包名>` 用 `Target::build_key()`（具体包名优先，如 zlib 槽的
 `zlib-ng-compat`）。每个条目是一种构建变体：版本、feature、`variant`
 （shared / static；纯数据包为空）、编译器、依赖闭包或依赖自己声明的工具不同，
-`build_id` 就不同。版本不写进目录名，它已经在
-`build.json` 里并参与 `build_id` 计算；目录名只保留包名和 8 位短 id。产品 profile
-的工具不下发到依赖，所以同一个依赖在不同产品下是同一个变体。
+`build_id` 就不同。目录名保留包名、实际版本和 8 位短 id；版本同时参与
+`build_id` 计算。产品 profile 的工具不下发到依赖，所以同一个依赖在不同产品下是同一个变体。
 
 ### 2.1 源码与构建目录
 
@@ -77,31 +83,38 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 
 ```text
 <build-dir>/
-  deps/src/<包名>/<stem>/      # 依赖源码与就地构建，跨产品共享
-  tools/src/<名字>/<stem>/     # 工具源码，跨产品共享
-  build-<产品>@<系列>/         # 产品和组件，按系列分开
-  .lock                        # 解压 + 编译的排它锁
+  deps/src/<包名>/<stem>-<short8>/   # 依赖工作区，按 build_id 隔离
+    build-session                     # 构建会话
+    src/                              # 源码根，configure / make 在这里
+  tools/src/<名字>/<stem>/            # 工具源码，跨产品共享
+  build-<产品>@<系列>/                # 产品和组件，按系列分开
+  .locks/                             # product / dep 资源锁
   logs/  goruntime/
 ```
 
-- 依赖和工具一样按包共享：同一版本被多个产品使用时只解压一份、只保留一棵源码树。
-- 构建身份是 opt 条目的 `build_id`，与源码路径无关：`build.json` 里的 `{build}` 是
-  占位符，所以改构建目录不会让已有条目失效。
-- 不同 `build_id` 复用同一棵源码树时，按现有 clean 规则清理（autoconf
-  `make distclean`，cmake 删自己的构建子目录）；opt 条目完整时根本不进入源码树。
-- 源码树默认复用；recipe 声明 `rebuild = "fresh"` 时，本次要构建该依赖就删除整棵
-  源码树（含 cmake 的独立构建子目录），从下载缓存重新解压。声明不进 `build_id`，
-  也不影响 opt 条目。
-- 解压和编译都会写这棵共享树，所以 `<build-dir>/.lock` 在整个「解压 + 构建」期间持有；
-  全局模式下这个目录跨项目共享，锁也跨项目生效。锁顺序固定为 build 锁 → opt 锁。
-- 复用判定在下载之前、拿 build 锁之后做，只读、不持 opt 锁；执行前在 opt 锁内复核。
-- 产品、组件的源码仍按系列分开（`build-<产品>@<系列>/`）：它们和具体产品绑定，
-  共享没有收益。
+- 依赖工作区路径由包名、压缩包 stem 和 `build_id` 前 8 位组成；不同 `build_id`
+  使用不同工作区，不再跨编译环境共享旧对象文件。源码解压到工作区里的 `src/`，
+  `build-session` 留在工作区根，位于源码树之外。
+- `build.json` 里的 `{build}` 指向工作区的源码根 `<workspace>/src`，所以记录仍然
+  与物理位置无关：同一个依赖在两个产品、两个项目里得到同一个 `build_id`，
+  但不同 `build_id` 不会共用工作区。
+- 同一 `build_id` 的 `failed` / `building` 重试保留工作区：不删除源码和构建目录，
+  不执行 recipe 的 `clean`，只清理该 `build_id` 尚未提交的 opt 前缀残留，然后
+  按会话恢复执行；Make / CMake / Ninja 等构建系统负责自己的增量判断。
+- 如果存在显式的 configure 步骤，且会话记录它成功、生成结果仍在（autoconf 的
+  `Makefile`、CMake 的 `CMakeCache.txt`），恢复时跳过 configure；否则重新执行。
+- recipe 声明 `rebuild = "fresh"` 时，需要构建该依赖就删除旧工作区、重新初始化
+  会话并解压；opt 条目完整时仍然直接复用，不碰工作区。
+- 会话缺失/损坏或源码根缺失时按不可复用处理，删除旧工作区后重新准备源码；
+  会话里的完整 `build_id` 与本次不一致时报错，不覆盖该工作区。
+- 依赖的日志是 `<build-dir>/logs/dep-<name>-<version>[-variant]-<short8>.log`；
+  同一 `build_id` 重试追加写入，每次执行前写一条带时间、依赖、`build_id`、状态的
+  分隔头，不覆盖以前的失败日志。
 
 ## 3. build.json 与 build_id
 
 `build_id = sha256(build.json 的字节)`，条目路径
-`<opt>/<包名>-<build_id 前 8 位>/`。`build.json` 是 JSON，内容：
+`<opt>/<包名>-<版本>-<build_id 前 8 位>/`。`build.json` 是 JSON，内容：
 
 ```json
 {
@@ -137,10 +150,11 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 - **host 工具版本进记录**：`tools` 里 host 工具也带 `version`，store 工具额外带
   `sig`。
 - **完整性**：复用前重新读 `build.json`，要求内容逐字相同且
-  `sha256(内容) == build_id`，产物也存在；不满足就重建。
+  `sha256(内容) == build_id`，产物也存在；不满足就进入工作区恢复。
 - **目录名用短 id**：完整 64 位 `build_id` 由 `build.json` 内容决定，写在
-  `.phprt-deps.json` 里；目录只取前 8 位十六进制字符。目录已存在但里面是一份
-  属于另一个 `build_id` 的完整记录时，构建报错而不是覆盖。
+  `.phprt-deps.json` 和依赖工作区的 `build-session` 里；目录只取前 8 位十六进制
+  字符。opt 目录已存在但里面是一份属于另一个 `build_id` 的完整记录时，构建报错
+  而不是覆盖；工作区 `build-session` 的完整 `build_id` 不一致时同样报错不覆盖。
 - **不可变**：条目一旦写成就只读；换任何输入都是另一个 `build_id`、另一个目录。
 
 ## 4. 依赖记录文件
@@ -166,21 +180,30 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 
 ## 5. 构建流程
 
-1. 判定（下载之前）：按拓扑顺序先算工具签名，再逐个依赖算 `build_id`，按真实前缀
-   调 `opt_entry_ready()`，输出 `DepPlan`（只读，不写 opt）。工具签名要嵌进依赖的
-   `build.json`，所以必须先算。依赖的工具要求只来自它自己（`dep()` 注入的
-   `make` / `ar` / `ranlib` / `sh` 基线 + recipe 声明的工具），不读产品 profile，
-   `build_id` 因此与产品无关。
-2. 下载 / 解压：`DepPlan` 里 ready 的依赖不下载、不解压；`--downloads` 不参与判定，
-   仍全量下载。
-3. 渲染：对不复用的依赖，先用占位前缀
-   `<opt>/<包名>-build_id` 渲染一遍命令，规范化后得到 `build.json`；
-   算出 `build_id` 后换成真实前缀再渲染一遍要执行的命令。两次渲染只差前缀路径。
-4. 复用：`DepPlan` 说 ready、执行前复核仍完整的条目压一条只显示状态的步骤，不执行
-   命令。
-5. 构建：其余依赖清理该前缀的半成品并编译；构建本身仍用现有的源码目录与
-   `.phprt-sig` 机制。
-6. 落盘：每条依赖构建成功后立即写它自己的 `build.json`；产品全部成功后写
+1. 判定（下载之前）：按拓扑顺序先算工具签名，再逐个依赖算 `build_id`、真实 opt
+   前缀和带 `short8` 的工作区/源码根，输出 `DepPlan`（只读，不写 opt、工作区或
+   session）。工具签名要嵌进依赖的 `build.json`，所以必须先算。依赖的工具要求只
+   来自它自己（`dep()` 注入的 `make` / `ar` / `ranlib` / `sh` 基线 + recipe 声明
+   的工具），不读产品 profile，`build_id` 因此与产品无关。
+2. 下载：`DepPlan` 里 ready 的依赖不下载压缩包；`--downloads` 不参与判定，仍全量
+   下载并在下载结束后停止，不解压、不写工作区、不写 state。
+3. 产品 / 组件 / 工具的源码仍统一解压；依赖源码不在这里解压，留到第 5 步。
+4. 渲染：对不复用的依赖，先用占位前缀 `<opt>/<包名>-<版本>-build_id` 和占位工作区
+   渲染一遍命令，规范化后得到 `build.json`；算出 `build_id` 后换成真实前缀和带
+   `short8` 的工作区/源码根再渲染一遍要执行的命令。两次渲染只差路径。
+5. 按节点构建：工具和产品位于产品锁内；每个依赖节点独立获取它的 dep 锁：
+   - 在锁内重新检查 opt 条目；完整（期间被另一个进程建好）就直接复用，不碰工作区
+     和日志；
+   - 不完整时先确认短目录名没有属于另一份完整记录，再清理本 `build_id` 的 opt
+     前缀残留；
+   - 读取工作区 `build-session`：缺失/损坏或源码根损坏时重建工作区并重新解压；
+     `extract` 成功且源码根存在时保留源码；`rebuild = "fresh"` 时整工作区重建；
+   - 按会话决定从 configure 还是后续命令开始执行；每条命令开始/成功/失败都原子
+     更新 session；不写 `.phprt-sig`，不执行 recipe 的 `clean`；
+   - 所有命令成功且产物检查通过后写 opt 的 `build.json`，把 session 整体状态改为
+     `success`，释放 dep 锁；失败时保留工作区、源码、构建目录和日志，session 记录
+     失败步骤，释放 dep 锁。
+6. 落盘：每条依赖成功后立即写它自己的 `build.json`；产品全部成功后写
    `.phprt-deps.json`。产品阶段失败时，已完成的依赖仍可直接复用。
 7. 运行时：`deploy_libs()` 从条目真实前缀复制 `.so` 到 `lib/phprt`，再用
    `patchelf` 设 `$ORIGIN`。
@@ -188,11 +211,6 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 构建环境和 `{dep:名字}` 按节点变体选真实前缀：static 节点取 static 条目，shared
 节点取 shared 条目。产品构建时 pkg-config 的 `--static` 包装脚本按节点环境变量
 `PHPRT_PKG_STATIC` 决定，不按前缀路径匹配。
-
-整个 `build::run` 期间持有 `<opt>/.lock` 的排它锁（`File::lock`），同一份存储上的
-两个进程不会同时改同一条目。下载之前的 `build::plan` 不持这把锁（下载可能很久，
-不能堵住共享同一存储的其他安装）；进入执行前在锁内复核一次 `opt_entry_ready()`：
-期间被别的进程建好就直接复用，判定说完整、现在被删则报错，不降级重编。
 
 ## 6. 链接单元与依赖变体
 
@@ -209,7 +227,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   recipe 默认。bundle 里写的 `mode:shared` 只是默认值，`--static` 会把它改成
   static（能 fold 时）；只有 CLI 显式写 `mode:shared` 或 recipe 没有 static 模式
   的组件才保持动态。
-- 一个变体对应一个真实前缀和一个 `build_id`：`opt/<包名>-<8 位 build_id>`，目录名
+- 一个变体对应一个真实前缀和一个 `build_id`：`opt/<包名>-<版本>-<8 位 build_id>`，目录名
   不加 `-static` / `-shared` 后缀。`build.json` 的 `variant` 进 `build_id`。
 - 一个前缀只保留本变体的库形态。上游不管开关同时装 `.a` / `.so` 时（如 bzip2），
   安装后会删掉不属于本变体的那份，保证 `-lfoo` 选择唯一。
@@ -245,22 +263,41 @@ feature 集合。
 - 条目不可变，产品删除时不跟着删；`opt` 只增不减，**不提供自动回收**。
 - 孤儿条目只占磁盘，不影响正确性。需要回收空间时手工删除整个 `opt`（下次构建
   重编依赖）或按目录删；删条目不影响已安装产品的运行，因为运行时 `.so` 已经复制到
-  产品树的 `lib/phprt`。
-- 并发：opt 存储一把排它锁，构建串行；不做条目级细粒度锁。解压和编译另外持有
-  `<build-dir>/.lock`（见 2.1），两者顺序固定。
+  产品树的 `lib/phprt`。删掉某个 opt 条目但保留工作区时，重建会在 dep 锁内清理残留
+  前缀并按会话恢复。
+- 锁文件统一放在 `<build-dir>/.locks/`：
+  - `product-<产品>@<系列>.lock`：保护该产品的构建树、安装树、备份、marker 和
+    state；修改产品现场的命令在整个现场判定、备份、安装和 state 保存期间持有。
+    不同产品使用不同锁，可以并行；同一产品同一系列串行。
+  - `dep-<包名>-<版本>-<short8>.lock`：保护该依赖的工作区、`build-session`、
+    解压、构建和 opt 条目提交；一个依赖节点从复核 opt 到提交/失败落盘都持有同一把
+    锁。不同依赖的锁互相独立。同一进程一次只持有一把 dep 锁。
+- 两个产品同时需要 openssl 时，各自持有不同 product 锁并竞争同一把 dep 锁：
+  先拿到的进程构建并提交 opt；后拿到的进程在锁内复核后直接复用，若前者失败或
+  中断则按 session 恢复规则继续。
+- 等待锁时先打印锁文件路径（`等待锁：<path>`），再阻塞。锁基于操作系统文件锁
+  （`File::lock`），进程正常退出、崩溃或被 kill 时内核自动释放；残留锁文件不
+  影响下一次获取。
+- 共享同一个 opt 条目的并发构建要求使用同一个 build-dir，由该 build-dir 下的
+  dep 锁串行化；不承诺“不同 build-dir 并发写同一个 opt 条目”的目录共享组合。
+- 锁顺序固定为 product 锁 → 单个 dep 锁；产品阶段在所有依赖提交并释放 dep 锁之后
+  运行，不再修改依赖条目。
 
 ## 9. 代码触点
 
 | 文件 | 内容 |
 | --- | --- |
-| `src/layout.rs` | `opt_dir()` / `opt_prefix()` / `local_opt_dir_for()` |
+| `src/layout.rs` | `opt_dir()` / `opt_prefix()` / `dep_workspace()` / `dep_source_dir()` / 锁路径 / `local_opt_dir_for()` |
 | `src/config.rs` | `opt_dir` / `global_opt_dir` |
-| `src/main.rs` | `--opt-dir`、构建形态与静态意图的拆分 |
-| `src/build.rs` | `DepPlan` / `build::plan()`、`DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、`variant_requests()`、`write_dep_relations()`、`deploy_libs()` |
-| `crates/download/src/lib.rs` | 复用集合：命中的压缩包不下载，计入 `复用（跳过下载）` |
-| `crates/extract/src/lib.rs` | 复用集合（`unpack_display`）：命中不解压，计入 `复用（跳过解压）` |
-| `crates/build/src/lib.rs` | `Step.reuse`：只显示状态，不执行命令、不写签名；`run_with(on_done)` 在每步成功后回调，依赖在这里落 `build.json` |
-| `src/render.rs` | `Ctx.deps` / `deps_dir`，`{dep:名字}` 指向 opt，预览用 `<build_id>` 占位 |
+| `src/main.rs` | `--opt-dir`、构建形态与静态意图的拆分、product 锁、下载与节点解压衔接 |
+| `src/session.rs` | `build-session` 结构、原子读写、步骤校验 |
+| `src/filelock.rs` | 资源锁获取与等待提示（只打印锁路径） |
+| `src/build.rs` | `DepPlan` / `build::plan()`、`DepEntry`、`Normalizer`、`dep_record()`、`opt_entry_ready()`、工作区恢复、`DepHandler`、日志追加、`variant_requests()`、`write_dep_relations()`、`deploy_libs()` |
+| `src/sources.rs` | 源码清单使用 plan 里的依赖工作区/源码根；`--downloads` 的压缩包名单 |
+| `src/render.rs` | `Ctx.deps` / `deps_dir`，`{dep:名字}` 指向 opt，预览用 `<包名>-<版本>-<build_id>` 占位 |
+| `crates/download/src/lib.rs` | 下载复用集合：命中的压缩包不下载，计入 `复用（跳过下载）` |
+| `crates/extract/src/lib.rs` | 依赖单源解压并按 `build-session` 更新 `extract` 状态；清理旧源码根；保留 `rebuild = "fresh"` 语义 |
+| `crates/build/src/lib.rs` | `Handler` 回调：准备、命令开始/成功/失败、日志分隔头、完成/失败；依赖不读 `.phprt-sig`、不执行 `clean`、日志追加 |
 
 ## 10. 未做的部分
 

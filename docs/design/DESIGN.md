@@ -233,30 +233,31 @@ dep → fold 组件 → product → standalone 组件
 
 ### 5.7 解压源码
 
-按拓扑序解压：依赖到 `.phprt/build/deps/src/<包名>/<源码目录名>`，工具到
-`.phprt/build/tools/src/<名字>/<源码目录名>`，两者跨产品共享；产品和组件到
-`.phprt/build/build-<产品>@<系列>/<名字>/<源码目录名>`。顶层只有一个目录时提升一层。
-bundled 组件不单独下载，源码在产品 tarball 里。共享源码树上的解压和编译由
-`<build-dir>/.lock` 串行，见 [DEP-STORE.md](DEP-STORE.md) 2.1。
-
-复用的依赖不解压，显示 `复用（跳过解压）`：不检查源码目录，也不要求压缩包在缓存里。
-判定和下载读同一份 `DepPlan`。
+产品、组件和工具按拓扑序解压到 `.phprt/build/tools/src/<名字>/<源码目录名>` 和
+`.phprt/build/build-<产品>@<系列>/<名字>/<源码目录名>`；顶层只有一个目录时提升一层。
+bundled 组件不单独下载，源码在产品 tarball 里。依赖不在这里统一解压：每个依赖在
+自己的 dep 锁内按 `build-session` 解压到
+`.phprt/build/deps/src/<包名>/<stem>-<short8>/src`（工作区根放 `build-session`），
+不同 `build_id` 工作区隔离。详见 [DEP-STORE.md](DEP-STORE.md) 2.1 与 8。
 
 ### 5.8 编译与安装
 
-按拓扑序执行 recipe / profile 生成的步骤；每个节点一份日志、一份签名。
+按拓扑序执行 recipe / profile 生成的步骤；每个节点一份日志、一份签名（依赖的日志带
+`short8` 并追加写入，状态由 `build-session` 记录）。
 每个 Dep / Tool / Product 用 `build = autoconf(...) / cmake(...) / script(...)` 声明构建方式，
 由 `src/flow/` 解释成 configure、构建和清理命令；Executor 不再按文件名猜清理方式。
 产品的 configure 参数包含选中 target 的 `flags` 和配置项，未选中 target 的
 `disable_flags`；产物、校验和入口只取选中的 target。
 安装树是 `.phprt/<产品>-<版本>/`；依赖库不装在产品树里，而是装进内容寻址的
-依赖共享存储 `<opt>/<包名>-<8 位 build_id>/`，跨产品复用，详见
+依赖共享存储 `<opt>/<包名>-<版本>-<8 位 build_id>/`，跨产品复用，详见
 [DEP-STORE.md](DEP-STORE.md)。全局模式（`--global --prefix <目录>`）下安装树就是
 prefix，状态和完成标记也放在里面。
 
-编译阶段消费下载前那份判定：复用的依赖压一条只显示状态的步骤，不执行命令、不写
-`.phprt-sig`、不查产物。进入执行前会在 opt 存储锁内
-复核：期间被别的进程建好就直接复用；判定说完整、现在被删则报错，不降级重编。
+每个依赖节点在执行前获取自己的 dep 锁并在锁内复核 opt 条目：完整的直接复用，不
+创建/修改工作区、会话和日志；不完整的先清理未提交前缀残留，再按 `build-session`
+恢复或重新准备源码，执行命令并逐步更新会话。依赖不写 `.phprt-sig`、不执行 recipe
+的 `clean`，成功后写 opt 的 `build.json` 并置会话成功，失败保留工作区。不同产品由
+product 锁隔离，可以并行；同一依赖由 dep 锁串行，见 [DEP-STORE.md](DEP-STORE.md) 8。
 
 ## 6. 两阶段加载
 
@@ -311,7 +312,7 @@ prefix，状态和完成标记也放在里面。
 7. 失败不写 state；写入是最后一步。
 8. 产品 profile 只声明步骤模板、路径和验证命令，不写条件分支。
 9. 同一次产品构建里，每个依赖库（dep）只能有一个版本：整个闭包共用同一份
-   opt 条目（`<opt>/<包名>-<8 位 build_id>/`），不允许同名 dep 按节点出现多个
+   opt 条目（`<opt>/<包名>-<版本>-<8 位 build_id>/`），不允许同名 dep 按节点出现多个
    版本；不同产品可以复用同一个条目。
    这跟 Tool 不同：Tool 是构建期辅助程序，按节点解析，允许同名多版本并存
    （`.phprt/build/tools/<名字>-<版本>/`）。

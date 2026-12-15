@@ -135,7 +135,7 @@ pub fn run(reg: &Registry, opts: &Options<'_>) -> Result<Report> {
             upstream_options(reg, target, opts.root, audit)
         } else {
             let source = if target.kind == Kind::Dep {
-                layout::build_dir_of(opts.product, target)
+                dep_workspace_source(opts.root, opts.product, target)
             } else {
                 String::new()
             };
@@ -225,6 +225,25 @@ pub fn run(reg: &Registry, opts: &Options<'_>) -> Result<Report> {
             })
             .collect(),
     })
+}
+
+/// 已解压的依赖工作区源码根；还没有工作区时显示占位路径。
+fn dep_workspace_source(root: &Path, product: &Target, target: &Target) -> String {
+    let base = layout::deps_src_dir();
+    let package = target.build_key();
+    let dir = root.join(&base).join(package);
+    if let Ok(entries) = fs::read_dir(&dir) {
+        let mut names: Vec<String> = entries
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        if let Some(name) = names.first() {
+            return format!("{base}/{package}/{name}/src");
+        }
+    }
+    layout::build_dir_of(product, target)
 }
 
 /// 找上游源码里的 configure 选项。

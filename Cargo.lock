@@ -2214,6 +2214,7 @@ version = "0.4.1"
 dependencies = [
  "anyhow",
  "cargo-platform",
+ "chrono",
  "clap",
  "goblin",
  "phprt-build",
@@ -2284,6 +2285,7 @@ dependencies = [
  "lzma-rust2",
  "phprt-source",
  "phprt-ui",
+ "serde_json",
  "tar",
  "zip",
 ]

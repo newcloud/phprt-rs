@@ -428,7 +428,7 @@ TARGET = target
 dep 前缀里带 `.pc` 文件的话，先查一遍再写：
 
 ```bash
-P=.phprt/opt/<名字>-<build_id>/lib/pkgconfig   # 有的包在 share/pkgconfig
+P=.phprt/opt/<名字>-<版本>-<build_id>/lib/pkgconfig   # 有的包在 share/pkgconfig
 
 PKG_CONFIG_LIBDIR=$P pkg-config --libs <包名>
 PKG_CONFIG_LIBDIR=$P pkg-config --static --libs <包名>

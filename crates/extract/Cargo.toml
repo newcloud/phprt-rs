@@ -11,6 +11,7 @@ flate2.workspace = true
 lzma-rust2.workspace = true
 phprt-source.workspace = true
 phprt-ui.workspace = true
+serde_json.workspace = true
 tar.workspace = true
 zip.workspace = true
 

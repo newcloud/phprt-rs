@@ -72,6 +72,99 @@ pub fn run(sources: &[Source], reuse: &BTreeSet<String>, mode: Mode) -> Result<(
     Ok(())
 }
 
+/// 解压单个依赖源码到它的工作区源码根，并同步 `build-session` 的 `extract` 状态。
+///
+/// 调用方（依赖锁内）已经按会话决定需要重新解压：这里先清掉旧源码根再解压，
+/// 不再用“目录非空”判断完成。`session` 为 None 时只做解压。
+pub fn extract_with_session(source: &Source, session: Option<&Path>, mode: Mode) -> Result<()> {
+    if let Some(path) = session {
+        update_session(path, "building", None, Some("extract"))?;
+    }
+    let detail = format!("{} → {}", archive_name(source), source.unpack_display);
+    let verb = if source.rebuild_fresh {
+        "重新解压"
+    } else {
+        "解压"
+    };
+    let tags = vec![tag(&source.label, &source.name, &source.version)];
+    let ui = Tracker::new(tags, mode);
+    ui.start(0, verb, Some(&detail));
+    let result = (|| -> Result<()> {
+        remove_dest(&source.unpack)?;
+        extract_one(source, &ui, 0)
+    })();
+    match &result {
+        Ok(()) => {
+            if let Some(path) = session {
+                update_session(path, "success", None, None)?;
+            }
+            ui.finish(0, "✓", "解压完成");
+        }
+        Err(_) => {
+            if let Some(path) = session {
+                let _ = update_session(path, "failed", Some("failed"), None);
+            }
+            ui.finish(0, "✗", "失败");
+        }
+    }
+    ui.clear();
+    result
+}
+
+/// 解压前按会话决定重置源码根：旧目录/文件都不能留在 rename 目标上。
+fn remove_dest(dest: &Path) -> Result<()> {
+    match fs::symlink_metadata(dest) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("读不到 {}", dest.display())),
+        Ok(meta) if meta.is_dir() => {
+            fs::remove_dir_all(dest).with_context(|| format!("删不掉 {}", dest.display()))
+        }
+        Ok(_) => fs::remove_file(dest).with_context(|| format!("删不掉 {}", dest.display())),
+    }
+}
+
+/// 更新会话 JSON 里的 extract 状态（以及需要时的整体 status / phase）。
+///
+/// 只改这两个字段，保留 root 写入的完整会话内容；临时文件 + rename 原子替换。
+fn update_session(
+    path: &Path,
+    extract: &str,
+    status: Option<&str>,
+    phase: Option<&str>,
+) -> Result<()> {
+    let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&text).with_context(|| format!("解析不了 {}", path.display()))?;
+    let Some(map) = value.as_object_mut() else {
+        bail!("会话不是 JSON 对象: {}", path.display());
+    };
+    map.insert("extract".to_owned(), serde_json::json!(extract));
+    if let Some(status) = status {
+        map.insert("status".to_owned(), serde_json::json!(status));
+    }
+    if let Some(phase) = phase {
+        map.insert("phase".to_owned(), serde_json::json!(phase));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("会话路径不合法: {}", path.display()))?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("build-session");
+    let tmp = parent.join(format!(".{name}.tmp-{}", std::process::id()));
+    let text = serde_json::to_string_pretty(&value)? + "\n";
+    if let Err(err) = fs::write(&tmp, text) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("写不到 {}", tmp.display()));
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("写不到 {}", path.display()));
+    }
+    Ok(())
+}
+
 fn archive_name(source: &Source) -> String {
     source
         .archive

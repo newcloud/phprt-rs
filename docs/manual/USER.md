@@ -170,11 +170,12 @@ download_dir = ""
 local_internal_dir = ""
 
 # 源码解压目录；空用 local_internal_dir/build（默认 .phprt/build）。可绝对或相对（相对项目根）。
-# 依赖和工具跨产品共享（deps/src、tools/src）；产品和组件按 build-<产品>@<系列> 分目录。
+# 依赖工作区按 build_id 隔离（deps/src/<包名>/<stem>-<short8>/），工具跨产品共享（tools/src）；
+# 产品和组件按 build-<产品>@<系列> 分目录；锁在 .locks/ 下。
 local_build_dir = ""
 
 # 依赖库的共享存储；空用 local_internal_dir/opt（默认 .phprt/opt）。可绝对或相对。
-# 依赖按 <包名>-<8 位 build_id> 存放，跨产品复用。
+# 依赖按 <包名>-<版本>-<8 位 build_id> 存放，跨产品复用。
 opt_dir = ""
 
 # 组件 ini 备份目录；空用产品 recipe 的默认位置（local_internal_dir/backup）。
@@ -231,7 +232,7 @@ default_answer = "y"
 | 值 | 行为 |
 | --- | --- |
 | `product-local`（默认） | 共享依赖复制到 `{tree}/<产品 runtime.lib_dir>`（PHP / nginx / GreatSQL / FrankenPHP 是 `{tree}/lib/phprt`），入口产物写 `$ORIGIN` 相对 RPATH；产品树自包含，opt 可删 |
-| `shared-opt` | 不复制；入口产物链接时写指向 `opt/<包名>-<build_id>/lib` 的绝对 `DT_RPATH`；产品树依赖 opt 存活 |
+| `shared-opt` | 不复制；入口产物链接时写指向 `opt/<包名>-<版本>-<build_id>/lib` 的绝对 `DT_RPATH`；产品树依赖 opt 存活 |
 
 - 复制按声明图求上界，不按真实 `DT_NEEDED` 精确裁剪；读 ELF 只用于安装后的双源对照诊断。
 - 安装后会跑审计：清空 `LD_LIBRARY_PATH` 用 `ldd` 验证每个入口产物的非系统依赖都解析到预期目录；声明闭包和实际 `DT_NEEDED` 不一致时告警，解析失败或库落到系统目录时报错。
@@ -341,7 +342,7 @@ phprt install php@8.5 --static
   在 `--static` 下会被改成 static，`libffi` 也用 static 变体；要让 ffi 保持
   动态，需要在本次 CLI 显式写 `ffi=mode:shared`。
 - 同一个依赖被主 unit 和 shared 组件同时需要时，会按需建两份：两个 opt 目录、
-  两个 `build_id`，目录名都是 `<包名>-<8 位 build_id>`，不加 `-static` / `-shared`
+  两个 `build_id`，目录名都是 `<包名>-<版本>-<8 位 build_id>`，不加 `-static` / `-shared`
   后缀。
 - static 变体在 `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`：静态库可能被链进产品产出的
   共享库（PHP embed 的 `libphp.so`、共享扩展模块），不加会在链接时报
@@ -1280,10 +1281,16 @@ CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有�
 1. 解析版本线并查 catalog。
 2. 求解。
 3. 下载源码到 `.phprt/downloads/`（缓存命中跳过）。
-4. 按构建顺序解压：依赖在 `.phprt/build/deps/src/<包名>/<补丁>/`，工具在
-   `.phprt/build/tools/src/<名字>/<补丁>/`，两者跨产品共享；产品和组件的源码在
-   `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>/`。
-5. 编译安装到 `.phprt/<产品>-<补丁>/`。
+4. 解压产品、组件和工具源码：工具在 `.phprt/build/tools/src/<名字>/<补丁>/`
+   （跨产品共享），产品和组件的源码在
+   `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>/`。依赖不在这里统一解压：
+   进入编译阶段后，每个依赖在自己的 dep 锁内按 `build-session` 决定是否解压到
+   `.phprt/build/deps/src/<包名>/<stem>-<short8>/src/`（`build-session` 在工作区根）。
+5. 按节点编译安装：不同产品可以并行，同一产品的安装由
+   `.phprt/build/.locks/product-<产品>@<系列>.lock` 串行；同一依赖条目由
+   `.phprt/build/.locks/dep-<包名>-<版本>-<short8>.lock` 串行，其中先完成的进程
+   提交 opt 条目（`<opt>/<包名>-<版本>-<short8>`），后到的进程等待后直接复用。
+   产品安装到 `.phprt/<产品>-<补丁>/`。
 6. 按产品 profile 做运行时整理和校验；PHP 再写 `myphp-<系列>`（只有一个 PHP 系列时
    额外写 `myphp`）。
 7. 写完成标记 `.phprt/<产品>-<补丁>/.phprt-installed` 和依赖记录
@@ -1435,11 +1442,11 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | --- | --- |
 | 安装树 | `.phprt/<产品>-<产品版本>` |
 | 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
-| 依赖库 | `product-local`：`{tree}/<产品 profile 的 runtime.lib_dir>`；`shared-opt`：不从 opt 复制，入口产物 rpath 指向 `<opt>/<包名>-<8 位 build_id>/lib` |
-| dep 前缀 | `<opt>/<包名>-<8 位 build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
+| 依赖库 | `product-local`：`{tree}/<产品 profile 的 runtime.lib_dir>`；`shared-opt`：不从 opt 复制，入口产物 rpath 指向 `<opt>/<包名>-<版本>-<8 位 build_id>/lib` |
+| dep 前缀 | `<opt>/<包名>-<版本>-<8 位 build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
 | 依赖记录 | `{tree}/.phprt-deps.json`（全局模式在 `<prefix>/.phprt-deps.json`）；记录本树链接的 dep `build_id`，只写不读，与 state 无关 |
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
-| 解压目录（依赖） | `.phprt/build/deps/src/<包名>/<源码目录名>`；跨产品共享 |
+| 依赖工作区 / 源码根 | `.phprt/build/deps/src/<包名>/<stem>-<8 位 build_id>/`，源码根是其下 `src/`；`build-session` 在工作区根；不同 `build_id` 隔离 |
 | 解压目录（产品或组件） | `.phprt/build/build-<产品>@<系列>/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |
 | 工具源码 / 安装根 | `.phprt/build/tools/src/<包名>/<源码目录名>`、`.phprt/build/tools/<名字>-<版本>`；跨产品共享 |
 | Go 缓存 | `.phprt/build/goruntime/{gocache,gomodcache,gopath}`；`gocache = "system"` 时不注入，用构建环境的 |
@@ -1453,8 +1460,8 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 源码目录名取 URL 最后一段（去掉查询串）并去掉 `.tar.gz` / `.tgz` / `.tar.xz` / `.txz` /
 `.tar.bz2` / `.zip`。
 
-`plan` 是只读预览，不复现构建环境，所以 dep 前缀里的 `<build_id>` 显示成占位；
-真实值在 `install` 时算。
+`plan` 是只读预览，不复现构建环境，所以依赖前缀/工作区里的 `<build_id>` 显示成占位；
+真实短 id 在 `install` 时算。
 
 ### 6.3 文本格式
 
@@ -1522,8 +1529,8 @@ provider 节点的槽名不变，构建目录和前缀用包名：
 [3/27] dep:zlib 2.3.3
   source     https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz
   sha256     f9c65aa9...
-  unpack     .phprt/build/deps/src/zlib-ng-compat/2.3.3
-  prefix     .phprt/opt/zlib-ng-compat-<build_id>
+  unpack     .phprt/build/deps/src/zlib-ng-compat/2.3.3-<build_id>/src
+  prefix     .phprt/opt/zlib-ng-compat-2.3.3-<build_id>
   line       2.3
   linker     env:LDFLAGS
   configure  ./configure
@@ -1681,20 +1688,21 @@ xdebug           external  shared             3.5.3      available
 - 单个文件失败显示 `✗ 失败: 原因`，末尾再汇总。
 - 失败汇总见本手册 §下载。
 
-下载之后按拓扑序逐个解压，和下载共用同一套进度框；非终端或 `--ui plain` 时逐行输出：
+下载之后按拓扑序解压产品、组件和工具源码，和下载共用同一套进度框；非终端或
+`--ui plain` 时逐行输出：
 
 ```text
-解压源码（按构建顺序，3 个）
-[1/3] [product] php 8.5.12 解压 php-8.5.12.tar.xz → .phprt/build/build-php@8.5/php/php-8.5.12
+解压源码（按构建顺序，2 个）
+[1/2] [product] php 8.5.12 解压 php-8.5.12.tar.xz → .phprt/build/build-php@8.5/php/php-8.5.12
 [product] php 8.5.12 ✓ 解压完成
-[deps] libcurl 8.23.0 ✓ 已解压
-[deps] libzip 1.12.1 ✓ 复用（跳过解压）
-解压完成: 1 个，已存在 1 个，复用 1 个
+[tool] autoconf 2.72 ✓ 已解压
+解压完成: 1 个，已存在 1 个，复用 0 个
 ```
 
 - 已存在的解压目录显示 `✓ 已解压`，不再打印进度行。
-- 命中复用的依赖显示 `✓ 复用（跳过解压）`：不 stat、不创建目录，也不要求压缩包在缓存里；
-  判定在下载之前已经做过，下载阶段也跳过了它的源码包。
+- 依赖源码不在这一段；进入编译后每个依赖在 dep 锁内按 `build-session` 解压到
+  `.phprt/build/deps/src/<包名>/<stem>-<short8>/src/`，解压前后更新会话的
+  `extract` 状态；opt 条目完整时直接复用，不创建/修改工作区和日志。
 - 解压失败显示 `error: 解压 <文件>: 原因`，退出码 1，不写 state。
 - 解析细节见本手册 §解压。
 
@@ -1726,7 +1734,9 @@ xdebug           external  shared             3.5.3      available
 编译完成: 2 个，复用 0 个，已构建跳过 7 个
 ```
 
-- 复用依赖显示 `✓ 已复用`，不执行命令、不写 `.phprt-sig`、不查产物。
+- 复用依赖显示 `✓ 已复用`，不执行命令、不写 `.phprt-sig`、不查产物，也不修改工作区和日志。
+- 依赖失败后保留工作区、源码、构建目录和日志，会话记录失败步骤；重跑按会话恢复，
+  日志追加写入。
 - 失败显示 `✗ 失败`，末尾打印日志路径和末尾 40 行，退出码 1，不写 state。
 - 细节见本手册 §编译与安装。
 
@@ -2223,10 +2233,12 @@ proxy_urls = [
 <a id="extract"></a>
 ## 9. 解压
 
-`install` / `update` 在下载阶段之后，把方案里的源码包按构建顺序解压到构建目录（默认
-`.phprt/build`，跟随 `local_internal_dir`）：依赖在 `deps/src/<包名>/<补丁>/`，工具在
-`tools/src/<名字>/<补丁>/`，产品和组件在 `build-<产品>@<系列>/<名字>/<补丁>/`。
-解压后的目录就是源码根，后面的 `phpize` / `./configure` 都在这里执行。
+`install` / `update` 在下载阶段之后解压源码到构建目录（默认 `.phprt/build`，跟随
+`local_internal_dir`）：工具在 `tools/src/<名字>/<补丁>/`，产品和组件在
+`build-<产品>@<系列>/<名字>/<补丁>/`；依赖在各自的编译节点里、持有 dep 锁时按
+`build-session` 解压到 `deps/src/<包名>/<stem>-<short8>/src/`，`build-session` 位于
+工作区根 `deps/src/<包名>/<stem>-<short8>/build-session`。解压后的源码根是后面的
+`phpize` / `./configure` / `make` 的工作目录。
 
 ### 9.1 触发方式与顺序
 
@@ -2239,10 +2251,11 @@ phprt update --offline               # 用缓存下载，再解压
 
 - 解压清单和下载清单是同一份：`php`、`dep`、非内置 ext（origin 推导为 pecl） 的 `ext`。
 - builtin 扩展的源码在 PHP tarball 里，不单独解压。
-- 复用依赖不下载也不解压，显示 `复用（跳过解压）`；它不要求源码目录或压缩包存在。
-- `--downloads` 在下载结束后就停止，不进入解压。
-- 解压失败时命令退出 1，不写 state；已经解压完的目录保留。
-- 解压完成后进入本手册 §编译与安装。
+- 产品、组件和工具的源码在下载后统一解压；依赖源码在编译阶段各自的 dep 锁内按
+  会话判断是否需要解压，opt 条目完整时直接复用，不创建/修改工作区。
+- `--downloads` 在下载结束后就停止，不进入解压、不创建依赖工作区或会话。
+- 解压失败时命令退出 1，不写 state；依赖工作区和已下载源码保留，`build-session`
+  记录 `extract = failed` 和失败步骤，下次重试重新准备源码根。
 
 按 `plan` 打印的拓扑序遍历，串行解压：
 
@@ -2251,8 +2264,8 @@ phprt update --offline               # 用缓存下载，再解压
 ```
 
 实际顺序由依赖边决定，不额外排序；解压本身不依赖前一个目录，但日志顺序和构建顺序一致。
-解压不在编译前按节点穿插；先全部解压能在花掉编译时间之前发现压缩包缺失、格式不认识
-或越界条目。
+产品、组件和工具先统一解压；依赖解压与编译按节点穿插，确保同一个依赖的解压、构建和
+opt 提交都在同一把 dep 锁生命周期内。
 
 ### 9.2 目录布局
 
@@ -2269,11 +2282,16 @@ phprt update --offline               # 用缓存下载，再解压
         │   ├── gocache/
         │   ├── gomodcache/
         │   └── gopath/
-        ├── deps/                           # 依赖源码根，跨产品共享
-        │   ├── src/libcurl/curl-8.23.0/
-        │   ├── src/nghttp2/nghttp2-1.64.0/
-        │   ├── src/zlib/1.3.2/             # 上游 zlib
-        │   └── src/zlib-ng-compat/2.3.3/   # provider 用具体包名
+        ├── deps/src/                       # 依赖工作区根，按 build_id 隔离
+        │   ├── libcurl/curl-8.23.0-<short8>/
+        │   │   ├── build-session
+        │   │   └── src/
+        │   ├── nghttp2/nghttp2-1.64.0-<short8>/build-session + src/
+        │   ├── zlib/1.3.2-<short8>/...     # 上游 zlib
+        │   └── zlib-ng-compat/2.3.3-<short8>/...  # provider 用具体包名
+        ├── .locks/                         # product / dep 资源锁
+        │   ├── product-php@8.5.lock
+        │   └── dep-openssl-3.5.10-<short8>.lock
         └── build-php@8.5/                  # 产品系列构建根：只放产品和组件
             ├── php/php-8.5.12/             # unpack
             └── swoole/swoole-6.2.5/
@@ -2281,10 +2299,11 @@ phprt update --offline               # 用缓存下载，再解压
 
 - 产品构建根 = `build-<产品>@<系列>`；产品和组件放在这个根下，不同系列
   （`build-php@8.5` / `build-php@8.6`）互不共用。
-- 依赖跨产品共享：源码和就地构建都在 `<构建目录>/deps/src/<包名>/<stem>`；同一版本
-  被多个产品使用时只解压、只保留一份。是否需要重编由 opt 条目的 `build_id` 决定，
-  和源码目录路径无关。
-- 构建目录 = 包名 / 压缩包去后缀的 stem；provider 用具体包名（`zlib-ng-compat`）。
+- 依赖工作区按 `build_id` 隔离：`<构建目录>/deps/src/<包名>/<stem>-<short8>/`，源码
+  解压到其中的 `src/`，`build-session` 在工作区根。不同编译器、镜像、命令或依赖输入
+  得到不同 `build_id`，不共享源码和对象文件；同一 `build_id` 的失败重试保留工作区做
+  增量恢复，opt 条目完整时根本不进入工作区。
+- 源码目录名 = 包名 / 压缩包去后缀的 stem + 短 id；provider 用具体包名（`zlib-ng-compat`）。
 - 工具跨产品共享，源码在 `<构建目录>/tools/src/<名字>/<stem>`，安装根在
   `<构建目录>/tools/`。
 - 下载缓存按源码段（`downloads/zlib-ng/`）：共用同一个源码段的包只下一份，各自解压。
@@ -2305,8 +2324,10 @@ phprt update --offline               # 用缓存下载，再解压
 
 都是纯 Rust 解码，不依赖系统的 `tar` / `xz` / `unzip`。未知后缀直接报错并列出支持列表。
 
-1. 目标目录已有内容 → 跳过，输出 `✓ 已解压`。
-2. 目标目录存在但为空 → 删掉重解。
+1. 产品、组件和工具：目标目录已有内容 → 跳过，输出 `✓ 已解压`；目标目录存在但为空 → 删掉重解。
+2. 依赖：看工作区根部的 `build-session` 和源码根是否完整，不以“源码目录非空”判断。
+   会话缺失/损坏或 `extract` 未成功、源码根缺失时清掉旧源码根重解；`rebuild = "fresh"`
+   的依赖需要构建时删除整个工作区重新准备；解压前后由解压器更新会话的 `extract` 状态。
 3. 解压先写到同级临时目录 `.<stem>.tmp-<pid>`。
 4. 压缩包顶层只有一个目录时，把它提上来作为目标目录。
 5. PECL 包是 `package.xml` + 单个源码目录，只把源码目录提上来，`package.xml` 丢弃；
@@ -2376,8 +2397,8 @@ feature、依赖转授、版本线、绑定），以及每个组件在这棵树�
 | 类型 | 工作目录 | 命令 |
 | --- | --- | --- |
 | tool | `.phprt/build/tools/src/<名字>/<补丁>`（跨产品共享） | recipe 的 configure + make，装到 `.phprt/build/tools/<名字>-<补丁>` |
-| dep | `.phprt/build/deps/src/<名字>/<补丁>`（跨产品共享） | recipe 的 configure + make；装到 `<opt>/<包名>-<8 位 build_id>`，条目完整时直接复用 |
-| provider dep | `.phprt/build/deps/src/<包名>/<补丁>` | 同上；源码缓存在 `downloads/<包名>/` |
+| dep | `.phprt/build/deps/src/<包名>/<stem>-<short8>/src`（按 `build_id` 隔离，session 在工作区根） | recipe 的 configure + make；装到 `<opt>/<包名>-<版本>-<8 位 build_id>`，条目完整时直接复用 |
+| provider dep | `.phprt/build/deps/src/<包名>/<stem>-<short8>/src` | 同上；源码缓存在 `downloads/<包名>/` |
 | product | `.phprt/build/build-<产品>@<系列>/<产品>/<补丁>` | `./configure <全部参数>` + make |
 | bundled standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<产品>-<产品版本>` | 从产品源码的 `source_path` 拷贝 → 组件 `prepare` → profile 的 steps |
 | external standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>` | profile 的 steps |
@@ -2409,7 +2430,7 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml` |
 | `CMAKE_BUILD_PARALLEL_LEVEL` | 同上的并发数，给 `cmake --build` 用 |
 
-依赖前缀指向 opt 条目的真实前缀（`<opt>/<包名>-<8 位 build_id>`）：static 变体里
+依赖前缀指向 opt 条目的真实前缀（`<opt>/<包名>-<版本>-<8 位 build_id>`）：static 变体里
 只有 `.a`，shared 变体里只有 `.so`，pkg-config 读同一目录的 `.pc`。条目的
 `build.json` 用 `{prefix}` / `{dep:名字}` 占位，不写死路径。
 
@@ -2478,25 +2499,40 @@ Registry 的 recipe 塞进签名；未选中的 feature 不进签名。签名不
 签名一致且产物齐全时跳过。签名变化时先执行 `make distclean`（忽略失败），再重新
 configure / make。源码目录在 `.phprt/build/`，删除它即可强制重新开始。
 
-依赖的构建目录按包共享：`<构建目录>/deps/src/<包名>/<压缩包 stem>`，不同产品系列共用
-同一棵树。是否需要重编只看 opt 条目：条目完整时根本不进入源码树；需要重编时先按现有
-clean 规则清理（autoconf `make distclean`、cmake 删自己的构建子目录）。因此轮流给
-不同 PHP 系列补依赖，只在两个变体都还没建过时各多编一次。
+依赖工作区按 `build_id` 隔离：`<构建目录>/deps/src/<包名>/<stem>-<short8>/`，源码根是
+其中的 `src/`，工作区根放 `build-session`。不同 `build_id` 的工作区互不共享；opt 条目
+完整时直接复用，不进入工作区、不下载、不修改会话和日志。
 
-复用判定在下载之前做一次，编译阶段用同一份结果：条目完整就显示 `已复用`。
-进入编译前会在
-opt 存储锁内再核对一次：期间被别的进程建好就直接复用；判定说完整、现在被删掉则报错，
-提示重新运行命令，不会静默改去编译（源码已经跳过了）。
+同一 `build_id` 的失败或中断重试保留工作区，不重新解压已成功解压的源码，不执行 recipe
+的 `clean`：只清理该 `build_id` 尚未提交的 opt 前缀残留，然后按会话恢复执行。显式
+configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CMake 的 `CMakeCache.txt`）
+时跳过 configure；其余 build/install 命令重新执行，由 Make / CMake / Ninja 做增量判断。
+不承诺一定不重新编译。会话缺失/损坏或源码根缺失时删除旧工作区重新准备；完整
+`build_id` 不一致时报错不覆盖。`rebuild = "fresh"` 的依赖需要构建时仍会删除旧工作区重解压。
 
-解压和编译都会写这棵共享树，所以同一构建目录同一时刻只跑一个 phprt：进程在解压前拿
-`<构建目录>/.lock`，编译结束才释放；已有进程在跑时会提示等待。工具仍是跨产品共享的
-单一源码树，见 [../design/TOOLS.md](../design/TOOLS.md)。
+依赖依赖不再以 `.phprt-sig` 作为跳过依据，也不再执行 recipe 的 `clean`；跳过和恢复由
+opt 完整性和 `build-session` 决定（产品、组件、工具仍用 `.phprt-sig` 和 clean）。
+
+并发锁按资源划分，锁文件都在 `<构建目录>/.locks/`：
+
+- `product-<产品>@<系列>.lock`：保护该产品的构建树、安装树、备份、marker 和 state；
+  不同产品可以并行，同一产品同一系列串行。
+- `dep-<包名>-<版本>-<short8>.lock`：保护该依赖的工作区、`build-session`、解压、构建
+  和 opt 条目提交；同一进程一次只持有一把 dep 锁。两个产品同时需要同一个依赖时，
+  先拿到的进程构建并提交，后到的进程等待后重新检查并直接复用；前者失败或中断则按会话
+  恢复。等待时只打印锁文件路径（`等待锁：<path>`），锁基于操作系统文件锁，进程退出、
+  崩溃或被 kill 时内核自动释放，残留锁文件不影响下一次获取。
+
+共享同一个 opt 条目的并发构建要求使用同一个 build-dir。工具仍是跨产品共享的单一
+源码树，见 [../design/TOOLS.md](../design/TOOLS.md)。
 
 ### 10.5 日志与失败
 
-- 每个节点一份日志：`.phprt/build/logs/<kind>-<name>-<version>.log`；名字和版本相同时只写一次。
+- 每个节点一份日志：`.phprt/build/logs/<kind>-<name>-<version>.log`；依赖日志额外带
+  `-<short8>`（`dep-<name>-<version>[-variant]-<short8>.log`），同一 `build_id` 的
+  重试追加写入并写分隔头（时间、依赖、`build_id`、状态），不覆盖失败日志。
 - 命令失败时打印日志末尾 40 行，退出 1，不写 state。
-- 已经完成的节点、已解压的源码和已安装的树都会保留，重跑时按签名跳过。
+- 已经完成的节点、依赖工作区、已解压的源码和已安装的树都会保留，重跑时按会话/签名恢复。
 
 ### 10.6 运行时整理
 

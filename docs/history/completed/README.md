@@ -46,3 +46,4 @@
 | [PARENT-FORBID-STATIC.md](PARENT-FORBID-STATIC.md) | 组件按 mode 声明 `parent_forbid_static`：父产品不得以 static 构建点名的 dep（nginx dynamic 模块的 pcre2）；`--static` 违反声明时报错，不改写变体；`plan` 输出 `constraints` |
 | [PARENT-CONSTRAINTS.md](PARENT-CONSTRAINTS.md) | `parent_forbid_static` 升级为 `constraints = [conflicts(...)]`：带 id / 方向（`unit=parent`）/ 不允许的链接方式 / 可选 reason；只做校验，`plan` 保留 `only` 预览；`reason` 为空时打印规则所在 recipe 与 id |
 | [LIBCURL-DEPS.md](LIBCURL-DEPS.md) | libcurl 扩到 9 个 dep feature；zlib 从探测宿主改为声明依赖；新增 libunistring / libidn2 / libpsl / libssh / krb5 / openldap；CA 不烘死宿主路径 |
+| [依赖构建目录与构建会话.md](依赖构建目录与构建会话.md) | opt 目录带版本和短 build-id；依赖工作区按 build-id 隔离并带 `build-session` 增量恢复；product / dep 锁按资源加锁，等待打印锁路径；依赖日志带 short8 并追加；删除 clean 拆到未实现方案 |

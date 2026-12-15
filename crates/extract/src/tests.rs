@@ -9,7 +9,7 @@ use flate2::write::GzEncoder;
 use phprt_source::Source;
 use phprt_ui::Mode;
 
-use super::run;
+use super::{extract_with_session, run};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -420,4 +420,74 @@ fn evil_tar() -> Vec<u8> {
     let mut out = header.to_vec();
     out.extend_from_slice(&[0u8; 1024]);
     out
+}
+
+fn write_session(path: &Path, extract: &str, status: &str) {
+    let value = serde_json::json!({
+        "build_id": "0123456789abcdef",
+        "status": status,
+        "phase": "extract",
+        "extract": extract,
+        "steps": [],
+        "log": "/tmp/dep.log",
+        "build": { "name": "pkg" }
+    });
+    fs::write(path, serde_json::to_string_pretty(&value).unwrap() + "\n").unwrap();
+}
+
+fn session_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn extract_with_session_replaces_dest_and_marks_extract_success() {
+    let dir = temp_dir("session-ok");
+    let tar = tar_bytes(&[
+        ("pkg-1.0/configure", b"#!/bin/sh\n", 0o755),
+        ("pkg-1.0/src/a.c", b"int main(void) { return 0; }\n", 0o644),
+    ]);
+    fs::write(dir.join("pkg-1.0.tar.gz"), gzip(&tar)).unwrap();
+    let session = dir.join("build-session");
+    write_session(&session, "pending", "building");
+
+    let item = source(&dir, "pkg-1.0.tar.gz", "pkg-1.0");
+    fs::create_dir_all(&item.unpack).unwrap();
+    fs::write(item.unpack.join("stale.o"), b"old").unwrap();
+
+    extract_with_session(&item, Some(&session), Mode::Plain).unwrap();
+    check_tree(&item.unpack);
+    assert!(
+        !item.unpack.join("stale.o").exists(),
+        "重新解压前应清掉旧源码根"
+    );
+    let value = session_json(&session);
+    assert_eq!(value["extract"], "success");
+    assert_eq!(value["status"], "building");
+    assert_eq!(value["build"]["name"], "pkg");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extract_with_session_marks_failed_and_removes_partial_dest() {
+    let dir = temp_dir("session-fail");
+    fs::write(dir.join("pkg-1.0.tar.gz"), b"not gzip").unwrap();
+    let session = dir.join("build-session");
+    write_session(&session, "pending", "building");
+
+    let item = source(&dir, "pkg-1.0.tar.gz", "pkg-1.0");
+    fs::create_dir_all(&item.unpack).unwrap();
+    fs::write(item.unpack.join("stale.o"), b"old").unwrap();
+
+    let err = extract_with_session(&item, Some(&session), Mode::Plain)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("解压"), "{err}");
+    assert!(!item.unpack.exists(), "失败后不应留下半份源码");
+    let value = session_json(&session);
+    assert_eq!(value["extract"], "failed");
+    assert_eq!(value["status"], "failed");
+    assert_eq!(value["build"]["name"], "pkg");
+
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -146,7 +146,7 @@ fn greatsql_default_sources_build_managed_deps() {
     );
     assert_eq!(
         product_configure(&plan, "-DWITH_SS"),
-        "-DWITH_SSL=.phprt/opt/openssl-<build_id>"
+        "-DWITH_SSL=.phprt/opt/openssl-3.5.10-<build_id>"
     );
     let _ = fs::remove_dir_all(&root);
 }

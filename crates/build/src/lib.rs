@@ -44,6 +44,8 @@ pub struct Step {
     /// 工作目录不存在时，从这个源码目录拷到 cwd。
     pub copy_from: Option<PathBuf>,
     pub commands: Vec<Cmd>,
+    /// 命令标签；为空时按命令内容推算。依赖用它记录实际步骤。
+    pub labels: Vec<String>,
     /// 签名变化时先执行的清理命令；空表示不清理。
     pub clean: Vec<Cmd>,
     pub env: BTreeMap<String, String>,
@@ -56,8 +58,47 @@ pub struct Step {
     pub reuse: Option<String>,
 }
 
-/// 步骤成功后的回调；依赖用它写 `build.json`。
-pub type OnDone<'a> = &'a dyn Fn(&Step) -> Result<()>;
+/// 上层在步骤执行前决定的动作。
+pub enum Action {
+    /// 从第 `start` 条命令开始执行。
+    Run { start: usize },
+    /// 直接显示复用状态，不执行命令。
+    Reuse(String),
+}
+
+/// 步骤执行钩子：依赖用它加锁、恢复会话、记录命令状态和写 `build.json`。
+pub trait Handler {
+    fn prepare(&self, _step: &Step) -> Result<Action> {
+        Ok(Action::Run { start: 0 })
+    }
+
+    fn command_start(&self, _step: &Step, _index: usize, _label: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn command_done(&self, _step: &Step, _index: usize, _label: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn command_failed(&self, _step: &Step, _index: usize, _label: &str) -> Result<()> {
+        Ok(())
+    }
+
+    /// 依赖日志每次执行前的分隔头；None 时按普通步骤处理。
+    fn log_header(&self, _step: &Step) -> Option<String> {
+        None
+    }
+
+    /// 步骤成功或复用后的回调；`reused` 为 true 表示没有执行命令。
+    fn complete(&self, _step: &Step, _reused: bool) -> Result<()> {
+        Ok(())
+    }
+
+    /// 步骤失败后的回调（含准备阶段失败）。
+    fn fail(&self, _step: &Step) -> Result<()> {
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -76,10 +117,11 @@ pub fn run(steps: &[Step], opts: &Options) -> Result<Summary> {
     run_with(steps, opts, None)
 }
 
-/// 同 [`run`]，每个步骤成功后调用 `on_done`。
+/// 同 [`run`]，每个步骤通过 [`Handler`] 准备和记录状态。
 ///
-/// 依赖完成即写自己的 `build.json`，产品阶段失败时已完成的依赖仍可复用。
-pub fn run_with(steps: &[Step], opts: &Options, on_done: Option<OnDone<'_>>) -> Result<Summary> {
+/// 依赖在 `prepare` 里加锁并检查会话，完成即写自己的 `build.json`；
+/// 产品阶段失败时已完成的依赖仍可复用。
+pub fn run_with(steps: &[Step], opts: &Options, handler: Option<&dyn Handler>) -> Result<Summary> {
     if steps.is_empty() {
         return Ok(Summary::default());
     }
@@ -93,28 +135,57 @@ pub fn run_with(steps: &[Step], opts: &Options, on_done: Option<OnDone<'_>>) -> 
         if let Some(label) = &step.reuse {
             ui.finish(index, "✓", label);
             summary.reused += 1;
-            if let Some(callback) = on_done {
-                callback(step).with_context(|| format!("{} 复用后写 build.json 失败", step.tag))?;
+            if let Some(handler) = handler {
+                handler
+                    .complete(step, true)
+                    .with_context(|| format!("{} 复用后处理失败", step.tag))?;
             }
             continue;
         }
-        match run_one(step, index, &ui) {
-            Ok(built) => {
-                if built {
-                    summary.built += 1;
-                } else {
-                    summary.skipped += 1;
-                }
-                if let Some(callback) = on_done {
-                    callback(step)
-                        .with_context(|| format!("{} 完成后写 build.json 失败", step.tag))?;
-                }
-            }
-            Err(err) => {
+        let action = match handler.map(|handler| handler.prepare(step)) {
+            None => Action::Run { start: 0 },
+            Some(Ok(action)) => action,
+            Some(Err(err)) => {
                 ui.finish(index, "✗", "失败");
                 ui.clear();
+                if let Some(handler) = handler {
+                    let _ = handler.fail(step);
+                }
                 return Err(err);
             }
+        };
+        match action {
+            Action::Reuse(label) => {
+                ui.finish(index, "✓", &label);
+                summary.reused += 1;
+                if let Some(handler) = handler {
+                    handler
+                        .complete(step, true)
+                        .with_context(|| format!("{} 复用后处理失败", step.tag))?;
+                }
+            }
+            Action::Run { start } => match run_one(step, index, &ui, start, handler) {
+                Ok(built) => {
+                    if built {
+                        summary.built += 1;
+                    } else {
+                        summary.skipped += 1;
+                    }
+                    if let Some(handler) = handler {
+                        handler
+                            .complete(step, false)
+                            .with_context(|| format!("{} 完成后处理失败", step.tag))?;
+                    }
+                }
+                Err(err) => {
+                    ui.finish(index, "✗", "失败");
+                    ui.clear();
+                    if let Some(handler) = handler {
+                        let _ = handler.fail(step);
+                    }
+                    return Err(err);
+                }
+            },
         }
     }
 
@@ -126,20 +197,33 @@ pub fn run_with(steps: &[Step], opts: &Options, on_done: Option<OnDone<'_>>) -> 
     Ok(summary)
 }
 
-fn run_one(step: &Step, index: usize, ui: &Tracker) -> Result<bool> {
+fn run_one(
+    step: &Step,
+    index: usize,
+    ui: &Tracker,
+    start: usize,
+    handler: Option<&dyn Handler>,
+) -> Result<bool> {
+    let is_dep = step.dep.is_some();
     let sig_path = step.cwd.join(".phprt-sig");
     let sig = sig_hash(&step.sig);
-    let sig_ok = fs::read_to_string(&sig_path)
-        .map(|old| old.trim() == sig.as_str())
-        .unwrap_or(false);
-    let all_artifacts = !step.artifacts.is_empty() && step.artifacts.iter().all(|p| glob_exists(p));
-
-    if sig_ok && all_artifacts {
-        ui.finish(index, "✓", "已构建");
-        return Ok(false);
+    let mut sig_ok = false;
+    if !is_dep {
+        sig_ok = fs::read_to_string(&sig_path)
+            .map(|old| old.trim() == sig.as_str())
+            .unwrap_or(false);
+        let all_artifacts =
+            !step.artifacts.is_empty() && step.artifacts.iter().all(|p| glob_exists(p));
+        if sig_ok && all_artifacts {
+            ui.finish(index, "✓", "已构建");
+            return Ok(false);
+        }
     }
 
     if !step.cwd.is_dir() {
+        if is_dep {
+            bail!("{} 的源码目录不存在: {}", step.tag, step.cwd.display());
+        }
         match &step.copy_from {
             Some(source) if source.is_dir() => {
                 ui.start(index, "拷贝", Some("源码"));
@@ -155,19 +239,36 @@ fn run_one(step: &Step, index: usize, ui: &Tracker) -> Result<bool> {
     if let Some(parent) = step.log.parent() {
         fs::create_dir_all(parent).with_context(|| format!("建不了 {}", parent.display()))?;
     }
-    let log =
-        File::create(&step.log).with_context(|| format!("写不了日志 {}", step.log.display()))?;
+    let log = if is_dep {
+        File::options()
+            .create(true)
+            .append(true)
+            .open(&step.log)
+            .with_context(|| format!("写不了日志 {}", step.log.display()))?
+    } else {
+        File::create(&step.log).with_context(|| format!("写不了日志 {}", step.log.display()))?
+    };
     let mut log = BufWriter::new(log);
+    if is_dep && let Some(header) = handler.and_then(|handler| handler.log_header(step)) {
+        writeln!(log, "{header}")?;
+    }
     writeln!(log, "==> {}", step.tag)?;
 
-    if !sig_ok && !step.clean.is_empty() {
+    if !is_dep && !sig_ok && !step.clean.is_empty() {
         ui.start(index, "清理", Some("参数变化"));
         let _ = run_clean(step, &mut log);
     }
 
-    for cmd in &step.commands {
-        let label = command_label(cmd);
-        ui.start(index, label, None);
+    for (command_index, cmd) in step.commands.iter().enumerate().skip(start) {
+        let label = step
+            .labels
+            .get(command_index)
+            .cloned()
+            .unwrap_or_else(|| command_label(cmd).to_owned());
+        ui.start(index, &label, None);
+        if let Some(handler) = handler {
+            handler.command_start(step, command_index, &label)?;
+        }
         writeln!(log, "$ {}", cmd.display())?;
         log.flush()?;
         let status = match cmd {
@@ -193,6 +294,9 @@ fn run_one(step: &Step, index: usize, ui: &Tracker) -> Result<bool> {
             status.with_context(|| format!("跑不起来 {}（{}）", cmd.display(), step.tag))?;
         if !status.success() {
             log.flush()?;
+            if let Some(handler) = handler {
+                handler.command_failed(step, command_index, &label)?;
+            }
             let tail = tail_of(&step.log, 40).unwrap_or_default();
             bail!(
                 "{} 的 {} 失败（退出码 {}）\n日志: {}\n{}",
@@ -202,6 +306,9 @@ fn run_one(step: &Step, index: usize, ui: &Tracker) -> Result<bool> {
                 step.log.display(),
                 tail
             );
+        }
+        if let Some(handler) = handler {
+            handler.command_done(step, command_index, &label)?;
         }
     }
 
@@ -219,8 +326,10 @@ fn run_one(step: &Step, index: usize, ui: &Tracker) -> Result<bool> {
         );
     }
 
-    fs::write(&sig_path, format!("{sig}\n"))
-        .with_context(|| format!("写不了签名 {}", sig_path.display()))?;
+    if !is_dep {
+        fs::write(&sig_path, format!("{sig}\n"))
+            .with_context(|| format!("写不了签名 {}", sig_path.display()))?;
+    }
     ui.finish(index, "✓", "完成");
     Ok(true)
 }
@@ -427,6 +536,7 @@ mod tests {
             cwd: cwd.clone(),
             copy_from: Some(source),
             commands: Vec::new(),
+            labels: Vec::new(),
             clean: Vec::new(),
             env: BTreeMap::new(),
             artifacts: Vec::new(),
@@ -435,7 +545,7 @@ mod tests {
             reuse: None,
         };
         let ui = Tracker::new(vec!["demo".into()], Mode::Plain);
-        assert!(run_one(&step, 0, &ui).unwrap());
+        assert!(run_one(&step, 0, &ui, 0, None).unwrap());
 
         assert!(cwd.join("config0.m4").is_file());
         assert!(!cwd.join("config.m4").exists());
@@ -459,6 +569,7 @@ mod tests {
             copy_from: None,
             // 真执行会失败：复用步骤不能跑命令。
             commands: vec![Cmd::Shell("exit 1".into())],
+            labels: Vec::new(),
             clean: Vec::new(),
             env: BTreeMap::new(),
             // 产物不存在：复用步骤不查产物。
@@ -486,6 +597,7 @@ mod tests {
             cwd,
             copy_from: None,
             commands: vec![Cmd::Shell(command.to_owned())],
+            labels: Vec::new(),
             clean: Vec::new(),
             env: BTreeMap::new(),
             artifacts: Vec::new(),
@@ -496,37 +608,57 @@ mod tests {
     }
 
     #[test]
-    fn on_done_runs_after_each_successful_step() {
+    fn complete_runs_after_each_successful_step() {
         use std::cell::RefCell;
+
+        struct Callback<'a>(&'a RefCell<Vec<String>>);
+        impl Handler for Callback<'_> {
+            fn complete(&self, step: &Step, reused: bool) -> Result<()> {
+                assert!(!reused);
+                self.0.borrow_mut().push(step.tag.clone());
+                Ok(())
+            }
+        }
+        struct Failing {
+            seen: RefCell<Vec<String>>,
+            failed: RefCell<Vec<String>>,
+        }
+        impl Handler for Failing {
+            fn complete(&self, step: &Step, _reused: bool) -> Result<()> {
+                self.seen.borrow_mut().push(step.tag.clone());
+                Ok(())
+            }
+            fn fail(&self, step: &Step) -> Result<()> {
+                self.failed.borrow_mut().push(step.tag.clone());
+                Ok(())
+            }
+        }
 
         let root = std::env::temp_dir().join(format!("phprt-build-done-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
 
         let seen = RefCell::new(Vec::new());
-        let callback = |step: &Step| -> Result<()> {
-            seen.borrow_mut().push(step.tag.clone());
-            Ok(())
-        };
+        let handler = Callback(&seen);
         let steps = vec![
             callback_step(&root, "one", "true"),
             callback_step(&root, "two", "true"),
         ];
-        let summary = run_with(&steps, &Options { ui: Mode::Plain }, Some(&callback)).unwrap();
+        let summary = run_with(&steps, &Options { ui: Mode::Plain }, Some(&handler)).unwrap();
         assert_eq!(summary.built, 2);
         assert_eq!(*seen.borrow(), ["one", "two"]);
 
-        let seen = RefCell::new(Vec::new());
-        let callback = |step: &Step| -> Result<()> {
-            seen.borrow_mut().push(step.tag.clone());
-            Ok(())
+        let handler = Failing {
+            seen: RefCell::new(Vec::new()),
+            failed: RefCell::new(Vec::new()),
         };
         let steps = vec![
             callback_step(&root, "ok", "true"),
             callback_step(&root, "bad", "exit 3"),
         ];
-        assert!(run_with(&steps, &Options { ui: Mode::Plain }, Some(&callback)).is_err());
-        assert_eq!(*seen.borrow(), ["ok"], "失败步骤不能写 build.json");
+        assert!(run_with(&steps, &Options { ui: Mode::Plain }, Some(&handler)).is_err());
+        assert_eq!(*handler.seen.borrow(), ["ok"], "失败步骤不能写 build.json");
+        assert_eq!(*handler.failed.borrow(), ["bad"]);
 
         let _ = fs::remove_dir_all(&root);
     }
