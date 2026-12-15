@@ -34,7 +34,6 @@ def target(ctx):
                 # 一起装进前缀，LZ4_INCLUDE_DIR 就能覆盖到。
                 "install -m 644 lib/xxhash.h {prefix}/include/xxhash.h",
             ],
-            clean = ["rm -rf {build}/lz4-build"],
             shared = {
                 "on": ["-DBUILD_SHARED_LIBS=ON"],
                 "off": ["-DBUILD_SHARED_LIBS=OFF"],

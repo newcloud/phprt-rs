@@ -46,12 +46,10 @@ pub struct Step {
     pub commands: Vec<Cmd>,
     /// 命令标签；为空时按命令内容推算。依赖用它记录实际步骤。
     pub labels: Vec<String>,
-    /// 签名变化时先执行的清理命令；空表示不清理。
-    pub clean: Vec<Cmd>,
     pub env: BTreeMap<String, String>,
     /// 相对安装前缀的产物模式，允许一个 `*` 组件（如 `lib/php/extensions/*/curl.so`）。
     pub artifacts: Vec<PathBuf>,
-    /// 构建签名内容；变化时先执行 clean。
+    /// 构建签名内容；变化时上层重新准备工作目录。
     pub sig: String,
     pub log: PathBuf,
     /// 复用标记：Some 时不执行命令、不查签名和产物，只显示这段文字。
@@ -207,9 +205,8 @@ fn run_one(
     let is_dep = step.dep.is_some();
     let sig_path = step.cwd.join(".phprt-sig");
     let sig = sig_hash(&step.sig);
-    let mut sig_ok = false;
     if !is_dep {
-        sig_ok = fs::read_to_string(&sig_path)
+        let sig_ok = fs::read_to_string(&sig_path)
             .map(|old| old.trim() == sig.as_str())
             .unwrap_or(false);
         let all_artifacts =
@@ -253,11 +250,6 @@ fn run_one(
         writeln!(log, "{header}")?;
     }
     writeln!(log, "==> {}", step.tag)?;
-
-    if !is_dep && !sig_ok && !step.clean.is_empty() {
-        ui.start(index, "清理", Some("参数变化"));
-        let _ = run_clean(step, &mut log);
-    }
 
     for (command_index, cmd) in step.commands.iter().enumerate().skip(start) {
         let label = step
@@ -332,35 +324,6 @@ fn run_one(
     }
     ui.finish(index, "✓", "完成");
     Ok(true)
-}
-
-/// 执行 Flow 声明的清理命令；失败只记录，保持尽力清理语义。
-fn run_clean(step: &Step, log: &mut BufWriter<File>) -> Result<()> {
-    for cmd in &step.clean {
-        let _ = writeln!(log, "$ {}", cmd.display());
-        let _ = log.flush();
-        let status = match cmd {
-            Cmd::Program { program, args } => Command::new(program)
-                .args(args)
-                .current_dir(&step.cwd)
-                .envs(&step.env)
-                .stdin(Stdio::null())
-                .stdout(Stdio::from(log.get_ref().try_clone()?))
-                .stderr(Stdio::from(log.get_ref().try_clone()?))
-                .status(),
-            Cmd::Shell(line) => Command::new("sh")
-                .arg("-c")
-                .arg(line)
-                .current_dir(&step.cwd)
-                .envs(&step.env)
-                .stdin(Stdio::null())
-                .stdout(Stdio::from(log.get_ref().try_clone()?))
-                .stderr(Stdio::from(log.get_ref().try_clone()?))
-                .status(),
-        };
-        let _ = status;
-    }
-    Ok(())
 }
 
 fn command_label(cmd: &Cmd) -> &'static str {
@@ -537,7 +500,6 @@ mod tests {
             copy_from: Some(source),
             commands: Vec::new(),
             labels: Vec::new(),
-            clean: Vec::new(),
             env: BTreeMap::new(),
             artifacts: Vec::new(),
             sig: "demo".into(),
@@ -570,7 +532,6 @@ mod tests {
             // 真执行会失败：复用步骤不能跑命令。
             commands: vec![Cmd::Shell("exit 1".into())],
             labels: Vec::new(),
-            clean: Vec::new(),
             env: BTreeMap::new(),
             // 产物不存在：复用步骤不查产物。
             artifacts: vec![root.join("missing/libdemo.a")],
@@ -598,7 +559,6 @@ mod tests {
             copy_from: None,
             commands: vec![Cmd::Shell(command.to_owned())],
             labels: Vec::new(),
-            clean: Vec::new(),
             env: BTreeMap::new(),
             artifacts: Vec::new(),
             sig: format!("sig-{tag}"),

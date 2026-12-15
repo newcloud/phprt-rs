@@ -464,7 +464,7 @@ Dep / Tool（非预编译）/ Product 用 `build` 声明构建方式。三个构
 build = autoconf(script="./configure", configure=["--prefix={prefix}"], make=["make", "make install"])
 build = cmake(configure=["-DBUILD_SHARED_LIBS=ON"], build_dir="{build}/cmake-build")
 build = cmake(configure=[...], build_dir="{build}/libzip-build-{variant}")
-build = script(configure=[...], make=[...], clean=[...])
+build = script(configure=[...], make=[...])
 ```
 
 ### shared / static 声明
@@ -513,25 +513,24 @@ build = autoconf(
 - 安装后清掉不属于本变体的库文件：上游不管开关同时装 `.a` / `.so` 时（如 bzip2），
   只留下本变体那一份，保证 `-lfoo` 选择唯一。
 
-| Flow | 生成 | clean |
-| --- | --- | --- |
-| `autoconf` | `script + configure + feature/组件参数`，再按顺序执行 `make` | `make distclean` |
-| `cmake` | `cmake -S {build} -B <build_dir> -DCMAKE_INSTALL_PREFIX={prefix} + configure + 额外参数`，然后 `cmake --build` / `cmake --install` | `rm -rf <build_dir>` |
-| `script` | 声明的 configure 程序及参数、make 命令 | 声明的 `clean`，空列表表示不清理 |
+| Flow | 生成 |
+| --- | --- |
+| `autoconf` | `script + configure + feature/组件参数`，再按顺序执行 `make` |
+| `cmake` | `cmake -S {build} -B <build_dir> -DCMAKE_INSTALL_PREFIX={prefix} + configure + 额外参数`，然后 `cmake --build` / `cmake --install` |
+| `script` | 声明的 configure 程序及参数、make 命令 |
 
 - `autoconf.script` 默认 `./configure`；`configure` 不含程序名。
 - `cmake.build_dir` 默认 `{build}/cmake-build`，必须位于 `{build}` 下，不能是源码目录本身；
-  同时用于 configure、build、install 和清理。`{variant}` 会展开成 `shared` / `static`，
+  同时用于 configure、build、install。`{variant}` 会展开成 `shared` / `static`，
   每个变体各用独立目录。使用 cmake flow 时 `tools` 必须声明 `"cmake"`。
-- `script.clean` 必须显式声明，不清理就写 `clean = []`；clean 无法可靠还原工作区时
-  （例如 Makefile 不跟踪编译参数），用 dep 的 `rebuild = "fresh"`（见 §4）。
-- 依赖节点当前不再依赖或执行 recipe 的 `clean`：依赖按 `build_id` 隔离工作区，失败
-  重试保留工作区并由 `build-session` 恢复。`clean` 仍用于产品、组件和工具的签名变化
-  清理，字段本身待后续单独移除。
+- Flow 和 recipe 不再声明或执行 `clean`。非 dep 节点（产品、组件、工具）签名变化时，
+  上层删除该节点的源码/构建工作目录并重新准备源码：有源码包的从下载缓存重新解压，
+  bundled 组件从产品源码重新拷贝，无源码包的建空工作目录；然后执行命令并写新的
+  `.phprt-sig`。依赖按 `build_id` 隔离工作区、由 `build-session` 恢复，不依赖签名清理。
 - Component 不允许声明 `build`；它的构建方式仍由产品 profile 的 `modes[].steps` 声明。
 - 预编译 Tool 不写 `build`；宿主专用工具（catalog 没有同名条目，如 perl）也不需要。
 
-Executor 只执行 Flow 生成的命令和清理命令，不再按 `Makefile` / `CMakeCache.txt` 猜清理方式。
+Executor 只执行 Flow 生成的命令，不再按 `Makefile` / `CMakeCache.txt` 猜清理方式。
 
 ## 4. dep
 
@@ -1037,7 +1036,7 @@ TARGETS = {
 1. `name` 非空；dep 的 version/url；product 的 series/version/url。
 1.1 Dep / 非预编译 Tool / Product 必须有 `build`；Component 不允许 `build`；预编译 Tool
    不写 `build`。`autoconf.script` 非空；`cmake.build_dir` 非空且位于 `{build}` 下，
-   同时 `tools` 必须声明 `"cmake"`；`script.clean` 在 Starlark 构造函数里必须显式传入。
+   同时 `tools` 必须声明 `"cmake"`；`script` 不再接受 `clean` 字段。
    Dep / Tool / Product 不能再写旧的 `configure` / `make` 字段。只有 dep 能声明
    `shared` / `static`；每个声明的形态 `artifacts` 非空，`on` / `off` 里没有空参数。
 2. dep 不出现产品 / 组件字段。

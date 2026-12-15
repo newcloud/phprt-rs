@@ -23,10 +23,6 @@ def target(ctx):
                 "ln -sf libbz2.so.1.0.8 {prefix}/lib/libbz2.so.1.0",
                 "ln -sf libbz2.so.1.0.8 {prefix}/lib/libbz2.so",
             ],
-            clean = [
-                "make clean",
-                "rm -f libbz2.so.1.0.8 libbz2.so.1.0 bzip2-shared",
-            ],
             shared = {
                 "on": [],
                 "artifacts": ["lib/libbz2.so.1.0.8"],

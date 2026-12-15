@@ -47,3 +47,4 @@
 | [PARENT-CONSTRAINTS.md](PARENT-CONSTRAINTS.md) | `parent_forbid_static` 升级为 `constraints = [conflicts(...)]`：带 id / 方向（`unit=parent`）/ 不允许的链接方式 / 可选 reason；只做校验，`plan` 保留 `only` 预览；`reason` 为空时打印规则所在 recipe 与 id |
 | [LIBCURL-DEPS.md](LIBCURL-DEPS.md) | libcurl 扩到 9 个 dep feature；zlib 从探测宿主改为声明依赖；新增 libunistring / libidn2 / libpsl / libssh / krb5 / openldap；CA 不烘死宿主路径 |
 | [依赖构建目录与构建会话.md](依赖构建目录与构建会话.md) | opt 目录带版本和短 build-id；依赖工作区按 build-id 隔离并带 `build-session` 增量恢复；product / dep 锁按资源加锁，等待打印锁路径；依赖日志带 short8 并追加；删除 clean 拆到未实现方案 |
+| [删除构建清理命令.md](删除构建清理命令.md) | 删除 recipes / Flow / 执行器的 `clean` 字段和清理命令；非 dep 节点签名变化时删除旧源码/构建工作目录并重新准备源码，依赖继续按 `build_id` 工作区和 `build-session` 恢复 |

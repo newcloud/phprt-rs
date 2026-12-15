@@ -65,7 +65,6 @@ TARGET = product(
     needs = ["watcher", "brotli"],
     build = script(
         make = MAKE,
-        clean = [],
     ),
     artifacts = ["bin/frankenphp"],
     domain = DOMAIN,

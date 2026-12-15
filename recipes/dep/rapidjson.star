@@ -18,7 +18,6 @@ def target(ctx):
                 "cp -r include/rapidjson {prefix}/include/",
                 "install -m 644 license.txt {prefix}/LICENSE.rapidjson",
             ],
-            clean = [],
         ),
         desc = "RapidJSON 头文件库，供 MySQL 的 JSON schema 使用",
     )

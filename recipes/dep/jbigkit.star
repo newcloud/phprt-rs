@@ -24,7 +24,6 @@ def target(ctx):
                 "install -m0644 libjbig/libjbig.a {prefix}/lib/libjbig.a",
                 "install -m0644 libjbig/jbig.h libjbig/jbig_ar.h {prefix}/include/",
             ],
-            clean = ["make -C libjbig clean"],
             static = {
                 "on": [],
                 "artifacts": ["lib/libjbig.a"],

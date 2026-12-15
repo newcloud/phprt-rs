@@ -1,7 +1,7 @@
-//! Build Flow：把 recipe 声明的构建方式解释成 configure / 构建 / 清理命令。
+//! Build Flow：把 recipe 声明的构建方式解释成 configure / 构建命令。
 //!
 //! Kind 只决定节点角色；Flow 只决定源码怎么构建。Executor 只执行这里生成的
-//! 命令，不再按 `Makefile` / `CMakeCache.txt` 猜清理方式。
+//! 命令，不按 `Makefile` / `CMakeCache.txt` 猜清理方式。
 
 use anyhow::Result;
 use phprt_build::Cmd;
@@ -89,9 +89,6 @@ pub struct ScriptFlow {
     /// 按声明顺序执行的构建命令。
     #[serde(default)]
     pub make: Vec<String>,
-    /// 清理命令；空列表表示不清理。
-    #[serde(default)]
-    pub clean: Vec<String>,
     /// shared 库形态声明；没写表示不支持按 shared 选择。
     #[serde(default)]
     pub shared: Option<BuildType>,
@@ -199,15 +196,13 @@ impl BuildFlow {
     }
 }
 
-/// Flow 解释后的结果：Executor 只需要这组有序命令和清理命令。
+/// Flow 解释后的结果：Executor 只需要这组有序命令。
 #[derive(Debug, Clone, Default)]
 pub struct FlowPlan {
     /// configure 命令；None 表示没有 configure 阶段。
     pub configure: Option<Cmd>,
     /// configure 之后的构建 / 安装命令。
     pub commands: Vec<Cmd>,
-    /// 签名变化时执行的清理命令；空表示不清理。
-    pub clean: Vec<Cmd>,
 }
 
 impl FlowPlan {
@@ -238,7 +233,7 @@ impl FlowPlan {
     }
 }
 
-/// 唯一的解释入口：把 Flow 和额外参数变成 configure / 构建 / 清理命令。
+/// 唯一的解释入口：把 Flow 和额外参数变成 configure / 构建命令。
 ///
 /// `configure_args` 是调用方已经展开好的额外参数（如 dep 的 feature 参数、
 /// 产品的组件参数）；Flow 自己声明的参数在这里展开。
@@ -262,7 +257,6 @@ pub fn explain(
                     args,
                 }),
                 commands,
-                clean: vec![Cmd::Shell("make distclean".to_owned())],
             })
         }
         BuildFlow::Cmake(flow) => {
@@ -288,10 +282,6 @@ pub fn explain(
                         render::shell_quote(&build_dir)
                     )),
                 ],
-                clean: vec![Cmd::Shell(format!(
-                    "rm -rf {}",
-                    render::shell_quote(&build_dir)
-                ))],
             })
         }
         BuildFlow::Script(flow) => {
@@ -307,14 +297,9 @@ pub fn explain(
             for line in &flow.make {
                 commands.push(Cmd::Shell(render::expand(line, ctx, reg)?));
             }
-            let mut clean = Vec::with_capacity(flow.clean.len());
-            for line in &flow.clean {
-                clean.push(Cmd::Shell(render::expand(line, ctx, reg)?));
-            }
             Ok(FlowPlan {
                 configure,
                 commands,
-                clean,
             })
         }
     }
@@ -409,13 +394,21 @@ mod tests {
         let mut flow = BuildFlow::Script(ScriptFlow {
             configure: vec![],
             make: vec![],
-            clean: vec![],
             shared: None,
             static_: None,
         });
         let err = flow.apply_build_type("static").unwrap_err().to_string();
         assert!(err.contains("没有声明 static"), "{err}");
     }
+    #[test]
+    fn script_flow_rejects_clean_field() {
+        let json = r#"{"flow":"script","make":["make"],"clean":["make clean"]}"#;
+        assert!(
+            serde_json::from_str::<BuildFlow>(json).is_err(),
+            "script flow 不再接受 clean"
+        );
+    }
+
     #[test]
     fn cmake_variant_placeholder_splits_build_dirs() {
         let flow = BuildFlow::Cmake(CmakeFlow {

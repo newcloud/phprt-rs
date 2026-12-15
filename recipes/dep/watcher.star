@@ -23,7 +23,6 @@ def target(ctx):
             "install -D -m0644 include/wtr/watcher.hpp {prefix}/include/wtr/watcher.hpp",
             "install -D -m0644 watcher-c/include/wtr/watcher-c.h {prefix}/include/wtr/watcher-c.h",
             ],
-            clean = [],
             # 只编译共享库；上游 C 接口没有静态库产物。
             shared = {
                 "on": [],

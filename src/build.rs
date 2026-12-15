@@ -18,6 +18,7 @@ use crate::marker;
 use crate::recipe::{Kind, Registry, Selection, Strategy, Target};
 use crate::render::{self, Ctx};
 use crate::session;
+use crate::sources;
 use crate::variant::{self, DepKey, DepVariant, Requests, Variant};
 
 pub struct Options<'a> {
@@ -115,7 +116,6 @@ struct PlannedTool {
     artifacts: Vec<String>,
     work: PathBuf,
     commands: Vec<Cmd>,
-    clean: Vec<Cmd>,
     env: BTreeMap<String, String>,
 }
 
@@ -473,7 +473,6 @@ pub fn run(
                 copy_from: None,
                 commands: planned.commands.clone(),
                 labels: Vec::new(),
-                clean: planned.clean.clone(),
                 env,
                 artifacts,
                 sig: planned.sig.clone(),
@@ -508,7 +507,6 @@ pub fn run(
                 copy_from: None,
                 commands: planned.commands.clone(),
                 labels: planned.labels.clone(),
-                clean: Vec::new(),
                 env,
                 artifacts: artifacts_abs,
                 sig: String::new(),
@@ -673,7 +671,7 @@ pub fn run(
             append_env(&mut env, "LDFLAGS", &rpath_flags);
         }
 
-        let (mut commands, clean, artifacts) = match target.kind {
+        let (mut commands, artifacts) = match target.kind {
             Kind::Product => {
                 let extra = render::product_configure_extra(reg, target, sel, &node_ctx)?;
                 let flow = target
@@ -690,7 +688,7 @@ pub fn run(
                     append_cmake_linker_flags(&mut plan, &rpath_flags)?;
                 }
                 plan.dedupe_configure_args();
-                let (flowed, clean) = flow_commands(plan);
+                let flowed = flow_commands(plan);
                 let mut commands = folded_prepare_commands(
                     reg,
                     target,
@@ -725,7 +723,7 @@ pub fn run(
                 }
                 let mut seen = std::collections::BTreeSet::new();
                 artifacts.retain(|item| seen.insert(item.clone()));
-                (commands, clean, artifacts)
+                (commands, artifacts)
             }
             Kind::Component => {
                 let mode_name = mode.clone().unwrap_or_default();
@@ -738,7 +736,7 @@ pub fn run(
                     artifacts_expanded(&target.artifacts, target)
                 };
                 component_artifacts.insert(target.name.clone(), artifacts.clone());
-                (commands, Vec::new(), artifacts)
+                (commands, artifacts)
             }
             _ => unreachable!("dep 和 tool 在前面已经处理并 continue"),
         };
@@ -825,7 +823,6 @@ pub fn run(
             copy_from,
             commands,
             labels: Vec::new(),
-            clean,
             env,
             artifacts,
             sig,
@@ -833,6 +830,13 @@ pub fn run(
             reuse: None,
         });
     }
+
+    // 非 dep 节点签名变化时删掉旧工作目录并重新准备源码，不再执行 recipe 清理命令。
+    let cache = layout::downloads_dir(&root);
+    let sources = sources::collect(product, order, &root, &cache, Some(plan))?;
+    reset_stale_workdirs(&steps, &sources, |source| {
+        phprt_extract::extract_with_session(source, None, opts.ui)
+    })?;
 
     // pkg-config 包装脚本必须在执行前写好；是否加 --static 由每个步骤的环境变量决定。
     if let Some(dir) = &pkgconfig_dir {
@@ -996,12 +1000,12 @@ pub fn plan(
                     opts.tools.tools_of(&target.id()),
                     opts.gocache,
                 )?);
-                let (commands, clean) = match &target.build {
+                let commands = match &target.build {
                     Some(flow) => {
                         let plan = crate::flow::explain(flow, &[], &node_ctx, reg)?;
                         flow_commands(plan)
                     }
-                    None => (Vec::new(), Vec::new()),
+                    None => Vec::new(),
                 };
                 let artifacts = artifacts_expanded(&target.artifacts, target);
                 let facts = compiler
@@ -1024,7 +1028,6 @@ pub fn plan(
                         artifacts,
                         work,
                         commands,
-                        clean,
                         env,
                     },
                 );
@@ -1138,7 +1141,7 @@ fn plan_dep_variant(
         crate::linker::append_env(&mut env, usage)?;
     }
 
-    let (provisional_commands, _, _) =
+    let (provisional_commands, _) =
         dep_build_commands(reg, target, features, &node_ctx, linker_usage.as_ref())?;
     let artifacts = artifacts_expanded(&target.dep_artifacts(), target);
     let provisional_artifacts: Vec<PathBuf> =
@@ -1191,7 +1194,7 @@ fn plan_dep_variant(
             &ctx_deps(dep_builds, requests, Some(preferred)),
             &paths.opt,
         );
-        let (commands, labels, _) =
+        let (commands, labels) =
             dep_build_commands(reg, target, features, &real_ctx, linker_usage.as_ref())?;
         (commands, labels)
     };
@@ -1480,14 +1483,68 @@ fn component_commands(
     Ok(commands)
 }
 
-/// 把 FlowPlan 拆成 Executor 的命令列表和清理命令。
-fn flow_commands(plan: crate::flow::FlowPlan) -> (Vec<Cmd>, Vec<Cmd>) {
+/// 把 FlowPlan 拆成 Executor 的命令列表。
+fn flow_commands(plan: crate::flow::FlowPlan) -> Vec<Cmd> {
     let mut commands = Vec::new();
     if let Some(configure) = plan.configure {
         commands.push(configure);
     }
     commands.extend(plan.commands);
-    (commands, plan.clean)
+    commands
+}
+
+/// 非 dep 节点签名变化时，删除旧源码/构建工作目录并重新准备：
+/// 有源码包的重新解压，bundled 组件让 Executor 从产品源码重新拷贝，无源码包的建空目录。
+fn reset_stale_workdirs(
+    steps: &[Step],
+    sources: &[Source],
+    mut extract: impl FnMut(&Source) -> Result<()>,
+) -> Result<()> {
+    let dep_label = layout::label(Kind::Dep);
+    let by_unpack: BTreeMap<&Path, &Source> = sources
+        .iter()
+        .filter(|source| source.label != dep_label)
+        .map(|source| (source.unpack.as_path(), source))
+        .collect();
+    for step in steps
+        .iter()
+        .filter(|step| step.dep.is_none() && step.reuse.is_none())
+    {
+        let sig_path = step.cwd.join(".phprt-sig");
+        let old = match fs::read_to_string(&sig_path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(err).with_context(|| format!("读不到 {}", sig_path.display()));
+            }
+        };
+        if old.trim() == sig_hash(&step.sig) {
+            continue;
+        }
+        eprintln!("{} 签名变化，重新准备工作目录", step.tag);
+        if let Some(source) = by_unpack.get(step.cwd.as_path()) {
+            extract(source).with_context(|| format!("重新解压 {} 失败", source.name))?;
+            continue;
+        }
+        remove_workdir(&step.cwd)?;
+        if step.copy_from.is_none() {
+            fs::create_dir_all(&step.cwd)
+                .with_context(|| format!("建不了构建目录 {}", step.cwd.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// 删掉工作目录；不存在视为成功。
+fn remove_workdir(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("读不到 {}", path.display())),
+        Ok(meta) if meta.is_dir() => {
+            fs::remove_dir_all(path).with_context(|| format!("删不掉 {}", path.display()))
+        }
+        Ok(_) => fs::remove_file(path).with_context(|| format!("删不掉 {}", path.display())),
+    }
 }
 
 fn artifacts_expanded(patterns: &[String], target: &Target) -> Vec<String> {
@@ -1837,7 +1894,7 @@ fn dep_build_commands(
     features: &BTreeMap<String, Vec<String>>,
     ctx: &Ctx<'_>,
     usage: Option<&crate::linker::Usage>,
-) -> Result<(Vec<Cmd>, Vec<String>, Vec<Cmd>)> {
+) -> Result<(Vec<Cmd>, Vec<String>)> {
     let extra = render::dep_configure(reg, target, features.get(&target.name), ctx)?;
     let flow = target
         .build
@@ -1852,7 +1909,7 @@ fn dep_build_commands(
     if let Some(usage) = usage {
         crate::linker::apply_to_plan(usage, &mut plan)?;
     }
-    let (mut commands, clean) = flow_commands(plan);
+    let mut commands = flow_commands(plan);
     let mut labels = Vec::with_capacity(commands.len() + 1);
     if has_configure {
         labels.push("configure".to_owned());
@@ -1869,7 +1926,7 @@ fn dep_build_commands(
         commands.push(variant_lib_cleanup(&ctx.prefix, variant));
         labels.push("cleanup".to_owned());
     }
-    Ok((commands, labels, clean))
+    Ok((commands, labels))
 }
 
 /// 依赖命令的步骤标签：按命令内容给语义名，无法区分时取首词。
@@ -3987,6 +4044,100 @@ fn only_series(root: &Path, product: &Target) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reset_step(tag: &str, cwd: PathBuf, sig: &str, copy_from: Option<PathBuf>) -> Step {
+        Step {
+            tag: tag.to_owned(),
+            dep: None,
+            cwd,
+            copy_from,
+            commands: Vec::new(),
+            labels: Vec::new(),
+            env: BTreeMap::new(),
+            artifacts: Vec::new(),
+            sig: sig.to_owned(),
+            log: PathBuf::from("/tmp/unused.log"),
+            reuse: None,
+        }
+    }
+
+    #[test]
+    fn stale_non_dep_workdir_is_removed_and_reprepared() {
+        let root = std::env::temp_dir().join(format!("phprt-reset-workdir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        // 有源码包：签名变化时调用重新解压；签名一致时不动。
+        let source_work = root.join("source-work");
+        fs::create_dir_all(&source_work).unwrap();
+        fs::write(source_work.join(".phprt-sig"), "old\n").unwrap();
+        fs::write(source_work.join("OLD"), b"x").unwrap();
+        let fresh_work = root.join("fresh-work");
+        fs::create_dir_all(&fresh_work).unwrap();
+        fs::write(
+            fresh_work.join(".phprt-sig"),
+            format!("{}\n", sig_hash("same")),
+        )
+        .unwrap();
+        fs::write(fresh_work.join("KEEP"), b"keep").unwrap();
+        let source = Source {
+            label: "product".into(),
+            name: "demo".into(),
+            version: "1".into(),
+            url: "https://example.com/demo-1.tar.gz".into(),
+            sha256: String::new(),
+            archive: root.join("demo.tar.gz"),
+            unpack: source_work.clone(),
+            unpack_display: "source-work".into(),
+            rebuild_fresh: false,
+        };
+
+        // 无源码包：删掉旧目录后建空目录。
+        let empty_work = root.join("empty-work");
+        fs::create_dir_all(&empty_work).unwrap();
+        fs::write(empty_work.join(".phprt-sig"), "old\n").unwrap();
+        fs::write(empty_work.join("OLD"), b"x").unwrap();
+
+        // bundled 组件：删掉旧目录后留给执行器从 copy_from 复制。
+        let bundled_work = root.join("bundled-work");
+        fs::create_dir_all(&bundled_work).unwrap();
+        fs::write(bundled_work.join(".phprt-sig"), "old\n").unwrap();
+        fs::write(bundled_work.join("OLD"), b"x").unwrap();
+        let product_source = root.join("product-source");
+        fs::create_dir_all(&product_source).unwrap();
+
+        let steps = vec![
+            reset_step("[product] demo 1", source_work.clone(), "new", None),
+            reset_step("[product] fresh 1", fresh_work.clone(), "same", None),
+            reset_step("[product] empty 1", empty_work.clone(), "new", None),
+            reset_step(
+                "[component] bundled 1",
+                bundled_work.clone(),
+                "new",
+                Some(product_source),
+            ),
+        ];
+        let mut extracted = Vec::new();
+        reset_stale_workdirs(&steps, &[source], |source| {
+            extracted.push(source.name.clone());
+            fs::remove_dir_all(&source.unpack).unwrap();
+            fs::create_dir_all(&source.unpack).unwrap();
+            fs::write(source.unpack.join("FRESH"), b"fresh").unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(extracted, ["demo"]);
+        assert!(!source_work.join("OLD").exists());
+        assert!(source_work.join("FRESH").exists());
+        assert!(fresh_work.join("KEEP").exists());
+        assert!(!empty_work.join("OLD").exists());
+        assert!(empty_work.is_dir());
+        assert!(!bundled_work.exists(), "bundled 组件应等执行器重新拷贝");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
     use crate::recipe::{Profile, ProfileMode};
 
     fn blank() -> Target {
@@ -5243,7 +5394,6 @@ mod tests {
             copy_from: None,
             commands: planned.commands.clone(),
             labels: planned.labels.clone(),
-            clean: Vec::new(),
             env: BTreeMap::new(),
             artifacts: planned
                 .artifacts

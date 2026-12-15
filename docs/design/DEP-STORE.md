@@ -99,8 +99,8 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   与物理位置无关：同一个依赖在两个产品、两个项目里得到同一个 `build_id`，
   但不同 `build_id` 不会共用工作区。
 - 同一 `build_id` 的 `failed` / `building` 重试保留工作区：不删除源码和构建目录，
-  不执行 recipe 的 `clean`，只清理该 `build_id` 尚未提交的 opt 前缀残留，然后
-  按会话恢复执行；Make / CMake / Ninja 等构建系统负责自己的增量判断。
+  只清理该 `build_id` 尚未提交的 opt 前缀残留，然后按会话恢复执行；Make / CMake /
+  Ninja 等构建系统负责自己的增量判断。
 - 如果存在显式的 configure 步骤，且会话记录它成功、生成结果仍在（autoconf 的
   `Makefile`、CMake 的 `CMakeCache.txt`），恢复时跳过 configure；否则重新执行。
 - recipe 声明 `rebuild = "fresh"` 时，需要构建该依赖就删除旧工作区、重新初始化
@@ -199,7 +199,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
    - 读取工作区 `build-session`：缺失/损坏或源码根损坏时重建工作区并重新解压；
      `extract` 成功且源码根存在时保留源码；`rebuild = "fresh"` 时整工作区重建；
    - 按会话决定从 configure 还是后续命令开始执行；每条命令开始/成功/失败都原子
-     更新 session；不写 `.phprt-sig`，不执行 recipe 的 `clean`；
+     更新 session；不写 `.phprt-sig`；
    - 所有命令成功且产物检查通过后写 opt 的 `build.json`，把 session 整体状态改为
      `success`，释放 dep 锁；失败时保留工作区、源码、构建目录和日志，session 记录
      失败步骤，释放 dep 锁。
@@ -297,7 +297,7 @@ feature 集合。
 | `src/render.rs` | `Ctx.deps` / `deps_dir`，`{dep:名字}` 指向 opt，预览用 `<包名>-<版本>-<build_id>` 占位 |
 | `crates/download/src/lib.rs` | 下载复用集合：命中的压缩包不下载，计入 `复用（跳过下载）` |
 | `crates/extract/src/lib.rs` | 依赖单源解压并按 `build-session` 更新 `extract` 状态；清理旧源码根；保留 `rebuild = "fresh"` 语义 |
-| `crates/build/src/lib.rs` | `Handler` 回调：准备、命令开始/成功/失败、日志分隔头、完成/失败；依赖不读 `.phprt-sig`、不执行 `clean`、日志追加 |
+| `crates/build/src/lib.rs` | `Handler` 回调：准备、命令开始/成功/失败、日志分隔头、完成/失败；依赖不读 `.phprt-sig`、日志追加 |
 
 ## 10. 未做的部分
 

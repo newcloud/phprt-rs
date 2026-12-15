@@ -15,7 +15,6 @@ TARGET = tool_target(
             "mkdir -p {prefix}/bin",
             "GOBIN={prefix}/bin go install github.com/caddyserver/xcaddy/cmd/xcaddy@v" + VERSION,
         ],
-        clean = [],
     ),
     artifacts = ["bin/xcaddy"],
     tools = [tool("go", min = "1.27", probe = ["version"])],

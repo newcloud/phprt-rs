@@ -16,7 +16,6 @@ def target(ctx):
         build = script(
             configure = ["make", "prefix={prefix}"],
             make = ["make install prefix={prefix}"],
-            clean = ["make", "clean"],
             shared = {
                 "on": [],
                 "artifacts": ["lib/libaio.so.1"],

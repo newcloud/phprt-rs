@@ -12,7 +12,6 @@ def target(ctx):
             make = [
                 "make install PREFIX={dep:luajit} LUA_LIB_DIR={dep:luajit}/share/lua/5.1",
             ],
-            clean = [],
         ),
         desc = "lua-resty-core，lua-nginx-module v0.10.16+ 的必需依赖",
     )

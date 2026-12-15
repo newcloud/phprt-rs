@@ -2496,22 +2496,26 @@ state 里有 `build`（OCI 实例）时，上面这些命令在实例里执行�
 Registry 的 recipe 塞进签名；未选中的 feature 不进签名。签名不含时间戳、临时目录和
 随机数。
 
-签名一致且产物齐全时跳过。签名变化时先执行 `make distclean`（忽略失败），再重新
-configure / make。源码目录在 `.phprt/build/`，删除它即可强制重新开始。
+签名一致且产物齐全时跳过。非 dep 节点签名变化时不再执行 recipe 清理命令：删除该
+节点的源码/构建工作目录并重新准备源码（有源码包的从下载缓存重新解压，bundled 组件
+从产品源码重新拷贝，无源码包的建空目录），再重新 configure / make，成功后写新的
+`.phprt-sig`。产品安装树保留；普通工具保留安装前缀，预编译工具和无源码包工具的
+工作目录本身就是工具自己的安装前缀，会随工作目录一起重新准备。源码目录在
+`.phprt/build/`，删除它即可强制重新开始。
 
 依赖工作区按 `build_id` 隔离：`<构建目录>/deps/src/<包名>/<stem>-<short8>/`，源码根是
 其中的 `src/`，工作区根放 `build-session`。不同 `build_id` 的工作区互不共享；opt 条目
 完整时直接复用，不进入工作区、不下载、不修改会话和日志。
 
-同一 `build_id` 的失败或中断重试保留工作区，不重新解压已成功解压的源码，不执行 recipe
-的 `clean`：只清理该 `build_id` 尚未提交的 opt 前缀残留，然后按会话恢复执行。显式
+同一 `build_id` 的失败或中断重试保留工作区，不重新解压已成功解压的源码：只清理该
+`build_id` 尚未提交的 opt 前缀残留，然后按会话恢复执行。显式
 configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CMake 的 `CMakeCache.txt`）
 时跳过 configure；其余 build/install 命令重新执行，由 Make / CMake / Ninja 做增量判断。
 不承诺一定不重新编译。会话缺失/损坏或源码根缺失时删除旧工作区重新准备；完整
 `build_id` 不一致时报错不覆盖。`rebuild = "fresh"` 的依赖需要构建时仍会删除旧工作区重解压。
 
-依赖依赖不再以 `.phprt-sig` 作为跳过依据，也不再执行 recipe 的 `clean`；跳过和恢复由
-opt 完整性和 `build-session` 决定（产品、组件、工具仍用 `.phprt-sig` 和 clean）。
+依赖不再以 `.phprt-sig` 作为跳过依据；跳过和恢复由 opt 完整性和 `build-session`
+决定（产品、组件、工具仍用 `.phprt-sig`，签名变化时删除工作目录重新准备源码）。
 
 并发锁按资源划分，锁文件都在 `<构建目录>/.locks/`：
 

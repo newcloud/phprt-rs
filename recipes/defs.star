@@ -95,7 +95,7 @@ def autoconf(script = "./configure", configure = [], make = ["make", "make insta
     """标准 configure 脚本项目。
 
     script 是 configure 脚本名；configure 是参数（不含程序名）；
-    make 是 configure 之后按顺序执行的命令。清理固定为 make distclean。
+    make 是 configure 之后按顺序执行的命令。
 
     shared / static 声明库形态能力：{on, off, artifacts}。on 是选中该形态时
     追加的参数，off 是选中另一形态时追加的参数，artifacts 是该形态的产物。
@@ -116,7 +116,7 @@ def cmake(configure = [], build_dir = "{build}/cmake-build", shared = None, stat
     """CMake 项目：源码目录外单独建构建目录。
 
     configure 是额外的 -D 参数；build_dir 必须位于 {build} 下，
-    并同时用于 configure、build、install 和清理（rm -rf）。
+    并同时用于 configure、build 和 install。
 
     build_dir 可以写 {variant}：展开成 shared / static / default。
 
@@ -131,21 +131,17 @@ def cmake(configure = [], build_dir = "{build}/cmake-build", shared = None, stat
     }
 
 
-def script(configure = [], make = [], clean = None, shared = None, static = None):
+def script(configure = [], make = [], shared = None, static = None):
     """不符合固定骨架的项目：显式声明全部命令。
 
-    configure 是程序及参数（第一项是程序名）；make 是构建命令；
-    clean 必须显式声明，不清理就写 clean = []。
+    configure 是程序及参数（第一项是程序名）；make 是构建命令。
 
     shared / static 声明库形态能力，结构同 autoconf(...)。
     """
-    if clean == None:
-        fail("script(...) 必须显式声明 clean；不清理就写 clean = []")
     return {
         "flow": "script",
         "configure": configure,
         "make": make,
-        "clean": clean,
         "shared": shared,
         "static": static,
     }

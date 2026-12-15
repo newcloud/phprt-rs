@@ -181,6 +181,6 @@ recipes 的项目全部跟着变；用户不知道影响范围，换机器或升
 **正确做法**
 
 用 `build` 声明构建方式：`autoconf(script=..., configure=[...], make=[...])`、
-`cmake(configure=[...])` 或 `script(configure=[...], make=[...], clean=[...])`。
-cmake 的 `build_dir` 必须位于 `{build}` 下；script 的 `clean` 必须显式写。
+`cmake(configure=[...])` 或 `script(configure=[...], make=[...])`。
+cmake 的 `build_dir` 必须位于 `{build}` 下；三个 Flow 都不接受 `clean` 字段。
 字段契约见 [../design/CONTRACT.md](../design/CONTRACT.md) §3.5。

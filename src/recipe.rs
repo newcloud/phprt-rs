@@ -6120,6 +6120,32 @@ TARGET = target
     }
 
     #[test]
+    fn script_flow_clean_is_rejected_by_recipes() {
+        let dir = std::env::temp_dir().join(format!("phprt-script-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dep")).unwrap();
+        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes/defs.star");
+        std::fs::copy(defs, dir.join("defs.star")).unwrap();
+        std::fs::write(
+            dir.join("dep/foo.star"),
+            r#"
+TARGET = dep(
+    name="foo",
+    version="1",
+    url="https://example.com/foo-1.tar.gz",
+    build=script(make=["make"], clean=["make clean"]),
+)
+"#,
+        )
+        .unwrap();
+        let err = load_meta(&dir, &Catalog::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("clean") || err.contains("unexpected"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn old_recipe_layout_is_rejected() {
         let dir = std::env::temp_dir().join(format!("phprt-old-layout-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

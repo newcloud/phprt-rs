@@ -3,9 +3,7 @@
 # 包名是 libtirpc，消费方的槽名是 tirpc；用 PROVIDES 声明能填这个槽。
 # 关掉 GSSAPI，避免把 krb5 拖进来；MySQL 只需要 RPC 本身。
 #
-# 不用 autoconf flow：libtirpc 的 distclean 会把 Makefile.in 一起删掉
-# （DISTCLEANFILES = Makefile.in），参数变化时再 configure 就找不到输入文件。
-# 这里用 script flow，clean 只跑 make clean。
+# 不用 autoconf flow：libtirpc 的 configure 和 make 步骤需要显式控制。
 PROVIDES = {
     "1.3": {"tirpc": ["1.3"]},
 }
@@ -32,8 +30,6 @@ def target(ctx):
                 "CFLAGS=-O2 -std=gnu17",
             ],
             make = ["make", "make install"],
-            # 首次 configure 失败时没有 Makefile；clean 不能因此让重跑失败。
-            clean = ["make clean || true"],
             shared = {
                 "on": ["--enable-shared"],
                 "off": ["--disable-shared"],

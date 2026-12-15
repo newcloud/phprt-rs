@@ -245,7 +245,10 @@ bundled 组件不单独下载，源码在产品 tarball 里。依赖不在这里
 按拓扑序执行 recipe / profile 生成的步骤；每个节点一份日志、一份签名（依赖的日志带
 `short8` 并追加写入，状态由 `build-session` 记录）。
 每个 Dep / Tool / Product 用 `build = autoconf(...) / cmake(...) / script(...)` 声明构建方式，
-由 `src/flow/` 解释成 configure、构建和清理命令；Executor 不再按文件名猜清理方式。
+由 `src/flow/` 解释成 configure 和构建命令；Executor 不再按文件名猜清理方式，也不再
+执行 recipe 清理命令。非 dep 节点签名变化时，上层删除源码/构建工作目录并重新准备源码
+（有源码包重新解压，bundled 组件重新拷贝，无源码包建空目录），再执行命令并写新的
+`.phprt-sig`。
 产品的 configure 参数包含选中 target 的 `flags` 和配置项，未选中 target 的
 `disable_flags`；产物、校验和入口只取选中的 target。
 安装树是 `.phprt/<产品>-<版本>/`；依赖库不装在产品树里，而是装进内容寻址的
@@ -255,8 +258,8 @@ prefix，状态和完成标记也放在里面。
 
 每个依赖节点在执行前获取自己的 dep 锁并在锁内复核 opt 条目：完整的直接复用，不
 创建/修改工作区、会话和日志；不完整的先清理未提交前缀残留，再按 `build-session`
-恢复或重新准备源码，执行命令并逐步更新会话。依赖不写 `.phprt-sig`、不执行 recipe
-的 `clean`，成功后写 opt 的 `build.json` 并置会话成功，失败保留工作区。不同产品由
+恢复或重新准备源码，执行命令并逐步更新会话。依赖不写 `.phprt-sig`，成功后写 opt 的
+`build.json` 并置会话成功，失败保留工作区。不同产品由
 product 锁隔离，可以并行；同一依赖由 dep 锁串行，见 [DEP-STORE.md](DEP-STORE.md) 8。
 
 ## 6. 两阶段加载
@@ -354,7 +357,7 @@ src/
 ├── bind.rs       版本线求解、依赖槽与 provider 选择
 ├── plan.rs       依赖边与拓扑
 ├── render.rs     plan 的文本 / JSON、占位符展开
-├── flow/         Build Flow：autoconf / cmake / script 解释成 configure、构建、清理命令
+├── flow/         Build Flow：autoconf / cmake / script 解释成 configure、构建命令
 ├── build.rs      构建步骤、环境、运行时整理、验证、入口
 ├── marker.rs     完成标记、方案指纹、install 判定
 ├── manage.rs     add / remove 的现场检查、确认交互、ini 备份、产物删除

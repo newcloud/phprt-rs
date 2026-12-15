@@ -28,7 +28,6 @@ def target(ctx):
                 "cd source && make",
                 "cd source && make install",
             ],
-            clean = [],
             # 两遍构建：数据打包方式不同（library / static），不能用同一份 configure。
             shared = {
                 "on": ["--with-data-packaging=library"],
