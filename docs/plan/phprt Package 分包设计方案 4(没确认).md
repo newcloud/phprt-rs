@@ -40,30 +40,29 @@ package/
 
 | 文件 | 职责 | 必需 |
 |---|---|---|
-| package.toml | Package 身份、类型、归属和 Recipe 清单 | 是 |
-| xxx.star | 构建方式、版本系列、兼容关系和依赖关系 | 是 |
+| package.toml | Package 身份、类型、归属、兼容约束、内置组件和 Recipe 清单 | 是 |
+| xxx.star | 选定目标的构建行为、构建条件和构建依赖 | 是 |
 | source.toml | 源码版本、下载地址、SHA256、上游更新规则 | 否 |
 
 ### 2.1 package.toml
 
-`package.toml` 是 Package 的唯一入口，负责描述：
+`package.toml` 是 Package 的唯一入口，负责描述 Package 身份、包类型、逻辑产品归属、版本系列、内置组件登记、依赖槽提供关系和 Recipe 入口。
 
-- `schema`：文件格式版本。
-- `kind`：包的类型，例如 `product`、`component`、`dep`、`tool`。
-- `name`：包的逻辑名称。
-- `series`：产品包所负责的一个或多个产品版本系列。
-- `id`：产品包标识，仅产品包需要，例如 `php`、`php-frankenphp`；Bundle 通过这个标识关联具体产品包。产品本身不声明 `variant`，SAPI、线程模型、静态或共享等形态由产品包能力、Bundle 默认值和用户参数共同决定。
-- `extends`：组件包所扩展的产品。
-- `extendable`：产品是否允许独立组件扩展。
-- `recipe`：包的主 Recipe 路径。
-- `[compat]`：外部组件的版本兼容矩阵，按组件自身版本线声明支持的宿主系列、可选的平台限制和依赖线约束。
-- `[components]`：产品包内置组件的索引，声明组件名、Recipe 路径和按产品系列的依赖线约束。
+- 所有 Package 都必须显式声明 `schema`、`kind`、`name`、`id`、`recipe`。
+- `id` 是 Package 定义的全局唯一标识，不代表产品变体、版本系列或构建能力。
+- 组件包使用 `product` 声明宿主逻辑产品；`extends` 不再是 `package.toml` 字段。
+- 产品包通过 `series`、`extendable` 和 `[components]` 描述资源范围与登记归属。
+- 依赖包通过 `[provides]` 声明异名依赖槽的提供关系。
+- 外部组件包必须包含 `[compat]` 表，其内部结构由兼容关系专题定义。
+- `source` 不是字段；是否存在 `source.toml` 是文件系统事实。
 
 它回答的问题是：
 
-**这个包是什么？它负责哪些构建资源？哪些版本组合可以使用？**
+**这个包是什么？它负责哪些资源范围？它登记或关联了哪些资源？**
 
 `package.toml` 是扫描阶段读取的索引文件，不要求先读取或执行 Star 脚本；兼容矩阵和依赖线约束必须在扫描时就能得到。
+
+完整字段和校验规则见 §2.4。
 
 目录名称和目录层级只用于组织和阅读，不表达 Package 的程序语义。
 
@@ -73,16 +72,23 @@ Package 的构建定义继续采用现有 Starlark 声明方式，不重新设�
 
 Recipe 负责：
 
-- 实际构建方式。
-- 各版本系列的构建差异。
-- 依赖关系。
-- feature 和构建参数。
+- 实际构建方式：`modes`、`prepare`、`tools`、`needs`、`configure`、`build`、`profile`、`domain`、`ignored` 等。
+- 各版本系列的构建差异，通过 `ctx` 读取已确定的系列和组合后选择构建分支。
+- 构建级条件，例如 feature 的 `requires`、`domain` 支持范围和 `modes`。
+- feature、configure 参数和构建依赖。
 
-版本兼容矩阵和依赖线约束不在 Recipe 中声明，由 `package.toml` 索引提供；Recipe 只处理已经选定的版本线和组合如何构建。
+Recipe 不再声明：
+
+- 产品系列列表、产品包身份和组件归属。
+- `PRODUCT_LINES`、`PRODUCT_DEP_LINES` 等全局兼容矩阵。
+- `PROVIDES`、`BUILTIN_EXTS` 等资源身份和归属索引。
+- 内部源码版本线；源码版本与下载信息由 `source.toml` 提供。
+
+版本兼容矩阵和依赖线约束不在 Recipe 中声明，由 `package.toml` 索引提供；Recipe 只处理已经选定的版本线和组合如何构建。Recipe 的构建级条件不能替代 Package 兼容约束，也不能反向修改 Package 索引。
 
 它回答的问题是：
 
-**这个目标如何构建？支持哪些版本和组合？**
+**这个目标如何构建？在当前组合下哪些构建能力成立？**
 
 ### 2.3 source.toml
 
@@ -103,13 +109,491 @@ Recipe 负责：
 
 不再将 Catalog 和 Upstream 拆成两个文件。
 
-## 3. source.toml 的边界
+### 2.4 package.toml Schema
+
+本节确定 `package.toml` 的候选 Schema，只覆盖字段结构、身份规则和基础校验，不展开 `[compat]` 内部结构、依赖解析规则和 Bundle 合并规则。
+
+#### 2.4.1 身份字段
+
+三个身份字段职责分离：
+
+| 字段 | 语义 | 使用范围 |
+|---|---|---|
+| `name` | 逻辑资源名称：产品名、组件名、依赖名或工具名 | 所有 Package，必填 |
+| `id` | 某一份 Package 定义的唯一标识 | 所有 Package，必填，Repository 内全局唯一 |
+| `product` | 组件所属的逻辑产品名 | 仅 Component Package，必填 |
+
+规则：
+
+- `id` 不能由目录名、文件名或 `name` 自动推导，也不能用于表达产品变体、系列或构建能力。
+- `product` 是 Component Package 的宿主逻辑产品名，对应 Product Package 的 `name`，不是 Product Package 的 `id`。
+- `product` 替代原来的 `extends` 字段；`extends` 不再出现在 `package.toml` 中，只可作为概念描述。
+- 产品本身没有 `variant` 字段。SAPI、线程模型、静态或共享等形态由产品包、Product Bundle 和用户参数组合产生。
+
+各类型的逻辑身份和唯一性：
+
+| 类型 | 逻辑身份 | 唯一性规则 |
+|---|---|---|
+| Product | `name` | 允许同一逻辑产品存在多个 Package 定义，由不同 `id` 区分 |
+| Component | `(product, name)` | 同一逻辑产品下的组件名唯一，不依赖任何 Product Package 的 `id` |
+| Dep | `name` | 唯一 |
+| Tool | `name` | 唯一 |
+
+无论类型如何，`id` 始终全局唯一。
+
+Bundle 引用语义与此保持一致：
+
+- Bundle 的 `package` 引用 Product Package 的 `id`，选择具体产品包定义。
+- Bundle 的 `product` 引用 Product Package 的 `name`，表达逻辑产品或选择范围。
+- 缺少 `package` 时，不能根据 `product` 隐式选择某个产品包定义；有多个同名 Product Package 时必须显式由 `package` 定位。
+
+#### 2.4.2 通用字段和字段矩阵
+
+所有四类 Package 的通用顶层字段：
+
+| 字段 | 类型 | 约束 |
+|---|---|---|
+| `schema` | 整数 | 必填，当前只接受 `1`；缺失、类型错误或未知版本直接报错 |
+| `kind` | 字符串 | 必填，只能是 `product`、`component`、`dep`、`tool` |
+| `name` | 字符串 | 必填，逻辑资源名称 |
+| `id` | 字符串 | 必填，Package 定义唯一标识，全局唯一 |
+| `recipe` | 字符串 | 必填，包内主 Recipe 的相对路径，必须通过严格路径校验 |
+
+四类 Package 的字段矩阵：
+
+| 字段 | Product | Component | Dep | Tool |
+|---|---|---|---|---|
+| `schema` | 必填 | 必填 | 必填 | 必填 |
+| `kind` | 必填 | 必填 | 必填 | 必填 |
+| `name` | 必填 | 必填 | 必填 | 必填 |
+| `id` | 必填 | 必填 | 必填 | 必填 |
+| `recipe` | 必填 | 必填 | 必填 | 必填 |
+| `series` | 必填 | 禁止 | 禁止 | 禁止 |
+| `extendable` | 可选 | 禁止 | 禁止 | 禁止 |
+| `product` | 禁止 | 必填 | 禁止 | 禁止 |
+| `[components]` | 可选 | 禁止 | 禁止 | 禁止 |
+| `[provides]` | 禁止 | 禁止 | 可选 | 禁止 |
+| `[compat]` | 禁止 | 必填 | 禁止 | 禁止 |
+
+字段细节：
+
+- `series`：Product 专属，非空字符串数组，不能重复；即使只有一个系列也使用数组；顺序不表达身份语义。
+- `extendable`：Product 专属，可选布尔值，省略视为 `false`。
+- `recipe`：必须是相对路径；规范化后不能越出 Package 根目录；符号链接解析后的真实目标也不能越出 Package 根目录；目标必须是可加载的 Star 文件。仅检查字符串前缀不足以通过校验。
+- `[compat]`：Component 专属且必填，确定为表。空表允许通过语法解析；它在后续兼容性校验中是否具有实际意义由兼容规则决定，本轮不定义内部字段。
+- `package.toml` 不声明 `source` 字段；`source.toml` 是否存在直接由文件存在性决定。
+
+#### 2.4.3 `[components]` 结构
+
+`[components]` 是 Product Package 专属的可选表，key 是组件名，value 是组件条目。
+
+每个组件条目只允许 `recipe` 和 `deps` 两个字段：
+
+| 字段 | 类型 | 约束 |
+|---|---|---|
+| `recipe` | 字符串 | 可选；有值时必须是包内相对路径、通过严格路径校验并指向可加载的 Star 文件；省略表示没有独立 Component Recipe |
+| `deps` | 表 | 可选；按产品系列声明依赖槽约束 |
+
+`deps` 结构：
+
+- 第一层 key 是产品系列名，必须属于当前 Product Package 的 `series`。
+- 第二层 key 是依赖槽名。
+- value 是非空字符串数组，表示该依赖槽允许的版本线；数组内不能重复。
+- 某个系列未声明 `deps` 表示没有额外依赖线约束；一旦声明某个槽，就按列出的版本线严格约束。
+
+组件身份和登记归属是两件事：
+
+- **逻辑身份**是 `(product, component)`，例如 `(php, openssl)`，不随 Product Package 的 `id` 或系列变化。
+- **登记归属**是某个 Product Package 的 `id` 和 `series` 中登记了该组件，表示该产品包在哪些系列中包含它。
+- 同一个逻辑组件可以由多个 Product Package 定义分别登记；它们仍是同一个 `(product, component)`。例如标准 PHP 产品包和 FrankenPHP 方向的 PHP 产品包都可以登记 `openssl`。
+- `deps` 中按系列列出的约束只是组件在特定产品系列中的依赖线约束，不参与组件身份计算。
+- 组件名由 `[components]` 的表 key 确定，不在条目内部重复声明。
+
+最小登记条目合法：
+
+```toml
+[components.ffi]
+```
+
+它表示已登记的内置组件，不表示有独立构建节点，也不表示没有构建能力；它如何参与产品主 Recipe 的配置和构建，留给组件构建专题。
+
+组件条目内禁止出现 `name`、`product`、`modes`、`features`、`compat`、`provides`、`source` 等字段。
+
+#### 2.4.4 `[provides]` 结构
+
+`[provides]` 是 Dep Package 专属的可选表。
+
+- 第一层 key 是 Dep Package 自己的版本线。
+- 第二层 key 是它能填充的依赖槽名。
+- value 是非空字符串数组，表示该版本线为该槽提供的逻辑版本线；数组内不能重复。
+- 第一层 key 必须存在于该包 `source.toml` 的 `[versions]` 中；没有 `source.toml` 的 Dep Package 不允许声明 `[provides]`。
+- 槽名不能为空；同一版本线下不能重复声明同一槽。
+- 槽名与包自身 `name` 相同时不需要也不建议重复写 `[provides]`；`[provides]` 用于异名槽。
+- 一个版本线可以声明多个槽，不同版本线可以分别声明不同的提供关系。
+- 具体槽解析、多 provider 冲突和依赖线交集由依赖专题定义。
+
+#### 2.4.5 严格 Schema 和未知字段策略
+
+- `schema` 是顶层整数，当前只接受 `1`；不存在嵌套 `schema`。
+- 顶层未知字段直接报错，不忽略。
+- 所有嵌套表拒绝未知字段，包括 `[components]`、`[provides]` 以及后续定义的 `[compat]` 内部字段。
+- 缺少必填字段、类型不匹配、出现当前 Package 类型禁止的字段，均直接报错。
+- 一个 `package.toml` 只描述一个 Package，不支持多 Package 数组。
+- 校验错误必须包含文件路径、字段路径和具体原因，例如缺失、禁止或类型错误。
+- Package 身份、组件登记、源码版本和构建行为是四类不同信息，即使参与同一次构建，也不混入同一份声明。
+
+## 3. Package、Source、Recipe 的职责边界
+
+目标是把 Package 的资源身份与组织关系从 Recipe 中分离，使扫描阶段只读取索引就能建立 Package 索引；Recipe 只在选定资源组合后描述如何构建。
+
+### 3.1 三者职责划分
+
+| 层 | 负责 | 不负责 |
+|---|---|---|
+| Package（`package.toml`） | 包类型、名称、产品系列、产品包 `id`、组件宿主逻辑产品 `product`、`extendable`、内置组件登记、Recipe 入口、兼容矩阵、依赖线约束、`provides` | 具体构建命令、configure 参数、feature 实现、依赖的实际构建参数 |
+| Source（`source.toml`） | 源码版本线、具体版本、下载地址、SHA256、上游更新信息 | 构建能力、Package 之间的兼容关系、组件归属 |
+| Recipe（`*.star`） | 选定目标的构建行为：`modes`、`prepare`、`tools`、`needs`、`features`、`configure`、`build`、`profile`、`domain`、`ignored`，以及 feature 的 `requires` 等构建条件 | Package 身份、产品系列列表、组件归属、全局兼容矩阵、源码索引 |
+
+Recipe 不再维护 Package 身份和资源组织信息，以下内容迁入 Package 索引：
+
+- 产品系列列表。
+- `PRODUCT_LINES`、`PRODUCT_DEP_LINES`，统一为 `package.toml` 中按系列的 `deps` 约束。
+- 声明依赖槽归属的 `PROVIDES`，迁入 `package.toml` 的 `[provides]`。
+- 产品内置组件集合 `BUILTIN_EXTS`，迁入产品包的 `[components]`。
+
+但构建行为不能因为名称相似而一起迁移。例如 PHP Recipe 中的 `BUILTIN_DISABLE` 描述的是 configure 关闭参数，属于构建行为，继续留在 Recipe。
+
+### 3.2 Package 兼容约束与 Recipe 构建条件
+
+两者回答的问题不同，不能互相替代：
+
+- **Package 兼容约束**：某个组件能否用于某个产品系列，属于 `package.toml` 索引。例如 Swoole 6.3 支持哪些 PHP 系列、平台限制、依赖线约束；产品内置组件按系列声明依赖线约束；依赖包通过 `provides` 声明能填充的依赖槽。
+- **Recipe 构建条件**：某个具体构建能力在当前组合下是否成立，属于 Recipe。例如 OpenSSL 扩展的 `argon2` feature 要求产品系列 8.4~8.6 且 OpenSSL 3.5；`domain` 支持哪些 SAPI 和线程模型；`modes` 支持 static/shared 中的哪些形态。
+
+不能为了扫描阶段获得完整 Package 索引，就把 Recipe 中所有 `requires` 搬到 Package。
+
+Recipe 可以读取当前已确定的产品系列、依赖绑定和构建形态，并据此选择构建分支、configure 参数和 feature；但不能自行声明产品系列集合、改写 Package 兼容关系或反向修改 Package 索引。
+
+产品本身没有 `variant` 字段。PHP 的 SAPI、线程模型、静态或共享形态，都是“产品包 + Product Bundle + 用户参数”组合产生的构建结果；`variant` 只属于基础库或构建形态，例如 `static` / `shared`。
+
+### 3.3 `ctx` 与 `self`
+
+`ctx` 是当前构建目标的**只读上下文快照**，由选择结果和 Resolver 解析结果构造，不是可重新查询的 Package Index。
+
+`ctx` 提供的信息分为：
+
+- 身份信息：产品名 `product`、产品系列 `product_series`、当前产品包 `id`（例如 `package_id`）、当前组件或目标名、内置/外部角色、选定的版本线。
+- 已解析选择：`sapi`、`thread_safety`、`modes`、选中的组件、feature、依赖槽绑定、依赖变体、平台和构建宿主信息等。
+- 源码信息：当前目标的源码记录。
+
+`ctx` 不提供：
+
+- `ctx["variant"]`；产品没有 `variant`，构建形态由产品包、Bundle 和用户参数共同解析。
+- 整个 Package Index 的查询接口、重新扫描目录或重新发现候选包的能力。
+- 让 Recipe 重新判定兼容关系或身份冲突的能力。
+
+`self` 表示当前选定的源码版本记录，即 `ctx["self"]`，包含当前源码线的 `line`、`version`、`url`、`sha256` 等信息：
+
+- 产品、外部组件、依赖和需要源码的工具包，`self` 来自自身 `source.toml` 中当前选中的产物记录。
+- 产品内置组件没有自己的 `source.toml` 版本线，版本跟随产品包；其 `self` 继承产品当前选中的源码记录，由只读角色信息标明它是产品内置组件，不单独维护源码版本。
+
+内置还是外部由 Package 归属决定，不再由产品 Recipe 的 `bundled` 推导。内置组件 Recipe 和外部组件 Recipe 原则上分开，不再用同一个 Recipe 根据 `is_bundled` 同时承担两套身份、来源和版本逻辑。`ctx` 中可以保留只读的角色分类，但不能用它重新判定 Package 身份、组件归属或版本来源。
+
+### 3.4 扫描与构建流程
+
+```text
+扫描 package.toml / source.toml / Bundle 声明
+    |
+    +-- Package 身份、产品系列、包 id
+    +-- 内置组件归属、Recipe 入口
+    +-- product / compat / provides / 依赖线约束
+    +-- 源码版本线与产物
+    +-- Bundle 索引
+    |
+    v
+建立 Package Index + Bundle Index
+    |
+    v
+选择产品、系列以及默认或显式 Bundle
+    |
+    v
+由 Product Bundle 的 package 字段定位产品包 id
+    |
+    v
+合并 Platform Bundle、Product Bundle、用户显式参数
+    |
+    v
+Resolver 检查 Package 身份冲突与包级兼容约束
+    |
+    v
+确定实际构建组合
+    |
+    v
+按需加载对应的 Star Recipe
+    |
+    v
+构造 ctx 与 self
+    |
+    v
+Recipe 返回构建定义
+    |
+    v
+Rust 校验 Recipe 构建条件并生成 Plan
+    |
+    v
+执行构建
+```
+
+扫描和校验分两个阶段：
+
+- **扫描与 Resolver 阶段**只使用 `package.toml`、`source.toml` 和 Bundle 声明，检查 Package 身份、组件归属、来源版本线、兼容矩阵、依赖线约束和 `provides` 等包级信息。
+- **Recipe 加载后**才检查构建级条件，例如 `domain` 对 SAPI/线程模型的支持、`modes`、feature 的 `requires`、`bundled_disable` 与登记组件的对应关系等。
+
+因此，扫描阶段不执行 Star 并不意味着构建组合的所有约束在扫描阶段就已判定。Package 级约束在 Resolver 阶段检查；Recipe 构建条件在 Recipe 加载后校验，失败一样报错，并区分是哪一层不允许该组合。
+
+### 3.5 迁移原则
+
+1. Package 不执行构建逻辑，不成为第二套 Recipe。
+2. Recipe 不定义 Package 身份、组件归属、全局兼容关系和源码索引。
+3. Source 只管理源码版本与来源，不声明构建能力和包关系。
+4. `ctx` 传递已经确定的解析结果，不负责重新发现资源；Recipe 只能据此调整构建行为，不能反向改变 Package 索引。
+5. 不为了登记 Package 资源而强制创建空 Recipe；内置组件可以登记但没有独立 Recipe。
+6. 不增加重复描述已有组织关系的配置；同一事实只在 Package、Source、Recipe 中的一层声明。
+7. 迁移以完整可运行的依赖闭包为单位逐步推进，不要求一次性重构所有构建逻辑。
+
+### 3.6 Recipe 角色与统一构建定义
+
+Package 类型与 Recipe 角色不是同一个维度。一个 Product Package 可以同时拥有产品主 Recipe 和多个内置组件 Recipe，因此不能只根据 `kind = "product"` 决定 Recipe 的字段权限。
+
+五种 Recipe 角色由 Package Index 和 Recipe 入口位置确定：
+
+| Recipe 角色 | Package 来源 | 入口位置 |
+|---|---|---|
+| Product | Product Package | 顶层 `recipe` |
+| Builtin Component | Product Package | `[components.<name>].recipe` |
+| External Component | Component Package | 顶层 `recipe` |
+| Dep | Dep Package | 顶层 `recipe` |
+| Tool | Tool Package | 顶层 `recipe` |
+
+Recipe 不能自行声明或修改角色。
+
+四类 Recipe 使用统一的构建定义数据模型，但按 Recipe 角色限制允许声明的字段。两层对象模型如下：
+
+```text
+Recipe
+    |
+    v
+BuildDefinition
+    |
+    | Rust 组合
+    |
+    +-- Package Index
+    +-- Source Index
+    +-- Resolver Result
+    |
+    v
+ResolvedTarget
+    |
+    v
+Plan
+```
+
+- `BuildDefinition` 是 Recipe 返回的纯声明，只包含构建能力、构建行为和构建描述。
+- `ResolvedTarget` 由 Rust Core 组合生成，包含 Package 身份、当前源码记录、Resolver 已解析的选择结果和 Recipe 返回的 `BuildDefinition`。
+- `ResolvedTarget` 由 Rust Core 管理，不把可变内部对象暴露给 Starlark；身份、源码和解析结果在结构上不属于 Recipe 返回值，不存在 Recipe 覆盖的问题。
+
+字段归属：
+
+| 类别 | 信息 | 所有权 | 是否属于 BuildDefinition |
+|---|---|---|---|
+| Package 身份 | `kind`、`name`、`id`、`product`、`series` | Rust | 否 |
+| 源码记录 | `line`、`version`、`url`、`sha256` | Rust | 否 |
+| 构建解析结果 | 已选择的依赖、Feature、Variant、平台信息 | Rust | 否 |
+| 构建能力 | `modes`、`features`、feature 内 `requires`、`domain` | Recipe | 是 |
+| 构建行为 | `prepare`、`tools`、`needs`、`configure`、`build` | Recipe | 是 |
+| 构建描述 | `profile`、`ignored` 等，逐项确认 | Recipe | 是 |
+
+同一组信息在 Recipe 声明和 Resolver 结果中语义不同，不能用同一个字段混用：
+
+| 字段 | Recipe 声明 | Resolver 结果 |
+|---|---|---|
+| `modes` | 支持的模式 | 实际选中的模式 |
+| `features` | 支持的 Feature、参数及 `requires` | 最终选中的 Feature |
+| `domain` | 构建能力所属领域的声明 | 最终解析结果（如适用） |
+| `tools` | 构建工具需求声明 | 已解析工具 |
+| `needs` | 依赖需求声明 | 已解析依赖绑定 |
+| `prepare` | 构建准备行为 | 不适用 |
+| `configure` / `build` | 配置和构建行为 | 执行时使用 |
+| `profile` / `ignored` | 构建描述 | 不适用 |
+
+声明接口保留类型化构造函数 `product()`、`component()`、`dep()`、`tool()`，作为声明接口和早期参数检查；最终角色由 Rust 根据 Recipe 条目位置确定，不能把构造函数名称当成角色的唯一依据。本轮不锁定 Starlark API 的具体语法。
+
+无独立 Recipe 的内置组件继续保持：不生成 `BuildDefinition`，不创建空 Recipe，不创建占位构建节点，由产品主 Recipe 管理其构建配置；具体如何进入构建图留给后续组件构建专题。
+
+### 3.7 构建能力字段权限
+
+`modes`、`features`、`requires`、`domain` 在五种角色中的权限：
+
+| 字段 | Product | Builtin Component | External Component | Dep | Tool |
+|---|---|---|---|---|---|
+| `modes` | 禁止 | 允许，非空 | 允许，非空 | 禁止 | 禁止 |
+| `features` | 允许 | 允许 | 允许 | 允许 | 禁止 |
+| 顶层 `requires` | 禁止 | 禁止 | 禁止 | 禁止 | 禁止 |
+| Feature `requires` | 允许 | 允许 | 允许 | 允许，受限 | 禁止 |
+| Domain `requires` | 允许 | 禁止 | 禁止 | 禁止 | 禁止 |
+| `domain` | 允许 | 禁止 | 禁止 | 禁止 | 禁止 |
+
+规则：
+
+- **`modes`**：Component `modes` 表示组件怎样挂载到宿主产品；Dep `dep_variants` 表示依赖库自身的构建变体，两者不能混淆。`modes` 只声明支持范围，默认 mode 不在 `BuildDefinition` 中：Recipe 不声明 `default_mode`，默认值由 Bundle 或产品 profile 决定，最终选择由 Resolver 放入 `ctx`。
+- **`features`**：Feature 定义是能力声明，不是默认配置。Recipe 只声明支持哪些 Feature；最终启用的集合由 Bundle 默认值和用户选择经 Resolver 产生，进入 `ctx`，Recipe 不能修改。Feature 不声明 `default` 或 `enabled`。
+- **`requires`**：不设置顶层 `requires`，条件必须依附于 Feature 或 Domain 条目。Feature `requires` 是 Feature 的可用条件，不是 Package 全局兼容声明；某个 Feature 不可用不意味着整个 Package 不可用。显式选择不满足时报错，Bundle 默认不满足时提示并丢弃。
+- **`domain`**：Product 专属，声明产品构建领域和选项约束，例如 SAPI、线程模型以及 FrankenPHP 的产品构建输入；不负责默认选择，具体选择由 Bundle 和用户参数决定。
+
+### 3.8 Feature 内部结构
+
+Feature 使用统一的数据模型，但按 Recipe 角色限制字段权限。Tool 不支持 Feature，以下字段在 Tool 中全部禁止。
+
+| Feature 字段 | Product | Builtin Component | External Component | Dep |
+|---|---|---|---|---|
+| `needs` | 允许 | 允许 | 允许 | 允许 |
+| `configure` | 允许 | 允许 | 允许 | 允许 |
+| `disable` | 允许 | 允许 | 允许 | 允许 |
+| `configure_options` | 允许 | 禁止 | 禁止 | 禁止 |
+| `requires` | 允许 | 允许 | 允许 | 允许，条件受限 |
+| `artifacts` | 允许 | 禁止 | 禁止 | 禁止 |
+| `verify` | 允许 | 禁止 | 禁止 | 禁止 |
+| `desc` | 允许 | 允许 | 允许 | 允许 |
+
+Builtin Component 与 External Component 的 Feature 权限完全一致；它们的差异由 Package 来源、宿主归属和源码关系决定，不另设两套 Feature 机制。
+
+字段语义：
+
+- `needs`：仅选中该 Feature 时额外增加的依赖需求。Feature 未选中时其 `needs` 不进入依赖闭包，但组件自身的 `deps` 约束仍然有效。
+- `configure`：启用 Feature 时追加的正向构建参数；不表示默认启用。
+- `disable`：Feature 未启用时使用的负向参数，用来关闭上游默认开启的能力。
+- `configure_options`：Product 专属的选项合并机制；组件和 Dep 需要追加参数时继续用普通 `configure`，不扩散选项合并能力。
+- `requires`：Feature 可用条件，条件 key 按角色限制：
+
+  | 条件 key | Product | Builtin Component | External Component | Dep |
+  |---|---|---|---|---|
+  | `product` | 允许 | 允许 | 允许 | 禁止 |
+  | `dep` | 允许 | 允许 | 允许 | 禁止 |
+  | `commands` | 允许 | 允许 | 允许 | 允许 |
+  | `platform` | 允许 | 允许 | 允许 | 允许 |
+
+  Product 的 `product` 表示当前产品系列；Component 的 `product` 表示宿主产品系列，`dep` 表示依赖槽对应的版本线；Dep 不知道消费方产品，不能声明消费方系列或消费方依赖线条件。
+
+- `artifacts`：Product Feature 启用后并入产品产物的额外安装树相对路径。
+- `verify`：Product Feature 启用后的安装结果验证项。
+- `desc`：所有支持 Feature 的四种角色都可写的可读说明，仅用于展示，不参与构建、兼容判断或默认选择。
+
+明确排除的 Feature 字段和语义：
+
+- 不允许 Feature 声明 `default` / `enabled`；默认启用归 Bundle，最终选择归 Resolver。
+- 不允许 Feature 内部声明 `modes`、`build`、`prepare`、`tools`、`profile`、`domain`。
+- 不允许 Feature 声明 Package 身份或源码字段。
+- 不允许 Feature 的 `requires` 引用其他 Feature。
+
+`needs` 与 Package `deps` 是叠加关系，不是替代关系：
+
+- `package.toml` 的 `[components.<name>.deps]` 是组件被纳入对应产品系列时的依赖线约束。
+- Feature `needs` 是选中该 Feature 时才增加的依赖需求。
+- `needs` 创建需求，`deps` 只约束已经出现的需求，不单独创建依赖节点。
+
+### 3.9 `needs` 依赖需求模型
+
+`needs` 只表达依赖需求；版本约束和最终解析分属另外两层：
+
+| 层次 | 信息 | 归属 |
+|---|---|---|
+| 需求 | 当前目标需要哪个依赖槽，以及允许从哪些来源取得 | Recipe |
+| 约束 | 某个产品系列下，该依赖槽允许哪些版本线 | Package Index |
+| 解析结果 | 最终选择哪个 Package、provider、版本线、来源、变体 | Resolver → `ctx` |
+
+规范化后的 Need 条目：
+
+| 字段 | 语义 |
+|---|---|
+| `slot` | 逻辑依赖槽名，例如 `openssl`、`jpeg`、`zlib` |
+| `sources` | Recipe 声明的允许来源集合，取值 `managed` / `bundled` / `system`，非空且不重复 |
+
+约束：
+
+- 版本线不进入 `needs`；Provider 和具体包名不进入 `needs`；最终来源由 Resolver 解析后进入 `ctx`。
+- `sources` 只表达能力，不表达偏好或优先级；数组顺序不能解释为优先级。来源默认值属于 Bundle，用户参数可以显式指定来源，Resolver 验证选择是否在有效允许集合内并完成解析。
+- 如果 Starlark API 保留裸字符串简写，只能作为语法糖，归一化后仍必须得到明确的 `slot` 和 `sources`。
+- `needs` 的位置和权限：顶层 `needs` 和 Feature `needs` 对 Product、Builtin Component、External Component、Dep 允许；Tool 禁止库依赖和 Feature。
+- `needs` 与 Package `deps` 叠加：`needs` 创建需求，`deps` 约束需求，不单独创建依赖节点。Feature 未选中时其 `needs` 不进入依赖闭包，但组件 `deps` 约束仍保留在组件上下文中，只在出现该槽需求时参与约束。
+- 同一目标中顶层 `needs` 与多个被选中 Feature 的 `needs` 指向同一个槽时，合并为同一个依赖节点，不生成多个构建节点；各条声明都生效，不出现后一个覆盖前一个。
+- 来源允许集合取交集，但交集只针对**同一个依赖解析上下文中的同一个逻辑槽**；不同目标之间不能把所有 `sources` 全局取交集，节点是否共享属于 Resolver 的依赖图问题。交集为空时解析失败。
+- 同一个槽合并为一个依赖节点，不等于它的所有构建行为也自动合并；节点身份、来源约束、版本约束和消费方配置是不同维度。
+- 顶层 `needs` 和 Feature `needs` 列表中不允许重复声明同一个槽。
+
+#### 3.9.1 `Need.configure` 行为
+
+Need 条目在 `slot`、`sources` 之外可带可选的按来源区分的 `configure`，它是**依赖需求的消费端行为**，不是来源选择机制。
+
+结构：
+
+| 字段 | 语义 |
+|---|---|
+| `configure` | 可选；来源 → 字符串数组的参数映射；key 只能取 `managed`、`bundled`、`system` |
+
+规则：
+
+- `configure` 的每个 value 都是字符串数组，允许空数组，表示该来源不需要额外参数。
+- 缺省归一化：省略 `configure` 等价于为 `sources` 中每个来源都贡献空数组；这是 Rust 内部规范化结果，不要求 Starlark 用户写出空分支。
+- 显式声明 `configure` 时必须完整覆盖 `sources`：不能缺少某个声明来源，也不能出现未声明的来源。这样可以区分“有意声明空参数”与“遗漏来源”。
+- 生效条件：拥有该 Need 的目标被选中；如果是 Feature 内的 Need，该 Feature 已激活；依赖来源解析已完成。
+- 分支选择：只应用最终来源对应的分支；其他来源分支不传入 configure，也不参与当前构建。
+- 最终来源由 Bundle 默认值、用户显式选择和 Resolver 决定，进入 `ctx`；Recipe 不决定最终来源。
+
+同一槽存在多条 Need 时，合并依赖节点但保留各自参数贡献：
+
+- 同一个目标中顶层 `needs` 与多个被选中 Feature 的 `needs` 指向同一槽时，有效来源集合取交集；最终来源对应每个活跃 Need 的匹配分支，各条贡献都追加到消费方构建参数中。
+- 不互相覆盖、删除，也不由后声明者替换先声明者；内部不提前把多条贡献压平成无归属的字符串数组。
+- 内部保留贡献归属，例如：
+
+  ```text
+  NeedContribution
+      slot: openssl
+      owner: base
+      source: managed
+      arguments: [...]
+
+  NeedContribution
+      slot: openssl
+      owner: feature.curl
+      source: managed
+      arguments: [...]
+  ```
+
+- 统一参数装配阶段再处理顺序，不依赖目录或 Map 遍历顺序。
+- 有效来源交集为空时，在参数展开前报解析错误；最终来源不在有效允许集合内时报错。
+- Feature 未选中时，其 Need 不参与有效来源交集，其参数贡献不生效。
+
+与其他字段和机制的关系：
+
+- `Need.configure` 不参与 Product 专属的 `configure_options` 选项合并机制；它贡献的是原始参数列表。
+- 多条 Need 的贡献是追加关系，不能删除或覆盖其他声明、Feature 自身 `configure`、`disable` 等产生的参数。
+- 基础 `configure`、Feature `configure`、Need `configure`、`disable` 和 `configure_options` 的最终排列顺序由后续统一参数装配规则确定；Need 内部不提前决定顺序。
+- 角色权限：Product、Builtin Component、External Component、Dep 允许；Tool 禁止，因为 Tool 不支持库依赖和 Feature。
+
+占位符校验：
+
+- 所有分支都执行静态语法检查，确保占位符格式合法。
+- `{dep:<slot>}` 占位符只能出现在 `managed` 分支，因为它依赖托管构建产出的安装前缀；`bundled`、`system` 分支不能使用。
+- 占位符校验按实际分支检查，且对所有已声明的分支都执行，即使某个 Feature 当前未选中，也不能把未激活分支当成免检区域。
+- 其他占位符规则由统一占位符与构建行为专题负责。
+
+## 4. source.toml 的边界
 
 `source.toml` 是可选文件。
 
 是否需要下载源码和是否支持在线升级，是两个不同的问题。
 
-### 3.1 版本线结构
+### 4.1 版本线结构
 
 `source.toml` 的顶层按版本线组织，不重复写包名：
 
@@ -137,7 +621,7 @@ version = '...'
 - 默认取数组内版本最大的补丁，与顺序无关；显式 `--version` / `--lock` 按版本精确取源码，缺失时报错。
 - 旧补丁保留不删除，每条线的 `artifacts` 不能为空。
 
-### 3.2 需要源码并支持在线升级
+### 4.2 需要源码并支持在线升级
 
 存在 `[upstream]` 表示整包支持在线更新。
 
@@ -146,7 +630,7 @@ version = '...'
 - 新增版本线仍需同时处理 `package.toml` 的系列或兼容矩阵、`source.toml` 的新线以及对应 Star 构建规则。
 - 是否支持在线更新由是否存在 `[upstream]` 决定，不由版本线数量决定。
 
-### 3.3 需要源码但版本固定
+### 4.3 需要源码但版本固定
 
 不需要引入 `fixed = true` 或特殊的单版本语法。固定版本仍然是一条普通版本线，只是没有 `[upstream]`：
 
@@ -161,7 +645,7 @@ artifacts = [
 - 版本线和具体补丁号可以不同，例如 `[versions."7.88"]` 下只有补丁 `7.88.1`。
 - 第一阶段不增加“同一包内部分版本线可更新、部分固定”的线级开关。
 
-### 3.4 不需要独立下载源码
+### 4.4 不需要独立下载源码
 
 不需要源码的包可以没有 `source.toml`：
 
@@ -171,9 +655,9 @@ some-tool/
     some-tool.star
 ```
 
-例如宿主系统提供的工具，没有源码版本线。产品包的内置扩展也不单独写版本线，直接跟随产品包的源码版本和 `source.toml`。
+例如宿主系统提供的工具，没有源码版本线。产品包的内置扩展也不单独写版本线，直接跟随产品包的源码版本和 `source.toml`；其 `self` 继承产品当前选中的源码记录，由只读角色信息区分它是内置组件。
 
-### 3.5 版本线集合的校验
+### 4.5 版本线集合的校验
 
 `source.toml` 的版本线集合必须与包的索引一致：
 
@@ -188,7 +672,7 @@ some-tool/
 - 外部组件 `source.toml` 的版本线和 `[compat]` 必须一一对应。
 - 依赖包和工具包没有宿主兼容矩阵，版本线直接由 `source.toml` 定义。
 
-### 3.6 一个 Package 的源码来源边界
+### 4.6 一个 Package 的源码来源边界
 
 一个 Package 最多管理一条独立的软件源码来源流。
 
@@ -202,7 +686,7 @@ some-tool/
 
 不同 Package 不共享可变的 Source 数据。在线更新只写入拥有对应版本数据的 Package。
 
-## 4. Package 的版本组织原则
+## 5. Package 的版本组织原则
 
 Package 不等于具体软件补丁版本，也不强制所有产品采用相同的版本系列拆分方式。
 
@@ -219,7 +703,7 @@ Package 不等于具体软件补丁版本，也不强制所有产品采用相同
 
 不同类型的软件可以采用不同的 Package 组织方式。
 
-### 4.1 产品包：根据产品资源组织版本系列
+### 5.1 产品包：根据产品资源组织版本系列
 
 产品包不强制一个版本系列对应一个 Package。
 
@@ -236,7 +720,7 @@ Package 不等于具体软件补丁版本，也不强制所有产品采用相同
 
 不要为了减少文件数量，把实际上不同的产品资源强行放进同一个 Package；也不要因为版本系列名称不同，就机械地创建多个 Package。
 
-### 4.2 PHP 产品包
+### 5.2 PHP 产品包
 
 PHP 是需要重点考虑内置扩展差异的产品。
 
@@ -316,7 +800,7 @@ packages/
 
 以上仅用于说明资源组织原则，不提前锁定 PHP 各版本最终的扩展清单。
 
-### 4.3 Nginx 产品包
+### 5.3 Nginx 产品包
 
 Nginx 当前支持的 1.29、1.30、1.31 可以放在同一个产品 Package。
 
@@ -355,7 +839,7 @@ Nginx 的不同版本系列在同一个 Recipe 中管理。
 
 不为了版本系列的独立性而提前创建多个相同的产品包。
 
-### 4.4 依赖包：按软件身份组织
+### 5.4 依赖包：按软件身份组织
 
 依赖库一般按照软件自身身份拆分。
 
@@ -390,7 +874,7 @@ OpenSSL 一个 Package 可以管理：
 
 OpenSSL 不属于 Nginx，也不属于 PHP，可以被多个产品共同依赖。
 
-### 4.5 组件包：按组件身份组织
+### 5.5 组件包：按组件身份组织
 
 外部组件按照所属宿主产品和组件身份组织。
 
@@ -411,13 +895,13 @@ packages/
             └── source.toml
 ```
 
-同一个组件 Package 可以支持自己的多个版本系列，并通过 Recipe 声明兼容哪些宿主产品系列。
+同一个组件 Package 可以支持自己的多个版本系列，并通过 `package.toml` 的 `[compat]` 声明每条版本线兼容哪些宿主产品系列。
 
 例如 Swoole 可以在同一个 Package 中管理 5.x、6.x。
 
 新增 Swoole 版本时，不需要创建新的 Package。
 
-### 4.6 工具包
+### 5.6 工具包
 
 工具包按照独立工具身份组织。
 
@@ -425,7 +909,7 @@ packages/
 
 工具的具体构建和版本关系仍由各自 Recipe、Source 管理。
 
-## 5. 产品与外部扩展的关系
+## 6. 产品与外部扩展的关系
 
 这是 Package 体系中需要明确的一项关系。
 
@@ -442,7 +926,7 @@ Spack 对应的概念是宿主包的 `extendable = True` 和扩展包的 `extend
 
 phprt 借鉴这种关系表达，但不照搬 Spack 的安装目录、View 和运行环境集成行为。
 
-### 5.1 宿主产品声明
+### 6.1 宿主产品声明
 
 PHP：
 
@@ -470,7 +954,7 @@ recipe = "ext/ext-curl.star"
 
 产品不需要维护所有外部扩展的清单。
 
-### 5.2 外部扩展主动声明
+### 6.2 外部扩展主动声明
 
 Swoole：
 
@@ -479,13 +963,12 @@ schema = 1
 
 kind = "component"
 name = "swoole"
-
-extends = "php"
+product = "php"
 
 recipe = "swoole.star"
 ```
 
-这里的 `extends = "php"` 明确表达：
+这里的 `product = "php"` 明确表达：
 
 **Swoole 是 PHP 的扩展，而不是 PHP 的普通构建依赖。**
 
@@ -496,7 +979,7 @@ Swoole 自己管理：
 - 自身依赖。
 - 构建参数及功能选择。
 
-### 5.3 扩展兼容矩阵放在 package.toml
+### 6.3 扩展兼容矩阵放在 package.toml
 
 需要区别两个维度：
 
@@ -509,7 +992,7 @@ Swoole 自己管理：
 schema = 1
 kind = "component"
 name = "swoole"
-extends = "php"
+product = "php"
 
 recipe = "swoole.star"
 
@@ -551,7 +1034,7 @@ openssl = ["1.1.1", "3.0", "3.5", "4.0"]
 含义：
 
 - `compat` 的 key 是组件自己的版本线，必须与 `source.toml` 的版本线集合一致。
-- `series` 是这条版本线支持的宿主产品系列；宿主产品名由 `extends` 固定，不在每个格子里重复。
+- `series` 是这条版本线支持的宿主产品系列；宿主逻辑产品名由 `product` 固定，不在每个格子里重复。
 - `platform` 可选，是这条版本线的平台限制。
 - `deps` 可选，是这条版本线对依赖槽允许的版本线。
 - 兼容矩阵按自身版本线列出；反向的“某 PHP 系列有哪些可用 Swoole 线”由索引在内存中展开，不在文件中另写一份。
@@ -560,7 +1043,7 @@ openssl = ["1.1.1", "3.0", "3.5", "4.0"]
 
 Recipe 的 Star 中不再写 `LINES` 一类兼容声明，只保留选定版本线后的构建规则。
 
-### 5.4 扩展关系不等于普通依赖
+### 6.4 扩展关系不等于普通依赖
 
 需要明确：
 
@@ -584,7 +1067,7 @@ swoole depends_on openssl
 
 扩展最终如何安装和集成，仍然由现有 Recipe 的构建及产品集成规则决定。
 
-### 5.5 Nginx 第三方模块
+### 6.5 Nginx 第三方模块
 
 Nginx 的第三方模块也可以独立成为 Component Package。
 
@@ -595,13 +1078,12 @@ schema = 1
 
 kind = "component"
 name = "lua-nginx-module"
-
-extends = "nginx"
+product = "nginx"
 
 recipe = "lua-nginx-module.star"
 ```
 
-这里的 `extends` 表达它属于 Nginx 的外部组件。
+这里的 `product = "nginx"` 表达它属于 Nginx 的外部组件。
 
 但是它与 PHP 运行时扩展的集成方式不同。
 
@@ -614,13 +1096,13 @@ Nginx 模块可能通过：
 
 具体采用静态集成还是动态模块，由组件 Recipe 和产品构建配置负责。
 
-`extends` 不负责决定这些构建细节。
+`product` 字段不负责决定这些构建细节。
 
-## 6. 产品内置扩展与外部扩展
+## 7. 产品内置扩展与外部扩展
 
 需要明确区分两种不同的扩展。
 
-### 6.1 产品内置扩展
+### 7.1 产品内置扩展
 
 产品源码本身提供的扩展，属于产品 Package。
 
@@ -644,12 +1126,13 @@ php/
 - 不需要独立的 Source。
 - 不拥有独立的软件补丁版本体系。
 - 跟随产品包的版本系列。
-- 可以拥有自己的 Component Recipe。
+- 可以拥有自己的 Component Recipe，也可以没有独立 Recipe，只作为产品集成组件登记。
 - 可以在产品包内使用产品源码树进行构建。
+- 全部内置扩展都登记在产品包的 `[components]` 中，与是否拥有独立 Recipe 无关；无独立 Recipe 的扩展由产品主 Recipe 的 configure/build 过程构建，不是未登记或未构建的资源。
 
 PHP 不同系列的内置扩展集合可能不同，因此可以通过不同产品 Package 表达不同的内置资源集合。
 
-### 6.2 外部扩展
+### 7.2 外部扩展
 
 外部上游项目提供的扩展应独立成为 Component Package。
 
@@ -674,12 +1157,13 @@ components/php/
 - 有自己的源码来源。
 - 有自己的版本体系。
 - 有自己的构建定义。
-- 主动声明扩展哪个产品。
+- 通过 `product` 声明扩展哪个逻辑产品。
 - 可以被多个产品版本系列使用，只要兼容关系允许。
+- 不再通过 `ctx["is_bundled"]` 与内置扩展共用同一个双角色 Recipe。
 
 不能因为最终集成到 PHP，就将外部扩展的源码、版本和 Recipe 放回 PHP 产品包。
 
-### 6.3 内置扩展的索引声明
+### 7.3 内置扩展的索引声明
 
 内置扩展没有自己的版本线，版本跟随产品包。依赖线约束同样属于索引信息，写在产品包的 `package.toml` 中，不写在 Star 中。
 
@@ -712,105 +1196,112 @@ recipe = "ext/ext-gd.star"
 [components.gd.deps."8.5"]
 libpng = ["1.6"]
 jpeg = ["3.1"]
+
+# 没有独立 Component Recipe 的产品集成组件，仍必须登记
+[components.bcmath]
 ```
 
 规则：
 
+- `[components]` 登记产品包的全部内置组件，包括没有独立 Component Recipe 的组件；`recipe` 可选，省略表示由产品主 Recipe 统一配置和构建。最小登记条目 `[components.ffi]` 合法。
 - 产品包中声明的内置组件作用于该包 `series` 的全部系列；如果某个扩展只在部分系列存在，应拆成不同产品包。
-- 内置组件的身份由 `(产品名, 系列, 组件名)` 推导。
-- 某一系列没有写 `deps`，表示没有额外依赖线约束；写了某个依赖槽就按列出的版本线严格约束。
-- 内置组件没有自己的 `source.toml` 版本线，使用产品版本，跟随产品包的 `source.toml`。
-- Star 只描述构建、feature、`needs` 和 configure，不再声明 `PRODUCT_LINES` / `PRODUCT_DEP_LINES`。
-- 包的 Recipe 清单由主 `recipe` 路径和每个内置组件的 `recipe` 路径共同构成；未登记的 `.star` 文件不能被加载。
+- 内置组件的逻辑身份是 `(product, component)`，例如 `(php, openssl)`，不随产品包 `id` 或系列变化。产品包 `id` 与系列只表示该产品包在哪些系列中登记了这个逻辑组件。
+- 同一个逻辑组件可以由多个 Product Package 定义分别登记；它们仍是同一个逻辑组件，不是多个组件身份。
+- 某一系列没有写 `deps`，表示没有额外依赖线约束；写了某个依赖槽就按列出的版本线严格约束。`deps` 的系列约束只描述组件在特定产品系列中的依赖线，不参与组件身份计算；对有独立 Recipe 和无独立 Recipe 的内置组件都适用。
+- 内置组件没有自己的 `source.toml` 版本线，使用产品版本，跟随产品包的 `source.toml`；其 `self` 继承产品当前选中的源码记录。
+- `[components]` 只登记组件身份、归属和独立 Recipe 入口，不声明默认启用、默认关闭、支持的 `modes` 或其他构建参数；这些属于 Recipe 的 domain、feature 和 Bundle 默认值。
+- `BUILTIN_DISABLE` 等 configure 关闭参数属于构建行为，继续留在产品 Recipe；`bundled_disable` 的 key 应是 `[components]` 中已登记组件的子集，在 Recipe 加载后校验。
+- Star 只描述构建、feature、`needs`、`requires` 和 configure，不再声明 `PRODUCT_LINES` / `PRODUCT_DEP_LINES` / `BUILTIN_EXTS`。
+- 包的 Recipe 清单由主 `recipe` 路径和登记了 `recipe` 的内置组件路径共同构成；未登记的 `.star` 文件不能被加载，没有独立 Recipe 的组件不需要创建空 Recipe。
 
-## 7. Package 的身份和作用域
+## 8. Package 的身份和作用域
 
-不同类型的 Package 具有不同的身份规则。
+不同类型的 Package 具有不同的逻辑身份规则。
 
-| 类型 | Package 身份 | 版本组织 |
-|---|---|---|
-| Product | 产品名称 + 产品系列 + 产品包标识 `id` | 一个或多个系列 |
-| Component | 宿主产品 + 组件名称 | 一个或多个自身版本系列 |
-| Dep | 依赖名称 | 一个或多个版本系列 |
-| Tool | 工具名称 | 一个或多个版本系列 |
+| 类型 | 逻辑身份 | Package 定义标识 | 版本组织 |
+|---|---|---|---|
+| Product | `name`（逻辑产品名，允许多个 Product Package 定义） | 全局唯一 `id` | 一个或多个系列 |
+| Component | `(product, name)` | 全局唯一 `id` | 一个或多个自身版本系列 |
+| Dep | `name` | 全局唯一 `id` | 一个或多个版本系列 |
+| Tool | `name` | 全局唯一 `id` | 一个或多个版本系列 |
 
-### 7.1 产品包身份
+`id` 无论类型如何，在整个 Repository 内始终全局唯一。`id` 不能由目录名、文件名或 `name` 推导，也不表达产品变体、系列或构建能力。
 
-一个产品可以有多个 Package。同一产品系列可以由多个产品 Package 提供，它们用各自的产品包标识 `id` 区分。
+### 8.1 产品包身份
 
-产品本身没有 `variant` 字段：PHP 的 SAPI、线程模型、静态或共享形态，以及 FrankenPHP 方向，都是“产品包 + Bundle + 用户参数”组合产生的构建结果，不是产品包的固定身份属性。
+一个逻辑产品可以有多个 Product Package 定义，由产品包的 `id` 区分。`id` 是某一份 Package 定义的标识，不是产品能力或变体；`name` 是逻辑产品名，可以在多个产品包定义间重复。
 
 例如：
 
 ```text
 PHP Package A:
-    product = "php"
+    name = "php"
     series = ["8.4", "8.5"]
-    id = "php"
+    id = "php-8.4-8.5"
 
 PHP Package B:
-    product = "php"
+    name = "php"
     series = ["8.6"]
     id = "php"
 
 PHP Package C:
-    product = "php"
+    name = "php"
     series = ["8.6"]
     id = "php-frankenphp"
 ```
 
-身份检查以：
+规则：
 
-```text
-(product, series, id)
-```
-
-为单位。
-
-因此：
-
-- PHP 8.6 的标准能力和 FrankenPHP 方向可以由两个不同 Product Package 提供，因为它们的 `id` 不同。
-- 同一 `(product, series, id)` 只能有一个 Product Package 提供。
-- Bundle 通过 `package` 字段指定具体产品包标识 `id`；不存在时直接报错，不回退到其他产品包。
-
-`id = "php-frankenphp"` 的产品包只声明自己支持的能力，例如只提供 FrankenPHP 所需的 SAPI、线程模型和组件；Recipe 因此不需要写标准包中的所有分支。产品包能力由 Recipe、索引和领域声明决定，不由 `id` 字段自动推导。
+- 每个 Product Package 定义的 `id` 必须全局唯一；同一个 `id` 不能在不同系列的两个产品包中重复使用。
+- 同一逻辑产品 `name` 允许存在多个 Product Package 定义；不同定义覆盖相同系列也不构成冲突，只要 `id` 不同。
+- Bundle 的 `package` 字段引用具体 Product Package 的 `id`，`product` 字段引用逻辑产品名 `name`；缺少 `package` 时不能根据 `product` 隐式选择某个产品包定义，找不到匹配定义直接报错。
+- 产品包只声明自己支持的能力，例如 FrankenPHP 方向需要的 SAPI、线程模型和组件；Recipe 因此不需要写标准包中的全部分支。产品包能力由 Recipe、索引和领域声明决定，不由 `id` 字段或名称前缀自动推导。
 
 目录名称变化不能改变产品版本的逻辑身份。
 
-### 7.2 内置组件身份
+### 8.2 内置组件身份
 
-产品包内的内置扩展 Recipe 按：
+产品包内登记的内置组件，其逻辑身份是：
 
 ```text
-(product, series, id, component)
+(product, component)
 ```
-
-确定身份。
 
 例如：
 
 ```text
-(php, 8.4, php, openssl)
-(php, 8.5, php, openssl)
-(php, 8.6, php, openssl)
-(php, 8.6, php-frankenphp, openssl)
+(php, openssl)
 ```
 
-即使目标都叫 `openssl`，它们仍然属于不同产品系列或不同产品 Package 的资源作用域。
+`product` 是逻辑产品名，`component` 是 `[components]` 的表 key。这个身份不包含 Product Package 的 `id` 和产品系列，也不包含 `deps` 中的系列约束。
 
-同一 `(product, series, id)` 不能由两个来源重复提供同一个组件。
+例如，标准 PHP 产品包与 FrankenPHP 方向的 PHP 产品包都登记 `openssl` 时，它们登记的是同一个逻辑组件 `(php, openssl)`，只是登记归属不同：
 
-### 7.3 外部组件身份
+```text
+Product Package A（id = php-8.4-8.5，series = 8.4/8.5）登记 openssl
+    -> 表示 A 在 8.4、8.5 中包含 (php, openssl)
+
+Product Package C（id = php-frankenphp，series = 8.6）登记 openssl
+    -> 表示 C 在 8.6 中包含 (php, openssl)
+```
+
+规则：
+
+- 逻辑身份 `(product, component)` 不随 Product Package 定义或系列变化。
+- 登记归属由 Product Package 的 `id` 和 `series` 表示，说明该产品包在哪些系列中包含该组件。
+- 同一个逻辑组件可以由多个 Product Package 定义分别登记，这不是组件身份冲突。
+- 无论组件有没有独立 Component Recipe，只要登记在 `[components]` 中，就拥有对应的逻辑身份和登记归属。
+- `deps` 中按系列列出的依赖线约束不参与组件身份计算。
+
+### 8.3 外部组件身份
 
 外部组件包按：
 
 ```text
-(extends, component name)
+(product, component name)
 ```
 
-确定组件身份。
-
-例如：
+确定逻辑身份。例如：
 
 ```text
 (php, swoole)
@@ -818,46 +1309,49 @@ PHP Package C:
 (nginx, lua-nginx-module)
 ```
 
-具体某个外部组件目标能否用于宿主产品的某个系列，再由 Recipe 的兼容关系决定。
+Product Package 换成不同的 `id`，不会改变 `(php, swoole)` 这个逻辑组件身份。具体某个外部组件能否用于某个产品包的某个系列，先由 `package.toml` 的 `[compat]` 声明；具体构建能力是否成立再由 Recipe 的构建条件校验。
 
-同一个宿主产品系列中的同名扩展不能出现多个来源。
+同一个宿主逻辑产品下的同名外部组件不能出现多个 Package 定义。
 
-### 7.4 依赖和工具身份
+### 8.4 依赖和工具身份
 
-依赖包：
+依赖包逻辑身份：
 
 ```text
 (dep, name)
 ```
 
-工具包：
+工具包逻辑身份：
 
 ```text
 (tool, name)
 ```
 
-不同版本系列仍然由同一个 Package 管理，除非实际资源边界要求拆分。
+两类 Package 当前都保持逻辑名称唯一，不引入同名多定义选择机制。不同版本系列仍然由同一个 Package 管理，除非后续实际资源边界要求另行定义拆分规则。
 
-## 8. 内置扩展和外部扩展的冲突规则
+## 9. 内置扩展和外部扩展的冲突规则
 
-产品包内置扩展和外部组件包可能出现相同目标名称。
+产品包内置登记和外部组件包可能出现相同逻辑组件名称。
 
 必须明确唯一来源。
 
-例如，某个 PHP 产品包已经提供内置 `openssl` 扩展，不能再由外部 PHP 扩展包为同一 `(product, series, id)` 提供另一个相同身份的 `openssl` 目标。
+例如，某个 PHP 产品包已经在某个系列登记内置 `openssl`，不能再由外部 PHP 扩展包在相同产品包和系列的组合中提供另一个相同逻辑身份的 `openssl` 目标。
 
 规则：
 
-- 同一 `(product, series, id, component)` 只能存在一个来源。
-- 内置扩展由某个产品包提供时，不允许外部扩展在相同产品系列和相同产品包 `id` 提供相同身份。
-- 外部扩展可以通过兼容范围明确排除已由产品内置实现的产品系列或产品包。
+- 内置组件与外部组件的逻辑身份都按 `(product, component)` 表示，不因 Product Package 的 `id` 或产品系列变化。
+- 内置组件是否属于某产品包，以 `[components]` 的完整登记为准，不依赖组件是否有独立 Recipe。
+- 同一个逻辑组件可以由多个 Product Package 定义分别登记，表示不同产品包在各自系列中包含它；这不是两个组件来源的冲突。
+- 在选定具体 Product Package 和系列后，同一 `(product, component)` 不能同时由产品包内置登记和外部组件包提供两个来源。
+- 外部组件可以通过兼容范围排除已由某个产品包内置实现的系列或产品包；具体兼容范围和产品包维度的约束由后续兼容规则定。
+- 因为 `[components]` 在扫描阶段可读，内置登记与外部组件的同名冲突不依赖执行 Star 即可发现。
 - 如果出现多个候选，直接报错。
 - 如果没有候选，明确报出缺少的扩展提供者。
 - Bundle 的默认组件选择和显式组件选择都不能静默解决身份冲突。
 
 不建立隐式优先级，不让目录扫描顺序决定最终使用哪个扩展。
 
-## 9. 公共配置和包内资源
+## 10. 公共配置和包内资源
 
 Repository 包含 `packages/` 和 `bundles/` 两类资源；跨包共享配置不属于具体 Package。例如：
 
@@ -900,13 +1394,13 @@ ext/
 
 公共配置也不反向引用某个包的私有实现。
 
-## 10. Bundle 与 Package 的关系
+## 11. Bundle 与 Package 的关系
 
 Bundle 是默认配置和入口，不拥有产品、扩展和依赖的构建定义。Package 声明能力范围，Bundle 选择或关联一个 Package 能力并给出一套默认配置；Package 不包含、不知道也不反向依赖 Bundle。
 
 Bundle 只通过逻辑身份关联 Package，不引用物理目录路径。产品、组件、依赖和工具都按逻辑名解析；内置扩展和外部扩展之间的选择遵循前面的唯一身份规则。
 
-### 10.1 两类 Bundle
+### 11.1 两类 Bundle
 
 | 类型 | 作用 | 是否关联产品 Package |
 |---|---|---|
@@ -928,7 +1422,7 @@ bundles/
         └── php-8.5.toml
 ```
 
-### 10.2 Bundle 内容声明
+### 11.2 Bundle 内容声明
 
 Platform Bundle 示例：
 
@@ -967,14 +1461,14 @@ default = false
 规则：
 
 - 文件名只用于人阅读，Bundle 的身份由文件内容声明。
-- Product Bundle 必须声明 `product`、`series`、`package`、`name`；`package` 是产品包 `id`，不是产品变体。Platform Bundle 声明 `name`，不声明产品或产品包。
-- `package` 必须能在已加载的产品 Package 索引中找到对应的 `(product, series, id)`；找不到直接报错，不回退到其他产品包。
+- Product Bundle 必须声明 `product`、`series`、`package`、`name`；`package` 引用具体 Product Package 的 `id`，`product` 引用逻辑产品名 `name`，两者语义不能混用。Platform Bundle 声明 `name`，不声明产品或产品包。
+- `package` 必须在已加载的 Package 索引中找到对应的 Product Package 定义：类型为 `product`，`id` 等于 `package`，`name` 等于 `product`，且 `series` 包含 Bundle 的 `series`。引用非产品类型 Package、只匹配 `product` 但缺少或找不到 `package` 时直接报错；不能根据 `product` 隐式选择某个产品包定义。
 - `name` 是方案名，供以后 CLI 显式选择；当前不设计 CLI 参数。
 - `default = true` 是默认方案标记；省略或 `false` 表示非默认。
 - 一个 `(product, series)` 只有一个默认 Bundle；其他同系列 Bundle 是非默认入口。
 - 产品构建形态（SAPI、线程模型、静态/共享等）由所选产品包、Bundle 默认值和用户参数组合产生，不写入产品包身份，也不由 Bundle 的 `name` 代替。
 
-### 10.3 默认 Bundle 的查找和选择
+### 11.3 默认 Bundle 的查找和选择
 
 遍历顺序固定为：**按相对路径字典序排序后遍历**，不依赖文件系统 `readdir` 顺序。
 
@@ -996,7 +1490,7 @@ Product：
 
 非默认 Bundle 当前只作为备选入口存在，不自动参与合并和校验；以后 CLI 支持显式选择时再按 `(product, series, name)` 或平台方案名选中。
 
-### 10.4 叠加顺序
+### 11.4 叠加顺序
 
 Platform Bundle、Product Bundle 和用户显式配置叠加时，优先级为：
 
@@ -1006,9 +1500,10 @@ Platform Bundle、Product Bundle 和用户显式配置叠加时，优先级为�
 
 - 同一张表按键合并；标量、列表按现有 Bundle 规则覆盖，不做隐式拼接。
 - 平台 Bundle 中的依赖默认线只在所选产品 Package 的依赖图需要该槽时生效；Package 不支持的版本线、组件、SAPI、线程模型或 Feature 不能被 Bundle 强行打开。
-- 最终配置违反 Package 的兼容矩阵、feature 约束或依赖线约束时报错，并指出来自哪个 Bundle 或用户参数。
+- Package 级兼容矩阵和依赖线约束在 Resolver 阶段检查；`domain`、`modes`、feature 的 `requires` 等 Recipe 构建条件在加载 Recipe 后校验。
+- 最终配置违反 Package 级约束或 Recipe 构建条件时都直接报错，并指出来自哪个 Bundle 或用户参数，以及是哪一层约束不接受该组合。
 
-### 10.5 Bundle 与产品 Package 能力边界
+### 11.5 Bundle 与产品 Package 能力边界
 
 - 通用产品包能力范围可以很大，支持多种 SAPI、线程模型、组件和依赖组合；对应可以按场景提供多个 Product Bundle 入口。
 - 定制产品包可以只为特定目标实现少量路径，例如 `id = "php-frankenphp"` 的产品包；它的 Recipe 不需要写通用包中的全部分支，通常一个入口即可。
@@ -1016,7 +1511,7 @@ Platform Bundle、Product Bundle 和用户显式配置叠加时，优先级为�
 - Bundle 是默认配置和入口，不需要穷举或覆盖 Package 的所有组合；用户显式覆盖的配置仍由 Package/Recipe 能力检查。
 - 新增、删除或重命名 Bundle 不改变 Package 身份和构建规则；一个 Package 可以被多个 Bundle 作为默认入口，一个 Bundle 只关联一个产品 Package 的 `id`。
 
-## 11. 第一阶段：Nginx
+## 12. 第一阶段：Nginx
 
 第一阶段以 Nginx 为主，完成完整 Package 分包链路。
 
@@ -1062,7 +1557,7 @@ Nginx 产品包先统一管理：
 
 第三方模块独立成为 Component Package。
 
-Nginx 自带模块继续留在产品 Recipe，不全部拆成独立 Package。
+Nginx 自带模块继续留在产品 Recipe，不全部拆成独立 Package。是否把其中的模块登记为 `[components]`，按它是否参与组件身份、外部模块冲突和 Bundle 选择判断；不把源码中存在的所有模块机械登记为组件。
 
 LuaJIT 等基础库独立成为 Dep Package。
 
@@ -1073,14 +1568,14 @@ Lua 模块、lua-resty-core、lua-resty-lrucache 等资源需要根据其实际�
 - 一个产品 Package 管理多个版本系列。
 - 多个版本系列使用同一个 Source。
 - 第三方模块独立成为 Package。
-- `extends` 能表达产品和外部组件的关系。
+- `product` 字段能表达组件与宿主逻辑产品的关系。
 - 组件的构建集成方式仍由 Recipe 决定。
 - 多个组件共用同一依赖 Package。
 - Bundle 能够通过逻辑身份组合资源。
 
 不为了验证分包体系而同时引入大量新的 Nginx 功能。
 
-## 12. 第二阶段：PHP
+## 13. 第二阶段：PHP
 
 Nginx 完成实际分包实践后，再迁移 PHP。
 
@@ -1090,18 +1585,21 @@ PHP 重点验证：
 - PHP 8.4 和 8.5 在资源集合一致时可以共用一个 Package。
 - PHP 8.6 等内置扩展集合不同的系列可以独立成为 Package。
 - 同一 PHP 系列可以有多个产品 Package，以不同 `id` 区分，例如标准 PHP 和只为 FrankenPHP 集成的 PHP；Bundle 通过 `package` 字段关联产品包 `id`。
-- 内置扩展 Recipe 继承所属产品 Package 的系列作用域。
+- PHP 产品包 `[components]` 登记全部内置扩展，包括没有独立 Component Recipe 的扩展；无独立 Recipe 的扩展仍作为产品资源索引，并由产品主 Recipe 统一配置。
+- 内置扩展继承所属产品 Package 的系列作用域，`BUILTIN_EXTS` 迁入 `[components]`，`BUILTIN_DISABLE` 等 configure 参数留在 Recipe。
+- 内置组件的逻辑身份是 `(product, component)`，不随产品包 `id` 或系列变化；多个 PHP 产品包定义可以登记同一个逻辑组件。
 - Swoole、Redis 等外部扩展独立成为 Component Package。
-- 外部扩展声明 `extends = "php"`。
+- 外部扩展声明 `product = "php"`。
 - 一个外部扩展可以管理多个自身版本系列。
 - 外部扩展通过 `package.toml` 的 `[compat]` 按自身版本线声明支持多个 PHP 系列。
-- 内置扩展和外部扩展出现同名身份时必须明确报错。
+- 内置扩展和外部扩展出现同名身份时必须明确报错，即使内置扩展没有独立 Recipe 也不能绕过扫描期冲突检查。
+- 内置组件 Recipe 和外部组件 Recipe 不再通过同一个 `is_bundled` 双角色 Recipe 共用。
 - 多个 PHP 产品 Package 可以共享 OpenSSL、libcurl 等依赖 Package。
 - Product Bundle 按 `(product, series)` 查找默认方案，并通过 `package` 找到对应产品包 `id`；非默认方案留待后续显式选择。
 
 PHP 阶段是验证产品包内部多 Recipe 组织和外部扩展关系的重要阶段。
 
-## 13. 其他产品和后续演化
+## 14. 其他产品和后续演化
 
 GreatSQL 和其他未来产品按照同样的原则组织。
 
@@ -1126,7 +1624,7 @@ GreatSQL 和其他未来产品按照同样的原则组织。
 
 遇到实际资源边界变化时，再调整 Package 组织。
 
-## 14. 旧 recipes 的处理
+## 15. 旧 recipes 的处理
 
 旧 `recipes/` 保留原样。
 
@@ -1143,7 +1641,7 @@ GreatSQL 和其他未来产品按照同样的原则组织。
 
 第一阶段 Nginx 完成后，尚未迁移的产品仍然处于旧体系，不参与新 Package 的资源解析。
 
-## 15. 本方案的核心原则
+## 16. 本方案的核心原则
 
 1. **Package 是资源边界，不是软件补丁版本边界。**
 
@@ -1153,59 +1651,70 @@ GreatSQL 和其他未来产品按照同样的原则组织。
 
    不强制一个产品系列对应一个 Package，也不要求一个软件只能有一个 Package。
 
-3. **Package、Recipe、Source 各司其职。**
+3. **Package、Source、Recipe 各司其职。**
 
-   包身份、兼容矩阵和依赖线约束归 `package.toml` 索引，构建规则归 star，源码版本和下载规则归 `source.toml`。扫描阶段只读索引即可完成候选与冲突检查。
+   包身份、归属、兼容矩阵、依赖线约束和 `provides` 归 `package.toml` 索引，源码版本和下载规则归 `source.toml`，构建规则和构建级条件归 star。扫描阶段只读索引完成包级检查；Recipe 加载后再校验 `domain`、`modes`、feature `requires` 等构建条件，不把 Recipe 的所有条件搬进索引。
 
-4. **产品可以包含内置组件 Recipe。**
+4. **产品包含内置组件，独立 Recipe 可选。**
 
-   内置组件属于产品资源，继承产品的系列作用域。
+   内置组件属于产品资源，继承产品的系列作用域，并在 `[components]` 中完整登记。只有需要独立构建定义时才写 Component Recipe；没有独立 Recipe 的组件仍被索引和识别，不强制创建空 Recipe。内置组件 Recipe 与外部组件 Recipe 原则上分开，不保留双角色 Recipe。
 
 5. **外部扩展独立成为 Component Package。**
 
-   扩展包通过 extends 声明宿主产品，自身管理源码、版本和构建规则。
+   扩展包通过 `product` 字段声明宿主逻辑产品，自身管理源码、版本和构建规则。
 
 6. **扩展关系与普通依赖关系分离。**
 
-   extends 表达宿主关系，依赖声明表达实际构建或运行依赖。
+   `product` 字段表达组件所属的宿主逻辑产品，依赖声明表达实际构建或运行依赖；`extends` 不作为 `package.toml` 字段。
 
-7. **版本兼容关系归 `package.toml` 索引。**
+7. **Package 兼容关系与 Recipe 构建条件分开。**
 
-   外部组件的兼容矩阵、内置组件的依赖线约束都在索引中声明；Star 只保留构建规则，不在索引和 Recipe 中重复维护兼容条件。
+   外部组件兼容矩阵、内置组件依赖线约束和 `provides` 在 `package.toml` 索引中声明；feature `requires`、`domain`、`modes` 等具体构建条件留在 Recipe。Star 不再维护全局兼容关系，索引和 Recipe 不重复描述同一约束。
 
 8. **Source 按 Package 管理。**
 
    一个 Package 不混合多个独立源码来源。
 
-9. **Package 身份必须唯一。**
+9. **Package 定义标识和逻辑身份分开。**
 
-   产品按 `(product, series, id)`、内置扩展和外部扩展都有明确作用域，Package 身份冲突直接报错。Bundle 的默认选择按排序路径取第一个 `default`，不额外判断冲突。产品不声明 `variant`，静态/共享等变体只属于基础库和构建形态。
+   `id` 在整个 Repository 内全局唯一，用于标识某一份 Package 定义；Product 允许同一逻辑产品 `name` 存在多个定义，Component 逻辑身份 `(product, name)` 不依赖产品包 `id`，Dep 和 Tool 的逻辑名称唯一。Bundle 的默认选择按排序路径取第一个 `default`，不额外判断冲突。产品不声明 `variant`，静态/共享等变体只属于基础库和构建形态。
 
 10. **目录和文件名不决定程序语义。**
 
-    Package 身份由 `package.toml` 内容确定；Bundle 的产品、系列、产品包标识、方案名和默认标记也由文件内容声明；目录和文件名只负责组织和阅读。
+    Package 身份由 `package.toml` 内容确定；Bundle 的产品、系列、产品包定义 `id`、方案名和默认标记也由文件内容声明；目录和文件名只负责组织和阅读。
 
 11. **Bundle 是入口和默认配置。**
 
     Bundle 不定义 Package 能力，不拥有 Package；Platform Bundle 提供平台环境默认，Product Bundle 通过 `package` 关联产品 Package 的 `id`。Bundle 不需要穷举所有组合；通用或定制产品 Package 都可以通过对应入口使用。
 
-12. **渐进式演化。**
+12. **`ctx` 只传递已解析结果。**
+
+    `ctx` 是当前构建目标的只读上下文快照，不提供全量 Package Index 查询或重新发现候选的能力。Recipe 可以根据产品系列、构建形态、依赖绑定等已确定信息调整构建行为，但不能反向改变 Package 索引。`variant` 只属于基础库或构建形态，产品没有 `variant` 字段。
+
+13. **Recipe 角色与 Package 类型分离，统一 BuildDefinition 按角色校验。**
+
+    Recipe 角色由 Package Index 和 Recipe 入口位置确定；Recipe 只返回构建能力、行为和描述，身份、源码和解析结果由 Rust 组合成 Rust Core 管理的 ResolvedTarget。`needs` 只创建依赖需求，Package `deps` 只约束版本线，解析结果由 Resolver 提供。同槽多个 Need 合并依赖节点与保留各自消费端参数贡献是相互独立的维度；Need 的按来源 `configure` 是保留来源归属的消费端参数贡献，不决定来源选择，也不参与 `configure_options` 合并。
+
+14. **渐进式演化。**
 
     先用 Nginx 验证，再扩展 PHP 和其他产品，不提前建设复杂抽象；非默认 Bundle 的 CLI 选择方式留待后续开发。
 
-## 16. 尚待确认的事项
+## 17. 尚待确认的事项
 
 以下内容仍属于后续设计讨论，不提前锁定具体字段规格：
 
-- `package.toml` 的最终字段集合及 schema 版本规则。
-- 产品包 `series` 多值声明的最终格式。
-- 多个产品系列如何在产品 Recipe 中继承包身份。
-- `package.toml` 中内置组件条目的最终字段形态。
-- `extendable` 与 `extends` 的最终字段形式及校验规则。
+- `[compat]` 内部字段结构，以及空 `[compat]` 表在兼容性校验中的具体处理。
+- `prepare`、`tools`、顶层 `needs`、`configure`、`build`、`profile`、`ignored` 等构建行为字段在五种 Recipe 角色中的权限和最终语义。
+- 统一参数装配顺序：基础 `configure`、Feature `configure`、Need `configure`、`disable` 和 `configure_options` 的排列与合并规则。
+- `ctx` 最终字段名，以及内置组件 `self` 继承产品源码记录的具体表示方式。
+- 内置组件没有独立 Recipe 时，产品主 Recipe 如何声明和校验其构建能力边界。
+- `extendable` 在多个同名 Product Package 定义之间的一致性和兼容语义。
 - 产品包系列分组时，内置扩展集合差异的具体判定边界。
+- Nginx 自带模块是否或哪些需要登记为 `[components]`。
 - Bundle 对内置扩展与外部扩展的匹配规则。
 - 外部组件是否需要对特定产品包 `id` 增加兼容维度，以及产品包 `id` 与 Bundle `package` 字段的最终命名。
 - 非默认 Platform / Product Bundle 的 CLI 选择方式（后续开发）。
+- 内置组件 Recipe 与外部组件 Recipe 拆分迁移的具体边界。
 - 迁移期新旧资源的切换边界。
 
 这些问题围绕 Nginx 和 PHP 的实际分包经验继续讨论。
@@ -1227,5 +1736,5 @@ Spack 官方文档：
 - 一个软件 Package 管理多个版本。
 - 通过版本条件表达不同版本的构建差异。
 - 宿主产品使用 `extendable` 声明扩展能力。
-- 独立扩展包通过 `extends` 声明宿主产品。
+- 独立扩展包通过 `extends` 声明宿主产品；phprt 中对应字段为 Component Package 的 `product`。
 - 扩展关系与普通依赖约束分别表达。
