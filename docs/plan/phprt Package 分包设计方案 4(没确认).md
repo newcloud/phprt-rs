@@ -1,10 +1,10 @@
 # phprt Package 分包设计方案 4
 
-**状态：设计讨论中（未确认）**
+**状态：方案，未实现（设计讨论中，部分章节已确认）**
 
 本文在方案 3 的基础上继续演化，重点明确 Package 的版本组织边界、产品与扩展的关系，以及不同类型 Package 的身份和资源归属。
 
-本文只讨论 Package 的组织、职责、身份和关系，不涉及 Rust 加载器、Resolver、Plan 或构建内核的具体实现。
+本文讨论 Package 的组织、职责、身份和关系，以及 Recipe、BuildDefinition、Resolver、ResolvedTarget 与 Plan 的数据关系；不涉及 Rust 加载器、Resolver 或构建内核的具体实现细节。
 
 ---
 
@@ -73,7 +73,7 @@ Package 的构建定义继续采用现有 Starlark 声明方式，不重新设�
 Recipe 负责：
 
 - 实际构建方式：`modes`、`prepare`、`tools`、`needs`、`configure`、`build`、`profile`、`domain`、`ignored` 等。
-- 各版本系列的构建差异，通过 `ctx` 读取已确定的系列和组合后选择构建分支。
+- 各版本系列的构建差异，通过声明上下文中已确定的目标自身事实（产品系列、自身版本线、角色等）选择声明分支；不读取尚未确定的依赖绑定和最终选择结果。
 - 构建级条件，例如 feature 的 `requires`、`domain` 支持范围和 `modes`。
 - feature、configure 参数和构建依赖。
 
@@ -145,7 +145,7 @@ Bundle 引用语义与此保持一致：
 
 - Bundle 的 `package` 引用 Product Package 的 `id`，选择具体产品包定义。
 - Bundle 的 `product` 引用 Product Package 的 `name`，表达逻辑产品或选择范围。
-- 缺少 `package` 时，不能根据 `product` 隐式选择某个产品包定义；有多个同名 Product Package 时必须显式由 `package` 定位。
+- Product Bundle 必须显式声明 `package` 定位具体产品包定义，不能仅凭 `product` 隐式选择；找不到匹配定义直接报错。
 
 #### 2.4.2 通用字段和字段矩阵
 
@@ -182,6 +182,12 @@ Bundle 引用语义与此保持一致：
 - `recipe`：必须是相对路径；规范化后不能越出 Package 根目录；符号链接解析后的真实目标也不能越出 Package 根目录；目标必须是可加载的 Star 文件。仅检查字符串前缀不足以通过校验。
 - `[compat]`：Component 专属且必填，确定为表。空表允许通过语法解析；它在后续兼容性校验中是否具有实际意义由兼容规则决定，本轮不定义内部字段。
 - `package.toml` 不声明 `source` 字段；`source.toml` 是否存在直接由文件存在性决定。
+
+已知待补的 Schema 缺口（不改变已确认字段，后续专题确定）：
+
+- 产品级依赖线约束：当前 Product Recipe 的 `LINES` 可以声明产品本体对依赖槽的允许版本线；Product Package 当前字段矩阵尚无对应表，需确定增加产品级依赖线约束表还是保留在其他层。
+- 平台约束：当前 Recipe 顶层 `PLATFORM`、版本线平台条件和 Feature `requires.platform` 分层存放；Product / Dep / Tool 的平台约束在新 Package/Source 体系中的位置需要后续兼容专题确定，不能全部塞进 Component 的 `[compat]`。
+- 无源码 Product Package（例如 FrankenPHP 等由外部工具获取源码的特殊构建产品）的 `source.toml` 和版本记录规则见 §4.5 的待确认说明。
 
 #### 2.4.3 `[components]` 结构
 
@@ -272,91 +278,160 @@ Recipe 不再维护 Package 身份和资源组织信息，以下内容迁入 Pac
 
 不能为了扫描阶段获得完整 Package 索引，就把 Recipe 中所有 `requires` 搬到 Package。
 
-Recipe 可以读取当前已确定的产品系列、依赖绑定和构建形态，并据此选择构建分支、configure 参数和 feature；但不能自行声明产品系列集合、改写 Package 兼容关系或反向修改 Package 索引。
+Recipe 声明阶段可以读取目标自身已固定的产品系列、自身版本线（如适用）、角色和平台等事实，并据此声明构建能力、参数模板和必要的行为分支；依赖绑定、依赖来源、最终选中的 Feature/mode/domain、最终 variant 等 Resolver 结果不进入声明阶段的 `ctx`，只能在 Rust 形成 `ResolvedTarget` 后用于对 `BuildDefinition` 中的声明行为求值。Recipe 不能自行声明产品系列集合、改写 Package 兼容关系或反向修改 Package 索引。
 
 产品本身没有 `variant` 字段。PHP 的 SAPI、线程模型、静态或共享形态，都是“产品包 + Product Bundle + 用户参数”组合产生的构建结果；`variant` 只属于基础库或构建形态，例如 `static` / `shared`。
 
 ### 3.3 `ctx` 与 `self`
 
-`ctx` 是当前构建目标的**只读上下文快照**，由选择结果和 Resolver 解析结果构造，不是可重新查询的 Package Index。
+`ctx` 是只读上下文，但必须区分**声明阶段**和**最终行为阶段**。不为此引入多套 ctx 类型：两者使用同一只读字段模型，只按阶段限制可见字段。Recipe 只接收声明阶段的 ctx；最终行为阶段由 Rust 基于 `ResolvedTarget` 对 `BuildDefinition` 的声明行为求值，不把最终结果回传给 Recipe。
 
-`ctx` 提供的信息分为：
+声明阶段允许访问的信息：
 
-- 身份信息：产品名 `product`、产品系列 `product_series`、当前产品包 `id`（例如 `package_id`）、当前组件或目标名、内置/外部角色、选定的版本线。
-- 已解析选择：`sapi`、`thread_safety`、`modes`、选中的组件、feature、依赖槽绑定、依赖变体、平台和构建宿主信息等。
-- 源码信息：当前目标的源码记录。
+- Package 身份和 Recipe 角色（只读）。
+- 当前目标的逻辑产品名 `product`、产品系列 `product_series`。
+- 当前目标自身已选定的版本线/包线或产品版本，以及当前源码记录 `self` 的只读视图。
+- 角色信息（如 Builtin Component、External Component、Dep、Tool），由 Package Index 决定。
+- 平台和构建宿主事实（platform/host）。
+- 当前目标自身在 Package/Source 索引中已固定的属性。
 
-`ctx` 不提供：
+声明阶段禁止访问：
 
-- `ctx["variant"]`；产品没有 `variant`，构建形态由产品包、Bundle 和用户参数共同解析。
-- 整个 Package Index 的查询接口、重新扫描目录或重新发现候选包的能力。
-- 让 Recipe 重新判定兼容关系或身份冲突的能力。
+- 依赖槽绑定（`bindings`、`deps`）以及依赖 package、provider、版本线、来源、依赖 variant。
+- 最终 Feature 集合、最终 mode、最终 domain 选择结果。
+- 已解析的工具结果和最终构建前缀、工作目录。
+- 全量 Package Index 查询、重新扫描目录或重新发现候选包的能力。
+- 任何允许 Recipe 改写 Package 索引、身份或解析结果的接口。
+
+最终行为阶段由 Rust 在内部增加解析结果和执行路径信息：最终组件/mode/Feature/domain 选择、依赖槽绑定、provider、来源、variant、已解析工具、`{prefix}`/`{tree}`/`{build}`/`{dep:...}` 等执行上下文。这些信息只用于对 `BuildDefinition` 的声明行为求值并生成 `Plan`，不暴露为可变对象供 Starlark 回写。
+
+| 数据 | 声明阶段 ctx | 最终行为阶段 ctx |
+|---|---|---|
+| Package 身份 | 只读（角色、逻辑名、`id`、`product` 等） | 只读，来自 `ResolvedTarget`，禁止覆盖 |
+| Series | 已选定的产品系列/宿主产品系列 | 提供 |
+| Bundle 选择 | 只提供已确定的固定事实（选中的产品包/系列、自身版本线；不提供最终组件/Feature 组合） | 提供完整合并后的有效默认、用户显式覆盖及其来源 |
+| 用户 Feature 选择 | 不提供（Recipe 声明能力，不依赖最终选择） | 提供原始表达式和求值后的最终 Feature 集合 |
+| Recipe 声明 | 不适用（正在生成） | 作为 `ResolvedTarget` 的组成部分只读持有，不通过 ctx 修改 |
+| 依赖槽 needs | 不提供解析后的绑定；Recipe 自己正在声明 needs | 提供激活需求的槽集合及合并后的槽绑定 |
+| Provider 选择 | 禁止 | 提供（provider/package） |
+| 依赖来源 | 禁止 | 提供最终 `managed` / `bundled` / `system` |
+| 最终 Feature 集合 | 禁止 | 提供 |
+| 构建参数 | 禁止（Recipe 只声明模板、条件和来源分支） | 由行为求值产生并展开到执行上下文，不交回 Starlark |
+
+| 实体 | 声明阶段 | 最终行为阶段 |
+|---|---|---|
+| `self` | 只读源码记录视图；内置组件继承产品当前源码记录 | 同上，来自 `ResolvedTarget` 的当前源码记录 |
+| `variant` | 不存在 | 仅作为 Dep/构建形态的 Resolver 结果存在；产品没有 `variant` |
+| `modes` | Recipe 声明支持集合 | 提供 Resolver 选中的实际 mode |
+| `features` | Recipe 声明能力与条件 | 提供最终选中的 Feature 集合 |
+| `domain` | Recipe 声明构建领域和选项约束 | 提供最终选择结果 |
+| `tools` | Recipe 声明工具需求 | 提供已解析工具 |
+| `needs` | Recipe 声明依赖需求 | 提供已解析依赖绑定和来源 |
+
+`ctx` 仍然不提供：`ctx["variant"]`（产品没有 `variant`，构建形态由产品包、Bundle 和用户参数共同解析）；整个 Package Index 的查询接口、重新扫描目录或重新发现候选包的能力；让 Recipe 重新判定兼容关系或身份冲突的能力。
 
 `self` 表示当前选定的源码版本记录，即 `ctx["self"]`，包含当前源码线的 `line`、`version`、`url`、`sha256` 等信息：
 
-- 产品、外部组件、依赖和需要源码的工具包，`self` 来自自身 `source.toml` 中当前选中的产物记录。
+- 产品、外部组件、依赖和需要源码的工具包，`self` 来自自身 Source Index 中当前选中的产物记录。
 - 产品内置组件没有自己的 `source.toml` 版本线，版本跟随产品包；其 `self` 继承产品当前选中的源码记录，由只读角色信息标明它是产品内置组件，不单独维护源码版本。
+- `self` 是 Rust 提供的只读源码记录，不是 Recipe 的返回值；Recipe 不再输出 `version` / `url` / `sha256` 等源码身份字段。
 
 内置还是外部由 Package 归属决定，不再由产品 Recipe 的 `bundled` 推导。内置组件 Recipe 和外部组件 Recipe 原则上分开，不再用同一个 Recipe 根据 `is_bundled` 同时承担两套身份、来源和版本逻辑。`ctx` 中可以保留只读的角色分类，但不能用它重新判定 Package 身份、组件归属或版本来源。
 
-### 3.4 扫描与构建流程
+### 3.4 扫描、声明与构建流程
 
 ```text
 扫描 package.toml / source.toml / Bundle 声明
     |
-    +-- Package 身份、产品系列、包 id
-    +-- 内置组件归属、Recipe 入口
-    +-- product / compat / provides / 依赖线约束
-    +-- 源码版本线与产物
-    +-- Bundle 索引
+    +-- Package Index：身份、角色、系列、内置组件登记、
+    |                  [components].deps、[compat]、[provides]、Recipe 入口
+    +-- Source Index：版本线、具体补丁、URL、SHA256
+    +-- Bundle Index：Platform Bundle、Product Bundle
     |
     v
-建立 Package Index + Bundle Index
+选择产品、系列、产品包 id、默认或显式 Bundle，合并用户显式选择
     |
     v
-选择产品、系列以及默认或显式 Bundle
+确定基础组合：选中的组件、组件/依赖的版本线选择输入、Bundle 默认
     |
     v
-由 Product Bundle 的 package 字段定位产品包 id
+声明阶段：按 Package Index 入口加载需要的 Recipe（每个目标一次）
+    - Product / Builtin Component / External Component：
+      在所属包和产品系列确定后加载
+    - Dep / Tool：
+      在被依赖槽选中且自身版本线确定后按需加载
+    - 传入声明 ctx（仅目标自身固定事实，不含依赖解析结果）
+    - Recipe 返回完整 BuildDefinition
     |
     v
-合并 Platform Bundle、Product Bundle、用户显式参数
+Rust 校验 BuildDefinition
+    - 角色字段权限、结构、类型、跨引用、占位符语法
+    - 此时不解析依赖槽绑定
     |
     v
-Resolver 检查 Package 身份冲突与包级兼容约束
+基础依赖解析（Resolver）
+    - 收集已加载目标的顶层 needs
+    - 使用 Package Index 的 compat / deps / provides、Source Index、
+      Bundle 默认、用户 pin、来源默认解析依赖槽
+    - 确定 provider / package / version line / source
+    - Dep 目标自身版本线确定后，按需加载其 Recipe（仍只执行一次）
+    - 递归展开基础依赖闭包
     |
     v
-确定实际构建组合
+Feature 求解
+    - 用基础依赖的最终解析结果判断 requires.dep
+    - 显式选择不满足：报错
+    - Bundle 默认不满足：提示并丢弃
+    - 得到最终 Feature 集合；不重新计算基础依赖闭包
     |
     v
-按需加载对应的 Star Recipe
+条件依赖展开
+    - 已激活 Feature 的 needs 加入依赖闭包
+    - 解析新增依赖槽；按需加载新增 Dep/Tool Recipe
+    - requires.dep 不得引用这些新引入的槽
     |
     v
-构造 ctx 与 self
+形成 ResolvedTarget（Rust Core 管理，不可变）
+    = Package 身份 + 角色
+    + 当前 Source 记录
+    + 最终选择（组件、mode、domain、Feature）
+    + 依赖槽绑定（provider / package / line / source / variant）
+    + 已解析工具
+    + BuildDefinition
     |
     v
-Recipe 返回构建定义
+构造最终行为上下文，按 ResolvedTarget 求值 BuildDefinition 声明
+    - Feature configure / disable、Need.configure 最终来源分支
+    - Dep shared/static 变体、Flow 参数、占位符展开
+    - 生成 configure / build / prepare / install / verify 行为
     |
     v
-Rust 校验 Recipe 构建条件并生成 Plan
+Plan
     |
     v
 执行构建
 ```
 
-扫描和校验分两个阶段：
+各阶段职责：
 
-- **扫描与 Resolver 阶段**只使用 `package.toml`、`source.toml` 和 Bundle 声明，检查 Package 身份、组件归属、来源版本线、兼容矩阵、依赖线约束和 `provides` 等包级信息。
-- **Recipe 加载后**才检查构建级条件，例如 `domain` 对 SAPI/线程模型的支持、`modes`、feature 的 `requires`、`bundled_disable` 与登记组件的对应关系等。
+- **扫描与建索引阶段**只使用 `package.toml`、`source.toml` 和 Bundle 声明，不执行 Star Recipe；检查 Package 结构、身份唯一性、组件归属、内置/外部登记和包级索引关系。
+- **声明阶段**按 Package Index 的入口位置加载 Recipe，每个目标只求值一次。Recipe 只能读取声明 ctx（目标自身固定事实），返回完整 `BuildDefinition`；不能读取依赖绑定、最终 Feature 集合或最终构建路径。Rust 在此时校验角色字段权限、声明结构和跨引用。
+- **基础依赖解析阶段**由 Resolver 消费 `BuildDefinition` 的顶层 `needs`、Package Index、Source Index、Bundle 和用户选择，解析 provider/package/line/source。Resolver 不依赖尚未形成的 Recipe 声明：依赖目标在其自身版本线确定后才加载 Recipe，形成该目标的 `BuildDefinition` 后继续展开其需求。
+- **Feature 求解与条件依赖展开阶段**使用基础依赖的最终结果判断 `requires.dep`，确定最终 Feature 集合，再把激活 Feature 的 `needs` 加入闭包。该阶段是确定性的单向流程，不引入通用固定点求解器；规则见 §3.9.2。
+- **ResolvedTarget 与行为求值阶段**由 Rust 组合不可变解析结果，再对 `BuildDefinition` 中声明的行为进行选择、展开和求值，生成 `Plan`。Recipe 不执行第二次。
 
-因此，扫描阶段不执行 Star 并不意味着构建组合的所有约束在扫描阶段就已判定。Package 级约束在 Resolver 阶段检查；Recipe 构建条件在 Recipe 加载后校验，失败一样报错，并区分是哪一层不允许该组合。
+扫描和校验分两层，不能混淆：
+
+- **Package 级约束**在 Package Index / Resolver 阶段检查，例如包身份冲突、组件归属、兼容矩阵、依赖槽提供关系、依赖线约束。
+- **Recipe 构建条件**在声明校验、Feature 求解或行为求值阶段检查，例如 `domain` 对 SAPI/线程模型的支持、`modes` 支持范围、Feature 的 `requires`、`bundled_disable` 与登记组件的对应关系。
+- 失败时必须区分是 Package 索引层、Recipe 声明层、依赖解析层还是行为求值层不接受该组合。
 
 ### 3.5 迁移原则
 
 1. Package 不执行构建逻辑，不成为第二套 Recipe。
 2. Recipe 不定义 Package 身份、组件归属、全局兼容关系和源码索引。
 3. Source 只管理源码版本与来源，不声明构建能力和包关系。
-4. `ctx` 传递已经确定的解析结果，不负责重新发现资源；Recipe 只能据此调整构建行为，不能反向改变 Package 索引。
+4. `ctx` 区分声明阶段与最终行为阶段且只读：声明阶段只提供目标自身已固定的事实，最终解析结果由 Rust 用于对 BuildDefinition 声明行为求值；`ctx` 不负责重新发现资源，Recipe 不能反向改变 Package 索引。
 5. 不为了登记 Package 资源而强制创建空 Recipe；内置组件可以登记但没有独立 Recipe。
 6. 不增加重复描述已有组织关系的配置；同一事实只在 Package、Source、Recipe 中的一层声明。
 7. 迁移以完整可运行的依赖闭包为单位逐步推进，不要求一次性重构所有构建逻辑。
@@ -375,15 +450,15 @@ Package 类型与 Recipe 角色不是同一个维度。一个 Product Package �
 | Dep | Dep Package | 顶层 `recipe` |
 | Tool | Tool Package | 顶层 `recipe` |
 
-Recipe 不能自行声明或修改角色。
+Recipe 不能自行声明或修改角色。Recipe 角色、Package 身份和源码记录均由索引或 Rust Core 决定，不属于 `BuildDefinition`。
 
-四类 Recipe 使用统一的构建定义数据模型，但按 Recipe 角色限制允许声明的字段。两层对象模型如下：
+#### 3.6.1 对象模型与执行边界
 
 ```text
-Recipe
+Recipe（每个目标一次求值，只读声明 ctx）
     |
     v
-BuildDefinition
+BuildDefinition（完整不可变声明）
     |
     | Rust 组合
     |
@@ -392,43 +467,66 @@ BuildDefinition
     +-- Resolver Result
     |
     v
-ResolvedTarget
+ResolvedTarget（Rust Core 管理，不可变）
+    |
+    v
+Behavior Evaluation（Rust 按 ResolvedTarget 求值声明行为）
     |
     v
 Plan
 ```
 
-- `BuildDefinition` 是 Recipe 返回的纯声明，只包含构建能力、构建行为和构建描述。
-- `ResolvedTarget` 由 Rust Core 组合生成，包含 Package 身份、当前源码记录、Resolver 已解析的选择结果和 Recipe 返回的 `BuildDefinition`。
-- `ResolvedTarget` 由 Rust Core 管理，不把可变内部对象暴露给 Starlark；身份、源码和解析结果在结构上不属于 Recipe 返回值，不存在 Recipe 覆盖的问题。
+- `Recipe` 只在声明阶段执行一次，返回完整的 `BuildDefinition`。不再因版本线解析、Feature 求解、variant 选择或第二遍 pins 重新执行 Recipe。
+- `BuildDefinition` 是完整声明，不拆成“声明部分”和“行为部分”两个对象；包含构建能力、依赖需求、行为模板和描述/审计信息。`Recipe` 不需要执行两次，后续行为不是重新运行 Recipe，而是由 Rust 基于 `ResolvedTarget` 对其声明进行选择、展开和求值。
+- `BuildDefinition` 不包含 Package 身份、源码记录、Resolver 结果、用户选择结果，也不包含已展开的最终参数或执行路径。
+- `ResolvedTarget` 由 Rust Core 组合生成，包含 Package 身份和角色、当前源码记录、最终解析选择结果（组件、mode、domain、Feature、依赖槽绑定、provider、来源、variant、工具）和完成的 `BuildDefinition`。
+- `ResolvedTarget` 由 Rust Core 管理，不把可变内部对象暴露给 Starlark；Recipe 不能覆盖或回写。
+- `Plan` 是行为求值结果：最终 configure 参数、build Flow 命令、prepare/install/verify 步骤以及路径、前缀、输入和工具位置等；不进入 Starlark。
 
-字段归属：
+#### 3.6.2 字段归属
 
 | 类别 | 信息 | 所有权 | 是否属于 BuildDefinition |
 |---|---|---|---|
-| Package 身份 | `kind`、`name`、`id`、`product`、`series` | Rust | 否 |
-| 源码记录 | `line`、`version`、`url`、`sha256` | Rust | 否 |
-| 构建解析结果 | 已选择的依赖、Feature、Variant、平台信息 | Rust | 否 |
-| 构建能力 | `modes`、`features`、feature 内 `requires`、`domain` | Recipe | 是 |
-| 构建行为 | `prepare`、`tools`、`needs`、`configure`、`build` | Recipe | 是 |
-| 构建描述 | `profile`、`ignored` 等，逐项确认 | Recipe | 是 |
+| Package 身份与角色 | `kind`、`name`、`id`、`product`、`series`、Recipe 角色、入口位置 | Rust / Package Index | 否 |
+| 源码记录 | `line`、`version`、`url`、`sha256`、`self` 的来源 | Rust / Source Index / ResolvedTarget | 否 |
+| 用户与 Bundle 选择 | 选中的组件集合、组件 mode、Feature 原始表达式、domain 选择、工具选择、依赖来源/版本线/变体偏好 | Resolver / ResolvedTarget | 否（只作为声明求值输入） |
+| 解析结果 | 最终组件/mode/Feature/domain、依赖槽绑定、provider、package、line、source、variant、工具 | Rust / Resolver / ResolvedTarget | 否 |
+| 构建能力 | components `modes`、`features`、Feature `requires`、`domain`、Product `profile.modes`、`toolchain`、Component `constraints`、Dep `build.shared`/`build.static` 能力 | Recipe | 是 |
+| 依赖与工具需求 | 顶层 `needs`、Feature `needs`、`tools`、Feature `requires` 条件 | Recipe | 是 |
+| 构建行为 | `prepare`、`configure`、`configure_options`、`disable`、`build` Flow、`Need.configure` 来源分支、Dep `rebuild`、Product `profile` 行为字段（`tools`、`runtime`、`post_install`、`verify`、`entry`、`env`、`register`、`backup`、`bundled_path` 等）、`domain` 条目行为字段、Tool `prebuilt`/`env`/`feature_checks`、Component `env`/`modules`/`ini`/`ini_lines`/`source_path` | Recipe | 是（以未展开声明/模板保存） |
+| 描述与审计 | `desc`、`ignored`、`audit` | Recipe | 是（不参与构建行为） |
+| 最终执行结果 | 最终 configure 参数、build/install 命令、展开后的路径、前缀、工具位置 | Rust / Behavior Evaluation / Plan | 否 |
 
-同一组信息在 Recipe 声明和 Resolver 结果中语义不同，不能用同一个字段混用：
+`profile` 不能仅凭名称判断为描述性数据：其中的 `modes`、`post_install`、`runtime`、`verify`、`entry`、`env`、`tools` 等都是实际构建、安装或验证行为声明，必须归入 `BuildDefinition` 的行为部分；`desc`、`ignored`、`audit` 才是描述或审计信息。
 
-| 字段 | Recipe 声明 | Resolver 结果 |
+#### 3.6.3 声明语义与字段清单
+
+`BuildDefinition` 的完整字段范围按现有声明能力归纳为：
+
+- **能力字段**：Product 的 `domain`、`toolchain`、`profile.modes`；Component 的 `modes`、`features`、`constraints`；Dep 的 `build.shared`/`build.static` 库形态能力。
+- **依赖与工具需求**：顶层 `needs`、Feature `needs`、`tools`、Feature `requires`；Dep 角色在构造时自动补的 `make`/`ar`/`ranlib`/`sh` 基线工具需求仍属于 Dep 的工具需求声明。
+- **行为字段**：`prepare`、`configure`、`configure_options`、`build` Flow（`autoconf` / `cmake` / `script`）、`Need.configure`、`disable`、Component/Tool `env`、Component `modules`/`ini`/`ini_lines`/`source_path`、Dep `rebuild`、Product `profile` 的构建/安装/运行/入口行为字段、Product `domain` 各条目的 `flags`/`disable_flags`/`artifacts`/`post_install`/`verify`/`verify_modules`/`entry`/`entry_template`/`config`、Tool `prebuilt`、Tool `feature_checks`。
+- **审计与描述**：`desc`、`ignored`、`profile.audit`。
+
+字段语义约束：
+
+| 字段（类别） | Recipe 声明 | Resolver / 最终行为结果 |
 |---|---|---|
-| `modes` | 支持的模式 | 实际选中的模式 |
-| `features` | 支持的 Feature、参数及 `requires` | 最终选中的 Feature |
-| `domain` | 构建能力所属领域的声明 | 最终解析结果（如适用） |
-| `tools` | 构建工具需求声明 | 已解析工具 |
-| `needs` | 依赖需求声明 | 已解析依赖绑定 |
-| `prepare` | 构建准备行为 | 不适用 |
-| `configure` / `build` | 配置和构建行为 | 执行时使用 |
-| `profile` / `ignored` | 构建描述 | 不适用 |
+| `modes` | 组件支持的模式 | Resolver 选中的实际 mode；默认值来自 Bundle/产品 profile 策略 |
+| `features` | 支持的 Feature、条件、参数模板及 `requires` | 最终选中的 Feature 集合；Recipe 不能修改 |
+| `domain` | 构建领域声明和选项约束 | 最终选择结果；不在 Recipe 声明默认值 |
+| `tools` / `toolchain` | 构建工具需求、编译器档位需求 | 已解析工具、工具链探测结果 |
+| `needs` | 依赖需求声明（slot + sources + 可选 configure） | 已解析依赖绑定、provider、来源 |
+| `prepare` / `configure` / `build` | 构建行为模板与声明 | 按最终路径、前缀、variant、占位符展开后的执行步骤 |
+| `profile` | Product 的挂载、安装、运行、验证、入口行为声明 | 行为求值后的安装/验证/入口计划 |
+| `ignored` / `desc` / `audit` | 描述或审计信息 | 不参与构建行为 |
+| `variant`（Dep） | 不在 Recipe 声明；能力由 `build.shared`/`build.static` 声明 | 最终 Resolver/Plan 选中的 shared/static；不是 Recipe 字段 |
+| `dep_variants`（Bundle） | 不在 Recipe 声明；属于 Bundle 默认策略 | Resolver 按 link unit、约束和默认值得到最终 variant |
+| `self` / `line` / `version` / `url` / `sha256` | Recipe 不声明、不返回 | Rust 提供的只读身份/源码记录 |
 
-声明接口保留类型化构造函数 `product()`、`component()`、`dep()`、`tool()`，作为声明接口和早期参数检查；最终角色由 Rust 根据 Recipe 条目位置确定，不能把构造函数名称当成角色的唯一依据。本轮不锁定 Starlark API 的具体语法。
+声明接口保留类型化构造函数 `product()`、`component()`、`dep()`、`tool_target()`（Tool Recipe 顶层入口构造函数；不与构建期工具需求 API `tool()` 冲突）。构造函数负责声明接口和早期参数检查；最终角色由 Rust 根据 Recipe 在 Package Index 中的入口位置确定，不能把构造函数名称当成角色的唯一依据。本轮不锁定 Starlark API 的具体语法。
 
-无独立 Recipe 的内置组件继续保持：不生成 `BuildDefinition`，不创建空 Recipe，不创建占位构建节点，由产品主 Recipe 管理其构建配置；具体如何进入构建图留给后续组件构建专题。
+无独立 Recipe 的内置组件继续保持：不生成 `BuildDefinition`，不创建空 Recipe，不创建占位构建节点，其配置和构建行为由产品主 Recipe 的 `BuildDefinition` 管理；其构建图细节留给后续组件构建专题。
 
 ### 3.7 构建能力字段权限
 
@@ -447,7 +545,7 @@ Plan
 
 - **`modes`**：Component `modes` 表示组件怎样挂载到宿主产品；Dep `dep_variants` 表示依赖库自身的构建变体，两者不能混淆。`modes` 只声明支持范围，默认 mode 不在 `BuildDefinition` 中：Recipe 不声明 `default_mode`，默认值由 Bundle 或产品 profile 决定，最终选择由 Resolver 放入 `ctx`。
 - **`features`**：Feature 定义是能力声明，不是默认配置。Recipe 只声明支持哪些 Feature；最终启用的集合由 Bundle 默认值和用户选择经 Resolver 产生，进入 `ctx`，Recipe 不能修改。Feature 不声明 `default` 或 `enabled`。
-- **`requires`**：不设置顶层 `requires`，条件必须依附于 Feature 或 Domain 条目。Feature `requires` 是 Feature 的可用条件，不是 Package 全局兼容声明；某个 Feature 不可用不意味着整个 Package 不可用。显式选择不满足时报错，Bundle 默认不满足时提示并丢弃。
+- **`requires`**：不设置顶层 `requires`，条件必须依附于 Feature 或 Domain 条目。Feature `requires` 是 Feature 的可用条件，不是 Package 全局兼容声明；某个 Feature 不可用不意味着整个 Package 不可用。显式选择不满足时报错；Bundle 默认不满足时提示并丢弃，且不重新计算基础依赖闭包。其中 `requires.dep` 判断基础依赖的最终 Resolved managed 绑定，key 必须属于目标顶层 `needs`，不允许 Feature 用自身 `needs` 引入依赖后再判断自身是否可用；完整规则见 §3.9.2。
 - **`domain`**：Product 专属，声明产品构建领域和选项约束，例如 SAPI、线程模型以及 FrankenPHP 的产品构建输入；不负责默认选择，具体选择由 Bundle 和用户参数决定。
 
 ### 3.8 Feature 内部结构
@@ -469,7 +567,7 @@ Builtin Component 与 External Component 的 Feature 权限完全一致；它们
 
 字段语义：
 
-- `needs`：仅选中该 Feature 时额外增加的依赖需求。Feature 未选中时其 `needs` 不进入依赖闭包，但组件自身的 `deps` 约束仍然有效。
+- `needs`：仅选中该 Feature 时额外增加的依赖需求。Feature `needs` 与顶层 `needs` 使用相同的 Need 结构（`slot` + `sources` + 可选 `configure`）；Feature 未选中时其 `needs` 不进入依赖闭包和有效来源交集，但组件自身的 `deps` 约束仍然有效。Feature `needs` 不能作为该 Feature 自身或用于其 `requires.dep` 判断的依赖引入来源。
 - `configure`：启用 Feature 时追加的正向构建参数；不表示默认启用。
 - `disable`：Feature 未启用时使用的负向参数，用来关闭上游默认开启的能力。
 - `configure_options`：Product 专属的选项合并机制；组件和 Dep 需要追加参数时继续用普通 `configure`，不扩散选项合并能力。
@@ -482,7 +580,7 @@ Builtin Component 与 External Component 的 Feature 权限完全一致；它们
   | `commands` | 允许 | 允许 | 允许 | 允许 |
   | `platform` | 允许 | 允许 | 允许 | 允许 |
 
-  Product 的 `product` 表示当前产品系列；Component 的 `product` 表示宿主产品系列，`dep` 表示依赖槽对应的版本线；Dep 不知道消费方产品，不能声明消费方系列或消费方依赖线条件。
+  Product 的 `product` 表示当前产品系列；Component 的 `product` 表示宿主产品系列，`dep` 表示依赖槽对应的版本线；Dep 不知道消费方产品，不能声明消费方系列或消费方依赖线条件。`requires.dep` 的语义、依赖引入来源限制和显式/默认选择策略见 §3.9.2。
 
 - `artifacts`：Product Feature 启用后并入产品产物的额外安装树相对路径。
 - `verify`：Product Feature 启用后的安装结果验证项。
@@ -529,6 +627,7 @@ Builtin Component 与 External Component 的 Feature 权限完全一致；它们
 - 来源允许集合取交集，但交集只针对**同一个依赖解析上下文中的同一个逻辑槽**；不同目标之间不能把所有 `sources` 全局取交集，节点是否共享属于 Resolver 的依赖图问题。交集为空时解析失败。
 - 同一个槽合并为一个依赖节点，不等于它的所有构建行为也自动合并；节点身份、来源约束、版本约束和消费方配置是不同维度。
 - 顶层 `needs` 和 Feature `needs` 列表中不允许重复声明同一个槽。
+- 顶层 `needs` 与 Feature `needs` 使用同一 Need 结构；Feature `needs` 只在对应 Feature 激活时参与有效需求和有效来源交集。
 
 #### 3.9.1 `Need.configure` 行为
 
@@ -586,6 +685,65 @@ Need 条目在 `slot`、`sources` 之外可带可选的按来源区分的 `confi
 - `{dep:<slot>}` 占位符只能出现在 `managed` 分支，因为它依赖托管构建产出的安装前缀；`bundled`、`system` 分支不能使用。
 - 占位符校验按实际分支检查，且对所有已声明的分支都执行，即使某个 Feature 当前未选中，也不能把未激活分支当成免检区域。
 - 其他占位符规则由统一占位符与构建行为专题负责。
+
+#### 3.9.2 Feature `needs` 与 `requires.dep`
+
+Feature 的 `needs` 和 `requires.dep` 属于不同层次：
+
+- `needs` 是条件依赖需求：Feature 激活时创建依赖需求。
+- `requires.dep` 是 Feature 可用性条件：判断基础依赖槽最终解析出的版本线是否满足要求。
+
+规则：
+
+1. **`requires.dep` 判断最终 Resolver 结果，不判断候选能力。**
+   - 判断对象是基础依赖槽最终解析出的 managed 绑定的包线/逻辑线；
+   - 不按“存在某个满足条件的候选 provider/版本线”判断；
+   - 非 managed 来源（`bundled` / `system`）没有托管版本线绑定，应视为不可判定/不满足并给出明确原因。
+2. **`requires.dep` 的 key 必须属于当前目标的基础 `needs`（顶层 `needs`）。**
+   - 不允许引用同一 Feature 自己的 `needs`；
+   - 不允许仅由其他 Feature 的 `needs` 引入；
+   - 因此该依赖槽在 Feature 求解前已进入基础依赖解析，不依赖 Feature 激活状态。
+3. **禁止 Feature 通过自己的 `needs` 引入依赖，再用 `requires.dep` 判断自身是否可用。**
+   - 这类声明在校验阶段直接报错，不交给求解阶段处理；
+   - 需要条件依赖时，应把依赖放入顶层 `needs`，由 Feature 控制其参数或额外行为，或拆分为不同职责的 Feature。
+4. **`requires.dep` 是可用性条件，不是版本线约束输入。**
+   - 不参与依赖槽的版本线求解；
+   - 不会因为 Feature 选择而改变基础依赖的 provider/version line。
+5. **显式选择的 Feature 不满足条件时立即报错。**
+   - 错误需指出目标、Feature、不满足的条件、实际解析结果和选择来源（Bundle/state/CLI）；
+   - 找不到 Feature 定义也直接报错。
+6. **Bundle 默认 Feature 不满足条件时提示并丢弃，不重新计算基础依赖闭包。**
+   - 被丢弃的 Feature 不是任何基础依赖槽的引入者；
+   - 其 `needs` 从未进入依赖闭包；
+   - 其余 Feature 的可用性只依赖基础依赖、产品系列、命令和平台，不依赖其他 Feature，因而可独立判定。
+7. **执行顺序是单向的，不需要固定点求解器。**
+
+   ```text
+   顶层 needs（基础依赖需求）
+       |
+       v
+   解析基础依赖（得到最终 provider / line / source）
+       |
+       v
+   判断 Feature available（requires.dep 只读基础依赖结果）
+       |
+       v
+   确定最终 Feature 集合（显式不满足报错；默认抛弃）
+       |
+       v
+   展开激活 Feature 的 needs（只新增依赖需求，不反向影响 Feature 可用性）
+       |
+       v
+   解析新增依赖槽并展开最终依赖闭包
+   ```
+
+不推荐的规则：
+
+- 用“候选 provider/候选线存在满足条件”代替最终解析结果；
+- 允许 Feature 自己的 `needs` 引入 `requires.dep` 判断的槽；
+- 允许其他 Feature 的 `needs` 作为唯一引入来源，导致 Feature 之间隐式顺序依赖；
+- 默认 Feature 丢弃后重跑整个依赖闭包，引入多次解析和结果振荡；
+- 把 `requires.dep` 当作 Resolver 的版本线约束，导致 Feature 选择与版本线选择互相反馈、需要通用固定点求解。
 
 ## 4. source.toml 的边界
 
@@ -672,6 +830,8 @@ some-tool/
 - 外部组件 `source.toml` 的版本线和 `[compat]` 必须一一对应。
 - 依赖包和工具包没有宿主兼容矩阵，版本线直接由 `source.toml` 定义。
 
+无源码 Product Package（例如当前实现中 FrankenPHP 这类由外部工具链获取源码的特殊构建产品）不适用上表产品行：它们没有可下载的源码版本线，版本记录和校验方式需要后续 Source/无源码产品专题确定。在规则确定前，不默认要求它们提供与 `series` 一致的 `source.toml` `[versions]`。
+
 ### 4.6 一个 Package 的源码来源边界
 
 一个 Package 最多管理一条独立的软件源码来源流。
@@ -755,7 +915,7 @@ kind = "product"
 name = "php"
 
 series = ["8.4", "8.5"]
-id = "php"
+id = "php-8.4-8.5"
 
 extendable = true
 
@@ -937,7 +1097,7 @@ kind = "product"
 name = "php"
 
 series = ["8.4", "8.5"]
-id = "php"
+id = "php-8.4-8.5"
 
 extendable = true
 
@@ -966,6 +1126,9 @@ name = "swoole"
 product = "php"
 
 recipe = "swoole.star"
+
+# [compat] 必填；各版本线的宿主兼容范围见 6.3
+[compat]
 ```
 
 这里的 `product = "php"` 明确表达：
@@ -1081,6 +1244,9 @@ name = "lua-nginx-module"
 product = "nginx"
 
 recipe = "lua-nginx-module.star"
+
+# [compat] 必填；兼容范围按组件版本线声明
+[compat]
 ```
 
 这里的 `product = "nginx"` 表达它属于 Nginx 的外部组件。
@@ -1176,7 +1342,7 @@ schema = 1
 kind = "product"
 name = "php"
 series = ["8.4", "8.5"]
-id = "php"
+id = "php-8.4-8.5"
 extendable = true
 
 recipe = "php.star"
@@ -1465,7 +1631,7 @@ default = false
 - `package` 必须在已加载的 Package 索引中找到对应的 Product Package 定义：类型为 `product`，`id` 等于 `package`，`name` 等于 `product`，且 `series` 包含 Bundle 的 `series`。引用非产品类型 Package、只匹配 `product` 但缺少或找不到 `package` 时直接报错；不能根据 `product` 隐式选择某个产品包定义。
 - `name` 是方案名，供以后 CLI 显式选择；当前不设计 CLI 参数。
 - `default = true` 是默认方案标记；省略或 `false` 表示非默认。
-- 一个 `(product, series)` 只有一个默认 Bundle；其他同系列 Bundle 是非默认入口。
+- 同一 `(product, series)` 的多个 `default = true` 不判断冲突，按 §11.3 的排序规则取第一个；其他同系列 Bundle 是非默认入口。
 - 产品构建形态（SAPI、线程模型、静态/共享等）由所选产品包、Bundle 默认值和用户参数组合产生，不写入产品包身份，也不由 Bundle 的 `name` 代替。
 
 ### 11.3 默认 Bundle 的查找和选择
@@ -1481,11 +1647,11 @@ Platform：
 
 Product：
 
-1. 按 `(product, series)` 作用域分别查找；遍历 `bundles/product/<产品>/`，逐个读取声明。
-2. 只看声明中 `product` 和 `series` 都匹配当前目标的文件，再找其中第一个 `default = true` 的 Bundle。
+1. 按 `(product, series)` 作用域分别查找；遍历 `bundles/product/` 下全部 Bundle 声明（目录层级只用于维护者组织，不参与匹配），逐个读取声明。
+2. 按声明中的 `product` 和 `series` 过滤当前目标，再找其中第一个 `default = true` 的 Bundle。
 3. 命中后停止该 `(product, series)` 作用域的遍历；非默认文件跳过，不加载、不合并。
-4. 同系列多个 default 时不判断冲突，按排序后的第一个选中。
-5. 停止只针对当前 `(product, series)`，不影响同一产品目录下其他系列的默认查找。
+4. 同系列多个 default 时不判断冲突，按相对路径字典序的第一个选中；路径排序仅作为并列 default 的确定性 tie-break，不表达 Bundle 语义。
+5. 停止只针对当前 `(product, series)`，不影响同一产品的其他系列默认查找。
 6. 当前系列找不到 default：默认安装无法确定方案，报错。
 
 非默认 Bundle 当前只作为备选入口存在，不自动参与合并和校验；以后 CLI 支持显式选择时再按 `(product, series, name)` 或平台方案名选中。
@@ -1500,7 +1666,7 @@ Platform Bundle、Product Bundle 和用户显式配置叠加时，优先级为�
 
 - 同一张表按键合并；标量、列表按现有 Bundle 规则覆盖，不做隐式拼接。
 - 平台 Bundle 中的依赖默认线只在所选产品 Package 的依赖图需要该槽时生效；Package 不支持的版本线、组件、SAPI、线程模型或 Feature 不能被 Bundle 强行打开。
-- Package 级兼容矩阵和依赖线约束在 Resolver 阶段检查；`domain`、`modes`、feature 的 `requires` 等 Recipe 构建条件在加载 Recipe 后校验。
+- Package 级兼容矩阵和依赖线约束在 Resolver 阶段检查；`domain`、`modes`、feature 的 `requires` 等 Recipe 构建条件在声明校验、Feature 求解或行为求值阶段校验。
 - 最终配置违反 Package 级约束或 Recipe 构建条件时都直接报错，并指出来自哪个 Bundle 或用户参数，以及是哪一层约束不接受该组合。
 
 ### 11.5 Bundle 与产品 Package 能力边界
@@ -1653,7 +1819,7 @@ GreatSQL 和其他未来产品按照同样的原则组织。
 
 3. **Package、Source、Recipe 各司其职。**
 
-   包身份、归属、兼容矩阵、依赖线约束和 `provides` 归 `package.toml` 索引，源码版本和下载规则归 `source.toml`，构建规则和构建级条件归 star。扫描阶段只读索引完成包级检查；Recipe 加载后再校验 `domain`、`modes`、feature `requires` 等构建条件，不把 Recipe 的所有条件搬进索引。
+   包身份、归属、兼容矩阵、依赖线约束和 `provides` 归 `package.toml` 索引，源码版本和下载规则归 `source.toml`，构建规则和构建级条件归 star。扫描阶段只读索引完成包级检查；Recipe 在声明阶段加载，产出完整 BuildDefinition，Feature 求解和行为求值再校验 `domain`、`modes`、feature `requires` 等构建条件，不把 Recipe 的所有条件搬进索引。
 
 4. **产品包含内置组件，独立 Recipe 可选。**
 
@@ -1687,15 +1853,19 @@ GreatSQL 和其他未来产品按照同样的原则组织。
 
     Bundle 不定义 Package 能力，不拥有 Package；Platform Bundle 提供平台环境默认，Product Bundle 通过 `package` 关联产品 Package 的 `id`。Bundle 不需要穷举所有组合；通用或定制产品 Package 都可以通过对应入口使用。
 
-12. **`ctx` 只传递已解析结果。**
+12. **`ctx` 区分声明阶段与最终行为阶段，且只读。**
 
-    `ctx` 是当前构建目标的只读上下文快照，不提供全量 Package Index 查询或重新发现候选的能力。Recipe 可以根据产品系列、构建形态、依赖绑定等已确定信息调整构建行为，但不能反向改变 Package 索引。`variant` 只属于基础库或构建形态，产品没有 `variant` 字段。
+    `ctx` 是只读上下文。声明阶段只向 Recipe 提供目标自身已固定的身份、系列、自身版本线、角色、平台等事实，不提供依赖绑定、最终 Feature 集合、最终 variant 和构建路径；最终行为阶段由 Rust 基于 `ResolvedTarget` 对 BuildDefinition 的声明行为求值，不把最终结果回传给 Recipe，也不提供全量 Package Index 查询或重新发现候选的能力。`variant` 只属于基础库或构建形态，产品没有 `variant` 字段。
 
-13. **Recipe 角色与 Package 类型分离，统一 BuildDefinition 按角色校验。**
+13. **Recipe 一次执行形成完整 BuildDefinition，解析与行为求值分离。**
 
-    Recipe 角色由 Package Index 和 Recipe 入口位置确定；Recipe 只返回构建能力、行为和描述，身份、源码和解析结果由 Rust 组合成 Rust Core 管理的 ResolvedTarget。`needs` 只创建依赖需求，Package `deps` 只约束版本线，解析结果由 Resolver 提供。同槽多个 Need 合并依赖节点与保留各自消费端参数贡献是相互独立的维度；Need 的按来源 `configure` 是保留来源归属的消费端参数贡献，不决定来源选择，也不参与 `configure_options` 合并。
+    Recipe 角色由 Package Index 和 Recipe 入口位置确定；每个目标的 Recipe 只执行一次，返回完整不可变的 BuildDefinition（构建能力、需求、行为模板、描述/审计），身份、源码、用户选择和解析结果不属于 BuildDefinition。Resolver 消费 BuildDefinition 与 Package/Source 索引完成依赖解析，随后由 Rust 组合 Rust Core 管理的 ResolvedTarget，再按解析结果对声明行为求值生成 Plan。`needs` 只创建依赖需求，Package `deps` 只约束版本线；同槽多个 Need 合并依赖节点与保留各自消费端参数贡献相互独立；Need 的按来源 `configure` 是保留来源归属的消费端参数贡献，不决定来源选择，也不参与 `configure_options` 合并。
 
-14. **渐进式演化。**
+14. **Feature 可用性与依赖闭包是单向求解。**
+
+    `requires.dep` 判断基础依赖的最终 Resolved managed 绑定，不判断候选能力；其 key 必须属于目标顶层 `needs`，不允许 Feature 通过自己的 `needs` 引入依赖后判断自身可用。显式 Feature 不满足条件时报错；Bundle 默认 Feature 不满足时提示并丢弃，不重新计算基础依赖闭包。该流程不使用通用固定点求解器。
+
+15. **渐进式演化。**
 
     先用 Nginx 验证，再扩展 PHP 和其他产品，不提前建设复杂抽象；非默认 Bundle 的 CLI 选择方式留待后续开发。
 
@@ -1704,16 +1874,21 @@ GreatSQL 和其他未来产品按照同样的原则组织。
 以下内容仍属于后续设计讨论，不提前锁定具体字段规格：
 
 - `[compat]` 内部字段结构，以及空 `[compat]` 表在兼容性校验中的具体处理。
-- `prepare`、`tools`、顶层 `needs`、`configure`、`build`、`profile`、`ignored` 等构建行为字段在五种 Recipe 角色中的权限和最终语义。
+- 产品级依赖线约束在 Product Package Schema 中的字段位置，以及 Product / Dep / Tool 的平台约束归属。
+- 无源码 Product Package 的 `source.toml`、版本记录和校验规则。
+- 默认 mode 由 Product Bundle 还是产品 profile 决定，以及两者冲突时的优先级；组件 `default_mode` 已确认不在 BuildDefinition 中。
+- `profile` 内部字段的最终归属边界（尤其是 `profile.defaults` 与行为字段的拆分）。
+- `prepare`、`tools`、`configure`、`build`、`profile`、`ignored` 等构建行为字段在五种 Recipe 角色中的最终字段级语义和权限细节。
 - 统一参数装配顺序：基础 `configure`、Feature `configure`、Need `configure`、`disable` 和 `configure_options` 的排列与合并规则。
 - `ctx` 最终字段名，以及内置组件 `self` 继承产品源码记录的具体表示方式。
-- 内置组件没有独立 Recipe 时，产品主 Recipe 如何声明和校验其构建能力边界。
+- 内置组件没有独立 Recipe 时，产品主 Recipe 如何声明和校验其构建能力边界及进入构建图。
 - `extendable` 在多个同名 Product Package 定义之间的一致性和兼容语义。
 - 产品包系列分组时，内置扩展集合差异的具体判定边界。
 - Nginx 自带模块是否或哪些需要登记为 `[components]`。
 - Bundle 对内置扩展与外部扩展的匹配规则。
 - 外部组件是否需要对特定产品包 `id` 增加兼容维度，以及产品包 `id` 与 Bundle `package` 字段的最终命名。
 - 非默认 Platform / Product Bundle 的 CLI 选择方式（后续开发）。
+- `dep_configure` 迁移到 `Need.configure` 的兼容期边界和逐项迁移清单。
 - 内置组件 Recipe 与外部组件 Recipe 拆分迁移的具体边界。
 - 迁移期新旧资源的切换边界。
 
