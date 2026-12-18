@@ -32,7 +32,7 @@ nginx 默认启用 `xcrypt` feature 引入 libxcrypt，并由 bundle 的
 bundle 默认全选：
 
 ```toml
-# recipes/bundles/nginx/1.29.toml
+# bundles/product/nginx/nginx-1.29.toml
 [modules]
 default = ["http_ssl", "http_v2", "http_stub_status"]
 ```

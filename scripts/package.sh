@@ -116,6 +116,8 @@ install -m 0755 "$bin" "$pkg/phprt"
 install -m 0644 "$REPO_ROOT/phprt.toml" "$pkg/phprt.toml"
 install -m 0644 "$REPO_ROOT/LICENSE" "$pkg/LICENSE"
 cp -a "$REPO_ROOT/recipes" "$pkg/recipes"
+cp -a "$REPO_ROOT/packages" "$pkg/packages"
+cp -a "$REPO_ROOT/bundles" "$pkg/bundles"
 
 mkdir -p "$pkg/docs"
 install -m 0644 "$REPO_ROOT/docs/README.md" "$pkg/docs/README.md"

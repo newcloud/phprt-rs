@@ -1,0 +1,1052 @@
+//! Package / Source 索引：扫描 `packages/` 下的 `package.toml` 和 `source.toml`。
+//!
+//! 当前阶段先接入 Nginx 闭包；`recipes/` 旧路径继续由 recipe.rs 处理。这里只做
+//! 扫描、严格校验和索引构建，Recipe 仍由现有加载流程按入口路径求值。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::Deserialize;
+
+use crate::catalog::{Artifact, Catalog};
+use crate::recipe::Kind;
+
+/// Repository 中并列的 `packages/` 和 `bundles/`。
+#[derive(Debug, Clone)]
+pub struct Resources {
+    pub root: PathBuf,
+    pub packages_root: PathBuf,
+}
+
+impl Resources {
+    /// 从 recipes 目录定位同级的 `packages/` 与 `bundles/`。
+    ///
+    /// 找不到任何 `package.toml` 时返回 `None`，旧 `recipes/` 路径照常使用。
+    pub fn discover(recipes: &Path) -> Result<Option<Self>> {
+        let root = match recipes.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let packages_root = root.join("packages");
+        if !packages_root.is_dir() {
+            return Ok(None);
+        }
+        if collect_named_files(&packages_root, "package.toml")?.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            root,
+            packages_root,
+        }))
+    }
+
+    pub fn load(&self) -> Result<(PackageIndex, SourceIndex)> {
+        let manifests = collect_named_files(&self.packages_root, "package.toml")?;
+        let mut packages = Vec::new();
+        let mut by_id = BTreeMap::new();
+        for manifest in manifests {
+            let package = parse_package(&manifest)?;
+            if let Some(previous) = by_id.insert(package.id.clone(), packages.len()) {
+                let other: &Package = &packages[previous];
+                bail!(
+                    "{}: Package id {:?} 重复（已由 {} 使用）",
+                    manifest.display(),
+                    package.id,
+                    other.manifest.display()
+                );
+            }
+            packages.push(package);
+        }
+        check_identities(&packages)?;
+        let sources = SourceIndex::build(&packages)?;
+        let by_name = {
+            let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for (index, package) in packages.iter().enumerate() {
+                map.entry(package.name.clone()).or_default().push(index);
+            }
+            map
+        };
+        Ok((
+            PackageIndex {
+                packages,
+                by_id,
+                by_name,
+            },
+            sources,
+        ))
+    }
+}
+
+fn collect_named_files(dir: &Path, name: &str) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    if !dir.is_dir() {
+        return Ok(out);
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .with_context(|| format!("读不到目录 {}", dir.display()))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            out.extend(collect_named_files(&path, name)?);
+        } else if path.file_name().and_then(|part| part.to_str()) == Some(name) {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}
+
+/// 一个 Package 的 `[components.<name>]` 登记。
+#[derive(Debug, Clone, Default)]
+pub struct ComponentEntry {
+    /// 可选的独立 Component Recipe，已验证在 Package 内。
+    pub recipe: Option<PathBuf>,
+    /// 产品系列 -> 依赖槽 -> 允许版本线。
+    #[allow(dead_code)]
+    pub deps: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+/// 外部组件某条版本线的兼容矩阵。
+#[derive(Debug, Clone, Default)]
+pub struct Compat {
+    pub series: Vec<String>,
+    pub platform: Option<String>,
+    pub deps: BTreeMap<String, Vec<String>>,
+}
+
+/// 一个 Package 定义（来自 `package.toml`）。
+#[derive(Debug, Clone)]
+pub struct Package {
+    pub kind: Kind,
+    pub name: String,
+    pub id: String,
+    pub manifest: PathBuf,
+    /// `recipe` 指向的 Star 文件（已通过路径和存在性校验）。
+    pub recipe: PathBuf,
+    /// 是否存在 `source.toml` 由文件存在性决定。
+    pub source_file: Option<PathBuf>,
+    pub series: Vec<String>,
+    pub product: Option<String>,
+    pub components: BTreeMap<String, ComponentEntry>,
+    pub provides: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    pub compat: BTreeMap<String, Compat>,
+    /// Product 专属的最小依赖线约束表：系列 -> 依赖槽 -> 允许版本线。
+    pub deps: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PackageIndex {
+    pub packages: Vec<Package>,
+    by_id: BTreeMap<String, usize>,
+    by_name: BTreeMap<String, Vec<usize>>,
+}
+
+impl PackageIndex {
+    pub fn product_by_id(&self, id: &str) -> Option<&Package> {
+        self.by_id
+            .get(id)
+            .map(|index| &self.packages[*index])
+            .filter(|package| package.kind == Kind::Product)
+    }
+
+    pub fn product(&self, name: &str) -> Option<&Package> {
+        self.by_name.get(name).and_then(|items| {
+            items
+                .iter()
+                .map(|index| &self.packages[*index])
+                .find(|package| package.kind == Kind::Product)
+        })
+    }
+
+    pub fn has_product(&self, name: &str) -> bool {
+        self.product(name).is_some()
+    }
+
+    pub fn product_series(&self, name: &str) -> Result<Vec<String>> {
+        let mut out = BTreeSet::new();
+        for package in self
+            .packages
+            .iter()
+            .filter(|package| package.kind == Kind::Product && package.name == name)
+        {
+            out.extend(package.series.iter().cloned());
+        }
+        if out.is_empty() {
+            bail!("Package Index 里没有产品 {name}");
+        }
+        Ok(out.into_iter().collect())
+    }
+}
+
+/// 所有 Source 文件的索引；key 是 Package 的 `name`。
+#[derive(Debug, Clone, Default)]
+pub struct SourceIndex {
+    pub sources: BTreeMap<String, Source>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub versions: BTreeMap<String, Vec<Artifact>>,
+    /// 已解析校验；当前阶段还没有接入在线升级。
+    #[allow(dead_code)]
+    pub upstream: Option<Upstream>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upstream {
+    pub url: String,
+    pub link: String,
+    pub version: String,
+    pub join: Option<String>,
+}
+
+impl SourceIndex {
+    fn build(packages: &[Package]) -> Result<Self> {
+        let mut sources: BTreeMap<String, Source> = BTreeMap::new();
+        let mut line_files: BTreeMap<(String, String), PathBuf> = BTreeMap::new();
+        for package in packages {
+            let Some(path) = &package.source_file else {
+                validate_source_absence(package)?;
+                continue;
+            };
+            let source = parse_source(path)?;
+            validate_source_shape(package, &source, path)?;
+            // 同一逻辑包名可以由多个 Product Package 定义负责不同版本线
+            // （如 php-8.5 与 php-8.6），按“逻辑名 + 版本线”合并。
+            for line in source.versions.keys() {
+                if let Some(previous) =
+                    line_files.insert((package.name.clone(), line.clone()), path.clone())
+                {
+                    bail!(
+                        "{}: Package {:?} 的版本线 {line} 与 {} 重复；同一逻辑名同一条线只能由一个包提供",
+                        path.display(),
+                        package.name,
+                        previous.display()
+                    );
+                }
+            }
+            match sources.entry(package.name.clone()) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(source);
+                }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    let existing = entry.get_mut();
+                    existing.versions.extend(source.versions);
+                    match (&existing.upstream, source.upstream) {
+                        (Some(previous), Some(next)) if previous != &next => bail!(
+                            "{}: Package {:?} 的 upstream 与其它同逻辑名 Package 不一致；当前无法合并",
+                            path.display(),
+                            package.name
+                        ),
+                        (None, Some(next)) => existing.upstream = Some(next),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(Self { sources })
+    }
+
+    pub fn to_catalog(&self) -> Catalog {
+        Catalog {
+            components: self
+                .sources
+                .iter()
+                .map(|(name, source)| (name.clone(), source.versions.clone()))
+                .collect(),
+        }
+    }
+}
+
+fn validate_source_absence(package: &Package) -> Result<()> {
+    match package.kind {
+        Kind::Component if !package.compat.is_empty() => bail!(
+            "{}: component package {:?} 声明了 [compat]，必须有 source.toml",
+            package.manifest.display(),
+            package.name
+        ),
+        Kind::Dep if !package.provides.is_empty() => bail!(
+            "{}: dep package {:?} 声明了 [provides]，必须有 source.toml",
+            package.manifest.display(),
+            package.name
+        ),
+        _ => Ok(()),
+    }
+}
+
+fn validate_source_shape(package: &Package, source: &Source, path: &Path) -> Result<()> {
+    let lines: BTreeSet<&String> = source.versions.keys().collect();
+    match package.kind {
+        Kind::Product => {
+            let series: BTreeSet<&String> = package.series.iter().collect();
+            if lines != series {
+                bail!(
+                    "{}: product {:?} 的 source.toml 版本线 {} 与 package.toml series {} 不一致",
+                    path.display(),
+                    package.name,
+                    fmt_set(&lines),
+                    fmt_set(&series)
+                );
+            }
+        }
+        Kind::Component => {
+            let compat: BTreeSet<&String> = package.compat.keys().collect();
+            if lines != compat {
+                bail!(
+                    "{}: component {:?} 的 source.toml 版本线 {} 与 package.toml [compat] {} 不一致",
+                    path.display(),
+                    package.name,
+                    fmt_set(&lines),
+                    fmt_set(&compat)
+                );
+            }
+        }
+        Kind::Dep => {
+            for line in package.provides.keys() {
+                if !source.versions.contains_key(line) {
+                    bail!(
+                        "{}: dep {:?} 的 [provides] 引用了 source.toml 里不存在的版本线 {line}",
+                        path.display(),
+                        package.name
+                    );
+                }
+            }
+        }
+        Kind::Tool => {}
+    }
+    Ok(())
+}
+
+fn fmt_set<T: std::fmt::Display>(set: &BTreeSet<T>) -> String {
+    let list: Vec<String> = set.iter().map(|item| item.to_string()).collect();
+    format!("{{{}}}", list.join(", "))
+}
+
+fn check_identities(packages: &[Package]) -> Result<()> {
+    let mut component_ids: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut dep_names: BTreeSet<String> = BTreeSet::new();
+    let mut tool_names: BTreeSet<String> = BTreeSet::new();
+    for package in packages {
+        match package.kind {
+            Kind::Product => {}
+            Kind::Component => {
+                let product = package.product.clone().unwrap_or_default();
+                if !component_ids.insert((product.clone(), package.name.clone())) {
+                    bail!(
+                        "{}: 外部组件 ({product}, {}) 重复定义；同一宿主产品下组件名必须唯一",
+                        package.manifest.display(),
+                        package.name
+                    );
+                }
+                check_builtin_conflict(package, packages)?;
+            }
+            Kind::Dep => {
+                if !dep_names.insert(package.name.clone()) {
+                    bail!(
+                        "{}: dep {:?} 重复定义；依赖包当前要求名称唯一",
+                        package.manifest.display(),
+                        package.name
+                    );
+                }
+            }
+            Kind::Tool => {
+                if !tool_names.insert(package.name.clone()) {
+                    bail!(
+                        "{}: tool {:?} 重复定义；工具包当前要求名称唯一",
+                        package.manifest.display(),
+                        package.name
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 同一逻辑产品下，外部组件不能和某个产品包内置登记在同系列冲突（§9 的最小检查）。
+fn check_builtin_conflict(component: &Package, packages: &[Package]) -> Result<()> {
+    let Some(product_name) = &component.product else {
+        return Ok(());
+    };
+    let series: BTreeSet<&String> = component
+        .compat
+        .values()
+        .flat_map(|entry| entry.series.iter())
+        .collect();
+    for product in packages.iter().filter(|package| {
+        package.kind == Kind::Product
+            && &package.name == product_name
+            && package.components.contains_key(&component.name)
+    }) {
+        let product_series: BTreeSet<&String> = product.series.iter().collect();
+        if series.iter().any(|line| product_series.contains(line)) {
+            bail!(
+                "{}: 逻辑组件 ({product_name}, {}) 同时由产品包 {} 内置登记和外部组件包提供，系列重叠于 {}",
+                component.manifest.display(),
+                component.name,
+                product.manifest.display(),
+                series
+                    .intersection(&product_series)
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// package.toml
+// ---------------------------------------------------------------------------
+
+const COMMON_KEYS: &[&str] = &["schema", "kind", "name", "id", "recipe"];
+
+fn parse_package(path: &Path) -> Result<Package> {
+    let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
+    let table: toml::Table =
+        toml::from_str(&text).with_context(|| format!("{} 不是合法的 TOML", path.display()))?;
+    let at = path.display();
+    let schema = table
+        .get("schema")
+        .ok_or_else(|| anyhow!("{at}: 缺少必填字段 schema"))?
+        .as_integer()
+        .ok_or_else(|| anyhow!("{at}: schema 必须是整数"))?;
+    if schema != 1 {
+        bail!("{at}: schema={schema} 不受支持；当前只接受 1");
+    }
+    let kind_text = required_string(&table, "kind", path)?;
+    let kind = match kind_text.as_str() {
+        "product" => Kind::Product,
+        "component" => Kind::Component,
+        "dep" => Kind::Dep,
+        "tool" => Kind::Tool,
+        other => bail!("{at}: kind={other} 不合法，只能是 product / component / dep / tool"),
+    };
+    let name = required_string(&table, "name", path)?;
+    if name.trim().is_empty() {
+        bail!("{at}: name 不能为空");
+    }
+    let id = required_string(&table, "id", path)?;
+    if id.trim().is_empty() {
+        bail!("{at}: id 不能为空");
+    }
+    let recipe_text = required_string(&table, "recipe", path)?;
+    let root = path
+        .parent()
+        .ok_or_else(|| anyhow!("{at}: package.toml 没有父目录"))?
+        .to_path_buf();
+    let recipe = resolve_package_file(&root, &recipe_text, "recipe", path)?;
+
+    let mut allowed = COMMON_KEYS.to_vec();
+    match kind {
+        Kind::Product => allowed.extend(["series", "extendable", "components", "deps"]),
+        Kind::Component => allowed.extend(["product", "compat"]),
+        Kind::Dep => allowed.push("provides"),
+        Kind::Tool => {}
+    }
+    for key in table.keys() {
+        if !allowed.iter().any(|item| item == key) {
+            bail!(
+                "{at}: 字段 {key} 不允许出现在 {} package 中（允许：{}）",
+                kind.as_str(),
+                allowed.join(", ")
+            );
+        }
+    }
+
+    let mut series = Vec::new();
+    let mut extendable = false;
+    let mut product = None;
+    let mut components = BTreeMap::new();
+    let mut provides = BTreeMap::new();
+    let mut compat = BTreeMap::new();
+    let mut deps = BTreeMap::new();
+
+    match kind {
+        Kind::Product => {
+            let value = table
+                .get("series")
+                .ok_or_else(|| anyhow!("{at}: product package 缺少 series"))?;
+            series = parse_string_list(value, path, "series", true)?;
+            if let Some(value) = table.get("extendable") {
+                extendable = value
+                    .as_bool()
+                    .ok_or_else(|| anyhow!("{at}: extendable 必须是布尔值"))?;
+            }
+            if let Some(value) = table.get("components") {
+                let body = value
+                    .as_table()
+                    .ok_or_else(|| anyhow!("{at}: [components] 必须是表"))?;
+                for (component, entry) in body {
+                    if component.trim().is_empty() {
+                        bail!("{at}: [components] 里有空组件名");
+                    }
+                    let entry_table = entry
+                        .as_table()
+                        .ok_or_else(|| anyhow!("{at}: components.{component} 必须是表"))?;
+                    for key in entry_table.keys() {
+                        if !matches!(key.as_str(), "recipe" | "deps") {
+                            bail!(
+                                "{at}: components.{component} 的未知字段 {key}（只允许 recipe / deps）"
+                            );
+                        }
+                    }
+                    let component_recipe = match entry_table.get("recipe") {
+                        Some(value) => {
+                            let text = value.as_str().ok_or_else(|| {
+                                anyhow!("{at}: components.{component}.recipe 必须是字符串")
+                            })?;
+                            Some(resolve_package_file(
+                                &root,
+                                text,
+                                &format!("components.{component}.recipe"),
+                                path,
+                            )?)
+                        }
+                        None => None,
+                    };
+                    let component_deps = match entry_table.get("deps") {
+                        Some(value) => parse_component_deps(
+                            value,
+                            path,
+                            &series,
+                            &format!("components.{component}.deps"),
+                        )?,
+                        None => BTreeMap::new(),
+                    };
+                    components.insert(
+                        component.clone(),
+                        ComponentEntry {
+                            recipe: component_recipe,
+                            deps: component_deps,
+                        },
+                    );
+                }
+            }
+            if let Some(value) = table.get("deps") {
+                deps = parse_component_deps(value, path, &series, "deps")?;
+            }
+        }
+        Kind::Component => {
+            let value = table
+                .get("product")
+                .ok_or_else(|| anyhow!("{at}: component package 缺少 product"))?;
+            let text = value
+                .as_str()
+                .ok_or_else(|| anyhow!("{at}: product 必须是字符串"))?;
+            if text.trim().is_empty() {
+                bail!("{at}: product 不能为空");
+            }
+            product = Some(text.to_owned());
+            let value = table
+                .get("compat")
+                .ok_or_else(|| anyhow!("{at}: component package 缺少 [compat]"))?;
+            let body = value
+                .as_table()
+                .ok_or_else(|| anyhow!("{at}: [compat] 必须是表"))?;
+            for (line, entry) in body {
+                if line.trim().is_empty() {
+                    bail!("{at}: [compat] 里有空版本线");
+                }
+                let entry_table = entry
+                    .as_table()
+                    .ok_or_else(|| anyhow!("{at}: compat.{line} 必须是表"))?;
+                for key in entry_table.keys() {
+                    if !matches!(key.as_str(), "series" | "platform" | "deps") {
+                        bail!(
+                            "{at}: compat.{line} 的未知字段 {key}（只允许 series / platform / deps）"
+                        );
+                    }
+                }
+                let series_value = entry_table
+                    .get("series")
+                    .ok_or_else(|| anyhow!("{at}: compat.{line} 缺少 series"))?;
+                let compat_series =
+                    parse_string_list(series_value, path, &format!("compat.{line}.series"), true)?;
+                let platform = match entry_table.get("platform") {
+                    Some(value) => {
+                        let text = value
+                            .as_str()
+                            .ok_or_else(|| anyhow!("{at}: compat.{line}.platform 必须是字符串"))?;
+                        if text.trim().is_empty() {
+                            bail!("{at}: compat.{line}.platform 不能为空");
+                        }
+                        Some(text.to_owned())
+                    }
+                    None => None,
+                };
+                let compat_deps = match entry_table.get("deps") {
+                    Some(value) => {
+                        parse_dep_line_table(value, path, &format!("compat.{line}.deps"))?
+                    }
+                    None => BTreeMap::new(),
+                };
+                compat.insert(
+                    line.clone(),
+                    Compat {
+                        series: compat_series,
+                        platform,
+                        deps: compat_deps,
+                    },
+                );
+            }
+        }
+        Kind::Dep => {
+            if let Some(value) = table.get("provides") {
+                let body = value
+                    .as_table()
+                    .ok_or_else(|| anyhow!("{at}: [provides] 必须是表"))?;
+                for (line, slots) in body {
+                    if line.trim().is_empty() {
+                        bail!("{at}: [provides] 里有空版本线");
+                    }
+                    let slots_table = slots
+                        .as_table()
+                        .ok_or_else(|| anyhow!("{at}: provides.{line} 必须是表"))?;
+                    let mut parsed = BTreeMap::new();
+                    for (slot, lines) in slots_table {
+                        if slot.trim().is_empty() {
+                            bail!("{at}: provides.{line} 里有空依赖槽名");
+                        }
+                        let values = parse_string_list(
+                            lines,
+                            path,
+                            &format!("provides.{line}.{slot}"),
+                            true,
+                        )?;
+                        parsed.insert(slot.clone(), values);
+                    }
+                    provides.insert(line.clone(), parsed);
+                }
+            }
+        }
+        Kind::Tool => {}
+    }
+
+    let source_file = root.join("source.toml");
+    let source_file = if source_file.is_file() {
+        Some(source_file)
+    } else {
+        None
+    };
+
+    let _ = (schema, extendable);
+    Ok(Package {
+        kind,
+        name,
+        id,
+        manifest: path.to_path_buf(),
+        recipe,
+        source_file,
+        series,
+        product,
+        components,
+        provides,
+        compat,
+        deps,
+    })
+}
+
+fn required_string(table: &toml::Table, key: &str, path: &Path) -> Result<String> {
+    let value = table
+        .get(key)
+        .ok_or_else(|| anyhow!("{}: 缺少必填字段 {key}", path.display()))?;
+    let text = value
+        .as_str()
+        .ok_or_else(|| anyhow!("{}: {key} 必须是字符串", path.display()))?;
+    if key != "recipe" && text.is_empty() {
+        bail!("{}: {key} 不能为空", path.display());
+    }
+    Ok(text.to_owned())
+}
+
+fn parse_string_list(
+    value: &toml::Value,
+    path: &Path,
+    field: &str,
+    nonempty: bool,
+) -> Result<Vec<String>> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| anyhow!("{}: {field} 必须是字符串数组", path.display()))?;
+    if nonempty && items.is_empty() {
+        bail!("{}: {field} 不能为空", path.display());
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let text = item
+            .as_str()
+            .ok_or_else(|| anyhow!("{}: {field} 里必须是字符串", path.display()))?;
+        if text.trim().is_empty() {
+            bail!("{}: {field} 里有空名字", path.display());
+        }
+        if out.iter().any(|existing: &String| existing == text) {
+            bail!("{}: {field} 重复: {text}", path.display());
+        }
+        out.push(text.to_owned());
+    }
+    Ok(out)
+}
+
+fn parse_dep_line_table(
+    value: &toml::Value,
+    path: &Path,
+    field: &str,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{}: {field} 必须是表", path.display()))?;
+    let mut out = BTreeMap::new();
+    for (slot, lines) in table {
+        if slot.trim().is_empty() {
+            bail!("{}: {field} 里有空依赖槽名", path.display());
+        }
+        let values = parse_string_list(lines, path, &format!("{field}.{slot}"), true)?;
+        out.insert(slot.clone(), values);
+    }
+    Ok(out)
+}
+
+fn parse_component_deps(
+    value: &toml::Value,
+    path: &Path,
+    package_series: &[String],
+    field: &str,
+) -> Result<BTreeMap<String, BTreeMap<String, Vec<String>>>> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{}: {field} 必须是表", path.display()))?;
+    let mut out = BTreeMap::new();
+    for (series, deps) in table {
+        if !package_series.iter().any(|item| item == series) {
+            bail!(
+                "{}: {field} 的系列 {series} 不在 product package 的 series 里（{}）",
+                path.display(),
+                package_series.join(", ")
+            );
+        }
+        out.insert(
+            series.clone(),
+            parse_dep_line_table(deps, path, &format!("{field}.{series}"))?,
+        );
+    }
+    Ok(out)
+}
+
+fn resolve_package_file(root: &Path, rel: &str, field: &str, manifest: &Path) -> Result<PathBuf> {
+    let at = manifest.display();
+    if rel.trim().is_empty() {
+        bail!("{at}: {field} 不能为空");
+    }
+    let path = Path::new(rel);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        bail!("{at}: {field}={rel} 必须是 Package 内的相对路径");
+    }
+    if path.extension().and_then(|ext| ext.to_str()) != Some("star") {
+        bail!("{at}: {field}={rel} 必须是 .star 文件");
+    }
+    let candidate = root.join(path);
+    let root_real =
+        fs::canonicalize(root).with_context(|| format!("{at}: 解析 Package 目录失败"))?;
+    let real = fs::canonicalize(&candidate)
+        .with_context(|| format!("{at}: {field} 指向的文件不存在: {rel}"))?;
+    if !real.starts_with(&root_real) {
+        bail!("{at}: {field}={rel} 解析后越出 Package 根目录");
+    }
+    if !real.is_file() {
+        bail!("{at}: {field}={rel} 不是文件");
+    }
+    Ok(candidate)
+}
+
+// ---------------------------------------------------------------------------
+// source.toml
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceFile {
+    versions: BTreeMap<String, SourceVersion>,
+    #[serde(default)]
+    upstream: Option<UpstreamFile>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceVersion {
+    artifacts: Vec<SourceArtifact>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceArtifact {
+    version: String,
+    url: String,
+    sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpstreamFile {
+    url: String,
+    link: String,
+    version: String,
+    #[serde(default)]
+    join: Option<String>,
+}
+
+fn parse_source(path: &Path) -> Result<Source> {
+    let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
+    let raw: SourceFile = toml::from_str(&text)
+        .with_context(|| format!("{} 不是合法的 source.toml", path.display()))?;
+    if raw.versions.is_empty() {
+        bail!("{}: source.toml 的 [versions] 不能为空", path.display());
+    }
+    let mut versions = BTreeMap::new();
+    for (line, value) in raw.versions {
+        if line.trim().is_empty() {
+            bail!("{}: [versions] 里有空版本线", path.display());
+        }
+        if value.artifacts.is_empty() {
+            bail!("{}: versions.{line}.artifacts 不能为空", path.display());
+        }
+        let mut seen = BTreeSet::new();
+        let mut artifacts = Vec::new();
+        for artifact in value.artifacts {
+            if artifact.version.trim().is_empty() {
+                bail!(
+                    "{}: versions.{line} 有 artifact 缺少 version",
+                    path.display()
+                );
+            }
+            if artifact.url.trim().is_empty() {
+                bail!(
+                    "{}: versions.{line}.{} 缺少 url",
+                    path.display(),
+                    artifact.version
+                );
+            }
+            if artifact.sha256.trim().is_empty() {
+                bail!(
+                    "{}: versions.{line}.{} 缺少 sha256",
+                    path.display(),
+                    artifact.version
+                );
+            }
+            if !seen.insert(artifact.version.clone()) {
+                bail!(
+                    "{}: versions.{line} 的补丁 {} 重复",
+                    path.display(),
+                    artifact.version
+                );
+            }
+            artifacts.push(Artifact {
+                version: artifact.version,
+                url: artifact.url,
+                sha256: artifact.sha256,
+            });
+        }
+        versions.insert(line, artifacts);
+    }
+    let upstream = match raw.upstream {
+        Some(upstream) => {
+            if upstream.url.trim().is_empty()
+                || upstream.link.trim().is_empty()
+                || upstream.version.trim().is_empty()
+            {
+                bail!(
+                    "{}: [upstream] 的 url / link / version 不能为空",
+                    path.display()
+                );
+            }
+            if let Some(join) = &upstream.join
+                && join.trim().is_empty()
+            {
+                bail!("{}: [upstream].join 不能为空", path.display());
+            }
+            Some(Upstream {
+                url: upstream.url,
+                link: upstream.link,
+                version: upstream.version,
+                join: upstream.join,
+            })
+        }
+        None => None,
+    };
+    Ok(Source { versions, upstream })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo_recipes() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes")
+    }
+
+    fn temp_package(name: &str, manifest: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("phprt-package-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("recipe.star"), "TARGET = {}\n").unwrap();
+        fs::write(dir.join("package.toml"), manifest).unwrap();
+        dir
+    }
+
+    #[test]
+    fn repository_index_loads_nginx_closure() {
+        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let (index, sources) = resources.load().unwrap();
+        let product = index.product("nginx").unwrap();
+        assert_eq!(product.id, "nginx");
+        assert_eq!(product.series, ["1.29", "1.30", "1.31"]);
+        assert_eq!(product.deps["1.29"]["openssl"], ["3.0", "3.5", "4.0"]);
+
+        let component = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Component && package.name == "lua-nginx-module")
+            .unwrap();
+        assert_eq!(component.product.as_deref(), Some("nginx"));
+        assert_eq!(component.compat["0.10"].series, ["1.29", "1.30", "1.31"]);
+
+        let provider = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Dep && package.name == "zlib-ng-compat")
+            .unwrap();
+        assert_eq!(provider.provides["2.3"]["zlib"], ["1.3"]);
+
+        let catalog = sources.to_catalog();
+        assert_eq!(catalog.get("nginx", "1.29").unwrap().version, "1.29.8");
+        assert_eq!(
+            catalog.get("zlib-ng-compat", "2.3").unwrap().version,
+            "2.3.3"
+        );
+        assert!(sources.sources["nginx"].upstream.is_some());
+        assert!(!sources.sources.contains_key("perl"));
+    }
+
+    #[test]
+    fn package_schema_rejects_unknown_fields() {
+        let dir = temp_package(
+            "unknown",
+            r#"
+schema = 1
+kind = "tool"
+name = "demo"
+id = "demo"
+recipe = "recipe.star"
+source = "source.toml"
+"#,
+        );
+        let err = parse_package(&dir.join("package.toml"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("source") && err.contains("不允许"), "{err}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn package_recipe_must_stay_inside_package() {
+        let dir = temp_package(
+            "escape",
+            r#"
+schema = 1
+kind = "tool"
+name = "demo"
+id = "demo"
+recipe = "../outside.star"
+"#,
+        );
+        let err = parse_package(&dir.join("package.toml"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("相对路径"), "{err}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn external_component_requires_compat() {
+        let dir = temp_package(
+            "compat",
+            r#"
+schema = 1
+kind = "component"
+name = "demo"
+id = "demo"
+product = "nginx"
+recipe = "recipe.star"
+"#,
+        );
+        let err = parse_package(&dir.join("package.toml"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("compat"), "{err}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn multiple_product_packages_merge_source_lines_and_reject_duplicates() {
+        let root =
+            std::env::temp_dir().join(format!("phprt-package-multi-source-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (dir, id, line, version) in [
+            ("php85", "php-8.5", "8.5", "8.5.13"),
+            ("php86", "php-8.6", "8.6", "8.6.0"),
+        ] {
+            let package = root.join("packages").join(dir);
+            fs::create_dir_all(&package).unwrap();
+            fs::write(package.join("recipe.star"), "TARGET = {}\n").unwrap();
+            fs::write(
+                package.join("package.toml"),
+                format!(
+                    "schema = 1\nkind = \"product\"\nname = \"php\"\nid = \"{id}\"\nseries = [\"{line}\"]\nrecipe = \"recipe.star\"\n"
+                ),
+            )
+            .unwrap();
+            fs::write(
+                package.join("source.toml"),
+                format!(
+                    "[versions.\"{line}\"]\nartifacts = [{{ version = \"{version}\", url = \"https://example.invalid/php-{version}.tar.gz\", sha256 = \"{id}\" }}]\n"
+                ),
+            )
+            .unwrap();
+        }
+        let resources = Resources {
+            root: root.clone(),
+            packages_root: root.join("packages"),
+        };
+        let (packages, sources) = resources.load().unwrap();
+        assert_eq!(packages.product_series("php").unwrap(), ["8.5", "8.6"]);
+        let catalog = sources.to_catalog();
+        assert_eq!(catalog.get("php", "8.5").unwrap().version, "8.5.13");
+        assert_eq!(catalog.get("php", "8.6").unwrap().version, "8.6.0");
+
+        // 同一逻辑名重复声明同一条版本线必须报错，不能静默覆盖。
+        let dup = root.join("packages/php85-dup");
+        fs::create_dir_all(&dup).unwrap();
+        fs::write(dup.join("recipe.star"), "TARGET = {}\n").unwrap();
+        fs::write(
+            dup.join("package.toml"),
+            "schema = 1\nkind = \"product\"\nname = \"php\"\nid = \"php-8.5-dup\"\nseries = [\"8.5\"]\nrecipe = \"recipe.star\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dup.join("source.toml"),
+            "[versions.\"8.5\"]\nartifacts = [{ version = \"8.5.13\", url = \"https://example.invalid/php-8.5.13.tar.gz\", sha256 = \"dup\" }]\n",
+        )
+        .unwrap();
+        let err = resources.load().unwrap_err().to_string();
+        assert!(err.contains("版本线 8.5") && err.contains("重复"), "{err}");
+        let _ = fs::remove_dir_all(root);
+    }
+}

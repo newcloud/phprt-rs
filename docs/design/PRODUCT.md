@@ -364,11 +364,19 @@ TARGET = product(
   `modules.default`）；同层多个命中的标量冲突报错，跨层严格按优先级覆盖。
 - 产品层新增的默认组件必须在所有继承系列都有效；只对部分系列成立的默认值写进系列文件。
 
-nginx 已用产品默认层收掉三个系列的公共配置，系列文件只保留 `product` 和版本注释：
+旧 `recipes/` 体系的产品仍使用三层 Bundle。Nginx 已切到 Package / Bundle 新布局：
+平台共享配置在 `bundles/platform/default.toml`，每个系列在
+`bundles/product/nginx/nginx-<系列>.toml` 声明自己的 Product Bundle（1.29 / 1.30 / 1.31
+各一份，公共字段按系列显式声明）：
 
 ```toml
-# recipes/bundles/nginx/defaults.toml
+# bundles/product/nginx/nginx-1.29.toml
 product = "nginx"
+series = "1.29"
+package = "nginx"
+name = "default"
+default = true
+
 lua-nginx-module = "0.10"
 features = ["xcrypt"]
 
@@ -386,7 +394,7 @@ brotli = "1.2"
 libxcrypt = "static"
 ```
 
-zlib 由全局 `recipes/bundles/defaults.toml` 提供，产品层不再重复。
+zlib 的默认线由 `bundles/platform/default.toml` 提供，Product Bundle 不再重复。
 
 ## 5. 安装后动作
 
@@ -490,7 +498,7 @@ Rust 中不再出现 `php.ini`、`00-ssl.ini`、CA 候选列表、`myphp` 模板
 ## 8. nginx 示例
 
 ```python
-# recipes/products/nginx/_profile.star
+# packages/product/nginx/_profile.star
 PROFILE = product_profile(
     tools = [
         tool("make", min = "4.0"),

@@ -1,0 +1,22 @@
+# nginx 产品源码版本线；补丁与下载地址集中在 source.toml。
+# 默认取每条线版本最大的补丁；旧补丁保留。
+[versions."1.29"]
+artifacts = [
+  { version = "1.29.8", url = "https://nginx.org/download/nginx-1.29.8.tar.gz", sha256 = "7f1b985dace8fe706dfc288b83927c928f0ae60bcb7507c2d4e0025eca7280c3" },
+]
+
+[versions."1.30"]
+artifacts = [
+  { version = "1.30.8", url = "https://nginx.org/download/nginx-1.30.8.tar.gz", sha256 = "f867314ada32e717b949930859656c48a72dc6657aec598db58af2f98a40e1c1" },
+]
+
+[versions."1.31"]
+artifacts = [
+  { version = "1.31.10", url = "https://nginx.org/download/nginx-1.31.10.tar.gz", sha256 = "a9b690957fca84abdae8a9b52d66b1bb459282d7f01fe4b94b498ed8e977bdb3" },
+]
+
+[upstream]
+url = "https://nginx.org/download/"
+link = "href=\"(?P<link>nginx-[0-9]+\\.[0-9]+\\.[0-9]+\\.tar\\.gz)\""
+version = "^nginx-(?P<version>[0-9]+\\.[0-9]+\\.[0-9]+)\\.tar\\.gz$"
+join = "https://nginx.org/download/{link}"

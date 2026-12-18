@@ -700,7 +700,8 @@ pub fn run(
                     &opt_dir,
                 )?;
                 commands.extend(flowed);
-                let mut artifacts = artifacts_expanded(&target.artifacts, target);
+                let mut artifacts =
+                    artifacts_expanded(&crate::behavior::product_artifacts(target), target);
                 for name in &target.components {
                     let component = reg.component(name)?;
                     let component_mode = sel.mode_of(component);
@@ -1333,8 +1334,15 @@ fn component_facts(
         let mode = sel.mode_of(component);
         let def = reg.product_mode(component, &mode)?;
         let artifacts = match def.strategy_kind()? {
-            // fold 组件的产物算在产品产物里，按 profile mode 的声明取。
-            Strategy::Fold => artifacts_expanded(&def.artifacts, component),
+            // fold 组件的产物算在产品产物里；组件显式声明 artifacts 时按组件
+            // 声明收集，避免多个组件共用 `modules/*.so` 通配符时互相覆盖记录。
+            Strategy::Fold => {
+                if component.artifacts.is_empty() {
+                    artifacts_expanded(&def.artifacts, component)
+                } else {
+                    artifacts_expanded(&component.artifacts, component)
+                }
+            }
             Strategy::Standalone => standalone.get(name).cloned().unwrap_or_else(|| {
                 if component.artifacts.is_empty() {
                     artifacts_expanded(&def.artifacts, component)
@@ -2505,16 +2513,13 @@ pub(crate) fn link_closure(
         Kind::Dep => walk_dep(reg, features, &target.name, &mut out),
         Kind::Tool => {}
         Kind::Component => {
-            for need in &target.needs {
-                walk_dep(reg, features, need, &mut out);
-            }
-            for need in sel.feature_needs(target) {
-                walk_dep(reg, features, need, &mut out);
+            for need in crate::behavior::effective_needs(target, Some(sel), None) {
+                walk_dep(reg, features, need.slot(), &mut out);
             }
         }
         Kind::Product => {
-            for need in &target.needs {
-                walk_dep(reg, features, need, &mut out);
+            for need in crate::behavior::effective_needs(target, Some(sel), None) {
+                walk_dep(reg, features, need.slot(), &mut out);
             }
             for name in &target.components {
                 let component = reg.component(name)?;
@@ -2522,11 +2527,8 @@ pub(crate) fn link_closure(
                 if reg.product_mode(component, &mode)?.strategy_kind()? != Strategy::Fold {
                     continue;
                 }
-                for need in &component.needs {
-                    walk_dep(reg, features, need, &mut out);
-                }
-                for need in sel.feature_needs(component) {
-                    walk_dep(reg, features, need, &mut out);
+                for need in crate::behavior::effective_needs(component, Some(sel), None) {
+                    walk_dep(reg, features, need.slot(), &mut out);
                 }
             }
         }
@@ -2550,17 +2552,9 @@ fn walk_dep(
     let Some(dep) = reg.get(&format!("dep:{name}")) else {
         return;
     };
-    for need in &dep.needs {
-        walk_dep(reg, features, need, out);
-    }
-    if let Some(enabled) = features.get(name) {
-        for feature in enabled {
-            if let Some(def) = dep.features.get(feature) {
-                for need in &def.needs {
-                    walk_dep(reg, features, need, out);
-                }
-            }
-        }
+    let enabled = features.get(name).map(Vec::as_slice);
+    for need in crate::behavior::effective_needs(dep, None, enabled) {
+        walk_dep(reg, features, need.slot(), out);
     }
 }
 
@@ -3861,7 +3855,7 @@ fn verify(reg: &Registry, product: &Target, tree: &Path) -> Result<()> {
 
 /// 产品 feature 的安装后验证：每条元素是一个完整 shell 命令。
 fn verify_feature_commands(product: &Target, tree: &Path) -> Result<()> {
-    for template in &product.feature_verify {
+    for template in &crate::behavior::product_feature_verify(product) {
         let command = template.replace("{tree}", &tree.display().to_string());
         let output = Command::new("sh")
             .arg("-c")
@@ -4191,6 +4185,8 @@ mod tests {
             catalog: String::new(),
             platform: String::new(),
             recipe: String::new(),
+            definition: None,
+            slot_line: String::new(),
         }
     }
 
@@ -6497,5 +6493,66 @@ mod tests {
             dedupe_rpath(vec!["$ORIGIN/a:$ORIGIN/b".into(), "$ORIGIN/a".into()]),
             "$ORIGIN/a:$ORIGIN/b"
         );
+    }
+
+    #[test]
+    fn component_facts_keep_explicit_component_artifacts_separate() {
+        let dir = std::env::temp_dir().join(format!(
+            "phprt-component-facts-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("modules")).unwrap();
+        fs::write(dir.join("modules/a.so"), "").unwrap();
+        fs::write(dir.join("modules/b.so"), "").unwrap();
+
+        let mode = ProfileMode {
+            strategy: "fold".into(),
+            artifacts: vec!["modules/*.so".into()],
+            ..ProfileMode::default()
+        };
+        let mut profile = Profile::default();
+        profile.modes.insert("dynamic".into(), mode.clone());
+
+        let mut product = product(&["a", "b"]);
+        product.name = "nginx".into();
+        product.version = "1.29.8".into();
+        product.series = "1.29".into();
+        product.profile = profile;
+        product.domain = None;
+        let component = |name: &str, artifact: &str| Target {
+            kind: Kind::Component,
+            name: name.into(),
+            product: "nginx".into(),
+            source: "external".into(),
+            modes: vec!["dynamic".into()],
+            default_mode: "dynamic".into(),
+            artifacts: vec![artifact.into()],
+            ..blank()
+        };
+        let reg = Registry::from_targets(vec![
+            product,
+            component("a", "modules/a.so"),
+            component("b", "modules/b.so"),
+        ])
+        .unwrap();
+        let facts = component_facts(
+            &reg,
+            reg.product_any().unwrap(),
+            &Selection::default(),
+            &dir,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let by_name: BTreeMap<&str, Vec<String>> = facts
+            .iter()
+            .map(|facts| (facts.name.as_str(), facts.artifacts.clone()))
+            .collect();
+        assert_eq!(by_name["a"], ["modules/a.so"]);
+        assert_eq!(by_name["b"], ["modules/b.so"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

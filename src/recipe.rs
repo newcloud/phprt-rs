@@ -94,10 +94,14 @@ pub enum Need {
 }
 
 /// `need(名字, sources = [...], configure = {来源: [参数]})`。
+///
+/// 规范化后的 Need 条目使用 `slot`；反序列化时兼容旧字段名 `name`。
+/// `sources` 非空且不重复；`configure` 省略时等价于每个来源都贡献空数组。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NeedSpec {
-    pub name: String,
+    #[serde(alias = "name")]
+    pub slot: String,
     #[serde(default)]
     pub sources: Vec<String>,
     /// 来源 -> 追加到消费方 configure 的参数。
@@ -107,9 +111,13 @@ pub struct NeedSpec {
 
 impl Need {
     pub fn name(&self) -> &str {
+        self.slot()
+    }
+
+    pub fn slot(&self) -> &str {
         match self {
             Need::Slot(name) => name,
-            Need::Spec(spec) => &spec.name,
+            Need::Spec(spec) => &spec.slot,
         }
     }
 
@@ -118,6 +126,45 @@ impl Need {
             Need::Slot(_) => None,
             Need::Spec(spec) => Some(spec),
         }
+    }
+
+    /// 规范化后的允许来源集合。裸字符串等价于只有 managed。
+    pub fn source_set(&self) -> BTreeSet<DepSource> {
+        match self {
+            Need::Slot(_) => BTreeSet::from([DepSource::Managed]),
+            Need::Spec(spec) => spec
+                .sources
+                .iter()
+                .filter_map(|item| DepSource::parse(item))
+                .collect(),
+        }
+    }
+
+    /// 规范化后的来源 -> configure 参数映射；省略 configure 时每个来源都是空数组。
+    pub fn configure_map(&self) -> BTreeMap<DepSource, Vec<String>> {
+        let mut out = BTreeMap::new();
+        match self {
+            Need::Slot(_) => {
+                out.insert(DepSource::Managed, Vec::new());
+            }
+            Need::Spec(spec) => {
+                for source in self.source_set() {
+                    out.insert(
+                        source,
+                        spec.configure
+                            .get(source.as_str())
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    /// 指定来源分支的 configure 参数；未声明的来源返回空数组。
+    pub fn configure_for(&self, source: DepSource) -> Vec<String> {
+        self.configure_map().remove(&source).unwrap_or_default()
     }
 }
 
@@ -165,10 +212,23 @@ impl PartialEq<String> for Need {
     }
 }
 
+/// 一条生效的 Need 在最终来源下对消费方的参数贡献。
+///
+/// 保留 owner（base / feature 名）和 slot，避免多条 Need 指向同一槽时被压平成
+/// 无归属的参数列表。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeedContribution {
+    pub slot: String,
+    pub owner: String,
+    pub source: DepSource,
+    pub arguments: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Feature {
+    /// 仅选中该 Feature 时额外增加的依赖需求，与顶层 `needs` 使用同一 Need 结构。
     #[serde(default)]
-    pub needs: Vec<String>,
+    pub needs: Vec<Need>,
     #[serde(default)]
     pub configure: Vec<String>,
     /// 可组合的 configure 选项：选项名 -> 参数值列表。同一个选项的多个值合并成一条
@@ -188,7 +248,7 @@ pub struct Feature {
     /// 只用于产品 feature。
     #[serde(default)]
     pub verify: Vec<String>,
-    /// 展示在 `list` 的说明；不参与构建。只用于产品 feature。
+    /// 展示在 `list` 的说明；不参与构建。Product / Component / Dep feature 都可写。
     #[serde(default)]
     pub desc: String,
 }
@@ -654,12 +714,13 @@ fn validate_configure_options(
 
 /// 校验 `needs` 里的消费边声明。
 ///
-/// 裸字符串保持旧的 managed-only 依赖语义；`need()` 必须写 `sources`，且每个来源
-/// 都要有对应的 configure 参数，不允许少写或写多。
+/// 裸字符串保持 managed-only 语义；`need()` 必须写非空且不重复的 `sources`。
+/// `configure` 可以省略（规范化后每个来源贡献空数组）；显式写出时必须完整且
+/// 只覆盖 `sources`，允许空数组分支。非 managed 分支不能出现 `{dep:...}`。
 fn validate_needs(needs: &[Need], at: &str) -> Result<()> {
     let mut seen = BTreeSet::new();
     for need in needs {
-        let name = need.name();
+        let name = need.slot();
         if name.is_empty() {
             bail!("{at}: needs 里有空名字");
         }
@@ -688,21 +749,20 @@ fn validate_needs(needs: &[Need], at: &str) -> Result<()> {
             if !sources.contains(source.as_str()) {
                 bail!("{at}: need({name}) 的 configure 里 {source} 不在 sources 里");
             }
-            if args.is_empty() {
-                bail!("{at}: need({name}) 的 configure.{source} 不能为空");
-            }
-            if args.iter().any(|arg| arg.is_empty()) {
-                bail!("{at}: need({name}) 的 configure.{source} 里有空参数");
-            }
-            if source != "managed" && args.iter().any(|arg| arg.contains("{dep:")) {
-                bail!(
-                    "{at}: need({name}) 的 configure.{source} 不能包含 {{dep:...}}；\
-                     只有 managed 才有依赖前缀"
-                );
+            for arg in args {
+                if arg.is_empty() {
+                    bail!("{at}: need({name}) 的 configure.{source} 里有空参数");
+                }
+                if source != "managed" && arg.contains("{dep:") {
+                    bail!(
+                        "{at}: need({name}) 的 configure.{source} 不能包含 {{dep:...}}；\
+                         只有 managed 才有依赖前缀"
+                    );
+                }
             }
         }
         for source in &spec.sources {
-            if !spec.configure.contains_key(source) {
+            if !spec.configure.is_empty() && !spec.configure.contains_key(source) {
                 bail!("{at}: need({name}) 缺少 configure.{source}");
             }
         }
@@ -1045,9 +1105,347 @@ pub struct ConstraintFact {
     pub variant: String,
 }
 
+/// Recipe 的五种角色：由 Package Index 的入口位置和 Package 类型决定，
+/// 不能由 Recipe 自己声明或修改。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipeRole {
+    #[default]
+    Product,
+    BuiltinComponent,
+    ExternalComponent,
+    Dep,
+    Tool,
+}
+
+impl RecipeRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RecipeRole::Product => "product",
+            RecipeRole::BuiltinComponent => "builtin_component",
+            RecipeRole::ExternalComponent => "external_component",
+            RecipeRole::Dep => "dep",
+            RecipeRole::Tool => "tool",
+        }
+    }
+
+    pub fn is_component(self) -> bool {
+        matches!(
+            self,
+            RecipeRole::BuiltinComponent | RecipeRole::ExternalComponent
+        )
+    }
+}
+
+/// Recipe 在声明阶段返回的完整不可变构建定义。
+///
+/// 只包含构建能力、需求、行为模板和描述/审计信息；Package 身份、源码记录、
+/// 用户选择、解析结果和最终执行路径都不属于这里。角色由 Rust 根据 Package
+/// Index 入口位置传入，校验字段权限。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Target {
+pub struct BuildDefinition {
+    #[serde(default)]
+    pub needs: Vec<Need>,
+    #[serde(default)]
+    pub tools: Vec<ToolSpec>,
+    #[serde(default)]
+    pub toolchain: Option<Toolchain>,
+    #[serde(default)]
+    pub bundled: Vec<String>,
+    #[serde(default)]
+    pub bundled_disable: BTreeMap<String, String>,
+    /// 产品：转给依赖库的 feature。
+    #[serde(default)]
+    pub deps: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub profile: Profile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<serde_json::Value>,
+    #[serde(default)]
+    pub modes: Vec<String>,
+    #[serde(default)]
+    pub source_path: String,
+    #[serde(default)]
+    pub modules: Vec<String>,
+    #[serde(default)]
+    pub ini: String,
+    #[serde(default)]
+    pub ini_lines: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub constraints: Vec<ConstraintDecl>,
+    #[serde(default)]
+    pub dep_configure: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub prepare: Vec<String>,
+    #[serde(default)]
+    pub feature_checks: BTreeMap<String, FeatureCheck>,
+    #[serde(default)]
+    pub features: BTreeMap<String, Feature>,
+    #[serde(default)]
+    pub ignored: BTreeMap<String, String>,
+    #[serde(default)]
+    pub configure: Vec<String>,
+    #[serde(default)]
+    pub configure_options: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<crate::flow::BuildFlow>,
+    #[serde(default)]
+    pub artifacts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebuild: Option<String>,
+    #[serde(default)]
+    pub desc: String,
+    #[serde(default)]
+    pub prebuilt: bool,
+}
+
+impl BuildDefinition {
+    /// 按 Recipe 角色验证字段权限。Recipe 返回的身份/源码字段和顶层 `requires`
+    /// 在反序列化前就由 [`parse_build_definition`] 拒绝。
+    pub fn validate_role(&self, role: RecipeRole, path: &Path) -> Result<()> {
+        let at = path.display();
+        let role_name = role.as_str();
+
+        // 顶层 modes：只属于 Component，且必须非空。
+        if role.is_component() {
+            if self.modes.is_empty() {
+                bail!("{at}: {role_name} 缺少 modes");
+            }
+            if self.modes.iter().any(String::is_empty) {
+                bail!("{at}: {role_name} 的 modes 里有空名字");
+            }
+        } else if !self.modes.is_empty() {
+            bail!("{at}: {role_name} 不允许 modes（只用于 Component Recipe）");
+        }
+
+        // 顶层 features：Tool 不允许；其余四种角色允许。
+        if role == RecipeRole::Tool && !self.features.is_empty() {
+            bail!("{at}: tool 不支持 features");
+        }
+
+        // 顶层 domain：Product 专属。
+        if role != RecipeRole::Product && self.domain.is_some() {
+            bail!("{at}: {role_name} 不允许 domain（只用于 Product Recipe）");
+        }
+        // 顶层 toolchain：Product 专属。
+        if role != RecipeRole::Product && self.toolchain.is_some() {
+            bail!("{at}: {role_name} 不允许 toolchain（只用于 Product Recipe）");
+        }
+
+        // 其余顶层字段按角色归属校验；空值/default 不算声明。
+        match role {
+            RecipeRole::Product => {
+                for (name, present) in [
+                    ("source_path", !self.source_path.is_empty()),
+                    ("modules", !self.modules.is_empty()),
+                    ("ini", !self.ini.is_empty()),
+                    ("ini_lines", !self.ini_lines.is_empty()),
+                    ("env", !self.env.is_empty()),
+                    ("constraints", !self.constraints.is_empty()),
+                    ("dep_configure", !self.dep_configure.is_empty()),
+                    ("prepare", !self.prepare.is_empty()),
+                    ("ignored", !self.ignored.is_empty()),
+                    ("feature_checks", !self.feature_checks.is_empty()),
+                    ("rebuild", self.rebuild.is_some()),
+                    ("prebuilt", self.prebuilt),
+                ] {
+                    if present {
+                        bail!("{at}: product 不允许字段 {name}");
+                    }
+                }
+            }
+            RecipeRole::BuiltinComponent | RecipeRole::ExternalComponent => {
+                for (name, present) in [
+                    ("toolchain", self.toolchain.is_some()),
+                    ("bundled", !self.bundled.is_empty()),
+                    ("bundled_disable", !self.bundled_disable.is_empty()),
+                    ("deps", !self.deps.is_empty()),
+                    ("profile", !self.profile.is_empty()),
+                    ("domain", self.domain.is_some()),
+                    ("configure_options", !self.configure_options.is_empty()),
+                    ("rebuild", self.rebuild.is_some()),
+                    ("prebuilt", self.prebuilt),
+                    ("feature_checks", !self.feature_checks.is_empty()),
+                    ("build", self.build.is_some()),
+                ] {
+                    if present {
+                        bail!("{at}: {role_name} 不允许字段 {name}");
+                    }
+                }
+            }
+            RecipeRole::Dep => {
+                for (name, present) in [
+                    ("toolchain", self.toolchain.is_some()),
+                    ("bundled", !self.bundled.is_empty()),
+                    ("bundled_disable", !self.bundled_disable.is_empty()),
+                    ("deps", !self.deps.is_empty()),
+                    ("profile", !self.profile.is_empty()),
+                    ("domain", self.domain.is_some()),
+                    ("source_path", !self.source_path.is_empty()),
+                    ("modules", !self.modules.is_empty()),
+                    ("ini", !self.ini.is_empty()),
+                    ("ini_lines", !self.ini_lines.is_empty()),
+                    ("env", !self.env.is_empty()),
+                    ("constraints", !self.constraints.is_empty()),
+                    ("dep_configure", !self.dep_configure.is_empty()),
+                    ("prepare", !self.prepare.is_empty()),
+                    ("feature_checks", !self.feature_checks.is_empty()),
+                    ("configure", !self.configure.is_empty()),
+                    ("configure_options", !self.configure_options.is_empty()),
+                    ("prebuilt", self.prebuilt),
+                ] {
+                    if present {
+                        bail!("{at}: dep 不允许字段 {name}");
+                    }
+                }
+            }
+            RecipeRole::Tool => {
+                for (name, present) in [
+                    ("needs", !self.needs.is_empty()),
+                    ("toolchain", self.toolchain.is_some()),
+                    ("bundled", !self.bundled.is_empty()),
+                    ("bundled_disable", !self.bundled_disable.is_empty()),
+                    ("deps", !self.deps.is_empty()),
+                    ("profile", !self.profile.is_empty()),
+                    ("domain", self.domain.is_some()),
+                    ("source_path", !self.source_path.is_empty()),
+                    ("modules", !self.modules.is_empty()),
+                    ("ini", !self.ini.is_empty()),
+                    ("ini_lines", !self.ini_lines.is_empty()),
+                    ("constraints", !self.constraints.is_empty()),
+                    ("dep_configure", !self.dep_configure.is_empty()),
+                    ("prepare", !self.prepare.is_empty()),
+                    ("features", !self.features.is_empty()),
+                    ("ignored", !self.ignored.is_empty()),
+                    ("configure", !self.configure.is_empty()),
+                    ("configure_options", !self.configure_options.is_empty()),
+                    ("rebuild", self.rebuild.is_some()),
+                ] {
+                    if present {
+                        bail!("{at}: tool 不允许字段 {name}");
+                    }
+                }
+            }
+        }
+
+        validate_needs(&self.needs, &at.to_string())?;
+        for (name, feature) in &self.features {
+            if name.is_empty() {
+                bail!("{at}: {role_name} 的 features 里有空名字");
+            }
+            validate_needs(&feature.needs, &format!("{at}: {role_name} feature {name}"))?;
+            for (dep, lines) in &feature.requires.dep {
+                if !self.needs.iter().any(|need| need.slot() == dep) {
+                    bail!(
+                        "{at}: {role_name} 的 feature {name} 的 requires.dep 引用 {dep}，\
+                         但它不在顶层 needs 里"
+                    );
+                }
+                if lines.is_empty() || lines.iter().any(String::is_empty) {
+                    bail!("{at}: {role_name} 的 feature {name} 的 requires.dep[{dep}] 里有空线");
+                }
+            }
+            for command in &feature.requires.commands {
+                if command.is_empty() {
+                    bail!("{at}: {role_name} 的 feature {name} 的 requires.commands 里有空名字");
+                }
+            }
+            if feature
+                .requires
+                .platform
+                .as_deref()
+                .is_some_and(|expr| expr.trim().is_empty())
+            {
+                bail!("{at}: {role_name} 的 feature {name} 的 requires.platform 不能为空");
+            }
+            // Feature 字段权限（方案 4 §3.8）。
+            match role {
+                RecipeRole::Product => {}
+                RecipeRole::BuiltinComponent | RecipeRole::ExternalComponent => {
+                    if !feature.configure_options.is_empty() {
+                        bail!(
+                            "{at}: {role_name} 的 feature {name} 不允许 configure_options\
+                             （只用于 Product feature）"
+                        );
+                    }
+                    if !feature.artifacts.is_empty() || !feature.verify.is_empty() {
+                        bail!(
+                            "{at}: {role_name} 的 feature {name} 不允许 artifacts / verify\
+                             （只用于 Product feature）"
+                        );
+                    }
+                }
+                RecipeRole::Dep => {
+                    if !feature.configure_options.is_empty() {
+                        bail!(
+                            "{at}: dep 的 feature {name} 不允许 configure_options\
+                             （只用于 Product feature）"
+                        );
+                    }
+                    if !feature.artifacts.is_empty() || !feature.verify.is_empty() {
+                        bail!(
+                            "{at}: dep 的 feature {name} 不允许 artifacts / verify\
+                             （只用于 Product feature）"
+                        );
+                    }
+                    if !feature.requires.product.is_empty() || !feature.requires.dep.is_empty() {
+                        bail!(
+                            "{at}: dep 的 feature {name} 只允许 requires.commands / requires.platform"
+                        );
+                    }
+                }
+                RecipeRole::Tool => {
+                    bail!("{at}: tool 不支持 features（{name}）");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Recipe 声明阶段读取的固定事实上下文；传给 Recipe 的 ctx 不包含依赖绑定、
+/// 最终 Feature 选择、最终路径或全量 Package Index。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct DeclarationKey {
+    role: RecipeRole,
+    package_id: String,
+    target: String,
+    product: String,
+    product_series: String,
+    product_version: String,
+    line: String,
+    version: String,
+    url: String,
+    sha256: String,
+}
+
+/// 迁移包 Recipe 声明结果缓存：同一目标固定事实只求值一次。
+#[derive(Debug, Default)]
+pub struct DeclarationCache {
+    entries: std::cell::RefCell<BTreeMap<DeclarationKey, BuildDefinition>>,
+}
+
+impl DeclarationCache {
+    fn get(&self, key: &DeclarationKey) -> Option<BuildDefinition> {
+        self.entries.borrow().get(key).cloned()
+    }
+
+    fn insert(&self, key: DeclarationKey, definition: BuildDefinition) {
+        self.entries.borrow_mut().insert(key, definition);
+    }
+}
+
+/// Rust 组合出的解析视图：包含 Package 身份、源码记录、解析/选择结果和
+/// 声明阶段得到的 BuildDefinition。
+///
+/// 当前批次为兼容现有 plan/render/flow/build，声明字段也保留为扁平视图字段；
+/// 新 Package 路径同时在 `definition` 中持有完整不可变 BuildDefinition。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedTarget {
     pub kind: Kind,
     pub name: String,
     #[serde(default)]
@@ -1177,6 +1575,10 @@ pub struct Target {
     /// 组件是它自己的线（provider 填槽时是逻辑线）。
     #[serde(default)]
     pub line: String,
+    /// 依赖槽最终绑定的逻辑线（provider 填槽时是 PROVIDES 声明的槽线）；
+    /// 只供 Resolver/Feature 求值，不进 state/lock 协议。
+    #[serde(skip)]
+    pub slot_line: String,
     /// 产品 recipe 的系列（8.5）；其他目标为空。
     #[serde(default)]
     pub series: String,
@@ -1193,9 +1595,15 @@ pub struct Target {
     /// 来源 recipe 文件路径；平台诊断和错误信息用。
     #[serde(skip)]
     pub recipe: String,
+    /// 新 Package 路径上 Recipe 求值得到的完整不可变声明；旧路径为 None。
+    #[serde(skip)]
+    pub definition: Option<Box<BuildDefinition>>,
 }
 
-impl Target {
+/// 兼容旧路径/现有消费者对解析视图的称呼；新代码使用 [`ResolvedTarget`]。
+pub type Target = ResolvedTarget;
+
+impl ResolvedTarget {
     pub fn id(&self) -> String {
         match self.kind {
             Kind::Product => format!("product:{}@{}", self.name, self.version),
@@ -1321,6 +1729,7 @@ impl Target {
                     bail!("{at}: dep:{} 不允许 prepare", self.name);
                 }
                 for (name, f) in &self.features {
+                    validate_needs(&f.needs, &format!("{at}: dep:{} feature {name}", self.name))?;
                     if !f.requires.product.is_empty() || !f.requires.dep.is_empty() {
                         bail!(
                             "{at}: dep:{} 的 feature {name} 只允许 requires.commands / requires.platform",
@@ -1334,10 +1743,10 @@ impl Target {
                             self.name
                         );
                     }
-                    if !f.artifacts.is_empty() || !f.verify.is_empty() || !f.desc.is_empty() {
+                    if !f.artifacts.is_empty() || !f.verify.is_empty() {
                         bail!(
                             "{at}: dep:{} 的 feature {name} 不支持 \
-                             artifacts / verify / desc（只用于产品 feature）",
+                             artifacts / verify（只用于产品 feature）",
                             self.name
                         );
                     }
@@ -1486,21 +1895,17 @@ impl Target {
                             self.name
                         );
                     }
-                    if !f.artifacts.is_empty() || !f.verify.is_empty() || !f.desc.is_empty() {
+                    if !f.artifacts.is_empty() || !f.verify.is_empty() {
                         bail!(
                             "{at}: component:{} 的 feature {name} 不支持 \
-                             artifacts / verify / desc（只用于产品 feature）",
+                             artifacts / verify（只用于产品 feature）",
                             self.name
                         );
                     }
-                    for need in &f.needs {
-                        if need.is_empty() {
-                            bail!(
-                                "{at}: component:{} 的 feature {name} 的 needs 里有空名字",
-                                self.name
-                            );
-                        }
-                    }
+                    validate_needs(
+                        &f.needs,
+                        &format!("{at}: component:{} feature {name}", self.name),
+                    )?;
                     for flag in f.configure.iter().chain(&f.disable) {
                         if flag.trim().is_empty() {
                             bail!("{at}: component:{} 的 feature {name} 里有空参数", self.name);
@@ -1515,10 +1920,10 @@ impl Target {
                         }
                     }
                     for (dep, lines) in &f.requires.dep {
-                        if !self.needs.iter().any(|n| n == dep) {
+                        if !self.needs.iter().any(|n| n.slot() == dep) {
                             bail!(
                                 "{at}: component:{} 的 feature {name} 的 requires.dep 里有 {dep}，\
-                                 但它不在 needs 里",
+                                 但它不在顶层 needs 里",
                                 self.name
                             );
                         }
@@ -1642,12 +2047,10 @@ impl Target {
                     if name.is_empty() {
                         bail!("{at}: product:{} 的 features 里有空名字", self.name);
                     }
-                    if feature.needs.iter().any(|need| need.is_empty()) {
-                        bail!(
-                            "{at}: product:{} 的 feature {name} 的 needs 里有空名字",
-                            self.name
-                        );
-                    }
+                    validate_needs(
+                        &feature.needs,
+                        &format!("{at}: product:{} feature {name}", self.name),
+                    )?;
                     for arg in feature.configure.iter().chain(&feature.disable) {
                         if arg.trim().is_empty() {
                             bail!(
@@ -1711,10 +2114,10 @@ impl Target {
                         }
                     }
                     for (dep, lines) in &feature.requires.dep {
-                        if !feature.needs.iter().any(|need| need == dep) {
+                        if !self.needs.iter().any(|need| need.slot() == dep) {
                             bail!(
                                 "{at}: product:{} 的 feature {name} 的 requires.dep 里有 {dep}，\
-                                 但它不在 needs 里",
+                                 但它不在顶层 needs 里",
                                 self.name
                             );
                         }
@@ -2000,6 +2403,10 @@ pub struct RecipeMeta {
     pub version: String,
     /// 组件所属的产品；产品 / 依赖库为空。
     pub product: Option<String>,
+    /// 定义这个目标的 Package id；旧 recipes/ 路径为空。
+    pub package_id: String,
+    /// 是否为 Product Package 内置登记并带独立 Recipe 的组件；外部组件为 false。
+    pub builtin: bool,
     pub lines: BTreeMap<String, LineMeta>,
     /// 产品系列 -> 该组件允许的依赖线（内置组件用，如 component:openssl）。
     pub product_lines: BTreeMap<String, Vec<String>>,
@@ -2434,20 +2841,6 @@ impl Selection {
             .and_then(|s| s.features.as_ref())
     }
 
-    /// 选中的组件 feature 额外需要的依赖；没选中就返回空。
-    pub fn feature_needs<'a>(&'a self, component: &'a Target) -> Vec<&'a String> {
-        let Some(selected) = self.features_of(component) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for name in selected {
-            if let Some(def) = component.features.get(name) {
-                out.extend(def.needs.iter());
-            }
-        }
-        out
-    }
-
     /// 本次选择给各 dep 带来的 feature 表达式 token。
     ///
     /// 组件的 `dep:NAME[...]` 和产品 `deps` 是请求：只在 base 上加减；`--dep` /
@@ -2603,15 +2996,30 @@ pub(crate) fn feature_available(
         }
     }
     for (dep_name, lines) in &req.dep {
+        let source = reg.dep_source(dep_name);
+        if source != crate::recipe::DepSource::Managed {
+            return Ok(FeatureAvailability::Unavailable {
+                reason: format!(
+                    "{} 的 feature {name} 需要 dep:{dep_name} 的 managed 绑定 {}，当前来源是 {source}",
+                    target.id(),
+                    lines.join(", ")
+                ),
+            });
+        }
         let dep = reg.get(&format!("dep:{dep_name}")).ok_or_else(|| {
             anyhow!(
                 "{} 的 feature {name} 需要不存在的 dep:{dep_name}",
                 target.id()
             )
         })?;
-        if !lines.iter().any(|l| l == &dep.line) {
+        let matched = lines
+            .iter()
+            .any(|l| l == &dep.line || (!dep.slot_line.is_empty() && l == &dep.slot_line));
+        if !matched {
             let current = if dep.line.is_empty() {
                 "未绑定".to_owned()
+            } else if !dep.slot_line.is_empty() && dep.slot_line != dep.line {
+                format!("{}（槽线 {}）", dep.line, dep.slot_line)
             } else {
                 dep.line.clone()
             };
@@ -2675,6 +3083,8 @@ pub struct Registry {
     pub dep_lines: BTreeMap<String, BTreeSet<String>>,
     /// 依赖槽 -> 本次生效的来源；只在 recipe 加载时从 ctx 注入。
     pub dep_sources: BTreeMap<String, DepSource>,
+    /// 目标 id -> 本次生效的 Need 参数贡献（保留 base / feature 归属）。
+    pub need_contributions: BTreeMap<String, Vec<NeedContribution>>,
 }
 
 impl Registry {
@@ -2693,6 +3103,7 @@ impl Registry {
             host_tools: BTreeMap::new(),
             dep_lines: BTreeMap::new(),
             dep_sources: BTreeMap::new(),
+            need_contributions: BTreeMap::new(),
         };
         reg.validate_refs()?;
         Ok(reg)
@@ -2823,7 +3234,7 @@ impl Registry {
             .collect();
         out.extend(product.deps.keys().cloned());
         for feature in product.features.values() {
-            out.extend(feature.needs.iter().cloned());
+            out.extend(feature.needs.iter().map(|need| need.slot().to_owned()));
         }
         out
     }
@@ -2964,7 +3375,11 @@ fn target_index(target: Option<&serde_json::Value>) -> TargetIndex {
             let Some(obj) = item.as_object() else {
                 continue;
             };
-            let Some(name) = obj.get("name").and_then(|v| v.as_str()) else {
+            let Some(name) = obj
+                .get("slot")
+                .or_else(|| obj.get("name"))
+                .and_then(|v| v.as_str())
+            else {
                 continue;
             };
             let sources = obj
@@ -3169,6 +3584,8 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
             series: file.series,
             version,
             product: file.product,
+            package_id: String::new(),
+            builtin: false,
             lines,
             product_lines,
             product_dep_lines,
@@ -3183,6 +3600,514 @@ pub fn load_meta(dir: &Path, catalog: &Catalog) -> Result<Vec<RecipeMeta>> {
     }
 
     validate_meta_catalog(&metas, catalog)?;
+    Ok(metas)
+}
+
+fn source_record_json(line: &str, version: &str, url: &str, sha256: &str) -> serde_json::Value {
+    serde_json::json!({
+        "line": line,
+        "version": version,
+        "url": url,
+        "sha256": sha256,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn declaration_ctx(
+    role: RecipeRole,
+    package: &crate::package::Package,
+    target_name: &str,
+    product: Option<&str>,
+    product_series: Option<&str>,
+    product_version: Option<&str>,
+    self_record: Option<&serde_json::Value>,
+    host: &serde_json::Value,
+    platform: &PlatformContext,
+) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    map.insert("role".into(), serde_json::json!(role.as_str()));
+    map.insert(
+        "package".into(),
+        serde_json::json!({
+            "kind": package.kind.as_str(),
+            "name": package.name,
+            "id": package.id,
+            "product": package.product,
+        }),
+    );
+    map.insert("name".into(), serde_json::json!(target_name));
+    if let Some(product) = product {
+        map.insert("product".into(), serde_json::json!(product));
+    }
+    if let Some(series) = product_series {
+        map.insert("product_series".into(), serde_json::json!(series));
+    }
+    if let Some(version) = product_version {
+        map.insert("product_version".into(), serde_json::json!(version));
+    }
+    map.insert(
+        "self".into(),
+        self_record.cloned().unwrap_or(serde_json::Value::Null),
+    );
+    map.insert("host".into(), host.clone());
+    map.insert(
+        "platform".into(),
+        serde_json::json!({
+            "triple": platform.target.triple,
+            "os": platform.os.id,
+            "os_version": platform.os.version_id,
+            "os_like": platform.os.id_like,
+        }),
+    );
+    serde_json::Value::Object(map)
+}
+
+const IDENTITY_SOURCE_FIELDS: &[&str] = &[
+    "kind",
+    "name",
+    "product",
+    "source",
+    "version",
+    "url",
+    "sha256",
+    "line",
+    "series",
+    "package",
+    "catalog",
+    "default_mode",
+    "is_bundled",
+];
+const RESOLVED_FIELDS: &[&str] = &[
+    "components",
+    "selected_sections",
+    "selected_features",
+    "feature_verify",
+    "selected_thread_safety",
+    "extra_configure",
+    "inputs",
+    "variant",
+];
+
+fn parse_build_definition(
+    path: &Path,
+    role: RecipeRole,
+    raw: serde_json::Value,
+) -> Result<BuildDefinition> {
+    let at = path.display();
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| anyhow!("{at}: TARGET 必须返回 dict（BuildDefinition）"))?;
+    for key in IDENTITY_SOURCE_FIELDS {
+        if obj.contains_key(*key) {
+            bail!(
+                "{at}: Recipe 不能声明身份/源码字段 {key}；身份与源码由 Package/Source Index 提供"
+            );
+        }
+    }
+    for key in RESOLVED_FIELDS {
+        if obj.contains_key(*key) {
+            bail!("{at}: Recipe 不能声明选择/解析/执行字段 {key}");
+        }
+    }
+    if obj.contains_key("requires") {
+        bail!("{at}: 不允许顶层 requires；可用条件写到 feature.requires 或 domain 条目");
+    }
+    let definition: BuildDefinition = serde_json::from_value(raw)
+        .with_context(|| format!("{at}: TARGET 不符合 BuildDefinition 声明结构"))?;
+    definition.validate_role(role, path)?;
+    Ok(definition)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn package_declaration(
+    declarations: &DeclarationCache,
+    defs: &str,
+    role: RecipeRole,
+    package: &crate::package::Package,
+    recipe: &Path,
+    target_name: &str,
+    product: Option<&str>,
+    product_series: Option<&str>,
+    product_version: Option<&str>,
+    self_record: Option<&serde_json::Value>,
+    host: &serde_json::Value,
+    platform: &PlatformContext,
+) -> Result<BuildDefinition> {
+    let record_str = |key: &str| {
+        self_record
+            .and_then(|value| value.get(key))
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let key = DeclarationKey {
+        role,
+        package_id: package.id.clone(),
+        target: target_name.to_owned(),
+        product: product.unwrap_or_default().to_owned(),
+        product_series: product_series.unwrap_or_default().to_owned(),
+        product_version: product_version.unwrap_or_default().to_owned(),
+        line: record_str("line"),
+        version: record_str("version"),
+        url: record_str("url"),
+        sha256: record_str("sha256"),
+    };
+    if let Some(definition) = declarations.get(&key) {
+        return Ok(definition);
+    }
+    let path = recipe;
+    let src = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
+    let prelude = read_prelude(path)?;
+    let ctx = declaration_ctx(
+        role,
+        package,
+        target_name,
+        product,
+        product_series,
+        product_version,
+        self_record,
+        host,
+        platform,
+    );
+    let globals = Globals::standard();
+    let dialect = Dialect::Standard;
+    let raw = eval_target(
+        path,
+        defs,
+        prelude.as_deref(),
+        &src,
+        &globals,
+        &dialect,
+        &ctx,
+    )?;
+    let definition = parse_build_definition(path, role, raw)?;
+    declarations.insert(key, definition.clone());
+    Ok(definition)
+}
+
+struct ResolvedMetadata {
+    kind: Kind,
+    name: String,
+    version: String,
+    url: String,
+    sha256: String,
+    product: String,
+    source: String,
+    line: String,
+    series: String,
+    package: String,
+    catalog: String,
+    platform: String,
+    recipe: String,
+}
+
+fn resolved_from_definition(definition: BuildDefinition, meta: ResolvedMetadata) -> ResolvedTarget {
+    let mut target = ResolvedTarget {
+        kind: meta.kind,
+        name: meta.name,
+        version: meta.version,
+        url: meta.url,
+        sha256: meta.sha256,
+        product: meta.product,
+        source: meta.source,
+        line: meta.line,
+        series: meta.series,
+        package: meta.package,
+        catalog: meta.catalog,
+        platform: meta.platform,
+        recipe: meta.recipe,
+        ..ResolvedTarget::default()
+    };
+    target.needs = definition.needs.clone();
+    target.tools = definition.tools.clone();
+    target.toolchain = definition.toolchain.clone();
+    target.bundled = definition.bundled.clone();
+    target.bundled_disable = definition.bundled_disable.clone();
+    target.deps = definition.deps.clone();
+    target.profile = definition.profile.clone();
+    target.domain = definition.domain.clone();
+    target.modes = definition.modes.clone();
+    target.source_path = definition.source_path.clone();
+    target.modules = definition.modules.clone();
+    target.ini = definition.ini.clone();
+    target.ini_lines = definition.ini_lines.clone();
+    target.env = definition.env.clone();
+    target.constraints = definition.constraints.clone();
+    target.dep_configure = definition.dep_configure.clone();
+    target.prepare = definition.prepare.clone();
+    target.feature_checks = definition.feature_checks.clone();
+    target.features = definition.features.clone();
+    target.ignored = definition.ignored.clone();
+    target.configure = definition.configure.clone();
+    target.configure_options = definition.configure_options.clone();
+    target.build = definition.build.clone();
+    target.artifacts = definition.artifacts.clone();
+    target.rebuild = definition.rebuild.clone();
+    target.desc = definition.desc.clone();
+    target.prebuilt = definition.prebuilt;
+    target.definition = Some(Box::new(definition));
+    target
+}
+
+fn validate_package_product_definition(
+    package: &crate::package::Package,
+    definition: &BuildDefinition,
+    path: &Path,
+) -> Result<()> {
+    let at = path.display();
+    if !definition.bundled.is_empty() {
+        bail!(
+            "{at}: Package 产品 Recipe 不能声明 bundled；内置组件清单来自 {} 的 [components]",
+            package.manifest.display()
+        );
+    }
+    for (name, flag) in &definition.bundled_disable {
+        if !package.components.contains_key(name) {
+            bail!(
+                "{at}: product:{} 的 bundled_disable 里有非内置组件 {name}（{} 的 [components] 未登记）",
+                package.name,
+                package.manifest.display()
+            );
+        }
+        if flag.contains(char::is_whitespace)
+            || !(flag.starts_with("--without-") || flag.starts_with("--disable-"))
+        {
+            bail!(
+                "{at}: product:{} 的 bundled_disable[{name}] 必须是单个 \
+                 --without-* 或 --disable-* 参数",
+                package.name
+            );
+        }
+    }
+    Ok(())
+}
+
+fn declaration_meta_platform(metas: &[RecipeMeta], path: &Path) -> String {
+    metas
+        .iter()
+        .find(|meta| meta.source.as_path() == path)
+        .and_then(|meta| meta.platform.clone())
+        .unwrap_or_default()
+}
+
+/// 按 Package / Source 索引建立声明元数据。
+///
+/// 迁移包不再执行旧的 `eval_meta` 空 ctx 路径：产品 Recipe 按每个系列的声明
+/// ctx 只求值一次并进入声明缓存，`load_package_targets` 直接复用同一份
+/// `BuildDefinition`，不会再求值第二次。兼容、依赖线和 provides 从
+/// `package.toml` 读取，版本线从 `source.toml` 经 Catalog 提供。
+pub fn load_package_metas(
+    package_root: &Path,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    declarations: &DeclarationCache,
+    platform: &PlatformContext,
+) -> Result<Vec<RecipeMeta>> {
+    let defs = read_defs(package_root)?;
+    let host = crate::host_commands::Env::load(package_root, &platform.os)?;
+    let host_ctx = host.recipe_ctx();
+    let mut metas = Vec::new();
+
+    for package in &packages.packages {
+        match package.kind {
+            Kind::Product => {
+                for series in &package.series {
+                    let artifact = catalog.get(&package.name, series);
+                    let (version, url, sha256) = match artifact {
+                        Some(artifact) => (
+                            artifact.version.clone(),
+                            artifact.url.clone(),
+                            artifact.sha256.clone(),
+                        ),
+                        None => (String::new(), String::new(), String::new()),
+                    };
+                    let self_record = source_record_json(series, &version, &url, &sha256);
+                    let definition = package_declaration(
+                        declarations,
+                        &defs,
+                        RecipeRole::Product,
+                        package,
+                        &package.recipe,
+                        &package.name,
+                        Some(&package.name),
+                        Some(series),
+                        Some(&version),
+                        Some(&self_record),
+                        &host_ctx,
+                        platform,
+                    )?;
+                    validate_package_product_definition(package, &definition, &package.recipe)?;
+                    let features = definition
+                        .features
+                        .iter()
+                        .map(|(name, feature)| {
+                            (
+                                name.clone(),
+                                feature
+                                    .needs
+                                    .iter()
+                                    .map(|need| need.slot().to_owned())
+                                    .collect(),
+                            )
+                        })
+                        .collect();
+                    let need_sources = definition
+                        .needs
+                        .iter()
+                        .filter_map(|need| {
+                            need.spec()
+                                .map(|spec| (spec.slot.clone(), spec.sources.clone()))
+                        })
+                        .collect();
+                    let dep_configure = definition.dep_configure.keys().cloned().collect();
+                    let domain_sections = definition
+                        .domain
+                        .as_ref()
+                        .and_then(serde_json::Value::as_object)
+                        .map(|object| object.keys().cloned().collect())
+                        .unwrap_or_default();
+                    let mut lines = BTreeMap::new();
+                    lines.insert(
+                        series.clone(),
+                        LineMeta {
+                            product: vec![series.clone()],
+                            platform: None,
+                            deps: package.deps.get(series).cloned().unwrap_or_default(),
+                        },
+                    );
+                    metas.push(RecipeMeta {
+                        kind: Kind::Product,
+                        name: package.name.clone(),
+                        source: package.recipe.clone(),
+                        platform: None,
+                        series: Some(series.clone()),
+                        version: String::new(),
+                        product: Some(package.name.clone()),
+                        package_id: package.id.clone(),
+                        builtin: false,
+                        lines,
+                        product_lines: BTreeMap::new(),
+                        product_dep_lines: BTreeMap::new(),
+                        bundled: package.components.keys().cloned().collect(),
+                        provides: BTreeMap::new(),
+                        catalog: package.name.clone(),
+                        features,
+                        dep_configure,
+                        need_sources,
+                        domain_sections,
+                    });
+                }
+                // 有独立 Recipe 的内置组件也进入元数据索引；没有 Recipe 的组件
+                // 只保留在 package.toml [components] 中作为产品资源登记。
+                for (component, entry) in &package.components {
+                    let Some(recipe) = &entry.recipe else {
+                        continue;
+                    };
+                    metas.push(RecipeMeta {
+                        kind: Kind::Component,
+                        name: component.clone(),
+                        source: recipe.clone(),
+                        platform: None,
+                        series: None,
+                        version: String::new(),
+                        product: Some(package.name.clone()),
+                        package_id: package.id.clone(),
+                        builtin: true,
+                        lines: BTreeMap::new(),
+                        product_lines: BTreeMap::new(),
+                        product_dep_lines: entry.deps.clone(),
+                        bundled: Vec::new(),
+                        provides: BTreeMap::new(),
+                        catalog: package.name.clone(),
+                        features: BTreeMap::new(),
+                        dep_configure: Vec::new(),
+                        need_sources: BTreeMap::new(),
+                        domain_sections: Vec::new(),
+                    });
+                }
+            }
+            Kind::Component => {
+                let mut lines = BTreeMap::new();
+                for (line, compat) in &package.compat {
+                    lines.insert(
+                        line.clone(),
+                        LineMeta {
+                            product: compat.series.clone(),
+                            platform: compat.platform.clone(),
+                            deps: compat.deps.clone(),
+                        },
+                    );
+                }
+                metas.push(RecipeMeta {
+                    kind: Kind::Component,
+                    name: package.name.clone(),
+                    source: package.recipe.clone(),
+                    platform: None,
+                    series: None,
+                    version: String::new(),
+                    product: package.product.clone(),
+                    package_id: package.id.clone(),
+                    builtin: false,
+                    lines,
+                    product_lines: BTreeMap::new(),
+                    product_dep_lines: BTreeMap::new(),
+                    bundled: Vec::new(),
+                    provides: BTreeMap::new(),
+                    catalog: package.name.clone(),
+                    features: BTreeMap::new(),
+                    dep_configure: Vec::new(),
+                    need_sources: BTreeMap::new(),
+                    domain_sections: Vec::new(),
+                });
+            }
+            Kind::Dep => {
+                metas.push(RecipeMeta {
+                    kind: Kind::Dep,
+                    name: package.name.clone(),
+                    source: package.recipe.clone(),
+                    platform: None,
+                    series: None,
+                    version: String::new(),
+                    product: None,
+                    package_id: package.id.clone(),
+                    builtin: false,
+                    lines: BTreeMap::new(),
+                    product_lines: BTreeMap::new(),
+                    product_dep_lines: BTreeMap::new(),
+                    bundled: Vec::new(),
+                    provides: package.provides.clone(),
+                    catalog: package.name.clone(),
+                    features: BTreeMap::new(),
+                    dep_configure: Vec::new(),
+                    need_sources: BTreeMap::new(),
+                    domain_sections: Vec::new(),
+                });
+            }
+            Kind::Tool => {
+                metas.push(RecipeMeta {
+                    kind: Kind::Tool,
+                    name: package.name.clone(),
+                    source: package.recipe.clone(),
+                    platform: None,
+                    series: None,
+                    version: String::new(),
+                    product: None,
+                    package_id: package.id.clone(),
+                    builtin: false,
+                    lines: BTreeMap::new(),
+                    product_lines: BTreeMap::new(),
+                    product_dep_lines: BTreeMap::new(),
+                    bundled: Vec::new(),
+                    provides: BTreeMap::new(),
+                    catalog: package.name.clone(),
+                    features: BTreeMap::new(),
+                    dep_configure: Vec::new(),
+                    need_sources: BTreeMap::new(),
+                    domain_sections: Vec::new(),
+                });
+            }
+        }
+    }
     Ok(metas)
 }
 
@@ -3230,7 +4155,7 @@ pub fn product_series(
 /// 产品默认 Bundle 的跨系列校验用它拿到要校验的系列集合；新增产品系列只要加
 /// `products/<产品>/<系列>.star`，就自动进入校验。
 pub fn all_product_series(metas: &[RecipeMeta], product: &str) -> Result<Vec<String>> {
-    let mut series: Vec<String> = Vec::new();
+    let mut series: BTreeSet<String> = BTreeSet::new();
     for meta in metas
         .iter()
         .filter(|m| m.kind == Kind::Product && m.name == product)
@@ -3240,16 +4165,12 @@ pub fn all_product_series(metas: &[RecipeMeta], product: &str) -> Result<Vec<Str
             .clone()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| anyhow!("产品 {product} 的 recipe 没有 series：{}", meta.name))?;
-        if series.contains(&name) {
-            bail!("产品 {product} 出现重复的 series {name}");
-        }
-        series.push(name);
+        series.insert(name);
     }
     if series.is_empty() {
         bail!("没有找到产品 {product} 的 recipe");
     }
-    series.sort();
-    Ok(series)
+    Ok(series.into_iter().collect())
 }
 
 /// 产品补丁：catalog 有产品段时按 catalog；没有时取 recipe 的 version。
@@ -3308,9 +4229,788 @@ pub fn load_targets(
     platform: &PlatformContext,
 ) -> Result<Registry> {
     let defs = read_defs(dir)?;
+    let files = recipe_files(dir)?;
+    load_targets_inner(
+        dir,
+        defs,
+        files,
+        catalog,
+        product_name,
+        series,
+        product_version,
+        metas,
+        bindings,
+        features,
+        explicit_features,
+        base_ctx,
+        platform,
+    )
+}
+
+fn selected_product_package<'a>(
+    packages: &'a crate::package::PackageIndex,
+    package_id: &str,
+    product_name: &str,
+    series: &str,
+) -> Result<&'a crate::package::Package> {
+    let package = packages.product_by_id(package_id).ok_or_else(|| {
+        anyhow!("Package Index 里没有 Product Package id={package_id}（产品 {product_name}）")
+    })?;
+    if package.name != product_name {
+        bail!(
+            "Product Package id={package_id} 的 name={} 与产品 {product_name} 不一致",
+            package.name
+        );
+    }
+    if !package.series.iter().any(|item| item == series) {
+        bail!(
+            "Product Package id={package_id} 不包含系列 {series}（{}）",
+            package.series.join(", ")
+        );
+    }
+    Ok(package)
+}
+
+/// 分阶段解析用的单个包目标加载入口：产品。
+///
+/// 与 `load_package_targets` 共用同一声明缓存，Recipe 不会因阶段重复执行。
+#[allow(clippy::too_many_arguments)]
+pub fn load_package_product_target(
+    package_root: &Path,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    declarations: &DeclarationCache,
+    package_id: &str,
+    product_name: &str,
+    series: &str,
+    product_version: &str,
+    metas: &[RecipeMeta],
+    platform: &PlatformContext,
+) -> Result<(ResolvedTarget, serde_json::Value)> {
+    let defs = read_defs(package_root)?;
+    let host = crate::host_commands::Env::load(package_root, &platform.os)?;
+    let host_ctx = host.recipe_ctx();
+    let product_package = selected_product_package(packages, package_id, product_name, series)?;
+    let (version, url, sha256) = match catalog.artifact_for(product_name, series, product_version) {
+        Some(artifact) => (
+            artifact.version.clone(),
+            artifact.url.clone(),
+            artifact.sha256.clone(),
+        ),
+        None if catalog.lines(product_name).is_none() => {
+            (product_version.to_owned(), String::new(), String::new())
+        }
+        None => bail!("catalog 里没有 {product_name} {product_version}"),
+    };
+    let product_record = source_record_json(series, &version, &url, &sha256);
+    let product_definition = package_declaration(
+        declarations,
+        &defs,
+        RecipeRole::Product,
+        product_package,
+        &product_package.recipe,
+        product_name,
+        Some(product_name),
+        Some(series),
+        Some(product_version),
+        Some(&product_record),
+        &host_ctx,
+        platform,
+    )?;
+    validate_package_product_definition(
+        product_package,
+        &product_definition,
+        &product_package.recipe,
+    )?;
+    let mut product_target = resolved_from_definition(
+        product_definition,
+        ResolvedMetadata {
+            kind: Kind::Product,
+            name: product_name.to_owned(),
+            version,
+            url,
+            sha256,
+            product: product_name.to_owned(),
+            source: String::new(),
+            line: series.to_owned(),
+            series: series.to_owned(),
+            package: String::new(),
+            catalog: product_name.to_owned(),
+            platform: declaration_meta_platform(metas, &product_package.recipe),
+            recipe: product_package.recipe.display().to_string(),
+        },
+    );
+    product_target.bundled = product_package.components.keys().cloned().collect();
+    product_target.validate(&product_package.recipe)?;
+    let domain = crate::domain::for_product(&product_target)
+        .with_context(|| format!("{}: TARGET.domain 不合法", product_package.recipe.display()))?;
+    domain
+        .validate()
+        .with_context(|| format!("{}: TARGET.domain 不合法", product_package.recipe.display()))?;
+    Ok((product_target, product_record))
+}
+
+/// 分阶段解析用的单个包目标加载入口：已绑定版本线的 Dep。
+#[allow(clippy::too_many_arguments)]
+pub fn load_package_dep_target(
+    package_root: &Path,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    declarations: &DeclarationCache,
+    package: &crate::package::Package,
+    slot: &str,
+    line: &str,
+    slot_line: &str,
+    artifact: &crate::catalog::Artifact,
+    metas: &[RecipeMeta],
+    platform: &PlatformContext,
+) -> Result<ResolvedTarget> {
+    let _ = (packages, catalog);
+    let defs = read_defs(package_root)?;
+    let host = crate::host_commands::Env::load(package_root, &platform.os)?;
+    let host_ctx = host.recipe_ctx();
+    let record = source_record_json(line, &artifact.version, &artifact.url, &artifact.sha256);
+    let definition = package_declaration(
+        declarations,
+        &defs,
+        RecipeRole::Dep,
+        package,
+        &package.recipe,
+        &package.name,
+        None,
+        None,
+        None,
+        Some(&record),
+        &host_ctx,
+        platform,
+    )?;
+    let mut target = resolved_from_definition(
+        definition,
+        ResolvedMetadata {
+            kind: Kind::Dep,
+            name: slot.to_owned(),
+            version: artifact.version.clone(),
+            url: artifact.url.clone(),
+            sha256: artifact.sha256.clone(),
+            product: String::new(),
+            source: String::new(),
+            line: line.to_owned(),
+            series: String::new(),
+            package: package.name.clone(),
+            catalog: package.name.clone(),
+            platform: declaration_meta_platform(metas, &package.recipe),
+            recipe: package.recipe.display().to_string(),
+        },
+    );
+    target.slot_line = slot_line.to_owned();
+    target.validate(&package.recipe)?;
+    Ok(target)
+}
+
+/// 分阶段解析用的单个包目标加载入口：选中的外部组件或产品内置组件。
+#[allow(clippy::too_many_arguments)]
+pub fn load_package_component_target(
+    package_root: &Path,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    declarations: &DeclarationCache,
+    product_target: &ResolvedTarget,
+    package_id: &str,
+    product_name: &str,
+    series: &str,
+    product_version: &str,
+    component_name: &str,
+    bindings: &Bindings,
+    metas: &[RecipeMeta],
+    platform: &PlatformContext,
+) -> Result<Option<ResolvedTarget>> {
+    load_package_component_target_inner(
+        package_root,
+        packages,
+        catalog,
+        declarations,
+        product_target,
+        package_id,
+        product_name,
+        series,
+        product_version,
+        component_name,
+        bindings,
+        None,
+        metas,
+        platform,
+    )
+}
+
+/// 按包声明加载一个组件，用于 `remove` 等需要读取未进入当前闭包组件的场景。
+///
+/// 只用于取得声明行为（mode / ini 等）；不参与依赖解析或构建顺序。
+#[allow(clippy::too_many_arguments)]
+pub fn load_package_component_target_for_remove(
+    package_root: &Path,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    declarations: &DeclarationCache,
+    product_target: &ResolvedTarget,
+    package_id: &str,
+    product_name: &str,
+    series: &str,
+    product_version: &str,
+    component_name: &str,
+    line_hint: &str,
+    version_hint: &str,
+    metas: &[RecipeMeta],
+    platform: &PlatformContext,
+) -> Result<Option<ResolvedTarget>> {
+    let empty = Bindings::default();
+    load_package_component_target_inner(
+        package_root,
+        packages,
+        catalog,
+        declarations,
+        product_target,
+        package_id,
+        product_name,
+        series,
+        product_version,
+        component_name,
+        &empty,
+        Some((line_hint, version_hint)),
+        metas,
+        platform,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_package_component_target_inner(
+    package_root: &Path,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    declarations: &DeclarationCache,
+    product_target: &ResolvedTarget,
+    package_id: &str,
+    product_name: &str,
+    series: &str,
+    product_version: &str,
+    component_name: &str,
+    bindings: &Bindings,
+    fallback: Option<(&str, &str)>,
+    metas: &[RecipeMeta],
+    platform: &PlatformContext,
+) -> Result<Option<ResolvedTarget>> {
+    let defs = read_defs(package_root)?;
+    let host = crate::host_commands::Env::load(package_root, &platform.os)?;
+    let host_ctx = host.recipe_ctx();
+    let product_package = selected_product_package(packages, package_id, product_name, series)?;
+    if let Some(package) = packages.packages.iter().find(|package| {
+        package.kind == Kind::Component
+            && package.product.as_deref() == Some(product_name)
+            && package.name == component_name
+    }) {
+        let (line, virtual_line, artifact) = if let (Some(bound), Some(artifact)) = (
+            bindings.lines.get(&package.name),
+            bindings.artifacts.get(&package.name),
+        ) {
+            (
+                bound.line.clone(),
+                bound.virtual_line.clone(),
+                artifact.clone(),
+            )
+        } else if let Some((line_hint, version_hint)) = fallback {
+            let line = if !line_hint.is_empty() {
+                line_hint.to_owned()
+            } else {
+                catalog
+                    .lines(&package.name)
+                    .and_then(|lines| lines.keys().next().cloned())
+                    .unwrap_or_default()
+            };
+            let artifact = catalog
+                .artifact_for(&package.name, &line, version_hint)
+                .or_else(|| catalog.get(&package.name, &line).cloned())
+                .unwrap_or_else(|| crate::catalog::Artifact {
+                    version: version_hint.to_owned(),
+                    ..Default::default()
+                });
+            (line.clone(), line, artifact)
+        } else {
+            return Ok(None);
+        };
+        let record = source_record_json(&line, &artifact.version, &artifact.url, &artifact.sha256);
+        let definition = package_declaration(
+            declarations,
+            &defs,
+            RecipeRole::ExternalComponent,
+            package,
+            &package.recipe,
+            &package.name,
+            Some(product_name),
+            Some(series),
+            Some(product_version),
+            Some(&record),
+            &host_ctx,
+            platform,
+        )?;
+        let mut target = resolved_from_definition(
+            definition,
+            ResolvedMetadata {
+                kind: Kind::Component,
+                name: package.name.clone(),
+                version: artifact.version.clone(),
+                url: artifact.url.clone(),
+                sha256: artifact.sha256.clone(),
+                product: product_name.to_owned(),
+                source: "external".to_owned(),
+                line: virtual_line,
+                series: String::new(),
+                package: String::new(),
+                catalog: String::new(),
+                platform: declaration_meta_platform(metas, &package.recipe),
+                recipe: package.recipe.display().to_string(),
+            },
+        );
+        if target.default_mode.is_empty() {
+            target.default_mode = default_mode_of(product_target, &target, &package.recipe)?;
+        }
+        target.validate(&package.recipe)?;
+        return Ok(Some(target));
+    }
+    let Some(entry) = product_package.components.get(component_name) else {
+        return Ok(None);
+    };
+    let Some(recipe) = &entry.recipe else {
+        bail!(
+            "component:{component_name} 是产品内置组件，没有独立 Component Recipe，\
+             由产品主 Recipe 统一配置构建，不能单独选择或移除"
+        );
+    };
+    let product_record = source_record_json(
+        series,
+        &product_target.version,
+        &product_target.url,
+        &product_target.sha256,
+    );
+    let definition = package_declaration(
+        declarations,
+        &defs,
+        RecipeRole::BuiltinComponent,
+        product_package,
+        recipe,
+        component_name,
+        Some(product_name),
+        Some(series),
+        Some(product_version),
+        Some(&product_record),
+        &host_ctx,
+        platform,
+    )?;
+    let mut target = resolved_from_definition(
+        definition,
+        ResolvedMetadata {
+            kind: Kind::Component,
+            name: component_name.to_owned(),
+            version: product_target.version.clone(),
+            url: product_target.url.clone(),
+            sha256: product_target.sha256.clone(),
+            product: product_name.to_owned(),
+            source: "bundled".to_owned(),
+            line: bindings
+                .lines
+                .get(component_name)
+                .map(|bound| bound.virtual_line.clone())
+                .unwrap_or_default(),
+            series: String::new(),
+            package: String::new(),
+            catalog: String::new(),
+            platform: declaration_meta_platform(metas, recipe),
+            recipe: recipe.display().to_string(),
+        },
+    );
+    if target.default_mode.is_empty() {
+        target.default_mode = default_mode_of(product_target, &target, recipe)?;
+    }
+    target.validate(recipe)?;
+    Ok(Some(target))
+}
+
+/// 按 Package Index 入口加载迁移包的声明并组合 ResolvedTarget。
+///
+/// 每个目标只按声明 ctx 求值一次；结果缓存在 `declarations` 中，第二遍 pins
+/// 解析对同一目标复用 BuildDefinition，不重新执行 Recipe。Recipe 不接触依赖
+/// 绑定、最终 Feature 集合或最终构建路径，这些结果只由 Rust 组合进
+/// `ResolvedTarget`。
+#[allow(clippy::too_many_arguments)]
+pub fn load_package_targets(
+    package_root: &Path,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    declarations: &DeclarationCache,
+    package_id: &str,
+    product_name: &str,
+    series: &str,
+    product_version: &str,
+    metas: &[RecipeMeta],
+    bindings: &Bindings,
+    features: &[String],
+    explicit_features: &[String],
+    base_ctx: &serde_json::Value,
+    platform: &PlatformContext,
+) -> Result<Registry> {
+    let defs = read_defs(package_root)?;
+    let host = crate::host_commands::Env::load(package_root, &platform.os)?;
+    let host_ctx = host.recipe_ctx();
+    let mut targets = Vec::new();
+    let mut host_tools: BTreeMap<String, BTreeMap<String, FeatureCheck>> = BTreeMap::new();
+
+    let product_package = selected_product_package(packages, package_id, product_name, series)?;
+    let (version, url, sha256) = match catalog.artifact_for(product_name, series, product_version) {
+        Some(artifact) => (
+            artifact.version.clone(),
+            artifact.url.clone(),
+            artifact.sha256.clone(),
+        ),
+        None if catalog.lines(product_name).is_none() => {
+            (product_version.to_owned(), String::new(), String::new())
+        }
+        None => bail!("catalog 里没有 {product_name} {product_version}"),
+    };
+    let product_record = source_record_json(series, &version, &url, &sha256);
+    let product_definition = package_declaration(
+        declarations,
+        &defs,
+        RecipeRole::Product,
+        product_package,
+        &product_package.recipe,
+        product_name,
+        Some(product_name),
+        Some(series),
+        Some(product_version),
+        Some(&product_record),
+        &host_ctx,
+        platform,
+    )?;
+    validate_package_product_definition(
+        product_package,
+        &product_definition,
+        &product_package.recipe,
+    )?;
+    let mut product_target = resolved_from_definition(
+        product_definition,
+        ResolvedMetadata {
+            kind: Kind::Product,
+            name: product_name.to_owned(),
+            version,
+            url,
+            sha256,
+            product: product_name.to_owned(),
+            source: String::new(),
+            line: series.to_owned(),
+            series: series.to_owned(),
+            package: String::new(),
+            catalog: product_name.to_owned(),
+            platform: declaration_meta_platform(metas, &product_package.recipe),
+            recipe: product_package.recipe.display().to_string(),
+        },
+    );
+    product_target.bundled = product_package.components.keys().cloned().collect();
+    product_target.validate(&product_package.recipe)?;
+    let domain = crate::domain::for_product(&product_target)
+        .with_context(|| format!("{}: TARGET.domain 不合法", product_package.recipe.display()))?;
+    domain
+        .validate()
+        .with_context(|| format!("{}: TARGET.domain 不合法", product_package.recipe.display()))?;
+    let product = product_target.clone();
+    targets.push(product_target);
+
+    // 依赖包：只加载被绑定且在本次闭包中的目标；自身版本线确定后求值一次。
+    for package in packages
+        .packages
+        .iter()
+        .filter(|package| package.kind == Kind::Dep)
+    {
+        let Some((slot, bound)) = bindings
+            .lines
+            .iter()
+            .find(|(_, bound)| bound.package == package.name)
+        else {
+            continue;
+        };
+        let Some(artifact) = bindings.artifacts.get(slot) else {
+            continue;
+        };
+        let line = bound.line.clone();
+        let record = source_record_json(&line, &artifact.version, &artifact.url, &artifact.sha256);
+        let definition = package_declaration(
+            declarations,
+            &defs,
+            RecipeRole::Dep,
+            package,
+            &package.recipe,
+            &package.name,
+            None,
+            None,
+            None,
+            Some(&record),
+            &host_ctx,
+            platform,
+        )?;
+        let mut target = resolved_from_definition(
+            definition,
+            ResolvedMetadata {
+                kind: Kind::Dep,
+                name: slot.clone(),
+                version: artifact.version.clone(),
+                url: artifact.url.clone(),
+                sha256: artifact.sha256.clone(),
+                product: String::new(),
+                source: String::new(),
+                line,
+                series: String::new(),
+                package: package.name.clone(),
+                catalog: package.name.clone(),
+                platform: declaration_meta_platform(metas, &package.recipe),
+                recipe: package.recipe.display().to_string(),
+            },
+        );
+        target.slot_line = bound.virtual_line.clone();
+        target.validate(&package.recipe)?;
+        targets.push(target);
+    }
+
+    // 工具包：有来源的按每条线每个补丁成为节点；没有来源的只声明宿主检查。
+    for package in packages
+        .packages
+        .iter()
+        .filter(|package| package.kind == Kind::Tool)
+    {
+        let Some(lines) = catalog.lines(&package.name) else {
+            let definition = package_declaration(
+                declarations,
+                &defs,
+                RecipeRole::Tool,
+                package,
+                &package.recipe,
+                &package.name,
+                None,
+                None,
+                None,
+                None,
+                &host_ctx,
+                platform,
+            )?;
+            validate_feature_checks(&definition.feature_checks, &package.recipe)?;
+            if !definition.feature_checks.is_empty() {
+                host_tools.insert(package.name.clone(), definition.feature_checks);
+            }
+            continue;
+        };
+        for (line, artifacts) in lines {
+            for artifact in artifacts {
+                let record =
+                    source_record_json(line, &artifact.version, &artifact.url, &artifact.sha256);
+                let definition = package_declaration(
+                    declarations,
+                    &defs,
+                    RecipeRole::Tool,
+                    package,
+                    &package.recipe,
+                    &package.name,
+                    None,
+                    None,
+                    None,
+                    Some(&record),
+                    &host_ctx,
+                    platform,
+                )?;
+                let target = resolved_from_definition(
+                    definition,
+                    ResolvedMetadata {
+                        kind: Kind::Tool,
+                        name: package.name.clone(),
+                        version: artifact.version.clone(),
+                        url: artifact.url.clone(),
+                        sha256: artifact.sha256.clone(),
+                        product: String::new(),
+                        source: String::new(),
+                        line: line.clone(),
+                        series: String::new(),
+                        package: String::new(),
+                        catalog: String::new(),
+                        platform: declaration_meta_platform(metas, &package.recipe),
+                        recipe: package.recipe.display().to_string(),
+                    },
+                );
+                target.validate(&package.recipe)?;
+                if !target.feature_checks.is_empty() {
+                    host_tools.insert(target.name.clone(), target.feature_checks.clone());
+                }
+                targets.push(target);
+            }
+        }
+    }
+
+    // 外部组件：按绑定源码记录求值一次；未被绑定的不加载。
+    for package in packages.packages.iter().filter(|package| {
+        package.kind == Kind::Component && package.product.as_deref() == Some(product_name)
+    }) {
+        let Some(bound) = bindings.lines.get(&package.name) else {
+            continue;
+        };
+        let Some(artifact) = bindings.artifacts.get(&package.name) else {
+            continue;
+        };
+        let record = source_record_json(
+            &bound.line,
+            &artifact.version,
+            &artifact.url,
+            &artifact.sha256,
+        );
+        let definition = package_declaration(
+            declarations,
+            &defs,
+            RecipeRole::ExternalComponent,
+            package,
+            &package.recipe,
+            &package.name,
+            Some(product_name),
+            Some(series),
+            Some(product_version),
+            Some(&record),
+            &host_ctx,
+            platform,
+        )?;
+        let mut target = resolved_from_definition(
+            definition,
+            ResolvedMetadata {
+                kind: Kind::Component,
+                name: package.name.clone(),
+                version: artifact.version.clone(),
+                url: artifact.url.clone(),
+                sha256: artifact.sha256.clone(),
+                product: product_name.to_owned(),
+                source: "external".to_owned(),
+                line: bound.virtual_line.clone(),
+                series: String::new(),
+                package: String::new(),
+                catalog: String::new(),
+                platform: declaration_meta_platform(metas, &package.recipe),
+                recipe: package.recipe.display().to_string(),
+            },
+        );
+        if target.default_mode.is_empty() {
+            target.default_mode = default_mode_of(&product, &target, &package.recipe)?;
+        }
+        target.validate(&package.recipe)?;
+        targets.push(target);
+    }
+
+    // 产品包内置组件：继承产品当前源码记录，由 Package 归属确定为 Builtin。
+    for (component, entry) in &product_package.components {
+        let Some(recipe) = &entry.recipe else {
+            continue;
+        };
+        let definition = package_declaration(
+            declarations,
+            &defs,
+            RecipeRole::BuiltinComponent,
+            product_package,
+            recipe,
+            component,
+            Some(product_name),
+            Some(series),
+            Some(product_version),
+            Some(&product_record),
+            &host_ctx,
+            platform,
+        )?;
+        let mut target = resolved_from_definition(
+            definition,
+            ResolvedMetadata {
+                kind: Kind::Component,
+                name: component.clone(),
+                version: product.version.clone(),
+                url: product.url.clone(),
+                sha256: product.sha256.clone(),
+                product: product_name.to_owned(),
+                source: "bundled".to_owned(),
+                line: bindings
+                    .lines
+                    .get(component)
+                    .map(|bound| bound.virtual_line.clone())
+                    .unwrap_or_default(),
+                series: String::new(),
+                package: String::new(),
+                catalog: String::new(),
+                platform: declaration_meta_platform(metas, recipe),
+                recipe: recipe.display().to_string(),
+            },
+        );
+        if target.default_mode.is_empty() {
+            target.default_mode = default_mode_of(&product, &target, recipe)?;
+        }
+        target.validate(recipe)?;
+        targets.push(target);
+    }
+
+    if !targets.iter().any(|target| target.kind == Kind::Product) {
+        bail!("没有找到产品 {product_name}@{series} 的 recipe");
+    }
+    let mut reg = Registry::from_targets(targets)?;
+    reg.host = host;
+    reg.platform = platform.clone();
+    reg.host_tools = host_tools;
+    reg.dep_lines = metas
+        .iter()
+        .filter(|meta| meta.kind == Kind::Dep)
+        .filter_map(|meta| {
+            catalog
+                .lines(&meta.catalog)
+                .map(|lines| (meta.name.clone(), lines.keys().cloned().collect()))
+        })
+        .collect();
+    for meta in metas.iter().filter(|meta| meta.kind == Kind::Dep) {
+        for slots in meta.provides.values() {
+            for (slot, lines) in slots {
+                reg.dep_lines
+                    .entry(slot.clone())
+                    .or_default()
+                    .extend(lines.iter().cloned());
+            }
+        }
+    }
+    if let Some(sources) = base_ctx
+        .get("dep_sources")
+        .and_then(|value| value.as_object())
+    {
+        for (slot, value) in sources {
+            let Some(source) = value.as_str().and_then(DepSource::parse) else {
+                continue;
+            };
+            reg.dep_sources.insert(slot.clone(), source);
+        }
+    }
+    apply_product_features(&mut reg, product_name, series, features, explicit_features)?;
+    Ok(reg)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_targets_inner(
+    dir: &Path,
+    defs: String,
+    files: Vec<RecipeFile>,
+    catalog: &Catalog,
+    product_name: &str,
+    series: &str,
+    product_version: &str,
+    metas: &[RecipeMeta],
+    bindings: &Bindings,
+    features: &[String],
+    explicit_features: &[String],
+    base_ctx: &serde_json::Value,
+    platform: &PlatformContext,
+) -> Result<Registry> {
     let globals = Globals::standard();
     let dialect = Dialect::Standard;
-    let files = recipe_files(dir)?;
     let mut targets = Vec::new();
     let mut host_tools: BTreeMap<String, BTreeMap<String, FeatureCheck>> = BTreeMap::new();
 
@@ -3443,6 +5143,7 @@ pub fn load_targets(
         }
         target.name = slot;
         target.line = line;
+        target.slot_line = bound.virtual_line.clone();
         target.package = file.name.clone();
         target.catalog = metas
             .iter()
@@ -3706,7 +5407,7 @@ pub fn load_targets(
 ///
 /// 有效集合来自 bundle 默认值 + state / CLI；产品 recipe 只声明 feature 本身，
 /// 不决定默认值。不可用的默认项提示后跳过，不可用的显式项直接报错。
-fn apply_product_features(
+pub(crate) fn apply_product_features(
     reg: &mut Registry,
     product_name: &str,
     series: &str,
@@ -3771,17 +5472,19 @@ fn apply_product_features(
             None => continue,
         }
         for need in &def.needs {
-            let dep_id = format!("dep:{need}");
-            if reg.get(&dep_id).is_none() {
+            let dep_id = format!("dep:{}", need.slot());
+            if product.definition.is_none() && reg.get(&dep_id).is_none() {
                 bail!(
-                    "产品 {product_name}@{series} 的 feature {name} 需要 dep:{need}，\
-                     但 bundle [deps] 里没有绑定它；补一行 {need} = \"<线>\""
+                    "产品 {product_name}@{series} 的 feature {name} 需要 dep:{}，\
+                     但 bundle [deps] 里没有绑定它；补一行 {} = \"<线>\"",
+                    need.slot(),
+                    need.slot()
                 );
             }
-            if !product.needs.iter().any(|decl| decl == need)
-                && !needs.iter().any(|decl| decl == need)
+            if !product.needs.iter().any(|decl| decl.slot() == need.slot())
+                && !needs.iter().any(|decl| decl.slot() == need.slot())
             {
-                needs.push(Need::from(need.as_str()));
+                needs.push(need.clone());
             }
         }
         for arg in &def.configure {
@@ -3818,10 +5521,17 @@ fn apply_product_features(
         }
     }
 
+    let new_path = product.definition.is_some();
     let target = reg
         .targets
         .get_mut(&id)
         .ok_or_else(|| anyhow::anyhow!("没有找到产品 {product_name}@{series} 的 recipe"))?;
+    target.selected_features = selected;
+    // 迁移包：Feature 选择属于 ResolvedTarget 的解析结果；configure / options /
+    // needs / artifacts / verify 在行为求值时从 BuildDefinition 计算，不改写声明字段。
+    if new_path {
+        return Ok(());
+    }
     target.declared_configure_mut().extend(configure);
     for (key, values) in options {
         target
@@ -3833,7 +5543,6 @@ fn apply_product_features(
     target.needs.extend(needs);
     target.artifacts.extend(artifacts);
     target.feature_verify.extend(verify);
-    target.selected_features = selected;
     Ok(())
 }
 
@@ -5517,7 +7226,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
             product.features.insert(
                 "xcrypt".to_owned(),
                 Feature {
-                    needs: vec!["libxcrypt".to_owned()],
+                    needs: vec![Need::from("libxcrypt")],
                     configure: vec!["--with-ld-opt=-L{dep:libxcrypt}/lib".to_owned()],
                     ..Feature::default()
                 },
@@ -5986,7 +7695,7 @@ gd = { ref = "component_presets.gd", mode = "shared" }
         product.features.insert(
             "xcrypt".to_owned(),
             Feature {
-                needs: vec!["libxcrypt".to_owned()],
+                needs: vec![Need::from("libxcrypt")],
                 ..Feature::default()
             },
         );
@@ -6252,7 +7961,7 @@ TARGET = dep(
     #[test]
     fn need_spec_must_cover_every_source() {
         let need = Need::Spec(NeedSpec {
-            name: "icu".to_owned(),
+            slot: "icu".to_owned(),
             sources: vec!["bundled".to_owned(), "managed".to_owned()],
             configure: BTreeMap::from([(
                 "bundled".to_owned(),
@@ -6266,7 +7975,7 @@ TARGET = dep(
     #[test]
     fn need_spec_rejects_unknown_and_extra_sources() {
         let unknown = Need::Spec(NeedSpec {
-            name: "icu".to_owned(),
+            slot: "icu".to_owned(),
             sources: vec!["dynamic".to_owned()],
             configure: BTreeMap::from([(
                 "dynamic".to_owned(),
@@ -6279,7 +7988,7 @@ TARGET = dep(
         assert!(err.contains("不合法"), "{err}");
 
         let extra = Need::Spec(NeedSpec {
-            name: "icu".to_owned(),
+            slot: "icu".to_owned(),
             sources: vec!["managed".to_owned()],
             configure: BTreeMap::from([
                 (
@@ -6296,7 +8005,7 @@ TARGET = dep(
     #[test]
     fn need_spec_rejects_dep_prefix_for_non_managed_sources() {
         let need = Need::Spec(NeedSpec {
-            name: "icu".to_owned(),
+            slot: "icu".to_owned(),
             sources: vec!["system".to_owned()],
             configure: BTreeMap::from([(
                 "system".to_owned(),
@@ -6308,9 +8017,75 @@ TARGET = dep(
     }
 
     #[test]
+    fn need_spec_configure_is_optional_and_may_use_empty_branches() {
+        let omitted = Need::Spec(NeedSpec {
+            slot: "icu".to_owned(),
+            sources: vec!["managed".to_owned(), "bundled".to_owned()],
+            configure: BTreeMap::new(),
+        });
+        validate_needs(std::slice::from_ref(&omitted), "fixture").unwrap();
+        assert!(omitted.configure_for(DepSource::Managed).is_empty());
+        assert!(omitted.configure_for(DepSource::Bundled).is_empty());
+
+        let empty_branch = Need::Spec(NeedSpec {
+            slot: "icu".to_owned(),
+            sources: vec!["managed".to_owned(), "system".to_owned()],
+            configure: BTreeMap::from([
+                (
+                    "managed".to_owned(),
+                    vec!["-DWITH_ICU={dep:icu}".to_owned()],
+                ),
+                ("system".to_owned(), Vec::new()),
+            ]),
+        });
+        validate_needs(std::slice::from_ref(&empty_branch), "fixture").unwrap();
+        assert!(empty_branch.configure_for(DepSource::System).is_empty());
+        assert_eq!(
+            empty_branch.configure_for(DepSource::Managed),
+            ["-DWITH_ICU={dep:icu}"]
+        );
+    }
+
+    #[test]
+    fn feature_requires_dep_must_reference_top_level_needs() {
+        let path = Path::new("/tmp/recipe.star");
+        let err = parse_build_definition(
+            path,
+            RecipeRole::Product,
+            serde_json::json!({
+                "needs": [],
+                "features": {
+                    "f": {
+                        "needs": ["openssl"],
+                        "requires": {"dep": {"openssl": ["3.5"]}}
+                    }
+                }
+            }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("不在顶层 needs 里"), "{err}");
+
+        parse_build_definition(
+            path,
+            RecipeRole::Product,
+            serde_json::json!({
+                "needs": ["openssl"],
+                "features": {
+                    "f": {
+                        "needs": ["openssl"],
+                        "requires": {"dep": {"openssl": ["3.5"]}}
+                    }
+                }
+            }),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn need_spec_requires_sources_and_unique_names() {
         let empty = Need::Spec(NeedSpec {
-            name: "icu".to_owned(),
+            slot: "icu".to_owned(),
             sources: Vec::new(),
             configure: BTreeMap::new(),
         });
@@ -6466,6 +8241,572 @@ TARGET = dep(
         assert!(
             reason.contains("features.simd.requires.platform"),
             "{reason}"
+        );
+    }
+    #[test]
+    fn declaration_ctx_exposes_only_fixed_facts() {
+        let resources = crate::package::Resources::discover(&dir())
+            .unwrap()
+            .unwrap();
+        let (packages, _sources) = resources.load().unwrap();
+        let package = packages.product("nginx").unwrap();
+        let platform = crate::platform::PlatformContext::default();
+        let record = source_record_json("1.29", "1.29.8", "https://x/a.tgz", "abc");
+        let host = serde_json::json!({"id": "fedora", "family": "rpm"});
+        let ctx = declaration_ctx(
+            RecipeRole::Product,
+            package,
+            "nginx",
+            Some("nginx"),
+            Some("1.29"),
+            Some("1.29.8"),
+            Some(&record),
+            &host,
+            &platform,
+        );
+        let mut keys: Vec<&str> = ctx
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "host",
+                "name",
+                "package",
+                "platform",
+                "product",
+                "product_series",
+                "product_version",
+                "role",
+                "self",
+            ]
+        );
+        assert_eq!(ctx["role"], "product");
+        assert_eq!(ctx["package"]["kind"], "product");
+        assert_eq!(ctx["package"]["name"], "nginx");
+        assert_eq!(ctx["self"]["version"], "1.29.8");
+        for forbidden in [
+            "bindings",
+            "deps",
+            "dep_sources",
+            "features",
+            "variant",
+            "prefix",
+            "tree",
+            "selected_features",
+        ] {
+            assert!(
+                ctx.get(forbidden).is_none(),
+                "声明 ctx 不应暴露 {forbidden}"
+            );
+        }
+
+        let dep_ctx = declaration_ctx(
+            RecipeRole::Dep,
+            package,
+            "nginx",
+            None,
+            None,
+            None,
+            Some(&record),
+            &host,
+            &platform,
+        );
+        assert_eq!(dep_ctx["role"], "dep");
+        assert!(dep_ctx.get("product").is_none());
+        assert!(dep_ctx.get("product_series").is_none());
+    }
+
+    #[test]
+    fn build_definition_role_permissions_are_enforced() {
+        let path = Path::new("/tmp/recipe.star");
+        let parse = |role: RecipeRole, raw: serde_json::Value| {
+            parse_build_definition(path, role, raw).map(|_| ())
+        };
+
+        // 身份/源码字段与顶层 requires 一律拒绝。
+        let err = parse(RecipeRole::Product, serde_json::json!({"name": "nginx"}))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("身份/源码字段") && err.contains("name"),
+            "{err}"
+        );
+        let err = parse(
+            RecipeRole::Product,
+            serde_json::json!({"requires": {"product": ["1.29"]}}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("顶层 requires"), "{err}");
+        let err = parse(
+            RecipeRole::ExternalComponent,
+            serde_json::json!({"modes": ["static"], "default_mode": "static"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("default_mode"), "{err}");
+
+        // 顶层 modes / features / domain / toolchain 权限。
+        let err = parse(
+            RecipeRole::Product,
+            serde_json::json!({"modes": ["static"]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("不允许 modes"), "{err}");
+        let err = parse(RecipeRole::ExternalComponent, serde_json::json!({}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("缺少 modes"), "{err}");
+        let err = parse(RecipeRole::Tool, serde_json::json!({"features": {"f": {}}}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("tool 不支持 features"), "{err}");
+        let err = parse(
+            RecipeRole::ExternalComponent,
+            serde_json::json!({"modes": ["static"], "domain": {}}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("不允许 domain"), "{err}");
+        let err = parse(RecipeRole::Dep, serde_json::json!({"toolchain": {}}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("不允许 toolchain"), "{err}");
+
+        // Feature 字段权限。
+        let err = parse(
+            RecipeRole::ExternalComponent,
+            serde_json::json!({
+                "modes": ["static"],
+                "features": {"f": {"configure_options": {"--x": ["1"]}}}
+            }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("configure_options"), "{err}");
+        let err = parse(
+            RecipeRole::Dep,
+            serde_json::json!({"features": {"f": {"requires": {"product": ["8.5"]}}}}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("requires.commands"), "{err}");
+        let err = parse(
+            RecipeRole::ExternalComponent,
+            serde_json::json!({
+                "modes": ["static"],
+                "features": {"f": {"artifacts": ["x"]}}
+            }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("artifacts"), "{err}");
+
+        // desc 在 Component / Dep feature 里允许；Product 的 configure_options 允许。
+        parse(
+            RecipeRole::ExternalComponent,
+            serde_json::json!({
+                "modes": ["static"],
+                "features": {"f": {"desc": "说明"}}
+            }),
+        )
+        .unwrap();
+        parse(
+            RecipeRole::Dep,
+            serde_json::json!({"features": {"f": {"desc": "说明"}}}),
+        )
+        .unwrap();
+        parse(
+            RecipeRole::Product,
+            serde_json::json!({
+                "features": {"f": {"configure_options": {"--with-x": ["1"]}}}
+            }),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn nginx_package_declarations_load_once_and_keep_definition() {
+        let resources = crate::package::Resources::discover(&dir())
+            .unwrap()
+            .unwrap();
+        let (packages, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        let declarations = DeclarationCache::default();
+        let platform = crate::platform::PlatformContext::default();
+        let metas = load_package_metas(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            &platform,
+        )
+        .unwrap();
+        assert_eq!(
+            declarations
+                .entries
+                .borrow()
+                .keys()
+                .filter(|key| key.role == RecipeRole::Product)
+                .count(),
+            3
+        );
+        assert_eq!(
+            metas
+                .iter()
+                .filter(|meta| meta.kind == Kind::Product)
+                .count(),
+            3
+        );
+        assert_eq!(
+            metas
+                .iter()
+                .find(|meta| meta.kind == Kind::Product && meta.series.as_deref() == Some("1.29"))
+                .unwrap()
+                .features["xcrypt"],
+            ["libxcrypt"]
+        );
+
+        let layers = crate::bundle::BundleLayers::load_package(
+            &resources.root,
+            "nginx",
+            "1.29",
+            &packages,
+            &metas,
+            &platform,
+        )
+        .unwrap();
+        let bundle = layers.effective(&platform).unwrap();
+        let selected = vec!["lua-nginx-module".to_owned()];
+        let bindings = bind::resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "nginx",
+            "1.29",
+            &selected,
+            &crate::lock::EffectivePins::default(),
+            &platform,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let version = catalog
+            .product_version_for("nginx", "1.29", "1.29")
+            .unwrap();
+        let ctx = bind::context("nginx", "1.29", &version, &bindings);
+        let reg = load_package_targets(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            "nginx",
+            "nginx",
+            "1.29",
+            &version,
+            &metas,
+            &bindings,
+            &["xcrypt".to_owned()],
+            &[],
+            &ctx,
+            &platform,
+        )
+        .unwrap();
+        let product = reg.product("nginx").unwrap();
+        let definition = product
+            .definition
+            .as_ref()
+            .expect("新路径应持有 BuildDefinition");
+        assert!(definition.features.contains_key("xcrypt"));
+        assert!(definition.domain.is_some());
+        assert!(
+            reg.targets
+                .values()
+                .all(|target| target.definition.is_some())
+        );
+        // 产品声明在 metas 阶段按每个系列求值一次，加载 ResolvedTarget 时命中缓存。
+        assert_eq!(
+            declarations
+                .entries
+                .borrow()
+                .keys()
+                .filter(|key| key.role == RecipeRole::Product)
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn nginx_scoped_resolution_only_binds_demanded_slots() {
+        let resources = crate::package::Resources::discover(&dir())
+            .unwrap()
+            .unwrap();
+        let (packages, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        let declarations = DeclarationCache::default();
+        let platform = crate::platform::PlatformContext::default();
+        let metas = load_package_metas(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            &platform,
+        )
+        .unwrap();
+        let layers = crate::bundle::BundleLayers::load_package(
+            &resources.root,
+            "nginx",
+            "1.29",
+            &packages,
+            &metas,
+            &platform,
+        )
+        .unwrap();
+        let bundle = layers.effective(&platform).unwrap();
+        let (product_target, _) = load_package_product_target(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            "nginx",
+            "nginx",
+            "1.29",
+            "1.29.8",
+            &metas,
+            &platform,
+        )
+        .unwrap();
+        let definition = product_target.definition.as_ref().unwrap();
+        let base_slots: BTreeSet<String> = definition
+            .needs
+            .iter()
+            .map(|need| need.slot().to_owned())
+            .collect();
+        assert_eq!(
+            base_slots,
+            BTreeSet::from(["pcre2".to_owned(), "openssl".to_owned(), "zlib".to_owned()])
+        );
+        let pins = crate::lock::EffectivePins::default();
+        let dep_sources = BTreeMap::new();
+        let bindings = bind::resolve_scoped_for_package(
+            &catalog,
+            &bundle,
+            &metas,
+            "nginx",
+            "1.29",
+            &[],
+            &pins,
+            &platform,
+            &dep_sources,
+            &base_slots,
+            "nginx",
+        )
+        .unwrap();
+        let slots: BTreeSet<&str> = bindings.lines.keys().map(String::as_str).collect();
+        assert_eq!(slots, BTreeSet::from(["openssl", "pcre2", "zlib"]));
+        assert_eq!(bindings.lines["zlib"].package, "zlib-ng-compat");
+        // 未选组件的依赖、未激活 Feature 的依赖都不应被预绑定。
+        for unused in [
+            "libxcrypt",
+            "brotli",
+            "luajit",
+            "lua-resty-core",
+            "lua-resty-lrucache",
+            "lua-nginx-module",
+            "ngx-brotli",
+        ] {
+            assert!(!bindings.lines.contains_key(unused), "不应预绑定 {unused}");
+        }
+
+        // Feature xcrypt 的 need(libxcrypt) 进入闭包后才有 libxcrypt。
+        let mut with_feature = base_slots.clone();
+        with_feature.insert("libxcrypt".to_owned());
+        let bindings = bind::resolve_scoped_for_package(
+            &catalog,
+            &bundle,
+            &metas,
+            "nginx",
+            "1.29",
+            &[],
+            &pins,
+            &platform,
+            &dep_sources,
+            &with_feature,
+            "nginx",
+        )
+        .unwrap();
+        assert_eq!(bindings.lines["libxcrypt"].line, "4.5");
+
+        // 选中外部组件时只增加该组件和它声明的 needs，不带入未选组件的依赖。
+        let component_bindings = bind::resolve_scoped_for_package(
+            &catalog,
+            &bundle,
+            &metas,
+            "nginx",
+            "1.29",
+            &["lua-nginx-module".to_owned()],
+            &pins,
+            &platform,
+            &dep_sources,
+            &BTreeSet::from(["lua-nginx-module".to_owned()]),
+            "nginx",
+        )
+        .unwrap();
+        let component_target = load_package_component_target(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            &product_target,
+            "nginx",
+            "nginx",
+            "1.29",
+            "1.29.8",
+            "lua-nginx-module",
+            &component_bindings,
+            &metas,
+            &platform,
+        )
+        .unwrap()
+        .unwrap();
+        let component_definition = component_target.definition.as_ref().unwrap();
+        let mut active = base_slots.clone();
+        active.insert("lua-nginx-module".to_owned());
+        for need in &component_definition.needs {
+            active.insert(need.slot().to_owned());
+        }
+        let bindings = bind::resolve_scoped_for_package(
+            &catalog,
+            &bundle,
+            &metas,
+            "nginx",
+            "1.29",
+            &["lua-nginx-module".to_owned()],
+            &pins,
+            &platform,
+            &dep_sources,
+            &active,
+            "nginx",
+        )
+        .unwrap();
+        for expected in [
+            "lua-nginx-module",
+            "luajit",
+            "lua-resty-core",
+            "lua-resty-lrucache",
+        ] {
+            assert!(bindings.lines.contains_key(expected), "缺少 {expected}");
+        }
+        assert!(!bindings.lines.contains_key("brotli"));
+        assert!(!bindings.lines.contains_key("ngx-brotli"));
+    }
+
+    #[test]
+    fn feature_requires_dep_checks_final_managed_binding() {
+        let mut product = Target {
+            kind: Kind::Product,
+            name: "demo".to_owned(),
+            version: "1.0".to_owned(),
+            series: "1.0".to_owned(),
+            needs: vec![Need::from("openssl")],
+            ..Target::default()
+        };
+        product.features.insert(
+            "tls".to_owned(),
+            Feature {
+                requires: Requires {
+                    dep: BTreeMap::from([("openssl".to_owned(), vec!["3.5".to_owned()])]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let mut reg = Registry::from_targets(vec![product]).unwrap();
+        reg.dep_sources
+            .insert("openssl".to_owned(), DepSource::Bundled);
+        let availability =
+            feature_available(&reg, reg.get("product:demo@1.0").unwrap(), "tls").unwrap();
+        let FeatureAvailability::Unavailable { reason } = availability else {
+            panic!("非 managed 来源必须是不可用");
+        };
+        assert!(
+            reason.contains("managed") && reason.contains("bundled"),
+            "{reason}"
+        );
+
+        let product = reg.get("product:demo@1.0").unwrap().clone();
+        let mut dep_target = Target {
+            kind: Kind::Dep,
+            name: "openssl".to_owned(),
+            version: "3.5.10".to_owned(),
+            line: "3.5".to_owned(),
+            ..Target::default()
+        };
+        dep_target.build = Some(crate::flow::BuildFlow::Autoconf(
+            crate::flow::AutoconfFlow {
+                script: "./configure".to_owned(),
+                configure: vec![],
+                make: vec![],
+                shared: None,
+                static_: None,
+            },
+        ));
+        let mut reg = Registry::from_targets(vec![product, dep_target]).unwrap();
+        reg.dep_sources
+            .insert("openssl".to_owned(), DepSource::Managed);
+        assert_eq!(
+            feature_available(&reg, reg.get("product:demo@1.0").unwrap(), "tls").unwrap(),
+            FeatureAvailability::Available
+        );
+    }
+
+    #[test]
+    fn feature_requires_dep_accepts_logical_slot_line_for_provider() {
+        let mut product = Target {
+            kind: Kind::Product,
+            name: "demo".to_owned(),
+            version: "1.0".to_owned(),
+            series: "1.0".to_owned(),
+            needs: vec![Need::from("zlib")],
+            ..Target::default()
+        };
+        product.features.insert(
+            "compat".to_owned(),
+            Feature {
+                requires: Requires {
+                    dep: BTreeMap::from([("zlib".to_owned(), vec!["1.3".to_owned()])]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let mut dep_target = Target {
+            kind: Kind::Dep,
+            name: "zlib".to_owned(),
+            package: "zlib-ng-compat".to_owned(),
+            version: "2.3.3".to_owned(),
+            line: "2.3".to_owned(),
+            slot_line: "1.3".to_owned(),
+            ..Target::default()
+        };
+        dep_target.build = Some(crate::flow::BuildFlow::Autoconf(
+            crate::flow::AutoconfFlow {
+                script: "./configure".to_owned(),
+                configure: vec![],
+                make: vec![],
+                shared: None,
+                static_: None,
+            },
+        ));
+        let reg = Registry::from_targets(vec![product, dep_target]).unwrap();
+        assert_eq!(
+            feature_available(&reg, reg.get("product:demo@1.0").unwrap(), "compat").unwrap(),
+            FeatureAvailability::Available
         );
     }
 }

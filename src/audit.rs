@@ -655,6 +655,8 @@ mod tests {
             catalog: String::new(),
             platform: String::new(),
             recipe: String::new(),
+            definition: None,
+            slot_line: String::new(),
         }
     }
 

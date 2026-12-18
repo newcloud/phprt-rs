@@ -1,0 +1,10 @@
+# Repository 默认 Platform Bundle：平台环境与跨产品共享依赖默认线。
+name = "default"
+default = true
+
+[toolchain]
+linker = "system"
+
+# 跨产品共享的依赖默认线；只在该产品依赖图需要这个槽时生效。
+[deps]
+zlib = "zlib-ng-compat@2.3"

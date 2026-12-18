@@ -1,0 +1,10 @@
+schema = 1
+
+kind = "dep"
+name = "zlib-ng-compat"
+id = "zlib-ng-compat"
+
+recipe = "zlib-ng-compat.star"
+
+[provides."2.3"]
+zlib = ["1.3"]

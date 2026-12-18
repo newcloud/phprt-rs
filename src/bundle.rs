@@ -150,6 +150,28 @@ pub struct BundleLayers {
     pub global: GlobalBundle,
     pub product: Option<ProductBundle>,
     pub series: SeriesBundle,
+    /// 新布局选中的 Product Bundle 关联的 Product Package id；旧布局为空。
+    pub product_package_id: Option<String>,
+}
+
+/// 新布局里是否存在匹配 `(product, series)` 的默认 Product Bundle。
+///
+/// 过渡期按系列决定走新路径还是旧 `recipes/` 路径时使用；只读取身份声明，
+/// 完整校验仍由 [`BundleLayers::load_package`] 完成。
+pub fn has_default_product_bundle(
+    resources_root: &Path,
+    product: &str,
+    series: &str,
+) -> Result<bool> {
+    let bundles_root = resources_root.join("bundles").join("product");
+    for path in collect_toml_files(&bundles_root)? {
+        let raw = read_toml_table(&path)?;
+        let header = product_bundle_header(&raw, &path)?;
+        if header.product == product && header.series == series && header.default {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl BundleLayers {
@@ -185,6 +207,102 @@ impl BundleLayers {
             global,
             product: product_layer,
             series: series_layer,
+            product_package_id: None,
+        })
+    }
+
+    /// 按新 Repository 布局加载：`bundles/platform/` 的默认 Platform Bundle +
+    /// `bundles/product/` 中按声明内容匹配当前 `(product, series)` 的第一个
+    /// `default = true` Product Bundle。
+    ///
+    /// 只完整解析选中的 Bundle；未选中的文件只读取身份声明。Product Bundle
+    /// 的 `package` 必须引用 Package Index 中匹配的 Product Package `id`。
+    pub fn load_package(
+        resources_root: &Path,
+        product: &str,
+        series: &str,
+        packages: &crate::package::PackageIndex,
+        metas: &[RecipeMeta],
+        ctx: &PlatformContext,
+    ) -> Result<Self> {
+        let bundles_root = resources_root.join("bundles");
+
+        let mut selected_platform: Option<(PathBuf, toml::Table)> = None;
+        for path in collect_toml_files(&bundles_root.join("platform"))? {
+            let raw = read_toml_table(&path)?;
+            let header = platform_header(&raw, &path)?;
+            if header.default && selected_platform.is_none() {
+                selected_platform = Some((path, raw));
+            }
+        }
+        let global = match selected_platform {
+            Some((path, mut raw)) => {
+                raw.remove("name");
+                raw.remove("default");
+                parse_layer(&path, raw, BundleLayer::Global, ctx, None)?.into_global(&path)
+            }
+            None => GlobalBundle::default(),
+        };
+        validate_global_keys(&global, metas)?;
+
+        let mut selected_product: Option<(PathBuf, toml::Table, ProductBundleHeader)> = None;
+        for path in collect_toml_files(&bundles_root.join("product"))? {
+            let raw = read_toml_table(&path)?;
+            let header = product_bundle_header(&raw, &path)?;
+            if header.product == product && header.series == series && header.default {
+                if let Some((previous, _, _)) = &selected_product {
+                    bail!(
+                        "{}: {product}@{series} 同时存在多个默认 Product Bundle（已由 {} 声明）",
+                        path.display(),
+                        previous.display()
+                    );
+                }
+                selected_product = Some((path, raw, header));
+            }
+        }
+        let Some((path, mut raw, header)) = selected_product else {
+            bail!(
+                "找不到 {product}@{series} 的默认 Product Bundle（bundles/product/ 下没有匹配且 default = true 的声明）"
+            );
+        };
+        let package = packages.product_by_id(&header.package).ok_or_else(|| {
+            anyhow!(
+                "{}: Product Bundle 的 package={:?} 在 Package Index 中找不到匹配的 product package",
+                path.display(),
+                header.package
+            )
+        })?;
+        if package.name != header.product {
+            bail!(
+                "{}: Product Bundle 的 product={} 与 package {:?} 的 name={} 不一致",
+                path.display(),
+                header.product,
+                header.package,
+                package.name
+            );
+        }
+        if !package.series.iter().any(|item| item == &header.series) {
+            bail!(
+                "{}: Product Bundle 的 series={} 不在 package {:?} 的 series 里（{}）",
+                path.display(),
+                header.series,
+                header.package,
+                package.series.join(", ")
+            );
+        }
+        for key in ["series", "package", "name", "default"] {
+            raw.remove(key);
+        }
+        let series_layer =
+            parse_layer(&path, raw, BundleLayer::Series, ctx, Some(product))?.into_product(&path);
+        series_layer.validate_refs()?;
+        validate_declared_keys(&series_layer, metas)?;
+
+        Ok(Self {
+            global,
+            product: None,
+            series: series_layer,
+            product_package_id: Some(package.id.clone()),
         })
     }
 
@@ -214,6 +332,7 @@ impl Bundle {
             global: GlobalBundle::default(),
             product: None,
             series,
+            product_package_id: None,
         }
         .effective(&ctx)
     }
@@ -295,6 +414,91 @@ fn load_series_layer(
         .join(format!("{series}.toml"));
     let raw = read_required(&path)?;
     Ok(parse_layer(&path, raw, BundleLayer::Series, ctx, Some(product))?.into_product(&path))
+}
+
+fn collect_toml_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    if !dir.is_dir() {
+        return Ok(out);
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .with_context(|| format!("读不到目录 {}", dir.display()))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            out.extend(collect_toml_files(&path)?);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("toml") {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}
+
+fn read_toml_table(path: &Path) -> Result<toml::Table> {
+    let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("{} 不是合法的 TOML", path.display()))
+}
+
+struct PlatformHeader {
+    default: bool,
+}
+
+struct ProductBundleHeader {
+    product: String,
+    series: String,
+    package: String,
+    default: bool,
+}
+
+fn string_field(table: &toml::Table, key: &str, path: &Path) -> Result<String> {
+    let value = table
+        .get(key)
+        .ok_or_else(|| anyhow!("{}: Bundle 声明缺少 {key}", path.display()))?;
+    let text = value
+        .as_str()
+        .ok_or_else(|| anyhow!("{}: Bundle 的 {key} 必须是字符串", path.display()))?;
+    if text.trim().is_empty() {
+        bail!("{}: Bundle 的 {key} 不能为空", path.display());
+    }
+    Ok(text.to_owned())
+}
+
+fn bool_field(table: &toml::Table, key: &str, path: &Path) -> Result<bool> {
+    match table.get(key) {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| anyhow!("{}: Bundle 的 {key} 必须是布尔值", path.display())),
+        None => Ok(false),
+    }
+}
+
+fn platform_header(table: &toml::Table, path: &Path) -> Result<PlatformHeader> {
+    for forbidden in ["product", "series", "package"] {
+        if table.contains_key(forbidden) {
+            bail!(
+                "{}: Platform Bundle 不能声明 {forbidden}（只允许 name / default 和平台默认字段）",
+                path.display()
+            );
+        }
+    }
+    let _name = string_field(table, "name", path)?;
+    Ok(PlatformHeader {
+        default: bool_field(table, "default", path)?,
+    })
+}
+
+fn product_bundle_header(table: &toml::Table, path: &Path) -> Result<ProductBundleHeader> {
+    Ok(ProductBundleHeader {
+        product: string_field(table, "product", path)?,
+        series: string_field(table, "series", path)?,
+        package: string_field(table, "package", path)?,
+        default: {
+            let _name = string_field(table, "name", path)?;
+            bool_field(table, "default", path)?
+        },
+    })
 }
 
 fn read_required(path: &Path) -> Result<toml::Table> {
@@ -1484,14 +1688,59 @@ pub fn validate_product_defaults(
             global: global.clone(),
             product: Some(product_layer.clone()),
             series: series_layer,
+            product_package_id: None,
         };
         let bundle = layers.effective(ctx)?;
-        check_series_defaults(&bundle, product, &series, metas, catalog, ctx)?;
+        check_series_defaults(&bundle, product, &series, metas, catalog, ctx, None)?;
     }
     Ok(())
 }
 
+/// 新 Repository 布局下，对该产品全部系列分别加载默认 Product Bundle 并校验。
+pub fn validate_package_defaults(
+    resources_root: &Path,
+    product: &str,
+    packages: &crate::package::PackageIndex,
+    declarations: &crate::recipe::DeclarationCache,
+    metas: &[RecipeMeta],
+    catalog: &Catalog,
+    ctx: &PlatformContext,
+) -> Result<()> {
+    for series in packages.product_series(product)? {
+        let layers =
+            BundleLayers::load_package(resources_root, product, &series, packages, metas, ctx)?;
+        let bundle = layers.effective(ctx)?;
+        bundle.check_product(product)?;
+        let product_package_id = layers.product_package_id.as_deref().ok_or_else(|| {
+            anyhow!("{product}@{series} 的 Product Bundle 没有关联 Product Package")
+        })?;
+        check_series_defaults(
+            &bundle,
+            product,
+            &series,
+            metas,
+            catalog,
+            ctx,
+            Some(PackageCheck {
+                resources_root,
+                packages,
+                declarations,
+                product_package_id,
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+struct PackageCheck<'a> {
+    resources_root: &'a Path,
+    packages: &'a crate::package::PackageIndex,
+    declarations: &'a crate::recipe::DeclarationCache,
+    product_package_id: &'a str,
+}
+
 /// 对一个系列的最终有效配置做只读校验。
+#[allow(clippy::too_many_arguments)]
 fn check_series_defaults(
     bundle: &Bundle,
     product: &str,
@@ -1499,6 +1748,7 @@ fn check_series_defaults(
     metas: &[RecipeMeta],
     catalog: &Catalog,
     ctx: &PlatformContext,
+    package: Option<PackageCheck<'_>>,
 ) -> Result<()> {
     bundle.check_product(product)?;
 
@@ -1508,6 +1758,9 @@ fn check_series_defaults(
             meta.kind == Kind::Product
                 && meta.name == product
                 && meta.series.as_deref() == Some(series)
+                && package
+                    .as_ref()
+                    .is_none_or(|pkg| meta.package_id == pkg.product_package_id)
         })
         .ok_or_else(|| anyhow!("没有找到产品 {product}@{series} 的 recipe 元数据"))?;
 
@@ -1520,10 +1773,17 @@ fn check_series_defaults(
                  不是该产品的 bundled 组件"
             );
         }
-        if !metas
-            .iter()
-            .any(|meta| meta.kind == Kind::Component && &meta.name == name)
-        {
+        let has_recipe = match &package {
+            Some(pkg) => pkg
+                .packages
+                .product_by_id(pkg.product_package_id)
+                .and_then(|package| package.components.get(name))
+                .is_some_and(|entry| entry.recipe.is_some()),
+            None => metas
+                .iter()
+                .any(|meta| meta.kind == Kind::Component && &meta.name == name),
+        };
+        if !has_recipe {
             bail!(
                 "bundle {product}/{series}.toml 的 default_components 里 {name} 没有 component recipe"
             );
@@ -1555,40 +1815,44 @@ fn check_series_defaults(
     }
 
     // 4. 组件预设：组件存在，Feature 和依赖集成都在组件声明里。
-    for (name, def) in &bundle.component_presets {
-        let key = format!("component_presets.{name}");
-        let source = origin(&bundle.sources, &key);
-        let meta = component_meta(metas, name)
-            .ok_or_else(|| anyhow!("{source} 里 {name} 没有 component recipe"))?;
-        for feature in &def.features {
-            if !meta.features.contains_key(feature) {
-                bail!("{source} 的 {name} 没有 feature {feature}");
+    //    新 Package 路径的组件声明在加载 Registry 时按 BuildDefinition 校验，
+    //    这里不依赖旧的 RecipeMeta 声明索引。
+    if package.is_none() {
+        for (name, def) in &bundle.component_presets {
+            let key = format!("component_presets.{name}");
+            let source = origin(&bundle.sources, &key);
+            let meta = component_meta(metas, name)
+                .ok_or_else(|| anyhow!("{source} 里 {name} 没有 component recipe"))?;
+            for feature in &def.features {
+                if !meta.features.contains_key(feature) {
+                    bail!("{source} 的 {name} 没有 feature {feature}");
+                }
+            }
+            for dep in def.deps.keys() {
+                if !meta.dep_configure.iter().any(|item| item == dep) {
+                    bail!("{source} 的 {name} 没有依赖集成 dep:{dep}");
+                }
             }
         }
-        for dep in def.deps.keys() {
-            if !meta.dep_configure.iter().any(|item| item == dep) {
-                bail!("{source} 的 {name} 没有依赖集成 dep:{dep}");
-            }
-        }
-    }
 
-    // 5. 默认组件的 inline Feature / 依赖集成（走 ref 的已在预设里覆盖）。
-    for (name, def) in &bundle.default_components {
-        if !def.reference.is_empty() {
-            continue;
-        }
-        let key = format!("default_components.{name}");
-        let source = origin(&bundle.sources, &key);
-        let meta = component_meta(metas, name)
-            .ok_or_else(|| anyhow!("{source} 里 {name} 没有 component recipe"))?;
-        for feature in &def.features {
-            if !meta.features.contains_key(feature) {
-                bail!("{source} 的 {name} 没有 feature {feature}");
+        // 5. 默认组件的 inline Feature / 依赖集成（走 ref 的已在预设里覆盖）。
+        for (name, def) in &bundle.default_components {
+            if !def.reference.is_empty() {
+                continue;
             }
-        }
-        for dep in def.deps.keys() {
-            if !meta.dep_configure.iter().any(|item| item == dep) {
-                bail!("{source} 的 {name} 没有依赖集成 dep:{dep}");
+            let key = format!("default_components.{name}");
+            let source = origin(&bundle.sources, &key);
+            let meta = component_meta(metas, name)
+                .ok_or_else(|| anyhow!("{source} 里 {name} 没有 component recipe"))?;
+            for feature in &def.features {
+                if !meta.features.contains_key(feature) {
+                    bail!("{source} 的 {name} 没有 feature {feature}");
+                }
+            }
+            for dep in def.deps.keys() {
+                if !meta.dep_configure.iter().any(|item| item == dep) {
+                    bail!("{source} 的 {name} 没有依赖集成 dep:{dep}");
+                }
             }
         }
     }
@@ -1601,19 +1865,77 @@ fn check_series_defaults(
             sources.insert(slot.clone(), source);
         }
     }
-    crate::dep_source::infer_product_sources(metas, product, series, &mut sources)?;
-    crate::bind::resolve(
-        catalog,
-        bundle,
-        metas,
-        product,
-        series,
-        &default_names,
-        &EffectivePins::default(),
-        ctx,
-        &sources,
-    )
-    .map_err(|err| anyhow!("{err}\n  依赖默认线来源：{}", line_origins(bundle)))?;
+    if let Some(pkg) = package {
+        let package_root = pkg.resources_root.join("packages");
+        let product_version = catalog
+            .get(product, series)
+            .map(|artifact| artifact.version.clone())
+            .unwrap_or_else(|| series.to_owned());
+        let (product_target, _) = crate::recipe::load_package_product_target(
+            &package_root,
+            pkg.packages,
+            catalog,
+            pkg.declarations,
+            pkg.product_package_id,
+            product,
+            series,
+            &product_version,
+            metas,
+            ctx,
+        )?;
+        let definition = product_target
+            .definition
+            .as_ref()
+            .ok_or_else(|| anyhow!("产品 {product}@{series} 缺少 BuildDefinition"))?;
+        let mut edges: BTreeMap<String, Vec<crate::dep_source::NeedEdge>> = BTreeMap::new();
+        for need in &definition.needs {
+            let edge = crate::dep_source::need_edge(&product_target.id(), "base", need)?;
+            edges.entry(edge.slot.clone()).or_default().push(edge);
+        }
+        for (slot, slot_edges) in &edges {
+            let source = crate::dep_source::resolve_slot_source(
+                slot,
+                slot_edges,
+                sources.get(slot).copied(),
+            )?;
+            sources.insert(slot.clone(), source);
+        }
+        let active: BTreeSet<String> = edges
+            .keys()
+            .filter(|slot| {
+                sources.get(*slot).copied().unwrap_or(DepSource::Managed) == DepSource::Managed
+            })
+            .cloned()
+            .collect();
+        crate::bind::resolve_scoped_for_package(
+            catalog,
+            bundle,
+            metas,
+            product,
+            series,
+            &default_names,
+            &EffectivePins::default(),
+            ctx,
+            &sources,
+            &active,
+            pkg.product_package_id,
+        )
+        .map_err(|err| anyhow!("{err}\n  依赖默认线来源：{}", line_origins(bundle)))?;
+    } else {
+        crate::dep_source::infer_product_sources(metas, product, series, &mut sources)?;
+        crate::bind::resolve(
+            catalog,
+            bundle,
+            metas,
+            product,
+            series,
+            &default_names,
+            &EffectivePins::default(),
+            ctx,
+            &sources,
+        )
+        .map_err(|err| anyhow!("{err}\n  依赖默认线来源：{}", line_origins(bundle)))?;
+    }
 
     Ok(())
 }
@@ -1692,10 +2014,10 @@ pub fn presets(
 ) -> Result<Selection> {
     let mut sel = Selection::default();
     for (name, def) in &bundle.component_presets {
-        reg.component(name)?;
         if !selected.iter().any(|item| item == name) {
             continue;
         }
+        reg.component(name)?;
         let spec = build_spec(reg, name, def, series, "[component_presets]")?;
         sel.per_component.insert(name.clone(), spec);
     }
@@ -1750,19 +2072,12 @@ fn build_spec(
     let mut features = BTreeSet::new();
     for f in &def.features {
         if !component.features.contains_key(f) {
-            eprintln!(
-                "注意: bundle {series}.toml 的 {table} 里 component:{name} 没有 feature {f}，已丢弃"
-            );
-            continue;
+            bail!("bundle {series}.toml 的 {table} 里 component:{name} 没有 feature {f}");
         }
-        match crate::recipe::feature_available(reg, component, f) {
-            Ok(crate::recipe::FeatureAvailability::Available) => {}
-            Ok(crate::recipe::FeatureAvailability::Unavailable { reason }) => {
+        match crate::recipe::feature_available(reg, component, f)? {
+            crate::recipe::FeatureAvailability::Available => {}
+            crate::recipe::FeatureAvailability::Unavailable { reason } => {
                 eprintln!("注意: bundle {series}.toml 的 {table} 丢弃 {reason}");
-                continue;
-            }
-            Err(err) => {
-                eprintln!("注意: bundle {series}.toml 的 {table} 丢弃 {err}");
                 continue;
             }
         }
@@ -1787,14 +2102,10 @@ fn build_spec(
             if !target.features.contains_key(f) {
                 bail!("bundle {series}.toml 的 {table} 里 dep:{dep} 没有 feature {f}");
             }
-            match crate::recipe::feature_available(reg, target, f) {
-                Ok(crate::recipe::FeatureAvailability::Available) => {}
-                Ok(crate::recipe::FeatureAvailability::Unavailable { reason }) => {
+            match crate::recipe::feature_available(reg, target, f)? {
+                crate::recipe::FeatureAvailability::Available => {}
+                crate::recipe::FeatureAvailability::Unavailable { reason } => {
                     eprintln!("注意: bundle {series}.toml 的 {table} 丢弃 {reason}");
-                    continue;
-                }
-                Err(err) => {
-                    eprintln!("注意: bundle {series}.toml 的 {table} 丢弃 {err}");
                     continue;
                 }
             }

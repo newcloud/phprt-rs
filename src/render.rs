@@ -404,20 +404,18 @@ pub fn build(
         let mut make = Vec::new();
 
         // 非 managed 的槽不生成节点，也不列在 needs 里（等价于没有这个依赖）。
-        let mut needs: Vec<String> = t
-            .needs
-            .iter()
-            .filter(|need| reg.dep_source(need.name()) == crate::recipe::DepSource::Managed)
-            .map(|n| format!("dep:{n}"))
-            .collect();
-        if t.kind == Kind::Component {
-            for need in sel.feature_needs(t) {
-                let id = format!("dep:{need}");
-                if !needs.contains(&id) {
-                    needs.push(id);
-                }
-            }
-        }
+        // 最终激活的 Feature needs 按 ResolvedTarget 的行为求值结果参与，不回写声明。
+        let dep_enabled: Option<Vec<String>> = if t.kind == Kind::Dep {
+            features.get(&t.name).cloned()
+        } else {
+            None
+        };
+        let mut needs: Vec<String> =
+            crate::behavior::effective_needs(t, Some(sel), dep_enabled.as_deref())
+                .into_iter()
+                .filter(|need| reg.dep_source(need.slot()) == crate::recipe::DepSource::Managed)
+                .map(|need| format!("dep:{}", need.slot()))
+                .collect();
         let tools: Vec<String> = resolution
             .tools_of(&t.id())
             .iter()
@@ -434,32 +432,17 @@ pub fn build(
                 }
             })
             .collect();
-        let mut enabled_features: Vec<String> = Vec::new();
-
-        if t.kind == Kind::Component
-            && let Some(selected) = sel.features_of(t)
-        {
-            enabled_features = selected.iter().cloned().collect();
-        }
-        if t.kind == Kind::Product {
-            enabled_features = t.selected_features.clone();
-        }
+        let enabled_features: Vec<String> = crate::behavior::active_features(
+            t,
+            Some(sel),
+            if t.kind == Kind::Dep {
+                features.get(&t.name).map(Vec::as_slice)
+            } else {
+                None
+            },
+        );
 
         if t.kind == Kind::Dep {
-            if let Some(enabled) = features.get(&t.name) {
-                enabled_features = enabled.clone();
-                for name in enabled {
-                    let Some(f) = t.features.get(name) else {
-                        continue;
-                    };
-                    for need in &f.needs {
-                        let id = format!("dep:{need}");
-                        if !needs.contains(&id) {
-                            needs.push(id);
-                        }
-                    }
-                }
-            }
             let extra = dep_configure(reg, t, features.get(&t.name), &ctx)?;
             let flow = t
                 .build
@@ -519,10 +502,10 @@ pub fn build(
             _ => build_dir.clone(),
         };
         let mut steps = Vec::new();
-        let mut artifacts = if t.kind == Kind::Dep {
-            t.dep_artifacts()
-        } else {
-            t.artifacts.clone()
+        let mut artifacts = match t.kind {
+            Kind::Dep => t.dep_artifacts(),
+            Kind::Product => crate::behavior::product_artifacts(t),
+            _ => t.artifacts.clone(),
         };
         let mut ini = String::new();
         let mut ini_dir = String::new();
@@ -790,7 +773,11 @@ pub fn build(
                 dirs.push(format!("{prefix}/lib"));
             }
         }
-        let mut artifacts: Vec<String> = t.artifacts.clone();
+        let mut artifacts: Vec<String> = if t.kind == Kind::Product {
+            crate::behavior::product_artifacts(t)
+        } else {
+            t.artifacts.clone()
+        };
         if t.kind == Kind::Product {
             for name in &t.components {
                 let component = reg.component(name)?;
@@ -957,6 +944,13 @@ pub(crate) fn dep_configure(
     ctx: &Ctx<'_>,
 ) -> Result<Vec<String>> {
     let mut out = Vec::new();
+    // 迁移包的 NeedContribution 未被追加到声明里，在最终来源/Feature 下展开；
+    // 顺序保持「Flow 基础参数 → Need 参数 → Feature 参数」。
+    for contribution in crate::behavior::need_contributions(reg, dep) {
+        for arg in &contribution.arguments {
+            out.push(expand(arg, ctx, reg)?);
+        }
+    }
     let empty = Vec::new();
     let enabled = enabled.unwrap_or(&empty);
     for (name, feature) in &dep.features {
@@ -1055,8 +1049,9 @@ pub(crate) fn product_configure_options(
     product: &Target,
     ctx: &Ctx<'_>,
 ) -> Result<Vec<String>> {
-    let mut out = Vec::with_capacity(product.configure_options.len());
-    for (key, values) in &product.configure_options {
+    let options = crate::behavior::product_configure_options(product);
+    let mut out = Vec::with_capacity(options.len());
+    for (key, values) in &options {
         let mut expanded = Vec::with_capacity(values.len());
         for value in values {
             expanded.push(expand(value, ctx, reg)?);
@@ -1074,7 +1069,15 @@ pub(crate) fn product_configure_extra(
     sel: &Selection,
     ctx: &Ctx<'_>,
 ) -> Result<Vec<String>> {
-    let mut out = product_configure_options(reg, product, ctx)?;
+    // 迁移包：Feature configure/disable 与 Need 贡献由行为求值按最终解析结果
+    // 展开，顺序保持 Flow 基础参数之后、options/flags 之前。
+    let mut out = crate::behavior::product_feature_configure_args(reg, product, ctx)?;
+    for contribution in crate::behavior::need_contributions(reg, product) {
+        for arg in &contribution.arguments {
+            out.push(expand(arg, ctx, reg)?);
+        }
+    }
+    out.extend(product_configure_options(reg, product, ctx)?);
     out.extend(product_configure_flags(reg, product, sel, ctx)?);
     Ok(out)
 }
@@ -1146,6 +1149,12 @@ pub(crate) fn component_configure(
     let mut out = Vec::new();
     for arg in &component.configure {
         out.push(expand(arg, ctx, reg)?);
+    }
+    // 迁移包的 NeedContribution 在基础 configure 之后、Feature 参数之前展开。
+    for contribution in crate::behavior::need_contributions(reg, component) {
+        for arg in &contribution.arguments {
+            out.push(expand(arg, ctx, reg)?);
+        }
     }
     // 未选中且可用的 feature 也要应用关闭参数；不可用的默认值不碰。
     for (name, def) in &component.features {
@@ -1821,6 +1830,8 @@ mod tests {
             catalog: String::new(),
             platform: String::new(),
             recipe: String::new(),
+            definition: None,
+            slot_line: String::new(),
         }
     }
 
@@ -2115,5 +2126,226 @@ mod tests {
             "xdebug, zlib"
         );
         assert_eq!(consumers_text(&["xdebug".into()], true), "all nodes");
+    }
+
+    #[test]
+    fn behavior_evaluates_features_and_need_contributions_without_mutating_definition() {
+        use crate::recipe::{BuildDefinition, Need, NeedSpec};
+
+        let xcrypt_need = Need::Spec(NeedSpec {
+            slot: "libxcrypt".to_owned(),
+            sources: vec!["managed".to_owned()],
+            configure: BTreeMap::from([("managed".to_owned(), vec!["-lcrypt".to_owned()])]),
+        });
+        let features = BTreeMap::from([
+            (
+                "xcrypt".to_owned(),
+                Feature {
+                    needs: vec![xcrypt_need],
+                    configure: vec!["--enable-xcrypt".to_owned()],
+                    configure_options: BTreeMap::from([(
+                        "--with-ld-opt".to_owned(),
+                        vec!["-L{dep:libxcrypt}/lib".to_owned()],
+                    )]),
+                    artifacts: vec!["lib/xcrypt.a".to_owned()],
+                    verify: vec!["test -f {tree}/lib/xcrypt.a".to_owned()],
+                    ..Feature::default()
+                },
+            ),
+            (
+                "legacy".to_owned(),
+                Feature {
+                    disable: vec!["--disable-legacy".to_owned()],
+                    ..Feature::default()
+                },
+            ),
+        ]);
+        let definition = BuildDefinition {
+            needs: vec![Need::from("pcre2")],
+            features: features.clone(),
+            configure_options: BTreeMap::from([(
+                "--with-ld-opt".to_owned(),
+                vec!["-L{dep:libxcrypt}/lib".to_owned()],
+            )]),
+            artifacts: vec!["sbin/demo".to_owned()],
+            build: autoconf_flow(&["--prefix={tree}"]),
+            ..BuildDefinition::default()
+        };
+        let make_target = |selected: &[&str]| Target {
+            kind: Kind::Product,
+            name: "demo".to_owned(),
+            version: "1.0".to_owned(),
+            series: "1.0".to_owned(),
+            needs: vec![Need::from("pcre2")],
+            features: features.clone(),
+            configure_options: BTreeMap::from([(
+                "--with-ld-opt".to_owned(),
+                vec!["-L{dep:libxcrypt}/lib".to_owned()],
+            )]),
+            artifacts: vec!["sbin/demo".to_owned()],
+            build: autoconf_flow(&["--prefix={tree}"]),
+            selected_features: selected.iter().map(|s| (*s).to_owned()).collect(),
+            definition: Some(Box::new(definition.clone())),
+            ..blank()
+        };
+        let ctx = Ctx {
+            tree: "/t",
+            build: "/b".into(),
+            build_root: "/b".into(),
+            deps: [("libxcrypt".to_owned(), "/opt/libxcrypt".to_owned())]
+                .into_iter()
+                .collect(),
+            deps_dir: "/opt".into(),
+            inputs: Default::default(),
+            prefix: "/t".into(),
+        };
+        let sources = BTreeMap::from([("libxcrypt".to_owned(), crate::recipe::DepSource::Managed)]);
+
+        let mut reg = Registry::from_targets(vec![make_target(&["xcrypt"])]).unwrap();
+        crate::dep_source::apply_configure_full(
+            &mut reg,
+            &sources,
+            None,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let product = reg.product_any().unwrap();
+        let extra = product_configure_extra(&reg, product, &Selection::default(), &ctx).unwrap();
+        assert!(extra.contains(&"--enable-xcrypt".to_owned()), "{extra:?}");
+        assert!(extra.contains(&"-lcrypt".to_owned()), "{extra:?}");
+        assert!(extra.contains(&"--disable-legacy".to_owned()), "{extra:?}");
+        assert!(
+            extra.contains(&"--with-ld-opt=-L/opt/libxcrypt/lib -L/opt/libxcrypt/lib".to_owned()),
+            "{extra:?}"
+        );
+        assert_eq!(
+            crate::behavior::product_artifacts(product),
+            ["sbin/demo".to_owned(), "lib/xcrypt.a".to_owned()]
+        );
+        assert_eq!(
+            crate::behavior::product_feature_verify(product),
+            ["test -f {tree}/lib/xcrypt.a".to_owned()]
+        );
+        // 声明本身保持不可变。
+        assert_eq!(product.declared_configure(), ["--prefix={tree}"]);
+        assert_eq!(
+            product.features["xcrypt"].needs.len(),
+            1,
+            "feature needs 仍保留在声明里"
+        );
+        assert_eq!(product.needs.len(), 1, "feature need 不回写顶层 needs");
+        assert_eq!(
+            product.configure_options["--with-ld-opt"],
+            ["-L{dep:libxcrypt}/lib".to_owned()]
+        );
+        assert_eq!(
+            product.artifacts,
+            ["sbin/demo".to_owned()],
+            "feature artifacts 不回写声明"
+        );
+        assert!(product.feature_verify.is_empty());
+
+        // 同一份 BuildDefinition 换一组解析结果复用，行为结果随之变化。
+        let mut reg = Registry::from_targets(vec![make_target(&[])]).unwrap();
+        crate::dep_source::apply_configure_full(
+            &mut reg,
+            &sources,
+            None,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let product = reg.product_any().unwrap();
+        let extra = product_configure_extra(&reg, product, &Selection::default(), &ctx).unwrap();
+        assert!(!extra.contains(&"--enable-xcrypt".to_owned()), "{extra:?}");
+        assert!(!extra.contains(&"-lcrypt".to_owned()), "{extra:?}");
+        assert!(extra.contains(&"--disable-legacy".to_owned()), "{extra:?}");
+        assert_eq!(
+            crate::behavior::product_configure_options(product)["--with-ld-opt"],
+            ["-L{dep:libxcrypt}/lib".to_owned()]
+        );
+        assert_eq!(
+            crate::behavior::product_artifacts(product),
+            ["sbin/demo".to_owned()]
+        );
+        assert!(crate::behavior::product_feature_verify(product).is_empty());
+    }
+
+    #[test]
+    fn behavior_orders_component_need_contributions_before_features() {
+        use crate::recipe::{BuildDefinition, Need, NeedSpec};
+
+        let need = Need::Spec(NeedSpec {
+            slot: "icu".to_owned(),
+            sources: vec!["managed".to_owned()],
+            configure: BTreeMap::from([("managed".to_owned(), vec!["-DNEED=1".to_owned()])]),
+        });
+        let features = BTreeMap::from([(
+            "fast".to_owned(),
+            Feature {
+                configure: vec!["--with-fast".to_owned()],
+                ..Feature::default()
+            },
+        )]);
+        let definition = BuildDefinition {
+            needs: vec![need.clone()],
+            features: features.clone(),
+            ..BuildDefinition::default()
+        };
+        let component = Target {
+            kind: Kind::Component,
+            name: "demo".to_owned(),
+            product: "nginx".to_owned(),
+            source: "external".to_owned(),
+            modes: vec!["dynamic".to_owned()],
+            default_mode: "dynamic".to_owned(),
+            needs: vec![need],
+            features,
+            configure: vec!["--base".to_owned()],
+            definition: Some(Box::new(definition)),
+            ..blank()
+        };
+        let mut profile = Profile::default();
+        profile.modes.insert(
+            "dynamic".to_owned(),
+            ProfileMode {
+                strategy: "fold".to_owned(),
+                ..ProfileMode::default()
+            },
+        );
+        let product = Target {
+            kind: Kind::Product,
+            name: "nginx".to_owned(),
+            version: "1.29.8".to_owned(),
+            series: "1.29".to_owned(),
+            profile,
+            ..blank()
+        };
+        let mut reg = Registry::from_targets(vec![product, component]).unwrap();
+        let sources = BTreeMap::from([("icu".to_owned(), crate::recipe::DepSource::Managed)]);
+        crate::dep_source::apply_configure_full(
+            &mut reg,
+            &sources,
+            None,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let target = reg.component("demo").unwrap();
+        let sel = Selection::parse(&reg, &["demo=feature:[fast]".into()]).unwrap();
+        let ctx = Ctx {
+            tree: "/t",
+            build: "/b".into(),
+            build_root: "/b".into(),
+            deps: Default::default(),
+            deps_dir: "/opt".into(),
+            inputs: Default::default(),
+            prefix: "/t".into(),
+        };
+        let args = component_configure(&reg, target, &sel, &ctx).unwrap();
+        assert_eq!(args, ["--base", "-DNEED=1", "--with-fast"]);
+        assert_eq!(target.configure, ["--base"]);
+        assert_eq!(target.definition.as_ref().unwrap().needs.len(), 1);
     }
 }

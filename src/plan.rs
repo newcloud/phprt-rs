@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, anyhow, bail};
 
-use crate::bind::{BundleLayer, DepFeatureDefault};
+use crate::bind::DepFeatureDefault;
 use crate::recipe::{
     DepSource, FeatureAvailability, Kind, Registry, Selection, Strategy, Target, feature_available,
 };
@@ -28,28 +28,20 @@ fn apply_default_feature(
     let unavailable = |reason: String| format!("{reason}；该默认来自 {file}");
 
     if !target.features.contains_key(name) {
-        return match def.source {
-            BundleLayer::Global => {
-                warn_once(missing());
-                Ok(false)
-            }
-            _ => bail!(missing()),
-        };
+        warn_once(missing());
+        return Ok(false);
     }
     match feature_available(reg, target, name)? {
         FeatureAvailability::Available => Ok(true),
-        FeatureAvailability::Unavailable { reason } => match def.source {
-            BundleLayer::Global => {
-                warn_once(unavailable(reason));
-                Ok(false)
-            }
-            _ => bail!(unavailable(reason)),
-        },
+        FeatureAvailability::Unavailable { reason } => {
+            warn_once(unavailable(reason));
+            Ok(false)
+        }
     }
 }
 
 /// 同一条提示在一次进程里只打一次。
-fn warn_once(text: String) {
+pub(crate) fn warn_once(text: String) {
     use std::sync::Mutex;
     static SEEN: Mutex<Option<std::collections::BTreeSet<String>>> = Mutex::new(None);
     let mut seen = SEEN.lock().unwrap_or_else(|err| err.into_inner());
@@ -62,8 +54,9 @@ fn warn_once(text: String) {
 /// 求一个依赖本次启用的 feature 集合。
 ///
 /// `raw` 是 state / CLI 保存的集合表达式；Bundle 默认是 base。没有 `...` 的表达式
-/// 直接替换 base，`[]` 是显式空集合；`...` 在 base 上加减。默认值的不可用策略和
-/// 以前一致：全局默认提示并跳过，产品 / 系列默认直接报错。
+/// 直接替换 base，`[]` 是显式空集合；`...` 在 base 上加减。Bundle 默认值
+/// 不区分来源层：不可用时提示并丢弃，不重新计算基础依赖闭包；显式选择在
+/// Selection / state 校验时直接报错。
 pub fn eval_dep_features(
     reg: &Registry,
     target: &Target,
@@ -100,10 +93,7 @@ pub fn eval_dep_features(
                         def.feature,
                         def.source_file.display()
                     );
-                    match def.source {
-                        BundleLayer::Global => warn_once(text),
-                        _ => bail!("{text}"),
-                    }
+                    warn_once(text);
                 } else {
                     base.push(format!("-{}", def.feature));
                 }
@@ -158,39 +148,30 @@ fn children(
     let mut out = Vec::new();
     match t.kind {
         Kind::Dep => {
-            for need in t.needs.iter().filter(|need| built_here(reg, need)) {
-                out.push(dep_child(reg, t, need, "needs")?);
-            }
             let raw = features.get(&t.name).cloned().unwrap_or_default();
             // Bundle 默认 Feature 只在真正访问这个 dep 节点时消费；
             // 没进最终依赖闭包的包不检查、不提示。
             let enabled = eval_dep_features(reg, t, &raw, dep_defaults)?;
-            for name in &enabled {
-                if let Some(f) = t.features.get(name) {
-                    for need in f.needs.iter().filter(|need| built_here(reg, need)) {
-                        out.push(dep_child(reg, t, need, &format!("feature {name}"))?);
-                    }
+            for (owner, need) in crate::behavior::needs_with_owner(t, Some(sel), Some(&enabled)) {
+                if built_here(reg, &need) {
+                    out.push(dep_child(reg, t, &need, &owner)?);
                 }
             }
         }
         Kind::Component => {
-            for need in t.needs.iter().filter(|need| built_here(reg, need)) {
-                out.push(dep_child(reg, t, need, "needs")?);
-            }
             // 选中的 feature 可能额外需要一个依赖库（如 swoole 的 cares）。
-            if let Some(enabled) = sel.features_of(t) {
-                for name in enabled {
-                    if let Some(f) = t.features.get(name) {
-                        for need in f.needs.iter().filter(|need| built_here(reg, need)) {
-                            out.push(dep_child(reg, t, need, &format!("feature {name}"))?);
-                        }
-                    }
+            for (owner, need) in crate::behavior::needs_with_owner(t, Some(sel), None) {
+                if built_here(reg, &need) {
+                    out.push(dep_child(reg, t, &need, &owner)?);
                 }
             }
         }
         Kind::Product => {
-            for need in t.needs.iter().filter(|need| built_here(reg, need)) {
-                out.push(dep_child(reg, t, need, "needs")?);
+            // 迁移包的 Feature needs 由最终选择求值；旧路径扁平 needs 已含 Feature needs。
+            for (owner, need) in crate::behavior::needs_with_owner(t, Some(sel), None) {
+                if built_here(reg, &need) {
+                    out.push(dep_child(reg, t, &need, &owner)?);
+                }
             }
             // 只有 fold 组件进产品本体的 configure；
             // standalone 组件反过来依赖产品（在后面追加）。
@@ -386,6 +367,7 @@ fn package_of(target: &Target) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bind::BundleLayer;
     use crate::recipe::{Feature, Profile, ProfileMode};
 
     fn dep(name: &str, needs: &[&str]) -> Target {
@@ -405,7 +387,10 @@ mod tests {
 
     fn feature(needs: &[&str]) -> Feature {
         Feature {
-            needs: needs.iter().map(|s| (*s).to_owned()).collect(),
+            needs: needs
+                .iter()
+                .map(|s| crate::recipe::Need::from(*s))
+                .collect(),
             configure: vec![],
             configure_options: Default::default(),
             disable: vec![],
@@ -539,6 +524,8 @@ mod tests {
             catalog: String::new(),
             platform: String::new(),
             recipe: String::new(),
+            definition: None,
+            slot_line: String::new(),
         }
     }
 
@@ -755,6 +742,62 @@ mod tests {
         )
         .unwrap());
         assert!(!order.contains(&"dep:c-ares".to_owned()));
+    }
+
+    #[test]
+    fn resolved_product_feature_needs_join_graph_without_mutating_definition() {
+        let mut reg = fixture();
+        reg.targets.insert("dep:extra".into(), dep("extra", &[]));
+        let product = reg.targets.get_mut("product:php@8.5.12").unwrap();
+        product.features.insert(
+            "extra".into(),
+            Feature {
+                needs: vec!["extra".into()],
+                ..Default::default()
+            },
+        );
+        product.definition = Some(Box::new(crate::recipe::BuildDefinition {
+            features: product.features.clone(),
+            ..Default::default()
+        }));
+        product.selected_features = vec!["extra".to_owned()];
+
+        let sel = Selection::default();
+        let order = ids(&resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap());
+        assert!(order.contains(&"dep:extra".to_owned()));
+        let product = reg.get("product:php@8.5.12").unwrap();
+        assert!(product.needs.is_empty());
+        assert_eq!(
+            product.features["extra"].needs,
+            vec![crate::recipe::Need::from("extra")]
+        );
+        assert_eq!(
+            product.definition.as_ref().unwrap().needs.len(),
+            0,
+            "BuildDefinition 不被图求解修改"
+        );
+
+        reg.targets
+            .get_mut("product:php@8.5.12")
+            .unwrap()
+            .selected_features
+            .clear();
+        let order = ids(&resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap());
+        assert!(!order.contains(&"dep:extra".to_owned()));
     }
 
     #[test]
@@ -992,9 +1035,9 @@ mod tests {
         );
     }
 
-    /// 产品 / 系列默认不可用：error，并指出声明文件。
+    /// Bundle 默认不可用：产品 / 系列层与全局层一致，提示并丢弃，不引入依赖。
     #[test]
-    fn product_and_series_default_feature_unavailable_are_errors() {
+    fn product_and_series_default_feature_unavailable_warn_and_skip() {
         for (source, file) in [
             (BundleLayer::Product, "bundles/php/defaults.toml"),
             (BundleLayer::Series, "bundles/php/8.5.toml"),
@@ -1003,17 +1046,18 @@ mod tests {
             unavailable_quantum(&mut reg);
             let sel = Selection::default();
             let defaults = one_default("openssl", "quantum", source, file);
-            let err = resolve(
+            let order = ids(&resolve(
                 &reg,
                 "product:php@8.5.12",
                 &sel,
                 &BTreeMap::new(),
                 &defaults,
             )
-            .unwrap_err()
-            .to_string();
-            assert!(err.contains("definitely-not-a-phprt-command"), "{err}");
-            assert!(err.contains(file), "{err}");
+            .unwrap());
+            assert!(
+                !order.contains(&"dep:c-ares".to_owned()),
+                "产品/系列不可用默认必须丢弃: {order:?}"
+            );
         }
     }
 
@@ -1053,20 +1097,15 @@ mod tests {
         let defaults = crate::bind::resolve_dep_feature_defaults(&bundle, &bindings);
 
         let sel = Selection::default();
-        let err = resolve(
+        let order = ids(&resolve(
             &reg,
             "product:php@8.5.12",
             &sel,
             &BTreeMap::new(),
             &defaults,
         )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            err.contains("bundles/php/defaults.toml"),
-            "产品层必须覆盖全局层: {err}"
-        );
-        assert!(!err.contains("global.toml"), "全局层不应成为来源: {err}");
+        .unwrap());
+        assert!(!order.contains(&"dep:c-ares".to_owned()));
     }
 
     /// 用户已明确选择的 Feature：Bundle 默认不再重复检查（用户来源优先级最高）。
@@ -1090,10 +1129,11 @@ mod tests {
             "用户选择的 feature needs 仍要进闭包: {order:?}"
         );
         features.clear();
-        // 同一默认在没有用户选择时就是 error。
+        // 同一默认在没有用户选择时按 Bundle 默认策略提示并丢弃。
+        let order = ids(&resolve(&reg, "product:php@8.5.12", &sel, &features, &defaults).unwrap());
         assert!(
-            resolve(&reg, "product:php@8.5.12", &sel, &features, &defaults).is_err(),
-            "没有用户选择时产品默认必须报错"
+            !order.contains(&"dep:c-ares".to_owned()),
+            "不可用的 Bundle 默认不应引入依赖: {order:?}"
         );
     }
 

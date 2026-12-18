@@ -1,5 +1,6 @@
 mod actions;
 mod audit;
+mod behavior;
 mod bind;
 mod build;
 mod buildenv;
@@ -18,6 +19,7 @@ mod linker;
 mod lock;
 mod manage;
 mod marker;
+mod package;
 mod patch_check;
 mod plan;
 mod platform;
@@ -675,6 +677,440 @@ enum RunOutcome {
     Retry,
 }
 
+struct PackageRepository {
+    resources: package::Resources,
+    packages: package::PackageIndex,
+    declarations: recipe::DeclarationCache,
+    product_package_id: String,
+}
+
+struct PackageBaseResolution {
+    bindings: bind::Bindings,
+    dep_sources: BTreeMap<String, recipe::DepSource>,
+}
+
+/// 选中组件里属于当前产品的外部组件名；它们和依赖槽一起参与 scoped 选线。
+fn selected_external_components(
+    packages: &package::PackageIndex,
+    product_name: &str,
+    selected: &[String],
+) -> BTreeSet<String> {
+    selected
+        .iter()
+        .filter(|name| {
+            packages.packages.iter().any(|package| {
+                package.kind == Kind::Component
+                    && package.product.as_deref() == Some(product_name)
+                    && &package.name == *name
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+fn package_base_needs(
+    targets: &BTreeMap<String, Target>,
+) -> Result<BTreeMap<String, Vec<dep_source::NeedEdge>>> {
+    let mut edges: BTreeMap<String, Vec<dep_source::NeedEdge>> = BTreeMap::new();
+    for target in targets.values() {
+        if target.kind == Kind::Tool {
+            continue;
+        }
+        let needs = match &target.definition {
+            Some(def) => def.needs.as_slice(),
+            None => target.needs.as_slice(),
+        };
+        for need in needs {
+            let edge = dep_source::need_edge(&target.id(), "base", need)?;
+            edges.entry(edge.slot.clone()).or_default().push(edge);
+        }
+    }
+    Ok(edges)
+}
+
+fn resolve_edges_sources(
+    edges: &BTreeMap<String, Vec<dep_source::NeedEdge>>,
+    dep_sources: &mut BTreeMap<String, recipe::DepSource>,
+) -> Result<()> {
+    for (slot, slot_edges) in edges {
+        let explicit = dep_sources.get(slot).copied();
+        let source = dep_source::resolve_slot_source(slot, slot_edges, explicit)?;
+        dep_sources.insert(slot.clone(), source);
+    }
+    Ok(())
+}
+
+fn managed_slots_from_edges(
+    edges: &BTreeMap<String, Vec<dep_source::NeedEdge>>,
+    dep_sources: &BTreeMap<String, recipe::DepSource>,
+) -> BTreeSet<String> {
+    edges
+        .keys()
+        .filter(|slot| {
+            dep_sources
+                .get(*slot)
+                .copied()
+                .unwrap_or(recipe::DepSource::Managed)
+                == recipe::DepSource::Managed
+        })
+        .cloned()
+        .collect()
+}
+
+fn load_bound_package_deps(
+    repo: &PackageRepository,
+    catalog: &Catalog,
+    bindings: &bind::Bindings,
+    metas: &[RecipeMeta],
+    platform: &PlatformContext,
+    known: &mut BTreeMap<String, Target>,
+) -> Result<bool> {
+    let mut changed = false;
+    for package in repo
+        .packages
+        .packages
+        .iter()
+        .filter(|package| package.kind == Kind::Dep)
+    {
+        let Some((slot, bound)) = bindings
+            .lines
+            .iter()
+            .find(|(_, bound)| bound.package == package.name)
+        else {
+            continue;
+        };
+        let id = format!("dep:{slot}");
+        if known.contains_key(&id) {
+            continue;
+        }
+        let Some(artifact) = bindings.artifacts.get(slot) else {
+            continue;
+        };
+        let target = recipe::load_package_dep_target(
+            &repo.resources.packages_root,
+            &repo.packages,
+            catalog,
+            &repo.declarations,
+            package,
+            slot,
+            &bound.line,
+            &bound.virtual_line,
+            artifact,
+            metas,
+            platform,
+        )?;
+        known.insert(id, target);
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// Package 路径阶段一：只从 BuildDefinition 顶层 `needs` 解析基础依赖闭包。
+#[allow(clippy::too_many_arguments)]
+fn resolve_package_base(
+    repo: &PackageRepository,
+    catalog: &Catalog,
+    bundle: &Bundle,
+    metas: &[RecipeMeta],
+    product_name: &str,
+    series: &str,
+    product_version: &str,
+    selected: &[String],
+    prelim_lines: &BTreeMap<String, bind::SlotChoice>,
+    platform: &PlatformContext,
+    mut dep_sources: BTreeMap<String, recipe::DepSource>,
+) -> Result<PackageBaseResolution> {
+    let active_components = selected_external_components(&repo.packages, product_name, selected);
+    let pins = lock::EffectivePins {
+        lines: prelim_lines.clone(),
+        versions: BTreeMap::new(),
+    };
+    let component_bindings = if active_components.is_empty() {
+        bind::Bindings::default()
+    } else {
+        bind::resolve_scoped_for_package(
+            catalog,
+            bundle,
+            metas,
+            product_name,
+            series,
+            selected,
+            &pins,
+            platform,
+            &dep_sources,
+            &active_components,
+            &repo.product_package_id,
+        )?
+    };
+    let (product_target, _record) = recipe::load_package_product_target(
+        &repo.resources.packages_root,
+        &repo.packages,
+        catalog,
+        &repo.declarations,
+        &repo.product_package_id,
+        product_name,
+        series,
+        product_version,
+        metas,
+        platform,
+    )?;
+    let mut known: BTreeMap<String, Target> = BTreeMap::new();
+    known.insert(product_target.id(), product_target.clone());
+    for name in selected {
+        if let Some(target) = recipe::load_package_component_target(
+            &repo.resources.packages_root,
+            &repo.packages,
+            catalog,
+            &repo.declarations,
+            &product_target,
+            &repo.product_package_id,
+            product_name,
+            series,
+            product_version,
+            name,
+            &component_bindings,
+            metas,
+            platform,
+        )? {
+            known.insert(target.id(), target);
+        }
+    }
+
+    let mut bindings = bind::Bindings::default();
+    for _ in 0..100 {
+        let edges = package_base_needs(&known)?;
+        resolve_edges_sources(&edges, &mut dep_sources)?;
+        let mut active = managed_slots_from_edges(&edges, &dep_sources);
+        active.extend(active_components.iter().cloned());
+        bindings = bind::resolve_scoped_for_package(
+            catalog,
+            bundle,
+            metas,
+            product_name,
+            series,
+            selected,
+            &pins,
+            platform,
+            &dep_sources,
+            &active,
+            &repo.product_package_id,
+        )?;
+        let added = load_bound_package_deps(repo, catalog, &bindings, metas, platform, &mut known)?;
+        if !added {
+            break;
+        }
+    }
+    Ok(PackageBaseResolution {
+        bindings,
+        dep_sources,
+    })
+}
+
+fn dep_features_enabled(
+    target: &Target,
+    raw: &[String],
+    defaults: &BTreeMap<String, BTreeMap<String, bind::DepFeatureDefault>>,
+    platform: &PlatformContext,
+) -> Result<Vec<String>> {
+    let expr = spec::FeatureExpr::parse(raw).unwrap_or_default();
+    let mut names: BTreeSet<String> = expr.on.clone();
+    if expr.extend || expr.is_unset() {
+        let package = if target.package.is_empty() {
+            target.name.as_str()
+        } else {
+            target.package.as_str()
+        };
+        if let Some(set) = defaults.get(package) {
+            for def in set.values() {
+                if def.negative || expr.off.contains(&def.feature) {
+                    continue;
+                }
+                if !target.features.contains_key(&def.feature) {
+                    crate::plan::warn_once(format!(
+                        "{} 没有 feature {}；该默认来自 {}",
+                        target.id(),
+                        def.feature,
+                        def.source_file.display()
+                    ));
+                    continue;
+                }
+                let feature = &target.features[&def.feature];
+                let platform_ok = match feature.requires.platform.as_deref() {
+                    Some(expr) => {
+                        let decl = recipe::feature_platform_decl(target, &def.feature, expr);
+                        platform.eval(&decl, crate::platform::Scope::Recipe)?
+                    }
+                    None => true,
+                };
+                let missing_command = feature
+                    .requires
+                    .commands
+                    .iter()
+                    .find(|command| !tools::on_path(command));
+                if !platform_ok {
+                    crate::plan::warn_once(format!(
+                        "{} 的 feature {} 不满足平台条件；该默认来自 {}",
+                        target.id(),
+                        def.feature,
+                        def.source_file.display()
+                    ));
+                    continue;
+                }
+                if let Some(command) = missing_command {
+                    crate::plan::warn_once(format!(
+                        "{} 的 feature {} 需要命令 {command}；该默认来自 {}",
+                        target.id(),
+                        def.feature,
+                        def.source_file.display()
+                    ));
+                    continue;
+                }
+                names.insert(def.feature.clone());
+            }
+        }
+    }
+    let mut out: Vec<String> = names.into_iter().collect();
+    out.sort();
+    Ok(out)
+}
+
+/// Package 路径 Feature 展开：在基础依赖结果上确定激活 Feature，再解析它们新增的 needs。
+#[allow(clippy::too_many_arguments)]
+fn expand_package_feature_needs(
+    repo: &PackageRepository,
+    catalog: &Catalog,
+    bundle: &Bundle,
+    metas: &[RecipeMeta],
+    product_name: &str,
+    series: &str,
+    selected: &[String],
+    prelim_lines: &BTreeMap<String, bind::SlotChoice>,
+    platform: &PlatformContext,
+    known: &mut BTreeMap<String, Target>,
+    selected_features: &BTreeMap<String, Vec<String>>,
+    dep_feature_raw: &BTreeMap<String, Vec<String>>,
+    mut dep_sources: BTreeMap<String, recipe::DepSource>,
+) -> Result<(bind::Bindings, BTreeMap<String, recipe::DepSource>)> {
+    let active_components = selected_external_components(&repo.packages, product_name, selected);
+    let pins = lock::EffectivePins {
+        lines: prelim_lines.clone(),
+        versions: BTreeMap::new(),
+    };
+    let mut bindings = bind::Bindings::default();
+    let mut previous_lines: BTreeMap<String, bind::BoundLine> = BTreeMap::new();
+    for _ in 0..100 {
+        let defaults = bind::resolve_dep_feature_defaults(bundle, &bindings);
+        let mut edges: BTreeMap<String, Vec<dep_source::NeedEdge>> = BTreeMap::new();
+        for target in known.values() {
+            if target.kind == Kind::Tool {
+                continue;
+            }
+            let base: &[recipe::Need] = match &target.definition {
+                Some(def) => &def.needs,
+                None => &target.needs,
+            };
+            for need in base {
+                let edge = dep_source::need_edge(&target.id(), "base", need)?;
+                edges.entry(edge.slot.clone()).or_default().push(edge);
+            }
+            let active_features: Vec<String> = match target.kind {
+                Kind::Product | Kind::Component => selected_features
+                    .get(&target.id())
+                    .cloned()
+                    .unwrap_or_default(),
+                Kind::Dep => {
+                    let raw = dep_feature_raw
+                        .get(&target.name)
+                        .cloned()
+                        .unwrap_or_default();
+                    dep_features_enabled(target, &raw, &defaults, platform)?
+                }
+                Kind::Tool => Vec::new(),
+            };
+            for name in active_features {
+                if let Some(feature) = target.features.get(&name) {
+                    for need in &feature.needs {
+                        let edge =
+                            dep_source::need_edge(&target.id(), &format!("feature.{name}"), need)?;
+                        edges.entry(edge.slot.clone()).or_default().push(edge);
+                    }
+                }
+            }
+        }
+        resolve_edges_sources(&edges, &mut dep_sources)?;
+        let mut active = managed_slots_from_edges(&edges, &dep_sources);
+        active.extend(active_components.iter().cloned());
+        bindings = bind::resolve_scoped_for_package(
+            catalog,
+            bundle,
+            metas,
+            product_name,
+            series,
+            selected,
+            &pins,
+            platform,
+            &dep_sources,
+            &active,
+            &repo.product_package_id,
+        )?;
+        let added = load_bound_package_deps(repo, catalog, &bindings, metas, platform, known)?;
+        if !added && bindings.lines == previous_lines {
+            break;
+        }
+        previous_lines = bindings.lines.clone();
+    }
+    Ok((bindings, dep_sources))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_targets_for(
+    repo: Option<&PackageRepository>,
+    recipes: &Path,
+    catalog: &Catalog,
+    product_name: &str,
+    series: &str,
+    product_version: &str,
+    metas: &[RecipeMeta],
+    bindings: &bind::Bindings,
+    features: &[String],
+    explicit_features: &[String],
+    ctx: &serde_json::Value,
+    platform: &PlatformContext,
+) -> Result<Registry> {
+    if let Some(repo) = repo {
+        recipe::load_package_targets(
+            &repo.resources.packages_root,
+            &repo.packages,
+            catalog,
+            &repo.declarations,
+            &repo.product_package_id,
+            product_name,
+            series,
+            product_version,
+            metas,
+            bindings,
+            features,
+            explicit_features,
+            ctx,
+            platform,
+        )
+    } else {
+        recipe::load_targets(
+            recipes,
+            catalog,
+            product_name,
+            series,
+            product_version,
+            metas,
+            bindings,
+            features,
+            explicit_features,
+            ctx,
+            platform,
+        )
+    }
+}
+
 fn run_body(
     cli: &Cli,
     config: &config::Config,
@@ -684,8 +1120,6 @@ fn run_body(
     // 最终执行环境的唯一平台上下文：Bundle 平台条件、Recipe 平台能力、
     // 默认组件初始化都用这一份（原生读宿主发行版，OCI 容器内读容器发行版）。
     let platform = PlatformContext::current()?;
-    // 能力表每次都加载并校验，即使这次选 system：文件坏了是 recipes 的 bug。
-    let linker_table = linker::Table::load(&recipes.join("toolchain.toml"))?;
     let parallel = effective_parallel(cli.parallel, config)?;
     // 构建子进程要注入的 GOPROXY；disable 时为 None。
     let goproxy = config.goproxy()?;
@@ -888,12 +1322,86 @@ fn run_body(
     };
     let (product_name, requested) = split_target(&target_spec)?;
 
-    let catalog = Catalog::load(&recipes.join("catalog.toml"))
-        .with_context(|| format!("加载 {}", recipes.display()))?;
-    // 先加载 recipe：catalog 没有产品段的产品（如 FrankenPHP）系列和版本都写在
-    // recipe 里，不能只用 catalog 归一。
-    let metas = recipe::load_meta(recipes, &catalog)?;
-    let series = recipe::product_series(&metas, &catalog, &product_name, &requested)?;
+    // 产品有完整 Package 闭包并且当前系列存在默认 Product Bundle 时走新路径；
+    // 其余情况（未迁移产品或尚未迁移/接通的系列）继续走旧 recipes/ 过渡路径。
+    let resources = package::Resources::discover(recipes)?;
+    let mut package_repo: Option<PackageRepository> = None;
+    let mut package_layers: Option<BundleLayers> = None;
+    let (catalog, metas, series) = if let Some(resources) = resources {
+        let (packages, sources) = resources.load()?;
+        let mut selected = None;
+        if packages.has_product(&product_name) {
+            let catalog = sources.to_catalog();
+            let declarations = recipe::DeclarationCache::default();
+            let metas = recipe::load_package_metas(
+                &resources.packages_root,
+                &packages,
+                &catalog,
+                &declarations,
+                &platform,
+            )?;
+            let package_series = catalog
+                .find_product_series(&product_name, &requested)
+                .ok()
+                .or_else(|| {
+                    recipe::product_series(&metas, &catalog, &product_name, &requested).ok()
+                });
+            if let Some(series) = package_series
+                && bundle::has_default_product_bundle(&resources.root, &product_name, &series)?
+            {
+                let layers = BundleLayers::load_package(
+                    &resources.root,
+                    &product_name,
+                    &series,
+                    &packages,
+                    &metas,
+                    &platform,
+                )?;
+                let product_package_id = layers.product_package_id.clone().ok_or_else(|| {
+                    anyhow!("{product_name}@{series} 的 Product Bundle 没有关联 Product Package")
+                })?;
+                selected = Some((
+                    catalog,
+                    metas,
+                    series,
+                    declarations,
+                    layers,
+                    packages,
+                    product_package_id,
+                ));
+            }
+        }
+        if let Some((catalog, metas, series, declarations, layers, packages, product_package_id)) =
+            selected
+        {
+            package_repo = Some(PackageRepository {
+                resources,
+                packages,
+                declarations,
+                product_package_id,
+            });
+            package_layers = Some(layers);
+            (catalog, metas, series)
+        } else {
+            let catalog = Catalog::load(&recipes.join("catalog.toml"))
+                .with_context(|| format!("加载 {}", recipes.display()))?;
+            let metas = recipe::load_meta(recipes, &catalog)?;
+            let series = recipe::product_series(&metas, &catalog, &product_name, &requested)?;
+            (catalog, metas, series)
+        }
+    } else {
+        let catalog = Catalog::load(&recipes.join("catalog.toml"))
+            .with_context(|| format!("加载 {}", recipes.display()))?;
+        let metas = recipe::load_meta(recipes, &catalog)?;
+        let series = recipe::product_series(&metas, &catalog, &product_name, &requested)?;
+        (catalog, metas, series)
+    };
+    // 能力表每次都加载并校验，即使这次选 system：文件坏了是仓库资源的 bug。
+    let linker_table = if let Some(repo) = &package_repo {
+        linker::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?
+    } else {
+        linker::Table::load(&recipes.join("toolchain.toml"))?
+    };
     // 会修改产品树或产品状态的命令先拿 product 锁，覆盖现场判定、备份、安装和 state 保存。
     // `--downloads` 只取源码，不碰产品现场，不拿 product 锁。
     let modifies_product = match &cli.cmd {
@@ -913,12 +1421,16 @@ fn run_body(
         None
     };
     let explicit_patch = requested != series;
+    let selected_package_id = package_repo
+        .as_ref()
+        .map(|repo| repo.product_package_id.as_str());
     let product_meta = metas
         .iter()
         .find(|meta| {
             meta.kind == Kind::Product
                 && meta.name == product_name
                 && meta.series.as_deref() == Some(series.as_str())
+                && selected_package_id.is_none_or(|id| meta.package_id == id)
         })
         .ok_or_else(|| {
             anyhow!(
@@ -964,8 +1476,11 @@ fn run_body(
         update_cmd,
     )?;
 
-    // 三层 Bundle：全局 defaults → 产品 defaults → 系列文件，按当前平台合并。
-    let layers = BundleLayers::load(recipes, &product_name, &series, &metas, &platform)?;
+    // Bundle：新路径已在路由阶段加载默认 Product Bundle；旧路径仍读三层目录。
+    let layers = match package_layers {
+        Some(layers) => layers,
+        None => BundleLayers::load(recipes, &product_name, &series, &metas, &platform)?,
+    };
     let bundle = layers.effective(&platform)?;
     bundle.check_product(&product_name)?;
     // 产品 feature：CLI 表达式合成到 state 表达式上，再以 bundle 默认值为基底求值。
@@ -990,7 +1505,19 @@ fn run_body(
     // state 参与是为了 add / remove 等增量命令不把上次的静态构建悄悄翻回动态。
     let static_intent = requested_static(&cli.cmd) || project.default_static;
     // 产品 defaults 存在时，按全部已发现系列逐个合并并校验（§10）。
-    validate_product_defaults(recipes, &product_name, &metas, &catalog, &platform)?;
+    if let Some(repo) = &package_repo {
+        bundle::validate_package_defaults(
+            &repo.resources.root,
+            &product_name,
+            &repo.packages,
+            &repo.declarations,
+            &metas,
+            &catalog,
+            &platform,
+        )?;
+    } else {
+        validate_product_defaults(recipes, &product_name, &metas, &catalog, &platform)?;
+    }
 
     let bundled = product_meta.bundled.clone();
 
@@ -1002,10 +1529,17 @@ fn run_body(
                  不是该产品的 bundled 组件"
             );
         }
-        if !metas
-            .iter()
-            .any(|meta| meta.kind == Kind::Component && &meta.name == name)
-        {
+        let has_recipe = if let Some(repo) = &package_repo {
+            repo.packages
+                .product_by_id(&repo.product_package_id)
+                .and_then(|package| package.components.get(name))
+                .is_some_and(|entry| entry.recipe.is_some())
+        } else {
+            metas
+                .iter()
+                .any(|meta| meta.kind == Kind::Component && &meta.name == name)
+        };
+        if !has_recipe {
             bail!(
                 "bundle {product_name}/{series}.toml 的 default_components 里 {name} 没有 component recipe"
             );
@@ -1088,6 +1622,9 @@ fn run_body(
         }
     }
 
+    // remove 之后组件不再进入当前闭包，但要保留它的源码线/版本来读取声明做清理。
+    let mut removed_component: Option<(String, String, String)> = None;
+
     // add / remove 在解析绑定之前调整方案，避免给已移除的组件做校验。
     match &cli.cmd {
         Cmd::Add { component, .. } => {
@@ -1107,9 +1644,21 @@ fn run_body(
             let _ = component;
         }
         Cmd::Remove { name, .. } => {
+            let state = project.components.get(name).cloned();
+            let line = state
+                .as_ref()
+                .map(|state| state.line.clone())
+                .filter(|line| !line.is_empty())
+                .or_else(|| project.bindings.get(name).map(|choice| choice.line.clone()))
+                .unwrap_or_default();
+            let version = state
+                .as_ref()
+                .map(|state| state.version.clone())
+                .unwrap_or_default();
             if !project.remove_component(name) {
                 bail!("component:{name} 不在构建方案里");
             }
+            removed_component = Some((name.clone(), line, version));
             selected.retain(|item| item != name);
         }
         _ => {}
@@ -1129,7 +1678,9 @@ fn run_body(
     }
     // 来源在选线之前解析：非 managed 的槽不绑定线、不加载 dep recipe。
     let mut dep_sources = effective_dep_sources(&bundle, &project, &dep_specs);
-    crate::dep_source::infer_product_sources(&metas, &product_name, &series, &mut dep_sources)?;
+    if package_repo.is_none() {
+        crate::dep_source::infer_product_sources(&metas, &product_name, &series, &mut dep_sources)?;
+    }
     for spec in &dep_specs {
         let managed = dep_sources
             .get(&spec.name)
@@ -1146,38 +1697,78 @@ fn run_body(
         }
     }
     let cli_source_slots = crate::dep_source::cli_slots(&dep_specs);
-    let mut bindings = bind::resolve(
-        &catalog,
-        &bundle,
-        &metas,
-        &product_name,
-        &series,
-        &selected,
-        &lock::EffectivePins {
-            lines: prelim_lines,
-            versions: BTreeMap::new(),
-        },
-        &platform,
-        &dep_sources,
-    )?;
-    // 三层 Bundle 的默认依赖 Feature：plan 只在真正访问 dep 节点时消费。
-    let mut dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
-
-    let mut ctx = bind::context(&product_name, &series, &version, &bindings);
-    ctx["dep_sources"] = dep_sources_json(&dep_sources);
-    let mut reg = recipe::load_targets(
-        recipes,
-        &catalog,
-        &product_name,
-        &series,
-        &version,
-        &metas,
-        &bindings,
-        &product_features,
-        &explicit_product_features,
-        &ctx,
-        &platform,
-    )?;
+    let mut bindings;
+    let mut dep_defaults;
+    let mut ctx;
+    let mut reg;
+    if let Some(repo) = &package_repo {
+        // Package 路径：只解析基础顶层 needs 的真实闭包，不再预绑定所有单线槽。
+        let base = resolve_package_base(
+            repo,
+            &catalog,
+            &bundle,
+            &metas,
+            &product_name,
+            &series,
+            &version,
+            &selected,
+            &prelim_lines,
+            &platform,
+            dep_sources,
+        )?;
+        bindings = base.bindings;
+        dep_sources = base.dep_sources;
+        dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
+        ctx = bind::context(&product_name, &series, &version, &bindings);
+        ctx["dep_sources"] = dep_sources_json(&dep_sources);
+        reg = load_targets_for(
+            Some(repo),
+            recipes,
+            &catalog,
+            &product_name,
+            &series,
+            &version,
+            &metas,
+            &bindings,
+            &product_features,
+            &explicit_product_features,
+            &ctx,
+            &platform,
+        )?;
+    } else {
+        bindings = bind::resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            &product_name,
+            &series,
+            &selected,
+            &lock::EffectivePins {
+                lines: prelim_lines.clone(),
+                versions: BTreeMap::new(),
+            },
+            &platform,
+            &dep_sources,
+        )?;
+        // 三层 Bundle 的默认依赖 Feature：plan 只在真正访问 dep 节点时消费。
+        dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
+        ctx = bind::context(&product_name, &series, &version, &bindings);
+        ctx["dep_sources"] = dep_sources_json(&dep_sources);
+        reg = load_targets_for(
+            None,
+            recipes,
+            &catalog,
+            &product_name,
+            &series,
+            &version,
+            &metas,
+            &bindings,
+            &product_features,
+            &explicit_product_features,
+            &ctx,
+            &platform,
+        )?;
+    }
     // 产品输入（目前是 FrankenPHP 的 --php-path）：CLI > state；
     // 必填、路径和产品专属校验都在这里完成。
     let resolved_inputs = {
@@ -1216,7 +1807,11 @@ fn run_body(
         }
     }
 
-    project.validate(&reg)?;
+    // Package 路径只加载基础闭包，state 里的 Feature 依赖要到 Feature 展开后
+    // 的最终 Registry 才完整，统一在最终阶段做 scoped 校验。
+    if package_repo.is_none() {
+        project.validate(&reg)?;
+    }
     domain::check_bundle(&reg, &bundle)?;
     let no_selection = crate::recipe::TargetSelection::new();
     let selected_sapi = sections::effective_section(
@@ -1273,9 +1868,115 @@ fn run_body(
     }
     let mut product_id = reg.product_any()?.id();
 
+    if let Some(repo) = &package_repo {
+        // Feature 求解：requires.dep 只读基础依赖的最终 managed 绑定；把激活
+        // Feature 的 needs 加入依赖闭包，再把最终解析结果组装回 Registry。
+        let names = scheme_names(&project, &raw, None);
+        project.apply_scheme(&mut reg, &names)?;
+        let sel_base = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
+        let features_base = reg_features(&reg, &sel_base);
+        let product_selected = reg.product(&product_name)?.selected_features.clone();
+        let mut active_features: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let product = reg.product(&product_name)?;
+        active_features.insert(product.id(), product_selected.clone());
+        for component in reg.of_kind(Kind::Component) {
+            let mut selected_features: Vec<String> = sel_base
+                .features_of(component)
+                .map(|set| set.iter().cloned().collect())
+                .unwrap_or_default();
+            selected_features.sort();
+            active_features.insert(component.id(), selected_features);
+        }
+        let mut known: BTreeMap<String, Target> = reg
+            .targets
+            .iter()
+            .filter(|(_, target)| target.kind != Kind::Component || selected.contains(&target.name))
+            .map(|(id, target)| (id.clone(), target.clone()))
+            .collect();
+        let (final_bindings, final_sources) = expand_package_feature_needs(
+            repo,
+            &catalog,
+            &bundle,
+            &metas,
+            &product_name,
+            &series,
+            &selected,
+            &prelim_lines,
+            &platform,
+            &mut known,
+            &active_features,
+            &features_base,
+            dep_sources,
+        )?;
+        bindings = final_bindings;
+        dep_sources = final_sources;
+        ctx = bind::context(&product_name, &series, &version, &bindings);
+        ctx["dep_sources"] = dep_sources_json(&dep_sources);
+        reg = load_targets_for(
+            Some(repo),
+            recipes,
+            &catalog,
+            &product_name,
+            &series,
+            &version,
+            &metas,
+            &bindings,
+            &product_selected,
+            &explicit_product_features,
+            &ctx,
+            &platform,
+        )?;
+        dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
+        domain::apply_inputs(&mut reg, &resolved_inputs)?;
+        sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
+        sections::apply_section(&mut reg, "modules", &selected_modules)?;
+        domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
+        domain::apply_configure(&mut reg, &selected_configure)?;
+        preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
+        cli_sel = match &scheme_list {
+            Some(list) => recipe::parse_scheme(&reg, list)?,
+            None => Selection::parse(&reg, &components.component)?,
+        };
+        cli_sel.apply_dep_specs(&reg, &dep_specs)?;
+        if static_intent {
+            expand_static_modes(&reg, &mut cli_sel, &selected)?;
+        }
+        product_id = reg.product_any()?.id();
+        project.validate_scoped(&reg)?;
+        project.apply_scheme(&mut reg, &names)?;
+        let sel_final = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
+        let features_final = reg_features(&reg, &sel_final);
+        crate::dep_source::apply_configure_full(
+            &mut reg,
+            &dep_sources,
+            Some(&sel_final),
+            &features_final,
+            &dep_defaults,
+        )?;
+        if uses_resolver(&cli.cmd) {
+            let order = plan::resolve(
+                &reg,
+                &product_id,
+                &sel_final,
+                &features_final,
+                &dep_defaults,
+            )?;
+            crate::dep_source::validate_with_registry(
+                &reg,
+                &order,
+                &sel_final,
+                &dep_sources,
+                &features_final,
+                &dep_defaults,
+                &cli_source_slots,
+            )?;
+        }
+    }
+
     // 第二遍：算出当前方案真正会用到的节点，再和 state 求交生成 EffectivePins。
     // 不能把整份 state 铺成 pin，否则已经被 remove 的组件和历史依赖会重新参与解析。
-    if uses_resolver(&cli.cmd) {
+    // Package 路径已在分阶段解析中完成闭包与 Feature 展开，不再重跑旧第二遍。
+    if package_repo.is_none() && uses_resolver(&cli.cmd) {
         let names = scheme_names(&project, &raw, None);
         project.apply_scheme(&mut reg, &names)?;
         let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
@@ -1322,7 +2023,8 @@ fn run_body(
             ctx = bind::context(&product_name, &series, &version, &bindings);
             ctx["dep_sources"] = dep_sources_json(&dep_sources);
             dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
-            reg = recipe::load_targets(
+            reg = load_targets_for(
+                package_repo.as_ref(),
                 recipes,
                 &catalog,
                 &product_name,
@@ -1382,7 +2084,8 @@ fn run_body(
     }
     // 上游补丁检查放在真正下载/编译之前；查到新补丁后整条命令重跑一遍，
     // 让版本选择、绑定和方案都按新 catalog 重新算。只查本次方案用到的组件主线。
-    if allow_online
+    if package_repo.is_none()
+        && allow_online
         && !explicit_patch
         && let Some(download) = download.as_ref()
         && let Some(kind) = patch_kind(&cli.cmd)
@@ -1898,7 +2601,9 @@ fn run_body(
         Cmd::Audit { .. } => {
             let names = scheme_names(&project, &raw, None);
             project.apply_scheme(&mut reg, &names)?;
-            crate::dep_source::apply_configure(&mut reg, &dep_sources)?;
+            if package_repo.is_none() {
+                crate::dep_source::apply_configure(&mut reg, &dep_sources)?;
+            }
             let product = reg.product_any()?.clone();
             let report = audit::run(
                 &reg,
@@ -2184,7 +2889,37 @@ fn run_body(
         } => {
             let download = download.expect("remove 一定带下载参数");
             let product = reg.product_any()?.clone();
-            let component = reg.component(&name)?.clone();
+            let component = if let Some(component) = reg.get(&format!("component:{name}")) {
+                component.clone()
+            } else if let Some(repo) = &package_repo {
+                let (_, line, version) = removed_component
+                    .as_ref()
+                    .filter(|(removed, _, _)| removed == &name)
+                    .cloned()
+                    .unwrap_or((name.clone(), String::new(), String::new()));
+                recipe::load_package_component_target_for_remove(
+                    &repo.resources.packages_root,
+                    &repo.packages,
+                    &catalog,
+                    &repo.declarations,
+                    &product,
+                    &repo.product_package_id,
+                    &product_name,
+                    &series,
+                    &product.version,
+                    &name,
+                    &line,
+                    &version,
+                    &metas,
+                    &platform,
+                )?
+                .ok_or_else(|| anyhow!("未知组件 component:{name}"))?
+            } else {
+                reg.component(&name)?.clone()
+            };
+            reg.targets
+                .entry(component.id())
+                .or_insert_with(|| component.clone());
 
             // 方案里已经从 project / selected 移除了。
             let names = scheme_names(&project, &raw, Some(&name));

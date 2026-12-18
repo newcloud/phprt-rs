@@ -169,9 +169,9 @@ phprt list php@8.4
 
 加已有模块通常不用改文件。新第三方模块需要：
 
-- `recipes/components/nginx/<名字>.star`，声明 `modes`、`LINES`、`needs`、`target(ctx)`；
-- `recipes/catalog.toml` 的对应版本线；
-- `recipes/bundles/nginx/<系列>.toml` 的 `[component_presets]`（需要默认时再加
+- `packages/components/nginx/<名字>/`：`package.toml` 声明身份 / `[compat]`，`source.toml`
+  声明版本线与源码，`<名字>.star` 声明 `modes`、`needs`、`constraints`、`target(ctx)`；
+- `bundles/product/nginx/nginx-<系列>.toml` 的 `[component_presets]`（需要默认时再加
   `[default_components]`）。
 
 **跑什么命令**

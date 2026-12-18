@@ -92,7 +92,7 @@ def check_release(root: Path) -> list[str]:
             except ValueError:
                 errors.append(f"{source_rel}: 链接指向发行包外: {target}")
                 continue
-            if rel.startswith("recipes/"):
+            if rel.startswith(("recipes/", "packages/", "bundles/")):
                 continue
             if rel.startswith("docs/"):
                 docs_rel = rel[len("docs/") :]

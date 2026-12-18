@@ -23,6 +23,7 @@ pub struct DepFeatureDefault {
     pub feature: String,
     /// `-名字`：在底层默认上减掉这个 feature。
     pub negative: bool,
+    #[allow(dead_code)]
     pub source: BundleLayer,
     /// 声明这条默认的 Bundle 文件，用于错误信息指路。
     pub source_file: PathBuf,
@@ -321,6 +322,69 @@ pub fn resolve(
     platform: &PlatformContext,
     dep_sources: &BTreeMap<String, crate::recipe::DepSource>,
 ) -> Result<Bindings> {
+    resolve_inner(
+        catalog,
+        bundle,
+        metas,
+        product,
+        series,
+        selected_components,
+        pins,
+        platform,
+        dep_sources,
+        None,
+        None,
+    )
+}
+
+/// Package 路径的分阶段解析：指定选中的 Product Package，避免同名产品包
+/// 的内置组件元数据互相干扰。
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_scoped_for_package(
+    catalog: &Catalog,
+    bundle: &Bundle,
+    metas: &[RecipeMeta],
+    product: &str,
+    series: &str,
+    selected_components: &[String],
+    pins: &EffectivePins,
+    platform: &PlatformContext,
+    dep_sources: &BTreeMap<String, crate::recipe::DepSource>,
+    active_slots: &BTreeSet<String>,
+    product_package_id: &str,
+) -> Result<Bindings> {
+    resolve_inner(
+        catalog,
+        bundle,
+        metas,
+        product,
+        series,
+        selected_components,
+        pins,
+        platform,
+        dep_sources,
+        Some(active_slots),
+        Some(product_package_id),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_inner(
+    catalog: &Catalog,
+    bundle: &Bundle,
+    metas: &[RecipeMeta],
+    product: &str,
+    series: &str,
+    selected_components: &[String],
+    pins: &EffectivePins,
+    platform: &PlatformContext,
+    dep_sources: &BTreeMap<String, crate::recipe::DepSource>,
+    active: Option<&BTreeSet<String>>,
+    package_id: Option<&str>,
+) -> Result<Bindings> {
+    let selected: BTreeSet<&str> = selected_components.iter().map(String::as_str).collect();
+    let is_active =
+        |name: &str| active.is_none_or(|set| set.contains(name) || selected.contains(name));
     // 非 managed 的槽不进入选线：不读 bundle / state / CLI 的线，不产生约束。
     let managed = |slot: &str| {
         dep_sources
@@ -331,17 +395,28 @@ pub fn resolve(
     };
     // 1. 显式指定的线必须存在；provider 包不能直接当依赖槽选择。
     for (name, choice) in &pins.lines {
-        if !managed(name) {
+        if !is_active(name) || !managed(name) {
             continue;
         }
         reject_provider_slot(metas, name)?;
         let resolved = resolve_choice(catalog, metas, name, choice)
             .map_err(|err| anyhow::anyhow!("{name} 的显式版本线不合法：{err}"))?;
-        check_line_platform(metas, product, &resolved.package, &resolved.line, platform)?;
+        check_line_platform(
+            metas,
+            product,
+            series,
+            package_id,
+            &resolved.package,
+            &resolved.line,
+            platform,
+        )?;
     }
 
     for (name, line) in &bundle.component_lines {
-        let Some(meta) = component_meta(metas, name) else {
+        if !is_active(name) {
+            continue;
+        }
+        let Some(meta) = component_meta_of(metas, product, name, series, package_id) else {
             bail!("bundle 里的 {name} 不是组件");
         };
         if line.contains('@') {
@@ -373,12 +448,12 @@ pub fn resolve(
         }
     }
     for (name, value) in &bundle.dep_lines {
-        if !managed(name) {
+        if !is_active(name) || !managed(name) {
             continue;
         }
         reject_provider_slot(metas, name)?;
         if !slot_exists(metas, name) {
-            if component_meta(metas, name).is_some() {
+            if component_meta_of(metas, product, name, series, package_id).is_some() {
                 bail!("bundle [deps] 里的 {name} 是组件，默认线请写在顶层");
             }
             bail!("bundle [deps] 里的 {name} 不是依赖槽");
@@ -387,10 +462,18 @@ pub fn resolve(
             .map_err(|err| anyhow::anyhow!("bundle [deps] 里的 {name} 不合法：{err}"))?;
         let resolved = resolve_choice(catalog, metas, name, &choice)
             .map_err(|err| anyhow::anyhow!("bundle [deps] 里的 {name} 不合法：{err}"))?;
-        check_line_platform(metas, product, &resolved.package, &resolved.line, platform)?;
+        check_line_platform(
+            metas,
+            product,
+            series,
+            package_id,
+            &resolved.package,
+            &resolved.line,
+            platform,
+        )?;
     }
     for name in bundle.component_lines.keys() {
-        if bundle.dep_lines.contains_key(name) {
+        if is_active(name) && bundle.dep_lines.contains_key(name) {
             bail!("bundle 里的 {name} 同时写在了顶层和 [deps]");
         }
     }
@@ -431,23 +514,33 @@ pub fn resolve(
     // 2. 初始选择：pins > bundle > 唯一的线。
     //    槽集合 = catalog 段（排除产品段和只有源码的段）+ 所有 PROVIDES 声明的槽；
     //    provider 包只通过槽进入方案，不把包名当成槽。
-    let mut slot_names: BTreeSet<String> = catalog
-        .components
-        .keys()
-        .filter(|name| !product_names.contains(name.as_str()))
-        .filter(|name| !only_source_section(metas, name))
-        .cloned()
-        .collect();
-    for meta in metas.iter().filter(|meta| meta.kind == Kind::Dep) {
-        for slots in meta.provides.values() {
-            slot_names.extend(
-                slots
-                    .keys()
-                    .filter(|slot| !product_names.contains(slot.as_str()))
-                    .cloned(),
-            );
+    let slot_names: BTreeSet<String> = match active {
+        Some(active) => active
+            .iter()
+            .filter(|name| !product_names.contains(name.as_str()))
+            .cloned()
+            .collect(),
+        None => {
+            let mut names: BTreeSet<String> = catalog
+                .components
+                .keys()
+                .filter(|name| !product_names.contains(name.as_str()))
+                .filter(|name| !only_source_section(metas, name))
+                .cloned()
+                .collect();
+            for meta in metas.iter().filter(|meta| meta.kind == Kind::Dep) {
+                for slots in meta.provides.values() {
+                    names.extend(
+                        slots
+                            .keys()
+                            .filter(|slot| !product_names.contains(slot.as_str()))
+                            .cloned(),
+                    );
+                }
+            }
+            names
         }
-    }
+    };
     let mut choices: BTreeMap<String, Choice> = BTreeMap::new();
     // 只有一条线但平台不支持：留到第 4 步给准确的平台错误。
     let mut platform_skipped: BTreeMap<String, String> = BTreeMap::new();
@@ -500,7 +593,8 @@ pub fn resolve(
                 };
                 anyhow::anyhow!("{name} 的{source}线不合法：{err}")
             })?;
-            if let Some(meta) = slot_meta(metas, product, name, &resolved.package)
+            if let Some(meta) =
+                slot_meta(metas, product, series, package_id, name, &resolved.package)
                 && !meta.lines.is_empty()
                 && !crate::recipe::line_supported(meta, &resolved.line, platform)?
             {
@@ -528,7 +622,7 @@ pub fn resolve(
     let mut notes = Vec::new();
     {
         for (name, choice) in choices.clone() {
-            let Some(meta) = component_meta_of(metas, product, &name) else {
+            let Some(meta) = component_meta_of(metas, product, &name, series, package_id) else {
                 continue;
             };
             if meta.lines.is_empty() {
@@ -577,6 +671,7 @@ pub fn resolve(
             meta.kind == Kind::Product
                 && meta.name == product
                 && meta.series.as_deref() == Some(series)
+                && package_id.is_none_or(|id| meta.package_id == id)
         })
         .ok_or_else(|| anyhow::anyhow!("没有找到产品 {product}@{series} 的 recipe 元数据"))?;
     let bundled = product_meta.bundled.clone();
@@ -593,7 +688,7 @@ pub fn resolve(
             ));
         }
         for (dep, allowed) in &line_meta.deps {
-            if !managed(dep) {
+            if !is_active(dep) || !managed(dep) {
                 continue;
             }
             if !slot_exists(metas, dep) {
@@ -607,12 +702,13 @@ pub fn resolve(
     }
 
     for component_name in &considered {
-        let Some(meta) = component_meta_of(metas, product, component_name) else {
+        let Some(meta) = component_meta_of(metas, product, component_name, series, package_id)
+        else {
             bail!("未知组件 component:{component_name}");
         };
         // 内置组件（如 component:openssl）没有自己的版本线，
         // 用 PRODUCT_LINES 约束同名的依赖库。
-        if !meta.product_lines.is_empty() {
+        if !meta.product_lines.is_empty() && is_active(&meta.name) {
             let Some(allowed) = meta.product_lines.get(series) else {
                 bail!("component:{component_name} 没有声明产品 {series} 的兼容线");
             };
@@ -628,22 +724,29 @@ pub fn resolve(
                 .push(allowed.clone());
         }
         if !meta.product_dep_lines.is_empty() {
-            let Some(deps) = meta.product_dep_lines.get(series) else {
-                bail!("component:{component_name} 没有声明产品 {series} 的依赖兼容线");
+            let deps = if meta.builtin {
+                // Package 内置组件的 deps 按产品系列声明；某系列未写表示无额外约束。
+                meta.product_dep_lines.get(series)
+            } else {
+                Some(meta.product_dep_lines.get(series).ok_or_else(|| {
+                    anyhow::anyhow!("component:{component_name} 没有声明产品 {series} 的依赖兼容线")
+                })?)
             };
-            for (dep, allowed) in deps {
-                if !managed(dep) {
-                    continue;
+            if let Some(deps) = deps {
+                for (dep, allowed) in deps {
+                    if !is_active(dep) || !managed(dep) {
+                        continue;
+                    }
+                    if !slot_exists(metas, dep) {
+                        bail!(
+                            "component:{component_name} 的依赖线约束引用了没有 recipe 的依赖槽 {dep}"
+                        );
+                    }
+                    constraints
+                        .entry(dep.clone())
+                        .or_default()
+                        .push(allowed.clone());
                 }
-                if !slot_exists(metas, dep) {
-                    bail!(
-                        "component:{component_name} 的 PRODUCT_DEP_LINES 引用了没有 recipe 的依赖槽 {dep}"
-                    );
-                }
-                constraints
-                    .entry(dep.clone())
-                    .or_default()
-                    .push(allowed.clone());
             }
         }
         if meta.lines.is_empty() {
@@ -673,7 +776,7 @@ pub fn resolve(
             );
         };
         for (dep, allowed) in &line_meta.deps {
-            if !managed(dep) {
+            if !is_active(dep) || !managed(dep) {
                 continue;
             }
             if !slot_exists(metas, dep) {
@@ -694,7 +797,7 @@ pub fn resolve(
     for (dep, consumer_sets) in constraints {
         let mut allowed: BTreeSet<String> = slot_lines(catalog, metas, &dep);
         let mut platform_blocked: Option<String> = None;
-        if let Some(meta) = component_meta(metas, &dep)
+        if let Some(meta) = component_meta_of(metas, product, &dep, series, package_id)
             && !meta.lines.is_empty()
         {
             let all = allowed.clone();
@@ -777,6 +880,24 @@ pub fn resolve(
                     bail!("请用 --dep {dep}=<线> 指定版本（可用：{}）", list(&allowed));
                 }
             }
+        }
+    }
+
+    // 分阶段模式下，所有有需求的 managed 槽都必须已经有明确绑定；没有
+    // bundle / pin 默认值且有多条候选线时在这里要求显式指定。
+    if let Some(active) = active {
+        for name in active {
+            if !managed(name) || choices.contains_key(name) {
+                continue;
+            }
+            let allowed = slot_lines(catalog, metas, name);
+            if allowed.is_empty() {
+                bail!("「{name}」没有可用的版本线（catalog 和 PROVIDES 里都没有）");
+            }
+            bail!(
+                "请用 --dep {name}=<线> 指定版本（可用：{}）",
+                list(&allowed)
+            );
         }
     }
 
@@ -932,26 +1053,45 @@ pub fn artifact_json(line: &str, artifact: &Artifact) -> serde_json::Value {
 }
 
 /// 某产品下的组件元数据；同名依赖库不参与匹配。
+///
+/// Package 路径按选中的 Product Package 优先取内置组件，再取外部组件；
+/// 这样多个同名产品包登记同一逻辑组件时不会互相干扰。
 fn component_meta_of<'a>(
     metas: &'a [RecipeMeta],
     product: &str,
     name: &str,
+    series: &str,
+    package_id: Option<&str>,
 ) -> Option<&'a RecipeMeta> {
-    metas.iter().find(|meta| {
+    let matches = |meta: &RecipeMeta| {
         meta.kind == Kind::Component
             && meta.name == name
             && meta.product.as_deref() == Some(product)
-    })
-}
-
-fn component_meta<'a>(metas: &'a [RecipeMeta], name: &str) -> Option<&'a RecipeMeta> {
+    };
+    if let Some(id) = package_id
+        && let Some(meta) = metas
+            .iter()
+            .find(|meta| matches(meta) && meta.builtin && meta.package_id == id)
+    {
+        return Some(meta);
+    }
     metas
         .iter()
-        .find(|meta| meta.kind == Kind::Dep && meta.name == name)
+        .find(|meta| {
+            matches(meta)
+                && !meta.builtin
+                && (meta.lines.is_empty()
+                    || meta
+                        .lines
+                        .values()
+                        .any(|line| line.product.iter().any(|item| item == series)))
+        })
         .or_else(|| {
-            metas
-                .iter()
-                .find(|meta| meta.kind == Kind::Component && meta.name == name)
+            if package_id.is_none() {
+                metas.iter().find(|meta| matches(meta))
+            } else {
+                None
+            }
         })
 }
 
@@ -959,20 +1099,24 @@ fn component_meta<'a>(metas: &'a [RecipeMeta], name: &str) -> Option<&'a RecipeM
 fn slot_meta<'a>(
     metas: &'a [RecipeMeta],
     product: &str,
+    series: &str,
+    package_id: Option<&str>,
     slot: &str,
     package: &str,
 ) -> Option<&'a RecipeMeta> {
     metas
         .iter()
         .find(|meta| meta.kind == Kind::Dep && meta.name == package)
-        .or_else(|| component_meta_of(metas, product, slot))
-        .or_else(|| component_meta_of(metas, product, package))
+        .or_else(|| component_meta_of(metas, product, slot, series, package_id))
+        .or_else(|| component_meta_of(metas, product, package, series, package_id))
 }
 
 /// 显式选择的版本线必须支持当前平台。
 fn check_line_platform(
     metas: &[RecipeMeta],
     product: &str,
+    series: &str,
+    package_id: Option<&str>,
     package: &str,
     line: &str,
     platform: &PlatformContext,
@@ -980,7 +1124,7 @@ fn check_line_platform(
     let Some(meta) = metas
         .iter()
         .find(|meta| meta.kind == Kind::Dep && meta.name == package)
-        .or_else(|| component_meta_of(metas, product, package))
+        .or_else(|| component_meta_of(metas, product, package, series, package_id))
     else {
         return Ok(());
     };
@@ -1664,9 +1808,17 @@ mod tests {
             .unwrap();
         meta.lines.get_mut("6.0").unwrap().platform = Some("cfg(target_os = \"macos\")".to_owned());
 
-        let err = check_line_platform(&metas, "php", "swoole", "6.0", &PlatformContext::default())
-            .unwrap_err()
-            .to_string();
+        let err = check_line_platform(
+            &metas,
+            "php",
+            "8.5",
+            None,
+            "swoole",
+            "6.0",
+            &PlatformContext::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.starts_with("component:swoole 不支持当前平台"), "{err}");
         assert!(
             err.contains("声明：LINES.6.0.platform = `cfg(target_os = \"macos\")`"),

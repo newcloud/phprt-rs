@@ -1,0 +1,11 @@
+# zlib-ng 2.3 的源码；compat 构建由 recipe 的 --zlib-compat 决定。
+[versions."2.3"]
+artifacts = [
+  { version = "2.3.3", url = "https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz", sha256 = "f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1" },
+]
+
+[upstream]
+url = "https://github.com/zlib-ng/zlib-ng.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9][0-9.]*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/zlib-ng/zlib-ng/archive/refs/tags/{link}.tar.gz"

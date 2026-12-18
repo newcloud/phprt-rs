@@ -442,6 +442,19 @@ impl ProjectState {
     }
 
     pub fn validate(&self, reg: &Registry) -> Result<()> {
+        self.validate_inner(reg, false)
+    }
+
+    /// 新 Package 路径的 state 校验。
+    ///
+    /// 新路径只加载当前闭包真正用到的依赖槽；state 里可能保留上次方案用过、
+    /// 本次已不再需要的依赖记录（例如 remove 组件后尚未覆盖 state）。这些
+    /// 历史记录不阻断加载，等最终闭包确定后再由 prune/同步处理。
+    pub fn validate_scoped(&self, reg: &Registry) -> Result<()> {
+        self.validate_inner(reg, true)
+    }
+
+    fn validate_inner(&self, reg: &Registry, scoped: bool) -> Result<()> {
         for (name, state) in &self.components {
             let component = reg
                 .component(name)
@@ -474,9 +487,12 @@ impl ProjectState {
                 if feats.is_empty() {
                     continue;
                 }
-                let dep = reg.get(&format!("dep:{dep_name}")).ok_or_else(|| {
-                    anyhow::anyhow!("state.json 里 component:{name} 的 dep:{dep_name} 不存在")
-                })?;
+                let Some(dep) = reg.get(&format!("dep:{dep_name}")) else {
+                    if scoped {
+                        continue;
+                    }
+                    bail!("state.json 里 component:{name} 的 dep:{dep_name} 不存在");
+                };
                 for f in feats {
                     if f == "..." || f == "[]" {
                         continue;
@@ -518,14 +534,19 @@ impl ProjectState {
             crate::sections::validate_section(reg, section, selection, "state.json")?;
         }
         for (name, dep) in &self.deps {
-            let Some(target) = reg.get(&format!("dep:{name}")) else {
+            let target = reg.get(&format!("dep:{name}"));
+            if target.is_none() {
                 // bundled / system 来源的依赖不进构建图，只保留显式意图；
                 // 没有解析结果时不必要求 recipe 已加载。
                 if dep.line.is_empty() && dep.version.is_empty() {
                     continue;
                 }
-                bail!("state.json 里的 dep:{name} 不存在");
-            };
+                // 新 Package 路径只加载当前闭包：历史 state 里暂未用到的依赖
+                // 仍校验字段格式，但不要求它的 recipe 已经加载。
+                if !scoped {
+                    bail!("state.json 里的 dep:{name} 不存在");
+                }
+            }
             for variant in &dep.variants {
                 if !matches!(variant.as_str(), "shared" | "static") {
                     bail!(
@@ -552,6 +573,9 @@ impl ProjectState {
                 if f == "..." || f == "[]" {
                     continue;
                 }
+                let Some(target) = target else {
+                    continue;
+                };
                 let feature = f.strip_prefix('-').unwrap_or(f);
                 if !target.features.contains_key(feature) {
                     bail!("state.json 里 dep:{name} 没有 feature {feature}");
@@ -1112,6 +1136,8 @@ mod tests {
             catalog: String::new(),
             platform: String::new(),
             recipe: String::new(),
+            definition: None,
+            slot_line: String::new(),
         }
     }
 

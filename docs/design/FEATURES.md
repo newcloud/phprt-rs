@@ -225,7 +225,7 @@ key 是选项名，value 是参数值列表；每个值单独写一项，支持 
 
 nginx 的 `xcrypt` 是实际例子：基础值是 OpenSSL / PCRE2 / zlib 的三个 `-L`，
 feature 只追加 libxcrypt 一个值；libxcrypt 的 static 变体由
-`recipes/bundles/nginx/defaults.toml` 的 `[dep_variants]` 指定：
+`bundles/product/nginx/nginx-1.29.toml`（1.30 / 1.31 同名文件各自声明）的 `[dep_variants]` 指定：
 
 ```python
 features = {

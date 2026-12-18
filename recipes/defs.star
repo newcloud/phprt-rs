@@ -69,13 +69,14 @@ def feature(
     }
 
 
-def need(name, sources, configure):
+def need(name, sources = [], configure = {}):
     """消费边：这个依赖槽能接受哪些来源，以及每种来源追加的 configure 参数。
 
     sources 只能是 managed / bundled / system，必须显式写；只想要 managed 的
     依赖继续用裸字符串（`needs = ["openssl"]`），那是旧的 managed-only 简写。
 
-    configure 按来源给出追加到消费方 configure 的参数；每个来源都必须有一条。
+    configure 按来源给出追加到消费方 configure 的参数；省略时等价于每个来源
+    都是空数组，显式写出时必须覆盖全部 sources（允许空数组）。
     非 managed 的参数不能包含 {dep:名字}（没有前缀可展开）。
 
         need("icu",
@@ -88,7 +89,7 @@ def need(name, sources, configure):
     """
     if len(sources) == 0:
         fail("need(...) 必须显式声明 sources；只有 managed 的依赖请用裸字符串")
-    return {"name": name, "sources": sources, "configure": configure}
+    return {"slot": name, "sources": sources, "configure": configure}
 
 
 def autoconf(script = "./configure", configure = [], make = ["make", "make install"], shared = None, static = None):

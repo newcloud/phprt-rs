@@ -745,6 +745,24 @@ pub fn inputs_digest_with_linker(
         for arg in &product.extra_configure {
             text.push_str(&format!("configure={arg}\n"));
         }
+        // 迁移包的 Feature 选择与行为不再回写声明字段；把 ResolvedTarget 的
+        // 最终 Feature 集合显式计入输入指纹，切 Feature 必须触发增量重编。
+        if product.definition.is_some() {
+            for feature in &product.selected_features {
+                text.push_str(&format!("feature={feature}\n"));
+            }
+            for need in crate::behavior::effective_needs(product, Some(sel), None) {
+                text.push_str(&format!("need={}\n", need.slot()));
+            }
+            for artifact in crate::behavior::product_artifacts(product) {
+                text.push_str(&format!("artifact={artifact}\n"));
+            }
+            for (key, values) in crate::behavior::product_configure_options(product) {
+                for value in values {
+                    text.push_str(&format!("option={key}={value}\n"));
+                }
+            }
+        }
     }
     if let Some(crate::linker::Resolved::Named { name, flows, .. }) = linker {
         text.push_str(&format!("linker={name}\n"));
@@ -1282,6 +1300,31 @@ mod tests {
                 crate::config::GoCache::Local
             )
         );
+    }
+
+    #[test]
+    fn inputs_digest_records_resolved_product_features_for_packages() {
+        let mut product = node("product", "nginx", "1.29.8", "aaa");
+        product.definition = Some(Box::new(crate::recipe::BuildDefinition::default()));
+        product
+            .features
+            .insert("xcrypt".into(), crate::recipe::Feature::default());
+        let empty = inputs_digest(
+            &[&product],
+            &Selection::default(),
+            "host",
+            crate::config::GoRuntime::Auto,
+            crate::config::GoCache::Local,
+        );
+        product.selected_features = vec!["xcrypt".into()];
+        let selected = inputs_digest(
+            &[&product],
+            &Selection::default(),
+            "host",
+            crate::config::GoRuntime::Auto,
+            crate::config::GoCache::Local,
+        );
+        assert_ne!(empty, selected);
     }
 
     #[test]

@@ -1,0 +1,12 @@
+# lua-nginx-module 版本线。resty.core 在运行期用相等判断校验 ngx_lua 版本：
+# lua-resty-core 0.1.32 只接受 lua-nginx-module 0.10.29，两条线一起升。
+[versions."0.10"]
+artifacts = [
+  { version = "0.10.29", url = "https://github.com/openresty/lua-nginx-module/archive/refs/tags/v0.10.29.tar.gz", sha256 = "ca2c2122b909529bf9d1a89e9a5763835a2bd2629def8cb279c550f638f0a78f" },
+]
+
+[upstream]
+url = "https://github.com/openresty/lua-nginx-module.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>v[0-9][0-9.]*)\\n"
+version = "^v(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/openresty/lua-nginx-module/archive/refs/tags/{link}.tar.gz"

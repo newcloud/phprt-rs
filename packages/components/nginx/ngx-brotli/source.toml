@@ -1,0 +1,11 @@
+# 上游只有 v1.0.0rc 这个 tag；master 没有可用的稳定 tag，这里固定 rc 的归档。
+[versions."1.0"]
+artifacts = [
+  { version = "1.0.0rc", url = "https://github.com/google/ngx_brotli/archive/refs/tags/v1.0.0rc.tar.gz", sha256 = "c85cdcfd76703c95aa4204ee4c2e619aa5b075cac18f428202f65552104add3b" },
+]
+
+[upstream]
+url = "https://github.com/google/ngx_brotli.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>v[0-9][0-9.]*)\\n"
+version = "^v(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/google/ngx_brotli/archive/refs/tags/{link}.tar.gz"

@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "pcre2"
+id = "pcre2"
+
+recipe = "pcre2.star"

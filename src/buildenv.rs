@@ -915,6 +915,12 @@ fn mount_specs(cli: &Cli, recipes: &Path, root: &Path) -> Vec<MountSpec> {
             readonly,
         });
     };
+    // Package 路径的资源与 recipes 并列（仓库根下 packages/ 与 bundles/）；
+    // 容器里的 phprt 通过 --recipes 定位同级目录，必须一起只读挂载。
+    if let Some(parent) = recipes.parent() {
+        push(parent.join("packages"), true);
+        push(parent.join("bundles"), true);
+    }
     push(layout::downloads_dir(root), false);
     push(layout::internal_dir(root), false);
     push(resolve_dir(root, layout::build_dir_name()), false);
@@ -942,6 +948,32 @@ fn resolve_target(target: &str, recipes: &Path) -> Result<(String, String)> {
     let (product, requested) = target
         .split_once('@')
         .ok_or_else(|| anyhow!("需要 产品@系列，例如 php@8.5"))?;
+    if let Some(resources) = crate::package::Resources::discover(recipes)? {
+        let (packages, sources) = resources.load()?;
+        if packages.has_product(product) {
+            let catalog = sources.to_catalog();
+            let platform = crate::platform::PlatformContext::current()?;
+            let declarations = crate::recipe::DeclarationCache::default();
+            let metas = crate::recipe::load_package_metas(
+                &resources.packages_root,
+                &packages,
+                &catalog,
+                &declarations,
+                &platform,
+            )?;
+            let series = catalog
+                .find_product_series(product, requested)
+                .ok()
+                .or_else(|| {
+                    crate::recipe::product_series(&metas, &catalog, product, requested).ok()
+                });
+            if let Some(series) = series
+                && crate::bundle::has_default_product_bundle(&resources.root, product, &series)?
+            {
+                return Ok((product.to_string(), series));
+            }
+        }
+    }
     let catalog = Catalog::load(&recipes.join("catalog.toml"))
         .with_context(|| format!("加载 {}", recipes.join("catalog.toml").display()))?;
     let metas = crate::recipe::load_meta(recipes, &catalog)?;
@@ -1229,5 +1261,60 @@ mod tests {
         assert!(text.contains("--image sha256:aa"));
         assert_eq!(signature_key(&project), "oci:sha256:aa");
         assert_eq!(signature_key(&ProjectState::default()), "host");
+    }
+
+    #[test]
+    fn resolve_target_uses_package_index_for_migrated_product() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (product, series) = resolve_target("nginx@1.29", &repo.join("recipes")).unwrap();
+        assert_eq!(product, "nginx");
+        assert_eq!(series, "1.29");
+        let (_, series) = resolve_target("nginx@1.29.8", &repo.join("recipes")).unwrap();
+        assert_eq!(series, "1.29");
+        let (product, series) = resolve_target("php@8.5", &repo.join("recipes")).unwrap();
+        assert_eq!(product, "php");
+        assert_eq!(series, "8.5");
+    }
+
+    #[test]
+    fn mount_specs_mounts_packages_and_bundles_next_to_recipes() {
+        use clap::Parser;
+
+        let dir = std::env::temp_dir().join(format!(
+            "phprt-mounts-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = dir.join("project");
+        let resources = dir.join("resources");
+        for path in [
+            root.clone(),
+            resources.join("recipes"),
+            resources.join("packages"),
+            resources.join("bundles"),
+        ] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let cli = Cli::try_parse_from([
+            "phprt",
+            "--root",
+            root.to_str().unwrap(),
+            "--recipes",
+            resources.join("recipes").to_str().unwrap(),
+            "plan",
+            "php@8.5",
+        ])
+        .unwrap();
+        let mounts = mount_specs(&cli, &resources.join("recipes"), &root);
+        let destinations: BTreeSet<PathBuf> = mounts
+            .iter()
+            .map(|mount| mount.destination.clone())
+            .collect();
+        assert!(destinations.contains(&resources.join("packages")));
+        assert!(destinations.contains(&resources.join("bundles")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

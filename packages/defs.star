@@ -43,7 +43,8 @@ def feature(
 
     product 的 feature：由 bundle 默认值或 --feature 打开，未选中且可用时应用 disable；
     选中后 artifacts 并入产品产物，verify 在安装后逐条执行（{tree} 替换成安装树），
-    desc 显示在 list。artifacts / verify / desc 只用于产品 feature。
+    desc 显示在 list。artifacts / verify 只用于产品 feature；desc 可用于
+    Product / Component / Dep feature。
 
     requires 声明可用条件：
 
@@ -69,13 +70,14 @@ def feature(
     }
 
 
-def need(name, sources, configure):
+def need(name, sources = [], configure = {}):
     """消费边：这个依赖槽能接受哪些来源，以及每种来源追加的 configure 参数。
 
     sources 只能是 managed / bundled / system，必须显式写；只想要 managed 的
     依赖继续用裸字符串（`needs = ["openssl"]`），那是旧的 managed-only 简写。
 
-    configure 按来源给出追加到消费方 configure 的参数；每个来源都必须有一条。
+    configure 按来源给出追加到消费方 configure 的参数；省略时等价于每个来源
+    都是空数组，显式写出时必须覆盖全部 sources（允许空数组）。
     非 managed 的参数不能包含 {dep:名字}（没有前缀可展开）。
 
         need("icu",
@@ -88,7 +90,7 @@ def need(name, sources, configure):
     """
     if len(sources) == 0:
         fail("need(...) 必须显式声明 sources；只有 managed 的依赖请用裸字符串")
-    return {"name": name, "sources": sources, "configure": configure}
+    return {"slot": name, "sources": sources, "configure": configure}
 
 
 def autoconf(script = "./configure", configure = [], make = ["make", "make install"], shared = None, static = None):
@@ -148,10 +150,6 @@ def script(configure = [], make = [], shared = None, static = None):
 
 
 def dep(
-        name,
-        version = "",
-        url = "",
-        sha256 = "",
         needs = [],
         tools = [],
         features = {},
@@ -160,30 +158,18 @@ def dep(
         artifacts = [],
         rebuild = "incremental",
         desc = ""):
-    """一个需要独立编译并安装到 deps/<name>-<version>/ 的 C 库。
+    """声明一个依赖包的构建能力、需求和行为模板。
 
-    版本、下载地址由 catalog 和 ctx 注入；recipe 只写构建参数。
-    tools 是构建期工具要求：宿主满足就用宿主，否则从 catalog 构建。
+    Package 身份、版本线和源码记录由 package.toml / source.toml / ctx["self"]
+    提供，Recipe 不返回 name / version / url / sha256。
+
+    tools 是构建期工具要求；dep() 自动补齐 make / ar / ranlib / sh 基线。
     build 用 autoconf(...) / cmake(...) / script(...) 声明构建方式。
-
-    rebuild 控制重建时源码工作区的处理：
-      "incremental"（默认）复用现有源码目录和构建目录；
-      "fresh" 先删除旧源码目录，再从下载缓存重新解压。
-    只影响工作区，不进 build_id；只有本次确实要构建这个依赖时才生效。
-
-    每个 dep 固定带一段和产品无关的构建基线：make、ar、ranlib、sh。依赖的编译
-    不继承产品 profile 的 tools，这样同一个依赖在不同产品下算出的 build_id 相同，
-    可以跨产品复用 opt 条目。只有这个依赖真的需要、而基线里没有的工具（perl、
-    cmake、nasm……）才写进 tools。
+    rebuild = "fresh" 时重建会删除旧源码目录后重新解压。
     """
     if not (rebuild == "incremental" or rebuild == "fresh"):
         fail('dep(...) 的 rebuild 只能是 "incremental" 或 "fresh"')
     return {
-        "kind": "dep",
-        "name": name,
-        "version": version,
-        "url": url,
-        "sha256": sha256,
         "needs": needs,
         "tools": [tool("make", min = "4.0"), "ar", "ranlib", "sh"] + tools,
         "features": features,
@@ -196,10 +182,6 @@ def dep(
 
 
 def tool_target(
-        name,
-        version = "",
-        url = "",
-        sha256 = "",
         tools = [],
         build = None,
         artifacts = [],
@@ -207,28 +189,13 @@ def tool_target(
         feature_checks = {},
         prebuilt = False,
         env = {}):
-    """一个构建期工具。
+    """声明一个构建期工具的构建能力和行为模板。
 
-    catalog 里有同名条目：按条目里的版本下载构建，装到 build/tools/<name>-<version>/。
-    catalog 里没有条目：只由系统提供，不下载不构建，只读 feature_checks。
-
-    prebuilt = True：catalog 里是预编译包，解压后直接作为安装前缀，不跑构建命令。
-
-    没有源码包的工具（例如用 `go install` 装的 xcaddy）：不给 url，版本写在
-    tool_target 的 version 里；build = script(...) 里写安装命令，执行目录是安装前缀。
-
-    env 是这个工具自己的构建环境（如 go 的 GOMODCACHE / GOROOT），只在构建该工具
-    时使用；支持 `{build_root}`、`{tool:NAME}` 占位符。
-
-    工具不能声明库依赖 needs，只能声明 tools（工具依赖工具）。编译器
-    （gcc / g++ / gxx / cc / c++）不能做成 Tool，它们只属于产品的 toolchain(...)。
+    工具身份、版本线和源码由 Package/Source Index 决定；没有 source.toml 的
+    工具只由系统提供，通过 feature_checks 声明具名检查。prebuilt = True 表示
+    来源是预编译包，只解压到安装前缀。
     """
     return {
-        "kind": "tool",
-        "name": name,
-        "version": version,
-        "url": url,
-        "sha256": sha256,
         "tools": tools,
         "build": build,
         "artifacts": artifacts,
@@ -509,14 +476,7 @@ def product_profile(
 
 
 def component(
-        name,
-        product,
-        modes,
-        default_mode = "",
-        source = "external",
-        version = "",
-        url = "",
-        sha256 = "",
+        modes = [],
         needs = [],
         tools = [],
         dep_configure = {},
@@ -532,51 +492,17 @@ def component(
         artifacts = [],
         constraints = [],
         desc = ""):
-    """一个依附于产品的组件（PHP 扩展、nginx 模块、CPython C 扩展）。
+    """声明一个依附于宿主产品的组件的能力、需求和行为模板。
 
-    product 是所属产品，必填；是否内置由产品 recipe 的 bundled 列表决定。
-    source = "bundled"：源码在产品源码树里，source_path 是相对路径（如 ext/openssl）。
-    source = "external"：组件自己的 url / version，单独下载。
+    组件角色（Builtin / External）、归属产品、源码记录和版本线由 Package
+    Index 与 ctx 提供；Recipe 不返回 name / product / source / version / url。
 
-    modes 是契约：只允许这里列出的挂载方式，具体含义由产品 profile 定义。
-    default_mode 可选；不写时按产品 profile 的 defaults 推导，写了必须在该组件的
-    modes 里。只有 modes 和产品默认值不一致时才需要写。
-
-    tools 是构建期工具要求（如 autoconf）：宿主满足就用宿主，否则从 catalog
-    构建到 build/tools/；不参与链接。
-
-    dep_configure 按依赖名声明「这个依赖可以集成」：出现即表示允许
-    dep:NAME 选择它；值是选中时额外加给组件的 configure 参数（可以为空）。
-    它的 key 必须是 needs 里的依赖。
-
-    features 是组件自己的开关：名字 -> feature(configure=[])。
-    ignored 是「看过但决定不暴露」的上游选项：选项 -> 理由。
-    两项都由 phprt audit 对照上游选项清单检查，避免漏掉或静默忽略。
-
-    prepare 是在 standalone 构建之前于源码目录执行的 shell 命令，用来给上游源码
-    打兼容补丁；写进 signature，命令变化会触发重编。
-
-    env 是这个组件的环境变量；fold 时合并进产品节点。
-
-    constraints 是组件对父产品的链接约束，元素由 conflicts() 构造：
-
-    conflicts 声明「when 成立时，fact 描述的组合不允许出现」。when 是规则何时
-    生效（目前只支持 {"mode": "<mode>"}，必须是 modes 之一）；fact 是不允许成立
-    的事实（unit 目前只支持 "parent"，dep 是产品依赖槽名，variant 是 shared 或
-    static）；reason 可选，只解释原因。命中时直接报错，不改写请求、不换变体。
-    用于产出 .so、需要从主程序解析符号的组件（如 nginx dynamic 模块用的 pcre2）；
-    编进产品本体的 mode 不需要这条约束。
+    modes 是组件可挂载方式的能力声明（非空），默认方式由产品 profile.defaults
+    与 Bundle 决定；Recipe 不声明 default_mode。
+    needs / dep_configure / prepare / env / constraints 与旧版语义一致。
     """
     return {
-        "kind": "component",
-        "name": name,
-        "product": product,
-        "source": source,
-        "version": version,
-        "url": url,
-        "sha256": sha256,
         "modes": modes,
-        "default_mode": default_mode,
         "needs": needs,
         "tools": tools,
         "dep_configure": dep_configure,
@@ -611,11 +537,6 @@ def conflicts(id, fact, when, reason = ""):
 
 
 def product(
-        name,
-        series,
-        version = "",
-        url = "",
-        sha256 = "",
         needs = [],
         deps = {},
         bundled = [],
@@ -628,29 +549,13 @@ def product(
         domain = None,
         toolchain = None,
         desc = ""):
-    """一个产品（PHP、nginx、CPython）。
+    """声明一个产品包的构建能力、需求和行为模板。
 
-    series 是 8.5 这样的系列，补丁和下载地址由 catalog 注入。
-    bundled / bundled_disable 是产品版本事实：源码包里自带哪些组件、
-    没选中某个组件时用哪个 configure 参数关闭它。
-    build 用 autoconf(...) / cmake(...) / script(...) 声明构建方式。
-    features 是产品自己的可选开关（needs / configure / configure_options）；默认启用
-    集合写在 bundles/<产品>/<系列>.toml 的 features。
-    configure_options 是产品的可组合选项：选项名 -> 参数值列表，同一选项只生成一条
-    参数；产品的 feature 可以向同一选项追加值。
-    profile 描述组件怎么挂到产品上、装完怎么整理和验证。
-    默认启用集合不在这里，写在 bundles/<产品>/<系列>.toml 的 default_components。
-    toolchain 声明产品的 gcc / gxx 版本档位和每档的兼容参数；不写就不检查。
-    domain 是产品专属声明，按能力分段（sapi / thread_safety）；通用层不认识内部，
-    只按段名出同名的命令行参数。段里写什么由产品模块解释。
+    产品身份、系列和源码记录由 Package/Source Index 与 ctx 提供；Recipe 不返回
+    name / series / version / url / sha256。默认 Feature 与默认组件由 Bundle 决定，
+    Recipe 只声明能力。
     """
     return {
-        "kind": "product",
-        "name": name,
-        "series": series,
-        "version": version,
-        "url": url,
-        "sha256": sha256,
         "needs": needs,
         "deps": deps,
         "bundled": bundled,
@@ -664,4 +569,3 @@ def product(
         "toolchain": toolchain,
         "desc": desc,
     }
-
