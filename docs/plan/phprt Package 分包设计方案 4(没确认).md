@@ -1677,9 +1677,13 @@ Platform Bundle、Product Bundle 和用户显式配置叠加时，优先级为�
 - Bundle 是默认配置和入口，不需要穷举或覆盖 Package 的所有组合；用户显式覆盖的配置仍由 Package/Recipe 能力检查。
 - 新增、删除或重命名 Bundle 不改变 Package 身份和构建规则；一个 Package 可以被多个 Bundle 作为默认入口，一个 Bundle 只关联一个产品 Package 的 `id`。
 
-## 12. 第一阶段：Nginx
+## 12. 第一阶段：Nginx 与开发批次
 
-第一阶段以 Nginx 为主，完成完整 Package 分包链路。
+第一阶段以 Nginx 完整迁移为最终目标：Nginx 1.29、1.30、1.31 及其完整依赖闭包全部通过 `packages/` 中的 Package 和 `bundles/` 中的 Bundle 完成加载、规划、构建、安装和组件增删。PHP、GreatSQL 不纳入第一阶段。
+
+开发批次按现有代码的模块边界和数据流划分，不按方案章节机械切割。
+
+### 12.1 第一阶段包组织范围
 
 建议组织：
 
@@ -1709,13 +1713,24 @@ packages/
 ├── dep/
 │   ├── openssl/
 │   ├── pcre2/
+│   ├── zlib/
+│   ├── zlib-ng-compat/
+│   ├── libxcrypt/
+│   ├── luajit/
 │   ├── brotli/
-│   └── luajit/
+│   ├── lua-resty-core/
+│   └── lua-resty-lrucache/
 │
-└── ...
+└── tools/
+    ├── perl/
+    └── patchelf/
+
+bundles/
+├── platform/...
+└── product/nginx/...
 ```
 
-Nginx 产品包先统一管理：
+Nginx 产品包统一管理：
 
 - 1.29
 - 1.30
@@ -1727,19 +1742,260 @@ Nginx 自带模块继续留在产品 Recipe，不全部拆成独立 Package。�
 
 LuaJIT 等基础库独立成为 Dep Package。
 
-Lua 模块、lua-resty-core、lua-resty-lrucache 等资源需要根据其实际独立源码和构建角色分别确定 Package 类型，不能仅仅因为它们共同参与 Lua 功能就混为一个包。
+Lua 模块、lua-resty-core、lua-resty-lrucache 等资源按其实际独立源码和构建角色分别成为 Package，不因为共同参与 Lua 功能就混为一个包。
 
-第一阶段重点验证：
-
-- 一个产品 Package 管理多个版本系列。
-- 多个版本系列使用同一个 Source。
-- 第三方模块独立成为 Package。
-- `product` 字段能表达组件与宿主逻辑产品的关系。
-- 组件的构建集成方式仍由 Recipe 决定。
-- 多个组件共用同一依赖 Package。
-- Bundle 能够通过逻辑身份组合资源。
+Nginx 闭包中实际引用到的 Tool Package（如 perl、patchelf）同步迁入 Package；`make`、`ar`、`ranlib`、`sh` 等宿主命令需求继续以工具需求存放。
 
 不为了验证分包体系而同时引入大量新的 Nginx 功能。
+
+### 12.2 开发批次划分
+
+#### 批次 1：Package / Source / Bundle 索引与 Nginx 包接入
+
+**目标**
+
+让现有程序能够从 `packages/` 的 `package.toml`、`source.toml` 和 `bundles/` 识别并运行 Nginx 完整包集合，同时保持现有构建引擎和旧 `recipes/` 产品可用。
+
+**工作范围**
+
+- 实现 `package.toml`、`source.toml` 的解析、严格校验和扫描，建立 Package Index 与 Source Index；覆盖方案 4 已确认的 Package 身份、入口路径、`[components]`、`[provides]`、`[compat]` 和 Source 版本线/产物结构。实现时只补 Nginx 闭包所需的最小字段，不扩展方案外的语义。
+- 实现新 Bundle 声明解析与默认选择：扫描 `bundles/platform/` 和 `bundles/product/`，按声明内容匹配 `product`、`series`、`package`、`name`、`default`，构造合并后的有效配置；`package` 引用 Product Package 的 `id`。复用现有 `Bundle`/`BundleLayers` 的消费方式，不再以旧三层目录格式作为新包路径。
+- 将 Nginx 完整闭包迁入 `packages/` 新布局：Nginx Product Package（1.29/1.30/1.31 共用主 Recipe，读取已确定的 `product_series`）、`lua-nginx-module` 和 `ngx-brotli` 两个 External Component Package、`openssl`/`pcre2`/`zlib`/`zlib-ng-compat`/`libxcrypt`/`luajit`/`brotli`/`lua-resty-core`/`lua-resty-lrucache` 等 Dep Package，以及 Nginx 实际使用的 `perl`、`patchelf` 等 Tool Package。版本线、下载地址、SHA256 和上游段从旧 `catalog.toml` 说明迁入各自 `source.toml`，兼容/依赖线/提供关系从 Recipe 顶层常量迁入各自 `package.toml`。
+- 调整目标加载路由：Product Package 在 Package Index 中存在的产品（当前即 Nginx）走新 Package/Source/Bundle 路径；未迁移产品继续走旧 `recipes/` 路径。新路径直接复用现有 `Recipe` 加载、`Target`、`bind::resolve`、`plan::resolve`、`render`、`flow`、`build` 流程，不新建第二套 Resolver 或 Builder。
+- Nginx 主 Recipe 从三个系列文件合并为一个产品入口，按声明上下文中的 `product_series` 区分 1.29/1.30/1.31。本批 Recipe 内部仍使用现有 `Target` 构造函数和字段形状作为过渡，但入口、角色、包身份、源码版本/产物、版本线约束和提供关系的事实来源已经切换到 Package/Source Index；`Target` 中所需的身份/来源字段由 Rust 按索引校验或填充，旧 `LINES`/`PROVIDES`/`CATALOG` 顶层常量不再作为新包事实来源。批次 2 再把身份/来源字段从 Recipe 返回结构中移除。
+
+**修改或接入的现有模块**
+
+- 新增/集中 Package 与 Source 索引解析模块（如 `src/package.rs`），直接产出供现有流程消费的索引对象。
+- `src/recipe.rs`：`load_meta`、`recipe_files`/入口分类、`RecipeMeta` 相关路径适配 Package Index；迁移包不再通过目录名决定角色和身份。
+- `src/catalog.rs`：版本线/产物读取接入 Source Index；旧路径保留给未迁移产品。
+- `src/bundle.rs`：接入新 Bundle 声明、查找、默认选择和有效配置合并。
+- `src/bind.rs`：`resolve` 读取 Package Index 的 `[compat]`、`[components].deps`、`[provides]` 和 Product 依赖线约束，不再依赖新包的 Recipe 顶层兼容常量。
+- `src/main.rs`：目标选择、仓库/包根目录定位、Nginx 走新路径、旧产品走旧路径；保持 CLI/state/lock 外部行为不变。
+- `src/plan.rs`、`src/render.rs`、`src/flow/mod.rs`、`src/build.rs`：本批尽量不改逻辑，只接受新索引产出的数据。
+
+**完成后具备的能力**
+
+- `packages/` 中的 Nginx 闭包可被识别并选择，`package.toml`/`source.toml` 是这些包的唯一身份、入口、版本和兼容事实来源。
+- Nginx 1.29/1.30/1.31 通过新 Bundle 默认选择运行现有流程，能够完成 `plan`/构建/安装路径（行为语义仍沿用现有 `Target` 实现）。
+- Nginx 与旧 `recipes/` 之间没有同时加载的重复定义；PHP、GreatSQL 及未迁移产品继续走旧路径。
+
+**本批明确不做**
+
+- 不引入 `BuildDefinition`/`ResolvedTarget` 拆分和五角色字段权限重构（批次 2）。
+- 不改 Feature/Need/requires 的新求解规则（批次 3）。
+- 不改统一参数装配顺序、非默认 Bundle CLI、PHP/GreatSQL 迁移。
+
+**依赖**
+
+- 无前置批次。
+
+---
+
+#### 批次 2：统一 BuildDefinition 声明模型与 Recipe 单次加载
+
+**目标**
+
+将 Recipe 从当前的 `Target` 大结构体（混合身份、源码、声明、选择和注入字段）演进为完整不可变的 `BuildDefinition` + Rust 管理的 `ResolvedTarget`；Recipe 每个目标只求值一次，使用声明阶段 ctx，按五种角色校验字段权限。Nginx 的 Recipe 在本批迁移到新声明形式。
+
+**工作范围**
+
+- 在 `src/recipe.rs` 中拆出/演进当前 `Target`：`BuildDefinition` 保存能力、需求、行为模板、描述/审计；身份、源码、用户选择、解析结果和最终执行字段移出。`ResolvedTarget` 由 Rust 组合并持有；现有 `plan`/`render`/`flow`/`build` 通过不可变解析视图继续工作，不改变本批之外的行为语义。
+- 移除迁移包的元数据阶段 Recipe 二次求值和 Product 空 ctx 合成调用：`load_meta`/`eval_meta` 仅服务旧路径；新 Package 入口按声明阶段加载一次，构造声明 ctx（仅角色、Package 身份、产品系列、自身版本线/源码记录、平台/host 等固定事实），禁止读取依赖绑定、最终 Feature 集合和最终构建路径。
+- 按 Package Index 入口位置和 Package 类型确定五种 Recipe 角色（Product、Builtin Component、External Component、Dep、Tool），实现方案 4 的字段权限校验和顶层 `requires` 禁止规则；保留 `product()`、`component()`、`dep()`、`tool_target()` 类型化构造函数，`tool()` 继续作为构建期工具需求 API。
+- Nginx 产品、外部组件、依赖和工具 Recipe 改为只声明构建能力、需求、行为模板和描述：不再返回 `kind`/`name`/`product`/`source`/`version`/`url`/`sha256` 等身份和源码字段；按声明 ctx 读取 `product_series`、自身版本线、host、角色；`profile` 作为行为声明保留。
+- 调整 `src/main.rs` 的新路径加载顺序：Package/Source/Bundle 选择 → 声明加载 → Rust 校验 `BuildDefinition` → 进入现有解析/构建流程；同时保留旧 `recipes/` 路径的兼容加载。
+
+**修改或接入的现有模块**
+
+- `src/recipe.rs`：`Target` 拆分/演进为 `BuildDefinition`、`ResolvedTarget` 及解析视图；`eval_meta`/`load_meta`/`eval_target`/`load_targets`、`Target::validate`、`Registry::validate_refs`、`Selection`、`feature_available` 按新结构适配。
+- `packages/defs.star` 及 Nginx Package 内 Star Recipe：更新声明接口与角色约束。
+- `src/main.rs`：声明阶段加载与旧路径分流。
+- `src/bind.rs`、`src/plan.rs`：读取 `ResolvedTarget` 视图，不改变解析策略。
+- `src/render.rs`、`src/flow/mod.rs`、`src/build.rs`：最小适配新结构，保持现有 Nginx 可构建。
+
+**完成后具备的能力**
+
+- Nginx 所有目标 Recipe 按 Package Index 入口只加载/求值一次，产出完整 `BuildDefinition`；角色和字段权限校验生效。
+- Recipe 不再声明或返回身份、源码字段，声明阶段不能访问依赖解析结果；现有 Nginx 构建路径在 `ResolvedTarget` 视图上继续工作。
+- 五种角色的字段权限模型已接入实际 Recipe 加载流程，而不是只停留在类型层。
+
+**本批明确不做**
+
+- 不实现新的分阶段 Resolver、Feature `needs` 展开和 `requires.dep` 新规则（批次 3）。
+- 不重写行为求值/Plan 的语义和安装流程（批次 4）。
+- 不迁移 PHP 内置组件/外部组件；不新增方案外字段。
+
+**依赖**
+
+- 批次 1 完成。
+
+---
+
+#### 批次 3：分阶段 Resolver、Feature/Needs/Requires 与依赖来源
+
+**目标**
+
+用方案 4 的分阶段解析替换迁移包当前“先按元数据预绑定版本线、再加载完整 Recipe”的流程：基于 `BuildDefinition` 的顶层 `needs` 解析基础依赖，求解 Feature 可用性，再展开激活 Feature 的 `needs`；Recipe 不重复执行，不引入固定点求解器。Nginx 闭包的 Feature、依赖和来源规则接入该流程。
+
+**工作范围**
+
+- 在 `src/bind.rs`、`src/plan.rs`、`src/dep_source.rs` 中拆分解析阶段：
+  1. 从已加载的 `BuildDefinition` 收集顶层基础 `needs`，结合 Package Index、Source Index、Bundle 和用户 pin/来源选择解析 provider、package、版本线、source；Dep 目标在自身版本线确定后按需加载其 Recipe（仍只一次），后继续展开其基础需求。
+  2. 按基础依赖最终解析结果判断 Feature `requires`；`requires.dep` 检查最终 managed 绑定，不按候选能力判断；key 必须属于目标顶层 `needs`，禁止 Feature 用自己的 `needs` 引入依赖后再判断自身可用；显式选择不满足报错，Bundle 默认不满足提示并丢弃，且不重算基础依赖闭包。
+  3. 对最终激活的 Feature 展开其 `needs`，解析新增槽并展开最终依赖闭包；原有 `Needs` 与 Package `deps` 约束继续叠加。
+- 将 `Feature.needs` 扩展为与顶层一致的 `Need` 结构（`slot` + `sources` + 可选 `configure`）；实现 `Need.configure` 的缺省归一化、显式完整覆盖 `sources`、最终来源分支选择和多条 Need 的 `NeedContribution` 保留；接入 `dep_source.rs` 的来源能力交集与校验；具体参数最终排列暂不重构（批次 4/后续统一装配）。
+- 统一 Feature 选择来源的不可用策略（Product/Component/Dep 的显式与默认路径），不再出现部分默认报错、部分默认丢弃的分裂实现；移除迁移包基于旧 `RecipeMeta` 的预绑定路径。
+- Nginx 接入：Product 的 `xcrypt` feature（`needs` 引入 libxcrypt、`configure_options` 声明）、外部组件的 `needs`（lua-nginx-module 的 luajit/lua-resty-core/lua-resty-lrucache，ngx-brotli 的 brotli）、Product 的 `needs`（pcre2/openssl/zlib）及组件 `constraints` 依赖关系；确保 Nginx 不再依赖预绑定所有单线槽。
+- 调整 `src/recipe.rs` 的 `Feature`/`Need` 类型、`Selection::parse`、`feature_available` 和 `src/bundle.rs` 的 preset/default 检查，使它们直接消费新的 BuildDefinition/ResolvedTarget 阶段结果。
+
+**修改或接入的现有模块**
+
+- `src/recipe.rs`：`Need`/`NeedSpec`/`Feature`/`Requires`、`Selection`、`feature_available`、声明校验。
+- `src/bind.rs`：基础依赖解析、provides/compat/deps、Dep 按需加载、来源/版本线选择；替换旧的全槽预绑定。
+- `src/plan.rs`：`resolve`、`children`、`eval_dep_features`、`with_dep_defaults`、`inputs` 接入分阶段解析和 Feature needs 展开。
+- `src/dep_source.rs`：来源交集、Default/CLI 来源校验、`Need.configure` 分支贡献与 `NeedContribution` 保留。
+- `src/bundle.rs`：bundle 默认 Feature/preset 的可用性策略统一。
+- `src/main.rs`：去掉迁移包第一遍预绑定和换线重载 Recipe 的旧循环，改为阶段化解析与 `ResolvedTarget` 组装。
+- Nginx Product/Component/Dep Recipe 与 Bundle：按新 Feature/Need 规则调整声明（保留已有功能与版本约束）。
+
+**完成后具备的能力**
+
+- Nginx 的依赖槽、provider、版本线、来源和 Feature 集合由分阶段 Resolver 从 BuildDefinition 与 Package/Source/Bundle 索引导出；顶层 needs 与 Feature needs 按新规则参与闭包，Feature 可用性规则统一。
+- Nginx Recipe 不因依赖解析/Feature 求解重新执行；默认 Feature 丢弃不引发闭包振荡；`requires.dep` 不再存在自引用循环路径。
+- `Need.configure` 按最终来源保留消费端贡献，为后续行为求值提供稳定输入。
+
+**本批明确不做**
+
+- 不重构 `render`/`flow`/`build` 的最终行为求值和 Plan 生成方式（批次 4）。
+- 不实现统一参数装配顺序专题；不改 `[compat]` 外部组件与产品包 `id` 兼容维度等未确认语义。
+- 不迁移 PHP/GreatSQL。
+
+**依赖**
+
+- 批次 2 完成。
+
+---
+
+#### 批次 4：基于 ResolvedTarget 的行为求值与 Plan / Build 接入
+
+**目标**
+
+完成方案 4 的行为求值落地：不再通过 `load_targets`、`apply_product_features` 等步骤修改 `Target` 来叠加用户/解析结果，而是由 Rust 基于 `ResolvedTarget` 对 `BuildDefinition` 中声明的行为进行选择、展开和求值，生成最终 `Plan` 并接入构建、安装、组件集成流程。Nginx 新旧路径在此批完成实际行为切换。
+
+**工作范围**
+
+- `src/render.rs`：`Ctx`、`expand`、`component_configure`、`product_configure_extra/flags/options`、`dep_configure` 改为读取 `ResolvedTarget` 的最终 Feature 集合、Need 来源分支、组件 mode、domain 选择、依赖前缀和输入；Feature `configure`/`disable` 选择逻辑统一，`NeedContribution` 按来源展开；保持现有已观察到的稳定参数顺序，不借本批重设统一装配顺序。
+- `src/flow/mod.rs`、`src/build.rs`：Dep shared/static 能力按最终 `variant` 应用（`apply_build_type`/`apply_variant_build_dir`）、Flow 解释、`dep_build_commands`、`variant_requests`/`plan_dep_variant`、`node_ctx` 和构建计划全部走 `ResolvedTarget`；`constraints` 在最终 mode/variant 下校验；`rebuild`、`prepare`、组件 `env`/`modules`/`ini` 等行为按声明求值。
+- `src/tools.rs`、`src/toolchain.rs`：构建期工具需求和 Tool BuildDefinition 解析接入 ResolvedTarget/Plan；宿主工具检查（如 perl feature checks）和构建工具（patchelf 等）在 Nginx 路径可用。
+- `src/domain/*`、`src/sections.rs`：Product domain 声明、Bundle/用户最终选择、模式 flags/disable_flags、产物、配置项、安装后动作/verify/入口等按 `ResolvedTarget` 应用；Nginx `modules` 段和 `http_ssl`/`http_v2`/`http_stub_status` 继续工作。
+- `src/actions.rs`、`src/marker.rs`、`src/build.rs` 安装/运行阶段：Product profile 的 `modes`（Nginx static/dynamic 模块集成）、`runtime.lib_dir`、`verify`、`env`、`entry`、组件产物收集（`modules/*.so`）、动态模块输出和安装后步骤从 ResolvedTarget 驱动；state/lock 记录保持与现有用户行为兼容。
+- Nginx 行为接入：`initial install/plan` 中的基础 configure/`configure_options`（`--with-cc-opt`、`--with-ld-opt` 与 `xcrypt` 合并）、`libxcrypt` 默认 static 变体、`lua-nginx-module` 的 `dynamic` 约束（pcre2 variant 校验）、`ngx-brotli` 的 `prepare` 与 `LIBRARY_PATH`、`lua-nginx-module` 的 `LUAJIT_INC/LUAJIT_LIB`、外部组件 static/dynamic 模式与产物。
+- 调整 `src/main.rs` 的安装/计划/更新/增删组件等入口，使 Nginx 完整走行为求值与 Plan 路径；旧 `recipes/` 产品仍走旧路径。
+
+**修改或接入的现有模块**
+
+- `src/render.rs`、`src/flow/mod.rs`、`src/build.rs`
+- `src/tools.rs`、`src/toolchain.rs`
+- `src/domain/nginx.rs`、`src/domain/mod.rs`、`src/sections.rs`
+- `src/actions.rs`、`src/marker.rs`、`src/state.rs`（仅接入受影响字段，不改存储协议）
+- `src/main.rs` 的 Nginx 执行路径
+- Nginx Product/Component/Dep Recipe 与 Bundle：补齐行为声明接入所需字段
+
+**完成后具备的能力**
+
+- `phprt plan/install/graph/update/list` 等 Nginx 路径由 `ResolvedTarget` + BuildDefinition 行为求值驱动：Nginx 1.29/1.30/1.31 可构建并安装，外部组件 `lua-nginx-module`、`ngx-brotli` 可 static/dynamic 集成，`xcrypt` Feature、`libxcrypt` static 变体、依赖产物和模块产物正确进入 Plan 与安装结果。
+- 行为求值不再修改 `BuildDefinition`/`Target` 声明数据；同一份 BuildDefinition 可被不同解析结果复用；Recipe 不执行第二次。
+
+**本批明确不做**
+
+- 不重设统一参数装配顺序（现有顺序接入，统一规则另行专题）。
+- 不实现非默认 Platform/Product Bundle CLI 选择。
+- 不迁移 PHP/GreatSQL，不引入 PHP 无独立 Recipe 内置组件的构建图实现。
+- 不扩展 Source 在线升级/上游查询新行为。
+
+**依赖**
+
+- 批次 3 完成。
+
+---
+
+#### 批次 5：Nginx 完整迁移收口与旧路径隔离
+
+**目标**
+
+完成第一阶段收口：Nginx 的完整资源闭包在新 Package/Source/Bundle 体系内闭环运行，旧 `recipes/` 中的 Nginx 不再参与加载或解析；清理仅为 Nginx 过渡存在的适配分支，使后续 PHP 迁移可以直接复用同一套新流程。
+
+**工作范围**
+
+- 核对并补齐 Nginx 闭包全部资源：Product Package（1.29/1.30/1.31）、External Component Package（lua-nginx-module、ngx-brotli）、Dep Package（openssl、pcre2、zlib、zlib-ng-compat、libxcrypt、luajit、brotli、lua-resty-core、lua-resty-lrucache）、实际使用的 Tool Package（perl、patchelf 等）以及 Platform/Product Bundle；确保没有重复逻辑身份或同时存在的两套定义来源。
+- `src/main.rs`、`src/recipe.rs`、`src/bundle.rs`、`src/bind.rs` 中清理只针对 Nginx 的过渡兼容分支：Nginx 目标不再走旧 `recipes/` 加载、旧目录扫描分类或旧元数据常量路径；未迁移产品（PHP、GreatSQL）继续走旧路径。
+- 确保 Nginx 全命令路径切换完成：`list`、`graph`、`plan`、`install`、`update`、`add`/`remove` 外部组件、`audit` 及 Bundle 默认选择均使用新 Package/Source/Bundle + BuildDefinition/Resolver/Plan 流程；确认 `state`/`lock`/`scheme` 外部行为不回归。
+- 整理 `packages/` 中 Nginx 闭包文件布局与索引登记，旧 `recipes/` 保留原样但不作为 Nginx 事实来源；补齐迁移过程中发现的最小必要声明（仅方案 4 已定义字段，不扩大设计）。
+- 产出第一阶段的迁移边界说明：哪些共享旧模块仍被未迁移产品使用，下一阶段 PHP 可直接复用的入口、索引、Resolver、BuildDefinition 与行为求值接口。
+
+**修改或接入的现有模块**
+
+- `src/main.rs`、`src/recipe.rs`、`src/bundle.rs`、`src/bind.rs`（清理过渡分流和旧加载路径）
+- `src/plan.rs`、`src/render.rs`、`src/build.rs`、`src/audit.rs`（确认 Nginx 全路径接入）
+- `packages/`、`bundles/` 下的 Nginx 闭包与索引登记
+
+**完成后具备的能力**
+
+- Nginx 第一阶段迁移结束：Nginx 完整依赖闭包只从 `packages/`（`package.toml`/`source.toml`）和 `bundles/` 加载，所有 Nginx 命令可执行，构建/安装结果包含 Nginx 本体和实际启用的外部模块。
+- 新流程与旧 `recipes/` 之间有清晰边界：Nginx 只走新路径，PHP/GreatSQL 不受影响且仍在旧路径，旧 `recipes/` 按方案保留。
+- 新流程成为后续产品迁移的可用基础，而不是 Nginx 专用分支。
+
+**本批明确不做**
+
+- PHP、GreatSQL 迁移及 PHP 内置扩展/无 Recipe 内置组件实现。
+- 非默认 Bundle CLI 选择、统一参数装配顺序专题、外部组件产品包 `id` 兼容维度、完整 Source 在线升级扩展等尚未定稿内容。
+
+**依赖**
+
+- 批次 4 完成。
+
+### 12.3 批次依赖关系
+
+```text
+批次 1（索引与 Nginx 包接入）
+    │
+    ▼
+批次 2（BuildDefinition 声明模型与单次加载）
+    │
+    ▼
+批次 3（分阶段 Resolver、Feature/Need/Requires/来源）
+    │
+    ▼
+批次 4（ResolvedTarget 行为求值与 Plan/Build 接入）
+    │
+    ▼
+批次 5（Nginx 完整迁移收口与旧路径隔离）
+```
+
+每一批都直接接入现有 `main -> recipe/bundle/bind/plan -> render/flow/build` 数据流，不建立与现有流程并行的第二套框架；后续批次在前一批形成的实际路径上继续演进，不重新推翻前一批成果。
+
+### 12.4 开发停止规则
+
+每个批次完成后，Agent 停止当前批次，保留 Git 未提交修改，不自动提交、不进入下一批次；向用户报告：
+
+- 本批实际修改的文件和接入的模块；
+- 本批完成后实际具备的能力；
+- 本批未完成或明确不做的内容；
+- 下一批次目标；
+- 若存在阻塞或需要用户判断的问题，说明原因和推荐方案。
+
+遇到不影响当前批次的问题，不停止开发、不扩大讨论。遇到真实设计冲突时，结合现有代码给出明确推荐；只有无法合理判断时才询问用户。不需要为每批重新确认已经明确的设计。
+
+### 12.5 第一阶段结束条件
+
+满足以下条件即视为第一阶段结束，进入 PHP 阶段评估：
+
+- Nginx 1.29、1.30、1.31 的 Product Package、External Component Package、Dep Package（含 provider `zlib-ng-compat`）、实际使用的 Tool Package 和相关 Bundle 全部位于 `packages/`/`bundles/` 新体系，且 Nginx 闭包内没有仍依赖旧 `recipes/` 的资源。
+- Nginx 的 Recipe 按 Package Index 入口单次加载为完整 BuildDefinition；分阶段 Resolver、Feature/Need/Requires、依赖来源、ResolvedTarget 行为求值和 Plan 均在 Nginx 路径实际使用。
+- Nginx 的产品构建、依赖构建、外部组件 static/dynamic 集成、Feature（如 `xcrypt`）、组件约束、产物安装和运行时布局通过新流程完成；`install` 后的 Nginx 及其模块可实际运行。
+- Nginx 的 `list`、`graph`、`plan`、`install`、`update`、`add`/`remove` 和 `audit` 路径只使用新体系；PHP、GreatSQL 与本阶段不迁移的产品仍保持旧路径可用，旧 `recipes/` 原样保留。
+- 没有 Nginx 专用的临时框架或过渡分支留在新主流程中；后续 PHP 迁移可复用本阶段形成的 Package/Source/Bundle、BuildDefinition、Resolver、ResolvedTarget 和 Plan 实现。
 
 ## 13. 第二阶段：PHP
 
