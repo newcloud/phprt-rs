@@ -1,0 +1,8 @@
+# FrankenPHP 1.14 的默认依赖线。
+#
+# 没有默认组件：FrankenPHP 本体就是产品，文件监听和 Brotli 通过 needs 引入。
+product = "frankenphp"
+
+[deps]
+watcher = "0.14"
+brotli = "1.2"

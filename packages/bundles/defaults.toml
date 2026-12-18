@@ -1,0 +1,36 @@
+# Linker 偏好（全局软偏好）和有序回退：
+# - linker 是首选；linker_fallback 是第一备选开始的回退链。
+# - 缺工具时按链继续；都不可用才报缺命令 / 装包。
+# - system 表示跟随系统默认：不注入、不探测；只能显式写在链尾，不会自动追加。
+# - 命令行 --linker 是强制选择，不回落。
+[toolchain]
+linker = "system"
+
+# 跨产品共享的依赖默认线；只在该产品依赖图需要这个槽时生效。
+[deps]
+zlib = "zlib-ng-compat@2.3"
+jpeg = "libjpeg-turbo@3.1"
+bzip2 = "bzip2@1.0"
+xz = "xz@5.8"
+zstd = "zstd@1.6"
+# libcurl 的集成后端；只在该产品的依赖图需要这些槽时生效。
+libunistring = "1.5"
+libidn2 = "2.3"
+libpsl = "0.23"
+libssh = "0.11"
+krb5 = "1.22"
+openldap = "2.6"
+
+# libzip 的 bzip2 / lzma / zstd 后端一起开，和 Fedora 的 libzip.spec 一致。
+[dep_features]
+libzip = ["compression"]
+# libcurl 只默认开 Fedora common 段的开关；brotli / libpsl / libssh / ldap 要在
+# 组件选择里显式打开，gssapi 同理。
+libcurl = ["ssl", "nghttp2", "zlib", "libidn2"]
+# libtiff 的压缩后端和 Fedora 的 libtiff.spec 一致；libdeflate 只是 Deflate
+# 的加速后端，Fedora 也不开，这里留给显式选择。
+libtiff = ["webp", "zstd", "lzma", "jbig", "lerc"]
+
+# libjpeg-turbo 的 SIMD 只在 x86_64 开启：需要 nasm，缺命令时全局默认只提示并跳过。
+[target.'cfg(target_arch = "x86_64")'.dep_features]
+libjpeg-turbo = ["simd"]

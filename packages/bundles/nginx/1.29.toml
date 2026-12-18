@@ -1,0 +1,2 @@
+# nginx 1.29 系列；公共默认值见 ../defaults.toml。
+product = "nginx"
