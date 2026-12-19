@@ -48,7 +48,9 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 - `src/behavior.rs`：基于 `ResolvedTarget` 的 Feature needs / configure / options / artifacts / verify 与 Need 参数求值。
 - `src/main.rs`：Package 路径分流、基础闭包解析、Feature needs 展开、最终 `Registry` 组装和命令执行。
 - `src/buildenv.rs`：OCI 镜像路径按 Package Index 解析目标，把 `packages/`、`bundles/` 只读挂载到容器 `/packages`、`/bundles`。
-- `scripts/package.sh`：发行包携带 `packages/`、`bundles/`，不携带 `old_recipes/`。
+- `scripts/package.sh`：默认发行包携带 `packages/`、`bundles/`，不携带 `old_recipes/`；
+  `--split-packages` 时主包保留 `packages/` 共享配置（`defs.star`、`toolchain.toml`、
+  `images.toml`）和 `bundles/`，各 Package 目录单独打进 `phprt-packages-<版本>-<target>.tar.gz`。
 
 ## 3. Nginx 已覆盖的行为
 

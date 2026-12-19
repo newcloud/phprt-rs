@@ -6,19 +6,26 @@ TARGET=x86_64-unknown-linux-gnu
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 OUTPUT=""
+SPLIT_PACKAGES=0
 
 usage() {
     cat <<'EOF'
-用法: scripts/package.sh [--target x86_64-unknown-linux-gnu] [--output <目录>]
+用法: scripts/package.sh [--split-packages] [--target x86_64-unknown-linux-gnu] [--output <目录>]
 
-  --target   只接受 x86_64-unknown-linux-gnu
-  --output   输出目录，相对当前目录解析；默认 <repo>/dist
-  -h, --help 显示本帮助
+  --split-packages  拆成主程序包与 Package 资源包：主包保留共享配置和 bundles/，
+                    资源包含 packages/ 下各 Package 目录；默认仍输出单个完整包
+  --target          只接受 x86_64-unknown-linux-gnu
+  --output          输出目录，相对当前目录解析；默认 <repo>/dist
+  -h, --help        显示本帮助
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --split-packages)
+            SPLIT_PACKAGES=1
+            shift
+            ;;
         --target)
             [[ $# -ge 2 ]] || { echo "error: --target 缺少参数" >&2; exit 2; }
             TARGET=$2
@@ -106,17 +113,58 @@ if [[ ! -x "$bin" ]]; then
     exit 1
 fi
 
+make_archive() {
+    local root_dir="$1"
+    local archive_name="$2"
+    local parent
+    parent=$(dirname "$root_dir")
+
+    find "$root_dir" -type d -exec chmod 0755 {} +
+    find "$root_dir" -type f -exec chmod 0644 {} +
+    if [[ -f "$root_dir/phprt" ]]; then
+        chmod 0755 "$root_dir/phprt"
+    fi
+
+    local tmp_tgz
+    tmp_tgz=$(mktemp "$OUTPUT/.$archive_name.tar.gz.XXXXXX")
+    tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" \
+        --owner=0 --group=0 --numeric-owner --format=gnu \
+        -C "$parent" -cf - "$(basename "$root_dir")" | gzip -9n > "$tmp_tgz"
+    chmod 0644 "$tmp_tgz"
+    mv -f "$tmp_tgz" "$OUTPUT/$archive_name.tar.gz"
+
+    local tmp_sha
+    tmp_sha=$(mktemp "$OUTPUT/.$archive_name.tar.gz.sha256.XXXXXX")
+    (
+        cd "$OUTPUT"
+        sha256sum "$archive_name.tar.gz" > "$tmp_sha"
+    )
+    chmod 0644 "$tmp_sha"
+    mv -f "$tmp_sha" "$OUTPUT/$archive_name.tar.gz.sha256"
+
+    printf '%s\n' "$OUTPUT/$archive_name.tar.gz" "$OUTPUT/$archive_name.tar.gz.sha256"
+}
+
 NAME="phprt-$version-$TARGET"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-pkg="$tmp/$NAME"
+pkg="$tmp/main/$NAME"
 mkdir -p "$pkg"
 
 install -m 0755 "$bin" "$pkg/phprt"
 install -m 0644 "$REPO_ROOT/phprt.toml" "$pkg/phprt.toml"
 install -m 0644 "$REPO_ROOT/LICENSE" "$pkg/LICENSE"
-cp -a "$REPO_ROOT/packages" "$pkg/packages"
-cp -a "$REPO_ROOT/bundles" "$pkg/bundles"
+if [[ "$SPLIT_PACKAGES" -eq 1 ]]; then
+    # 共享配置和 bundles/ 归主包；packages/ 下的各 Package 目录进资源包。
+    mkdir -p "$pkg/packages"
+    install -m 0644 "$REPO_ROOT/packages/defs.star" "$pkg/packages/defs.star"
+    install -m 0644 "$REPO_ROOT/packages/toolchain.toml" "$pkg/packages/toolchain.toml"
+    install -m 0644 "$REPO_ROOT/packages/images.toml" "$pkg/packages/images.toml"
+    cp -a "$REPO_ROOT/bundles" "$pkg/bundles"
+else
+    cp -a "$REPO_ROOT/packages" "$pkg/packages"
+    cp -a "$REPO_ROOT/bundles" "$pkg/bundles"
+fi
 
 mkdir -p "$pkg/docs"
 install -m 0644 "$REPO_ROOT/docs/README.md" "$pkg/docs/README.md"
@@ -132,23 +180,22 @@ find "$pkg/docs" -name '*.md' -exec sed -i \
     -e 's#](history/#](https://github.com/newcloud/phprt-rs/blob/main/docs/history/#g' \
     {} +
 
-find "$pkg" -type d -exec chmod 0755 {} +
-find "$pkg" -type f -exec chmod 0644 {} +
-chmod 0755 "$pkg/phprt"
+make_archive "$pkg" "$NAME"
 
-tmp_tgz=$(mktemp "$OUTPUT/.$NAME.tar.gz.XXXXXX")
-tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" \
-    --owner=0 --group=0 --numeric-owner --format=gnu \
-    -C "$tmp" -cf - "$NAME" | gzip -9n > "$tmp_tgz"
-chmod 0644 "$tmp_tgz"
-mv -f "$tmp_tgz" "$OUTPUT/$NAME.tar.gz"
-
-(
-    cd "$OUTPUT"
-    tmp_sha=$(mktemp ".$NAME.tar.gz.sha256.XXXXXX")
-    sha256sum "$NAME.tar.gz" > "$tmp_sha"
-    chmod 0644 "$tmp_sha"
-    mv -f "$tmp_sha" "$NAME.tar.gz.sha256"
-)
-
-printf '%s\n' "$OUTPUT/$NAME.tar.gz" "$OUTPUT/$NAME.tar.gz.sha256"
+if [[ "$SPLIT_PACKAGES" -eq 1 ]]; then
+    res="$tmp/resources/$NAME"
+    mkdir -p "$res/packages"
+    package_count=0
+    while IFS= read -r manifest; do
+        package_dir=${manifest%/package.toml}
+        rel=${package_dir#"$REPO_ROOT/"}
+        mkdir -p "$res/$rel"
+        cp -a "$package_dir/." "$res/$rel/"
+        package_count=$((package_count + 1))
+    done < <(find "$REPO_ROOT/packages" -type f -name package.toml | LC_ALL=C sort)
+    if [[ "$package_count" -eq 0 ]]; then
+        echo "error: packages/ 下没有任何 package.toml，无法生成资源包" >&2
+        exit 1
+    fi
+    make_archive "$res" "phprt-packages-$version-$TARGET"
+fi

@@ -33,6 +33,17 @@ phprt --version
 phprt list php@8.5
 ```
 
+发行包脚本默认产出一个完整包。需要把程序和资源分开时，可用：
+
+```bash
+./scripts/package.sh --split-packages
+```
+
+它会额外产出 `phprt-packages-<版本>-x86_64-unknown-linux-gnu.tar.gz`：主包保留
+`phprt`、文档、`packages/` 共享配置（`defs.star`、`toolchain.toml`、`images.toml`）
+和 `bundles/`，资源包只包含 `packages/` 下各 Package 目录。两个压缩包使用相同的顶层
+目录名，解压到同一位置后即可作为完整资源根使用。
+
 ### 从源码构建
 
 ```bash
