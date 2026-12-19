@@ -30,7 +30,7 @@ phprt 是一个开源（MIT 许可证）的声明式源码构建与包管理工�
 tar -xzf phprt-0.4.2-x86_64-unknown-linux-gnu.tar.gz
 export PATH="$PWD/phprt-0.4.2-x86_64-unknown-linux-gnu:$PATH"
 phprt --version
-phprt list php@8.5
+phprt show php@8.5
 ```
 
 发行包脚本默认产出一个完整包。需要把程序和资源分开时，可用：
@@ -213,7 +213,7 @@ phprt add php@8.5 'swoole=version:6.2'
 
 ```bash
 phprt update php@8.5            # 跟随 source.toml 升到 8.5 线最新补丁并重新构建
-phprt list php@8.5              # 组件、来源、挂载方式、版本、状态
+phprt show php@8.5              # 组件、来源、挂载方式、版本、状态
 phprt plan php@8.5              # 只看构建计划和依赖顺序
 
 phprt scheme php@8.5            # 导出可复制的重建命令

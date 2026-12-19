@@ -70,14 +70,14 @@ phprt install nginx@1.29
 ### 2.1 方案和状态
 
 ```bash
-phprt list <安装目标>@<系列>
-phprt list <安装目标>@<系列> --installed
-phprt list <安装目标>@<系列> --pending
+phprt show <安装目标>@<系列>
+phprt show <安装目标>@<系列> --installed
+phprt show <安装目标>@<系列> --pending
 ```
 
 - `--installed` 只看已装；
 - `--pending` 只看方案里有、磁盘上还没装好的；
-- `list` 反映方案和安装状态，不替代运行目标二进制。
+- `show` 反映方案和安装状态，不替代运行目标二进制。
 
 ### 2.2 PHP
 
@@ -95,7 +95,7 @@ phprt list <安装目标>@<系列> --pending
 ### 2.3 nginx
 
 ```bash
-phprt list nginx@1.29
+phprt show nginx@1.29
 NGINX=$(ls -d .phprt/nginx-1.29.* | head -1)
 "$NGINX/sbin/nginx" -V
 ls "$NGINX/modules/"

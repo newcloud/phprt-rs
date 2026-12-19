@@ -244,7 +244,7 @@ TREE=.phprt/greatsql-8.4.4-5
 "$TREE/bin/mysqld" --version
 "$TREE/bin/mysqlrouter" --version
 ls "$TREE/lib/plugin/ha_rocksdb.so"
-phprt list greatsql@8.4          # rocksdb / router 的 current 都是 on
+phprt show greatsql@8.4          # rocksdb / router 的 current 都是 on
 ```
 
 `...` 是 bundle 默认集合（当前为空），也可以写精确集合 `--feature rocksdb,router`。

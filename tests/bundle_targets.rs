@@ -273,8 +273,8 @@ fn two_bundles_get_isolated_state_tree_build_root_and_marker() {
     assert!(list.contains("demo-minimal@1.0"), "{list}");
 
     // 分别查询各自实例。
-    let one = ok(&root, &["list", "demo@1.0"]);
-    let min = ok(&root, &["list", "demo-minimal@1.0"]);
+    let one = ok(&root, &["show", "demo@1.0"]);
+    let min = ok(&root, &["show", "demo-minimal@1.0"]);
     assert!(one.contains("demo"), "{one}");
     assert!(min.contains("demo"), "{min}");
 
@@ -442,23 +442,36 @@ fn global_prefix_rejects_different_target() {
 }
 
 #[test]
-fn list_available_and_argument_validation() {
-    let root = fixture("list");
-    let all = ok(&root, &["list", "--available"]);
-    assert!(all.contains("demo@1.0"), "{all}");
-    assert!(all.contains("demo-minimal@1.0"), "{all}");
-    assert!(all.contains("demo@2.0"), "{all}");
-    let php = ok(
-        &root,
-        &["list", "--available", "--class", "demo", "--version", "1.0"],
+fn available_filters_and_argument_validation() {
+    let root = fixture("available");
+    let all = ok(&root, &["available"]);
+    assert_eq!(
+        all.trim(),
+        "demo\ndemo@2.0\ndemo@1.0\ndemo-minimal@1.0",
+        "{all}"
     );
-    assert!(php.contains("demo-minimal@1.0"), "{php}");
-    assert!(!php.contains("demo@2.0"), "{php}");
-    fail(&root, &["list", "--available", "demo@1.0"]);
-    fail(&root, &["list", "--available", "--installed"]);
-    fail(&root, &["list", "--available", "--pending"]);
-    fail(&root, &["list", "--class", "demo"]);
-    fail(&root, &["list", "--version", "1.0"]);
+    let demo = ok(
+        &root,
+        &["available", "--product", "demo", "--series", "1.0"],
+    );
+    assert!(demo.contains("demo-minimal@1.0"), "{demo}");
+    assert!(!demo.contains("demo@2.0"), "{demo}");
+    let err = fail(&root, &["available", "demo@1.0"]);
+    assert!(err.contains("unexpected argument"), "{err}");
+    let err = fail(&root, &["list", "demo@1.0"]);
+    assert!(err.contains("phprt show demo@1.0"), "{err}");
+    let err = fail(&root, &["list", "--available"]);
+    assert!(err.contains("phprt available"), "{err}");
+    let err = fail(&root, &["list", "--class", "demo"]);
+    assert!(err.contains("phprt available"), "{err}");
+    let err = fail(&root, &["list", "--version", "1.0"]);
+    assert!(err.contains("phprt available"), "{err}");
+    let err = fail(&root, &["list", "--installed"]);
+    assert!(err.contains("phprt show"), "{err}");
+    let err = fail(&root, &["list", "--pending"]);
+    assert!(err.contains("phprt show"), "{err}");
+    fail(&root, &["show"]);
+    fail(&root, &["show", "demo@1.0", "--installed", "--pending"]);
     let _ = fs::remove_dir_all(&root);
 }
 

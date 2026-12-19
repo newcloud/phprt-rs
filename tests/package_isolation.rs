@@ -83,7 +83,7 @@ fn nginx_commands_work_without_legacy_recipes() {
     assert!(plan.contains("component:ngx-brotli"), "{plan}");
     assert!(plan.contains("--add-dynamic-module="), "{plan}");
 
-    let list = ok(&root, &["list", "nginx@1.29"]);
+    let list = ok(&root, &["show", "nginx@1.29"]);
     assert!(list.contains("xcrypt"), "{list}");
     ok(&root, &["graph", "nginx@1.29"]);
     ok(&root, &["audit", "nginx@1.29"]);

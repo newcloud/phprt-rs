@@ -89,7 +89,7 @@ join = "https://www.php.net/distributions/{link}"
 
 以下情况不检查：
 
-- `plan` / `list` / `graph` / `scheme` / `audit`：只读命令，不联网。
+- `plan` / `show` / `graph` / `scheme` / `audit`：只读命令，不联网。
 - 显式指定补丁，如 `install php@8.5.12`。
 - `--offline`、`--lock`、`--no-refresh`，或 `ask_before_online_update = false`。
 - 标准输入不是终端（CI、管道），且没有 `--refresh`。

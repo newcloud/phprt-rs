@@ -20,11 +20,11 @@
 **跑什么命令**
 
 ```bash
-phprt list php@8.5
+phprt show php@8.5
 phprt plan php@8.5
 phprt add php@8.5 swoole
 phprt plan php@8.5
-phprt list php@8.5 --installed
+phprt show php@8.5 --installed
 ./myphp-8.5 -m | grep -w swoole
 ```
 
@@ -38,7 +38,7 @@ phprt install php@8.5 --component swoole
 
 - `add` 之后的 `plan` 里出现 `swoole 6.2.x`，依赖 `libcurl`、`openssl` 在闭包内；
 - `add` 退出 0，最后写入 `state.json`；
-- `list --installed` 显示 swoole 为 installed；
+- `show --installed` 显示 swoole 为 installed；
 - `php -m` 输出包含 `swoole`。
 
 如果扩展需要额外的依赖库，必须把依赖一起写进方案；phprt 不做组件之间的依赖展开。
@@ -61,7 +61,7 @@ gd = { mode = "shared", ref = "component_presets.gd" }
 
 ```bash
 phprt add php@8.5 'gd=mode:shared'
-phprt list php@8.5
+phprt show php@8.5
 ./myphp-8.5 -m | grep -w gd
 ls .phprt/php-8.5/lib/php/extensions/*/gd.so
 ```
@@ -69,7 +69,7 @@ ls .phprt/php-8.5/lib/php/extensions/*/gd.so
 **看什么结果**
 
 - `add` 不再报“内置组件必须显式选择编译方式”；
-- `list` 显示 gd 的 mode 是 shared；
+- `show` 显示 gd 的 mode 是 shared；
 - `php -m` 有 `gd`；
 - 安装树里存在 `gd.so`，并且 `etc/conf.d/` 下有对应的 ini。
 
@@ -147,7 +147,7 @@ series = ["8.0", "8.1", "8.2", "8.3", "8.4"]
 ```bash
 phprt plan php@8.4 --component xdebug=version:3.4
 phprt install php@8.4 --component xdebug=version:3.4
-phprt list php@8.4
+phprt show php@8.4
 ./myphp-8.4 -m | grep -w xdebug
 ```
 
@@ -180,7 +180,7 @@ phprt list php@8.4
 ```bash
 phprt add nginx@1.29 lua-nginx-module
 phprt install nginx@1.29
-phprt list nginx@1.29
+phprt show nginx@1.29
 ls .phprt/nginx-1.29.*/modules/
 NGINX=$(ls -d .phprt/nginx-1.29.* | head -1)
 "$NGINX/sbin/nginx" -V
@@ -188,7 +188,7 @@ NGINX=$(ls -d .phprt/nginx-1.29.* | head -1)
 
 **看什么结果**
 
-- `list` 显示 lua-nginx-module 已加入方案；
+- `show` 显示 lua-nginx-module 已加入方案；
 - `modules/` 下出现 `ndk_http_module.so`、`ngx_http_lua_module.so` 等动态模块；
 - `nginx -V` 的 `--add-dynamic-module` 里能看到对应源码路径。
 
@@ -265,7 +265,7 @@ redis = { ref = "component_presets.redis" }
 ```bash
 phprt plan php@8.5
 phprt install php@8.5
-phprt list php@8.5
+phprt show php@8.5
 ./myphp-8.5 -m | grep -w redis
 ```
 
@@ -278,6 +278,6 @@ phprt add php@8.5 redis
 **看什么结果**
 
 - 全新项目（没有 state）的 `plan` 里出现 `redis`；
-- `install` 成功，`list` 显示 redis installed；
+- `install` 成功，`show` 显示 redis installed；
 - `php -m` 有 `redis`；
 - 已有项目 `plan` 不会凭空多出 redis，这是默认集只在首次安装时 seed 的预期行为。

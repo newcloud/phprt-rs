@@ -57,14 +57,14 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | 换依赖来源 | `phprt install greatsql@8.4 --dep 'icu=source:managed'` | [USER.md](USER.md) |
 | 换组件版本线 | `phprt install php@8.2 --component swoole=version:6.0` | [RECIPES.md](RECIPES.md) |
 | 升到该系列最新补丁 | `phprt update php@8.5` | [USER.md](USER.md) |
-| 查可用安装目标 | `phprt list --available [--class php]` | [USER.md](USER.md) |
+| 查可用安装目标 | `phprt available [--product php]` | [USER.md](USER.md) |
 | 改 recipes 默认值 | 编辑 `bundles/product/php/php@8.5.toml` 的 `[deps]` 或顶层组件线 | [RECIPES.md](RECIPES.md) |
 | 用 OCI 镜像编译 | `phprt install php@8.5 --image fedora43 --instance-name php-build` | [OCI.md](OCI.md) |
 | 全局安装 | `phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"` | [USER.md](USER.md) |
 | 导出重建方案 | `phprt scheme php@8.5` | [USER.md](USER.md) |
 | 配置代理 | `phprt install php@8.5 --proxy http://127.0.0.1:8080` | [USER.md](USER.md) |
 | 离线安装 | 先 `phprt install php@8.5 --downloads`，再 `phprt install php@8.5 --offline` | [USER.md](USER.md) |
-| 查看组件状态 | `phprt list php@8.5` | [USER.md](USER.md) |
+| 查看组件状态 | `phprt show php@8.5` | [USER.md](USER.md) |
 
 `--component`、`--dep`、`version:` 的作用范围不完全相同，尤其是会不会写进 state，
 见 [RECIPES.md](RECIPES.md) 的「命令行覆盖」。

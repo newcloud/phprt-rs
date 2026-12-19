@@ -130,7 +130,7 @@ fn greatsql_commands_work_without_legacy_recipes() {
     // /tmp 或临时目录里没有旧 recipes，版本不能来自旧 catalog。
     assert!(!root.join("recipes/products").exists());
 
-    let list = ok(&root, &["list", "greatsql@8.4"]);
+    let list = ok(&root, &["show", "greatsql@8.4"]);
     assert!(list.contains("rocksdb"), "{list}");
     assert!(list.contains("RocksDB 存储引擎"), "{list}");
     assert!(list.contains("router"), "{list}");

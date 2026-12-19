@@ -60,7 +60,7 @@ constraints 收得很窄，`plan` 显示「自动使用唯一可用线」。当�
 
 用 `phprt install php@8.5 --component swoole` 验证通过，就告诉用户已经加好了。
 下一次不带 `--component` 执行 `install`、`update` 或换机器复现时，组件消失；
-`phprt list` 的方案里也没有它。
+`phprt show` 的方案里也没有它。
 
 **正确做法**
 
@@ -159,7 +159,7 @@ external 组件有独立版本线，在 catalog 加线并写 `LINES`，需要时
 
 **症状**
 
-只跑了 `audit` 或只看 `plan` 就汇报完成；没有 `install`，`list` 显示 pending；
+只跑了 `audit` 或只看 `plan` 就汇报完成；没有 `install`，`show` 显示 pending；
 扩展没出现在 `-m`，或 nginx 模块目录里没有产物。用「应该可以」「基本完成」代替
 实际输出。
 

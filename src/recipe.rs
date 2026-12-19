@@ -248,7 +248,7 @@ pub struct Feature {
     /// 只用于产品 feature。
     #[serde(default)]
     pub verify: Vec<String>,
-    /// 展示在 `list` 的说明；不参与构建。Product / Component / Dep feature 都可写。
+    /// 展示在 `show` 的说明；不参与构建。Product / Component / Dep feature 都可写。
     #[serde(default)]
     pub desc: String,
 }

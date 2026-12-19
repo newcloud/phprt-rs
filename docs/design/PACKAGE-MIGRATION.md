@@ -58,7 +58,7 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 - 依赖：`pcre2` / `openssl` / `zlib`（由 `zlib-ng-compat` provider 填槽）为顶层 needs；`xcrypt` 激活时按 Feature needs 加入 `libxcrypt`；`lua-nginx-module` / `ngx-brotli` 选中时才加入各自依赖。
 - 行为：`--with-cc-opt` / `--with-ld-opt` 基础值与 Feature 值合并；`libxcrypt` 默认 static 变体；`lua-nginx-module` dynamic 模式下的 pcre2 static 约束；`ngx-brotli` 的 `prepare` 与 `LIBRARY_PATH`；`lua-nginx-module` 的 `LUAJIT_INC` / `LUAJIT_LIB`。
 - 组件模式：`lua-nginx-module` / `ngx-brotli` 支持 static / dynamic 折叠方式，`modules/*.so` 动态产物进入安装结果。
-- 命令：`list`、`graph`、`plan`、`install`、`update`、`add`、`remove`、`audit`、`scheme` 均走 Package 路径。
+- 命令：`show`、`graph`、`plan`、`install`、`update`、`add`、`remove`、`audit`、`scheme` 均走 Package 路径。
 
 ## 4. 旧体系的退场
 
@@ -132,7 +132,7 @@ PHP 产品包接入前，先把 PHP 8.6 完整闭包所需的依赖、工具和�
 - 新路径同步修正两处通用逻辑：
   - `bundle::validate_package_defaults` 的默认方案校验把默认内置组件的 `needs` 也纳入活跃槽，避免产品自身 `needs` 为空时内置组件的依赖线约束无候选。
   - `plan::resolve` 的 `dep_configure` 校验只要求实际激活 Feature 引入的依赖已绑定（如未激活 `gd.tiff` 时不要求 `libtiff`），保留未声明在任何 Feature 中的 `dep_configure` 拼写检查。
-  - `load_package_targets` 把当前系列可选但未选中的外部组件按兼容矩阵加载进 Registry，`list` 能继续显示 `ssh2 available`。
+  - `load_package_targets` 把当前系列可选但未选中的外部组件按兼容矩阵加载进 Registry，`show` 能继续显示 `ssh2 available`。
 - 回归测试：`tests/php_86_package.rs` 在无旧 `recipes/` 的隔离资源根下验证 `plan/list/graph/add/remove`、可选组件 `gd`/`intl`/`ssh2`、`gd=feature:[tiff]`、无 Recipe 内置组件拒绝选择及 SAPI/线程模型 domain；真实离线安装 `php@8.6` 成功，`php -v`、`php -m`、FFI shared 与 `add/remove ssh2` 均验证通过。
 
 ## 9. PHP 8.5 前置：外部 PECL 组件与依赖包（批次 9）
@@ -153,10 +153,10 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - `php.star` 迁入旧 8.5 产品 Recipe，去掉身份字段与 `BUILTIN_EXTS`；保留 8.5 的 `BUILTIN_DISABLE`（不再包含 `intl`）和 SAPI 差异（`embed` / `embed-static` 不要求同时启用 `cli`）。
   - `source.toml` 携带 8.5 线全部 catalog 补丁（8.5.12 / 8.5.11 / 8.5.13，默认取最大补丁 8.5.13）和 php.net upstream；与同逻辑名 `php-8.6` 的 Source 按版本线合并。
 - `bundles/product/php/php@8.5.toml`：关联 `package_name = "php-8.5"`、`tag = "default"`，承接旧 8.5 bundle 的 13 个外部 PECL 默认线、依赖默认线、SAPI/preset/默认组件和默认 `ffi shared`。
-- 新路径外部组件展示修正：`load_package_targets` 对未选中的外部组件优先采用 Product Bundle 的默认线，再取兼容矩阵中的可用线；`list php@8.5` 的 `swoole` 显示默认 `6.2.7` 而不是更高的兼容线 `6.3.0`。
+- 新路径外部组件展示修正：`load_package_targets` 对未选中的外部组件优先采用 Product Bundle 的默认线，再取兼容矩阵中的可用线；`show php@8.5` 的 `swoole` 显示默认 `6.2.7` 而不是更高的兼容线 `6.3.0`。
 - 新路径 `dep:` 解析修正：`Selection::parse_lenient` 只用于 Package 路径第一遍解析，先检查组件契约和表达式语法；Feature needs 展开并重新组装 Registry 后再严格解析 `dep:`。修复 `add php@8.5 'gd=mode:shared,dep:jpeg[-simd]'` 在初始闭包尚未绑定 `jpeg` 时报错，同时保留旧路径第一遍严格校验。
 - PHP 8.5 路由切换到 Package 路径；PHP 7.4～8.4、GreatSQL、FrankenPHP 仍走旧 `recipes/`（8.2～8.4 在批次 11 切换）。
-- 回归测试：`tests/php_85_package.rs` 在无旧 `recipes/` 的隔离资源根下验证默认 plan、`list` 外部组件版本、`graph`、内置 `intl`/`gd`、`gd=feature:[tiff]` 在 8.5 被拒绝、13 个外部 PECL 组件与 6 个依赖闭包、`add/remove`、无 Recipe 内置组件拒绝选择及 8.5 SAPI 差异；更新 `src/package.rs` 索引测试和 `src/recipe.rs` 组件声明测试。真实离线安装 `php@8.5` 成功，`php -v`、`php -m`、`myphp-8.5` 正常；`add/remove php@8.5 yaml`（编译 `libyaml 0.2.5`）和 `add/remove php@8.5 ssh2`（1.5.0 + `libssh2 1.11.1`）均验证通过。
+- 回归测试：`tests/php_85_package.rs` 在无旧 `recipes/` 的隔离资源根下验证默认 plan、`show` 外部组件版本、`graph`、内置 `intl`/`gd`、`gd=feature:[tiff]` 在 8.5 被拒绝、13 个外部 PECL 组件与 6 个依赖闭包、`add/remove`、无 Recipe 内置组件拒绝选择及 8.5 SAPI 差异；更新 `src/package.rs` 索引测试和 `src/recipe.rs` 组件声明测试。真实离线安装 `php@8.5` 成功，`php -v`、`php -m`、`myphp-8.5` 正常；`add/remove php@8.5 yaml`（编译 `libyaml 0.2.5`）和 `add/remove php@8.5 ssh2`（1.5.0 + `libssh2 1.11.1`）均验证通过。
 
 ## 11. PHP 8.4 / 8.3 / 8.2 产品包与路由切换（批次 11）
 
@@ -224,7 +224,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
 - 验证：
   - FrankenPHP 默认 `plan`（含工具顺序、`xcaddy` 命令、watcher / brotli 构建与产品 `xcaddy build` 参数）与旧 `recipes/` 路径逐行一致，仅 `root` 路径不同；shared / static embed 的假 PHP 树、缺 `--php-path`、NTS、PHP < 8.2 和无 embed 错误路径均符合预期。
   - `tests/frankenphp_package.rs` 在无旧 `recipes/` 的隔离资源根下覆盖新路径 `plan`、`tools` / `dep` / 产品版本与构建参数；`src/package.rs` 增加 FrankenPHP 闭包索引契约测试与 `version` 字段约束测试；`src/recipe.rs` 增加 watcher / go / xcaddy / frankenphp 的 `BuildDefinition` 声明测试。
-  - 真实安装（普通）：用 `php@8.6 --sapi cli,embed-static --thread-safety zts`（静态 embed，`libphp.a`）安装 `frankenphp@1.14` 成功；`frankenphp version`、`frankenphp php-cli -v`（PHP 8.6.0 ZTS）与内嵌 `php-cli` 执行正常，`ldd` 显示 `libwatcher-c.so` / `libbrotlicommon.so.1` / `libbrotlidec.so.1` / `libbrotlienc.so.1` 全部从树内 `lib/phprt` 解析、无动态 `libphp`；`list` / `scheme` 读取 state 正常。
+  - 真实安装（普通）：用 `php@8.6 --sapi cli,embed-static --thread-safety zts`（静态 embed，`libphp.a`）安装 `frankenphp@1.14` 成功；`frankenphp version`、`frankenphp php-cli -v`（PHP 8.6.0 ZTS）与内嵌 `php-cli` 执行正常，`ldd` 显示 `libwatcher-c.so` / `libbrotlicommon.so.1` / `libbrotlidec.so.1` / `libbrotlienc.so.1` 全部从树内 `lib/phprt` 解析、无动态 `libphp`；`show` / `scheme` 读取 state 正常。
   - 真实安装（全静态）：用 `php@8.6 --static --sapi cli,embed-static --thread-safety zts --offline` 编译，`bin/php` 的 `ldd` 只剩 `libm` / `libgcc_s` / `libc`；再用该 PHP 树执行 `install frankenphp@1.14 --static`，`plan` 中 `watcher` / `brotli` 均为 `static` 变体、`copy 0 shared libs`，`bin/frankenphp` 的 `ldd` 只剩 `libm` / `libstdc++` / `libresolv` / `libgcc_s` / `libc`，没有 `libphp`、`libwatcher-c`、`libbrotli*`、`libssl`、`libcurl`、`libxml2`、`libsqlite3`、`libbz2`、`liblzma`、`libzstd` 等基础库；`frankenphp version` 与内嵌 `php-cli -v`（PHP 8.6.0 ZTS）正常。
 
 ## 15. GreatSQL 8.4 产品包与路由切换（批次 15）
@@ -249,7 +249,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - `tests/greatsql_package.rs` 在无旧 `recipes/` 的隔离资源根下覆盖默认 plan/list/graph、版本解析、`rocksdb` / `router` feature、全部单槽来源切换、全 managed / 全 system / 全 bundled 三模式、`abseil` static/shared 变体、非法来源拒绝和 `scheme` 导出。
   - `src/package.rs` 增加 GreatSQL 闭包索引契约测试（Product deps、8 个依赖包与 `rpcgen` 的 source 线、`[provides]`、upstream）；`src/recipe.rs` 增加产品与 8 个依赖、`rpcgen` 工具的 `BuildDefinition` 声明测试。
   - `cargo test --workspace` 与 `recipe_smoke every_product_series_plans -- --ignored` 通过。
-  - 真实离线安装（`--parallel 4`，复用已构建依赖）：`install greatsql@8.4 --offline --no-refresh` 成功，`bin/mysqld --version` 输出 `Ver 8.4.4-5 for Linux on x86_64 (GreatSQL Server)`，`list` 正常显示 `greatsql@8.4 8.4.4-5`。
+  - 真实离线安装（`--parallel 4`，复用已构建依赖）：`install greatsql@8.4 --offline --no-refresh` 成功，`bin/mysqld --version` 输出 `Ver 8.4.4-5 for Linux on x86_64 (GreatSQL Server)`，`show` 正常显示 `greatsql@8.4 8.4.4-5`。
 
 ## 16. Package 源码在线更新与 PHP 多补丁实测（批次 16）
 

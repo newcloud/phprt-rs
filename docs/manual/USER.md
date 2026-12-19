@@ -103,7 +103,7 @@ phprt plan php@8.5
   的系列；同时匹配多个系列时报歧义错误。
 - 同一个逻辑 Product、同系列可以选择不同 Tag 的 Bundle（例如 `php@8.6` 和
   `php-zts-embed@8.6`）；不会在缺少 default Bundle 时自动选择其他 Tag。
-- 可用安装目标用 `phprt list --available` 查询，见 §3.7。
+- 可用安装目标用 `phprt available` 查询，见 §3.7。
 - 一条命令只处理一个产品。多产品就写多条命令：
 
 ```bash
@@ -267,9 +267,9 @@ default_answer = "y"
 
 | 命令 | 说明 | 写状态 | 改方案 |
 | --- | --- | --- | --- |
-| `list` | 扫描 `.phprt/*/state.json`，列出已安装的安装目标实例 | 否 | 否 |
-| `list <安装目标>@<系列> [--installed\|--pending]` | 列出该安装实例的组件及状态 | 否 | 否 |
-| `list --available [--class <逻辑产品>] [--version <系列>]` | 列出仓库声明的全部 Product Bundle 及其安装目标 | 否 | 否 |
+| `list` | 扫描 `.phprt/*/state.json`，列出当前项目的安装实例 | 否 | 否 |
+| `show <安装目标>@<系列> [--installed\|--pending]` | 查看该安装实例的组件及状态 | 否 | 否 |
+| `available [--product <逻辑产品>] [--series <系列>]` | 列出仓库声明的全部 Product Bundle 及其安装目标 | 否 | 否 |
 | `graph <安装目标>@<系列>` | 按当前方案打印依赖边，只包含本次构建闭包内的节点 | 否 | 否 |
 | `plan <安装目标>@<系列> [目标] [--json] [--lock]` | 求解并输出构建计划 | 否 | 否 |
 | `install <安装目标>@<系列\|补丁> [--reinstall\|--reset] [--lock] [--downloads]` | 下载、解压、编译并安装；只接受一个产品 | 默认是，`--downloads` 否 | 否 |
@@ -318,7 +318,7 @@ phprt install nginx@1.31 --feature '[]'            # 显式空集合，一个都
 phprt install nginx@1.31 --feature=                # 清空表达式，回到 bundle 默认
 phprt install greatsql@8.4 --feature '...,rocksdb' # 默认集合再加 RocksDB
 phprt install greatsql@8.4 --feature '...,router'  # 默认集合再加 MySQL Router
-phprt list greatsql@8.4                            # 看每个 feature 的默认值 / 当前值 / 说明
+phprt show greatsql@8.4                            # 看每个 feature 的默认值 / 当前值 / 说明
 ```
 
 - 语法是 `...` / `名字` / `-名字`，逗号分隔，也可重复；有 `...` 就在 bundle 默认
@@ -641,31 +641,33 @@ phprt install php@8.5 --dep jpeg=3.1                    # 唯一候选可省略�
 - provider 声明见 [../design/CONTRACT.md](../design/CONTRACT.md) §4.1，模型见 [../design/PROVIDER.md](../design/PROVIDER.md)。
 
 <a id="list-command"></a>
-### 3.7 list
+### 3.7 list / show / available
 
 ```bash
-phprt list                       # 所有已安装的安装目标实例
-phprt list php@8.5               # 该安装目标的组件
-phprt list php@8.5 --installed
-phprt list php@8.5 --pending
-phprt list --available           # 仓库声明的全部安装目标
-phprt list --available --class php --version 8.6
+phprt list                       # 当前项目的安装实例
+phprt show php@8.5               # 该安装目标的组件
+phprt show php@8.5 --installed
+phprt show php@8.5 --pending
+phprt available                  # 仓库声明的全部安装目标
+phprt available --product php --series 8.6
 ```
 
-`--installed` 和 `--pending` 互斥；不带产品时两个参数都报错。输出格式和组件状态见本手册 §输出。
+- `list` 只列安装实例，不接受位置参数和过滤选项。
+- `show` 查看单个安装实例的方案和组件状态；`--installed` 和 `--pending` 互斥。
+- `available` 列出仓库声明的可选安装目标；`--product` 过滤逻辑 Product，`--series`
+  过滤产品 Series（不是补丁版本）。
 
-`list --available` 的数据来自 `ProductBundleIndex`，按逻辑 Product / Series 分组列出
-全部 Product Bundle；`--class` 过滤逻辑 Product，`--version` 过滤产品 Series（不是补丁
-版本）。`--available` 不能和位置参数目标、`--installed`、`--pending` 同时使用；
-`--class` / `--version` 只能和 `--available` 一起使用：
+`show` 的输出格式和组件状态见本手册 §输出。
+
+`available` 的数据来自 `ProductBundleIndex`，按逻辑 Product 分组、组内按 Series
+从大到小列出全部 Product Bundle；同一 Series 下默认目标在前，非 default Tag 的变体在后：
 
 ```text
-Product: php
-Series: 8.6
-
-Target                  Package
-php@8.6                 php-8.6
-php-zts-embed@8.6       php-8.6
+php
+php@8.6
+php-zts-embed@8.6
+php@8.5
+php@8.4
 ```
 
 列表展示的是仓库声明的可选方案，不保证每个方案在当前平台都已通过 Recipe / 平台校验。
@@ -709,7 +711,7 @@ phprt audit nginx@1.29
 - `update` 保持方案和 version line，在线内跟随 catalog 最新补丁。
 - `add` 加组件并立即增量构建；`remove` 删组件并删产物，必要时重编产品。
 - `scheme` 导出一条可复制的重建命令。
-- `plan` / `graph` / `list` / `audit` 只读，不写状态。
+- `plan` / `graph` / `show` / `list` / `audit` 只读，不写状态。
 
 每个命令是否写状态、是否改方案的对照见本手册 §子命令与组件的表。
 
@@ -1289,7 +1291,7 @@ CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有�
 | 命令 | 读 | 写 | installed |
 | --- | --- | --- | --- |
 | `plan` / `graph` | 是 | 否 | 不变 |
-| `list` | 是 | 否 | 不变 |
+| `list` / `show` | 是 | 否 | 不变 |
 | `install` / `update` | 是 | 是 | 方案内全部设为 true |
 | `install` / `update --downloads` | 是 | 否 | 不变 |
 | `install --component` | 是 | 是 | 只写状态里已有的方案，不保留临时组件 |
@@ -1700,7 +1702,7 @@ built 工具后面加 `for 消费者`；消费者覆盖全部非工具节点时�
 }
 ```
 
-`list` 和 `graph` 只有文本输出。
+`list`、`show` 和 `graph` 只有文本输出。
 
 dep 节点有可选字段 `package`（具体包名）；`line` 是源码段的线，`unpack` / `prefix`
 使用包名。普通节点和槽名等于包名时不输出 `package`。
@@ -1713,7 +1715,7 @@ php@8.5        8.5.12       .phprt/php-8.5.12
 nginx@1.29     1.29.8       .phprt/nginx-1.29.8
 ```
 
-`list <安装目标>@<系列>`：
+`show <安装目标>@<系列>`：
 
 ```text
 series 8.5（php 8.5.12）

@@ -134,7 +134,7 @@ features = []
 - feature 未选中且可用时，`disable` 追加到产品参数，用来关掉上游默认 ON 的选项；
   没有 `disable` 就什么都不加。
 - `artifacts` 是安装树相对路径，只支持 `{name}`；`verify` 每条是一个完整 shell
-  命令，支持 `{tree}`；`desc` 只显示在 `list`。
+  命令，支持 `{tree}`；`desc` 只显示在 `show`。
 - 可用性由 `requires` 决定：产品系列、原生平台、宿主命令、依赖线。显式选中的
   feature 不可用直接报错；bundle 默认值不可用时提示并跳过。
 - 本次启用集合 = `bundle.features` 上求值 state / CLI 的集合表达式（见 2.3）。

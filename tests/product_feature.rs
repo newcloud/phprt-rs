@@ -1,4 +1,4 @@
-//! 产品 feature 的端到端测试：只跑 `plan` / `scheme` / `list`，不做下载和编译。
+//! 产品 feature 的端到端测试：只跑 `plan` / `scheme` / `show`，不做下载和编译。
 //!
 //! 夹具是临时项目根 + 复制一份 recipes；用 nginx 已有的 `xcrypt` 验证选择层。
 
@@ -283,7 +283,7 @@ fn v7_state_loads_and_list_shows_features() {
     let f = Fixture::new("migrate");
     f.write_state(f.state(serde_json::json!([])));
 
-    let out = f.run(&["list", "nginx@1.31"]);
+    let out = f.run(&["show", "nginx@1.31"]);
     assert!(
         out.status.success(),
         "{}",
@@ -365,7 +365,7 @@ fn greatsql_scheme_roundtrips_rocksdb() {
 #[test]
 fn greatsql_list_shows_feature_desc() {
     let f = Fixture::new("greatsql-list");
-    let out = f.run(&["list", "greatsql@8.4"]);
+    let out = f.run(&["show", "greatsql@8.4"]);
     assert!(
         out.status.success(),
         "{}",

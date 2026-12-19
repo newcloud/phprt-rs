@@ -954,7 +954,7 @@ TARGETS = {
   `configure` 追加到产品自己的参数列表，`configure_options` 按选项名合并值；
   未选中且可用时 `disable` 追加关闭参数；选中时 `artifacts` 并入产品产物、`verify`
   在安装后逐条执行（每条是一个完整 shell 命令，支持 `{tree}`）；`desc` 显示在
-  `list`，不参与构建。`artifacts` 只支持 `{name}`，是安装树相对路径。
+  `show`，不参与构建。`artifacts` 只支持 `{name}`，是安装树相对路径。
   `requires` 支持 product / platform / commands / dep，显式选择不满足时报错，
   bundle 默认不满足时提示并丢弃。默认启用集合只写在 bundle 的 `features`，
   recipe 不写默认。用户用 `--feature` 写集合表达式：`...` 引用 bundle 默认，

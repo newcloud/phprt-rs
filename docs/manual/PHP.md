@@ -52,7 +52,7 @@ phprt install php-zts-embed@8.6   # 非默认 Product Bundle，独立安装实�
 - sapi 用 `--sapi` 选择，线程模型用 `--thread-safety` 选择。
 - 其余 configure 选项用 `--configure` 透传，见 [§2](#2-configure-附加参数)。
 - 安装树是 `.phprt/php-8.5.13/`（具体补丁按 `php@8.5` 解析），选中 cli 时生成入口
-  `myphp-8.5`。可用方案和对应的 Tag 用 `phprt list --available --class php` 查看；
+  `myphp-8.5`。可用方案和对应的 Tag 用 `phprt available --product php` 查看；
   `php-zts-embed@8.6` 使用自己的 State、构建根和安装树
   （`.phprt/php-zts-embed-8.6/`、`.phprt/php-zts-embed-8.6.1/`）和入口 `myphp-zts-8.6`
   （来自该 Product Bundle 的 `[sapi] entry`），不会覆盖 `php@8.6` 的安装树和 `myphp-8.6`。
@@ -687,7 +687,7 @@ go 和 xcaddy 都是宿主工具，只出现在 tools 报告里，不产生构�
 grep -rn 'frankenphp' packages --include=source.toml   # 应无输出
 ```
 
-版本来自 `packages/product/frankenphp/package.toml` 的 `version`，`list` 和 `scheme` 里应显示 `1.14.0`。
+版本来自 `packages/product/frankenphp/package.toml` 的 `version`，`show` 和 `scheme` 里应显示 `1.14.0`。
 
 ## 4. 扩展
 

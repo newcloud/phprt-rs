@@ -80,7 +80,7 @@ fn php_74_commands_work_without_legacy_recipes() {
     assert!(plan.contains("--disable-gd"), "{plan}");
     assert!(!plan.contains("--disable-intl"), "{plan}");
 
-    let list = ok(&root, &["list", target]);
+    let list = ok(&root, &["show", target]);
     let line = |name: &str| {
         list.lines()
             .find(|line| line.starts_with(name) && line.contains("external"))

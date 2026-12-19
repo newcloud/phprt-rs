@@ -474,7 +474,7 @@ family 显示 `-`。
 - 项目目录搬家会改变默认实例名里的项目 hash，但 state 里已经写下的实例名仍按
   全局名字解析。
 - 只有 `install` / `add` / `update` / `plan` 会按 state 进入容器；
-  `list` / `scheme` / `graph` / `audit` / `catalog` 仍在宿主上执行。
+  `show` / `list` / `scheme` / `graph` / `audit` / `catalog` 仍在宿主上执行。
 - `buildimages use` / `rm` / `rm-instance` 不能和 `--global --prefix` 一起用。
 
 ### 10.1 构建镜像决定产物的运行库

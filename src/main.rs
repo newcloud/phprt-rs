@@ -106,25 +106,40 @@ struct Cli {
 
 #[derive(Subcommand, Clone)]
 enum Cmd {
-    /// 列出已安装的产品；带 产品@系列 时列出该产品的组件
+    /// 列出当前项目的安装实例
     List {
-        /// 产品@系列，如 php@8.5
+        #[arg(hide = true, value_name = "TARGET")]
         target: Option<String>,
+        #[arg(long, hide = true)]
+        available: bool,
+        #[arg(long = "class", hide = true, value_name = "PRODUCT")]
+        class: Option<String>,
+        #[arg(long, hide = true, value_name = "SERIES")]
+        version: Option<String>,
+        #[arg(long, hide = true)]
+        installed: bool,
+        #[arg(long, hide = true)]
+        pending: bool,
+    },
+    /// 查看单个安装实例的方案和组件状态
+    Show {
+        /// 安装目标@系列，如 php@8.5
+        target: String,
         /// 只列已安装
         #[arg(long, conflicts_with = "pending")]
         installed: bool,
         /// 只列已加入方案但未安装
         #[arg(long)]
         pending: bool,
-        /// 列出仓库声明的全部可用产品方案
-        #[arg(long, conflicts_with_all = ["target", "installed", "pending"])]
-        available: bool,
-        /// 只看某个逻辑产品（只和 --available 一起用）
-        #[arg(long = "class", value_name = "PRODUCT", requires = "available")]
-        class: Option<String>,
-        /// 只看某个产品系列（只和 --available 一起用）
-        #[arg(long, value_name = "SERIES", requires = "available")]
-        version: Option<String>,
+    },
+    /// 列出仓库声明的可用安装目标
+    Available {
+        /// 只看某个逻辑产品
+        #[arg(long, value_name = "PRODUCT")]
+        product: Option<String>,
+        /// 只看某个产品系列
+        #[arg(long, value_name = "SERIES")]
+        series: Option<String>,
     },
     /// 打印依赖关系
     Graph {
@@ -620,26 +635,30 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
-    if let Cmd::List {
-        available: true,
-        class,
-        version,
-        ..
-    } = &cli.cmd
-    {
-        print_available_bundles(&resources_root, class.as_deref(), version.as_deref())?;
+    if let Cmd::Available { product, series } = &cli.cmd {
+        print_available_bundles(&resources_root, product.as_deref(), series.as_deref())?;
         return Ok(());
     }
 
     if let Cmd::List {
-        target: None,
+        target,
+        available,
+        class,
+        version,
         installed,
         pending,
-        ..
     } = &cli.cmd
     {
+        if let Some(target) = target {
+            bail!("list 只列出安装实例；查看单个实例请用 phprt show {target}");
+        }
+        if *available || class.is_some() || version.is_some() {
+            bail!(
+                "列出仓库可用安装目标请用 phprt available [--product <逻辑产品>] [--series <系列>]"
+            );
+        }
         if *installed || *pending {
-            bail!("--installed / --pending 需要指定产品，例如 phprt list php@8.5");
+            bail!("--installed / --pending 只用于 phprt show <安装目标>@<系列>");
         }
         print_states(&cli.root)?;
         return Ok(());
@@ -1195,8 +1214,8 @@ fn run_body(
         _ => None,
     };
     let (target_spec, components, domain_args, download, goal, json) = match &cli.cmd {
-        Cmd::List { target, .. } => (
-            target.clone().unwrap_or_default(),
+        Cmd::Show { target, .. } => (
+            target.clone(),
             ComponentArgs::default(),
             DomainArgs::default(),
             None,
@@ -1316,8 +1335,11 @@ fn run_body(
             None,
             false,
         ),
-        Cmd::Buildimages { .. } | Cmd::ContainerExec { .. } => {
-            unreachable!("buildimages / container exec 在 run_body 之前处理")
+        Cmd::List { .. }
+        | Cmd::Available { .. }
+        | Cmd::Buildimages { .. }
+        | Cmd::ContainerExec { .. } => {
+            unreachable!("无目标命令在 run_body 之前处理")
         }
     };
     let cli_sapi = if domain_args.sapi.is_empty() {
@@ -2063,10 +2085,13 @@ fn run_body(
     }
 
     match cli.cmd.clone() {
-        Cmd::Buildimages { .. } | Cmd::ContainerExec { .. } => {
-            unreachable!("buildimages / container exec 在 run_body 之前处理")
+        Cmd::List { .. }
+        | Cmd::Available { .. }
+        | Cmd::Buildimages { .. }
+        | Cmd::ContainerExec { .. } => {
+            unreachable!("无目标命令在 run_body 之前处理")
         }
-        Cmd::List {
+        Cmd::Show {
             installed, pending, ..
         } => {
             println!("series {series}（{target_name} {version}）");
@@ -3478,10 +3503,32 @@ fn available_products(metas: &[RecipeMeta], product: &str) -> String {
     }
 }
 
+fn compare_series(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut left = a.split('.');
+    let mut right = b.split('.');
+    loop {
+        match (left.next(), right.next()) {
+            (Some(l), Some(r)) => {
+                let ord = match (l.parse::<u64>(), r.parse::<u64>()) {
+                    (Ok(l), Ok(r)) => l.cmp(&r),
+                    _ => l.cmp(r),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (None, None) => return Ordering::Equal,
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+        }
+    }
+}
+
 fn print_available_bundles(
     resources_root: &Path,
-    class: Option<&str>,
-    version: Option<&str>,
+    product: Option<&str>,
+    series: Option<&str>,
 ) -> Result<()> {
     let resources = package::Resources::discover(resources_root)?;
     let (packages, _) = resources.load()?;
@@ -3489,34 +3536,27 @@ fn print_available_bundles(
     let mut rows: Vec<_> = index
         .entries
         .iter()
-        .filter(|entry| class.is_none_or(|class| entry.product == class))
-        .filter(|entry| version.is_none_or(|series| entry.series == series))
+        .filter(|entry| product.is_none_or(|product| entry.product == product))
+        .filter(|entry| series.is_none_or(|series| entry.series == series))
         .collect();
     rows.sort_by(|a, b| {
-        (&a.product, &a.series, &a.target_name, &a.package_name).cmp(&(
-            &b.product,
-            &b.series,
-            &b.target_name,
-            &b.package_name,
-        ))
+        a.product
+            .cmp(&b.product)
+            .then_with(|| compare_series(&b.series, &a.series))
+            .then_with(|| (a.tag != "default").cmp(&(b.tag != "default")))
+            .then_with(|| a.target_name.cmp(&b.target_name))
+            .then_with(|| a.package_name.cmp(&b.package_name))
     });
-    let mut current: Option<(&str, &str)> = None;
+    let mut current: Option<&str> = None;
     for entry in rows {
-        if current != Some((entry.product.as_str(), entry.series.as_str())) {
+        if current != Some(entry.product.as_str()) {
             if current.is_some() {
                 println!();
             }
-            println!("Product: {}", entry.product);
-            println!("Series: {}", entry.series);
-            println!();
-            println!("{:<24}Package", "Target");
-            current = Some((entry.product.as_str(), entry.series.as_str()));
+            println!("{}", entry.product);
+            current = Some(entry.product.as_str());
         }
-        println!(
-            "{:<24}{}",
-            format!("{}@{}", entry.target_name, entry.series),
-            entry.package_name
-        );
+        println!("{}@{}", entry.target_name, entry.series);
     }
     Ok(())
 }

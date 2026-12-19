@@ -218,8 +218,8 @@ cargo run -- install php@8.5 --component swoole=version:4.8 # 必须失败
 cargo run -- install                            # 必须提示指定产品
 cargo run -- install php@8.5 nginx@1.29         # 必须失败：一次只能一个产品
 cargo run -- list
-cargo run -- list php@8.5 --installed
-cargo run -- list php@8.5 --pending
+cargo run -- show php@8.5 --installed
+cargo run -- show php@8.5 --pending
 cargo run -- plan php@8.5 --json
 cargo run -- update php@8.5
 

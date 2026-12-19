@@ -11,7 +11,7 @@
 
 ```bash
 phprt list
-phprt list <安装目标>@<系列>
+phprt show <安装目标>@<系列>
 phprt plan <安装目标>@<系列>
 ```
 
@@ -61,7 +61,7 @@ phprt install <安装目标>@<系列>
 ### 第 6 步：运行目标并汇报
 
 ```bash
-phprt list <安装目标>@<系列> --installed
+phprt show <安装目标>@<系列> --installed
 ./myphp-8.5 -m          # PHP
 ./myphp-8.5 -v
 NGINX=$(ls -d .phprt/nginx-1.29.* | head -1)
@@ -80,7 +80,7 @@ NGINX=$(ls -d .phprt/nginx-1.29.* | head -1)
 1. `phprt plan php@8.5`，确认当前组件集合和依赖。
 2. 确认组件 recipe 存在，且 `LINES` 覆盖当前系列。
 3. `phprt add php@8.5 <组件>`；只验证一次时用 `phprt install php@8.5 --component <组件>`。
-4. `phprt list php@8.5 --installed`。
+4. `phprt show php@8.5 --installed`。
 5. `./myphp-8.5 -m | grep -w <组件>`。
 
 不要用 `--component` 做长期配置；它不写 state，下次不带参数就没了。
@@ -93,7 +93,7 @@ NGINX=$(ls -d .phprt/nginx-1.29.* | head -1)
 2. 当前项目改：`phprt add php@8.5 '<组件>=mode:shared'`；要改默认集：在 bundle 的
    `[default_components]` 写 `mode = "shared"`。
 3. `phprt install php@8.5`（如果只改了 bundle，且项目已有 state，需要 `add` 或重新建项目）。
-4. `phprt list php@8.5`，确认 mode。
+4. `phprt show php@8.5`，确认 mode。
 5. `./myphp-8.5 -m` 和安装树里的 `.so` 都要检查。
 
 bundled 组件没有独立版本线；不要在 bundle 顶层写它的版本。
@@ -157,6 +157,6 @@ bundled 组件没有独立版本线；不要在 bundle 顶层写它的版本。
 3. 确认 `[default_components]` 是文件最后一个表。
 4. 新项目：`phprt plan php@8.5`、`phprt install php@8.5`。
 5. 已有项目：`phprt add php@8.5 <组件>`，因为默认集只在首次安装时 seed。
-6. `phprt list` 和 `./myphp-8.5 -m` 验证。
+6. `phprt show php@8.5` 和 `./myphp-8.5 -m` 验证。
 
 `[component_presets]` 本身不会让组件默认安装；只写 preset 不写 default，组件仍然不会出现。

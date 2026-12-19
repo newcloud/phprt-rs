@@ -295,13 +295,13 @@ artifacts = [
 phprt audit php@8.5        # 上游开关必须全部处置，未处置退出 1
 phprt plan php@8.5         # 只看选线、依赖顺序和构建参数，不写 state
 phprt install php@8.5      # 真正构建；失败不写 state
-phprt list php@8.5         # installed / pending / available
+phprt show php@8.5         # installed / pending / available
 ```
 
 - `audit` 不通过不算改完；新增或修改组件 / 依赖 recipe 后必须跑。
 - `plan` 能提前暴露约束冲突、`source.toml` 缺线、版本线不支持当前产品。
 - `install` 会下载、解压、编译；失败时看日志末尾和错误信息，不要靠改 state 绕过。
-- `list` 只反映方案和安装状态；`--installed` / `--pending` 可以只看其中一类。
+- `show` 只反映方案和安装状态；`--installed` / `--pending` 可以只看其中一类。
 
 只验证下载时可以加 `--downloads`；缓存齐全时可以用 `--offline`。通用参数见
 [USER.md](USER.md)。
