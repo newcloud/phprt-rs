@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "openldap"
+id = "openldap"
+
+recipe = "openldap.star"

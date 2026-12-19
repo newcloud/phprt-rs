@@ -1,0 +1,10 @@
+schema = 1
+
+kind = "dep"
+name = "libjpeg-turbo"
+id = "libjpeg-turbo"
+
+recipe = "libjpeg-turbo.star"
+
+[provides."3.1"]
+jpeg = ["3.1"]

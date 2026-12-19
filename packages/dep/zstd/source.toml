@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 zstd 版本线。
+
+[versions."1.6"]
+artifacts = [
+  { version = "1.6.0", url = "https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz", sha256 = "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8" },
+]
+
+[upstream]
+url = "https://github.com/meta/zstd.git/info/refs?service=git-upload-pack"
+link = "refs/tags/v(?P<link>[0-9][0-9.]*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/meta/zstd/releases/download/v{link}/zstd-{link}.tar.gz"

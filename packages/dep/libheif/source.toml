@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 libheif 版本线。
+
+[versions."1.23"]
+artifacts = [
+  { version = "1.23.7", url = "https://github.com/strukturag/libheif/releases/download/v1.23.7/libheif-1.23.7.tar.gz", sha256 = "f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475" },
+]
+
+[upstream]
+url = "https://github.com/strukturag/libheif.git/info/refs?service=git-upload-pack"
+link = "refs/tags/v(?P<link>[0-9][0-9.]*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/strukturag/libheif/releases/download/v{link}/libheif-{link}.tar.gz"

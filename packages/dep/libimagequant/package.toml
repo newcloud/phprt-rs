@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "libimagequant"
+id = "libimagequant"
+
+recipe = "libimagequant.star"

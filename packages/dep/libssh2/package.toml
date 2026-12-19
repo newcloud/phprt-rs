@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "libssh2"
+id = "libssh2"
+
+recipe = "libssh2.star"

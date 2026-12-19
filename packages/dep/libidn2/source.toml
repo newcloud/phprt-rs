@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 libidn2 版本线。
+
+[versions."2.3"]
+artifacts = [
+  { version = "2.3.8", url = "https://ftp.gnu.org/gnu/libidn/libidn2-2.3.8.tar.gz", sha256 = "f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a" },
+]
+
+[upstream]
+url = "https://ftp.gnu.org/gnu/libidn/"
+link = "href=\"(?P<link>libidn2-[0-9.]+\\.tar\\.gz)\""
+version = "^libidn2-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz$"
+join = "https://ftp.gnu.org/gnu/libidn/{link}"

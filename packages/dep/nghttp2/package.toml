@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "nghttp2"
+id = "nghttp2"
+
+recipe = "nghttp2.star"

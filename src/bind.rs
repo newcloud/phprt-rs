@@ -382,9 +382,7 @@ fn resolve_inner(
     active: Option<&BTreeSet<String>>,
     package_id: Option<&str>,
 ) -> Result<Bindings> {
-    let selected: BTreeSet<&str> = selected_components.iter().map(String::as_str).collect();
-    let is_active =
-        |name: &str| active.is_none_or(|set| set.contains(name) || selected.contains(name));
+    let is_active = |name: &str| active.is_none_or(|set| set.contains(name));
     // 非 managed 的槽不进入选线：不读 bundle / state / CLI 的线，不产生约束。
     let managed = |slot: &str| {
         dep_sources

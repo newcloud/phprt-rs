@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 php 版本线。
+
+[versions."8.6"]
+artifacts = [
+  { version = "8.6.0", url = "https://www.php.net/distributions/php-8.6.0.tar.gz", sha256 = "62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1" },
+]
+
+[upstream]
+url = "https://www.php.net/releases/index.php?json&version={line}"
+link = "\"filename\":\"(?P<link>php-[0-9.]+\\.tar\\.gz)\""
+version = "php-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz"
+join = "https://www.php.net/distributions/{link}"

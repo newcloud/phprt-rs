@@ -1,0 +1,20 @@
+schema = 1
+
+kind = "component"
+name = "ssh2"
+id = "ssh2"
+product = "php"
+
+recipe = "ssh2.star"
+
+[compat."1.5"]
+series = ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]
+
+[compat."1.5".deps]
+libssh2 = ["1.11"]
+
+[compat."1.6"]
+series = ["8.6"]
+
+[compat."1.6".deps]
+libssh2 = ["1.11"]

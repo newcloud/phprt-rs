@@ -1,0 +1,17 @@
+# 从 recipes/catalog.toml 迁移的 ssh2 版本线。
+
+[versions."1.5"]
+artifacts = [
+  { version = "1.5.0", url = "https://pecl.php.net/get/ssh2-1.5.0.tgz", sha256 = "a943427fae39a5503c813179018ae6c500323c8c9fb434e1a9a665fb32a4d7b4" },
+]
+
+[versions."1.6"]
+artifacts = [
+  { version = "1.6.1", url = "https://pecl.php.net/get/ssh2-1.6.1.tgz", sha256 = "2212d8266df54654b282ca681ee9b82f312a776e801b667b288d80f3541741ed" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/ssh2/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/ssh2-{link}.tgz"

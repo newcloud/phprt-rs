@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 oniguruma 版本线。
+
+[versions."6.9"]
+artifacts = [
+  { version = "6.9.10", url = "https://github.com/kkos/oniguruma/releases/download/v6.9.10/onig-6.9.10.tar.gz", sha256 = "2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05" },
+]
+
+[upstream]
+url = "https://github.com/kkos/oniguruma.git/info/refs?service=git-upload-pack"
+link = "refs/tags/v(?P<link>[0-9][0-9.]*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/kkos/oniguruma/releases/download/v{link}/onig-{link}.tar.gz"

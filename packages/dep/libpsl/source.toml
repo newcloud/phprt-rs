@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 libpsl 版本线。
+
+[versions."0.23"]
+artifacts = [
+  { version = "0.23.3", url = "https://github.com/rockdaboot/libpsl/releases/download/0.23.3/libpsl-0.23.3.tar.gz", sha256 = "93941f85a1e7bd593fa94f299233cb5dfc91cd144fd9a78a6ceb75001c5b03be" },
+]
+
+[upstream]
+url = "https://github.com/rockdaboot/libpsl.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9][0-9.]*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/rockdaboot/libpsl/releases/download/{link}/libpsl-{link}.tar.gz"

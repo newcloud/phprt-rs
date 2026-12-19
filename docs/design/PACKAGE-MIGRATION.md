@@ -97,3 +97,29 @@ Resources::discover(recipes)
   - 外部组件与内置组件的冲突检查仍按扫描阶段的完整 `[components]` 登记进行，不依赖是否有 Recipe。
 - **按系列过渡分流**
   - 产品在 Package Index 中存在时，只有请求系列能解析且存在默认 Product Bundle 才进入 Package 路径；否则回退旧 `recipes/` 路径。这样 PHP 可以按系列逐批接通完整闭包，不会在某一批让未迁移系列失去旧路径。
+
+## 7. PHP 8.6 迁移前置：依赖/工具包与平台默认（批次 7）
+
+PHP 产品包接入前，先把 PHP 8.6 完整闭包所需的依赖、工具和平台默认线迁到新体系：
+
+- `packages/dep/` 新增 32 个依赖包：PHP 8.6 默认组件和可选组件/feature 所需依赖，以及旧全局默认线引用的 `libpsl`、`libssh`、`krb5`、`openldap`。Recipe 使用新 `dep()` 声明，身份、版本线、下载地址和 SHA256 在 `package.toml` / `source.toml`；`jbigkit -> jbig`、`libjpeg-turbo -> jpeg` 的 provider 关系写入 `[provides]`。
+- `packages/tools/autoconf/` 迁入 autoconf 工具包，供 PHP 扩展 `phpize` 构建使用。
+- `source.toml` 的 `[upstream]` 从旧 `recipes/upstream/*.star` 迁入；`version` 字段按 Source 约定允许省略（如 `sqlite` 在 `link` 正则里直接命名 `version` 组）。
+- `bundles/platform/default.toml` 迁移旧全局共享配置：`zlib`、`jpeg`、`bzip2`、`xz`、`zstd`、`libunistring`、`libidn2`、`libpsl`、`libssh`、`krb5`、`openldap` 默认线，`libzip` / `libcurl` / `libtiff` 的 `[dep_features]`，以及 x86_64 上 `libjpeg-turbo = ["simd"]` 的平台默认。
+- PHP 8.6 产品包、内置/外部组件和产品 Bundle 尚未迁入，`php@8.6` 仍走旧 `recipes/` 路径；Nginx 新路径不受影响。
+- 回归测试覆盖全部新增依赖包和 autoconf 的 BuildDefinition 加载，以及新 Platform Bundle 的默认线/feature 合并。
+
+## 8. PHP 8.6 产品包与组件接入（批次 8）
+
+- `packages/product/php-8.6/`：PHP 8.6 Product Package（`id = "php-8.6"`，`series = ["8.6"]`）。
+  - `package.toml` 登记全部 70 个内置组件：22 个有独立 `ext/*.star` Recipe，48 个只作为产品资源登记（如 `bcmath`、`dom`、`pdo`），无 Recipe 的内置组件显式选择时明确报错。
+  - `php.star` 去掉 `BUILTIN_EXTS` 与身份字段，`BUILTIN_DISABLE`、SAPI/线程模型 domain、产品构建参数留在 Recipe；`bundled` 由 `[components]` 推导。
+  - 22 个内置 Recipe 不再使用 `is_bundled` 双角色，旧 `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 中的 8.6 约束迁到 `[components.<name>.deps."8.6"]`。
+- `packages/components/php/ssh2/`：外部组件包，兼容矩阵覆盖 SSH2 1.5（PHP 8.0–8.5）与 1.6（PHP 8.6），依赖 `libssh2 = ["1.11"]`。
+- `bundles/product/php/php-8.6.toml`：8.6 默认 Product Bundle，关联 `package = "php-8.6"`，迁移 SAPI、线程模型、组件 preset、默认组件和依赖默认线。
+- PHP 8.6 路由切换到 Package 路径；PHP 7.4～8.5 仍走旧 `recipes/`，Nginx 不受影响。
+- 新路径同步修正两处通用逻辑：
+  - `bundle::validate_package_defaults` 的默认方案校验把默认内置组件的 `needs` 也纳入活跃槽，避免产品自身 `needs` 为空时内置组件的依赖线约束无候选。
+  - `plan::resolve` 的 `dep_configure` 校验只要求实际激活 Feature 引入的依赖已绑定（如未激活 `gd.tiff` 时不要求 `libtiff`），保留未声明在任何 Feature 中的 `dep_configure` 拼写检查。
+  - `load_package_targets` 把当前系列可选但未选中的外部组件按兼容矩阵加载进 Registry，`list` 能继续显示 `ssh2 available`。
+- 回归测试：`tests/php_86_package.rs` 在无旧 `recipes/` 的隔离资源根下验证 `plan/list/graph/add/remove`、可选组件 `gd`/`intl`/`ssh2`、`gd=feature:[tiff]`、无 Recipe 内置组件拒绝选择及 SAPI/线程模型 domain；真实离线安装 `php@8.6` 成功，`php -v`、`php -m`、FFI shared 与 `add/remove ssh2` 均验证通过。

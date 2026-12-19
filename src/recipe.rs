@@ -4849,22 +4849,41 @@ pub fn load_package_targets(
         }
     }
 
-    // 外部组件：按绑定源码记录求值一次；未被绑定的不加载。
+    // 外部组件：按绑定源码记录求值一次；当前系列可选但未被选中的外部组件
+    // 也按兼容矩阵中的一条可用线加载进 Registry，让 list 能显示 available。
     for package in packages.packages.iter().filter(|package| {
         package.kind == Kind::Component && package.product.as_deref() == Some(product_name)
     }) {
-        let Some(bound) = bindings.lines.get(&package.name) else {
-            continue;
+        let (line, virtual_line, artifact) = if let (Some(bound), Some(artifact)) = (
+            bindings.lines.get(&package.name),
+            bindings.artifacts.get(&package.name),
+        ) {
+            (
+                bound.line.clone(),
+                bound.virtual_line.clone(),
+                artifact.clone(),
+            )
+        } else {
+            let Some(line) = package
+                .compat
+                .iter()
+                .filter(|(_, compat)| compat.series.iter().any(|item| item == series))
+                .map(|(line, _)| line)
+                .rfind(|line| {
+                    catalog
+                        .lines(&package.name)
+                        .is_some_and(|lines| lines.contains_key(*line))
+                })
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(artifact) = catalog.get(&package.name, &line).cloned() else {
+                continue;
+            };
+            (line.clone(), line, artifact)
         };
-        let Some(artifact) = bindings.artifacts.get(&package.name) else {
-            continue;
-        };
-        let record = source_record_json(
-            &bound.line,
-            &artifact.version,
-            &artifact.url,
-            &artifact.sha256,
-        );
+        let record = source_record_json(&line, &artifact.version, &artifact.url, &artifact.sha256);
         let definition = package_declaration(
             declarations,
             &defs,
@@ -4889,7 +4908,7 @@ pub fn load_package_targets(
                 sha256: artifact.sha256.clone(),
                 product: product_name.to_owned(),
                 source: "external".to_owned(),
-                line: bound.virtual_line.clone(),
+                line: virtual_line,
                 series: String::new(),
                 package: String::new(),
                 catalog: String::new(),
@@ -8453,14 +8472,14 @@ TARGET = dep(
                 .entries
                 .borrow()
                 .keys()
-                .filter(|key| key.role == RecipeRole::Product)
+                .filter(|key| key.role == RecipeRole::Product && key.product == "nginx")
                 .count(),
             3
         );
         assert_eq!(
             metas
                 .iter()
-                .filter(|meta| meta.kind == Kind::Product)
+                .filter(|meta| meta.kind == Kind::Product && meta.name == "nginx")
                 .count(),
             3
         );
@@ -8535,7 +8554,7 @@ TARGET = dep(
                 .entries
                 .borrow()
                 .keys()
-                .filter(|key| key.role == RecipeRole::Product)
+                .filter(|key| key.role == RecipeRole::Product && key.product == "nginx")
                 .count(),
             3
         );
@@ -8816,6 +8835,10 @@ mod build_type_tests {
     use super::*;
     use crate::flow::{AutoconfFlow, BuildFlow, BuildType};
 
+    fn dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes")
+    }
+
     fn dep(name: &str, shared: bool, static_: bool) -> Target {
         let kind = |on: &[&str], artifacts: &[&str]| {
             Some(BuildType {
@@ -8891,5 +8914,194 @@ mod build_type_tests {
         let mut sel = Selection::default();
         sel.apply_dep_specs(&reg, &specs).unwrap();
         assert!(sel.dep_intents["lz4"].source.is_none());
+    }
+
+    #[test]
+    fn php_86_dependency_and_autoconf_packages_declare_valid_definitions() {
+        let resources = crate::package::Resources::discover(&dir())
+            .unwrap()
+            .unwrap();
+        let (packages, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        let declarations = DeclarationCache::default();
+        let platform = crate::platform::PlatformContext::default();
+        let metas = load_package_metas(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            &platform,
+        )
+        .unwrap();
+        let deps = [
+            "aom",
+            "avif",
+            "bzip2",
+            "freetype",
+            "icu",
+            "jbigkit",
+            "krb5",
+            "lerc",
+            "libcurl",
+            "libde265",
+            "libffi",
+            "libheif",
+            "libidn2",
+            "libimagequant",
+            "libjpeg-turbo",
+            "libpng",
+            "libpsl",
+            "libsodium",
+            "libssh",
+            "libssh2",
+            "libtiff",
+            "libultrahdr",
+            "libunistring",
+            "libxml2",
+            "libzip",
+            "nghttp2",
+            "oniguruma",
+            "openldap",
+            "sqlite",
+            "webp",
+            "xz",
+            "zstd",
+        ];
+        for name in deps {
+            let package = packages
+                .packages
+                .iter()
+                .find(|package| package.kind == Kind::Dep && package.name == name)
+                .unwrap_or_else(|| panic!("缺少 dep package {name}"));
+            let lines = catalog.lines(name).unwrap();
+            let (line, artifacts) = lines.iter().next().unwrap();
+            let artifact = artifacts.last().unwrap();
+            let target = load_package_dep_target(
+                &resources.packages_root,
+                &packages,
+                &catalog,
+                &declarations,
+                package,
+                name,
+                line,
+                line,
+                artifact,
+                &metas,
+                &platform,
+            )
+            .unwrap();
+            assert_eq!(target.name, name);
+            assert!(target.definition.is_some(), "{name} 缺少 BuildDefinition");
+        }
+        assert_eq!(
+            packages
+                .packages
+                .iter()
+                .find(|package| package.name == "jbigkit")
+                .unwrap()
+                .provides["2.2"]["jbig"],
+            ["2.2"]
+        );
+        assert_eq!(
+            packages
+                .packages
+                .iter()
+                .find(|package| package.name == "libjpeg-turbo")
+                .unwrap()
+                .provides["3.1"]["jpeg"],
+            ["3.1"]
+        );
+
+        let defs = read_defs(&resources.packages_root).unwrap();
+        let host = crate::host_commands::Env::load(&resources.packages_root, &platform.os).unwrap();
+        let host_ctx = host.recipe_ctx();
+        let package = packages
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Tool && package.name == "autoconf")
+            .unwrap();
+        let lines = catalog.lines("autoconf").unwrap();
+        let (line, artifacts) = lines.iter().next().unwrap();
+        let artifact = artifacts.last().unwrap();
+        let record = source_record_json(line, &artifact.version, &artifact.url, &artifact.sha256);
+        let definition = package_declaration(
+            &declarations,
+            &defs,
+            RecipeRole::Tool,
+            package,
+            &package.recipe,
+            &package.name,
+            None,
+            None,
+            None,
+            Some(&record),
+            &host_ctx,
+            &platform,
+        )
+        .unwrap();
+        assert_eq!(
+            definition.artifacts,
+            ["bin/autoconf"],
+            "autoconf BuildDefinition 缺少产物"
+        );
+    }
+
+    #[test]
+    fn platform_bundle_carries_php_shared_defaults_into_new_path() {
+        let resources = crate::package::Resources::discover(&dir())
+            .unwrap()
+            .unwrap();
+        let (packages, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        let declarations = DeclarationCache::default();
+        let platform = crate::platform::PlatformContext::default();
+        let metas = load_package_metas(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            &platform,
+        )
+        .unwrap();
+        let layers = crate::bundle::BundleLayers::load_package(
+            &resources.root,
+            "nginx",
+            "1.29",
+            &packages,
+            &metas,
+            &platform,
+        )
+        .unwrap();
+        let bundle = layers.effective(&platform).unwrap();
+        assert_eq!(bundle.dep_lines["jpeg"], "libjpeg-turbo@3.1");
+        assert_eq!(bundle.dep_lines["bzip2"], "bzip2@1.0");
+        assert_eq!(bundle.dep_lines["xz"], "xz@5.8");
+        assert_eq!(bundle.dep_lines["zstd"], "zstd@1.6");
+        assert_eq!(bundle.dep_lines["libunistring"], "1.5");
+        assert_eq!(bundle.dep_lines["libidn2"], "2.3");
+        assert_eq!(bundle.dep_lines["libpsl"], "0.23");
+        assert_eq!(bundle.dep_lines["libssh"], "0.11");
+        assert_eq!(bundle.dep_lines["krb5"], "1.22");
+        assert_eq!(bundle.dep_lines["openldap"], "2.6");
+        assert!(bundle.dep_lines.contains_key("zlib"));
+        for (package, feature) in [
+            ("libcurl", "ssl"),
+            ("libcurl", "nghttp2"),
+            ("libcurl", "zlib"),
+            ("libcurl", "libidn2"),
+            ("libzip", "compression"),
+            ("libtiff", "webp"),
+            ("libtiff", "zstd"),
+            ("libtiff", "lzma"),
+            ("libtiff", "jbig"),
+            ("libtiff", "lerc"),
+        ] {
+            assert!(
+                bundle.global_dep_features[package].contains_key(feature),
+                "缺少 {package} 的默认 feature {feature}"
+            );
+        }
+        #[cfg(target_arch = "x86_64")]
+        assert!(bundle.global_dep_features["libjpeg-turbo"].contains_key("simd"));
     }
 }

@@ -1,0 +1,18 @@
+# 从 recipes/catalog.toml 迁移的 libcurl 版本线。
+
+[versions."8.23"]
+artifacts = [
+  { version = "8.23.0", url = "https://curl.se/download/curl-8.23.0.tar.xz", sha256 = "8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5" },
+]
+
+[versions."7.88"]
+artifacts = [
+  { version = "7.88.0", url = "https://curl.se/download/curl-7.88.0.tar.xz", sha256 = "fd17432cf28714a4cf39d89e26b8ace0d8901199fe5d01d75eb0ae3bbfcc731f" },
+  { version = "7.88.1", url = "https://curl.se/download/curl-7.88.1.tar.xz", sha256 = "1dae31b2a7c1fe269de99c0c31bb488346aab3459b5ffca909d6938249ae415f" },
+]
+
+[upstream]
+url = "https://curl.se/download/"
+link = "href=\"/download/(?P<link>curl-[0-9]+\\.[0-9]+\\.[0-9]+\\.tar\\.xz)\""
+version = "^curl-(?P<version>[0-9]+\\.[0-9]+\\.[0-9]+)\\.tar\\.xz$"
+join = "https://curl.se/download/{link}"

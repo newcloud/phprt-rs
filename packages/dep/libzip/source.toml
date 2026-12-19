@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 libzip 版本线。
+
+[versions."1.12"]
+artifacts = [
+  { version = "1.12.1", url = "https://libzip.org/download/libzip-1.12.1.tar.gz", sha256 = "3b66fe92cbc768d8d4d16e1427bfb7399e15d9c2795c2fc482e7b30a6332a422" },
+]
+
+[upstream]
+url = "https://libzip.org/download/"
+link = "href=\"(?:/download/)?(?P<link>libzip-[^\"]+\\.tar\\.gz)\""
+version = "^libzip-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz$"
+join = "https://libzip.org/download/{link}"

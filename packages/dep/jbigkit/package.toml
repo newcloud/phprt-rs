@@ -1,0 +1,10 @@
+schema = 1
+
+kind = "dep"
+name = "jbigkit"
+id = "jbigkit"
+
+recipe = "jbigkit.star"
+
+[provides."2.2"]
+jbig = ["2.2"]

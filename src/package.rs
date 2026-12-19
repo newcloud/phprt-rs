@@ -199,7 +199,7 @@ pub struct Source {
 pub struct Upstream {
     pub url: String,
     pub link: String,
-    pub version: String,
+    pub version: Option<String>,
     pub join: Option<String>,
 }
 
@@ -798,7 +798,8 @@ struct SourceArtifact {
 struct UpstreamFile {
     url: String,
     link: String,
-    version: String,
+    #[serde(default)]
+    version: Option<String>,
     #[serde(default)]
     join: Option<String>,
 }
@@ -858,14 +859,13 @@ fn parse_source(path: &Path) -> Result<Source> {
     }
     let upstream = match raw.upstream {
         Some(upstream) => {
-            if upstream.url.trim().is_empty()
-                || upstream.link.trim().is_empty()
-                || upstream.version.trim().is_empty()
+            if upstream.url.trim().is_empty() || upstream.link.trim().is_empty() {
+                bail!("{}: [upstream] 的 url / link 不能为空", path.display());
+            }
+            if let Some(version) = &upstream.version
+                && version.trim().is_empty()
             {
-                bail!(
-                    "{}: [upstream] 的 url / link / version 不能为空",
-                    path.display()
-                );
+                bail!("{}: [upstream].version 不能为空", path.display());
             }
             if let Some(join) = &upstream.join
                 && join.trim().is_empty()
@@ -1048,5 +1048,45 @@ recipe = "recipe.star"
         let err = resources.load().unwrap_err().to_string();
         assert!(err.contains("版本线 8.5") && err.contains("重复"), "{err}");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn php_86_product_and_ssh2_packages_match_index_contract() {
+        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let (index, sources) = resources.load().unwrap();
+        let php = index.product_by_id("php-8.6").unwrap();
+        assert_eq!(php.name, "php");
+        assert_eq!(php.series, ["8.6"]);
+        assert_eq!(php.components.len(), 70);
+        assert_eq!(
+            php.components
+                .values()
+                .filter(|entry| entry.recipe.is_some())
+                .count(),
+            22
+        );
+        assert!(php.components["openssl"].recipe.is_some());
+        assert!(php.components["bcmath"].recipe.is_none());
+        assert_eq!(
+            php.components["openssl"].deps["8.6"]["openssl"],
+            ["1.1.1", "3.0", "3.5", "4.0"]
+        );
+        assert_eq!(php.components["gd"].deps["8.6"]["libtiff"], ["4.7"]);
+        assert_eq!(php.components["intl"].deps["8.6"]["icu"], ["78.3", "79.1"]);
+
+        let ssh2 = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Component && package.name == "ssh2")
+            .unwrap();
+        assert_eq!(ssh2.product.as_deref(), Some("php"));
+        assert_eq!(ssh2.compat["1.6"].series, ["8.6"]);
+        assert_eq!(ssh2.compat["1.6"].deps["libssh2"], ["1.11"]);
+        let catalog = sources.to_catalog();
+        assert_eq!(catalog.get("php", "8.6").unwrap().version, "8.6.0");
+        assert_eq!(catalog.get("ssh2", "1.6").unwrap().version, "1.6.1");
+        let php_source = &sources.sources["php"];
+        assert_eq!(php_source.versions.len(), 1);
+        assert!(php_source.upstream.is_some());
     }
 }

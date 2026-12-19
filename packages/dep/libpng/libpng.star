@@ -1,0 +1,25 @@
+def target(ctx):
+    self = ctx["self"]
+
+    return dep(
+        needs = ["zlib"],
+        build = autoconf(
+            configure = [
+                "--prefix={prefix}",
+            ],
+            shared = {
+                "on": [],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libpng16.so"],
+            },
+            static = {
+                "on": [],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libpng16.a"],
+            },
+        ),
+        desc = "libpng 库，PHP 8.5 gd 的 PNG 支持必需",
+    )
+
+
+TARGET = target

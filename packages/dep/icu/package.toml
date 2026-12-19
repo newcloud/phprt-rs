@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "icu"
+id = "icu"
+
+recipe = "icu.star"

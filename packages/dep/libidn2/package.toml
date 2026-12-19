@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "libidn2"
+id = "libidn2"
+
+recipe = "libidn2.star"

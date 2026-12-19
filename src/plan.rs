@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::{Result, anyhow, bail};
 
@@ -271,10 +271,34 @@ pub fn resolve<'a>(
         target.check_platform(&reg.platform)?;
     }
     // dep_configure 不参与遍历；激活组件声明了哪条依赖集成，就要求那条依赖已绑定。
+    // 只由未激活 Feature 引入的依赖（如 gd 的 libtiff）此时本来就不在闭包里，
+    // 对应的转发能力留到 Feature 激活后再校验。
     for target in &out {
+        let base_needs: BTreeSet<String> = target
+            .needs
+            .iter()
+            .map(|need| need.slot().to_owned())
+            .collect();
+        let feature_slots: BTreeSet<String> = target
+            .features
+            .values()
+            .flat_map(|feature| feature.needs.iter().map(|need| need.slot().to_owned()))
+            .collect();
+        let active_feature_slots: BTreeSet<String> =
+            crate::behavior::active_features(target, Some(sel), None)
+                .into_iter()
+                .filter_map(|name| target.features.get(&name))
+                .flat_map(|feature| feature.needs.iter().map(|need| need.slot().to_owned()))
+                .collect();
         for dep in target.dep_configure.keys() {
             // 非 managed 的槽没有绑定；来源是否允许由 dep_source 校验给出更准确的报错。
             if !built_here(reg, dep) {
+                continue;
+            }
+            if feature_slots.contains(dep)
+                && !base_needs.contains(dep)
+                && !active_feature_slots.contains(dep)
+            {
                 continue;
             }
             dep_child(reg, target, dep, "dep_configure")?;

@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 libtiff 版本线。
+
+[versions."4.7"]
+artifacts = [
+  { version = "4.7.2", url = "https://download.osgeo.org/libtiff/tiff-4.7.2.tar.gz", sha256 = "672bd7d10aee4606171afb864f3570b83340f6a33e2c186dc0512f7145ffdf6a" },
+]
+
+[upstream]
+url = "https://download.osgeo.org/libtiff/"
+link = "href=\"(?P<link>tiff-[^\"]+\\.tar\\.gz)\""
+version = "^tiff-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz$"
+join = "https://download.osgeo.org/libtiff/{link}"

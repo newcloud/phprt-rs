@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "libpsl"
+id = "libpsl"
+
+recipe = "libpsl.star"

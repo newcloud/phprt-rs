@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 webp 版本线。
+
+[versions."1.6"]
+artifacts = [
+  { version = "1.6.0", url = "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz", sha256 = "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564" },
+]
+
+[upstream]
+url = "https://github.com/webmproject/libwebp.git/info/refs?service=git-upload-pack"
+link = "refs/tags/v(?P<link>[0-9][0-9.]*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-{link}.tar.gz"

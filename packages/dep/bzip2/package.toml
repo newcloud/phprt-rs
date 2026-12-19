@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "bzip2"
+id = "bzip2"
+
+recipe = "bzip2.star"

@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 xz 版本线。
+
+[versions."5.8"]
+artifacts = [
+  { version = "5.8.5", url = "https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.xz", sha256 = "753b33d20371fc0765e202763ef7771000b255fcb0b73951cf8c2baa86be47d2" },
+]
+
+[upstream]
+url = "https://github.com/tukaani-project/xz.git/info/refs?service=git-upload-pack"
+link = "refs/tags/v(?P<link>[0-9][0-9.]*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/tukaani-project/xz/releases/download/v{link}/xz-{link}.tar.xz"

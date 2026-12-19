@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 libunistring 版本线。
+
+[versions."1.5"]
+artifacts = [
+  { version = "1.5", url = "https://ftp.gnu.org/gnu/libunistring/libunistring-1.5.tar.xz", sha256 = "fe89007a8a414ae4790b816b86859e877d3ab135db3c37f06541ff7e85ac344b" },
+]
+
+[upstream]
+url = "https://ftp.gnu.org/gnu/libunistring/"
+link = "href=\"(?P<link>libunistring-[0-9.]+\\.tar\\.xz)\""
+version = "^libunistring-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.xz$"
+join = "https://ftp.gnu.org/gnu/libunistring/{link}"

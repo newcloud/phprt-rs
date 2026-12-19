@@ -1892,6 +1892,36 @@ fn check_series_defaults(
             let edge = crate::dep_source::need_edge(&product_target.id(), "base", need)?;
             edges.entry(edge.slot.clone()).or_default().push(edge);
         }
+        // Package 产品的基础 needs 可能为空，默认内置组件的 needs 也要进入
+        // 这次默认方案校验的活跃槽集合，否则像 PHP openssl 这类内置组件
+        // 的依赖线约束没有候选绑定可检查。
+        for name in &default_names {
+            let Some(component) = crate::recipe::load_package_component_target(
+                &package_root,
+                pkg.packages,
+                catalog,
+                pkg.declarations,
+                &product_target,
+                pkg.product_package_id,
+                product,
+                series,
+                &product_version,
+                name,
+                &crate::bind::Bindings::default(),
+                metas,
+                ctx,
+            )?
+            else {
+                continue;
+            };
+            let Some(component_def) = &component.definition else {
+                continue;
+            };
+            for need in &component_def.needs {
+                let edge = crate::dep_source::need_edge(&component.id(), "base", need)?;
+                edges.entry(edge.slot.clone()).or_default().push(edge);
+            }
+        }
         for (slot, slot_edges) in &edges {
             let source = crate::dep_source::resolve_slot_source(
                 slot,

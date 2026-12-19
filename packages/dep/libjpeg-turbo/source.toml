@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 libjpeg-turbo 版本线。
+
+[versions."3.1"]
+artifacts = [
+  { version = "3.1.4.1", url = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.4.1/libjpeg-turbo-3.1.4.1.tar.gz", sha256 = "ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022" },
+]
+
+[upstream]
+url = "https://github.com/libjpeg-turbo/libjpeg-turbo.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9][0-9.]*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/{link}/libjpeg-turbo-{link}.tar.gz"

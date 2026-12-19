@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 jbigkit 版本线。
+
+[versions."2.2"]
+artifacts = [
+  { version = "2.2", url = "https://www.cl.cam.ac.uk/~mgk25/jbigkit/download/jbigkit-2.2.tar.gz", sha256 = "3302109c93b7befbffa3cfe8bceb4355f19dea0ee7dcb5f33710b1648bf6645c" },
+]
+
+[upstream]
+url = "https://www.cl.cam.ac.uk/~mgk25/jbigkit/download/"
+link = "href=\"(?P<link>jbigkit-[^\"]+\\.tar\\.gz)\""
+version = "^jbigkit-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz$"
+join = "https://www.cl.cam.ac.uk/~mgk25/jbigkit/download/{link}"

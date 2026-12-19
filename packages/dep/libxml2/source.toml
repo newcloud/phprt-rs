@@ -1,0 +1,17 @@
+# 从 recipes/catalog.toml 迁移的 libxml2 版本线。
+
+[versions."2.15"]
+artifacts = [
+  { version = "2.15.4", url = "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz", sha256 = "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821" },
+]
+
+[versions."2.11"]
+artifacts = [
+  { version = "2.11.9", url = "https://download.gnome.org/sources/libxml2/2.11/libxml2-2.11.9.tar.xz", sha256 = "780157a1efdb57188ec474dca87acaee67a3a839c2525b2214d318228451809f" },
+]
+
+[upstream]
+url = "https://download.gnome.org/sources/libxml2/{line}/"
+link = "href=\"(?P<link>libxml2-[0-9.]+\\.tar\\.xz)\""
+version = "libxml2-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.xz"
+join = "https://download.gnome.org/sources/libxml2/{line}/{link}"

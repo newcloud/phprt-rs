@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 nghttp2 版本线。
+
+[versions."1.64"]
+artifacts = [
+  { version = "1.64.0", url = "https://github.com/nghttp2/nghttp2/releases/download/v1.64.0/nghttp2-1.64.0.tar.gz", sha256 = "20e73f3cf9db3f05988996ac8b3a99ed529f4565ca91a49eb0550498e10621e8" },
+]
+
+[upstream]
+url = "https://github.com/nghttp2/nghttp2.git/info/refs?service=git-upload-pack"
+link = "refs/tags/v(?P<link>[0-9][0-9.]*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/nghttp2/nghttp2/releases/download/v{link}/nghttp2-{link}.tar.gz"
