@@ -17,7 +17,7 @@ phprt 从资源根读取 `packages/` 和 `bundles/`，按下面的顺序确定�
 候选目录必须存在 `packages/`（且至少有一个 `package.toml`）；全部落空时报错并列出尝试过
 的路径。`bundles/` 与 `packages/` 同级，从同一个资源根加载。
 
-先用 `phprt plan <产品>@<系列>` 确认当前方案，再确认要改的是哪个资源根里的
+先用 `phprt plan <安装目标>@<系列>` 确认当前方案，再确认要改的是哪个资源根里的
 `packages/` / `bundles/`，不要改完才发现改的是另一份。
 
 **发行包里的 `packages/` 是全局的。** 它被所有没有自带资源的项目共用；直接改那里会影响
@@ -39,8 +39,9 @@ packages/
 └── tools/<名字>/            # package.toml / 可选 source.toml / Recipe
 
 bundles/
-├── platform/default.toml
-└── product/<产品>/<系列>.toml
+├── platform/fedora43.toml       # default = true
+├── platform/debian13.toml       # default = false
+└── product/<产品>/<产品>@<系列>.toml   # 默认 Tag；非默认 Tag 用 <产品>-<tag>@<系列>.toml
 ```
 
 不要改：
@@ -56,10 +57,13 @@ bundles/
 ## 3. 硬规则
 
 1. **补丁号只在 `source.toml`。** Recipe 和 Bundle 只写版本线，不写 `8.5.14` 这类补丁号。
-2. **默认线只在 Bundle。** 默认值在 `bundles/platform/default.toml` 与
-   `bundles/product/<产品>/<系列>.toml` 中合并，优先级 Product > Platform。组件线写
+2. **默认线只在 Bundle。** 默认值在 Platform Bundle（`bundles/platform/*.toml`，只按
+   `default = true` 选择）与 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，
+   非默认 Tag 为 `<产品>-<tag>@<系列>.toml`）中合并，优先级 Product > Platform。组件线写
    Product Bundle 顶层，依赖线写 `[deps]`。不要在产品 / 组件 Recipe 里重复默认值。
-   平台差异写 `[target...]`，不要用 Recipe 平台声明表达发行版默认。
+   Product Bundle Header 固定为 `product` / `series` / `package_name` / `tag`，不写旧的
+   `package` / `name` / `default`。平台差异写 `[target...]`，不要用 Recipe 平台声明表达
+   发行版默认。
 3. **不造未验证的线。** 每条线都要有 `source.toml` 地址和 `[upstream]`，并且通过
    `audit`、`plan`、`install`。“能写进 source”不等于“已验证”。
 4. **不新增没要求的参数。** 用户没说的 CLI 参数、domain 段、配置项不要顺手加。
@@ -104,8 +108,8 @@ bundles/
 | 需求 | 改哪里 |
 | --- | --- |
 | 加组件 / 扩展 | `packages/components/<产品>/<名字>/` + Bundle 的 `[component_presets]` |
-| 改默认组件 | `bundles/product/<产品>/<系列>.toml` 的 `[default_components]` |
-| 改默认依赖线 | `bundles/product/<产品>/<系列>.toml` 的 `[deps]` |
+| 改默认组件 | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]` |
+| 改默认依赖线 | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[deps]` |
 | 改组件默认 feature | Bundle 的 `[component_presets]`；组件自己的固定参数才改 Recipe |
 | 加版本线 | 对应包 `source.toml` + 消费方 `package.toml` 的 `[compat]` / `[components.<名>.deps]` |
 | 升补丁 | 只改对应包 `source.toml` 的补丁数组（或 `phprt catalog update`） |
@@ -116,7 +120,7 @@ bundles/
 补充：
 
 - `[default_components]` 只在没有 state 的首次安装时铺进方案。已有项目要加组件，用
-  `phprt add <产品>@<系列> <组件>`，不要指望改 Bundle 后自动生效。
+  `phprt add <安装目标>@<系列> <组件>`，不要指望改 Bundle 后自动生效。
 - `[component_presets]` 只决定组件被选中时用什么 feature，不会让组件默认安装。
 - 默认项用 `ref = "component_presets.<同名组件>"` 引用预设，写 `ref` 时不要再重复
   `features` / `deps`。

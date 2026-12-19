@@ -11,7 +11,10 @@ phprt install nginx@1.29
 ```
 
 当前 catalog 的 1.29、1.30、1.31 线分别对应 1.29.8、1.30.8、1.31.10。安装树按
-`.phprt/nginx-<补丁>/` 区分；同时装多个系列时各用各的树。
+`.phprt/nginx-<补丁>/` 区分；同时装多个系列时各用各的树。默认 Tag `nginx` 的
+State / 构建根 / 文件锁沿用旧路径（`.phprt/nginx-1.29/`、
+`.phprt/build/build-nginx@1.29/`、`product-nginx@1.29.lock`）；之后新增非默认 Tag
+时使用 `{product}-{tag}` 作为安装目标和路径前缀。
 
 nginx 默认启用 `xcrypt` feature 引入 libxcrypt，并由 bundle 的
 `[dep_variants] libxcrypt = "static"` 静态链接；其余依赖保持 shared。用
@@ -32,7 +35,7 @@ nginx 默认启用 `xcrypt` feature 引入 libxcrypt，并由 bundle 的
 bundle 默认全选：
 
 ```toml
-# bundles/product/nginx/nginx-1.29.toml
+# bundles/product/nginx/nginx@1.29.toml
 [modules]
 default = ["http_ssl", "http_v2", "http_stub_status"]
 ```

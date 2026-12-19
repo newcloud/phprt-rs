@@ -42,16 +42,20 @@ PHP 8.6 扩展矩阵的设计理由见 [../design/PHP-8.6-EXTENSIONS.md](../desi
 
 ## 1. 安装 PHP
 
-目标写成 `产品@系列`，例如：
+目标写成 `安装目标@系列`，例如：
 
 ```bash
 phprt install php@8.5
+phprt install php-zts-embed@8.6   # 非默认 Product Bundle，独立安装实例
 ```
 
 - sapi 用 `--sapi` 选择，线程模型用 `--thread-safety` 选择。
 - 其余 configure 选项用 `--configure` 透传，见 [§2](#2-configure-附加参数)。
 - 安装树是 `.phprt/php-8.5.13/`（具体补丁按 `php@8.5` 解析），选中 cli 时生成入口
-  `myphp-8.5`。
+  `myphp-8.5`。可用方案和对应的 Tag 用 `phprt list --available --class php` 查看；
+  `php-zts-embed@8.6` 使用自己的 State、构建根和安装树
+  （`.phprt/php-zts-embed-8.6/`、`.phprt/php-zts-embed-8.6.1/`）和入口 `myphp-zts-8.6`
+  （来自该 Product Bundle 的 `[sapi] entry`），不会覆盖 `php@8.6` 的安装树和 `myphp-8.6`。
 - PHP 已经装过、或要改 sapi / 线程模型时，用 `--reinstall` 重建。
 - `install` / `update` / `plan` / `add` / `remove` 的通用语义见 [USER.md](USER.md)。
 
@@ -118,7 +122,7 @@ CLI --configure > state.configure > 空
 - 只传 `--configure=`（空值）表示清空之前记录。
 - 参数按给定顺序去重，保留第一次出现的位置；空值丢弃。
 
-state 按产品系列保存：
+state 按安装目标和系列保存：
 
 ```json
 {
@@ -358,7 +362,7 @@ phprt plan    frankenphp@1.14 --php-path=./.phprt/php-8.5.13
 phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13
 ```
 
-目标要写成 `产品@系列`，即 `frankenphp@1.14`；只写 `frankenphp` 会报
+目标要写成 `安装目标@系列`，即 `frankenphp@1.14`；只写 `frankenphp` 会报
 「目标要写成 产品@系列」。
 
 结果：
@@ -497,12 +501,11 @@ brotli 复用 nginx 的 `brotli` 依赖；Caddy 的 `caddy-cbrotli` 通过 pkg-c
 找它。bundle 默认依赖：
 
 ```toml
-# bundles/product/frankenphp/1.14.toml
+# bundles/product/frankenphp/frankenphp@1.14.toml
 product = "frankenphp"
 series = "1.14"
-package = "frankenphp"
-name = "default"
-default = true
+package_name = "frankenphp"
+tag = "default"
 
 [deps]
 watcher = "0.14"

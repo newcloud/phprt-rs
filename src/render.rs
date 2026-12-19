@@ -219,6 +219,8 @@ pub struct DepNode {
 #[derive(Debug, Serialize)]
 pub(crate) struct Ctx<'a> {
     pub(crate) tree: &'a str,
+    /// 当前用户安装目标，用于隔离不同 Bundle 实例的路径。
+    pub(crate) target: String,
     pub(crate) build: String,
     /// 构建目录的根（`--build-dir`），跨产品共享。
     pub(crate) build_root: String,
@@ -236,6 +238,7 @@ pub fn build(
     reg: &Registry,
     order: &[&Target],
     root: &str,
+    target_name: &str,
     sel: &Selection,
     features: &BTreeMap<String, Vec<String>>,
     static_link: bool,
@@ -276,7 +279,7 @@ pub fn build(
     let root_path = std::path::Path::new(root);
     let tree = layout::display_path(
         root_path,
-        &layout::tree_path(root_path, &product.name, &product.version),
+        &layout::tree_path(root_path, target_name, &product.version),
     );
     let tools_dir = layout::display_path(root_path, &layout::tools_dir(root_path));
     // 依赖条目的前缀带 build_id；预览拿不到最终哈希，用 `<build_id>` 占位。
@@ -370,7 +373,7 @@ pub fn build(
             Kind::Tool => format!("{tools_dir}/{}-{}", t.name, t.version),
             _ => tree.clone(),
         };
-        let build_dir = layout::build_dir_of(product, t);
+        let build_dir = layout::build_dir_of(target_name, product, t);
         // 预编译包解压到安装前缀；没有源码包的工具也在前缀里执行安装命令。
         let work = if t.kind == Kind::Tool && (t.prebuilt || t.url.is_empty()) {
             prefix.clone()
@@ -379,6 +382,7 @@ pub fn build(
         };
         let ctx = Ctx {
             tree: &tree,
+            target: target_name.to_owned(),
             build: work.clone(),
             build_root: std::path::Path::new(root)
                 .join(layout::build_dir_name())
@@ -471,6 +475,7 @@ pub fn build(
         if t.kind == Kind::Product {
             let product_ctx = Ctx {
                 tree: &tree,
+                target: target_name.to_owned(),
                 build: build_dir.clone(),
                 build_root: std::path::Path::new(root)
                     .join(layout::build_dir_name())
@@ -517,7 +522,7 @@ pub fn build(
                 let def = reg.product_mode(t, &mode_name)?;
                 let flags = configure.join(" ");
                 unpack = if t.source == "bundled" {
-                    layout::component_build_dir(product, &t.name)
+                    layout::component_build_dir(target_name, product, &t.name)
                 } else {
                     build_dir.clone()
                 };
@@ -1130,7 +1135,10 @@ fn fold_templates(
     ctx: &Ctx<'_>,
 ) -> Result<Vec<String>> {
     let def = reg.product_mode(component, mode)?;
-    let source = absolute_source(ctx, &component_source(reg, product, component)?);
+    let source = absolute_source(
+        ctx,
+        &component_source(reg, &ctx.target, product, component)?,
+    );
     def.configure
         .iter()
         .map(|template| {
@@ -1195,14 +1203,19 @@ fn register_action<'a>(product: &'a Target, mode: &str) -> Option<&'a str> {
 }
 
 /// bundled 组件的源码位于产品源码树里；external 组件和 dep 用解压目录。
-fn component_source(_reg: &Registry, product: &Target, component: &Target) -> Result<String> {
+fn component_source(
+    _reg: &Registry,
+    requested_target: &str,
+    product: &Target,
+    component: &Target,
+) -> Result<String> {
     match component.kind {
         Kind::Component if component.source == "bundled" => Ok(format!(
             "{}/{}",
-            layout::build_dir_of(product, product),
+            layout::build_dir_of(requested_target, product, product),
             bundled_source_path(product, component)?
         )),
-        _ => Ok(layout::build_dir_of(product, component)),
+        _ => Ok(layout::build_dir_of(requested_target, product, component)),
     }
 }
 
@@ -1725,7 +1738,7 @@ pub(crate) fn expand(input: &str, ctx: &Ctx<'_>, reg: &Registry) -> Result<Strin
                     .get(&format!("dep:{name}"))
                     .or_else(|| reg.get(&format!("component:{name}")))
                     .ok_or_else(|| anyhow!("占位符 {{source:{name}}} 找不到 dep 或 component"))?;
-                absolute_source(ctx, &component_source(reg, product, target)?)
+                absolute_source(ctx, &component_source(reg, &ctx.target, product, target)?)
             }
             _ => bail!("未知占位符 {{{key}}}（在 {input:?} 里）"),
         };
@@ -1800,6 +1813,7 @@ mod tests {
             selected_features: Vec::new(),
             feature_verify: Vec::new(),
             selected_thread_safety: String::new(),
+            entry_override: String::new(),
             extra_configure: Vec::new(),
             inputs: Default::default(),
             product: String::new(),
@@ -1924,6 +1938,7 @@ mod tests {
         let product_target = reg.product_any().unwrap();
         let ctx = Ctx {
             tree: "/t",
+            target: String::new(),
             build: "/b".into(),
             build_root: "/b".into(),
             deps: [("openssl".to_owned(), "/opt/openssl-3.5.9".to_owned())]
@@ -1964,6 +1979,7 @@ mod tests {
         let target = reg.component("openssl").unwrap();
         let ctx = Ctx {
             tree: "/t",
+            target: String::new(),
             build: "/b".into(),
             build_root: "/b".into(),
             deps: [("openssl".to_owned(), "/opt/openssl-3.5.9".to_owned())]
@@ -2039,6 +2055,7 @@ mod tests {
         let dep = reg.get("dep:libcurl").unwrap();
         let ctx = Ctx {
             tree: "/t",
+            target: String::new(),
             build: "/b".into(),
             build_root: "/b".into(),
             deps: [("openssl".to_owned(), "/opt/openssl-3.5.9".to_owned())]
@@ -2088,6 +2105,7 @@ mod tests {
         let product = reg.product_any().unwrap();
         let ctx = Ctx {
             tree: "/t",
+            target: String::new(),
             build: "/b".into(),
             build_root: "/b".into(),
             deps: [
@@ -2190,6 +2208,7 @@ mod tests {
         };
         let ctx = Ctx {
             tree: "/t",
+            target: String::new(),
             build: "/b".into(),
             build_root: "/b".into(),
             deps: [("libxcrypt".to_owned(), "/opt/libxcrypt".to_owned())]
@@ -2336,6 +2355,7 @@ mod tests {
         let sel = Selection::parse(&reg, &["demo=feature:[fast]".into()]).unwrap();
         let ctx = Ctx {
             tree: "/t",
+            target: String::new(),
             build: "/b".into(),
             build_root: "/b".into(),
             deps: Default::default(),

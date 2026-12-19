@@ -13,9 +13,9 @@
 按顺序跑，前一条失败就不要跳到下一条。
 
 ```bash
-phprt audit <产品>@<系列>
-phprt plan <产品>@<系列>
-phprt install <产品>@<系列>
+phprt audit <安装目标>@<系列>
+phprt plan <安装目标>@<系列>
+phprt install <安装目标>@<系列>
 ```
 
 ### 1.1 audit
@@ -70,9 +70,9 @@ phprt install nginx@1.29
 ### 2.1 方案和状态
 
 ```bash
-phprt list <产品>@<系列>
-phprt list <产品>@<系列> --installed
-phprt list <产品>@<系列> --pending
+phprt list <安装目标>@<系列>
+phprt list <安装目标>@<系列> --installed
+phprt list <安装目标>@<系列> --pending
 ```
 
 - `--installed` 只看已装；

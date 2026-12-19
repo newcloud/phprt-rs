@@ -395,8 +395,8 @@ fn minimal_product_fixture(root: &Path, base: &str, old_sha: &str) {
     );
     write(
         root,
-        "bundles/product/demo/1.0.toml",
-        "product = \"demo\"\nseries = \"1.0\"\npackage = \"demo\"\nname = \"default\"\ndefault = true\n",
+        "bundles/product/demo/demo@1.0.toml",
+        "product = \"demo\"\nseries = \"1.0\"\npackage_name = \"demo\"\ntag = \"default\"\n",
     );
 }
 

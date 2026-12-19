@@ -7,7 +7,9 @@
 
 | 词 | 意思 | 例子 |
 | --- | --- | --- |
-| 产品 | 被构建的成品，装进自己的安装树 | `php`、`nginx` |
+| 产品 | 被构建的成品，装进自己的安装树；逻辑 Product 仍决定 Recipe / Component / Package 归属 | `php`、`nginx` |
+| Product Bundle | 仓库维护的一个产品形态配置，固定 Header `product` / `series` / `package_name` / `tag`，放在 `bundles/product/<产品>/` | `php@8.6.toml`、`php-zts-embed@8.6.toml` |
+| 安装目标（`target_name` / `requested_target`） | 由逻辑 Product 与 Bundle `tag` 生成的不带 `@系列` 的用户目标：default 为 `product`，否则为 `{product}-{tag}`；完整目标是 `target_name@series` | `php`、`php-zts-embed` |
 | 组件 | 产品的组成部分；PHP 的扩展是组件 | `curl`、`swoole`、`zlib` |
 | 依赖库 | 组件或产品需要的外部 C 库，有自己的版本线 | `openssl`、`libcurl`、`zlib` |
 
@@ -57,7 +59,7 @@ Linker 名和 `-fuse-ld=` 字面量。
 
 | 词 | 意思 | 谁管 |
 | --- | --- | --- |
-| 系列 | 产品的主版本，如 `8.5` | 命令行目标 `php@8.5` |
+| 系列 | 产品的主版本，如 `8.5` | 命令行目标 `php@8.5` 或 `php-zts-embed@8.6` |
 | 版本线（line） | 组件 / 依赖库的版本区间，如 openssl 的 `3.5`；provider 的 state line 是源码段的包线（`2.3`），逻辑线由 `PROVIDES` 求交 | recipe 的 `LINES`、bundle 的默认线、`--dep SLOT=LINE` |
 | 补丁（patch / version） | 线里的具体版本，如 `3.5.9` | 只来自 catalog |
 
@@ -92,6 +94,7 @@ configure 参数变了 → PHP 整个重编。`shared` → standalone → 只多
 
 | 词 | 意思 |
 | --- | --- |
+| Product Bundle Tag | Bundle 的 `tag` 字段，`default` 是保留 Tag；同一逻辑 Product / Series 可用多个 Tag 表示不同产品形态 | `default`、`zts-embed` |
 | 方案（scheme） | 当前要构建的组件集合 + 每个组件的 mode / feature / dep 转授；存在 `state.components`，是权威来源 |
 | 选择（Selection） | 一次解析用的方案视图：CLI 方案列表 / `--component` 与 state、preset 合并后的结果 |
 | preset | bundle 里 `[component_presets]` 的默认 mode / feature / dep 转授 |
@@ -115,10 +118,10 @@ configure 参数变了 → PHP 整个重编。`shared` → standalone → 只多
 
 | 词 | 意思 |
 | --- | --- |
-| state.json | `.phprt/<产品>-<系列>/state.json`；方案、每个节点的 line / version、`bindings`、`installed_version` |
+| state.json | `.phprt/<安装目标>-<系列>/state.json`；方案、每个节点的 line / version、`bindings`、`installed_version`，以及 `product` / `series` / `target` / `tag` / `package_name` 身份 |
 | installed_version | 哪棵安装树是当前基准；产品补丁默认复用它 |
-| 安装树 | `.phprt/<产品>-<补丁>/`，一个系列多棵时按 `installed_version` 区分 |
-| 完成标记 | 安装树里的 `.phprt-installed`；字段 `version` / `scheme` / `resolution` / `scheme_cmd`，用于重复安装判定和指纹比对 |
+| 安装树 | `.phprt/<安装目标>-<补丁>/`，一个安装目标多棵时按 `installed_version` 区分 |
+| 完成标记 | 安装树里的 `.phprt-installed`；字段 `version` / `target` / `product` / `series` / `tag` / `package` / `scheme` / `resolution` / `scheme_cmd`，用于重复安装判定、身份校验和指纹比对 |
 | resolution digest | 固定节点排序 + line + version + sha256 的哈希；版本变了才会判“解析结果不同” |
 
 ## 7. 构建环境

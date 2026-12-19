@@ -8,7 +8,7 @@
 改动前依赖装在**产品树内部**：
 
 ```text
-.phprt/<产品>-<补丁>/deps/<包名>-<版本>/   # 头文件 / .a / .so / .pc / *-config
+.phprt/<安装目标>-<补丁>/deps/<包名>-<版本>/   # 头文件 / .a / .so / .pc / *-config
 ```
 
 它只是构建期缓存：产品运行时靠 `deploy_libs()` 把 `.so` 复制到 `lib/phprt`，
@@ -87,7 +87,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
     build-session                     # 构建会话
     src/                              # 源码根，configure / make 在这里
   tools/src/<名字>/<stem>/            # 工具源码，跨产品共享
-  build-<产品>@<系列>/                # 产品和组件，按系列分开
+  build-<安装目标>@<系列>/                # 产品和组件，按系列分开
   .locks/                             # product / dep 资源锁
   logs/  goruntime/
 ```
@@ -266,7 +266,7 @@ feature 集合。
   产品树的 `lib/phprt`。删掉某个 opt 条目但保留工作区时，重建会在 dep 锁内清理残留
   前缀并按会话恢复。
 - 锁文件统一放在 `<build-dir>/.locks/`：
-  - `product-<产品>@<系列>.lock`：保护该产品的构建树、安装树、备份、marker 和
+  - `product-<安装目标>@<系列>.lock`：保护该产品的构建树、安装树、备份、marker 和
     state；修改产品现场的命令在整个现场判定、备份、安装和 state 保存期间持有。
     不同产品使用不同锁，可以并行；同一产品同一系列串行。
   - `dep-<包名>-<版本>-<short8>.lock`：保护该依赖的工作区、`build-session`、

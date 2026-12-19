@@ -1,6 +1,6 @@
 # 求解
 
-求解分两段：先按 `产品@系列` 解析版本线，再调用 recipe 得到具体 Target，最后跑依赖
+求解分两段：先按 `安装目标@系列` 解析版本线，再调用 recipe 得到具体 Target，最后跑依赖
 闭包和拓扑。
 
 ## 1. 版本线解析
@@ -41,7 +41,7 @@ CLI 显式 > state.bindings > bundle 默认 > 单线组件自动
    `LINES[线].product` 包含当前产品系列。
    - 显式线不满足 → 报错。
    - bundle 线不满足 → 报错并列出可用线，不再自动改用；错误会点名
-     `bundles/<产品>/<系列>.toml`，方便改正写错的默认线。
+     `bundles/product/<产品>/<产品>@<系列>.toml`，方便改正写错的默认线。
    - 只有一条 catalog 线的组件被自动绑定时不支持当前系列 → 直接跳过，
      该系列不加载这个组件（例如 protobuf 5.36 最低支持 PHP 8.2）；
      显式 `--component` 选中它时会报「不支持产品 <系列>」。
@@ -174,7 +174,7 @@ provider 的 `self.line` 是包线（`2.3`）；`deps.<槽>` 的 key 仍然是�
 ### 4.1 默认方案
 
 ```text
-无 state：方案 = bundles/<产品>/<系列>.toml 的 [default_components]
+无 state：方案 = bundles/product/<产品>/<产品>@<系列>.toml 的 [default_components]
                  - --disable-default-component
                  + --component
 有 state：方案 = state.components

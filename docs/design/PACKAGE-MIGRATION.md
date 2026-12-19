@@ -15,8 +15,8 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 | External Component | `packages/components/nginx/{lua-nginx-module,ngx-brotli}/` |
 | Dep | `packages/dep/{openssl,pcre2,zlib-ng-compat,libxcrypt,luajit,brotli,lua-resty-core,lua-resty-lrucache}/` |
 | Tool | `packages/tools/{perl,patchelf}/` |
-| Platform Bundle | `bundles/platform/default.toml` |
-| Product Bundle | `bundles/product/nginx/nginx-{1.29,1.30,1.31}.toml` |
+| Platform Bundle | `bundles/platform/fedora43.toml`（默认）、`bundles/platform/debian13.toml`（非默认） |
+| Product Bundle | `bundles/product/nginx/nginx@{1.29,1.30,1.31}.toml` |
 
 - `package.toml` 保存 Package 身份、入口、角色、版本线约束、`[components]` / `[provides]` / `[compat]`。
 - `source.toml` 保存版本线、下载地址、SHA256 和上游段。
@@ -41,7 +41,7 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 具体入口：
 
 - `src/package.rs`：`Resources::discover`、`PackageIndex`、`SourceIndex`，并生成只读 `Catalog` 供消费方使用。
-- `src/bundle.rs`：`BundleLayers::load_package`、`validate_package_defaults`。
+- `src/bundle.rs`：`ProductBundleIndex` / `resolve_bundle_request`、`BundleLayers::load_package`、`validate_package_defaults`、`validate_bundle_entry`。
 - `src/recipe.rs`：`load_package_metas`、`load_package_product_target`、`load_package_dep_target`、`load_package_component_target`、`load_package_targets`，以及按角色的声明字段权限校验。
 - `src/bind.rs`：`resolve_scoped`，只解析当前 Need 实际需求和选中的外部组件。
 - `src/dep_source.rs`：消费边来源交集、`Need.configure` 分支和 `NeedContribution` 保留。
@@ -88,8 +88,9 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 - Source 在线升级 / 上游查询写回 `source.toml` 已在批次 16 接入（见第 16 节）；Package 路径跳过旧 `patch_check` 的过渡分支已由同一写回后端替代。
 - 统一参数装配顺序未重设；行为求值沿用现有稳定顺序，并通过 `NeedContribution` 保留归属。
 - `[compat]` 外部组件产品包 `id` 兼容维度尚未实现；PHP 无独立 Recipe 内置组件已能在 Package 索引和冲突检查中登记，但仍由产品主 Recipe 统一构建，不生成独立构建节点。
-- 非默认 Platform / Product Bundle 的 CLI 选择见 `docs/plan/BUNDLE-CLI.md`；当前只加载
-  `default = true` 的 Bundle。
+- Product Bundle 由 `ProductBundleIndex` 索引，按安装目标 `target_name@series` 选择
+  （包括非默认 Tag）；Platform Bundle 仍只按 `default = true` 选择，`debian13.toml`
+  目前作为独立可解析的非默认配置存在，没有 `--platform-bundle`。
 
 ## 6. 第二阶段前置：多 Product Package 与内置组件（历史批次记录）
 
@@ -98,7 +99,7 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 - **多个 Product Package 共用逻辑产品名**
   - `package.toml` 的全局 `id` 区分同逻辑名的产品包；Series 按包各自声明。
   - `SourceIndex` 把同名产品包的 `source.toml` 按“逻辑名 + 版本线”合并到 Catalog；同一逻辑名同一条版本线在两个包里重复声明会报错，`upstream` 不一致也会报错。
-  - `BundleLayers::load_package` 通过 Product Bundle 的 `package` 字段确定选中的 Product Package，并把 id 暴露给加载流程；同一 `(product, series)` 出现多个 `default = true` 的 Product Bundle 会报错。
+  - Product Bundle 通过固定 Header 的 `package_name` 字段确定选中的 Product Package，并由 `ProductBundleIndex` 校验引用与唯一性；`BundleLayers::load_package` 只加载 Index 选中的条目。
   - `RecipeMeta` 记录 `package_id` 和组件 `builtin` 标记；产品目标、内置组件元数据和注册表加载都按选中的 Product Package 解析，允许同一系列的多个产品包用 Bundle `package` 区分。
 - **内置组件登记**
   - 产品包的 `[components]` 是内置组件清单的事实来源，`bundled` 由索引推导；Package 产品 Recipe 不再声明 `bundled`，`bundled_disable` 的 key 必须在该产品包的 `[components]` 中登记。
@@ -115,7 +116,7 @@ PHP 产品包接入前，先把 PHP 8.6 完整闭包所需的依赖、工具和�
 - `packages/dep/` 新增 32 个依赖包：PHP 8.6 默认组件和可选组件/feature 所需依赖，以及旧全局默认线引用的 `libpsl`、`libssh`、`krb5`、`openldap`。Recipe 使用新 `dep()` 声明，身份、版本线、下载地址和 SHA256 在 `package.toml` / `source.toml`；`jbigkit -> jbig`、`libjpeg-turbo -> jpeg` 的 provider 关系写入 `[provides]`。
 - `packages/tools/autoconf/` 迁入 autoconf 工具包，供 PHP 扩展 `phpize` 构建使用。
 - `source.toml` 的 `[upstream]` 从旧 `recipes/upstream/*.star` 迁入；`version` 字段按 Source 约定允许省略（如 `sqlite` 在 `link` 正则里直接命名 `version` 组）。
-- `bundles/platform/default.toml` 迁移旧全局共享配置：`zlib`、`jpeg`、`bzip2`、`xz`、`zstd`、`libunistring`、`libidn2`、`libpsl`、`libssh`、`krb5`、`openldap` 默认线，`libzip` / `libcurl` / `libtiff` 的 `[dep_features]`，以及 x86_64 上 `libjpeg-turbo = ["simd"]` 的平台默认。
+- `bundles/platform/fedora43.toml`（默认；`debian13.toml` 为独立非默认配置）迁移旧全局共享配置：`zlib`、`jpeg`、`bzip2`、`xz`、`zstd`、`libunistring`、`libidn2`、`libpsl`、`libssh`、`krb5`、`openldap` 默认线，`libzip` / `libcurl` / `libtiff` 的 `[dep_features]`，以及 x86_64 上 `libjpeg-turbo = ["simd"]` 的平台默认。
 - PHP 8.6 产品包、内置/外部组件和产品 Bundle 尚未迁入，`php@8.6` 仍走旧 `recipes/` 路径；Nginx 新路径不受影响。
 - 回归测试覆盖全部新增依赖包和 autoconf 的 BuildDefinition 加载，以及新 Platform Bundle 的默认线/feature 合并。
 
@@ -126,7 +127,7 @@ PHP 产品包接入前，先把 PHP 8.6 完整闭包所需的依赖、工具和�
   - `php.star` 去掉 `BUILTIN_EXTS` 与身份字段，`BUILTIN_DISABLE`、SAPI/线程模型 domain、产品构建参数留在 Recipe；`bundled` 由 `[components]` 推导。
   - 22 个内置 Recipe 不再使用 `is_bundled` 双角色，旧 `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 中的 8.6 约束迁到 `[components.<name>.deps."8.6"]`。
 - `packages/components/php/ssh2/`：外部组件包，兼容矩阵覆盖 SSH2 1.5（PHP 8.0–8.5）与 1.6（PHP 8.6），依赖 `libssh2 = ["1.11"]`。
-- `bundles/product/php/php-8.6.toml`：8.6 默认 Product Bundle，关联 `package = "php-8.6"`，迁移 SAPI、线程模型、组件 preset、默认组件和依赖默认线。
+- `bundles/product/php/php@8.6.toml`：8.6 默认 Product Bundle，关联 `package_name = "php-8.6"`、`tag = "default"`，迁移 SAPI、线程模型、组件 preset、默认组件和依赖默认线。
 - PHP 8.6 路由切换到 Package 路径；当批 PHP 7.4～8.5 仍走旧 `recipes/`（8.5 在批次 10 切换），Nginx 不受影响。
 - 新路径同步修正两处通用逻辑：
   - `bundle::validate_package_defaults` 的默认方案校验把默认内置组件的 `needs` 也纳入活跃槽，避免产品自身 `needs` 为空时内置组件的依赖线约束无候选。
@@ -151,7 +152,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - `package.toml` 的组件依赖约束按 8.5 事实填写：`openssl` 允许 `1.1.1/3.0/3.5/4.0`，`intl` 只允许 `icu = ["77.1"]`，其余图片/数据库/压缩依赖与旧 8.5 一致。
   - `php.star` 迁入旧 8.5 产品 Recipe，去掉身份字段与 `BUILTIN_EXTS`；保留 8.5 的 `BUILTIN_DISABLE`（不再包含 `intl`）和 SAPI 差异（`embed` / `embed-static` 不要求同时启用 `cli`）。
   - `source.toml` 携带 8.5 线全部 catalog 补丁（8.5.12 / 8.5.11 / 8.5.13，默认取最大补丁 8.5.13）和 php.net upstream；与同逻辑名 `php-8.6` 的 Source 按版本线合并。
-- `bundles/product/php/php-8.5.toml`：关联 `package = "php-8.5"`，承接旧 8.5 bundle 的 13 个外部 PECL 默认线、依赖默认线、SAPI/preset/默认组件和默认 `ffi shared`。
+- `bundles/product/php/php@8.5.toml`：关联 `package_name = "php-8.5"`、`tag = "default"`，承接旧 8.5 bundle 的 13 个外部 PECL 默认线、依赖默认线、SAPI/preset/默认组件和默认 `ffi shared`。
 - 新路径外部组件展示修正：`load_package_targets` 对未选中的外部组件优先采用 Product Bundle 的默认线，再取兼容矩阵中的可用线；`list php@8.5` 的 `swoole` 显示默认 `6.2.7` 而不是更高的兼容线 `6.3.0`。
 - 新路径 `dep:` 解析修正：`Selection::parse_lenient` 只用于 Package 路径第一遍解析，先检查组件契约和表达式语法；Feature needs 展开并重新组装 Registry 后再严格解析 `dep:`。修复 `add php@8.5 'gd=mode:shared,dep:jpeg[-simd]'` 在初始闭包尚未绑定 `jpeg` 时报错，同时保留旧路径第一遍严格校验。
 - PHP 8.5 路由切换到 Package 路径；PHP 7.4～8.4、GreatSQL、FrankenPHP 仍走旧 `recipes/`（8.2～8.4 在批次 11 切换）。
@@ -164,7 +165,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - 组件依赖约束按系列写在各 `[components.<name>.deps."<系列>"]`：`openssl` 允许 `1.1.1/3.0/3.5`（不含 4.0），`intl` 为 `icu = ["77.1"]`，图片、数据库、压缩等依赖线与旧系列一致。
   - `php.star` 从旧系列 Recipe 迁入，去掉身份字段与 `BUILTIN_EXTS`；保留 7.4～8.4 共用的 `BUILTIN_DISABLE`（含 `opcache -> --disable-opcache`）、SAPI 定义和工具链；8.4 / 8.3 / 8.2 的 `embed` / `embed-static` 都不要求同时启用 `cli`。
   - `source.toml` 携带各线全部 catalog 补丁与 php.net upstream：8.4 有 5 个补丁（默认取最大 8.4.28），8.3（默认 8.3.37）和 8.2（默认 8.2.36）各有 2 个补丁。
-- `bundles/product/php/php-8.4.toml`、`php-8.3.toml`、`php-8.2.toml`：关联对应 `package`，承接旧系列 bundle 的 13 个外部 PECL 默认线、依赖默认线、SAPI/线程模型、preset 与默认组件。8.4 保留 `openssl` 的 `argon2` preset 和 `swoole = "6.2"`；8.3 / 8.2 没有 openssl preset，`swoole = "6.0"`。
+- `bundles/product/php/php@8.4.toml`、`php@8.3.toml`、`php@8.2.toml`：关联对应 `package_name`、`tag = "default"`，承接旧系列 bundle 的 13 个外部 PECL 默认线、依赖默认线、SAPI/线程模型、preset 与默认组件。8.4 保留 `openssl` 的 `argon2` preset 和 `swoole = "6.2"`；8.3 / 8.2 没有 openssl preset，`swoole = "6.0"`。
 - 新路径默认挂载方式回退：`default_mode_of` 先检查产品 `profile.defaults` 给出的来源默认方式是否在该组件的 `modes` 内；不匹配时回退到组件的第一个支持方式。Recipe 仍不声明 `default_mode`；7.4～8.4 只有 `shared` 的 `opcache` 因此按 `shared` 处理，8.5 起仍按 `static` 处理。
 - PHP 8.5 全扩展回归发现并修复的依赖包声明：
   - `packages/dep/libmemcached`：`shared` 产物补齐 `libmemcachedutil`、`libhashkit`、`libmemcachedprotocol`；此前只声明 `libmemcached.so`，`memcached.so` 运行时审计解析不到 `libhashkit.so.2` 与 `libmemcachedutil.so.2`。
@@ -182,7 +183,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - 两条系列都迁入旧 Recipe 的 `xcrypt` Feature（`needs = ["libxcrypt"]`），`package.toml` 增加顶层 `[deps."<系列>"] libxcrypt = ["4.5"]` 约束。
   - 组件依赖线按系列填写：8.1 与 8.2 相同（OpenSSL `1.1.1/3.0/3.5`、libcurl `8.23`、libxml2 `2.15`、ICU `77.1`）；8.0 使用旧依赖线（OpenSSL `1.1.1`、libcurl `7.88`、libxml2 `2.11`、ICU `73.2`），并在 GCC >= 14 档位保留 `-std=gnu17 -Wno-error=incompatible-pointer-types`。
   - `source.toml` 携带 8.1.34 / 8.0.30 单补丁版本线和 php.net upstream。
-- `bundles/product/php/php-8.1.toml`、`php-8.0.toml`：关联对应 package，默认启用 `features = ["xcrypt"]` 与 `[dep_variants] libxcrypt = "static"`；不包含 `protobuf`（5.36 只支持 8.2+）。8.1 默认 `swoole = "6.0"`、依赖默认线同 8.2；8.0 默认 `swoole = "5.1"`，依赖默认线为 OpenSSL 1.1.1 / libcurl 7.88 / libxml2 2.11 / ICU 73.2。
+- `bundles/product/php/php@8.1.toml`、`php@8.0.toml`：关联对应 `package_name`、`tag = "default"`，默认启用 `features = ["xcrypt"]` 与 `[dep_variants] libxcrypt = "static"`；不包含 `protobuf`（5.36 只支持 8.2+）。8.1 默认 `swoole = "6.0"`、依赖默认线同 8.2；8.0 默认 `swoole = "5.1"`，依赖默认线为 OpenSSL 1.1.1 / libcurl 7.88 / libxml2 2.11 / ICU 73.2。
 - Package schema 补充 `catalog` 可选字段：包名与源码段不同时用它声明源码段身份，默认等于 `name`。`packages/dep/zlib-ng-compat/package.toml` 声明 `catalog = "zlib-ng"`，让 SourceIndex、RecipeMeta 的 catalog 字段和下载缓存目录继续按源码段 `zlib-ng` 走，与旧 Recipe 的 `CATALOG` 一致。
 - 验证：
   - 8.1 / 8.0 默认计划和选中全部可选组件的计划与旧路径实质一致（新路径仅额外显示 `source` / `sha256`，以及批次 11 对 `libmemcached` / `imagemagick` / `xdebug` 声明修复带来的差异）。
@@ -195,7 +196,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - 继承 `xcrypt` Feature 与顶层 `[deps."7.4"] libxcrypt = ["4.5"]`；组件依赖线同 8.0（OpenSSL `1.1.1`、libcurl `7.88`、libxml2 `2.11`、ICU `73.2`、sqlite `3.54`、libzip `1.12` 等）。
   - `php.star` 保留 7.4 特例：embed / embed-static 产物为 `lib/libphp7.so` / `lib/libphp7.a`；ZTS 参数为 `--enable-maintainer-zts`；GCC >= 14 档位使用 `-std=gnu17 -Wno-error=incompatible-pointer-types`。
   - `source.toml` 携带 7.4.33 单补丁版本线和 php.net upstream；`ext/openssl.star` 的 7.4 分支走 `--with-openssl`（pkg-config），不走目录参数。
-- `bundles/product/php/php-7.4.toml`：关联 `package = "php-7.4"`；默认只带 `swoole = "4.8"`、`xdebug = "3.1"`，依赖默认线为 OpenSSL 1.1.1 / libcurl 7.88 / libxml2 2.11 / libxcrypt 4.5 / libffi 3.8 / ICU 73.2；启用 `xcrypt` 并静态链入 libxcrypt；默认组件与 component preset 同 8.0。
+- `bundles/product/php/php@7.4.toml`：关联 `package_name = "php-7.4"`、`tag = "default"`；默认只带 `swoole = "4.8"`、`xdebug = "3.1"`，依赖默认线为 OpenSSL 1.1.1 / libcurl 7.88 / libxml2 2.11 / libxcrypt 4.5 / libffi 3.8 / ICU 73.2；启用 `xcrypt` 并静态链入 libxcrypt；默认组件与 component preset 同 8.0。
 - 外部组件兼容：`protobuf 5.36`、`ssh2 1.5` 不支持 7.4，选择时报错；7.4 可用外部组件为 `amqp`、`apcu`、`igbinary`、`imagick`、`memcached`、`msgpack`、`rdkafka`、`redis`、`swoole 4.8`、`xdebug 3.1`、`yaml`。
 - 新增 `tests/php-series-smoke.sh`：多版本离线安装回归脚本，按系列参数执行 `install php@<系列>`、默认模块与 `10-opcache.ini` 检查、确认静态 libxcrypt，并可对 `COMPONENTS` 中的组件执行 `add/remove`；8.0 / 8.1 多版本验证通过（`ALL PASS: 8.0 8.1`）。
 - 验证：
@@ -209,7 +210,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - `package.toml` 用顶层 `version` 记录无源码产品版本，明确不进入 catalog 源码段；catalog 里仍没有 `[frankenphp]`。
   - `frankenphp.star` 从旧产品 Recipe 迁入，去掉身份/版本字段；保留 `--php-path` domain、`xcaddy build` 命令、shared / static embed 链接分支、`toolchain` 的 gcc / gxx 档位和 `needs = ["watcher", "brotli"]`。
   - `_profile.star` 迁入产品 profile：`go`、`xcaddy`、`pkg-config`、`patchelf`、`sh` 工具要求，外部 PHP 树 rpath，`go_env({"CC": "gcc", "CXX": "g++"})` 和 `{tree}/bin/frankenphp version` 验证。
-- `bundles/product/frankenphp/1.14.toml`：关联 `package = "frankenphp"`，默认依赖线 `watcher = "0.14"`、`brotli = "1.2"`，没有默认组件。
+- `bundles/product/frankenphp/frankenphp@1.14.toml`：关联 `package_name = "frankenphp"`、`tag = "default"`，默认依赖线 `watcher = "0.14"`、`brotli = "1.2"`，没有默认组件。
 - 闭包内依赖与工具迁入新布局：
   - `packages/dep/watcher/`：`source.toml` 携带 `0.14` 线（0.14.5）和 `release/` tag 的 upstream；`watcher.star` 直接编译 C 接口，支持 shared（`lib/libwatcher-c.so`）与 static（`lib/libwatcher-c.a`）两种变体，并安装 `include/wtr/watcher-c.h`；FrankenPHP 链接补 `-lstdc++` 以使用静态 C++ 包装。
   - `packages/tools/go/`：`source.toml` 携带 `1.27` 线（1.27.5 官方预编译包）；`go.star` 声明 `prebuilt = True` 与产物 `bin/go`、`pkg/tool/*/compile`、`src/runtime`。
@@ -233,7 +234,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - `greatsql.star` 从旧产品 Recipe 迁入，去掉 `LINES` 与身份字段；保留 12 条 `need`（含来源与各来源的 configure 参数）、`rocksdb` / `router` 两个 feature、CMake 配置、工具链和 `needs = [..., "editline", "tirpc"]`。
   - `_profile.star` 迁入产品 profile：`runtime.lib_dir = "lib/phprt"`、`self_managed = ["openssl"]`、rpath 规则、工具要求（含 `rpcgen >= 1.4`）、`audit = "none"`。
   - `source.toml` 携带 8.4 线（8.4.4-5）和 Gitee Releases upstream。
-- `bundles/product/greatsql/8.4.toml`：关联 `package = "greatsql"`，迁入默认依赖线、`[dep_variants] abseil = "static"` 与 `[dep_sources]` 默认来源。
+- `bundles/product/greatsql/greatsql@8.4.toml`：关联 `package_name = "greatsql"`、`tag = "default"`，迁入默认依赖线、`[dep_variants] abseil = "static"` 与 `[dep_sources]` 默认来源。
 - 闭包内依赖与工具迁入新布局：
   - `packages/dep/` 新增 8 个依赖包：`abseil`（20230802）、`libaio`（0.3）、`libedit`（3.1，`[provides]` 填 `editline` 槽）、`libprotobuf`（24，`needs = ["abseil"]`）、`libtirpc`（1.3，`[provides]` 填 `tirpc` 槽）、`lz4`（1.10）、`ncurses`（6.5）、`rapidjson`（1.1）。`source.toml` 均携带原 catalog 版本线与 upstream 规则；Recipe 保留 shared / static 变体、configure 参数和产物声明。
   - `packages/tools/rpcgen/`：产品 profile 要求 `rpcgen >= 1.4`；`source.toml` 携带 1.4 线（1.4.4）与 upstream，Recipe 用 `autoconf` 构建 `bin/rpcgen`。

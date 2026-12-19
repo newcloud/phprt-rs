@@ -427,6 +427,7 @@ mod tests {
         });
         let ctx = Ctx {
             tree: "/t",
+            target: String::new(),
             build: "/b".to_owned(),
             build_root: "/r".to_owned(),
             prefix: "/p".to_owned(),

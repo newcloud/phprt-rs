@@ -123,8 +123,10 @@
   显式选择不满足时报错并说明是哪一条不满足；bundle 默认不满足时提示并丢弃。
 - 新增/删除版本线时同步改对应包的 `source.toml`、消费方 `package.toml` 的约束，
   必要时改 Bundle。
-- 每个产品系列必须有对应的 `bundles/<产品>/<系列>.toml` 和
-  `products/<产品>/<系列>.star`。
+- 每个产品系列必须有对应的 `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag；
+  非默认 Tag 为 `<产品>-<tag>@<系列>.toml`）和 `packages/product/<产品>/<系列>.star`；
+  Product Bundle Header 固定为 `product` / `series` / `package_name` / `tag`，改完跑
+  `python3 scripts/check-bundles.py`。
 - 产品共享 profile 写在 `products/<产品>/_profile.star`，只定义 `PROFILE`；
   系列 recipe 用 `profile = PROFILE`，差异用 `extend_profile(PROFILE, ...)` 覆盖
   （tools 按名字合并、env 按 key 合并，其他字段传了才替换）。

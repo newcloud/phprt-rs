@@ -1,7 +1,7 @@
 # GreatSQL 手册
 
 > 迁移说明：GreatSQL 8.4 已迁到 `packages/product/greatsql/`、`packages/dep/` 与
-> `bundles/product/greatsql/8.4.toml`；事实来源都在 `packages/` 与 `bundles/`，旧的
+> `bundles/product/greatsql/greatsql@8.4.toml`；事实来源都在 `packages/` 与 `bundles/`，旧的
 > `recipes/` 迁移前文件已归档为本地 `old_recipes/`，不进入 Git、不参与加载。迁移边界见 [../design/PACKAGE-MIGRATION.md](../design/PACKAGE-MIGRATION.md)。
 
 这篇只写 GreatSQL 专用的安装、初始化和运行。通用的下载、离线、代理、全局安装、
@@ -15,6 +15,8 @@ phprt install greatsql@8.4
 ```
 
 当前 catalog 的 8.4 线对应 8.4.4-5；安装树按 `.phprt/greatsql-<补丁>/` 区分。
+默认 Tag `greatsql` 的 State、构建根和锁沿用 `.phprt/greatsql-8.4/`、
+`.phprt/build/build-greatsql@8.4/`、`product-greatsql@8.4.lock`。
 GreatSQL 不生成项目入口，直接用安装树里的二进制。
 
 默认把 OpenSSL、libaio、ncurses、zlib、zstd、ICU、libcurl 交给 phprt 的依赖构建；
@@ -22,7 +24,7 @@ boost、lz4、protobuf、rapidjson、editline、libfido2、libtirpc 用源码包
 LDAP / Kerberos / WebAuthn / PAM 认证插件和 NUMA / systemd 支持关闭，宿主不需要
 对应的开发包。
 
-默认来源写在 `bundles/product/greatsql/8.4.toml` 的 `[dep_sources]`。要换某个库的来源：
+默认来源写在 `bundles/product/greatsql/greatsql@8.4.toml` 的 `[dep_sources]`。要换某个库的来源：
 
 ```bash
 phprt install greatsql@8.4 --dep 'icu=source:managed'    # 链接 .phprt/opt 里构建的 ICU

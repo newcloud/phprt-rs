@@ -116,6 +116,15 @@ enum Cmd {
         /// 只列已加入方案但未安装
         #[arg(long)]
         pending: bool,
+        /// 列出仓库声明的全部可用产品方案
+        #[arg(long, conflicts_with_all = ["target", "installed", "pending"])]
+        available: bool,
+        /// 只看某个逻辑产品（只和 --available 一起用）
+        #[arg(long = "class", value_name = "PRODUCT", requires = "available")]
+        class: Option<String>,
+        /// 只看某个产品系列（只和 --available 一起用）
+        #[arg(long, value_name = "SERIES", requires = "available")]
+        version: Option<String>,
     },
     /// 打印依赖关系
     Graph {
@@ -612,9 +621,21 @@ fn run() -> Result<()> {
     }
 
     if let Cmd::List {
+        available: true,
+        class,
+        version,
+        ..
+    } = &cli.cmd
+    {
+        print_available_bundles(&resources_root, class.as_deref(), version.as_deref())?;
+        return Ok(());
+    }
+
+    if let Cmd::List {
         target: None,
         installed,
         pending,
+        ..
     } = &cli.cmd
     {
         if *installed || *pending {
@@ -1314,25 +1335,11 @@ fn run_body(
     } else {
         Some(domain_args.configure.as_slice())
     };
-    let (product_name, requested) = split_target(&target_spec)?;
+    let (requested_target, requested) = split_target(&target_spec)?;
 
     // 所有产品都由 packages/ + bundles/ 的 Package 布局提供。
     let resources = package::Resources::discover(resources_root)?;
     let (packages, sources) = resources.load()?;
-    if !packages.has_product(&product_name) {
-        let available: Vec<String> = packages
-            .packages
-            .iter()
-            .filter(|package| package.kind == Kind::Product)
-            .map(|package| package.name.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        bail!(
-            "没有 {product_name} 的 Product Package（可用：{}）",
-            available.join(", ")
-        );
-    }
     let catalog = sources.to_catalog();
     let declarations = recipe::DeclarationCache::default();
     let metas = recipe::load_package_metas(
@@ -1342,23 +1349,27 @@ fn run_body(
         &declarations,
         &platform,
     )?;
-    let series = catalog
-        .find_product_series(&product_name, &requested)
-        .ok()
-        .or_else(|| recipe::product_series(&metas, &catalog, &product_name, &requested).ok())
-        .ok_or_else(|| {
-            recipe::product_series(&metas, &catalog, &product_name, &requested).unwrap_err()
-        })?;
-    let layers = BundleLayers::load_package(
-        &resources.root,
-        &product_name,
-        &series,
+    let bundle_index = bundle::ProductBundleIndex::load(&resources.root, &packages)?;
+    let bundle_entry = bundle::resolve_bundle_request(
+        &bundle_index,
         &packages,
+        &catalog,
         &metas,
-        &platform,
+        &requested_target,
+        &requested,
     )?;
+    let identity = bundle::InstallTarget::from_entry(bundle_entry);
+    identity.validate()?;
+    let product_name = identity.product.clone();
+    let target_name = identity.target.clone();
+    let series = identity.series.clone();
+    let layers =
+        BundleLayers::load_package(&resources.root, bundle_entry, &packages, &metas, &platform)?;
     let product_package_id = layers.product_package_id.clone().ok_or_else(|| {
-        anyhow!("{product_name}@{series} 的 Product Bundle 没有关联 Product Package")
+        anyhow!(
+            "{} 的 Product Bundle 没有关联 Product Package",
+            identity.label()
+        )
     })?;
     let repo = PackageRepository {
         resources,
@@ -1380,7 +1391,7 @@ fn run_body(
     let _product_lock = if modifies_product {
         Some(filelock::lock(&layout::product_lock_path(
             &cli.root,
-            &product_name,
+            &target_name,
             &series,
         ))?)
     } else {
@@ -1404,9 +1415,16 @@ fn run_body(
         })?;
     // 产品 recipe 的 PLATFORM 加载后立即检查；组件 / 依赖留到最终依赖图。
     recipe::check_recipe_platform(product_meta, &platform)?;
-    let state_file = state::state_path(&cli.root, &product_name, &series);
+    let state_file = state::state_path(&cli.root, &target_name, &series);
     let mut project = ProjectState::load(&state_file)?;
-    project.check(&product_name, &series)?;
+    project.check(&identity)?;
+    if project.active
+        && !project.installed_version.is_empty()
+        && let marker::Site::Complete(tree) =
+            marker::site(&cli.root, &target_name, &project.installed_version)
+    {
+        tree.check_identity(&identity)?;
+    }
     // 按当前默认配置重来：丢掉已装记录的组件、版本选择和段配置，保留产品补丁、
     // 产品输入和构建环境。之后会和首次安装一样从 bundle 默认组件开始求解。
     if reset {
@@ -1418,14 +1436,14 @@ fn run_body(
     if lock && scheme_list.is_some() {
         bail!(
             "--lock 不能和完整方案列表一起用；两个来源同时决定版本会互相覆盖。\n  \
-             换机器复现请用 phprt scheme {product_name}@{series} --lock"
+             换机器复现请用 phprt scheme {target_name}@{series} --lock"
         );
     }
     if lock && project.installed_version.is_empty() {
         bail!(
             "当前没有安装完成的产品，--lock 没有可锁定的版本；\n  \
-             先 phprt install {product_name}@{series}，\
-             或用 phprt scheme {product_name}@{series} --lock 导出源项目的精确方案"
+             先 phprt install {target_name}@{series}，\
+             或用 phprt scheme {target_name}@{series} --lock 导出源项目的精确方案"
         );
     }
     // 默认沿用 state 记录的产品补丁；只有 update 或显式写补丁才跟 catalog 前进。
@@ -1467,12 +1485,24 @@ fn run_body(
     bundle::validate_package_defaults(
         &repo.resources.root,
         &product_name,
+        &bundle_index,
         &repo.packages,
         &repo.declarations,
         &metas,
         &catalog,
         &platform,
     )?;
+    if identity.tag != "default" {
+        bundle::validate_bundle_entry(
+            &repo.resources.root,
+            bundle_entry,
+            &repo.packages,
+            &repo.declarations,
+            &metas,
+            &catalog,
+            &platform,
+        )?;
+    }
 
     let bundled = product_meta.bundled.clone();
 
@@ -1480,7 +1510,7 @@ fn run_body(
     for name in &default_names {
         if !bundled.iter().any(|item| item == name) {
             bail!(
-                "bundle {product_name}/{series}.toml 的 default_components 里 {name} \
+                "bundle {target_name}@{series} 的 default_components 里 {name} \
                  不是该产品的 bundled 组件"
             );
         }
@@ -1491,7 +1521,7 @@ fn run_body(
             .is_some_and(|entry| entry.recipe.is_some());
         if !has_recipe {
             bail!(
-                "bundle {product_name}/{series}.toml 的 default_components 里 {name} 没有 component recipe"
+                "bundle {target_name}@{series} 的 default_components 里 {name} 没有 component recipe"
             );
         }
     }
@@ -1521,7 +1551,7 @@ fn run_body(
                     default_names.join(", ")
                 };
                 bail!(
-                    "--disable-default-component {name} 不是 {product_name}@{series} 的默认组件（默认：{available}）"
+                    "--disable-default-component {name} 不是 {target_name}@{series} 的默认组件（默认：{available}）"
                 );
             }
             if raw.iter().any(|item| item.name == name) {
@@ -1762,6 +1792,7 @@ fn run_body(
     )?;
     sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
     sections::apply_section(&mut reg, "modules", &selected_modules)?;
+    domain::apply_entry_override(&mut reg, &bundle)?;
     if selected_sapi.is_empty() {
         project.sections.remove("sapi");
     } else {
@@ -1862,6 +1893,7 @@ fn run_body(
     domain::apply_inputs(&mut reg, &resolved_inputs)?;
     sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
     sections::apply_section(&mut reg, "modules", &selected_modules)?;
+    domain::apply_entry_override(&mut reg, &bundle)?;
     domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
     domain::apply_configure(&mut reg, &selected_configure)?;
     preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
@@ -1948,7 +1980,7 @@ fn run_body(
                     download.downloads,
                     force,
                 ) || !matches!(
-                    marker::site(&cli.root, &product_name, &project.installed_version),
+                    marker::site(&cli.root, &target_name, &project.installed_version),
                     marker::Site::Complete(_)
                 )
             }
@@ -1958,7 +1990,7 @@ fn run_body(
             } => {
                 let name = component.split(['=', ',']).next().unwrap_or("");
                 !matches!(
-                    marker::site(&cli.root, &product_name, &project.installed_version),
+                    marker::site(&cli.root, &target_name, &project.installed_version),
                     marker::Site::Absent
                 ) && (*force
                     || !project
@@ -1970,7 +2002,7 @@ fn run_body(
                 &reg,
                 name,
                 &cli.root,
-                &product_name,
+                &target_name,
                 &project.installed_version,
             )?,
             _ => false,
@@ -1985,7 +2017,7 @@ fn run_body(
             .collect();
         let request = patch_check::Request {
             kind,
-            product: &product_name,
+            product: &target_name,
             series: &series,
             add_name: match &cli.cmd {
                 Cmd::Add { component, .. } => component.split(['=', ',']).next(),
@@ -2037,7 +2069,7 @@ fn run_body(
         Cmd::List {
             installed, pending, ..
         } => {
-            println!("series {series}（{product_name} {version}）");
+            println!("series {series}（{target_name} {version}）");
             if let Ok(product) = reg.product(&product_name) {
                 print!(
                     "{}",
@@ -2096,6 +2128,7 @@ fn run_body(
                 &reg,
                 &prepared.order,
                 &cli.root.display().to_string(),
+                &target_name,
                 &sel,
                 &plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?,
                 static_intent,
@@ -2119,7 +2152,7 @@ fn run_body(
             let mut scheme_bindings = project.bindings.clone();
             scheme_bindings.extend(pin_lines(&cli_pins));
             let mut scheme = marker::Scheme::new(
-                &product_name,
+                &target_name,
                 &series,
                 &sel,
                 &scheme_bindings,
@@ -2143,14 +2176,14 @@ fn run_body(
             // `--downloads` 只取源码，不算安装，所以不判定。
             let tree_display = layout::display_path(
                 &cli.root,
-                &layout::tree_path(&cli.root, &product_name, &version),
+                &layout::tree_path(&cli.root, &target_name, &version),
             );
             let installed_tree = if project.installed_version.is_empty() {
                 tree_display.clone()
             } else {
                 layout::display_path(
                     &cli.root,
-                    &layout::tree_path(&cli.root, &product_name, &project.installed_version),
+                    &layout::tree_path(&cli.root, &target_name, &project.installed_version),
                 )
             };
             let command = command_prefix(cli);
@@ -2200,12 +2233,12 @@ fn run_body(
             if install_cmd && !download.downloads {
                 plan = marker::decide(
                     &marker::InstallFacts {
-                        product: &product_name,
+                        product: &target_name,
                         series: &series,
                         target: &version,
                         installed: &project.installed_version,
                         explicit_patch,
-                        site: marker::site(&cli.root, &product_name, &version),
+                        site: marker::site(&cli.root, &target_name, &version),
                         scheme: &scheme.digest,
                         resolution: &resolution,
                         inputs: &inputs,
@@ -2231,10 +2264,10 @@ fn run_body(
             // 版本、方案、解析结果都一样：已经是目标状态，这次没有要装的东西。
             if plan == marker::Plan::UpToDate {
                 println!(
-                    "{product_name} {version} 已安装（{tree_display}），方案与本次一致，没有改动"
+                    "{target_name} {version} 已安装（{tree_display}），方案与本次一致，没有改动"
                 );
                 println!("  要按现在这套重装（旧树改名备份后全新安装）：");
-                println!("    {command} install {product_name}@{version}{sapi_scheme} --reinstall");
+                println!("    {command} install {target_name}@{version}{sapi_scheme} --reinstall");
                 return Ok(RunOutcome::Done);
             }
             // install 的绑定提示放在判定之后：拒绝时不该先刷“注意”。
@@ -2251,6 +2284,7 @@ fn run_body(
                 &reg,
                 &prepared.order,
                 &cli.root.display().to_string(),
+                &target_name,
                 &sel,
                 &build_features,
                 static_intent,
@@ -2262,6 +2296,7 @@ fn run_body(
             let build_key = buildenv::signature_key(&project);
             let build_opts = build::Options {
                 root: &cli.root,
+                target: &identity,
                 ui: download.ui,
                 parallel,
                 scheme: &scheme,
@@ -2292,6 +2327,7 @@ fn run_body(
             if fetch_sources(
                 &cli.root,
                 &reg,
+                &target_name,
                 &prepared.order,
                 &download,
                 dep_plan.as_ref(),
@@ -2303,8 +2339,8 @@ fn run_body(
             // 下载、解压都成功了才动现场：--reinstall / --reset 重装时把旧树改名备份，
             // 中途失败不会让原来的安装不可用。
             if plan == marker::Plan::InstallAfterBackup {
-                let from = marker::tree_path(&cli.root, &product_name, &version);
-                let to = marker::backup_tree(&cli.root, &product_name, &version)?;
+                let from = marker::tree_path(&cli.root, &target_name, &version);
+                let to = marker::backup_tree(&cli.root, &target_name, &version)?;
                 println!(
                     "已把旧版本改名：{} → {}",
                     relative(&cli.root, &from),
@@ -2344,14 +2380,14 @@ fn run_body(
         }
         Cmd::Scheme { lock: locked, .. } => {
             if !project.active {
-                bail!("当前没有构建过 {product_name} {series}");
+                bail!("当前没有构建过 {target_name} {series}");
             }
             let sel = project.as_selection();
             if locked {
                 if project.installed_version.is_empty() {
                     bail!(
                         "当前没有安装完成的产品，scheme --lock 没有可导出的补丁；\
-                         先 phprt install {product_name}@{series}"
+                         先 phprt install {target_name}@{series}"
                     );
                 }
                 // 只导出当前闭包里的节点：已删除组件留下的历史依赖不写进命令。
@@ -2391,7 +2427,7 @@ fn run_body(
                     }
                 }
                 let command = marker::scheme_command_locked(
-                    &product_name,
+                    &target_name,
                     &series,
                     &project.installed_version,
                     &sel,
@@ -2408,7 +2444,7 @@ fn run_body(
                 print!("{}", buildenv::scheme_text(&project, command));
             } else {
                 let command = marker::scheme_command(
-                    &product_name,
+                    &target_name,
                     &series,
                     &sel,
                     &project.bindings,
@@ -2431,6 +2467,7 @@ fn run_body(
                 &reg,
                 &audit::Options {
                     root: &cli.root,
+                    target: &target_name,
                     product: &product,
                     series: &series,
                     bundle: &bundle,
@@ -2496,11 +2533,11 @@ fn run_body(
                 manage::mode_for_add(&reg, &product, &series, &component, explicit, static_intent)?;
 
             let tree_version = project.installed_version.clone();
-            let tree = marker::tree_path(&cli.root, &product_name, &tree_version);
+            let tree = marker::tree_path(&cli.root, &target_name, &tree_version);
             let site = if tree_version.is_empty() {
                 marker::Site::Absent
             } else {
-                marker::site(&cli.root, &product_name, &tree_version)
+                marker::site(&cli.root, &target_name, &tree_version)
             };
             let installed = match &site {
                 marker::Site::Complete(installed) => Some(installed.clone()),
@@ -2516,7 +2553,7 @@ fn run_body(
             if in_scheme && !stored_mode.is_empty() && stored_mode != mode {
                 bail!(
                     "{name} 已经在方案里，挂载方式是 {stored_mode}；\
-                     要换成 {mode} 先 phprt remove {product_name}@{series} {name}"
+                     要换成 {mode} 先 phprt remove {target_name}@{series} {name}"
                 );
             }
 
@@ -2549,7 +2586,7 @@ fn run_body(
             if rebuild && !matches!(site, marker::Site::Absent) && !force {
                 let tree_display = layout::display_path(
                     &cli.root,
-                    &layout::tree_path(&cli.root, &product_name, &tree_version),
+                    &layout::tree_path(&cli.root, &target_name, &tree_version),
                 );
                 let warning = manage::rebuild_warning(&product, &name, &mode, &tree_display);
                 if !manage::interactive() {
@@ -2577,7 +2614,7 @@ fn run_body(
             let mut scheme_bindings = project.bindings.clone();
             scheme_bindings.extend(pin_lines(&cli_pins));
             let scheme = marker::Scheme::new(
-                &product_name,
+                &target_name,
                 &series,
                 &sel,
                 &scheme_bindings,
@@ -2610,7 +2647,7 @@ fn run_body(
                 project.save(&state_file)?;
                 println!();
                 println!(
-                    "已加入 {name}（{mode}）；这个版本还没装过，先 phprt install {product_name}@{series}"
+                    "已加入 {name}（{mode}）；这个版本还没装过，先 phprt install {target_name}@{series}"
                 );
                 println!("已写入 {}", state_file.display());
                 return Ok(RunOutcome::Done);
@@ -2643,6 +2680,7 @@ fn run_body(
             let build_key = buildenv::signature_key(&project);
             let build_opts = build::Options {
                 root: &cli.root,
+                target: &identity,
                 ui: download.ui,
                 parallel,
                 scheme: &scheme,
@@ -2672,6 +2710,7 @@ fn run_body(
             if fetch_sources(
                 &cli.root,
                 &reg,
+                &target_name,
                 &prepared.order,
                 &download,
                 dep_plan.as_ref(),
@@ -2753,7 +2792,7 @@ fn run_body(
             let desired: BTreeSet<String> = order.iter().map(|t| t.name.clone()).collect();
             project.prune_bindings(&desired);
             let scheme = marker::Scheme::new(
-                &product_name,
+                &target_name,
                 &series,
                 &sel,
                 &project.bindings,
@@ -2766,11 +2805,11 @@ fn run_body(
             );
 
             let tree_version = project.installed_version.clone();
-            let tree = marker::tree_path(&cli.root, &product_name, &tree_version);
+            let tree = marker::tree_path(&cli.root, &target_name, &tree_version);
             let site = if tree_version.is_empty() {
                 marker::Site::Absent
             } else {
-                marker::site(&cli.root, &product_name, &tree_version)
+                marker::site(&cli.root, &target_name, &tree_version)
             };
 
             let mut rebuilt = false;
@@ -2782,7 +2821,7 @@ fn run_body(
                         stale_artifacts = removal.facts.artifacts.clone();
                         let tree_display = layout::display_path(
                             &cli.root,
-                            &layout::tree_path(&cli.root, &product_name, &tree_version),
+                            &layout::tree_path(&cli.root, &target_name, &tree_version),
                         );
                         let warning = manage::rebuild_warning(
                             &product,
@@ -2857,6 +2896,7 @@ fn run_body(
                 let build_key = buildenv::signature_key(&project);
                 let build_opts = build::Options {
                     root: &cli.root,
+                    target: &identity,
                     ui: download.ui,
                     parallel,
                     scheme: &scheme,
@@ -2886,6 +2926,7 @@ fn run_body(
                 if !fetch_sources(
                     &cli.root,
                     &reg,
+                    &target_name,
                     &prepared.order,
                     &download,
                     dep_plan.as_ref(),
@@ -2955,7 +2996,7 @@ fn run_body(
                     &bundle.dep_variants,
                 );
                 record.scheme_cmd = scheme.command.clone();
-                marker::write(&cli.root, &product_name, &tree_version, &record)?;
+                marker::write(&cli.root, &target_name, &tree_version, &record)?;
             }
             println!("已移除组件 {name}");
             println!("已写入 {}", state_file.display());
@@ -3143,6 +3184,7 @@ fn prepare_order<'a>(
 fn fetch_sources(
     root: &Path,
     reg: &Registry,
+    target_name: &str,
     order: &[&Target],
     download: &DownloadArgs,
     plan: Option<&build::DepPlan>,
@@ -3150,7 +3192,7 @@ fn fetch_sources(
 ) -> Result<bool> {
     let cache = layout::downloads_dir(root);
     let product = reg.product_any()?;
-    let sources = sources::collect(product, order, root, &cache, plan)?;
+    let sources = sources::collect(product, target_name, order, root, &cache, plan)?;
     // native / provider 可以共用同一个源码包：下载按 archive 去重，解压各做一次。
     let mut downloads = Vec::new();
     let mut seen = BTreeSet::new();
@@ -3436,6 +3478,49 @@ fn available_products(metas: &[RecipeMeta], product: &str) -> String {
     }
 }
 
+fn print_available_bundles(
+    resources_root: &Path,
+    class: Option<&str>,
+    version: Option<&str>,
+) -> Result<()> {
+    let resources = package::Resources::discover(resources_root)?;
+    let (packages, _) = resources.load()?;
+    let index = bundle::ProductBundleIndex::load(&resources.root, &packages)?;
+    let mut rows: Vec<_> = index
+        .entries
+        .iter()
+        .filter(|entry| class.is_none_or(|class| entry.product == class))
+        .filter(|entry| version.is_none_or(|series| entry.series == series))
+        .collect();
+    rows.sort_by(|a, b| {
+        (&a.product, &a.series, &a.target_name, &a.package_name).cmp(&(
+            &b.product,
+            &b.series,
+            &b.target_name,
+            &b.package_name,
+        ))
+    });
+    let mut current: Option<(&str, &str)> = None;
+    for entry in rows {
+        if current != Some((entry.product.as_str(), entry.series.as_str())) {
+            if current.is_some() {
+                println!();
+            }
+            println!("Product: {}", entry.product);
+            println!("Series: {}", entry.series);
+            println!();
+            println!("{:<24}Package", "Target");
+            current = Some((entry.product.as_str(), entry.series.as_str()));
+        }
+        println!(
+            "{:<24}{}",
+            format!("{}@{}", entry.target_name, entry.series),
+            entry.package_name
+        );
+    }
+    Ok(())
+}
+
 fn print_states(root: &Path) -> Result<()> {
     if let Some(prefix) = layout::global_prefix() {
         let file = prefix.join(".phprt-state.json");
@@ -3448,9 +3533,14 @@ fn print_states(root: &Path) -> Result<()> {
         }
         let state = ProjectState::load(&file)?;
         println!("{:<14} {:<12} tree", "product", "version");
+        let state_target = if state.target.is_empty() {
+            state.product.as_str()
+        } else {
+            state.target.as_str()
+        };
         println!(
             "{:<14} {:<12} {}",
-            format!("{}@{}", state.product, state.series),
+            format!("{state_target}@{}", state.series),
             state.installed_version,
             prefix.display()
         );
@@ -3468,7 +3558,12 @@ fn print_states(root: &Path) -> Result<()> {
             continue;
         }
         let state = ProjectState::load(&path.join("state.json"))?;
-        rows.push((state.product, state.series, state.installed_version, path));
+        let target = if state.target.is_empty() {
+            state.product
+        } else {
+            state.target
+        };
+        rows.push((target, state.series, state.installed_version, path));
     }
     rows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     println!("{:<14} {:<12} tree", "product", "version");

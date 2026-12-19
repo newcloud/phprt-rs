@@ -479,6 +479,7 @@ mod tests {
             selected_features: Vec::new(),
             feature_verify: Vec::new(),
             selected_thread_safety: String::new(),
+            entry_override: String::new(),
             extra_configure: Vec::new(),
             inputs: Default::default(),
             product: String::new(),

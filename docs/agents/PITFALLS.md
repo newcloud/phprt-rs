@@ -27,7 +27,7 @@
 
 **症状**
 
-同一个默认依赖线在多个 `bundles/<产品>/<系列>.toml` 或组件 recipe 的约束里重复写。
+同一个默认依赖线在多个 `bundles/product/<产品>/<产品>@<系列>.toml` 或组件 recipe 的约束里重复写。
 新系列容易漏写，旧系列升级时要改很多处；组件 recipe 里的默认值还会和 bundle 的默认值
 不一致，`plan` 选出的线和预期不同。
 
@@ -65,7 +65,7 @@ constraints 收得很窄，`plan` 显示「自动使用唯一可用线」。当�
 **正确做法**
 
 `--component` 只影响本次方案，不写 `state.components`。要持久加入当前项目，用
-`phprt add <产品>@<系列> <组件>`，它会写进方案并立即构建；只做一次验证时才用
+`phprt add <安装目标>@<系列> <组件>`，它会写进方案并立即构建；只做一次验证时才用
 `install --component`，并在汇报里说明这一点。完整对照见
 [EXAMPLES.md](EXAMPLES.md) 和 [PLAYBOOK.md](PLAYBOOK.md)。
 
@@ -73,7 +73,7 @@ constraints 收得很窄，`plan` 显示「自动使用唯一可用线」。当�
 
 **症状**
 
-构建失败后手工改 `.phprt/<产品>-<系列>/state.json`、往安装树塞 `.so` / ini、删
+构建失败后手工改 `.phprt/<安装目标>-<系列>/state.json`、往安装树塞 `.so` / ini、删
 `.phprt/build/` 里的文件来「绕过」错误。下一次 `install` / `update` 覆盖改动，
 state 和磁盘不一致；`remove` 还会因为 ini 被改过而拒绝。
 

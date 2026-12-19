@@ -1,10 +1,9 @@
-# php 8.0 系列默认 Product Bundle。
+# php 8.1 系列默认 Product Bundle。
 product = "php"
-series = "8.0"
-package = "php-8.0"
-name = "default"
-default = true
-swoole = "5.1"
+series = "8.1"
+package_name = "php-8.1"
+tag = "default"
+swoole = "6.0"
 xdebug = "3.5"
 redis = "6.3"
 apcu = "5.1"
@@ -22,9 +21,9 @@ features = ["xcrypt"]
 
 # 依赖库的默认版本线，按 dep recipe 的名字索引。
 [deps]
-openssl = "1.1.1"
-libcurl = "7.88"
-libxml2 = "2.11"
+openssl = "3.5"
+libcurl = "8.23"
+libxml2 = "2.15"
 libxcrypt = "4.5"
 libpng = "1.6"
 webp = "1.6"
@@ -38,7 +37,7 @@ libssh2 = "1.11"
 rabbitmq-c = "0.18"
 librdkafka = "2.16"
 libffi = "3.8"
-icu = "73.2"
+icu = "77.1"
 
 # 默认构建目标；由 --targets 覆盖。
 

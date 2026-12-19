@@ -12,6 +12,7 @@ use crate::recipe::Target;
 /// bundled 组件的源码在产品 tarball 里，不单独下载或解压。
 pub fn collect(
     product: &Target,
+    requested_target: &str,
     order: &[&Target],
     root: &Path,
     cache: &Path,
@@ -59,7 +60,7 @@ pub fn collect(
             .display()
             .to_string()
         } else {
-            layout::build_dir_of(product, target)
+            layout::build_dir_of(requested_target, product, target)
         };
         sources.push(Source {
             label: layout::label(target.kind).to_owned(),
@@ -115,7 +116,7 @@ mod tests {
             "https://example.com/uhdr/archive/v1.3.0.tar.gz",
         );
 
-        let sources = collect(&product(), &[&avif, &uhdr], root, cache, None).unwrap();
+        let sources = collect(&product(), "php", &[&avif, &uhdr], root, cache, None).unwrap();
         assert_eq!(sources[0].archive, cache.join("libavif/v1.3.0.tar.gz"));
         assert_eq!(sources[1].archive, cache.join("libultrahdr/v1.3.0.tar.gz"));
     }
@@ -132,7 +133,7 @@ mod tests {
         zlib.package = "zlib-ng-compat".into();
         zlib.catalog = "zlib-ng".into();
 
-        let sources = collect(&product(), &[&zlib], root, cache, None).unwrap();
+        let sources = collect(&product(), "php", &[&zlib], root, cache, None).unwrap();
         // 缓存和版本按源码段，构建目录按包，且跨产品共享。
         assert_eq!(sources[0].archive, cache.join("zlib-ng/2.3.3.tar.gz"));
         assert_eq!(
@@ -161,7 +162,7 @@ mod tests {
             "https://example.com/zlib/archive/v1.3.tar.gz",
         );
 
-        let sources = collect(&product(), &[&fresh, &plain], root, cache, None).unwrap();
+        let sources = collect(&product(), "php", &[&fresh, &plain], root, cache, None).unwrap();
         assert!(sources[0].rebuild_fresh);
         assert!(!sources[1].rebuild_fresh);
     }
@@ -173,7 +174,7 @@ mod tests {
         let a = target(Kind::Dep, "foo", "https://example.com/a/v1.0.tar.gz");
         let b = target(Kind::Dep, "foo", "https://example.com/b/v1.0.tar.gz");
 
-        let err = collect(&product(), &[&a, &b], root, cache, None)
+        let err = collect(&product(), "php", &[&a, &b], root, cache, None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("缓存文件名冲突"), "{err}");

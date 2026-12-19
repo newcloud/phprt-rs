@@ -11,8 +11,8 @@
 
 ```bash
 phprt list
-phprt list <产品>@<系列>
-phprt plan <产品>@<系列>
+phprt list <安装目标>@<系列>
+phprt plan <安装目标>@<系列>
 ```
 
 `plan` 会显示当前选中的版本线、具体补丁、依赖和构建参数。先看清现状，再决定改哪一层。
@@ -42,8 +42,8 @@ phprt plan <产品>@<系列>
 ### 第 4 步：先跑 audit 和 plan
 
 ```bash
-phprt audit <产品>@<系列>
-phprt plan <产品>@<系列>
+phprt audit <安装目标>@<系列>
+phprt plan <安装目标>@<系列>
 ```
 
 - `audit` 必须清零；有未处理的上游选项就先处置，不要进入构建。
@@ -52,7 +52,7 @@ phprt plan <产品>@<系列>
 ### 第 5 步：跑 install 验证
 
 ```bash
-phprt install <产品>@<系列>
+phprt install <安装目标>@<系列>
 ```
 
 真正下载、解压、编译并写 state。失败时先看日志末尾和错误信息，不要改 `state.json` 绕过。
@@ -61,7 +61,7 @@ phprt install <产品>@<系列>
 ### 第 6 步：运行目标并汇报
 
 ```bash
-phprt list <产品>@<系列> --installed
+phprt list <安装目标>@<系列> --installed
 ./myphp-8.5 -m          # PHP
 ./myphp-8.5 -v
 NGINX=$(ls -d .phprt/nginx-1.29.* | head -1)

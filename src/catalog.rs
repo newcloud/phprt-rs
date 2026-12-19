@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -68,38 +68,6 @@ impl Catalog {
                     self.version_list(product, series)
                 )
             })
-    }
-
-    /// 接受 `8.5`、`8.5.12`、`php@8.5.12`，返回系列。
-    pub fn find_product_series(&self, product: &str, spec: &str) -> Result<String> {
-        let spec = spec.strip_prefix(&format!("{product}@")).unwrap_or(spec);
-        let lines = self
-            .lines(product)
-            .ok_or_else(|| anyhow::anyhow!("catalog 里没有产品 {product}"))?;
-
-        if lines.contains_key(spec) {
-            return Ok(spec.to_owned());
-        }
-        if let Some((series, _)) = lines
-            .iter()
-            .find(|(_, artifacts)| artifacts.iter().any(|artifact| artifact.version == spec))
-        {
-            return Ok(series.clone());
-        }
-        let available: Vec<String> = lines
-            .iter()
-            .map(|(series, artifacts)| {
-                let versions: Vec<&str> = artifacts
-                    .iter()
-                    .map(|artifact| artifact.version.as_str())
-                    .collect();
-                format!("{series}（{}）", versions.join("/"))
-            })
-            .collect();
-        bail!(
-            "未知 {product} 版本 {spec}（可用：{}）",
-            available.join(", ")
-        )
     }
 
     fn version_list(&self, name: &str, line: &str) -> String {

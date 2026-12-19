@@ -89,10 +89,12 @@ impl<'a> Domain<'a> {
         let table = value
             .as_table()
             .ok_or_else(|| anyhow::anyhow!("bundle 的 [{section}] 必须是表"))?;
+        let allow_entry = section == "sapi" && matches!(self, Domain::Php(_));
         for key in table.keys() {
-            if key != "default" {
-                bail!("bundle 的 [{section}] 只支持 default；未知键 {key}");
+            if key == "default" || (allow_entry && key == "entry") {
+                continue;
             }
+            bail!("bundle 的 [{section}] 只支持 default；未知键 {key}");
         }
         let Some(value) = table.get("default") else {
             return Ok(Vec::new());
@@ -114,6 +116,29 @@ impl<'a> Domain<'a> {
             out.push(name.to_owned());
         }
         Ok(out)
+    }
+
+    /// bundle 的 `[段名] entry` 覆盖入口名模板；目前只允许 PHP 的 `sapi`。
+    pub fn section_entry(&self, bundle: &Bundle, section: &str) -> Result<Option<String>> {
+        let Some(value) = bundle.domain.get(section) else {
+            return Ok(None);
+        };
+        let table = value
+            .as_table()
+            .ok_or_else(|| anyhow::anyhow!("bundle 的 [{section}] 必须是表"))?;
+        let Some(entry) = table.get("entry") else {
+            return Ok(None);
+        };
+        if !(section == "sapi" && matches!(self, Domain::Php(_))) {
+            bail!("bundle 的 [{section}] 不支持 entry");
+        }
+        let text = entry
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("bundle 的 [{section}] entry 必须是字符串"))?;
+        if text.trim().is_empty() {
+            bail!("bundle 的 [{section}] entry 不能为空");
+        }
+        Ok(Some(text.to_owned()))
     }
 
     /// 产品声明的 thread_safety 段。
@@ -223,6 +248,29 @@ pub fn apply_thread_safety(reg: &mut Registry, value: &str) -> Result<()> {
         .get_mut(&product_id)
         .expect("product 目标刚刚检查过");
     product.selected_thread_safety = value.to_owned();
+    Ok(())
+}
+
+/// 把 bundle 的 `[sapi] entry` 覆盖注入当前产品，供写入口时使用。
+pub fn apply_entry_override(reg: &mut Registry, bundle: &Bundle) -> Result<()> {
+    let product_id = reg.product_any()?.id();
+    let mut override_entry: Option<String> = None;
+    {
+        let product = reg.product_any()?;
+        let domain = for_product(product)?;
+        for section in domain.sections() {
+            if let Some(entry) = domain.section_entry(bundle, section)?
+                && override_entry.replace(entry).is_some()
+            {
+                bail!("bundle 同时为多个段声明了 entry，入口只能有一个");
+            }
+        }
+    }
+    let product = reg
+        .targets
+        .get_mut(&product_id)
+        .expect("product 目标刚刚检查过");
+    product.entry_override = override_entry.unwrap_or_default();
     Ok(())
 }
 

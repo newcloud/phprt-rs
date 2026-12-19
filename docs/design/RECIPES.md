@@ -22,12 +22,12 @@ packages/tools/<名字>/*.star               工具 recipe
         │
         │ 声明允许的版本线、依赖槽、构建参数
         ▼
-bundles/platform/default.toml              平台共享默认
-bundles/product/<产品>/<系列>.toml         产品系列默认方案
+bundles/platform/fedora43.toml              平台共享默认
+bundles/product/<产品>/<产品>@<系列>.toml         产品系列默认方案
         │
         │ 选中的组件、默认线、domain 默认值
         ▼
-.phprt/state.json                          实际装过的 line / version
+.phprt/<安装目标>-<系列>/state.json       实际装过的 line / version
 ```
 
 | 层 | 文件 | 负责 | 不负责 |
@@ -35,8 +35,8 @@ bundles/product/<产品>/<系列>.toml         产品系列默认方案
 | package | `packages/**/package.toml` | 包身份、入口、角色、组件清单、依赖约束、`[provides]`、`[compat]` | 补丁号、下载地址、默认选择 |
 | source | `packages/**/source.toml` | 每条线有哪些补丁、源码地址、sha256、`[upstream]` | 默认用哪条线、组件关系 |
 | recipe | `packages/**/*.star` | 构建参数、允许的版本线、依赖槽、feature | 默认装哪些、默认用哪条线、补丁号 |
-| bundle | `bundles/platform/default.toml`、`bundles/product/<产品>/<系列>.toml` | 默认组件、默认依赖线、domain 默认值、组件 preset | 构建参数、补丁号、下载地址 |
-| state | `.phprt/state.json` | 实际装过的 `line` / `version`、绑定、构建环境 | 源码地址、sha256、默认方案 |
+| bundle | Platform `bundles/platform/*.toml`；Product `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml` | 默认组件、默认依赖线、domain 默认值、组件 preset；Product Bundle 还决定可选安装目标 | 构建参数、补丁号、下载地址 |
+| state | `.phprt/<安装目标>-<系列>/state.json` | 实际装过的 `line` / `version`、绑定、构建环境、目标与 Bundle 身份 | 源码地址、sha256、默认方案 |
 
 补充规则：
 
@@ -46,8 +46,13 @@ bundles/product/<产品>/<系列>.toml         产品系列默认方案
   `--lock` 从 state 取版本、从 `source.toml` 取源码。
 - 默认线只在 bundle 里写一处。组件 recipe 只声明“允许 / 不允许哪些线”，不替用户选默认。
 - 依赖库的默认线写在 bundle 的 `[deps]`；有独立版本线的组件写在 bundle 顶层。
-- 当前只加载 Platform / Product Bundle 中 `default = true` 的文件；非默认 Bundle 的
-  CLI 选择见 [../plan/BUNDLE-CLI.md](../plan/BUNDLE-CLI.md)。
+- Platform Bundle 只加载 `default = true` 的条目（当前 `fedora43.toml`；`debian13.toml`
+  为独立可解析的非默认配置，没有 `--platform-bundle`）。
+- Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`；文件名必须
+  是 `{product}@{series}.toml`（default Tag）或 `{product}-{tag}@{series}.toml`（非默认 Tag）。
+  `ProductBundleIndex` 扫描全部 Product Bundle 并按安装目标 `target_name@series` 选择，
+  不再按 `default = true` 自动选择；文件名规范由 `python3 scripts/check-bundles.py` 检查。
+  完整规则见 [CONTRACT.md](CONTRACT.md) 第 3 节与 [PRODUCT.md](PRODUCT.md) §4.5。
 
 ## 2. 硬约束
 
@@ -82,7 +87,7 @@ bundles/product/<产品>/<系列>.toml         产品系列默认方案
 | 内置组件依赖约束、产品依赖线 | `packages/product/<产品>/package.toml` 的 `[components.<名>.deps]`、`[deps."<系列>"]` |
 | 依赖库构建参数 | `packages/dep/<名字>/<名字>.star` 的 `dep(...)` / `target(ctx)` |
 | 依赖来源能力、每个来源的 configure | 消费产品 / 组件 recipe 的 `need(...)`；默认来源在 Bundle `[dep_sources]` |
-| 默认组件、默认依赖线、组件 preset | `bundles/product/<产品>/<系列>.toml` 的 `[default_components]`、`[deps]`、`[component_presets]` |
+| 默认组件、默认依赖线、组件 preset | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]`、`[deps]`、`[component_presets]` |
 | 产品共享 profile、工具、安装后动作、入口模板 | `packages/product/<产品>/_profile.star` 的 `PROFILE` 与 `post_install` |
 | 补丁、源码地址 | 只改对应包的 `source.toml` |
 | 构建期工具 | `tools` 声明 + `packages/tools/<名字>/` |

@@ -60,7 +60,7 @@ PROVIDES = {
 ## 3. 写法
 
 ```toml
-# bundles/platform/default.toml：全局默认
+# bundles/platform/fedora43.toml：跨产品共享的 Platform Bundle 默认（default = true）
 [deps]
 zlib = "zlib-ng-compat@2.3"   # 槽 zlib，包 zlib-ng-compat，源码线 2.3
 jpeg = "libjpeg-turbo@3.1"    # 槽 jpeg，包 libjpeg-turbo，源码线 3.1
@@ -86,7 +86,7 @@ phprt install php@8.5 --dep jpeg=3.1                    # 唯一候选可省略�
 ```
 
 PHP 7.4–8.6、nginx 1.29–1.31 的 `zlib = "zlib-ng-compat@2.3"` 和 PHP 7.4–8.6 的
-`jpeg = "libjpeg-turbo@3.1"` 都在全局 `bundles/platform/default.toml`，产品 / 系列 bundle 不再重复。
+`jpeg = "libjpeg-turbo@3.1"` 都在 Platform Bundle `bundles/platform/fedora43.toml`，产品 / 系列 bundle 不再重复。
 
 已安装项目切换提供者会改变方案绑定（命令行多了 `--dep`），`install` 会要求
 `--reinstall` 或 `--reset`；旧树改名备份后按新方案重装。`update` 保持 state 里的线和包，

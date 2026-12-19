@@ -78,7 +78,9 @@ CLI --sapi > state.sections.sapi > bundle 的 [sapi] default
 ```
 
 - recipe 回答「有哪些」：条目名、参数、产物。
-- bundle 回答「默认选哪个」：`[sapi] default`。
+- bundle 回答「默认选哪个」：`[sapi] default`；PHP 的 `[sapi]` 还可以写 `entry`
+  覆盖选中条目的入口名模板（如 `php-zts-embed@8.6` 用 `myphp-zts-{series}`），
+  `entry_template` 仍取选中条目；其他段不允许 `entry`。
 - CLI 回答「这次选哪个」。
 - 默认值只在 bundle 一处；recipe 和 Rust 都不写兜底常量。
 - 产品没有这个段时，`--sapi` 或 bundle 的 `[sapi]` 都报错。
@@ -87,7 +89,7 @@ CLI --sapi > state.sections.sapi > bundle 的 [sapi] default
 
 ## 3. Recipe 声明
 
-`domain` 写在每个产品系列自己的 `products/<产品>/<系列>.star`，不写进
+`domain` 写在每个产品系列自己的 `packages/product/<产品>/<系列>.star`，不写进
 `_profile.star`，也不做共享常量。重复是允许的，版本差异直接可见。
 
 ```python

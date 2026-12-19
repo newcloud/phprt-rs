@@ -30,7 +30,7 @@ phprt audit php@8.5
 # 4. 再跑一次，直到没有「未处理」
 phprt audit php@8.5
 
-# 5. 决定默认值，写进 bundles/<产品>/<系列>.toml
+# 5. 决定默认值，写进 bundles/product/<产品>/<产品>@<系列>.toml
 ```
 
 `audit` 的输出形态：
@@ -119,8 +119,9 @@ TARGET = product(
 
 ```toml
 product = "greatsql"
-package = "greatsql"
 series = "8.4"
+package_name = "greatsql"
+tag = "default"
 features = []
 ```
 
@@ -175,8 +176,8 @@ Item        := "..." | NAME | "-" NAME
   preset 只在组件还没有 state 时生效。
 - bundle `[dep_features]` 在产品 / 系列层允许 `-名字` 减掉全局默认；同一名字以后写
   的层为准。产品 / 系列层的 key 必须是真实依赖槽，写错直接报错。
-- state schema 为 v9：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的
-  隐式追加行为；组件 state 不动。
+- state schema 为 v10：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的
+  隐式追加行为；v9→v10 新增 `target` / `tag` / `package_name` 身份字段；组件 state 不动。
 - `scheme` 导出 state 里的表达式（含 `...`、`[]`），不导出 bundle 默认值；
   `--feature=` 只清空产品表达式，`--feature '[]'` 才是显式空集合。
 
@@ -225,7 +226,7 @@ key 是选项名，value 是参数值列表；每个值单独写一项，支持 
 
 nginx 的 `xcrypt` 是实际例子：基础值是 OpenSSL / PCRE2 / zlib 的三个 `-L`，
 feature 只追加 libxcrypt 一个值；libxcrypt 的 static 变体由
-`bundles/product/nginx/nginx-1.29.toml`（1.30 / 1.31 同名文件各自声明）的 `[dep_variants]` 指定：
+`bundles/product/nginx/nginx@1.29.toml`（1.30 / 1.31 同名文件各自声明）的 `[dep_variants]` 指定：
 
 ```python
 features = {
@@ -346,15 +347,15 @@ feature 可以要求 PATH 里存在某个命令，或限制原生平台：
 
 默认值只写在 Bundle，不写进 recipe：
 
-- `bundles/platform/default.toml`：跨产品共享的依赖默认（`[deps]` / `[dep_features]`）。
-- `bundles/product/<产品>/<系列>.toml`：系列默认和覆盖。
+- `bundles/platform/fedora43.toml`（默认）与 `debian13.toml`（非默认）：跨产品共享的依赖默认（`[deps]` / `[dep_features]`）。
+- `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag）：产品形态默认和覆盖。
 - `[default_components]`：默认安装哪些扩展；
 - `[component_presets]`：扩展被选中时默认开哪些 feature，不决定是否默认安装。
 
 当前全局默认：
 
 ```toml
-# bundles/platform/default.toml
+# bundles/platform/fedora43.toml（default = true）
 [deps]
 zlib = "zlib-ng-compat@2.3"
 jpeg = "libjpeg-turbo@3.1"

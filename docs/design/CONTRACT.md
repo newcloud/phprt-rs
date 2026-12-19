@@ -15,8 +15,8 @@ packages/
 └── defs.star
 
 bundles/
-├── platform/default.toml
-└── product/<产品>/<系列>.toml
+├── platform/fedora43.toml
+└── product/<产品>/<产品>@<系列>.toml
 ```
 
 - 每个包目录用 `package.toml` 声明身份、入口和角色；`source.toml` 声明版本线、下载
@@ -229,15 +229,36 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 
 默认配置分 Platform Bundle 和 Product Bundle，优先级 **Product > Platform**：
 
-| 层 | 文件 | 是否必需 | 作用 |
-|---|---|---:|---|
-| Platform | `bundles/platform/default.toml` | 是（默认项） | 跨产品共享的依赖默认与工具链偏好 |
-| Product | `bundles/product/<产品>/<系列>.toml` | 是（默认项） | 该产品系列的默认值和覆盖项 |
+| 层 | 文件 | 选择方式 | 作用 |
+|---|---|---|---|
+| Platform | `bundles/platform/*.toml`（如 `fedora43.toml`、`debian13.toml`） | 只加载 `default = true` 的条目 | 跨产品共享的依赖默认与工具链偏好 |
+| Product | `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag）或 `<产品>-<tag>@<系列>.toml`（非 default Tag） | `ProductBundleIndex` 按安装目标的 `target_name + series` 选择 | 该产品形态的默认值和覆盖项 |
 
-- 当前只加载 Bundle 文件中 `default = true` 的条目；同一个流派的默认条目冲突时报错。
-  Platform / Product Bundle 都是对应层的配置入口。
-- Product Bundle 用 `product` / `series` / `package` 绑定产品包；`package` 指定选中的
-  Product Package id。
+- Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`；
+  `package_name` 精确引用 Product Package id，`tag` 是产品形态标识。
+- Product Bundle 禁止旧字段 `name` / `default` / `package`；`tag` 不允许为空，只允许
+  小写 ASCII 字母、数字和单个连字符（不能首尾或连续连字符），`default` 是保留 Tag。
+- 文件名必须与 Header 一致：`tag == "default"` 用 `{product}@{series}.toml`，非 default
+  用 `{product}-{tag}@{series}.toml`；文件所在目录名等于 `product`。仓库检查由
+  `scripts/check-bundles.py` 负责；运行时 `ProductBundleIndex` 从 Header 读取身份，
+  不从文件名推断，只校验目录。
+- `ProductBundleIndex` 扫描 `bundles/product/**/*.toml` 的全部文件的 Header，不做内容
+  解析；校验 Header、标识符、目录、按 `package_name` 调用 `PackageIndex::product_by_id()`
+  的 Package 引用（存在、类型 product、逻辑产品一致、支持该 series），以及
+  `product+series+tag` 和 `target_name+series` 唯一性，提供 `filter(product, series)`、
+  `entries_by_target(target_name)`、`resolve(target_name, series)`。没有 default Bundle
+  的系列不会阻断命令；选中的非 default Bundle 进入 `BundleLayers` 后做完整系列校验。
+- 安装目标由统一函数生成：`generate_target(product, tag)` 在 default 时为 `product`，
+  否则为 `{product}-{tag}`；完整安装目标是 `target_name@series`。用户写显式补丁版本时，
+  先按 `target_name` 枚举候选 Bundle，再用候选 `package_name` 对应 Product Package 的
+  series / catalog 判断补丁归属，必须唯一命中；不按逻辑 Product 猜测。`default` 只是
+  目标生成规则，不再自动选择默认 Bundle。
+- Platform Bundle 继续使用 `name` / `default` 字段和 `default = true` 的选择逻辑；
+  本次不新增 `--platform-bundle`，也不让 Platform Bundle 参与安装目标身份。
+- `BundleLayers::load_package` 只加载 Index 选中的条目，不再内部扫描 `default = true`。
+- PHP 的 Product Bundle 可在 `[sapi]` 表额外写 `entry`，覆盖选中 sapi 条目的入口名模板
+  （例如 `php-zts-embed@8.6.toml` 写 `entry = "myphp-zts-{series}"`，入口仍是条目自带的
+  `entry_template`）；只有选中条目本身声明了 `entry` 时覆盖才生效，其他段不允许写 `entry`。
 - 平台层只允许顶层 `[toolchain]`、`[deps]`、`[dep_sources]`、`[dep_features]` 和
   `[target...]` 下的 `deps` / `dep_features`；出现 `product`、组件线、产品 Feature、
   `[dep_variants]`、preset、default_components、domain 字段或把 `[toolchain]` 写进
@@ -330,7 +351,10 @@ dep recipe **不声明来源**；能力属于使用它的产品 / 组件。
   默认值，`[]` 是显式空；组件 `dep:NAME[...]` 和产品 recipe 的 `deps` 始终是 delta。
 
 ```toml
-# bundles/platform/default.toml：跨产品共享
+# bundles/platform/fedora43.toml：跨产品共享
+name = "fedora43"
+default = true
+
 # Linker 偏好和有序回退；system 表示跟随系统默认。
 [toolchain]
 linker = "mold"
@@ -348,8 +372,12 @@ libjpeg-turbo = ["simd"]
 产品 / 系列层示例：
 
 ```toml
-# bundles/product/php/php-8.5.toml
+# bundles/product/php/php@8.5.toml
 product = "php"
+series = "8.5"
+package_name = "php-8.5"
+tag = "default"
+
 swoole = "6.2"
 xdebug = "3.5"
 
@@ -387,10 +415,14 @@ libxml = {}
 - 非当前平台的表仍然校验语法、字段和引用；只是不参与合并。
 - `target` 是保留字段，不会进入产品 domain。
 
-`bundles/product/<产品>/<系列>.toml` 的系列写法：
+`bundles/product/<产品>/<产品>@<系列>.toml` 的系列写法：
 
 ```toml
 product = "php"
+series = "8.5"
+package_name = "php-8.5"
+tag = "default"
+
 swoole = "6.2"
 xdebug = "3.5"
 
@@ -409,8 +441,9 @@ curl = {}
 libxml = {}
 ```
 
-- `product` / `series` / `package` 必须和产品包声明一致；`name` 和 `default = true`
-  标识当前默认 Bundle。
+- `product` / `series` / `package_name` / `tag` 必须同时存在且符合 Header / 标识符规则；
+  `package_name` 必须在 Package Index 中存在、类型为 product、逻辑产品与 `product` 一致、
+  且支持该 `series`。
 - 顶层键只写**有独立版本线的组件**（如 `swoole`、`xdebug`）；值只能是 catalog 里存在的线。
   bundled 组件（如 `openssl`、`curl`、`libxml`）没有自己的版本线，不能写在顶层。
 - `features = ["名字", ...]`：默认启用的**产品 feature**；名字必须是当前产品 recipe
@@ -449,7 +482,7 @@ libxml = {}
 - 默认 feature 在当前产品 / 依赖线下不可用时：全局默认提示并丢弃；产品 / 系列默认
   直接报错。CLI / State 显式选择不可用时也报错。
 - `[default_components]` 只在首次初始化方案（`active=false`）时 seed。已有方案的项目
-  不会因为 bundle 新增默认项而自动安装，需要用 `add <产品>@<系列> <组件>` 显式加入；
+  不会因为 bundle 新增默认项而自动安装，需要用 `add <安装目标>@<系列> <组件>` 显式加入；
   bundled 组件还要带 `=mode:shared` / `=mode:static`，和普通 `add` 规则一致。
 - seed 只发生在最终执行环境的 `run_body`：OCI 的 `buildimages use` / 转发准备只写构建
   环境和 rootfs 家族配置，不提前写入默认组件，也不把 State 标记为 active。
@@ -907,7 +940,7 @@ TARGETS = {
   "desc": "...", "hint": [...]}}`。`src/domain/frankenphp.rs` 解析并校验；命令行是
   `--php-path`，值写进 state 的 `inputs`，并进构建签名。bundle 不写这个键。
 
-- 路径是 `products/<产品>/<系列>.star`；`series` 必须和文件名一致。
+- 路径是 `packages/product/<产品>/<系列>.star`；`series` 必须和文件名一致。
 - 同一产品的所有系列共用 `products/<产品>/_profile.star` 里的 `PROFILE`；
   系列差异用 `extend_profile(PROFILE, ...)` 覆盖，详见 [PRODUCT.md](PRODUCT.md)。
 - `version` / `url` / `sha256` 默认从 catalog 的同名产品注入。catalog 没有这个产品段时
@@ -1010,7 +1043,7 @@ TARGETS = {
 | `verify` / `verify_modules` | `product_profile(...)` | 安装后验证 | `post_install` 之后 | `{tree}` | 不进签名（只验证不重编） |
 | `entry` / `entry_template` | `product_profile(...)` | 项目入口 | 安装完成时 | `{series}` | 不进签名 |
 | `domain`（product） | `product(domain=...)` | 产品段声明：条目 / flags / disable_flags / requires / conflicts / config / 可选产物与安装动作 | 产品 configure 和安装阶段 | 段名、条目名、配置名规范化为排序结构 | configure 参数和产物进签名；选择文本进方案指纹 |
-| `[段名]`（bundle） | `[sapi] default` / `[thread_safety] default` / `[modules] default` | 该系列默认选哪些条目 / 哪个取值 | 没有 CLI / state 选择时 | 条目名或取值 | 不直接进签名 |
+| `[段名]`（bundle） | `[sapi] default` / `[thread_safety] default` / `[modules] default`；PHP 的 `[sapi] entry` 可覆盖入口名模板 | 该系列默认选哪些条目 / 哪个取值 | 没有 CLI / state 选择时 | 条目名、取值或入口名模板 | 不直接进签名 |
 
 边界：执行器只负责「按顺序展开占位符并执行」；选什么参数、什么步骤、什么环境，
 由 PHP / nginx 等产品 recipe 自己声明。新增产品行为时先查这张表，
@@ -1020,7 +1053,7 @@ TARGETS = {
 
 | 占位符 | 展开为 |
 | --- | --- |
-| `{tree}` / `{product}` | `.phprt/<产品>-<产品版本>` |
+| `{tree}` / `{product}` | `.phprt/<安装目标>-<产品版本>` |
 | `{deps}` | 依赖共享存储的根（本地 `.phprt/opt`，全局 `~/phprtopt`） |
 | `{build}` | 当前节点的解包/构建目录 |
 | `{prefix}` | 当前节点的安装前缀 |

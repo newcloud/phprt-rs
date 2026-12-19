@@ -9,13 +9,13 @@
 | 改什么 | 动哪些文件 |
 | --- | --- |
 | 升补丁号、换下载地址 | 对应包的 `packages/**/source.toml` |
-| 新增版本线 | 对应包的 `packages/**/source.toml` + 消费方 `package.toml` 的 `[compat]` / `[components.<名>.deps]` / `[deps]`，必要时 `bundles/product/<产品>/<系列>.toml` |
-| 换默认线 | `bundles/product/<产品>/<系列>.toml` |
+| 新增版本线 | 对应包的 `packages/**/source.toml` + 消费方 `package.toml` 的 `[compat]` / `[components.<名>.deps]` / `[deps]`，必要时 `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`） |
+| 换默认线 | `bundles/product/<产品>/<产品>@<系列>.toml` |
 | 新增组件 / 改构建参数 | `packages/components/<产品>/<名字>/`（`package.toml` + Recipe） |
 | 新增可下载组件（dep / 组件 / 工具） | 对应 package 目录的 `package.toml` + `source.toml`（含 `[upstream]`）+ Recipe（漏了 `[upstream]` 时 `cargo test -p phprt-upstream` 会失败） |
 | 新增内置组件（bundled）事实 | 产品包 `package.toml` 的 `[components.<名>]` 与 Recipe 的 `bundled_disable` |
-| 默认启用的组件集合 | `bundles/product/<产品>/<系列>.toml` 的 `[default_components]` |
-| 新产品 | `packages/product/<产品>/`（`package.toml` + Recipe + `_profile.star` + `source.toml`）+ `bundles/product/<产品>/<系列>.toml` |
+| 默认启用的组件集合 | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]` |
+| 新产品 | `packages/product/<产品>/`（`package.toml` + Recipe + `_profile.star` + `source.toml`）+ `bundles/product/<产品>/<产品>@<系列>.toml` |
 | 新增 / 升级构建期工具 | `packages/tools/<名字>/` + `source.toml`；无源码工具只在 `package.toml` 写 `version` 与 Recipe |
 | 编译器版本档位 | 产品系列 Recipe 的 `TOOLCHAIN` |
 
@@ -179,9 +179,9 @@ sha256sum <下载缓存>/<项名>/<包名>
   线集合必须和 `source.toml` 一致
 - bundled 组件依赖线：产品包 `package.toml` 的 `[components.<名>.deps."<系列>"]`
 - 产品自己对依赖的约束：产品包 `package.toml` 的 `[deps."<系列>"]`
-- 默认线变化：`bundles/product/<产品>/<系列>.toml`
+- 默认线变化：`bundles/product/<产品>/<产品>@<系列>.toml`
 - 新增产品系列：产品包 `packages/product/<产品>/`（`package.toml`、Recipe、`source.toml`）+
-  `bundles/product/<产品>/<系列>.toml`
+  `bundles/product/<产品>/<产品>@<系列>.toml`
 
 ### 6.1 provider dep
 
@@ -348,10 +348,10 @@ TARGET = product(
 - 每个条目至少写 `flags`；`disable_flags`、`config`、`requires` 按实际上游能力写。
 - 不要根据 `--enable-*` 推断存在 `--disable-*`。必须查该版本的 `configure --help`
   或 `configure.ac`；不支持的禁用参数就不写，未选中时不生成。
-- 默认选择写在 `bundles/<产品>/<系列>.toml` 的 `[sapi] default` / `[thread_safety] default`，
+- 默认选择写在 `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[sapi] default` / `[thread_safety] default`，
   recipe 不写默认。
 - 新增系列时同步检查：该系列声明的条目、bundle 默认值、条目的 configure 参数
-  三者一致。`plan <产品>@<系列>` 和真实构建各跑一次。
+  三者一致。`plan <安装目标>@<系列>` 和真实构建各跑一次。
 - 规则见 [DOMAIN.md](DOMAIN.md)。
 
 FrankenPHP 的 `domain` 不是多选段，而是产品输入表，声明也只有它自己用：
@@ -569,8 +569,8 @@ PHP 升级时会把扩展移出核心或并入核心。7.4 ~ 8.6 范围内的例
 
 默认集合写在 Bundle：
 
-- `bundles/platform/default.toml`：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]`；
-- `bundles/product/<产品>/<系列>.toml`：系列默认和覆盖。
+- `bundles/platform/fedora43.toml`（默认）与 `debian13.toml`（非默认）：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]`；
+- `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag）与 `<产品>-<tag>@<系列>.toml`（非默认 Tag）：产品形态默认和覆盖。
 
 `[default_components]` 只出现在 Product Bundle：
 
@@ -604,7 +604,7 @@ libxml = {}
 
 ### 7.5 PHP 8.5 当前默认
 
-PHP 7.4–8.6 的 zlib / jpeg 依赖线在 `bundles/platform/default.toml`：
+PHP 7.4–8.6 的 zlib / jpeg 依赖线在 `bundles/platform/fedora43.toml`：
 `zlib = "zlib-ng-compat@2.3"`、`jpeg = "libjpeg-turbo@3.1"`。各系列 `[deps]` 不再重复；
 消费者 recipe 的 zlib 允许线仍是逻辑线 `1.3`，jpeg 槽同样只写逻辑线 `3.1`。
 
@@ -752,13 +752,13 @@ loading 时会直接拒绝下列写法，不会静默忽略：
 | recipe 平台声明 | `PLATFORM` / `LINES.<线>.platform` / `requires.platform` 只允许 Target 键；产品平台不满足立即报错，组件 / 依赖只在进入最终依赖图后检查 |
 | dep | 必须有 version / url；不能写产品 / 组件字段、`prepare`、`dep_configure`、`dependency_sources` |
 | 依赖来源 | 能力写在消费边的 `need(name, sources=[...], configure={来源: [...]})`；`sources` 非空、每个来源都要有参数；dep recipe 不声明来源 |
-| 产品系列 | 必须同时有 `products/<产品>/<系列>.star` 和 `bundles/<产品>/<系列>.toml`；catalog 系列集合要和 recipe 一致；catalog 没有该产品段时 recipe 必须写 `version` |
+| 产品系列 | 必须同时有 `packages/product/<产品>/<系列>.star` 和 `bundles/product/<产品>/<产品>@<系列>.toml`（Header `product` / `series` / `package_name` / `tag`）；catalog 系列集合要和 recipe 一致；catalog 没有该产品段时 recipe 必须写 `version` |
 
 新增后至少跑：
 
 ```bash
-cargo run -- plan <产品>@<系列>
-cargo run -- audit <产品>@<系列>
+cargo run -- plan <安装目标>@<系列>
+cargo run -- audit <安装目标>@<系列>
 cargo test --workspace
 ```
 

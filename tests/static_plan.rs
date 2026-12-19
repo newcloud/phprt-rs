@@ -813,7 +813,7 @@ fn constraint_reason_does_not_change_the_plan() {
 #[test]
 fn dep_build_type_is_rejected() {
     let fixture = Fixture::new("rejected");
-    let defaults = fixture.root.join("bundles/platform/default.toml");
+    let defaults = fixture.root.join("bundles/platform/fedora43.toml");
     let text = fs::read_to_string(&defaults).unwrap();
     fs::write(
         &defaults,

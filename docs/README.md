@@ -26,6 +26,7 @@
 | 看 Package / recipes / bundle / source 的设计关系 | [design/README.md#recipes](design/README.md#recipes) |
 | 看 Package 布局与加载流程 | [design/PACKAGE-MIGRATION.md](design/PACKAGE-MIGRATION.md) |
 | 复制一个改 recipes 的完整流程 | [agents/EXAMPLES.md](agents/EXAMPLES.md) |
+| Product Bundle 索引与独立实例（已完成设计） | [history/completed/Product Bundle 索引与独立安装实例.md](<history/completed/Product Bundle 索引与独立安装实例.md>) |
 
 ## 未实现方案
 
@@ -34,9 +35,8 @@
 | [固定范式基础重构](plan/固定范式基础重构.md) | 当前基础重构的执行方案：固定范式、单一 Plan、执行边界和分阶段验收 |
 | [构建产物契约与运行时依赖解析重构](plan/构建产物契约与运行时依赖解析重构.md) | 把产物声明、产物消费、运行时加载拆成三个层次；产物 type、ELF 读取均已定。运行时部署已由 [DEPENDENCY-LAYOUT](history/completed/DEPENDENCY-LAYOUT.md) 落地，本方案余下产物契约 M1/M2 |
 | [lua-resty 运行时库的落盘与查找](plan/LUA-RESTY-LIBS.md) | `lua-resty-core` / `lua-resty-lrucache` 改为装进自己的 opt 前缀，安装阶段复制到产品树 `share/lua/5.1`，nginx 通过包装脚本或 `lua_package_path` 读取 |
-| [非默认 Bundle CLI 选择](plan/BUNDLE-CLI.md) | 当前只按 `default = true` 选择 Platform / Product Bundle；非默认 Bundle 的命令行选择、优先级、state / lock / scheme 交互待实现 |
+| [非默认 Platform Bundle CLI 选择](plan/BUNDLE-CLI.md) | Product Bundle 已由索引和安装目标支持；Platform Bundle 仍只按 `default = true` 选择，非默认 Platform Bundle 的 CLI 选择待实现 |
 | [构建期运行时库隔离](plan/构建期运行时库隔离.md) | 去掉构建环境的全局 `LD_LIBRARY_PATH` 污染，改为构建期产物自身 rpath；系统 `cmake` 加载 phprt libcurl 的 warning 保留作验证信号 |
-| [Product Bundle 索引与独立安装实例](plan/Product Bundle 索引与独立安装实例.md) | 全部 Product Bundle 索引、统一 tag / 安装目标、仓库校验脚本（不新增 `phprt check`）、多变体独立 State / Lock / 构建根 / 安装路径 |
 
 ## 目录含义
 

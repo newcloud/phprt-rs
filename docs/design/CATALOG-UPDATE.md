@@ -668,7 +668,7 @@ cargo run -- catalog update --dry-run openssl zlib
   4.0.3、swoole 5.1.8 / 6.2.6、libcurl 7.88.1、libmemcached 1.1.5、imagemagick
   7.1.2-36、luajit 2.1-20261117、lua-nginx-module 0.10.31；
 - 这批更新留给一次不带 `--dry-run` 的 `phprt catalog update` 写入；写完后按需
-  `phprt update <产品>@<系列>` 才跟到新补丁。
+  `phprt update <安装目标>@<系列>` 才跟到新补丁。
 
 ## 15. 风险
 

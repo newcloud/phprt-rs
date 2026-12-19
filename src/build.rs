@@ -23,6 +23,8 @@ use crate::variant::{self, DepKey, DepVariant, Requests, Variant};
 
 pub struct Options<'a> {
     pub root: &'a Path,
+    /// 当前安装目标身份；Recipe / Component 仍使用逻辑 Product。
+    pub target: &'a crate::bundle::InstallTarget,
     pub ui: Mode,
     /// 编译并发数：命令行 `--parallel` > `phprt.toml` 的 `parallel` > CPU 数 - 1。
     pub parallel: usize,
@@ -68,17 +70,17 @@ pub struct Paths {
 }
 
 impl Paths {
-    fn resolve(root: &Path, product: &Target) -> Result<Self> {
+    fn resolve(root: &Path, product: &Target, target_name: &str) -> Result<Self> {
         let root =
             fs::canonicalize(root).with_context(|| format!("读不到项目根 {}", root.display()))?;
-        let tree = layout::tree_path(&root, &product.name, &product.version);
+        let tree = layout::tree_path(&root, target_name, &product.version);
         Ok(Self {
             tree_display: tree.display().to_string(),
             tree,
             opt: layout::opt_dir(&root),
             tools: layout::tools_dir(&root),
             build_dir: root.join(layout::build_dir_name()),
-            product_build: root.join(layout::build_dir_of(product, product)),
+            product_build: root.join(layout::build_dir_of(target_name, product, product)),
             root,
         })
     }
@@ -361,7 +363,7 @@ pub fn run(
     plan: &DepPlan,
 ) -> Result<()> {
     let product = reg.product_any()?;
-    let paths = Paths::resolve(opts.root, product)?;
+    let paths = Paths::resolve(opts.root, product, &opts.target.target)?;
     let root = paths.root.clone();
     let tree_path = paths.tree.clone();
     let tree = paths.tree_display.clone();
@@ -375,6 +377,7 @@ pub fn run(
     let pkgconfig_dir = pkgconfig_wrapper_dir(
         &root,
         product,
+        &opts.target.target,
         requests
             .values()
             .any(|items| items.contains_key(&Some(Variant::Static))),
@@ -475,7 +478,7 @@ pub fn run(
                 env,
                 artifacts,
                 sig: planned.sig.clone(),
-                log: step_log(&paths.build_dir, target, None),
+                log: step_log(&paths.build_dir, &opts.target.target, product, target, None),
                 reuse: None,
             });
             continue;
@@ -526,7 +529,14 @@ pub fn run(
             Kind::Tool => layout::tool_prefix(&tools_dir, &target.name, &target.version),
             _ => tree_path.clone(),
         };
-        let work = work_dir(&root, target, product, strategy, mode.as_deref());
+        let work = work_dir(
+            &root,
+            &opts.target.target,
+            target,
+            product,
+            strategy,
+            mode.as_deref(),
+        );
         let deps = if target.kind == Kind::Tool {
             BTreeSet::new()
         } else {
@@ -563,6 +573,7 @@ pub fn run(
         }
         let node_ctx = ctx(
             &tree,
+            &opts.target.target,
             &root,
             &work,
             &prefix,
@@ -690,6 +701,7 @@ pub fn run(
                 let flowed = flow_commands(plan);
                 let mut commands = folded_prepare_commands(
                     reg,
+                    &opts.target.target,
                     target,
                     sel,
                     &root,
@@ -826,14 +838,21 @@ pub fn run(
             env,
             artifacts,
             sig,
-            log: step_log(&paths.build_dir, target, None),
+            log: step_log(&paths.build_dir, &opts.target.target, product, target, None),
             reuse: None,
         });
     }
 
     // 非 dep 节点签名变化时删掉旧工作目录并重新准备源码，不再执行 recipe 清理命令。
     let cache = layout::downloads_dir(&root);
-    let sources = sources::collect(product, order, &root, &cache, Some(plan))?;
+    let sources = sources::collect(
+        product,
+        &opts.target.target,
+        order,
+        &root,
+        &cache,
+        Some(plan),
+    )?;
     reset_stale_workdirs(&steps, &sources, |source| {
         phprt_extract::extract_with_session(source, None, opts.ui)
     })?;
@@ -904,11 +923,16 @@ pub fn run(
         },
     )?;
     verify(reg, product, &tree)?;
-    let target = format!("{}@{}", product.name, product.series);
-    write_entry(&root, product, &target)?;
+    let target = format!("{}@{}", opts.target.target, opts.target.series);
+    write_entry(&root, product, &opts.target.target, &target)?;
     // 整条流水线（含产品校验和入口）都成功了才写完成标记，且是最后一步。
     let installed = marker::InstalledTree {
         version: product.version.clone(),
+        target: opts.target.target.clone(),
+        product: opts.target.product.clone(),
+        series: opts.target.series.clone(),
+        tag: opts.target.tag.clone(),
+        package_name: opts.target.package_name.clone(),
         scheme: opts.scheme.digest.clone(),
         resolution: marker::resolution_digest(&product.version, order),
         inputs: marker::inputs_digest_with_linker(
@@ -934,7 +958,7 @@ pub fn run(
             .unwrap_or_default(),
         components: component_facts(reg, product, sel, &tree, &component_artifacts)?,
     };
-    marker::write(&root, &product.name, &product.version, &installed)?;
+    marker::write(&root, &opts.target.target, &product.version, &installed)?;
     Ok(())
 }
 
@@ -950,7 +974,7 @@ pub fn plan(
     opts: &Options<'_>,
 ) -> Result<DepPlan> {
     let product = reg.product_any()?;
-    let paths = Paths::resolve(opts.root, product)?;
+    let paths = Paths::resolve(opts.root, product, &opts.target.target)?;
     let main = variant::main_variant(opts.static_link);
     let requests = variant_requests(reg, sel, features, order, main, opts.dep_variants)?;
     let mut deps: BTreeMap<DepKey, PlannedDep> = BTreeMap::new();
@@ -982,11 +1006,19 @@ pub fn plan(
         match target.kind {
             Kind::Tool => {
                 let prefix = layout::tool_prefix(&paths.tools, &target.name, &target.version);
-                let work = work_dir(&paths.root, target, product, None, None);
+                let work = work_dir(
+                    &paths.root,
+                    &opts.target.target,
+                    target,
+                    product,
+                    None,
+                    None,
+                );
                 let tool_prefixes = opts.tools.prefixes(&target.id());
                 let mut env = tool_build_env(&tool_prefixes);
                 let node_ctx = ctx(
                     &paths.tree_display,
+                    &opts.target.target,
                     &paths.root,
                     &work,
                     &prefix,
@@ -1113,6 +1145,7 @@ fn plan_dep_variant(
     // 编译与产品无关，PATH 里也不该出现产品指定的目录。
     let node_ctx = ctx(
         &paths.tree_display,
+        &opts.target.target,
         &paths.root,
         &provisional_work,
         &prefix,
@@ -1187,6 +1220,7 @@ fn plan_dep_variant(
     } else {
         let real_ctx = ctx(
             &paths.tree_display,
+            &opts.target.target,
             &paths.root,
             &work,
             &prefix,
@@ -1200,6 +1234,8 @@ fn plan_dep_variant(
     };
     let log = step_log(
         &paths.build_dir,
+        &opts.target.target,
+        product,
         target,
         Some(layout::short_build_id(&build_id)),
     );
@@ -1239,12 +1275,26 @@ fn plan_dep_variant(
 /// 一个节点日志的位置；工具、依赖和源码节点共用一套命名。
 ///
 /// 依赖日志额外带 `short8`：`dep-<name>-<version>[-variant]-<short8>.log`。
-fn step_log(build_dir: &Path, target: &Target, short_id: Option<&str>) -> PathBuf {
-    let name = if target.name == target.version {
-        target.name.clone()
+fn step_log(
+    build_dir: &Path,
+    requested_target: &str,
+    product: &Target,
+    target: &Target,
+    short_id: Option<&str>,
+) -> PathBuf {
+    let base_name = if target.kind == Kind::Product && requested_target != product.name {
+        requested_target
     } else {
-        format!("{}-{}", target.name, target.version)
+        &target.name
     };
+    let mut name = if base_name == target.version {
+        base_name.to_owned()
+    } else {
+        format!("{base_name}-{}", target.version)
+    };
+    if target.kind == Kind::Component && requested_target != product.name {
+        name.push_str(&format!("-{requested_target}"));
+    }
     let variant = target
         .variant
         .map(|v| format!("-{}", v.as_str()))
@@ -1391,8 +1441,10 @@ fn ctx_deps(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ctx<'a>(
     tree: &'a str,
+    target_name: &str,
     root: &Path,
     build: &Path,
     prefix: &Path,
@@ -1402,6 +1454,7 @@ fn ctx<'a>(
 ) -> Ctx<'a> {
     Ctx {
         tree,
+        target: target_name.to_owned(),
         build: build.display().to_string(),
         build_root: root.join(layout::build_dir_name()).display().to_string(),
         prefix: prefix.display().to_string(),
@@ -1419,6 +1472,7 @@ fn ctx<'a>(
 #[allow(clippy::too_many_arguments)]
 fn folded_prepare_commands(
     reg: &Registry,
+    requested_target: &str,
     product: &Target,
     sel: &Selection,
     root: &Path,
@@ -1437,11 +1491,12 @@ fn folded_prepare_commands(
         if component.source == "bundled" || component.prepare.is_empty() {
             continue;
         }
-        let source = root.join(layout::build_dir_of(product, component));
+        let source = root.join(layout::build_dir_of(requested_target, product, component));
         let source_display = source.display().to_string();
         let prefix_display = prefix.display().to_string();
         let ctx = Ctx {
             tree,
+            target: requested_target.to_owned(),
             build: source_display.clone(),
             build_root: root.join(layout::build_dir_name()).display().to_string(),
             prefix: prefix_display,
@@ -2482,6 +2537,7 @@ fn write_dep_relations(tree: &Path, deps: &BTreeMap<DepKey, DepEntry>) -> Result
 
 fn work_dir(
     root: &Path,
+    requested_target: &str,
     target: &Target,
     product: &Target,
     strategy: Option<Strategy>,
@@ -2489,15 +2545,15 @@ fn work_dir(
 ) -> PathBuf {
     let _ = mode;
     match (target.kind, target.source.as_str(), strategy) {
-        (Kind::Component, "bundled", Some(Strategy::Standalone)) => {
-            root.join(layout::component_build_dir(product, &target.name))
-        }
+        (Kind::Component, "bundled", Some(Strategy::Standalone)) => root.join(
+            layout::component_build_dir(requested_target, product, &target.name),
+        ),
         // 预编译包直接解压到安装前缀；没有源码包的工具（`go install` 那类）也在
         // 前缀里执行安装命令，两者都不需要单独的源码目录。
         (Kind::Tool, _, _) if target.prebuilt || target.url.is_empty() => {
             layout::tool_prefix(&layout::tools_dir(root), &target.name, &target.version)
         }
-        _ => root.join(layout::build_dir_of(product, target)),
+        _ => root.join(layout::build_dir_of(requested_target, product, target)),
     }
 }
 
@@ -2577,12 +2633,20 @@ fn prepend_input_bins(env: &mut BTreeMap<String, String>, bins: &[String]) {
 /// `Libs.private`）拿不到。包装脚本按 `.pc` 文件实际所在的前缀判断，只对落在静态
 /// dep 前缀里的查询追加 `--static`，其它依赖照旧。
 /// 目录在生成构建步骤时就确定；脚本内容要等 opt 前缀（build_id）算完再写。
-fn pkgconfig_wrapper_dir(root: &Path, product: &Target, needed: bool) -> Result<Option<PathBuf>> {
+fn pkgconfig_wrapper_dir(
+    root: &Path,
+    product: &Target,
+    requested_target: &str,
+    needed: bool,
+) -> Result<Option<PathBuf>> {
     if !needed {
         return Ok(None);
     }
     let dir = root
-        .join(layout::product_build_root(product))
+        .join(layout::product_build_root(
+            requested_target,
+            &product.series,
+        ))
         .join("pkgconfig");
     fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
     Ok(Some(dir))
@@ -3943,13 +4007,13 @@ fn verify_one(
     Ok(())
 }
 
-fn write_entry(root: &Path, product: &Target, target: &str) -> Result<()> {
+fn write_entry(root: &Path, product: &Target, target_name: &str, target: &str) -> Result<()> {
     let domain = crate::domain::for_product(product)?;
     let sections = domain.sections();
     let (entry, entry_template) = if sections.is_empty() {
         (
-            product.profile.entry.as_str(),
-            product.profile.entry_template.as_str(),
+            product.profile.entry.clone(),
+            product.profile.entry_template.clone(),
         )
     } else {
         let mut found = Vec::new();
@@ -3965,16 +4029,16 @@ fn write_entry(root: &Path, product: &Target, target: &str) -> Result<()> {
                 .any(|selection| selection.contains_key(name));
             if selected && !build_target.entry.is_empty() {
                 found.push((
-                    build_target.entry.as_str(),
-                    build_target.entry_template.as_str(),
+                    build_target.entry.clone(),
+                    build_target.entry_template.clone(),
                 ));
             }
         }
         match found.as_slice() {
             [] => return Ok(()),
-            [one] => *one,
+            [one] => one.clone(),
             many => {
-                let names: Vec<&str> = many.iter().map(|(entry, _)| *entry).collect();
+                let names: Vec<&str> = many.iter().map(|(entry, _)| entry.as_str()).collect();
                 bail!(
                     "{}@{} 同时选中了多个声明 entry 的 sapi（{}）；入口只能有一个",
                     product.name,
@@ -3987,15 +4051,20 @@ fn write_entry(root: &Path, product: &Target, target: &str) -> Result<()> {
     if entry.is_empty() || crate::layout::is_global() {
         return Ok(());
     }
+    let entry = if product.entry_override.is_empty() {
+        entry
+    } else {
+        product.entry_override.clone()
+    };
     let package_dir = Path::new(&product.recipe)
         .parent()
         .ok_or_else(|| anyhow::anyhow!("产品 {} 的 Recipe 没有目录", product.name))?;
-    let template_path = package_dir.join(entry_template);
+    let template_path = package_dir.join(&entry_template);
     let template = fs::read_to_string(&template_path)
         .with_context(|| format!("读不到入口模板 {}", template_path.display()))?;
     let name = entry.replace("{series}", &product.series);
     let content = template
-        .replace("@@TREE@@", &format!("{}-{}", product.name, product.version))
+        .replace("@@TREE@@", &format!("{}-{}", target_name, product.version))
         .replace("@@TARGET@@", target);
     write_script(&root.join(&name), &content)?;
 
@@ -4154,6 +4223,7 @@ mod tests {
             selected_features: Vec::new(),
             feature_verify: Vec::new(),
             selected_thread_safety: String::new(),
+            entry_override: String::new(),
             extra_configure: Vec::new(),
             inputs: Default::default(),
             product: String::new(),
@@ -4948,6 +5018,7 @@ mod tests {
             .insert("PHP_AUTOCONF".into(), "{tool:autoconf}/bin/autoconf".into());
         let ctx = Ctx {
             tree: "/tree",
+            target: String::new(),
             build: "/build".into(),
             build_root: "/build".into(),
             inputs: Default::default(),
@@ -4987,6 +5058,7 @@ mod tests {
             .insert("GOCACHE".into(), "{go_cache}/gocache".into());
         let ctx = Ctx {
             tree: "/tree",
+            target: String::new(),
             build: "/build".into(),
             build_root: "/build".into(),
             inputs: Default::default(),
@@ -5049,6 +5121,7 @@ mod tests {
     fn node_ctx() -> Ctx<'static> {
         Ctx {
             tree: "/tree",
+            target: String::new(),
             build: "/build".into(),
             build_root: "/build".into(),
             inputs: Default::default(),
@@ -5210,8 +5283,16 @@ mod tests {
             digest: String::new(),
             command: String::new(),
         };
+        let identity = crate::bundle::InstallTarget {
+            target: "php".to_owned(),
+            product: "php".to_owned(),
+            series: "8.5".to_owned(),
+            tag: "default".to_owned(),
+            package_name: "php-8.5".to_owned(),
+        };
         let opts = Options {
             root: &root,
+            target: &identity,
             ui: Mode::Plain,
             parallel: 1,
             scheme: &scheme,
@@ -5348,8 +5429,18 @@ mod tests {
         scheme: &'a crate::marker::Scheme,
         tools: &'a crate::tools::Resolution,
     ) -> Options<'a> {
+        static IDENTITY: std::sync::OnceLock<crate::bundle::InstallTarget> =
+            std::sync::OnceLock::new();
+        let identity = IDENTITY.get_or_init(|| crate::bundle::InstallTarget {
+            target: "php".to_owned(),
+            product: "php".to_owned(),
+            series: "8.5".to_owned(),
+            tag: "default".to_owned(),
+            package_name: "php-8.5".to_owned(),
+        });
         Options {
             root,
+            target: identity,
             ui: Mode::Plain,
             parallel: 1,
             scheme,
@@ -5829,6 +5920,7 @@ mod tests {
         let tree = "/root/.phprt/php-8.5.12";
         let commands = folded_prepare_commands(
             &reg,
+            "php",
             reg.product_any().unwrap(),
             &Selection::default(),
             Path::new("/root"),
@@ -6551,5 +6643,64 @@ mod tests {
         assert_eq!(by_name["a"], ["modules/a.so"]);
         assert_eq!(by_name["b"], ["modules/b.so"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_entry_uses_bundle_entry_override() {
+        let root = std::env::temp_dir().join(format!(
+            "phprt-entry-override-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let mut product = blank();
+        product.kind = Kind::Product;
+        product.name = "php".into();
+        product.series = "8.6".into();
+        product.version = "8.6.1".into();
+        product.recipe = repo
+            .join("packages/product/php-8.6/php.star")
+            .display()
+            .to_string();
+        product.profile.entry = "myphp-{series}".into();
+        product.profile.entry_template = "entry.sh".into();
+        product.domain = Some(serde_json::json!({
+            "sapi": {
+                "cli": {
+                    "entry": "myphp-{series}",
+                    "entry_template": "entry.sh"
+                },
+                "fpm": {}
+            }
+        }));
+        product.selected_sections.insert(
+            "sapi".into(),
+            BTreeMap::from([("cli".into(), BTreeMap::new())]),
+        );
+
+        write_entry(&root, &product, "php", "php@8.6").unwrap();
+        let default_entry = root.join("myphp-8.6");
+        assert!(default_entry.is_file());
+        assert!(!root.join("myphp-zts-8.6").exists());
+        let text = fs::read_to_string(&default_entry).unwrap();
+        assert!(text.contains("PREFIX=\"$PHPRT_ROOT/php-8.6.1\""), "{text}");
+
+        product.entry_override = "myphp-zts-{series}".into();
+        write_entry(&root, &product, "php-zts-embed", "php-zts-embed@8.6").unwrap();
+        let variant_entry = root.join("myphp-zts-8.6");
+        assert!(variant_entry.is_file());
+        let text = fs::read_to_string(&variant_entry).unwrap();
+        assert!(
+            text.contains("PREFIX=\"$PHPRT_ROOT/php-zts-embed-8.6.1\""),
+            "{text}"
+        );
+        let text = fs::read_to_string(&default_entry).unwrap();
+        assert!(text.contains("PREFIX=\"$PHPRT_ROOT/php-8.6.1\""), "{text}");
+        let _ = fs::remove_dir_all(&root);
     }
 }

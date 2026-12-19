@@ -45,13 +45,15 @@ sha256 在 `source.toml`，允许的依赖、构建参数在 Recipe，默认值�
 <a id="bundle"></a>
 ## bundle
 
-Bundle 布局为 Platform Bundle `bundles/platform/default.toml` 和 Product Bundle
-`bundles/product/<产品>/<系列>.toml`（文件名可自定义，用 `product` / `series` /
-`package` 字段绑定），只回答默认值：默认用哪条线、默认装哪些组件、默认选哪些
-target。当前只加载文件里 `default = true` 的 Platform / Product Bundle；Product Bundle
-优先级高于 Platform Bundle。默认版本线只写在这里，不要在 Recipe 里重复。
+Bundle 分为 Platform Bundle 和 Product Bundle：Platform Bundle 在
+`bundles/platform/*.toml`（只按 `default = true` 选择，当前 `fedora43.toml` 默认、
+`debian13.toml` 非默认）；Product Bundle 在 `bundles/product/<产品>/<产品>@<系列>.toml`
+（default Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag），固定 Header 为 `product` /
+`series` / `package_name` / `tag`。`ProductBundleIndex` 扫描全部 Product Bundle，按安装
+目标 `target_name@series` 选择和校验；没有 default Bundle 的系列不会自动选其他 Tag。
+Product Bundle 优先级高于 Platform Bundle。默认版本线只写在这里，不要在 Recipe 里重复。
 `[target...]` 平台表可以覆盖 `deps` / `dep_features` / `default_components` 和 domain
-白名单字段。
+白名单字段。文件名规范由 `python3 scripts/check-bundles.py` 检查。
 
 - 默认组件、`[deps]`、`[component_presets]`、`[default_components]`：
   [RECIPES.md](RECIPES.md)；字段表见 [CONTRACT.md](CONTRACT.md) 第 3 节

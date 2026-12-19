@@ -50,20 +50,20 @@ pub fn is_global() -> bool {
     GLOBAL_PREFIX.get().is_some()
 }
 
-/// 安装树：本地模式是 `<internal>/<产品>-<版本>`，全局模式就是 prefix。
-pub fn tree_path(root: &Path, product: &str, version: &str) -> PathBuf {
+/// 安装树：本地模式是 `<internal>/<目标>-<版本>`，全局模式就是 prefix。
+pub fn tree_path(root: &Path, target: &str, version: &str) -> PathBuf {
     match global_prefix() {
         Some(prefix) => prefix.to_path_buf(),
-        None => internal_dir(root).join(format!("{product}-{version}")),
+        None => internal_dir(root).join(format!("{target}-{version}")),
     }
 }
 
-/// 状态文件：本地在 `<internal>/<产品>-<系列>/state.json`，全局在 prefix 里。
-pub fn state_file(root: &Path, product: &str, series: &str) -> PathBuf {
+/// 状态文件：本地在 `<internal>/<目标>-<系列>/state.json`，全局在 prefix 里。
+pub fn state_file(root: &Path, target: &str, series: &str) -> PathBuf {
     match global_prefix() {
         Some(prefix) => prefix.join(".phprt-state.json"),
         None => internal_dir(root)
-            .join(format!("{product}-{series}"))
+            .join(format!("{target}-{series}"))
             .join("state.json"),
     }
 }
@@ -161,17 +161,21 @@ pub fn archive_stem(name: &str) -> String {
     name.to_owned()
 }
 
-/// 产品构建根的名字：`build-<产品>@<系列>`，如 `build-php@8.5`、`build-nginx@1.30`。
-/// 只放产品和组件；依赖、工具按包共享，另放在 `<build-dir>/deps/src`、
-/// `<build-dir>/tools/src` 下。
-pub fn product_build_root_name(product: &Target) -> String {
-    format!("build-{}@{}", product.name, product.series)
+/// 产品构建根的名字：`build-<目标>@<系列>`，如 `build-php@8.5`、
+/// `build-php-zts-embed@8.6`。只放产品和组件；依赖、工具按包共享，另放在
+/// `<build-dir>/deps/src`、`<build-dir>/tools/src` 下。
+pub fn product_build_root_name(target: &str, series: &str) -> String {
+    format!("build-{target}@{series}")
 }
 
-/// 产品构建根，相对项目根：`<build-dir>/build-<产品>@<系列>`，默认
+/// 产品构建根，相对项目根：`<build-dir>/build-<目标>@<系列>`，默认
 /// `.phprt/build/build-php@8.5`。
-pub fn product_build_root(product: &Target) -> String {
-    format!("{}/{}", build_dir_name(), product_build_root_name(product))
+pub fn product_build_root(target: &str, series: &str) -> String {
+    format!(
+        "{}/{}",
+        build_dir_name(),
+        product_build_root_name(target, series)
+    )
 }
 
 /// 依赖源码的共享根：`<build-dir>/deps/src`。
@@ -205,12 +209,12 @@ pub const BUILD_ID_PLACEHOLDER: &str = "build_id";
 /// 解压目录，相对项目根：`<构建目录>/<名字>/<压缩包 stem>`。
 /// 依赖和工具跨产品共享，源码分别在 `deps/src`、`tools/src` 下；产品和外部组件
 /// 在产品构建根下，不同系列各用一份。
-pub fn build_dir_of(product: &Target, target: &Target) -> String {
+pub fn build_dir_of(requested_target: &str, product: &Target, target: &Target) -> String {
     match target.kind {
         Kind::Tool => build_dir_with(&tools_src_dir(), target.build_key(), &target.url),
         Kind::Dep => dep_source_dir(target, BUILD_ID_PLACEHOLDER),
         _ => build_dir_with(
-            &product_build_root(product),
+            &product_build_root(requested_target, &product.series),
             target.build_key(),
             &target.url,
         ),
@@ -219,10 +223,10 @@ pub fn build_dir_of(product: &Target, target: &Target) -> String {
 
 /// bundled standalone 组件的源码目录：从产品源码拷贝出来，名字用产品-版本，
 /// 放在产品构建根下。
-pub fn component_build_dir(product: &Target, name: &str) -> String {
+pub fn component_build_dir(requested_target: &str, product: &Target, name: &str) -> String {
     format!(
         "{}/{}/{}-{}",
-        product_build_root(product),
+        product_build_root(requested_target, &product.series),
         name,
         product.name,
         product.version
@@ -279,9 +283,9 @@ pub fn locks_dir(root: &Path) -> PathBuf {
     root.join(build_dir_name()).join(".locks")
 }
 
-/// 产品锁：保护该产品的构建树、安装树、备份、marker 和 state。
-pub fn product_lock_path(root: &Path, product: &str, series: &str) -> PathBuf {
-    locks_dir(root).join(format!("product-{product}@{series}.lock"))
+/// 产品锁：按安装目标隔离，保护该目标的构建树、安装树、备份、marker 和 state。
+pub fn product_lock_path(root: &Path, target: &str, series: &str) -> PathBuf {
+    locks_dir(root).join(format!("product-{target}@{series}.lock"))
 }
 
 /// 依赖锁：按依赖构建身份保护工作区、session、解压、构建和 opt 提交。
@@ -457,14 +461,18 @@ mod tests {
     #[test]
     fn build_dir_is_shared_by_deps_and_split_by_product_for_components() {
         let php = product("php", "8.5.12", "8.5");
-        assert_eq!(product_build_root(&php), ".phprt/build/build-php@8.5");
         assert_eq!(
-            build_dir_of(&php, &php),
+            product_build_root(&php.name, &php.series),
+            ".phprt/build/build-php@8.5"
+        );
+        assert_eq!(
+            build_dir_of(&php.name, &php, &php),
             ".phprt/build/build-php@8.5/php/php-8.5.12"
         );
         // 依赖按包共享，产品系列不进路径。
         assert_eq!(
             build_dir_of(
+                &php.name,
                 &php,
                 &target(Kind::Dep, "libcurl", "https://curl.se/curl-8.23.0.tar.xz")
             ),
@@ -472,6 +480,7 @@ mod tests {
         );
         assert_eq!(
             build_dir_of(
+                &php.name,
                 &php,
                 &target(
                     Kind::Component,
@@ -485,13 +494,14 @@ mod tests {
         // 工具跨产品共享，源码和安装前缀都放在 tools 下。
         assert_eq!(
             build_dir_of(
+                &php.name,
                 &php,
                 &target(Kind::Tool, "autoconf", "https://x/autoconf-2.72.tar.gz")
             ),
             ".phprt/build/tools/src/autoconf/autoconf-2.72"
         );
         assert_eq!(
-            component_build_dir(&php, "openssl"),
+            component_build_dir(&php.name, &php, "openssl"),
             ".phprt/build/build-php@8.5/openssl/php-8.5.12"
         );
     }
@@ -522,12 +532,12 @@ mod tests {
         );
         // 产品系列不影响工作区路径，路径只由包名、源码名和 short8 决定。
         assert_eq!(
-            build_dir_of(&php85, &libcurl),
-            build_dir_of(&php86, &libcurl)
+            build_dir_of(&php85.name, &php85, &libcurl),
+            build_dir_of(&php86.name, &php86, &libcurl)
         );
         assert_eq!(
-            build_dir_of(&php85, &libcurl),
-            build_dir_of(&nginx, &libcurl)
+            build_dir_of(&php85.name, &php85, &libcurl),
+            build_dir_of(&nginx.name, &nginx, &libcurl)
         );
 
         // provider 用具体包名当目录，和 opt 条目、构建身份一致。
@@ -538,7 +548,7 @@ mod tests {
         );
         zlib.package = "zlib-ng-compat".into();
         assert_eq!(
-            build_dir_of(&php85, &zlib),
+            build_dir_of(&php85.name, &php85, &zlib),
             ".phprt/build/deps/src/zlib-ng-compat/2.3.3-build_id/src"
         );
         assert_eq!(
@@ -571,8 +581,17 @@ mod tests {
         let php85 = product("php", "8.5.12", "8.5");
         let php86 = product("php", "8.6.0", "8.6");
         let nginx = product("nginx", "1.30.0", "1.30");
-        assert_eq!(product_build_root(&php85), ".phprt/build/build-php@8.5");
-        assert_eq!(product_build_root(&php86), ".phprt/build/build-php@8.6");
-        assert_eq!(product_build_root(&nginx), ".phprt/build/build-nginx@1.30");
+        assert_eq!(
+            product_build_root(&php85.name, &php85.series),
+            ".phprt/build/build-php@8.5"
+        );
+        assert_eq!(
+            product_build_root(&php86.name, &php86.series),
+            ".phprt/build/build-php@8.6"
+        );
+        assert_eq!(
+            product_build_root(&nginx.name, &nginx.series),
+            ".phprt/build/build-nginx@1.30"
+        );
     }
 }

@@ -35,7 +35,7 @@ fn product_series() -> Vec<String> {
         let Some(series) = table.get("series").and_then(|v| v.as_str()) else {
             continue;
         };
-        if table.get("default").and_then(|v| v.as_bool()) != Some(true) {
+        if table.get("tag").and_then(|v| v.as_str()) != Some("default") {
             continue;
         }
         out.push(format!("{product}@{series}"));

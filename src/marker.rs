@@ -17,6 +17,7 @@ use crate::spec::{Spec, SpecAttribute, SpecValue};
 pub const FILE_NAME: &str = ".phprt-installed";
 
 /// 安装树在磁盘上的样子。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Site {
     /// 目录和标记都没有。
@@ -44,6 +45,13 @@ pub struct ComponentFacts {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstalledTree {
     pub version: String,
+    /// 用户安装目标（不带 `@series`），如 `php`、`php-zts-embed`。
+    pub target: String,
+    /// 逻辑 Product，如 `php`。
+    pub product: String,
+    pub series: String,
+    pub tag: String,
+    pub package_name: String,
     /// 方案指纹，用来快速判断“配置一致不一致”。
     pub scheme: String,
     /// 本次实际解析出的版本指纹；只用于比较，不参与解析。
@@ -60,6 +68,46 @@ pub struct InstalledTree {
 impl InstalledTree {
     pub fn component(&self, name: &str) -> Option<&ComponentFacts> {
         self.components.iter().find(|item| item.name == name)
+    }
+
+    /// 标记里是否带 Bundle 身份；旧标记没有这些字段，按兼容处理。
+    pub fn has_identity(&self) -> bool {
+        !self.target.is_empty()
+            || !self.product.is_empty()
+            || !self.series.is_empty()
+            || !self.tag.is_empty()
+            || !self.package_name.is_empty()
+    }
+
+    /// 校验标记记录的 Bundle 身份与当前解析结果一致。
+    pub fn check_identity(&self, identity: &crate::bundle::InstallTarget) -> Result<()> {
+        if !self.has_identity() {
+            return Ok(());
+        }
+        identity.validate()?;
+        if self.target != identity.target
+            || self.product != identity.product
+            || self.series != identity.series
+            || self.tag != identity.tag
+            || self.package_name != identity.package_name
+        {
+            bail!(
+                "安装标记的 Bundle 身份与当前目标不一致：标记是 {}（product={} tag={} package_name={}），当前是 {}（product={} tag={} package_name={}）",
+                if self.series.is_empty() {
+                    self.target.clone()
+                } else {
+                    format!("{}@{}", self.target, self.series)
+                },
+                self.product,
+                self.tag,
+                self.package_name,
+                identity.label(),
+                identity.product,
+                identity.tag,
+                identity.package_name
+            );
+        }
+        Ok(())
     }
 }
 
@@ -105,18 +153,18 @@ pub struct InstallFacts<'a> {
     pub sapi_args: &'a str,
 }
 
-pub fn tree_path(root: &Path, product: &str, version: &str) -> PathBuf {
-    crate::layout::tree_path(root, product, version)
+pub fn tree_path(root: &Path, target: &str, version: &str) -> PathBuf {
+    crate::layout::tree_path(root, target, version)
 }
 
-pub fn marker_path(root: &Path, product: &str, version: &str) -> PathBuf {
-    tree_path(root, product, version).join(FILE_NAME)
+pub fn marker_path(root: &Path, target: &str, version: &str) -> PathBuf {
+    tree_path(root, target, version).join(FILE_NAME)
 }
 
 /// 读安装树现状。标记内容读不懂时按“没有标记”处理：宁可多装一次，
 /// 也不把半截的树当成装完。
-pub fn site(root: &Path, product: &str, version: &str) -> Site {
-    let tree = tree_path(root, product, version);
+pub fn site(root: &Path, target: &str, version: &str) -> Site {
+    let tree = tree_path(root, target, version);
     if let Some(installed) = read_marker(&tree.join(FILE_NAME))
         && installed.version == version
     {
@@ -138,6 +186,16 @@ fn read_marker(path: &Path) -> Option<InstalledTree> {
         let line = line.trim();
         if let Some(value) = line.strip_prefix("version=") {
             tree.version = value.trim().to_owned();
+        } else if let Some(value) = line.strip_prefix("target=") {
+            tree.target = value.trim().to_owned();
+        } else if let Some(value) = line.strip_prefix("product=") {
+            tree.product = value.trim().to_owned();
+        } else if let Some(value) = line.strip_prefix("series=") {
+            tree.series = value.trim().to_owned();
+        } else if let Some(value) = line.strip_prefix("tag=") {
+            tree.tag = value.trim().to_owned();
+        } else if let Some(value) = line.strip_prefix("package=") {
+            tree.package_name = value.trim().to_owned();
         } else if let Some(value) = line.strip_prefix("scheme=") {
             tree.scheme = value.trim().to_owned();
         } else if let Some(value) = line.strip_prefix("resolution=") {
@@ -183,14 +241,31 @@ fn read_marker(path: &Path) -> Option<InstalledTree> {
 /// 最后一步调用的写标记：先写同目录临时文件再改名，进程被杀不会留下半个标记。
 ///
 /// 补丁号显式传入，不从内容反推路径；内容里的 `version=` 必须和它一致。
-pub fn write(root: &Path, product: &str, version: &str, tree: &InstalledTree) -> Result<()> {
-    let path = marker_path(root, product, version);
+pub fn write(root: &Path, target: &str, version: &str, tree: &InstalledTree) -> Result<()> {
+    let path = marker_path(root, target, version);
     let dir = path
         .parent()
         .with_context(|| format!("算不出 {} 的目录", path.display()))?;
     fs::create_dir_all(dir).with_context(|| format!("建不了 {}", dir.display()))?;
 
     let mut text = format!("version={version}\nscheme={}\n", tree.scheme);
+    if tree.has_identity() {
+        if !tree.target.is_empty() {
+            text.push_str(&format!("target={}\n", tree.target));
+        }
+        if !tree.product.is_empty() {
+            text.push_str(&format!("product={}\n", tree.product));
+        }
+        if !tree.series.is_empty() {
+            text.push_str(&format!("series={}\n", tree.series));
+        }
+        if !tree.tag.is_empty() {
+            text.push_str(&format!("tag={}\n", tree.tag));
+        }
+        if !tree.package_name.is_empty() {
+            text.push_str(&format!("package={}\n", tree.package_name));
+        }
+    }
     if !tree.resolution.is_empty() {
         text.push_str(&format!("resolution={}\n", tree.resolution));
     }
@@ -879,8 +954,8 @@ pub fn decide(facts: &InstallFacts<'_>, force: bool) -> Result<Plan> {
 }
 
 /// 把一棵安装树改名成 `<产品>-<补丁>-backup-<日期>`；重名依次加 `-2`、`-3`。
-pub fn backup_tree(root: &Path, product: &str, version: &str) -> Result<PathBuf> {
-    let from = tree_path(root, product, version);
+pub fn backup_tree(root: &Path, target: &str, version: &str) -> Result<PathBuf> {
+    let from = tree_path(root, target, version);
     if !from.is_dir() {
         bail!("{} 不存在", from.display());
     }
@@ -892,10 +967,10 @@ pub fn backup_tree(root: &Path, product: &str, version: &str) -> Result<PathBuf>
         let name = from
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("{product}-{version}"));
+            .unwrap_or_else(|| format!("{target}-{version}"));
         format!("{name}-backup-{stamp}")
     } else {
-        format!("{product}-{version}-backup-{stamp}")
+        format!("{target}-{version}-backup-{stamp}")
     };
     let mut target = parent.join(&base);
     let mut index = 1;
@@ -951,6 +1026,11 @@ mod tests {
     fn complete(scheme: &str) -> Site {
         Site::Complete(InstalledTree {
             version: "8.4.14".into(),
+            target: String::new(),
+            product: String::new(),
+            series: String::new(),
+            tag: String::new(),
+            package_name: String::new(),
             scheme: scheme.to_owned(),
             resolution: String::new(),
             inputs: String::new(),
@@ -1453,6 +1533,11 @@ mod tests {
 
         let tree = InstalledTree {
             version: "8.5.12".into(),
+            target: String::new(),
+            product: String::new(),
+            series: String::new(),
+            tag: String::new(),
+            package_name: String::new(),
             scheme: "abc123".into(),
             resolution: "res123".into(),
             inputs: String::new(),

@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::recipe::{ComponentSpec, Kind, Registry, Selection, Target, TargetSelection};
 
-pub fn state_path(root: &Path, product: &str, series: &str) -> PathBuf {
-    crate::layout::state_file(root, product, series)
+pub fn state_path(root: &Path, target: &str, series: &str) -> PathBuf {
+    crate::layout::state_file(root, target, series)
 }
 
 fn state_version() -> u32 {
-    9
+    10
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -125,10 +125,20 @@ pub struct ProjectState {
     /// 是否已经写过状态。写过之后组件列表就是权威方案，即使为空。
     #[serde(default)]
     pub active: bool,
+    /// 逻辑 Product（Recipe / Component 归属仍用它）。
     #[serde(default)]
     pub product: String,
     #[serde(default)]
     pub series: String,
+    /// 用户安装目标（不带 `@series`），如 `php`、`php-zts-embed`。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+    /// Bundle Tag。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tag: String,
+    /// Bundle 精确引用的 Product Package ID。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub package_name: String,
     #[serde(default)]
     pub installed_version: String,
     /// 用户显式指定的版本线；bundle 解析出来的默认线不写在这里。
@@ -179,6 +189,9 @@ impl Default for ProjectState {
             active: false,
             product: String::new(),
             series: String::new(),
+            target: String::new(),
+            tag: String::new(),
+            package_name: String::new(),
             installed_version: String::new(),
             bindings: BTreeMap::new(),
             sections: BTreeMap::new(),
@@ -371,6 +384,11 @@ impl ProjectState {
             migrate_features_v9(&mut value);
             value["version"] = serde_json::Value::from(state_version());
         }
+        if version == 9 {
+            // v9 -> v10：新增 target / tag / package_name；旧 state 留空，check 时按
+            // 默认目标兼容恢复。
+            value["version"] = serde_json::Value::from(state_version());
+        }
         migrate_jpeg_package(&mut value);
         let had_active = value.get("active").is_some();
         let mut state: Self = serde_json::from_value(value)
@@ -401,18 +419,56 @@ impl ProjectState {
         Ok(state)
     }
 
-    /// 首次使用时写入产品/系列；已有状态必须一致。
-    pub fn check(&mut self, product: &str, series: &str) -> Result<()> {
+    /// 首次使用时写入产品、系列和 Bundle 身份；已有状态必须与当前目标一致。
+    ///
+    /// 旧 State 缺少 `target` / `tag` / `package_name` 时按默认目标兼容恢复：
+    /// `target` 默认为原逻辑 Product，`tag` 默认为 `default`，
+    /// `package_name` 取当前解析结果（默认 Bundle）。
+    pub fn check(&mut self, identity: &crate::bundle::InstallTarget) -> Result<()> {
+        identity.validate()?;
         if !self.active {
-            self.product = product.to_owned();
-            self.series = series.to_owned();
+            self.product = identity.product.clone();
+            self.series = identity.series.clone();
+            self.target = identity.target.clone();
+            self.tag = identity.tag.clone();
+            self.package_name = identity.package_name.clone();
             return Ok(());
         }
-        if self.product != product || self.series != series {
+        if self.target.is_empty() {
+            self.target = self.product.clone();
+        }
+        if self.tag.is_empty() {
+            self.tag = "default".to_owned();
+        }
+        if self.package_name.is_empty() {
+            self.package_name = identity.package_name.clone();
+        }
+        let expected_target = crate::bundle::generate_target(&self.product, &self.tag);
+        if self.target != expected_target {
             bail!(
-                "状态文件属于 {}@{}，不是 {product}@{series}",
+                "状态文件的 Bundle 身份不一致：requested_target={:?}，但 logical_product={:?} 与 tag={:?} 生成 {:?}",
+                self.target,
                 self.product,
-                self.series
+                self.tag,
+                expected_target
+            );
+        }
+        if self.product != identity.product
+            || self.series != identity.series
+            || self.target != identity.target
+            || self.tag != identity.tag
+            || self.package_name != identity.package_name
+        {
+            let state_label = format!("{}@{}", self.target, self.series);
+            let expected_label = identity.label();
+            bail!(
+                "状态文件属于 {state_label}（product={} tag={} package_name={}），不是 {expected_label}（product={} tag={} package_name={}）；同一路径不能混用不同安装目标或 Bundle（全局模式同一 prefix 只保留一个安装实例，请换 --prefix 或先移除旧实例）",
+                self.product,
+                self.tag,
+                self.package_name,
+                identity.product,
+                identity.tag,
+                identity.package_name
             );
         }
         Ok(())
@@ -1102,6 +1158,7 @@ mod tests {
             selected_features: Vec::new(),
             feature_verify: Vec::new(),
             selected_thread_safety: String::new(),
+            entry_override: String::new(),
             extra_configure: Vec::new(),
             inputs: Default::default(),
             product: String::new(),
@@ -1677,11 +1734,14 @@ mod tests {
         )
         .unwrap();
         let state = ProjectState::load(&path).unwrap();
-        assert_eq!(state.version, 9);
+        assert_eq!(state.version, state_version());
         assert!(state.features.is_empty());
         state.save(&path).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("\"version\": 9"), "{saved}");
+        assert!(
+            saved.contains(&format!("\"version\": {}", state_version())),
+            "{saved}"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1700,7 +1760,7 @@ mod tests {
         )
         .unwrap();
         let state = ProjectState::load(&path).unwrap();
-        assert_eq!(state.version, 9);
+        assert_eq!(state.version, state_version());
         assert_eq!(state.features, ["...", "-xcrypt"]);
         assert_eq!(state.deps["libcurl"].features, ["...", "-ssl"]);
         // 组件本来就是替换语义，不补 ...。

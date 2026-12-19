@@ -47,7 +47,7 @@ v3 把它们拆开，同时把“只服务 PHP”推广成“产品 / 组件 / �
 
 **非目标：**
 
-- 不做跨产品共享安装树；每个产品一份 `.phprt/<产品>-<版本>/`。
+- 不做跨产品共享安装树；每个安装目标一份 `.phprt/<安装目标>-<版本>/`。
 - 不做默认版本、当前产品、`phprt.toml` 项目清单；`phprt.toml` 不记录产品、版本或组件
   选择（catalog 交互开关见 [CATALOG-MODEL.md](CATALOG-MODEL.md)）。
 - 不做一条命令安装多个产品。
@@ -60,15 +60,18 @@ v3 把它们拆开，同时把“只服务 PHP”推广成“产品 / 组件 / �
 | --- | --- | --- |
 | package + source | `packages/**/package.toml`、`packages/**/source.toml` | 包身份与约束；这条线有哪些补丁、从哪下载 |
 | recipe | `packages/product/**`、`components/**`、`dep/**`、`tools/**` 的 `*.star` | 怎么编译、允许哪些线、需要哪些依赖和构建期工具 |
-| bundle | `bundles/platform/default.toml`、`bundles/product/<产品>/<系列>.toml` | 默认用哪条线、默认装哪些组件、默认选哪些 target；按平台条件覆盖 |
-| state | `.phprt/<产品>-<系列>/state.json`（工具目录在项目根下，默认 `.phprt`，可配置） | 本机这次实际选了什么、装到哪一步 |
+| bundle | `bundles/platform/*.toml`、`bundles/product/<产品>/<产品>@<系列>.toml`（或 `<产品>-<tag>@<系列>.toml`） | 默认用哪条线、默认装哪些组件、默认选哪些 target；按平台条件覆盖 |
+| state | `.phprt/<安装目标>-<系列>/state.json`（工具目录在项目根下，默认 `.phprt`，可配置） | 本机这次实际选了什么、装到哪一步 |
 
 优先级从低到高：source/package < recipe < bundle < state < CLI。用户命令里的主线补丁检查
 直接写回 `packages/**/source.toml`（追加，不删除），见 [CATALOG-MODEL.md](CATALOG-MODEL.md)。
 
-Bundle 分为 Platform Bundle `bundles/platform/default.toml` 和 Product Bundle
-`bundles/product/<产品>/<系列>.toml`，优先级 Product > Platform；当前只加载文件中
-`default = true` 的条目。默认版本线只在 Bundle 里写一处。
+Bundle 分为 Platform Bundle 和 Product Bundle，优先级 Product > Platform：Platform Bundle
+（`bundles/platform/*.toml`）只加载 `default = true` 的条目；Product Bundle
+（`bundles/product/<产品>/<产品>@<系列>.toml` / `<产品>-<tag>@<系列>.toml`）由
+`ProductBundleIndex` 索引，按安装目标 `target_name@series` 选择，固定 Header 为
+`product` / `series` / `package_name` / `tag`，不存在没有 default 就自动选其他 Bundle
+的规则。默认版本线只在 Bundle 里写一处。
 
 平台条件由 `src/platform.rs` 的 `PlatformContext` 统一判断：编译目标来自 `build.rs`
 生成的 `OUT_DIR/phprt_target.rs`，发行版事实来自当前执行环境的
@@ -234,7 +237,7 @@ dep → fold 组件 → product → standalone 组件
 ### 5.7 解压源码
 
 产品、组件和工具按拓扑序解压到 `.phprt/build/tools/src/<名字>/<源码目录名>` 和
-`.phprt/build/build-<产品>@<系列>/<名字>/<源码目录名>`；顶层只有一个目录时提升一层。
+`.phprt/build/build-<安装目标>@<系列>/<名字>/<源码目录名>`；顶层只有一个目录时提升一层。
 bundled 组件不单独下载，源码在产品 tarball 里。依赖不在这里统一解压：每个依赖在
 自己的 dep 锁内按 `build-session` 解压到
 `.phprt/build/deps/src/<包名>/<stem>-<short8>/src`（工作区根放 `build-session`），
@@ -251,7 +254,7 @@ bundled 组件不单独下载，源码在产品 tarball 里。依赖不在这里
 `.phprt-sig`。
 产品的 configure 参数包含选中 target 的 `flags` 和配置项，未选中 target 的
 `disable_flags`；产物、校验和入口只取选中的 target。
-安装树是 `.phprt/<产品>-<版本>/`；依赖库不装在产品树里，而是装进内容寻址的
+安装树是 `.phprt/<安装目标>-<版本>/`；依赖库不装在产品树里，而是装进内容寻址的
 依赖共享存储 `<opt>/<包名>-<版本>-<8 位 build_id>/`，跨产品复用，详见
 [DEP-STORE.md](DEP-STORE.md)。全局模式（`--global --prefix <目录>`）下安装树就是
 prefix，状态和完成标记也放在里面。
@@ -306,7 +309,7 @@ product 锁隔离，可以并行；同一依赖由 dep 锁串行，见 [DEP-STOR
 
 ## 8. 不变量
 
-1. 命令只接受一个 `产品@系列`；多产品 = 多条命令。
+1. 命令只接受一个 `安装目标@系列`；多产品 = 多条命令。
 2. `--component` 和位置方案列表都可以写多个组件（`;` 分隔或重复传参）；`add` 一次只加一个组件。
 3. 补丁号只出现在 catalog。
 4. 默认线只出现在 bundle；显式线来自 state / CLI。
@@ -396,8 +399,10 @@ packages/
 └── defs.star
 
 bundles/
-├── platform/default.toml  跨产品共享默认
-└── product/<产品>/<系列>.toml  产品系列默认 Bundle
+├── platform/fedora43.toml  跨产品共享默认（default = true）
+├── platform/debian13.toml  非默认 Platform Bundle
+└── product/<产品>/<产品>@<系列>.toml  Product Bundle（默认 Tag）
+    └── <产品>-<tag>@<系列>.toml       非默认 Tag
 ```
 
 旧 `recipes/` 已归档到本机 `old_recipes/`（Git 忽略），不参与加载。
@@ -418,7 +423,7 @@ bundles/
 
 ```text
 命令行：产品 php，系列 8.5，组件 openssl（无 version:）
-bundle：php/8.5.toml 的 [deps].openssl = 3.5
+bundle：php@8.5.toml 的 [deps].openssl = 3.5
 state：没有显式 binding
 catalog：openssl 3.5 → 3.5.9
 段选择：bundle 的 [sapi] default = ["cli"]（与选线无关）

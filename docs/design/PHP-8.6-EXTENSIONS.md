@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、22 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/dep/` 与 `bundles/product/php/php-8.6.toml`；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、22 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -84,7 +84,7 @@ https://wiki.php.net/rfc/make_opcache_required 。
 - `crates/upstream/src/version.rs`：预发布后缀排在正式版之前，补丁字母保持不变；单测覆盖 `8.6.0RC3 < 8.6.0`。
 - `packages/**/source.toml`：`8.6` 线追加 `8.6.0`；`[ssh2]` 增加 `1.6` 线。
 - `packages/components/php/ssh2/package.toml`：`[compat."1.6"]` 产品范围 `8.6`。
-- `bundles/product/php/php-8.6.toml`：增加 `ssh2 = "1.6"`。
+- `bundles/product/php/php@8.6.toml`：增加 `ssh2 = "1.6"`。
 - `packages/product/php-8.6/php.star`：注释与核对依据改为 `php-8.6.0`。
 - 文档同步：`docs/design/ADD-RECIPE.md`、`docs/design/CATALOG-UPDATE.md`、
   `docs/design/TOOLS.md`、`docs/plan/SWOOLE.md`。

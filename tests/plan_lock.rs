@@ -22,7 +22,7 @@ impl Fixture {
         copy_dir(&repo.join("packages"), &root.join("packages"));
         copy_dir(&repo.join("bundles"), &root.join("bundles"));
         // 夹具用 zlib 1.3 线，和这些锁版本测试里的 state / 断言保持一致。
-        let platform = root.join("bundles/platform/default.toml");
+        let platform = root.join("bundles/platform/fedora43.toml");
         let text = fs::read_to_string(&platform).unwrap();
         let text = replace_line(&text, "zlib = ", "zlib = \"1.3\"");
         fs::write(platform, text).unwrap();
@@ -79,7 +79,7 @@ impl Fixture {
         let text = text.replace("[versions.\"1.1\"]", "[versions.\"1.2\"]");
         fs::write(source, text).unwrap();
 
-        let bundle = self.root.join("bundles/product/php/php-8.5.toml");
+        let bundle = self.root.join("bundles/product/php/php@8.5.toml");
         let text = fs::read_to_string(&bundle).unwrap();
         let text = replace_line(&text, "libmemcached = ", "libmemcached = \"1.2\"");
         fs::write(bundle, text).unwrap();

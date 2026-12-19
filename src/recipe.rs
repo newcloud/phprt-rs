@@ -1492,6 +1492,9 @@ pub struct ResolvedTarget {
     /// 产品：本次选中的线程模型；由工具注入，recipe 不写。
     #[serde(skip)]
     pub selected_thread_safety: String,
+    /// 产品：bundle `[段名] entry` 覆盖的入口名模板；由工具注入，recipe 不写。
+    #[serde(skip)]
+    pub entry_override: String,
     /// 产品：本次追加到 configure 末尾的参数；由工具注入，recipe 不写。
     #[serde(skip)]
     pub extra_configure: Vec<String>,
@@ -3875,50 +3878,7 @@ pub fn load_package_metas(
     Ok(metas)
 }
 
-/// 产品系列：catalog 有产品段时按 catalog 归一；没有时按 recipe 的系列和版本。
-pub fn product_series(
-    metas: &[RecipeMeta],
-    catalog: &Catalog,
-    product: &str,
-    spec: &str,
-) -> Result<String> {
-    if catalog.lines(product).is_some() {
-        return catalog.find_product_series(product, spec);
-    }
-    let spec = spec.strip_prefix(&format!("{product}@")).unwrap_or(spec);
-    let products: Vec<&RecipeMeta> = metas
-        .iter()
-        .filter(|meta| meta.kind == Kind::Product && meta.name == product)
-        .collect();
-    if products.is_empty() {
-        bail!("没有找到产品 {product} 的 recipe");
-    }
-    for meta in &products {
-        if meta.series.as_deref() == Some(spec) || meta.version == spec {
-            return Ok(meta.series.clone().unwrap_or_default());
-        }
-    }
-    let available: Vec<String> = products
-        .iter()
-        .map(|meta| {
-            format!(
-                "{}（{}）",
-                meta.series.clone().unwrap_or_default(),
-                meta.version
-            )
-        })
-        .collect();
-    bail!(
-        "未知 {product} 版本 {spec}（可用：{}）",
-        available.join(", ")
-    )
-}
-
-/// 枚举一个产品的全部系列；唯一发现来源是已加载的 `RecipeMeta`，不扫 Bundle 目录。
-///
-/// 产品默认 Bundle 的跨系列校验用它拿到要校验的系列集合；新增产品系列只要加
-/// `products/<产品>/<系列>.star`，就自动进入校验。
-#[cfg(test)]
+#[allow(dead_code)]
 pub fn all_product_series(metas: &[RecipeMeta], product: &str) -> Result<Vec<String>> {
     let mut series: BTreeSet<String> = BTreeSet::new();
     for meta in metas
@@ -5334,10 +5294,11 @@ mod tests {
             ["libxcrypt"]
         );
 
+        let index = crate::bundle::ProductBundleIndex::load(&resources.root, &packages).unwrap();
+        let entry = index.resolve("nginx", "1.29").unwrap();
         let layers = crate::bundle::BundleLayers::load_package(
             &resources.root,
-            "nginx",
-            "1.29",
+            entry,
             &packages,
             &metas,
             &platform,
@@ -5418,10 +5379,11 @@ mod tests {
             &platform,
         )
         .unwrap();
+        let index = crate::bundle::ProductBundleIndex::load(&resources.root, &packages).unwrap();
+        let entry = index.resolve("nginx", "1.29").unwrap();
         let layers = crate::bundle::BundleLayers::load_package(
             &resources.root,
-            "nginx",
-            "1.29",
+            entry,
             &packages,
             &metas,
             &platform,
@@ -5900,10 +5862,11 @@ mod build_type_tests {
             &platform,
         )
         .unwrap();
+        let index = crate::bundle::ProductBundleIndex::load(&resources.root, &packages).unwrap();
+        let entry = index.resolve("nginx", "1.29").unwrap();
         let layers = crate::bundle::BundleLayers::load_package(
             &resources.root,
-            "nginx",
-            "1.29",
+            entry,
             &packages,
             &metas,
             &platform,

@@ -1195,10 +1195,11 @@ mod tests {
             !(meta.kind == Kind::Component && meta.builtin)
                 || selected_id == Some(meta.package_id.as_str())
         });
+        let index = crate::bundle::ProductBundleIndex::load(&resources.root, &packages).unwrap();
+        let entry = index.resolve(product, series).unwrap();
         let bundle = crate::bundle::BundleLayers::load_package(
             &resources.root,
-            product,
-            series,
+            entry,
             &packages,
             &metas,
             &platform,

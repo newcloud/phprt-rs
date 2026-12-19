@@ -24,10 +24,10 @@ impl Fixture {
 
     /// 删掉 bundle `[deps]` 里的默认线，只影响本夹具。
     fn remove_dep_default(&self, dep: &str, line: &str) {
-        let path = self.root.join("bundles/product/php/php-8.5.toml");
+        let path = self.root.join("bundles/product/php/php@8.5.toml");
         let text = fs::read_to_string(&path).unwrap();
         let needle = format!("{dep} = \"{line}\"\n");
-        assert!(text.contains(&needle), "8.5.toml 里没有 {needle:?}");
+        assert!(text.contains(&needle), "php@8.5.toml 里没有 {needle:?}");
         fs::write(&path, text.replacen(&needle, "", 1)).unwrap();
     }
 

@@ -1,9 +1,8 @@
 # nginx 1.31 系列默认 Product Bundle。
 product = "nginx"
 series = "1.31"
-package = "nginx"
-name = "default"
-default = true
+package_name = "nginx"
+tag = "default"
 
 lua-nginx-module = "0.10"
 

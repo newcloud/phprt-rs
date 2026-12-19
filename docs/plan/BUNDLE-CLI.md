@@ -1,21 +1,25 @@
-# 非默认 Bundle CLI 选择
+# 非默认 Platform Bundle CLI 选择
 
 状态：方案，未实现。
 
-本文只记录待做边界：当前 phprt 按 Bundle 文件里的 `default = true` 选择 Platform Bundle
-和 Product Bundle，命令行还不能选择非默认 Bundle。`bundles/` 里的每个 Product Bundle
-自带 `default` 字段，加载时只接受匹配当前 `(product, series)` 且 `default = true` 的
-那一个；平台层同理只加载 `bundles/platform/` 下的默认 Bundle。
+Product Bundle 的非默认 Tag 已由
+[Product Bundle 索引与独立安装实例](<../history/completed/Product Bundle 索引与独立安装实例.md>)
+实现：Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`，
+通过仓库维护的 Bundle 和安装目标 `target_name@series` 选择，不再按 `default = true`
+自动选择。
+
+本方案只剩 Platform Bundle 的非默认 CLI 选择待实现：当前 Platform Bundle 仍只加载
+`bundles/platform/*.toml` 中 `default = true` 的条目（当前 `fedora43.toml` 默认，
+`debian13.toml` 为非默认的独立配置），没有 `--platform-bundle` 参数。
 
 ## 待实现
 
-- 为 Platform Bundle 和 Product Bundle 增加命令行选择能力，用户可以显式指定非默认
-  Bundle，而不是只走 `default = true` 的声明。
+- 为 Platform Bundle 增加命令行选择能力，用户可以显式指定非默认 Platform Bundle，而不是只走 `default = true` 的声明。
 - 明确多个同名默认 Bundle、所选 Bundle 不匹配当前产品 / 系列 / 平台条件时的报错。
 - 明确 CLI、配置、state 之间的优先级；选择是否写入 state，以及后续 `install` /
   `add` / `remove` / `update` 是否沿用。
-- 明确与 `scheme` / `--lock` 的交互：导出的重建命令是否包含 Bundle 选择，旧方案在
-  非默认 Bundle 改动后如何复现。
+- 明确与 `scheme` / `--lock` 的交互：导出的重建命令是否包含 Platform Bundle 选择，旧方案在
+  非默认 Platform Bundle 改动后如何复现。
 - 补 CLI 参数、错误信息、`plan` / `list` 展示和测试；字段与行为定案后再同步
   `docs/manual/USER.md`、`docs/design/CONTRACT.md`、`docs/design/PACKAGE-MIGRATION.md`
   和本页对应状态。

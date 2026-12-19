@@ -53,7 +53,7 @@ phprt install php@8.5 --component swoole
 不一定要改文件。只改当前项目时用命令行；要让某个系列默认就按 shared 构建，改 bundle：
 
 ```toml
-# bundles/product/php/php-8.5.toml 的 [default_components]
+# bundles/product/php/php@8.5.toml 的 [default_components]
 gd = { mode = "shared", ref = "component_presets.gd" }
 ```
 
@@ -87,7 +87,7 @@ ls .phprt/php-8.5/lib/php/extensions/*/gd.so
 只改 bundle 的 `[deps]`：
 
 ```toml
-# bundles/product/php/php-8.5.toml
+# bundles/product/php/php@8.5.toml
 [deps]
 openssl = "4.0"
 ```
@@ -139,7 +139,7 @@ series = ["8.0", "8.1", "8.2", "8.3", "8.4"]
 
 （原有 `3.1` / `3.5` 的 `[compat.<线>]` 保留。）
 
-3. 要让它成为默认，再改 `bundles/product/php/php-8.4.toml` 顶层的 `xdebug = "3.4"`；
+3. 要让它成为默认，再改 `bundles/product/php/php@8.4.toml` 顶层的 `xdebug = "3.4"`；
    只是增加可选线时不要改默认。
 
 **跑什么命令**
@@ -172,7 +172,7 @@ phprt list php@8.4
 
 - `packages/components/nginx/<名字>/`：`package.toml` 声明身份 / `[compat]`，`source.toml`
   声明版本线与源码，`<名字>.star` 声明 `modes`、`needs`、`constraints`、`target(ctx)`；
-- `bundles/product/nginx/nginx-<系列>.toml` 的 `[component_presets]`（需要默认时再加
+- `bundles/product/nginx/nginx@<系列>.toml` 的 `[component_presets]`（需要默认时再加
   `[default_components]`）。
 
 **跑什么命令**
@@ -244,7 +244,7 @@ phprt plan php@8.5
 
 **改哪些文件**
 
-只改 `bundles/product/php/php-8.5.toml`：
+只改 `bundles/product/php/php@8.5.toml`：
 
 ```toml
 [component_presets]

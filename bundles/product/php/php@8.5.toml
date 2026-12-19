@@ -1,10 +1,10 @@
-# php 8.2 系列默认 Product Bundle。
+# php 8.5 系列默认 Product Bundle。
 product = "php"
-series = "8.2"
-package = "php-8.2"
-name = "default"
-default = true
-swoole = "6.0"
+series = "8.5"
+package_name = "php-8.5"
+tag = "default"
+
+swoole = "6.2"
 xdebug = "3.5"
 redis = "6.3"
 apcu = "5.1"
@@ -48,6 +48,7 @@ default = "nts"
 # 扩展被选中时的默认 feature / 依赖功能；不决定是否默认安装。
 # --ext 名字 或 ext add 名字 时使用这里的配置。
 [component_presets]
+openssl = { features = ["argon2"] }
 gd = { features = ["jpeg", "webp", "freetype"] }
 zip = { deps = { libzip = ["encryption"] } }
 sqlite3 = { deps = { sqlite = ["column_metadata"] } }
@@ -64,7 +65,7 @@ pdo_sqlite = { deps = { sqlite = ["column_metadata"] } }
 #
 # 这张表必须放在文件最后：TOML 里表头之后的裸键都属于这个表。
 [default_components]
-openssl = {}
+openssl = { ref = "component_presets.openssl" }
 curl = {}
 libxml = {}
 opcache = {}

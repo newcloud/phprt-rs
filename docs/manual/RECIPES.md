@@ -31,8 +31,10 @@ packages/
     └── <名字>.star
 
 bundles/
-├── platform/default.toml        # 跨产品共享的依赖默认与工具链偏好
-└── product/<产品>/<系列>.toml   # 产品系列默认 Bundle
+├── platform/fedora43.toml        # 默认 Platform Bundle（default = true）
+├── platform/debian13.toml        # 非默认 Platform Bundle（当前独立存在）
+└── product/<产品>/<产品>@<系列>.toml   # Product Bundle（default Tag）
+    └── <产品>-<tag>@<系列>.toml        # Product Bundle（非默认 Tag）
 
 old_recipes/                     # 旧布局本机归档，Git 忽略，不参与加载
 ```
@@ -43,8 +45,9 @@ old_recipes/                     # 旧布局本机归档，Git 忽略，不参�
 | `packages/**/source.toml` | TOML | 源码段版本线 → 补丁数组；每个补丁写 `version`、`url`、`sha256`；`[upstream]` 写查询规则 | 版本号、下载地址、`catalog update` |
 | `packages/toolchain.toml` | TOML | `[linkers.*]` 声明具名 Linker、探测命令和平台；`[flow.*.linker]` 声明注入方式 | Bundle `[toolchain]` / `--linker` |
 | `packages/images.toml` | TOML | 构建镜像家族和 `[package_maps.*]` 命令 → 包名 | 宿主缺命令提示、容器自动装包 |
-| `bundles/platform/default.toml` | TOML | 跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]` / `[target...]` / `[toolchain]` | 所有产品可继承的默认 |
-| `bundles/product/<产品>/<系列>.toml` | TOML | 系列默认值：组件线、`[deps]`、`[dep_sources]`、`[dep_variants]`、domain 默认值、`[component_presets]`、`[default_components]` | 首次安装和没有显式选择时提供默认值 |
+| `bundles/platform/fedora43.toml` | TOML | 默认 Platform Bundle（`default = true`）：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]` / `[target...]` / `[toolchain]` | 所有产品可继承的默认 |
+| `bundles/platform/debian13.toml` | TOML | 非默认 Platform Bundle，当前独立可解析配置 | `--platform-bundle` 未实现，不参与自动选择 |
+| `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag） | TOML | 固定 Header `product` / `series` / `package_name` / `tag`；组件线、`[deps]`、`[dep_sources]`、`[dep_variants]`、domain 默认值、`[component_presets]`、`[default_components]` | 对应安装目标的默认值；没有 default Tag 时不会自动选其他 Tag |
 | `packages/product/<产品>/<产品>.star` | Starlark | 产品怎么构建：`TARGET`、`bundled_disable`、`domain`、`toolchain` | 构建产品本体 |
 | `packages/components/<产品>/<名字>/<名字>.star` | Starlark | 组件怎么构建：`modes`、`needs`、`features`、`prepare` | 选中该组件时参与方案和构建 |
 | `packages/dep/<名字>/<名字>.star` | Starlark | 依赖库怎么构建：`build`（autoconf / cmake / script）、依赖、产物 | 被产品 / 组件通过 `needs` 或 feature 引入 |
@@ -79,15 +82,14 @@ state.json                    记录这次实际选了什么；CLI 可以临时�
 
 ## 2. 改 PHP 8.5 的默认值
 
-以 `bundles/product/php/php-8.5.toml` 为例：
+以 `bundles/product/php/php@8.5.toml` 为例：
 
 ```toml
 # 只写默认版本线，不写补丁号；顶层是组件，[deps] 是依赖库。
 product = "php"
 series = "8.5"
-package = "php-8.5"
-name = "default"
-default = true
+package_name = "php-8.5"
+tag = "default"
 
 swoole = "6.2"
 xdebug = "3.5"
@@ -154,7 +156,7 @@ phprt install php@8.2 --component swoole=version:6.0
 | `--component 名字` | 只影响这次方案，不写进 `state.components` |
 | `--component 名字=version:线` | 组件只影响这次方案；显式线会写进 `state.bindings`，后续不带参数时仍沿用 |
 | `--dep 槽=线` | 显式线会写进 `state.bindings`，后续不带参数时仍沿用 |
-| `add <产品>@<系列> 名字` | 写进 `state.components`，并立即构建；这是当前项目的持久方案 |
+| `add <安装目标>@<系列> 名字` | 写进 `state.components`，并立即构建；这是当前项目的持久方案 |
 
 所以不要把 `--component` 当成项目配置：长期默认值改 Bundle；当前项目要长期保留某个
 组件，用 `add`。`version:` / `--dep` 留下的显式线会优先于 Bundle，试完要回到默认时，
@@ -190,7 +192,7 @@ PHP 的 `static` 会编进 PHP 本体，加删都要重编；`shared` 只多编�
 
 ### 改成默认组件
 
-默认启用集合在 `bundles/product/<产品>/<系列>.toml` 的 `[default_components]`。
+默认启用集合在 `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]`。
 组件被选中时的默认 feature / 依赖转授写在 `[component_presets]`；默认项用 `ref`
 引用同名预设，不要再重复写 features / deps：
 
@@ -211,7 +213,7 @@ myext = { ref = "component_presets.myext" }
 ### 依赖库的 feature 默认值
 
 依赖库自己的 feature（如 libcurl 的 TLS / zlib / IDN）默认值写在
-`bundles/platform/default.toml` 的 `[dep_features]`：
+`bundles/platform/fedora43.toml` 的 `[dep_features]`：
 
 ```toml
 [dep_features]
@@ -275,12 +277,15 @@ artifacts = [
    - 外部组件：组件 `package.toml` 的 `[compat.<线>]` 加上支持系列和依赖约束；
    - bundled 组件和产品自身的依赖线：产品包 `package.toml` 的
      `[components.<组件>.deps."<系列>"]` 或 `[deps."<系列>"]`；
-3. 如果它要成为默认，再改对应 `bundles/product/<产品>/<系列>.toml`；
+3. 如果它要成为默认，再改对应 `bundles/product/<产品>/<产品>@<系列>.toml`；
 4. 跑 `audit` 和完整构建验收。
 
 不要为了“能配置”加一条没验证过的线；每条线都要有地址、能构建、能跑目标功能。
 新增产品系列还要同时有 `packages/product/<产品>/package.toml`、系列 Recipe、对应
-`bundles/product/<产品>/<系列>.toml` 和该产品系列 `source.toml` 的线。
+`bundles/product/<产品>/<产品>@<系列>.toml`（Header 写 `product` / `series` /
+`package_name` / `tag = "default"`）和该产品系列 `source.toml` 的线。非默认形态 Bundle
+使用 `{product}-{tag}@{series}.toml` 文件名并通过安装目标 `{product}-{tag}@{series}` 选择；
+改完 Bundle 跑 `python3 scripts/check-bundles.py` 检查文件名、Header、目录、Package 引用和唯一性。
 
 ## 6. 验证
 

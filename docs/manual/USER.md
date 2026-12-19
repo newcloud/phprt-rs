@@ -31,7 +31,7 @@
 
 ```bash
 phprt [-c <配置>] [--resources <目录>] [--root <目录>] [--global --prefix <目录>] \
-      <子命令> <产品>@<系列> [组件或目标] [选项]
+      <子命令> <安装目标>@<系列> [组件或目标] [选项]
 ```
 
 | 参数 | 默认值 | 说明 |
@@ -50,7 +50,7 @@ phprt [-c <配置>] [--resources <目录>] [--root <目录>] [--global --prefix 
 
 有两种安装模式：
 
-- **本地（默认）**：安装树、状态、入口都在项目里（`<root>/.phprt`；PHP 选中 `cli` 时还有 `<root>/myphp-<系列>`）。
+- **本地（默认）**：安装树、状态、入口都在项目里（`<root>/.phprt`；PHP 选中 `cli` 时还有 `<root>/myphp-<系列>`，非默认 Product Bundle 可在 `[sapi]` 写 `entry` 换名，如 `php-zts-embed` 用 `myphp-zts-<系列>`）。
 - **全局（`--global --prefix <目录>`）**：安装树就是 prefix，状态和完成标记在 prefix 里，不生成项目入口；下载、解压、备份默认在 `~/phprtdownloads`、`~/phprtbuild`、`~/phprtbackup`。判定逻辑相同，提示里用绝对路径并带上 `--global --prefix`。
 
 <a id="global-install"></a>
@@ -80,21 +80,30 @@ phprt --global --prefix /usr/local/php scheme php@8.5
 | 下载缓存 | 默认 `~/phprtdownloads`，`download_dir` 或 `--download-dir` 可改 |
 | ini 备份 | 默认 `~/phprtbackup`，`--backup-dir` 或 `global_backup_dir` 可改 |
 
-重复安装、`--reinstall` / `--reset`、add/remove 的判定和本地一致；重装会把 `<prefix>` 改名成 `<prefix>-backup-<日期>`，提示里会给出实际路径。
+重复安装、`--reinstall` / `--reset`、add/remove 的判定和本地一致；重装会把 `<prefix>` 改名成 `<prefix>-backup-<日期>`，提示里会给出实际路径。同一个 `--prefix` 只对应一个 `安装目标@系列` 实例；用另一个安装目标或系列安装到已有 prefix 会报身份冲突，请换 `--prefix` 或先移除旧实例。
 
 <a id="targets"></a>
 ### 1.3 目标
 
-所有涉及产品的命令都写 `产品@系列`：
+所有涉及产品的命令都写 `安装目标@系列`：
 
 ```bash
 phprt install php@8.5
+phprt install php-zts-embed@8.6
 phprt install nginx@1.29
 phprt plan php@8.5
 ```
 
-- `产品` 是 catalog 里的产品名：`php`、`nginx`、`greatsql`。
-- `系列` 是产品版本线，如 `8.5`、`1.29`；也接受该线上的补丁号（如 `php@8.5.12`）。补丁必须出现在 catalog 里：该线数组中的某个版本。
+- `安装目标` 由 Product Bundle 的逻辑 Product 和 `tag` 生成：`tag = "default"` 时就是
+  逻辑 Product（如 `php`、`nginx`、`greatsql`），非 default Tag 是
+  `{product}-{tag}`（如 `php-zts-embed`）。逻辑 Product 仍决定 Recipe / Component /
+  Package 归属，安装目标只决定选哪个 Product Bundle 和独立安装实例路径。
+- `系列` 是产品版本线，如 `8.5`、`1.29`；也接受该线上的补丁号（如 `php@8.5.12`、
+  `php-zts-embed@8.6.1`）。补丁必须属于该安装目标候选 Bundle 引用的 Product Package
+  的系列；同时匹配多个系列时报歧义错误。
+- 同一个逻辑 Product、同系列可以选择不同 Tag 的 Bundle（例如 `php@8.6` 和
+  `php-zts-embed@8.6`）；不会在缺少 default Bundle 时自动选择其他 Tag。
+- 可用安装目标用 `phprt list --available` 查询，见 §3.7。
 - 一条命令只处理一个产品。多产品就写多条命令：
 
 ```bash
@@ -176,7 +185,7 @@ local_internal_dir = ""
 
 # 源码解压目录；空用 local_internal_dir/build（默认 .phprt/build）。可绝对或相对（相对项目根）。
 # 依赖工作区按 build_id 隔离（deps/src/<包名>/<stem>-<short8>/），工具跨产品共享（tools/src）；
-# 产品和组件按 build-<产品>@<系列> 分目录；锁在 .locks/ 下。
+# 产品和组件按 build-<安装目标>@<系列> 分目录；锁在 .locks/ 下。
 local_build_dir = ""
 
 # 依赖库的共享存储；空用 local_internal_dir/opt（默认 .phprt/opt）。可绝对或相对。
@@ -258,23 +267,24 @@ default_answer = "y"
 
 | 命令 | 说明 | 写状态 | 改方案 |
 | --- | --- | --- | --- |
-| `list` | 扫描 `.phprt/*/state.json`，列出已安装的产品 | 否 | 否 |
-| `list <产品>@<系列> [--installed\|--pending]` | 列出该产品的组件及状态 | 否 | 否 |
-| `graph <产品>@<系列>` | 按当前方案打印依赖边，只包含本次构建闭包内的节点 | 否 | 否 |
-| `plan <产品>@<系列> [目标] [--json] [--lock]` | 求解并输出构建计划 | 否 | 否 |
-| `install <产品>@<系列\|补丁> [--reinstall\|--reset] [--lock] [--downloads]` | 下载、解压、编译并安装；只接受一个产品 | 默认是，`--downloads` 否 | 否 |
-| `install <产品>@<系列> '组件列表' [目标]` | 用给定列表定义方案并构建（迁移 / 重建） | 是 | 替换 |
-| `update <产品>@<系列> [--downloads]` | 保持方案和版本线，在该产品线上重新解析补丁并构建 | 默认是，`--downloads` 否 | 否 |
-| `scheme <产品>@<系列> [--lock]` | 打印一条可复制执行的重建命令；`--lock` 附精确补丁 | 否 | 否 |
-| `add <产品>@<系列> <组件> [--force] [--lock]` | 把组件加入方案并立即增量构建 | 是 | 是 |
-| `remove <产品>@<系列> <组件> [--force] [--lock]` | 移出方案并删掉产物；静态组件重编 | 是 | 是 |
-| `audit <产品>@<系列> [--json]` | 对照上游选项清单检查 recipe 的处置 | 否 | 否 |
+| `list` | 扫描 `.phprt/*/state.json`，列出已安装的安装目标实例 | 否 | 否 |
+| `list <安装目标>@<系列> [--installed\|--pending]` | 列出该安装实例的组件及状态 | 否 | 否 |
+| `list --available [--class <逻辑产品>] [--version <系列>]` | 列出仓库声明的全部 Product Bundle 及其安装目标 | 否 | 否 |
+| `graph <安装目标>@<系列>` | 按当前方案打印依赖边，只包含本次构建闭包内的节点 | 否 | 否 |
+| `plan <安装目标>@<系列> [目标] [--json] [--lock]` | 求解并输出构建计划 | 否 | 否 |
+| `install <安装目标>@<系列\|补丁> [--reinstall\|--reset] [--lock] [--downloads]` | 下载、解压、编译并安装；只接受一个产品 | 默认是，`--downloads` 否 | 否 |
+| `install <安装目标>@<系列> '组件列表' [目标]` | 用给定列表定义方案并构建（迁移 / 重建） | 是 | 替换 |
+| `update <安装目标>@<系列> [--downloads]` | 保持方案和版本线，在该产品线上重新解析补丁并构建 | 默认是，`--downloads` 否 | 否 |
+| `scheme <安装目标>@<系列> [--lock]` | 打印一条可复制执行的重建命令；`--lock` 附精确补丁 | 否 | 否 |
+| `add <安装目标>@<系列> <组件> [--force] [--lock]` | 把组件加入方案并立即增量构建 | 是 | 是 |
+| `remove <安装目标>@<系列> <组件> [--force] [--lock]` | 移出方案并删掉产物；静态组件重编 | 是 | 是 |
+| `audit <安装目标>@<系列> [--json]` | 对照上游选项清单检查 recipe 的处置 | 否 | 否 |
 | `catalog update [--dry-run] [--fill-sha256] [组件名...]` | 查上游最新补丁，写进 `packages/**/source.toml`（写前备份） | 否（改源码索引） | 否 |
 | `buildimages add <引用> [--name <名字>] [--offline]` | 拉取并缓存 OCI 构建镜像 | 否（用户级缓存） | 否 |
 | `buildimages list` | 列出本地缓存的镜像和实例 | 否 | 否 |
-| `buildimages use <产品>@<系列> --image <镜像> [--instance-name <名字>] [--force]` | 用指定镜像新建或复用实例 | 是 | 否 |
-| `buildimages use <产品>@<系列> --instance <名字> [--force]` | 复用已有实例 | 是 | 否 |
-| `buildimages use <产品>@<系列> --host [--force]` | 回到宿主构建 | 是 | 否 |
+| `buildimages use <安装目标>@<系列> --image <镜像> [--instance-name <名字>] [--force]` | 用指定镜像新建或复用实例 | 是 | 否 |
+| `buildimages use <安装目标>@<系列> --instance <名字> [--force]` | 复用已有实例 | 是 | 否 |
+| `buildimages use <安装目标>@<系列> --host [--force]` | 回到宿主构建 | 是 | 否 |
 | `buildimages rm <镜像> [--force]` | 删除镜像缓存；还有实例使用时拒绝 | 否 | 否 |
 | `buildimages rm-instance <实例> [--force]` | 删除构建实例 | 否 | 否 |
 
@@ -556,8 +566,8 @@ phprt plan php@8.5 --sapi="fpm"
     方案 = state.components - --disable-default-component + --component
 ```
 
-- 默认值来自 Platform Bundle `bundles/platform/default.toml` 和 Product Bundle `bundles/product/<产品>/<系列>.toml`（当前只加载 `default = true` 的 Bundle）；优先级 Product > Platform。`[default_components]` 只出现在 Product Bundle 层，写 `mode` / `features` / `deps`，可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`；系列文件可覆盖 `mode`。
-- `[default_components]` 只在首次初始化方案（`active=false`）时、由最终执行环境的 `run_body` seed；已有方案不会自动补新默认项。OCI 的 `buildimages use` / 命令转发只准备构建环境，不会提前 seed 或把 state 标记为 active。要把新默认组件加到已有树，用 `add <产品>@<系列> <组件>=mode:<方式>`。
+- 默认值来自 Platform Bundle（`bundles/platform/*.toml`，只加载 `default = true` 的条目，当前为 `fedora43.toml`）和 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，默认 Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`），优先级 Product > Platform。`[default_components]` 只出现在 Product Bundle 层，写 `mode` / `features` / `deps`，可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`；系列文件可覆盖 `mode`。Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`，不再有 `default = true` 字段；每个安装目标独立安装实例。
+- `[default_components]` 只在首次初始化方案（`active=false`）时、由最终执行环境的 `run_body` seed；已有方案不会自动补新默认项。OCI 的 `buildimages use` / 命令转发只准备构建环境，不会提前 seed 或把 state 标记为 active。要把新默认组件加到已有树，用 `add <安装目标>@<系列> <组件>=mode:<方式>`。
 - `[component_presets]` 只提供选中组件时的默认 feature，不会默认安装组件。
 - `--disable-default-component openssl` 从本次方案扣除；首次 install 成功后落盘。
 - 8.5 起 PHP 的 opcache 强制静态编入：`remove opcache` 或 `--disable-default-component opcache` 只改方案 / state，`php -m` 仍然有 `Zend OPcache`；7.4~8.4 的 opcache 是 shared，可以真正移除。
@@ -622,7 +632,7 @@ phprt install php@8.5 --dep jpeg=3.1                    # 唯一候选可省略�
 - 等号左边是依赖槽；右边是包名 + 源码段的线。省略包名时用同名包，没有同名包时要求只有一个候选。
 - provider 是替代品，不是附加库：`zlib=zlib-ng-compat@2.3` 用 zlib-ng 的 compat 构建替换依赖槽 `zlib`，产出的仍是 `zlib.h` / `libz.so`，依赖方不用改。
 - `jpeg` 没有同名包和同名源码段，只由 `libjpeg-turbo` 填充；包和源码段都叫 `libjpeg-turbo`，槽仍是 `jpeg`。
-- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 `zlib = "zlib-ng-compat@2.3"` 和 PHP 7.4 ~ 8.6 的 `jpeg = "libjpeg-turbo@3.1"` 都在 `bundles/platform/default.toml`，产品系列 Bundle 不再重复。
+- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 `zlib = "zlib-ng-compat@2.3"` 和 PHP 7.4 ~ 8.6 的 `jpeg = "libjpeg-turbo@3.1"` 都在默认 Platform Bundle `bundles/platform/fedora43.toml`，产品系列 Bundle 不再重复。
 - 选中结果写进 `state.deps`（`package` / `line` / `version`）；命令行显式传入时还会写进 `state.bindings`。`scheme --lock` 导出成 `--dep zlib=zlib-ng-compat@<补丁>`。
 - `--dep zlib=zlib-ng@2.3` 报错：`zlib-ng` 是源码段名，不是包（包名是 `zlib-ng-compat`）。
 - `--dep zlib-ng-compat=2.3` 报错：provider 包不能直接当依赖槽选择。
@@ -634,13 +644,31 @@ phprt install php@8.5 --dep jpeg=3.1                    # 唯一候选可省略�
 ### 3.7 list
 
 ```bash
-phprt list                       # 所有已安装的产品
-phprt list php@8.5               # 该产品的组件
+phprt list                       # 所有已安装的安装目标实例
+phprt list php@8.5               # 该安装目标的组件
 phprt list php@8.5 --installed
 phprt list php@8.5 --pending
+phprt list --available           # 仓库声明的全部安装目标
+phprt list --available --class php --version 8.6
 ```
 
 `--installed` 和 `--pending` 互斥；不带产品时两个参数都报错。输出格式和组件状态见本手册 §输出。
+
+`list --available` 的数据来自 `ProductBundleIndex`，按逻辑 Product / Series 分组列出
+全部 Product Bundle；`--class` 过滤逻辑 Product，`--version` 过滤产品 Series（不是补丁
+版本）。`--available` 不能和位置参数目标、`--installed`、`--pending` 同时使用；
+`--class` / `--version` 只能和 `--available` 一起使用：
+
+```text
+Product: php
+Series: 8.6
+
+Target                  Package
+php@8.6                 php-8.6
+php-zts-embed@8.6       php-8.6
+```
+
+列表展示的是仓库声明的可选方案，不保证每个方案在当前平台都已通过 Recipe / 平台校验。
 
 产品声明了 feature 时，组件表之前先打印默认值和当前值：
 
@@ -703,7 +731,7 @@ state 里有 `build`（OCI 实例）时，整条命令转发进实例执行：�
 | 已装 8.5.12、完整 | `update php@8.5` | 解析到 8.5.13 并构建，成功后 state 记录 8.5.13 |
 | 已装 8.5.12、完整 | `install php@8.5.12` | 方案一致时幂等成功；不一致时**拒绝**并给出 `--reinstall` 和删掉重装两条命令 |
 | 已装 8.5.12、完整，recipe 的构建参数改了 | `install php@8.5` | **不拒绝**：提示构建参数有变化，保留安装树按签名增量重编 |
-| 已装 8.5.12、完整 | `install php@8.5.12 --sapi 'cli' --reinstall` | 下载、解压成功后旧树改名 `<产品>-<补丁>-backup-<日期>`，再全新安装 |
+| 已装 8.5.12、完整 | `install php@8.5.12 --sapi 'cli' --reinstall` | 下载、解压成功后旧树改名 `<安装目标>-<补丁>-backup-<日期>`，再全新安装 |
 | 已装 8.5.12、完整，本次 `--sapi` 不同 | `install php@8.5 --sapi='cli,fpm'` | **拒绝**：已装方案与本次不同，提示 `--reinstall` 或删掉重装 |
 | 已装 8.5.12、完整，只调整段条目配置或顺序 | `install php@8.5 --sapi='fpm=group:www-data,user:www-data,cli'` | 顺序不同不影响身份；配置值不同则拒绝并提示 `--reinstall` |
 | 已装 8.5.12（无完成标记） | 任意 | 视为中断，继续安装 |
@@ -767,7 +795,7 @@ $ phprt install php@8.5
 
 `--reinstall` / `--reset` 的改名发生在下载和解压成功之后，中途失败不会让原来的安装不可用；备份目录不自动清理。
 
-完成标记是 `.phprt/<产品>-<补丁>/.phprt-installed`，最后一步原子写入，所以“目录在、标记不在”说明上次没装完；标记内容和写入时机见本手册 §编译与安装，与 state 的关系见本手册 §状态文件。
+完成标记是 `.phprt/<安装目标>-<补丁>/.phprt-installed`，最后一步原子写入，所以“目录在、标记不在”说明上次没装完；标记内容和写入时机见本手册 §编译与安装，与 state 的关系见本手册 §状态文件。
 
 <a id="product-domain"></a>
 #### 4.2.3 产品域
@@ -954,6 +982,7 @@ phprt install php@8.5 'curl=mode:static,dep:libcurl[ssl],gd=mode:static,feature:
 导出内容：
 
 - 完整组件列表（含当时生效的默认组件）；
+- 安装目标保留原来的 Tag：`scheme php-zts-embed@8.6` 导出 `phprt install php-zts-embed@8.6 ...`；`scheme --lock` 导出精确补丁 `php-zts-embed@<补丁>`（例如 `php-zts-embed@8.6.1`），不会退回逻辑 Product 的 default 目标；
 - 每个组件的 `mode`、自己的 `feature`、依赖转授、用户钉的版本线；
 - 有效段选择，写成 `--sapi '...'` / `--modules '...'`，线程模型写成 `--thread-safety nts|zts`；产品没有这个段时不写；
 - 附加 configure 参数，写成 `--configure=ARG`；含空格或引号时给值加 shell 引号，如 `--configure='--with-foo=a b'`；
@@ -981,8 +1010,13 @@ phprt install php@8.5 'curl=mode:static,swoole=mode:shared,xdebug=mode:shared' -
 <a id="force-boundary"></a>
 ### 4.7 `--reinstall` / `--reset` 的边界
 
-- `install --reinstall`：保持已安装的方案和版本线，在“目标补丁已经装过”时等下载和解压成功后把现有树改名 `<产品>-<补丁>-backup-<日期>`（重名加 `-2`），再全新安装；补丁不同时不改名；
-- `install --reset`：忽略已安装的组件、版本线和段配置，按当前 bundle 默认值和命令行参数重新求解，再按同样规则备份安装；
+- `install --reinstall`：保持已安装的方案、版本线和 Bundle 身份，在“目标补丁已经装过”时等下载和解压成功后把现有树改名 `<安装目标>-<补丁>-backup-<日期>`（重名加 `-2`），再全新安装；补丁不同时不改名；
+- `install --reset`：忽略已安装的组件、版本线和段配置，按当前 bundle 默认值和命令行参数重新求解，再按同样规则备份安装；reset 不改变安装目标和 Bundle 身份；
+- 已安装实例的 `add` / `remove` / `update` / `reinstall` / `reset` / `scheme` / `audit` /
+  `buildimages use` 都从 state / marker 恢复原目标与 Bundle 身份；原 Bundle 被删除、或
+  同一 tag 指向了不同 `package_name` 时明确报错，不会静默切换 Bundle；
+- `plan` / `add` / `remove` 等目标命令都按 `安装目标@系列` 解析；`update` 只更新当前
+  实例原 Bundle 身份下的版本，不切换 Bundle；
 - 段选择或条目配置与已装方案不同时，同样要 `--reinstall` 或 `--reset` 才能重建；
 - 两者都不忽略下载失败、编译错误、校验失败；
 - 不替代 ini 备份（备份仍需 `--no-backup-php-ext-ini` 才跳过）；
@@ -1036,7 +1070,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 ### 5.1 路径
 
 ```text
-.phprt/<产品>-<系列>/state.json
+.phprt/<安装目标>-<系列>/state.json
 ```
 
 下文用 `.phprt` 表示工具目录；实际名字由 `phprt.toml` 的 `local_internal_dir` 决定，
@@ -1046,22 +1080,30 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 全局模式（`--global --prefix /usr/local/php`）没有项目目录：状态写在
 `<prefix>/.phprt-state.json`，完成标记是 `<prefix>/.phprt-installed`。
 
-按产品系列存放：php 8.5 → `.phprt/php-8.5/`，nginx 1.29 → `.phprt/nginx-1.29/`。
-补丁从 8.5.12 升到 8.5.13 时，方案和记录不会丢；安装树仍然是
-`.phprt/php-8.5.13/`。不同产品、不同系列的 state 互不影响。
+按安装目标和系列存放：`php@8.5` → `.phprt/php-8.5/`，`nginx@1.29` →
+`.phprt/nginx-1.29/`；非默认 Bundle 使用自己的安装目标，例如 `php-zts-embed@8.6` →
+`.phprt/php-zts-embed-8.6/`，安装树 `.phprt/php-zts-embed-8.6.1/`、构建根
+`.phprt/build/build-php-zts-embed@8.6/`、产品锁
+`.phprt/build/.locks/product-php-zts-embed@8.6.lock`。默认目标 `php@8.5` 的路径与改造前
+一致。补丁从 8.5.12 升到 8.5.13 时，方案和记录不会丢；安装树仍然是
+`.phprt/php-8.5.13/`。不同安装目标、不同系列的 state 和路径互不影响；依赖 opt 仍按
+包共享。
 
 ### 5.2 格式
 
-当前 schema 版本是 9；`sections` / `thread_safety` / `features` / `tools` / `build` /
-`default_static` 是可选字段，旧文件没有它们时沿用 bundle 默认值 / 重新解析工具 /
-按宿主构建：
+当前 schema 版本是 10；`target` / `tag` / `package_name` 记录安装目标与 Bundle 身份，
+`sections` / `thread_safety` / `features` / `tools` / `build` / `default_static` 等是
+可选字段，旧文件没有它们时按兼容规则读取：
 
 ```json
 {
-  "version": 9,
+  "version": 10,
   "active": true,
   "product": "php",
   "series": "8.5",
+  "target": "php",
+  "tag": "default",
+  "package_name": "php-8.5",
   "installed_version": "8.5.12",
   "bindings": {
     "swoole": { "line": "6.2" },
@@ -1124,9 +1166,13 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，当前 9；v3–v8 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`），更旧的直接报错 |
+| `version` | schema 版本，当前 10；v3–v9 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`），更旧的直接报错 |
 | `active` | 方案是否已经初始化。false 时下次 `run_body` 按当前 EffectiveBundle seed 默认组件；写过方案（包括空方案）后 `components` 就是权威列表 |
-| `product` / `series` | 这份状态所属的产品和系列 |
+| `product` | 逻辑 Product（如 `php`），用于 Recipe / Component / Package 归属 |
+| `series` | 产品系列 |
+| `target` | 用户安装目标（不带 `@系列`），如 `php`、`php-zts-embed`；旧 State 缺失时默认为 `product` |
+| `tag` | Product Bundle Tag；旧 State 缺失时默认为 `default` |
+| `package_name` | 精确引用的 Product Package ID；旧 State 缺失时按当前默认 Product Bundle 恢复并校验 |
 | `installed_version` | 最近一次成功安装的产品补丁版本；默认解析沿用它，`update` 才前进 |
 | `bindings` | 用户显式指定的版本线：`{line}` 或 `{package, line}`；bundle 默认线不写在这里 |
 | `sections` | 产品段选择：段名 → 条目名 → 配置名 → 值；空/缺失表示沿用 bundle 的 `[段名] default` |
@@ -1150,7 +1196,9 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `default_static` | 上次构建设定的静态意向；`--static` 时为 true。只影响后续增量构建、`add` 的默认挂载方式和主 link unit 的链接方式 |
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
 
-旧 v4 文件里的 `deps.jpeg.package` 为 `jpeg` 或空时，读取时改成 `libjpeg-turbo`；
+旧 State 同时校验 `target == generate_target(product, tag)` 且 `product` / `series` /
+`tag` / `package_name` 与当前解析到的 Bundle 身份一致；不一致或原 Bundle 被删除时明确
+报错，不静默切换。旧 v4 文件里的 `deps.jpeg.package` 为 `jpeg` 或空时，读取时改成 `libjpeg-turbo`；
 `bindings.jpeg.package` 只有显式写了 `jpeg` 才改，空值表示默认提供者，迁移后仍为空。
 `line` / `version` / `features` 不变。包名改变会改变 opt 条目（`opt/jpeg-*` →
 `opt/libjpeg-turbo-*`）：有 `inputs` 的标记按新签名增量重编，没有的旧树无法判断，
@@ -1288,17 +1336,20 @@ CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有�
 3. 下载源码到 `.phprt/downloads/`（缓存命中跳过）。
 4. 解压产品、组件和工具源码：工具在 `.phprt/build/tools/src/<名字>/<补丁>/`
    （跨产品共享），产品和组件的源码在
-   `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>/`。依赖不在这里统一解压：
+   `.phprt/build/build-<安装目标>@<系列>/<名字>/<补丁>/`。依赖不在这里统一解压：
    进入编译阶段后，每个依赖在自己的 dep 锁内按 `build-session` 决定是否解压到
    `.phprt/build/deps/src/<包名>/<stem>-<short8>/src/`（`build-session` 在工作区根）。
-5. 按节点编译安装：不同产品可以并行，同一产品的安装由
-   `.phprt/build/.locks/product-<产品>@<系列>.lock` 串行；同一依赖条目由
+5. 按节点编译安装：不同安装目标可以并行，同一安装目标的安装由
+   `.phprt/build/.locks/product-<安装目标>@<系列>.lock` 串行；同一依赖条目由
    `.phprt/build/.locks/dep-<包名>-<版本>-<short8>.lock` 串行，其中先完成的进程
    提交 opt 条目（`<opt>/<包名>-<版本>-<short8>`），后到的进程等待后直接复用。
-   产品安装到 `.phprt/<产品>-<补丁>/`。
-6. 按产品 profile 做运行时整理和校验；PHP 再写 `myphp-<系列>`（只有一个 PHP 系列时
+   产品安装到 `.phprt/<安装目标>-<补丁>/`。构建日志在 `.phprt/build/logs/`；默认目标
+   沿用 `product-<安装目标>-<补丁>.log` / `component-<组件>-<补丁>.log`，非默认目标文件名
+   包含安装目标以区分实例。
+6. 按产品 profile 做运行时整理和校验；PHP 再写 `myphp-<系列>`（非默认 Product Bundle
+   可用 `[sapi] entry` 换名，如 `php-zts-embed` 写 `myphp-zts-<系列>`；只有一个 PHP 系列时
    额外写 `myphp`）。
-7. 写完成标记 `.phprt/<产品>-<补丁>/.phprt-installed` 和依赖记录
+7. 写完成标记 `.phprt/<安装目标>-<补丁>/.phprt-installed` 和依赖记录
    `.phprt-deps.json`。
 8. 更新 `state.json`。
 
@@ -1329,6 +1380,11 @@ ini（PHP），静态组件要和产品一起重编。全新项目上的 `add` /
 ```text
 .phprt/php-8.5.12/.phprt-installed
 version=8.5.12
+target=php
+product=php
+series=8.5
+tag=default
+package=php-8.5
 scheme=a348356a…（sha256，方案指纹）
 resolution=5d1c9e47…（sha256，产品补丁 + 各节点版本）
 inputs=2f8a1b3c…（sha256，recipe 构建参数 + 选中项）
@@ -1339,6 +1395,9 @@ ini_hash=swoole 7397bc9b…（sha256）
 artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
 ```
 
+- `target` / `product` / `series` / `tag` / `package` 记录这棵树所属的安装目标和 Bundle
+  身份；恢复时校验 `target == generate_target(product, tag)` 且与 State / 当前 Index 一致，
+  不一致明确报错。旧标记没有这些行时按兼容处理。
 - `version=` 是校验字段：和期望补丁不一致时按“没有标记”处理，不把错的树当成装完。
 - `resolution=` 是产品补丁和每个构建节点 `line` / `version` / `sha256` 的规范化哈希，
   只用于判断“方案相同、解析出的补丁是否相同”，不参与解析。
@@ -1352,7 +1411,7 @@ artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
 - `.phprt-deps.json` 记录这棵树链接了哪些 opt 条目（槽 → 变体 → 包名 / 版本 /
   `build_id`），只写不读，供人工排查；它不参与复用判定、`state`、`scheme` 和
   `--lock`。删掉只会丢失这份记录，不影响构建。
-- state 记录的是**方案**，并按系列存放；标记记录的是**这一棵安装树**，按补丁存放。
+- state 记录的是**方案**，并按安装目标 + 系列存放；标记记录的是**这一棵安装树**，按安装目标 + 补丁存放。
 - `state.installed_version` 指向当前生效的补丁。切回旧补丁仍会走一遍安装流水线，
   已编译节点靠工作目录里的 `.phprt-sig` 签名一致来跳过，见本手册 §编译与安装；
   marker 不承担编译缓存。
@@ -1364,7 +1423,7 @@ artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
 - 默认只写系列时，产品补丁就是 `installed_version`，所以会命中上面的拒绝；
   要换补丁用 `update` 或显式写补丁号。
 - `install --reinstall` / `install --reset` 在下载、解压成功后把已装的树改名
-  `<产品>-<补丁>-backup-<日期>`，再全新安装；备份目录不是安装树，`list` 不会把它当成产品。
+  `<安装目标>-<补丁>-backup-<日期>`，再全新安装；备份目录不是安装树，`list` 不会把它当成产品。
 - `remove` 按标记里的记录删 ini 和产物，删完把标记里的组件和方案指纹一起改掉；
   静态组件走重编，标记由构建重新写。
 - 标记不写进 state，也不参与 `list`。
@@ -1386,7 +1445,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | 字段 | 说明 |
 | --- | --- |
 | `root` | `--root` 的展示值 |
-| `tree` | `.phprt/<产品>-<产品版本>` |
+| `tree` | `.phprt/<安装目标>-<产品版本>` |
 | `dependency_layout` | `product-local` / `shared-opt`；文本输出在头部显示为 `layout` |
 | `sapi` / `modules`（按段名展开） | 本次段选择：条目名 → 配置名 → 值；没有这个段的产品不出现该字段 |
 | `toolchain` | 实际编译器档位；产品没有 `toolchain` 声明时为 `null` |
@@ -1445,18 +1504,19 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 
 | 对象 | 值 |
 | --- | --- |
-| 安装树 | `.phprt/<产品>-<产品版本>` |
-| 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；只有一个 PHP 系列时额外写 `<root>/myphp` |
+| 安装树 | `.phprt/<安装目标>-<产品版本>` |
+| 项目入口（PHP） | 选中 `cli` sapi 时写 `<root>/myphp-<系列>`；Product Bundle 可用 `[sapi] entry` 覆盖（`php-zts-embed` 为 `<root>/myphp-zts-<系列>`）；只有一个 PHP 系列时额外写 `<root>/myphp` |
 | 依赖库 | `product-local`：`{tree}/<产品 profile 的 runtime.lib_dir>`；`shared-opt`：不从 opt 复制，入口产物 rpath 指向 `<opt>/<包名>-<版本>-<8 位 build_id>/lib` |
 | dep 前缀 | `<opt>/<包名>-<版本>-<8 位 build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
 | 依赖记录 | `{tree}/.phprt-deps.json`（全局模式在 `<prefix>/.phprt-deps.json`）；记录本树链接的 dep `build_id`，只写不读，与 state 无关 |
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
 | 依赖工作区 / 源码根 | `.phprt/build/deps/src/<包名>/<stem>-<8 位 build_id>/`，源码根是其下 `src/`；`build-session` 在工作区根；不同 `build_id` 隔离 |
-| 解压目录（产品或组件） | `.phprt/build/build-<产品>@<系列>/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |
+| 解压目录（产品或组件） | `.phprt/build/build-<安装目标>@<系列>/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |
 | 工具源码 / 安装根 | `.phprt/build/tools/src/<包名>/<源码目录名>`、`.phprt/build/tools/<名字>-<版本>`；跨产品共享 |
 | Go 缓存 | `.phprt/build/goruntime/{gocache,gomodcache,gopath}`；`gocache = "system"` 时不注入，用构建环境的 |
-| bundled standalone 组件源码 | `.phprt/build/build-<产品>@<系列>/<产品>/<产品源码目录名>/<source_path>` |
-| bundled standalone 组件构建目录 | `.phprt/build/build-<产品>@<系列>/<组件名>/<产品>-<产品版本>` |
+| bundled standalone 组件源码 | `.phprt/build/build-<安装目标>@<系列>/<产品>/<产品源码目录名>/<source_path>` |
+| bundled standalone 组件构建目录 | `.phprt/build/build-<安装目标>@<系列>/<组件名>/<产品>-<产品版本>` |
+| 构建日志 | `.phprt/build/logs/`；非默认安装目标在文件名中包含目标名，默认目标沿用旧命名 |
 | external 组件源码 | 下载地址最后一段，解压到产品构建根下 |
 | ini | `{tree}/etc/conf.d/<ini>` |
 | `.so`（PHP） | `lib/php/extensions/*/<name>.so` |
@@ -1653,7 +1713,7 @@ php@8.5        8.5.12       .phprt/php-8.5.12
 nginx@1.29     1.29.8       .phprt/nginx-1.29.8
 ```
 
-`list <产品>@<系列>`：
+`list <安装目标>@<系列>`：
 
 ```text
 series 8.5（php 8.5.12）
@@ -1837,7 +1897,7 @@ catalog 当前值。state 是锁的唯一事实来源，没有独立 lock 文件
 
 ### 7.1 默认行为
 
-目标写 `<产品>@<系列>`（不是显式补丁），且 state 有 `installed_version` 时：
+目标写 `<安装目标>@<系列>`（不是显式补丁），且 state 有 `installed_version` 时：
 
 1. 产品补丁 = `state.installed_version`；`update` 除外。
 2. 已有外部组件的 line = `state.components[].line`。
@@ -1880,7 +1940,7 @@ state 里的 php 8.5.12 不在 catalog（8.5 线可用：8.5.13, 8.5.12）；
 用 phprt update php@8.5 升级，或在 catalog 里保留旧版本
 ```
 
-`install <产品>@<系列> '组件列表'` 会替换当前组件方案：
+`install <安装目标>@<系列> '组件列表'` 会替换当前组件方案：
 
 - 不再使用旧 `state.components` / `state.deps` 的 line 作为 pin；
 - 列表里的 `version:` / `--dep` 和 bundle 默认线决定新方案；
@@ -2240,7 +2300,7 @@ proxy_urls = [
 
 `install` / `update` 在下载阶段之后解压源码到构建目录（默认 `.phprt/build`，跟随
 `local_internal_dir`）：工具在 `tools/src/<名字>/<补丁>/`，产品和组件在
-`build-<产品>@<系列>/<名字>/<补丁>/`；依赖在各自的编译节点里、持有 dep 锁时按
+`build-<安装目标>@<系列>/<名字>/<补丁>/`；依赖在各自的编译节点里、持有 dep 锁时按
 `build-session` 解压到 `deps/src/<包名>/<stem>-<short8>/src/`，`build-session` 位于
 工作区根 `deps/src/<包名>/<stem>-<short8>/build-session`。解压后的源码根是后面的
 `phpize` / `./configure` / `make` 的工作目录。
@@ -2302,7 +2362,7 @@ opt 提交都在同一把 dep 锁生命周期内。
             └── swoole/swoole-6.2.5/
 ```
 
-- 产品构建根 = `build-<产品>@<系列>`；产品和组件放在这个根下，不同系列
+- 产品构建根 = `build-<安装目标>@<系列>`；产品和组件放在这个根下，不同系列
   （`build-php@8.5` / `build-php@8.6`）互不共用。
 - 依赖工作区按 `build_id` 隔离：`<构建目录>/deps/src/<包名>/<stem>-<short8>/`，源码
   解压到其中的 `src/`，`build-session` 在工作区根。不同编译器、镜像、命令或依赖输入
@@ -2363,12 +2423,12 @@ opt 提交都在同一把 dep 锁生命周期内。
 ## 10. 编译与安装
 
 `install` / `update` 在解压之后按构建顺序编译源码，产物安装到
-`.phprt/<产品>-<产品版本>/`（工具目录默认 `<项目根>/.phprt`，名字可由 `phprt.toml`
+`.phprt/<安装目标>-<产品版本>/`（工具目录默认 `<项目根>/.phprt`，名字可由 `phprt.toml`
 的 `local_internal_dir` 或 `--internal-dir` 改，可绝对或相对），最后按产品 profile
 和选中的段条目做运行时整理和验证；全局模式（`--global --prefix <目录>`）直接装到
 prefix，不生成项目入口。
 
-PHP 选中 `cli` sapi 时还会生成项目入口 `myphp-<系列>`；只选 `fpm` / `cgi` 时不生成。
+PHP 选中 `cli` sapi 时还会生成项目入口 `myphp-<系列>`（非默认 Bundle 可用 `[sapi] entry` 换名，如 `php-zts-embed` 生成 `myphp-zts-<系列>`）；只选 `fpm` / `cgi` 时不生成。
 `--downloads` 在下载阶段结束，不进入本阶段。
 
 ### 10.1 顺序
@@ -2379,7 +2439,7 @@ tool（宿主不满足时） → dep → fold 组件（只贡献产品 configure
   → post_install（目录、文件、CA、ini）
   → verify
   → entry
-  → 完成标记 `.phprt/<产品>-<版本>/.phprt-installed`
+  → 完成标记 `.phprt/<安装目标>-<版本>/.phprt-installed`
 ```
 
 - 拓扑序由求解器决定，构建阶段不再排序。
@@ -2404,13 +2464,13 @@ feature、依赖转授、版本线、绑定），以及每个组件在这棵树�
 | tool | `.phprt/build/tools/src/<名字>/<补丁>`（跨产品共享） | recipe 的 configure + make，装到 `.phprt/build/tools/<名字>-<补丁>` |
 | dep | `.phprt/build/deps/src/<包名>/<stem>-<short8>/src`（按 `build_id` 隔离，session 在工作区根） | recipe 的 configure + make；装到 `<opt>/<包名>-<版本>-<8 位 build_id>`，条目完整时直接复用 |
 | provider dep | `.phprt/build/deps/src/<包名>/<stem>-<short8>/src` | 同上；源码缓存在 `downloads/<包名>/` |
-| product | `.phprt/build/build-<产品>@<系列>/<产品>/<补丁>` | `./configure <全部参数>` + make |
-| bundled standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<产品>-<产品版本>` | 从产品源码的 `source_path` 拷贝 → 组件 `prepare` → profile 的 steps |
-| external standalone 组件 | `.phprt/build/build-<产品>@<系列>/<名字>/<补丁>` | profile 的 steps |
+| product | `.phprt/build/build-<安装目标>@<系列>/<产品>/<补丁>` | `./configure <全部参数>` + make |
+| bundled standalone 组件 | `.phprt/build/build-<安装目标>@<系列>/<名字>/<安装目标>-<产品版本>` | 从产品源码的 `source_path` 拷贝 → 组件 `prepare` → profile 的 steps |
+| external standalone 组件 | `.phprt/build/build-<安装目标>@<系列>/<名字>/<补丁>` | profile 的 steps |
 | fold 组件 | 不单独建节点 | 只贡献源码路径和 configure 参数；external 组件的 `prepare` 在产品 `./configure` 之前于组件源码目录执行 |
 
 表格里的路径相对项目根；本地默认构建目录是 `.phprt/build`（跟随 `local_internal_dir`），
-全局模式是 `~/phprtbuild`。产品和组件放在 `<构建目录>/build-<产品>@<系列>/` 下，
+全局模式是 `~/phprtbuild`。产品和组件放在 `<构建目录>/build-<安装目标>@<系列>/` 下，
 不同产品系列互不共用；依赖和工具跨产品共享，分别在 `<构建目录>/deps/src/` 和
 `<构建目录>/tools/` 下（工具源码在 `tools/src/`，安装前缀在 `tools/`）。
 Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` 时）。
@@ -2524,7 +2584,7 @@ configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CM
 
 并发锁按资源划分，锁文件都在 `<构建目录>/.locks/`：
 
-- `product-<产品>@<系列>.lock`：保护该产品的构建树、安装树、备份、marker 和 state；
+- `product-<安装目标>@<系列>.lock`：保护该产品的构建树、安装树、备份、marker 和 state；
   不同产品可以并行，同一产品同一系列串行。
 - `dep-<包名>-<版本>-<short8>.lock`：保护该依赖的工作区、`build-session`、解压、构建
   和 opt 条目提交；同一进程一次只持有一把 dep 锁。两个产品同时需要同一个依赖时，
@@ -2539,7 +2599,9 @@ configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CM
 
 - 每个节点一份日志：`.phprt/build/logs/<kind>-<name>-<version>.log`；依赖日志额外带
   `-<short8>`（`dep-<name>-<version>[-variant]-<short8>.log`），同一 `build_id` 的
-  重试追加写入并写分隔头（时间、依赖、`build_id`、状态），不覆盖失败日志。
+  重试追加写入并写分隔头（时间、依赖、`build_id`、状态），不覆盖失败日志。非默认安装
+  目标的产品 / 组件日志在文件名中使用安装目标（如 `product-demo-minimal-1.0.0.log`），
+  默认目标保持旧命名（如 `product-php-8.5.12.log`）。
 - 命令失败时打印日志末尾 40 行，退出 1，不写 state。
 - 已经完成的节点、依赖工作区、已解压的源码和已安装的树都会保留，重跑时按会话/签名恢复。
 
@@ -2575,7 +2637,8 @@ configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CM
 5. 运行校验：产品没有段时用 profile 的 `verify`；有段时逐个运行选中条目的
    `verify` / `verify_modules`。
 6. 写入入口：产品没有段时按 profile 的 `entry` / `entry_template`；有段时取选中条目
-   里声明了 `entry` 的那一个，多个同时声明则报错。PHP 的 `cli` 条目写
+   里声明了 `entry` 的那一个，多个同时声明则报错。Product Bundle 的 `[sapi] entry`
+   可覆盖入口名，例如 `php-zts-embed` 写 `myphp-zts-<系列>`。PHP 的 `cli` 条目默认写
    `myphp-<系列>`，项目里只有一个 PHP 系列时再写 `myphp`；只选 `fpm` 时不生成项目
    入口。nginx 不生成入口。
 

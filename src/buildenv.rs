@@ -194,7 +194,9 @@ pub fn handle_buildimages(
             if instance_name.is_some() && image.is_none() {
                 bail!("--instance-name 需要和 --image 一起用；使用已有实例用 --instance <名字>");
             }
-            let (product, series) = resolve_target(target, resources_root)?;
+            let identity = resolve_target(target, resources_root)?;
+            let target_name = identity.target.clone();
+            let series = identity.series.clone();
             let (selection, family) = if *host {
                 (None, None)
             } else if let Some(name) = instance {
@@ -217,7 +219,7 @@ pub fn handle_buildimages(
                     validate_instance_name(name)?;
                     name.clone()
                 } else {
-                    default_instance_name(&product, &series, &root)
+                    default_instance_name(&target_name, &series, &root)
                 };
                 validate_instance_name(&name)?;
                 if let Some(existing) = store.find_instance(&name)? {
@@ -245,25 +247,25 @@ pub fn handle_buildimages(
                 )
             };
 
-            let state_file = state::state_path(&root, &product, &series);
+            let state_file = state::state_path(&root, &target_name, &series);
             let mut project = ProjectState::load(&state_file)?;
-            project.check(&product, &series)?;
+            project.check(&identity)?;
             let current = project.build.as_ref().map(BuildState::signature_key);
             let wanted = selection.as_ref().map(BuildState::signature_key);
             if !project.installed_version.is_empty() && current != wanted && !force {
                 bail!(
                     "{}@{} 已经安装过；切换构建环境会让产物重编。\n  \
                      确认要换请加 --force，或先用 phprt install {}@{} --reinstall",
-                    product,
+                    target_name,
                     series,
-                    product,
+                    target_name,
                     series
                 );
             }
             record_build_selection(&mut project, &state_file, selection)?;
             println!(
                 "{}@{} 的构建环境：{}",
-                product,
+                target_name,
                 series,
                 project
                     .build
@@ -280,7 +282,7 @@ pub fn handle_buildimages(
                 image_family::print_details(family);
             }
             println!("已写入 {}", state_file.display());
-            println!("下一次 phprt install {}@{} 生效", product, series);
+            println!("下一次 phprt install {}@{} 生效", target_name, series);
         }
         BuildimagesCmd::Rm { image, force } => {
             let image = store.resolve(image)?;
@@ -469,10 +471,12 @@ pub fn maybe_forward(cli: &Cli, resources_root: &Path) -> Result<bool> {
     if target.is_empty() {
         return Ok(false);
     }
-    let (product, series) = resolve_target(&target, resources_root)?;
-    let state_file = state::state_path(&cli.root, &product, &series);
+    let identity = resolve_target(&target, resources_root)?;
+    let target_name = identity.target.clone();
+    let series = identity.series.clone();
+    let state_file = state::state_path(&cli.root, &target_name, &series);
     let mut project = ProjectState::load(&state_file)?;
-    project.check(&product, &series)?;
+    project.check(&identity)?;
 
     let recorded = project.build.clone().filter(|build| build.is_oci());
     if recorded.is_none()
@@ -492,7 +496,7 @@ pub fn maybe_forward(cli: &Cli, resources_root: &Path) -> Result<bool> {
     let Some(choice) = choose_build(
         &store,
         &root,
-        &product,
+        &target_name,
         &series,
         recorded.as_ref(),
         cli_image.as_deref(),
@@ -516,7 +520,7 @@ pub fn maybe_forward(cli: &Cli, resources_root: &Path) -> Result<bool> {
             bail!(
                 "{}@{} 已经安装过；切换构建环境会让产物重编。\n  \
                  确认要换请加 --reinstall",
-                product,
+                target_name,
                 series
             );
         }
@@ -952,10 +956,13 @@ fn resolve_dir(root: &Path, value: &str) -> PathBuf {
     }
 }
 
-fn resolve_target(target: &str, resources_root: &Path) -> Result<(String, String)> {
-    let (product, requested) = target
+fn resolve_target(target: &str, resources_root: &Path) -> Result<crate::bundle::InstallTarget> {
+    let (requested_target, requested_version) = target
         .split_once('@')
         .ok_or_else(|| anyhow!("需要 产品@系列，例如 php@8.5"))?;
+    if requested_target.is_empty() || requested_version.is_empty() {
+        bail!("需要 产品@系列，例如 php@8.5");
+    }
     let resources = crate::package::Resources::discover(resources_root)?;
     let (packages, sources) = resources.load()?;
     let catalog = sources.to_catalog();
@@ -968,17 +975,18 @@ fn resolve_target(target: &str, resources_root: &Path) -> Result<(String, String
         &declarations,
         &platform,
     )?;
-    if !packages.has_product(product) {
-        bail!("没有 {product} 的 Product Package");
-    }
-    let series = catalog
-        .find_product_series(product, requested)
-        .ok()
-        .or_else(|| crate::recipe::product_series(&metas, &catalog, product, requested).ok())
-        .ok_or_else(|| {
-            crate::recipe::product_series(&metas, &catalog, product, requested).unwrap_err()
-        })?;
-    Ok((product.to_string(), series))
+    let index = crate::bundle::ProductBundleIndex::load(&resources.root, &packages)?;
+    let entry = crate::bundle::resolve_bundle_request(
+        &index,
+        &packages,
+        &catalog,
+        &metas,
+        requested_target,
+        requested_version,
+    )?;
+    let identity = crate::bundle::InstallTarget::from_entry(entry);
+    identity.validate()?;
+    Ok(identity)
 }
 
 fn resolve_or_pull(store: &Store, query: &str, offline: bool) -> Result<ImageInfo> {
@@ -1062,13 +1070,16 @@ fn scan_project_states(project: &Path, internal: &Path) -> Vec<StateRef> {
         if digest.is_empty() {
             continue;
         }
+        let target = value
+            .get("target")
+            .and_then(|item| item.as_str())
+            .filter(|item| !item.is_empty())
+            .or_else(|| value.get("product").and_then(|item| item.as_str()))
+            .unwrap_or_default()
+            .to_string();
         out.push(StateRef {
             project: project.to_path_buf(),
-            product: value
-                .get("product")
-                .and_then(|item| item.as_str())
-                .unwrap_or_default()
-                .to_string(),
+            product: target,
             series: value
                 .get("series")
                 .and_then(|item| item.as_str())
@@ -1265,14 +1276,20 @@ mod tests {
     #[test]
     fn resolve_target_uses_package_index_for_migrated_product() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let (product, series) = resolve_target("nginx@1.29", repo).unwrap();
-        assert_eq!(product, "nginx");
-        assert_eq!(series, "1.29");
-        let (_, series) = resolve_target("nginx@1.29.8", repo).unwrap();
-        assert_eq!(series, "1.29");
-        let (product, series) = resolve_target("php@8.5", repo).unwrap();
-        assert_eq!(product, "php");
-        assert_eq!(series, "8.5");
+        let identity = resolve_target("nginx@1.29", repo).unwrap();
+        assert_eq!(identity.product, "nginx");
+        assert_eq!(identity.series, "1.29");
+        let identity = resolve_target("nginx@1.29.8", repo).unwrap();
+        assert_eq!(identity.series, "1.29");
+        let identity = resolve_target("php@8.5", repo).unwrap();
+        assert_eq!(identity.product, "php");
+        assert_eq!(identity.target, "php");
+        assert_eq!(identity.series, "8.5");
+        let identity = resolve_target("php-zts-embed@8.6", repo).unwrap();
+        assert_eq!(identity.product, "php");
+        assert_eq!(identity.target, "php-zts-embed");
+        assert_eq!(identity.tag, "zts-embed");
+        assert_eq!(identity.package_name, "php-8.6");
     }
 
     #[test]

@@ -1,9 +1,8 @@
-# nginx 1.30 系列默认 Product Bundle。
+# nginx 1.29 系列默认 Product Bundle。
 product = "nginx"
-series = "1.30"
-package = "nginx"
-name = "default"
-default = true
+series = "1.29"
+package_name = "nginx"
+tag = "default"
 
 lua-nginx-module = "0.10"
 

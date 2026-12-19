@@ -100,6 +100,7 @@ pub struct ToolRow {
 
 pub struct Options<'a> {
     pub root: &'a Path,
+    pub target: &'a str,
     pub product: &'a Target,
     pub series: &'a str,
     pub bundle: &'a Bundle,
@@ -132,10 +133,10 @@ pub fn run(reg: &Registry, opts: &Options<'_>) -> Result<Report> {
         }
         let audited = target.kind == Kind::Component && audit != "none" && !audit.is_empty();
         let (source, note, upstream) = if audited {
-            upstream_options(reg, target, opts.root, audit)
+            upstream_options(reg, opts.target, target, opts.root, audit)
         } else {
             let source = if target.kind == Kind::Dep {
-                dep_workspace_source(opts.root, opts.product, target)
+                dep_workspace_source(opts.root, opts.target, opts.product, target)
             } else {
                 String::new()
             };
@@ -228,7 +229,12 @@ pub fn run(reg: &Registry, opts: &Options<'_>) -> Result<Report> {
 }
 
 /// 已解压的依赖工作区源码根；还没有工作区时显示占位路径。
-fn dep_workspace_source(root: &Path, product: &Target, target: &Target) -> String {
+fn dep_workspace_source(
+    root: &Path,
+    requested_target: &str,
+    product: &Target,
+    target: &Target,
+) -> String {
     let base = layout::deps_src_dir();
     let package = target.build_key();
     let dir = root.join(&base).join(package);
@@ -243,7 +249,7 @@ fn dep_workspace_source(root: &Path, product: &Target, target: &Target) -> Strin
             return format!("{base}/{package}/{name}/src");
         }
     }
-    layout::build_dir_of(product, target)
+    layout::build_dir_of(requested_target, product, target)
 }
 
 /// 找上游源码里的 configure 选项。
@@ -252,6 +258,7 @@ fn dep_workspace_source(root: &Path, product: &Target, target: &Target) -> Strin
 /// `configure-help` 能跑 `./configure --help` 就用它，否则退回解析 `configure.ac`。
 fn upstream_options(
     reg: &Registry,
+    requested_target: &str,
     target: &Target,
     root: &Path,
     audit: &str,
@@ -263,13 +270,14 @@ fn upstream_options(
         } else {
             target.source_path.clone()
         };
-        let relative = PathBuf::from(layout::build_dir_of(product, product)).join(source_path);
+        let relative = PathBuf::from(layout::build_dir_of(requested_target, product, product))
+            .join(source_path);
         (
             PathBuf::from(root).join(&relative),
             relative.display().to_string(),
         )
     } else {
-        let relative = layout::build_dir_of(product, target);
+        let relative = layout::build_dir_of(requested_target, product, target);
         (PathBuf::from(root).join(&relative), relative)
     };
     if !dir.exists() {
@@ -625,6 +633,7 @@ mod tests {
             selected_features: Vec::new(),
             feature_verify: Vec::new(),
             selected_thread_safety: String::new(),
+            entry_override: String::new(),
             extra_configure: Vec::new(),
             inputs: Default::default(),
             product: String::new(),

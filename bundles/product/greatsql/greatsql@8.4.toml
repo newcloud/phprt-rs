@@ -1,9 +1,8 @@
 # GreatSQL 8.4 系列的默认依赖线。
 product = "greatsql"
 series = "8.4"
-package = "greatsql"
-name = "default"
-default = true
+package_name = "greatsql"
+tag = "default"
 
 [deps]
 openssl = "3.5"

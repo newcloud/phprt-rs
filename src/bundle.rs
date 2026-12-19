@@ -1,7 +1,7 @@
 //! Platform / Product Bundle 按固定顺序合并成一个 `EffectiveBundle`。
 //!
-//! - `bundles/platform/default.toml`：跨产品共用的依赖默认与工具链偏好。
-//! - `bundles/product/<产品>/<系列>.toml`：当前系列的默认和覆盖（只加载 `default = true`）。
+//! - `bundles/platform/*.toml`：跨产品共用的依赖默认与工具链偏好（只加载 `default = true`）。
+//! - `bundles/product/<产品>/*.toml`：仓库维护的产品形态配置，由 `ProductBundleIndex` 索引和选择。
 //!
 //! 合并顺序固定为「全局基础 → 全局命中平台 → 产品基础 → 产品命中平台 →
 //! 系列基础 → 系列命中平台」，优先级永远是系列 > 产品 > 平台表达式更具体与否无关。
@@ -143,6 +143,319 @@ pub struct TargetTable {
     pub domain: BTreeMap<String, toml::Value>,
 }
 
+/// Product Bundle 索引条目：只记录身份信息，不解析 Bundle 内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductBundleEntry {
+    pub product: String,
+    pub series: String,
+    pub package_name: String,
+    pub tag: String,
+    pub target_name: String,
+    pub source_file: PathBuf,
+}
+
+/// 全部 Product Bundle 的身份索引。
+#[derive(Debug, Clone, Default)]
+pub struct ProductBundleIndex {
+    pub entries: Vec<ProductBundleEntry>,
+}
+
+impl ProductBundleIndex {
+    /// 扫描 `bundles/product/**/*.toml`，只校验 Header、目录、Package 引用和唯一性。
+    pub fn load(resources_root: &Path, packages: &crate::package::PackageIndex) -> Result<Self> {
+        let product_root = resources_root.join("bundles").join("product");
+        let mut entries = Vec::new();
+        let mut seen_tags: BTreeMap<(String, String, String), PathBuf> = BTreeMap::new();
+        let mut seen_targets: BTreeMap<(String, String), PathBuf> = BTreeMap::new();
+        for path in collect_toml_files(&product_root)? {
+            let raw = read_toml_table(&path)?;
+            let header = product_bundle_header(&raw, &path)?;
+            check_product_bundle_dir(&path, &header.product)?;
+            let package = match packages
+                .packages
+                .iter()
+                .find(|package| package.id == header.package_name)
+            {
+                Some(package) if package.kind == Kind::Product => package,
+                Some(package) => bail!(
+                    "{}: Product Bundle 的 package_name={:?} 类型是 {}，必须是 product",
+                    path.display(),
+                    header.package_name,
+                    package.kind.as_str()
+                ),
+                None => bail!(
+                    "{}: Product Bundle 的 package_name={:?} 在 Package Index 中找不到匹配的 product package",
+                    path.display(),
+                    header.package_name
+                ),
+            };
+            if package.name != header.product {
+                bail!(
+                    "{}: Product Bundle 的 product={} 与 package {:?} 的 name={} 不一致",
+                    path.display(),
+                    header.product,
+                    header.package_name,
+                    package.name
+                );
+            }
+            if !package.series.iter().any(|item| item == &header.series) {
+                bail!(
+                    "{}: Product Bundle 的 series={} 不在 package {:?} 的 series 里（{}）",
+                    path.display(),
+                    header.series,
+                    header.package_name,
+                    package.series.join(", ")
+                );
+            }
+            let target_name = generate_target(&header.product, &header.tag);
+            let tag_key = (
+                header.product.clone(),
+                header.series.clone(),
+                header.tag.clone(),
+            );
+            if let Some(previous) = seen_tags.insert(tag_key, path.clone()) {
+                bail!(
+                    "{}: Product Bundle 的 tag={:?} 在 {}@{} 下重复（已由 {} 声明）",
+                    path.display(),
+                    header.tag,
+                    header.product,
+                    header.series,
+                    previous.display()
+                );
+            }
+            let target_key = (target_name.clone(), header.series.clone());
+            if let Some(previous) = seen_targets.insert(target_key, path.clone()) {
+                bail!(
+                    "{}: 安装目标 {}@{} 与 {} 冲突",
+                    path.display(),
+                    target_name,
+                    header.series,
+                    previous.display()
+                );
+            }
+            entries.push(ProductBundleEntry {
+                product: header.product,
+                series: header.series,
+                package_name: header.package_name,
+                tag: header.tag,
+                target_name,
+                source_file: path,
+            });
+        }
+        entries.sort_by(|a, b| {
+            (&a.product, &a.series, &a.tag, &a.source_file).cmp(&(
+                &b.product,
+                &b.series,
+                &b.tag,
+                &b.source_file,
+            ))
+        });
+        Ok(Self { entries })
+    }
+
+    /// 返回同一逻辑 Product（可限定 Series）下的全部 Bundle。
+    pub fn filter(&self, product: &str, series: Option<&str>) -> Vec<&ProductBundleEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| {
+                entry.product == product && series.is_none_or(|series| entry.series == series)
+            })
+            .collect()
+    }
+
+    /// 返回生成目标名等于 `target_name` 的全部 Bundle（跨 Series）。
+    pub fn entries_by_target(&self, target_name: &str) -> Vec<&ProductBundleEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.target_name == target_name)
+            .collect()
+    }
+
+    /// 按安装目标名和 Series 解析唯一 Bundle 条目。
+    pub fn resolve(&self, target_name: &str, series: &str) -> Result<&ProductBundleEntry> {
+        let matches: Vec<&ProductBundleEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.target_name == target_name && entry.series == series)
+            .collect();
+        match matches.as_slice() {
+            [entry] => Ok(*entry),
+            [] => {
+                let available: Vec<String> = self
+                    .filter_by_series(series)
+                    .into_iter()
+                    .map(|entry| format!("{}@{}", entry.target_name, entry.series))
+                    .collect();
+                let hint = if available.is_empty() {
+                    String::new()
+                } else {
+                    format!("（可用：{}）", available.join(", "))
+                };
+                bail!("找不到安装目标 {target_name}@{series}{hint}")
+            }
+            _ => bail!("安装目标 {target_name}@{series} 匹配到多个 Product Bundle"),
+        }
+    }
+
+    fn filter_by_series(&self, series: &str) -> Vec<&ProductBundleEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.series == series)
+            .collect()
+    }
+}
+
+/// 由逻辑 Product 与 Bundle Tag 生成不带 `@series` 的安装目标名。
+pub fn generate_target(product: &str, tag: &str) -> String {
+    if tag == "default" {
+        product.to_owned()
+    } else {
+        format!("{product}-{tag}")
+    }
+}
+
+/// 一次命令解析出的安装目标身份：用户目标与逻辑产品分离。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallTarget {
+    /// 用户可见安装目标名（不带 `@series`），如 `php`、`php-zts-embed`。
+    pub target: String,
+    /// 逻辑 Product，如 `php`。
+    pub product: String,
+    pub series: String,
+    /// Bundle Tag，如 `default`、`zts-embed`。
+    pub tag: String,
+    /// 精确引用的 Product Package ID，如 `php-8.6`。
+    pub package_name: String,
+}
+
+impl InstallTarget {
+    pub fn from_entry(entry: &ProductBundleEntry) -> Self {
+        Self {
+            target: entry.target_name.clone(),
+            product: entry.product.clone(),
+            series: entry.series.clone(),
+            tag: entry.tag.clone(),
+            package_name: entry.package_name.clone(),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        format!("{}@{}", self.target, self.series)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let expected = generate_target(&self.product, &self.tag);
+        if self.target != expected {
+            bail!(
+                "安装目标身份不一致：requested_target={:?}，但 logical_product={:?} 与 tag={:?} 生成 {:?}",
+                self.target,
+                self.product,
+                self.tag,
+                expected
+            );
+        }
+        Ok(())
+    }
+}
+
+/// 按 `@` 后的 Series 或显式补丁版本解析唯一 Product Bundle。
+///
+/// 补丁归属只基于候选条目引用的 Product Package 判断，不按逻辑 Product 猜测。
+pub fn resolve_bundle_request<'a>(
+    index: &'a ProductBundleIndex,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    metas: &[RecipeMeta],
+    requested_target: &str,
+    requested_version: &str,
+) -> Result<&'a ProductBundleEntry> {
+    let candidates = index.entries_by_target(requested_target);
+    if candidates.is_empty() {
+        let available: Vec<String> = index
+            .entries
+            .iter()
+            .map(|entry| format!("{}@{}", entry.target_name, entry.series))
+            .collect();
+        let hint = if available.is_empty() {
+            String::new()
+        } else {
+            format!("（可用：{}）", available.join(", "))
+        };
+        bail!("找不到安装目标 {requested_target}@{requested_version}{hint}");
+    }
+    if candidates
+        .iter()
+        .any(|entry| entry.series == requested_version)
+    {
+        return index.resolve(requested_target, requested_version);
+    }
+
+    let matches: Vec<&ProductBundleEntry> = candidates
+        .iter()
+        .copied()
+        .filter_map(|entry| {
+            let package = packages.product_by_id(&entry.package_name)?;
+            let in_catalog = [package.name.as_str(), package.catalog.as_str()]
+                .into_iter()
+                .any(|section| {
+                    catalog
+                        .artifact_for(section, &entry.series, requested_version)
+                        .is_some()
+                });
+            let in_recipe = metas.iter().any(|meta| {
+                meta.kind == Kind::Product
+                    && meta.name == package.name
+                    && meta.series.as_deref() == Some(entry.series.as_str())
+                    && meta.package_id == package.id
+                    && meta.version == requested_version
+            });
+            (in_catalog || in_recipe).then_some(entry)
+        })
+        .collect();
+    match matches.as_slice() {
+        [entry] => Ok(*entry),
+        [] => {
+            let available: Vec<String> = candidates
+                .iter()
+                .map(|entry| format!("{}@{}", entry.target_name, entry.series))
+                .collect();
+            bail!(
+                "找不到 {}@{} 对应的 Product Bundle（候选系列：{}）",
+                requested_target,
+                requested_version,
+                available.join(", ")
+            )
+        }
+        _ => {
+            let hits: Vec<String> = matches
+                .iter()
+                .map(|entry| format!("{}@{}", entry.target_name, entry.series))
+                .collect();
+            bail!(
+                "{}@{} 同时匹配多个 Product Bundle（{}），无法确定 Series",
+                requested_target,
+                requested_version,
+                hits.join(", ")
+            )
+        }
+    }
+}
+
+fn check_product_bundle_dir(path: &Path, expected_product: &str) -> Result<()> {
+    let dir = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str());
+    if dir != Some(expected_product) {
+        bail!(
+            "{}: Product Bundle 所在目录必须与 product={:?} 一致",
+            path.display(),
+            expected_product
+        );
+    }
+    Ok(())
+}
+
 /// 三层文件的加载结果；`effective()` 才按当前平台合并。
 #[derive(Debug, Clone)]
 pub struct BundleLayers {
@@ -192,15 +505,13 @@ impl BundleLayers {
     }
 
     /// 按新 Repository 布局加载：`bundles/platform/` 的默认 Platform Bundle +
-    /// `bundles/product/` 中按声明内容匹配当前 `(product, series)` 的第一个
-    /// `default = true` Product Bundle。
+    /// 由 Product Bundle Index 选中的 Product Bundle 条目。
     ///
     /// 只完整解析选中的 Bundle；未选中的文件只读取身份声明。Product Bundle
-    /// 的 `package` 必须引用 Package Index 中匹配的 Product Package `id`。
+    /// 的 `package_name` 必须引用 Package Index 中匹配的 Product Package `id`。
     pub fn load_package(
         resources_root: &Path,
-        product: &str,
-        series: &str,
+        entry: &ProductBundleEntry,
         packages: &crate::package::PackageIndex,
         metas: &[RecipeMeta],
         ctx: &PlatformContext,
@@ -225,56 +536,33 @@ impl BundleLayers {
         };
         validate_global_keys(&global, metas)?;
 
-        let mut selected_product: Option<(PathBuf, toml::Table, ProductBundleHeader)> = None;
-        for path in collect_toml_files(&bundles_root.join("product"))? {
-            let raw = read_toml_table(&path)?;
-            let header = product_bundle_header(&raw, &path)?;
-            if header.product == product && header.series == series && header.default {
-                if let Some((previous, _, _)) = &selected_product {
-                    bail!(
-                        "{}: {product}@{series} 同时存在多个默认 Product Bundle（已由 {} 声明）",
-                        path.display(),
-                        previous.display()
-                    );
-                }
-                selected_product = Some((path, raw, header));
-            }
-        }
-        let Some((path, mut raw, header)) = selected_product else {
+        let path = &entry.source_file;
+        let mut raw = read_toml_table(path)?;
+        let header = product_bundle_header(&raw, path)?;
+        if header.product != entry.product
+            || header.series != entry.series
+            || header.package_name != entry.package_name
+            || header.tag != entry.tag
+        {
             bail!(
-                "找不到 {product}@{series} 的默认 Product Bundle（bundles/product/ 下没有匹配且 default = true 的声明）"
-            );
-        };
-        let package = packages.product_by_id(&header.package).ok_or_else(|| {
-            anyhow!(
-                "{}: Product Bundle 的 package={:?} 在 Package Index 中找不到匹配的 product package",
-                path.display(),
-                header.package
-            )
-        })?;
-        if package.name != header.product {
-            bail!(
-                "{}: Product Bundle 的 product={} 与 package {:?} 的 name={} 不一致",
-                path.display(),
-                header.product,
-                header.package,
-                package.name
+                "{}: Product Bundle 的 Header 与索引条目不一致",
+                path.display()
             );
         }
-        if !package.series.iter().any(|item| item == &header.series) {
-            bail!(
-                "{}: Product Bundle 的 series={} 不在 package {:?} 的 series 里（{}）",
-                path.display(),
-                header.series,
-                header.package,
-                package.series.join(", ")
-            );
-        }
-        for key in ["series", "package", "name", "default"] {
+        let package = packages
+            .product_by_id(&entry.package_name)
+            .ok_or_else(|| {
+                anyhow!(
+                    "{}: Product Bundle 的 package_name={:?} 在 Package Index 中找不到匹配的 product package",
+                    path.display(),
+                    entry.package_name
+                )
+            })?;
+        for key in ["series", "package_name", "tag"] {
             raw.remove(key);
         }
-        let series_layer =
-            parse_layer(&path, raw, BundleLayer::Series, ctx, Some(product))?.into_product(&path);
+        let series_layer = parse_layer(path, raw, BundleLayer::Series, ctx, Some(&entry.product))?
+            .into_product(path);
         series_layer.validate_refs()?;
         validate_declared_keys(&series_layer, metas)?;
 
@@ -431,8 +719,8 @@ struct PlatformHeader {
 struct ProductBundleHeader {
     product: String,
     series: String,
-    package: String,
-    default: bool,
+    package_name: String,
+    tag: String,
 }
 
 fn string_field(table: &toml::Table, key: &str, path: &Path) -> Result<String> {
@@ -473,15 +761,72 @@ fn platform_header(table: &toml::Table, path: &Path) -> Result<PlatformHeader> {
 }
 
 fn product_bundle_header(table: &toml::Table, path: &Path) -> Result<ProductBundleHeader> {
+    for forbidden in ["name", "default", "package"] {
+        if table.contains_key(forbidden) {
+            bail!(
+                "{}: Product Bundle 不能声明旧字段 {forbidden}（固定 Header 为 product / series / package_name / tag）",
+                path.display()
+            );
+        }
+    }
+    let product = string_field(table, "product", path)?;
+    let series = string_field(table, "series", path)?;
+    let package_name = string_field(table, "package_name", path)?;
+    let tag = string_field(table, "tag", path)?;
+    validate_product_identifier(&product, "product", path)?;
+    validate_series_identifier(&series, "series", path)?;
+    validate_tag(&tag, path)?;
     Ok(ProductBundleHeader {
-        product: string_field(table, "product", path)?,
-        series: string_field(table, "series", path)?,
-        package: string_field(table, "package", path)?,
-        default: {
-            let _name = string_field(table, "name", path)?;
-            bool_field(table, "default", path)?
-        },
+        product,
+        series,
+        package_name,
+        tag,
     })
+}
+
+/// `product` / `series` 必须能安全用于目录名和安装目标路径。
+fn validate_name_identifier(value: &str, field: &str, path: &Path) -> Result<()> {
+    let valid = !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        && !value.starts_with('.')
+        && !value.ends_with('.');
+    if !valid {
+        bail!(
+            "{}: Product Bundle 的 {field}={value:?} 含非法字符（只允许 ASCII 字母、数字、点、下划线、连字符，且不能是 . 或 ..）",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn validate_product_identifier(value: &str, field: &str, path: &Path) -> Result<()> {
+    validate_name_identifier(value, field, path)
+}
+
+fn validate_series_identifier(value: &str, field: &str, path: &Path) -> Result<()> {
+    validate_name_identifier(value, field, path)
+}
+
+fn validate_tag(value: &str, path: &Path) -> Result<()> {
+    let bytes = value.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+        && bytes.first() != Some(&b'-')
+        && bytes.last() != Some(&b'-')
+        && !value.contains("--");
+    if !valid {
+        bail!(
+            "{}: Product Bundle 的 tag={value:?} 不合法（只允许小写 ASCII 字母、数字和单个连字符，不能为空或首尾/连续连字符）",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -613,7 +958,7 @@ fn parse_layer(
         }
         if key == "toolchain" {
             bail!(
-                "{} 的 [toolchain] 只写在 Platform Bundle bundles/platform/default.toml，\
+                "{} 的 [toolchain] 只写在 Platform Bundle bundles/platform/*.toml，\
                  不放在产品 / 系列层",
                 path.display()
             );
@@ -1682,40 +2027,73 @@ pub fn validate_product_defaults(
     Ok(())
 }
 
-/// 新 Repository 布局下，对该产品全部系列分别加载默认 Product Bundle 并校验。
+/// 新 Repository 布局下，对该产品全部带 default Tag 的 Bundle 分别校验。
+///
+/// 没有 default Bundle 的系列跳过；实际选中非 default Bundle 时由
+/// [`validate_bundle_entry`] 做等价校验。
+#[allow(clippy::too_many_arguments)]
 pub fn validate_package_defaults(
     resources_root: &Path,
     product: &str,
+    index: &ProductBundleIndex,
     packages: &crate::package::PackageIndex,
     declarations: &crate::recipe::DeclarationCache,
     metas: &[RecipeMeta],
     catalog: &Catalog,
     ctx: &PlatformContext,
 ) -> Result<()> {
-    for series in packages.product_series(product)? {
-        let layers =
-            BundleLayers::load_package(resources_root, product, &series, packages, metas, ctx)?;
-        let bundle = layers.effective(ctx)?;
-        bundle.check_product(product)?;
-        let product_package_id = layers.product_package_id.as_deref().ok_or_else(|| {
-            anyhow!("{product}@{series} 的 Product Bundle 没有关联 Product Package")
-        })?;
-        check_series_defaults(
-            &bundle,
-            product,
-            &series,
+    for entry in index.filter(product, None) {
+        if entry.tag != "default" {
+            continue;
+        }
+        validate_bundle_entry(
+            resources_root,
+            entry,
+            packages,
+            declarations,
             metas,
             catalog,
             ctx,
-            Some(PackageCheck {
-                resources_root,
-                packages,
-                declarations,
-                product_package_id,
-            }),
         )?;
     }
     Ok(())
+}
+
+/// 对一个被选中的 Product Bundle 条目执行与默认系列校验等价的完整校验。
+#[allow(clippy::too_many_arguments)]
+pub fn validate_bundle_entry(
+    resources_root: &Path,
+    entry: &ProductBundleEntry,
+    packages: &crate::package::PackageIndex,
+    declarations: &crate::recipe::DeclarationCache,
+    metas: &[RecipeMeta],
+    catalog: &Catalog,
+    ctx: &PlatformContext,
+) -> Result<()> {
+    let layers = BundleLayers::load_package(resources_root, entry, packages, metas, ctx)?;
+    let bundle = layers.effective(ctx)?;
+    bundle.check_product(&entry.product)?;
+    let product_package_id = layers.product_package_id.as_deref().ok_or_else(|| {
+        anyhow!(
+            "{}@{} 的 Product Bundle 没有关联 Product Package",
+            entry.target_name,
+            entry.series
+        )
+    })?;
+    check_series_defaults(
+        &bundle,
+        &entry.product,
+        &entry.series,
+        metas,
+        catalog,
+        ctx,
+        Some(PackageCheck {
+            resources_root,
+            packages,
+            declarations,
+            product_package_id,
+        }),
+    )
 }
 
 struct PackageCheck<'a> {
@@ -2190,7 +2568,9 @@ mod tests {
     fn load_package_bundle(product: &str, series: &str) -> Bundle {
         let (resources, packages, _, metas) = package_parts();
         let ctx = PlatformContext::default();
-        BundleLayers::load_package(&resources.root, product, series, &packages, &metas, &ctx)
+        let index = ProductBundleIndex::load(&resources.root, &packages).unwrap();
+        let entry = index.resolve(product, series).unwrap();
+        BundleLayers::load_package(&resources.root, entry, &packages, &metas, &ctx)
             .unwrap()
             .effective(&ctx)
             .unwrap()
@@ -2273,6 +2653,26 @@ mod tests {
                 toml::Value::Array(vec![toml::Value::String("cli".to_owned())])
             )])))
         );
+    }
+
+    #[test]
+    fn php_variant_sapi_entry_override_is_read() {
+        let (resources, packages, _, metas) = package_parts();
+        let ctx = PlatformContext::default();
+        let index = ProductBundleIndex::load(&resources.root, &packages).unwrap();
+        let entry = index.resolve("php-zts-embed", "8.6").unwrap();
+        let bundle = BundleLayers::load_package(&resources.root, entry, &packages, &metas, &ctx)
+            .unwrap()
+            .effective(&ctx)
+            .unwrap();
+        let sapi = bundle.domain.get("sapi").unwrap().as_table().unwrap();
+        assert_eq!(
+            sapi.get("entry").and_then(toml::Value::as_str),
+            Some("myphp-zts-{series}")
+        );
+        let default = load_package_bundle("php", "8.6");
+        let sapi = default.domain.get("sapi").unwrap().as_table().unwrap();
+        assert!(!sapi.contains_key("entry"));
     }
 
     #[test]
@@ -3010,6 +3410,209 @@ gd = { ref = "component_presets.gd" }
         assert_eq!(bundle.linker_fallback, ["bfd"]);
         assert!(bundle.sources.contains_key("toolchain.linker"));
         assert!(bundle.sources.contains_key("toolchain.linker_fallback"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn index_fixture(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("phprt-index-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("packages/product/php-8.5")).unwrap();
+        std::fs::write(
+            root.join("packages/product/php-8.5/package.toml"),
+            r#"schema = 1
+kind = "product"
+name = "php"
+id = "php-8.5"
+series = ["8.5"]
+version = "8.5.0"
+recipe = "php.star"
+"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("packages/product/php-8.5/php.star"), "").unwrap();
+        std::fs::create_dir_all(root.join("bundles/product/php")).unwrap();
+        std::fs::write(
+            root.join("bundles/product/php/php@8.5.toml"),
+            "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
+        )
+        .unwrap();
+        root
+    }
+
+    fn index_of(root: &Path) -> Result<ProductBundleIndex> {
+        let resources = crate::package::Resources::discover(root)?;
+        let (packages, _) = resources.load()?;
+        ProductBundleIndex::load(&resources.root, &packages)
+    }
+
+    #[test]
+    fn product_bundle_index_collects_all_tags_and_resolves() {
+        let (resources, packages, _, _) = package_parts();
+        let index = ProductBundleIndex::load(&resources.root, &packages).unwrap();
+        let php86 = index.filter("php", Some("8.6"));
+        assert_eq!(php86.len(), 2);
+        let tags: BTreeSet<&str> = php86.iter().map(|entry| entry.tag.as_str()).collect();
+        assert_eq!(tags, BTreeSet::from(["default", "zts-embed"]));
+        assert!(php86.iter().all(|entry| entry.package_name == "php-8.6"));
+        let target = index.resolve("php-zts-embed", "8.6").unwrap();
+        assert_eq!(target.tag, "zts-embed");
+        assert_eq!(target.target_name, generate_target("php", "zts-embed"));
+        assert_eq!(generate_target("php", "default"), "php");
+        assert_eq!(generate_target("demo", "minimal"), "demo-minimal");
+        assert_eq!(
+            index.entries_by_target("php").len(),
+            index
+                .filter("php", None)
+                .iter()
+                .filter(|entry| entry.tag == "default")
+                .count()
+        );
+        assert!(index.resolve("php-zts-embed", "8.5").is_err());
+        assert!(index.resolve("php-8.6", "8.6").is_err());
+
+        let root = index_fixture("happy");
+        let index = index_of(&root).unwrap();
+        assert_eq!(index.entries.len(), 1);
+        assert_eq!(index.entries[0].target_name, "php");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn product_bundle_header_rejects_legacy_fields_and_bad_identifiers() {
+        let root = index_fixture("header");
+        let bundle = root.join("bundles/product/php/php@8.5.toml");
+        for (body, needle) in [
+            (
+                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\ndefault = true\n",
+                "旧字段 default",
+            ),
+            (
+                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\nname = \"x\"\n",
+                "旧字段 name",
+            ),
+            (
+                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\npackage = \"php-8.5\"\n",
+                "旧字段 package",
+            ),
+            (
+                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\n",
+                "缺少 tag",
+            ),
+            (
+                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"Bad\"\n",
+                "tag",
+            ),
+            (
+                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"a--b\"\n",
+                "tag",
+            ),
+            (
+                "product = \"php/bad\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
+                "product",
+            ),
+        ] {
+            std::fs::write(&bundle, body).unwrap();
+            let err = index_of(&root).unwrap_err().to_string();
+            assert!(err.contains(needle), "{needle}: {err}");
+        }
+        // 固定 Header 之外的内容键不影响索引。
+        std::fs::write(
+            &bundle,
+            "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\nfeatures = [\"x\"]\n[deps]\nzlib = \"1.3\"\n",
+        )
+        .unwrap();
+        assert_eq!(index_of(&root).unwrap().entries.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn product_bundle_index_rejects_directory_package_and_uniqueness_errors() {
+        let root = index_fixture("errors");
+        let bundle = root.join("bundles/product/php/php@8.5.toml");
+
+        // 目录和 product 不一致。
+        std::fs::create_dir_all(root.join("bundles/product/other")).unwrap();
+        std::fs::rename(&bundle, root.join("bundles/product/other/php@8.5.toml")).unwrap();
+        let err = index_of(&root).unwrap_err().to_string();
+        assert!(err.contains("所在目录"), "{err}");
+        std::fs::rename(root.join("bundles/product/other/php@8.5.toml"), &bundle).unwrap();
+
+        // Package 不存在 / 类型错误 / 名称或系列不匹配。
+        for (package, needle) in [
+            ("missing", "找不到匹配的 product package"),
+            ("libdemo", "必须是 product"),
+            ("other", "不一致"),
+        ] {
+            if package == "libdemo" {
+                std::fs::create_dir_all(root.join("packages/dep/libdemo")).unwrap();
+                std::fs::write(
+                    root.join("packages/dep/libdemo/package.toml"),
+                    "schema = 1\nkind = \"dep\"\nname = \"libdemo\"\nid = \"libdemo\"\nrecipe = \"libdemo.star\"\n",
+                )
+                .unwrap();
+                std::fs::write(root.join("packages/dep/libdemo/libdemo.star"), "").unwrap();
+            } else if package == "other" {
+                std::fs::create_dir_all(root.join("packages/product/other")).unwrap();
+                std::fs::write(
+                    root.join("packages/product/other/package.toml"),
+                    "schema = 1\nkind = \"product\"\nname = \"other\"\nid = \"other\"\nseries = [\"8.5\"]\nversion = \"8.5.0\"\nrecipe = \"other.star\"\n",
+                )
+                .unwrap();
+                std::fs::write(root.join("packages/product/other/other.star"), "").unwrap();
+            }
+            std::fs::write(
+                &bundle,
+                format!("product = \"php\"\nseries = \"8.5\"\npackage_name = \"{package}\"\ntag = \"default\"\n"),
+            )
+            .unwrap();
+            let err = index_of(&root).unwrap_err().to_string();
+            assert!(err.contains(needle), "{needle}: {err}");
+        }
+        std::fs::write(
+            &bundle,
+            "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
+        )
+        .unwrap();
+
+        // tag 重复。
+        std::fs::write(
+            root.join("bundles/product/php/duplicate.toml"),
+            "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
+        )
+        .unwrap();
+        let err = index_of(&root).unwrap_err().to_string();
+        assert!(err.contains("重复"), "{err}");
+        std::fs::remove_file(root.join("bundles/product/php/duplicate.toml")).unwrap();
+
+        // 不同逻辑产品生成同一个安装目标。
+        std::fs::create_dir_all(root.join("packages/product/demo-minimal")).unwrap();
+        std::fs::write(
+            root.join("packages/product/demo-minimal/package.toml"),
+            "schema = 1\nkind = \"product\"\nname = \"demo-minimal\"\nid = \"demo-minimal\"\nseries = [\"8.5\"]\nversion = \"8.5.0\"\nrecipe = \"demo.star\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("packages/product/demo-minimal/demo.star"), "").unwrap();
+        std::fs::create_dir_all(root.join("bundles/product/demo-minimal")).unwrap();
+        std::fs::write(
+            root.join("bundles/product/demo-minimal/demo-minimal@8.5.toml"),
+            "product = \"demo-minimal\"\nseries = \"8.5\"\npackage_name = \"demo-minimal\"\ntag = \"default\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("packages/product/demo")).unwrap();
+        std::fs::write(
+            root.join("packages/product/demo/package.toml"),
+            "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = [\"8.5\"]\nversion = \"8.5.0\"\nrecipe = \"demo.star\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("packages/product/demo/demo.star"), "").unwrap();
+        std::fs::create_dir_all(root.join("bundles/product/demo")).unwrap();
+        std::fs::write(
+            root.join("bundles/product/demo/demo-minimal@8.5.toml"),
+            "product = \"demo\"\nseries = \"8.5\"\npackage_name = \"demo\"\ntag = \"minimal\"\n",
+        )
+        .unwrap();
+        let err = index_of(&root).unwrap_err().to_string();
+        assert!(err.contains("冲突"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

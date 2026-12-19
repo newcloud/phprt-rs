@@ -344,38 +344,41 @@ TARGET = product(
 
 多个选中条目同时声明 `entry` 时构建报错。完整规则见 [DOMAIN.md](DOMAIN.md)。
 
-### 4.5 产品默认 Bundle 与系列覆盖
+### 4.5 Platform Bundle、Product Bundle 与安装目标
 
-产品的默认值来自 Platform Bundle `bundles/platform/default.toml` 和 Product Bundle
-`bundles/product/<产品>/<系列>.toml`。优先级 Product > Platform；当前只加载 `default = true`
-的 Bundle。
+默认值来自两层配置，优先级 **Product > Platform**：
 
-- 产品默认文件可选；缺失时按空层处理，当前系列仍走正常的 EffectiveBundle 校验。
-- 产品默认文件存在时，loader 从 `RecipeMeta` 自动发现该产品全部系列，逐系列合并并
-  校验最终配置；不要在产品默认文件里写 `series = [...]`。
+- **Platform Bundle**：`bundles/platform/*.toml`（当前 `fedora43.toml` 默认、`debian13.toml`
+  非默认）。继续使用 `name` / `default` 字段，只按 `default = true` 选择；不引入 Tag
+  机制，也不参与安装目标身份。当前没有按名称选择 Platform Bundle 的参数。
+- **Product Bundle**：`bundles/product/<产品>/<产品>@<系列>.toml`（`tag = "default"`）
+  或 `<产品>-<tag>@<系列>.toml`（非默认 Tag）。固定 Header 是
+  `product` / `series` / `package_name` / `tag`；禁止旧字段 `name` / `default` /
+  `package`。`tag` 只允许小写 ASCII 字母、数字和单个连字符，不能为空或首尾/连续连字符。
+- 同一逻辑 Product、Series 下可以没有 default Tag，也可以有多个非默认 Tag；不存在
+  “没有 default 就自动选别的 Bundle”的规则。`default` 只是目标生成时的保留 Tag。
+- `ProductBundleIndex` 扫描全部 Product Bundle 的 Header，校验目录、`package_name`
+  对应的 Product Package（存在、类型为 product、产品或系列匹配）和唯一性；不解析
+  Bundle 内容，只有在用户选中后由 `BundleLayers` 完整加载。文件名规范由仓库脚本
+  `python3 scripts/check-bundles.py` 检查；运行时 Index 不从文件名推断身份。
 - 产品层可以写顶层组件线、`features`、`[deps]`、`[dep_sources]`、`[dep_features]`、
-  `[component_presets]`、`[default_components]` 和 domain 段。
-- 系列层覆盖产品层的标量（组件线、`mode`、`thread_safety.default` 等）；
-  `features`、`dep_features`、`default_components` 的 Feature 集合按名字合并，
-  后写的层覆盖前写的层；`dep_features` 可以用 `-名字` 减掉低层默认。
-- `default_components` 使用 `ref` 时，跨层必须指向同一个 `component_presets.<同名组件>`；
-  系列层可以覆盖 `mode`，但不能再写 inline `features` / `deps`。
-- `[target...]` 平台表只能覆盖 `deps` / `dep_features` / `default_components` 和
-  domain 明确开放的白名单字段（当前 `sapi.default`、`thread_safety.default`、
-  `modules.default`）；同层多个命中的标量冲突报错，跨层严格按优先级覆盖。
-- 产品层新增的默认组件必须在所有继承系列都有效；只对部分系列成立的默认值写进系列文件。
+  `[component_presets]`、`[default_components]` 和 domain 段；`[target...]` 平台表只能
+  覆盖 `deps` / `dep_features` / `default_components` 和 domain 白名单字段
+  （`sapi.default`、`thread_safety.default`、`modules.default`）；同层多个命中的标量
+  冲突报错，跨层严格按优先级覆盖。`default_components` 使用 `ref` 时跨层必须指向同一个
+  `component_presets.<同名组件>`。
 
 所有产品都使用 Package / Bundle 布局：平台共享配置在
-`bundles/platform/default.toml`，每个系列在 `bundles/product/nginx/nginx-<系列>.toml`
-声明自己的 Product Bundle（1.29 / 1.30 / 1.31 各一份）：
+`bundles/platform/fedora43.toml`（默认）和 `debian13.toml`（非默认），每个系列在
+`bundles/product/nginx/nginx@<系列>.toml` 声明自己的默认 Product Bundle（1.29 / 1.30 /
+1.31 各一份）：
 
 ```toml
-# bundles/product/nginx/nginx-1.29.toml
+# bundles/product/nginx/nginx@1.29.toml
 product = "nginx"
 series = "1.29"
-package = "nginx"
-name = "default"
-default = true
+package_name = "nginx"
+tag = "default"
 
 lua-nginx-module = "0.10"
 features = ["xcrypt"]
@@ -394,7 +397,40 @@ brotli = "1.2"
 libxcrypt = "static"
 ```
 
-zlib 的默认线由 `bundles/platform/default.toml` 提供，Product Bundle 不再重复。
+zlib 的默认线由 Platform Bundle 提供，Product Bundle 不再重复。非默认形态示例：
+`bundles/product/php/php-zts-embed@8.6.toml`（`tag = "zts-embed"`、
+`package_name = "php-8.6"`），安装目标是 `php-zts-embed@8.6`。
+
+#### 安装目标与路径身份
+
+统一目标生成函数 `generate_target(product, tag)` 返回不带 `@series` 的安装目标名：
+`tag == "default"` 时为 `product`，否则为 `{product}-{tag}`；完整目标是
+`target_name@series`，例如 `php@8.6`、`php-zts-embed@8.6`、`nginx@1.29`。用户也可以写
+显式补丁版本（如 `php-zts-embed@8.6.1`）：先按 `target_name` 跨 series 枚举候选
+Bundle，再用候选 `package_name` 对应 Product Package 的 series / catalog 判断补丁
+归属，必须唯一命中；不允许按逻辑 Product 猜测 Package。
+
+用户目标 `requested_target` 与逻辑 Product 分离：
+
+- Recipe / Component / Package 归属使用逻辑 Product（如 `php`）。
+- Product Bundle 解析使用 `requested_target + series`；Product Package 选择使用
+  `package_name`。
+- State、Product 运行时文件锁使用 `requested_target + series`；安装树、marker、备份
+  使用 `requested_target + patch_version`；构建根、日志、构建锁使用
+  `requested_target + series`；依赖 opt 继续按包共享。
+
+默认目标的路径与改造前一致，例如 `php@8.5` 对应 `.phprt/php-8.5/state.json`、
+`.phprt/php-8.5.13/`、`.phprt/build/build-php@8.5/`；变体目标
+`php-zts-embed@8.6` 使用 `.phprt/php-zts-embed-8.6/state.json`、
+`.phprt/php-zts-embed-8.6.1/`、`.phprt/build/build-php-zts-embed@8.6/`，互不覆盖。
+
+State 保存 `product`（逻辑产品）、`series`、`target`、`tag`、`package_name` 和实际
+`installed_version`；marker 同时记录目标与 Bundle 身份。恢复或校验时要求
+`target == generate_target(product, tag)`，且当前 `ProductBundleIndex` 中仍存在同一
+身份（同 tag 指向不同 `package_name` 或 Bundle 被删除时明确报错，不静默切换）。旧
+State 缺少 `target` / `tag` / `package_name` 时按默认目标兼容读取，并从当前默认 Bundle
+恢复校验。全局模式下同一个 `--prefix` 只能对应一个 `requested_target@series` 实例，
+用其他目标安装到已有 prefix 会报错。
 
 ## 5. 安装后动作
 
@@ -473,11 +509,16 @@ Rust 读取产品包目录（`packages/product/<产品>/`）里 `<entry_template
 
 | 标记 | 展开为 |
 | --- | --- |
-| `@@TREE@@` | `<产品>-<产品版本>`，相对 `.phprt/` |
-| `@@TARGET@@` | `<产品>@<系列>`，用在错误提示里 |
+| `@@TREE@@` | `<安装目标>-<产品版本>`，相对 `.phprt/` |
+| `@@TARGET@@` | `<安装目标>@<系列>`，用在错误提示里 |
 
 然后把文件写到项目根并加可执行位。入口模板路径必须是同一目录下的普通文件名，
 不能包含 `/` 或 `..`。
+
+PHP 的 Product Bundle 可在 `[sapi]` 里写 `entry = "myphp-zts-{series}"`，覆盖选中
+sapi 条目的入口名模板（`entry_template` 仍取选中条目）；例如 `php-zts-embed@8.6`
+生成 `myphp-zts-8.6`，不覆盖默认 `php@8.6` 的 `myphp-8.6`。只有选中条目本身声明了
+`entry` 时覆盖才生效。
 
 PHP 只有一个 PHP 系列时，额外写一个去掉 `-<系列>` 的别名入口；nginx 不生成入口。
 

@@ -139,6 +139,7 @@ pub struct Package {
 pub struct PackageIndex {
     pub packages: Vec<Package>,
     by_id: BTreeMap<String, usize>,
+    #[allow(dead_code)]
     by_name: BTreeMap<String, Vec<usize>>,
 }
 
@@ -150,6 +151,7 @@ impl PackageIndex {
             .filter(|package| package.kind == Kind::Product)
     }
 
+    #[allow(dead_code)]
     pub fn product(&self, name: &str) -> Option<&Package> {
         self.by_name.get(name).and_then(|items| {
             items
@@ -159,10 +161,12 @@ impl PackageIndex {
         })
     }
 
+    #[allow(dead_code)]
     pub fn has_product(&self, name: &str) -> bool {
         self.product(name).is_some()
     }
 
+    #[allow(dead_code)]
     pub fn product_series(&self, name: &str) -> Result<Vec<String>> {
         let mut out = BTreeSet::new();
         for package in self

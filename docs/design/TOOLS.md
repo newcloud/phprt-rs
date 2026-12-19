@@ -30,7 +30,7 @@
 | autoconf 已经能源码构建 | 它走的是 dep 管线：`source.toml` + `packages/tools/autoconf/autoconf.star` + 组件的 `tools = [tool("autoconf")]` + `PHP_AUTOCONF = "{tool:autoconf}/bin/autoconf"` |
 | `host_tools` 只检查 | `src/tools.rs` 只探测 PATH 和版本；实际版本不进签名 |
 | `profile.tools` 完全不进签名 | `signature()` 只遍历节点的 `host_tools`，产品 profile 的 gcc / patchelf / m4 等不参与任何节点签名 |
-| 工具的安装前缀在产品树里 | autoconf 装到 `.phprt/<产品>-<版本>/deps/autoconf-2.72`，产品重建会换掉整棵树 |
+| 工具的安装前缀在产品树里 | autoconf 装到 `.phprt/<安装目标>-<版本>/deps/autoconf-2.72`，产品重建会换掉整棵树 |
 
 由此产生四个问题：
 
@@ -147,7 +147,7 @@ TARGET = tool_target(
 - `rm -rf .phprt/build`、换 `--build-dir`、切全局/本地会丢失工具，下次重编；这是
   “可重建缓存”的明确语义，文档必须写清楚。
 - 工具源码在 `<build-dir>/tools/src/<name>/<stem>`，和安装前缀一起放在 `tools` 下，
-  跨产品共享；产品源码在 `<build-dir>/build-<产品>@<系列>/` 下，两边不混用。
+  跨产品共享；产品源码在 `<build-dir>/build-<安装目标>@<系列>/` 下，两边不混用。
 
 约束：
 
@@ -631,7 +631,7 @@ toolchain = TOOLCHAIN,
 
 1. `Kind::Tool`、`packages/tools/` Package 加载、`tool_target(...)`。
 2. `layout::tools_dir(root)` = `<build-dir>/tools`；工具源码在
-   `<build-dir>/tools/src/<name>/<stem>`（跨产品共享，产品源码在 `build-<产品>@<系列>/` 下）。
+   `<build-dir>/tools/src/<name>/<stem>`（跨产品共享，产品源码在 `build-<安装目标>@<系列>/` 下）。
 3. 统一 `tools` 字段，删除 `host_tools`；`Target.tools: Vec<ToolSpec>`。
 4. Tool resolver：节点级 host → store → catalog；工具拓扑排序；错误文案。
 5. 构建：工具步骤、PATH、`{tool:}`、签名、日志、marker。

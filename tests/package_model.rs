@@ -241,12 +241,11 @@ artifacts = [
     // 1.0 默认 Bundle 选 demo-1-0；2.0 选 demo-2-0。
     write(
         &root,
-        "bundles/product/demo/demo-1.0.toml",
+        "bundles/product/demo/demo@1.0.toml",
         r#"product = "demo"
 series = "1.0"
-package = "demo-1-0"
-name = "default"
-default = true
+package_name = "demo-1-0"
+tag = "default"
 
 [deps]
 libdemo = "1.0"
@@ -257,12 +256,11 @@ builtin = {}
     );
     write(
         &root,
-        "bundles/product/demo/demo-2.0.toml",
+        "bundles/product/demo/demo@2.0.toml",
         r#"product = "demo"
 series = "2.0"
-package = "demo-2-0"
-name = "default"
-default = true
+package_name = "demo-2-0"
+tag = "default"
 
 [deps]
 libdemo = "1.0"
@@ -319,16 +317,15 @@ fn multiple_product_packages_select_by_series_and_bundle_package() {
     assert!(plan2.contains("--two"), "{plan2}");
     assert!(!plan2.contains("--enable-one"), "{plan2}");
 
-    // Bundle 的 package 指向同系列另一个 Product Package 时，应选中该包的
+    // Bundle 的 package_name 指向同系列另一个 Product Package 时，应选中该包的
     // Recipe 与内置组件定义，而不是按同名系列取第一个包。
     write(
         &root,
-        "bundles/product/demo/demo-1.0.toml",
+        "bundles/product/demo/demo@1.0.toml",
         r#"product = "demo"
 series = "1.0"
-package = "demo-1-0-alt"
-name = "default"
-default = true
+package_name = "demo-1-0-alt"
+tag = "default"
 
 [deps]
 libdemo = "1.0"
@@ -387,21 +384,23 @@ libdemo = ["2.0"]
 }
 
 #[test]
-fn multiple_default_product_bundles_for_same_series_are_rejected() {
+fn duplicate_default_tag_for_same_series_is_rejected() {
     let root = fixture();
     write(
         &root,
-        "bundles/product/demo/alt-default.toml",
+        "bundles/product/demo/demo-alt@1.0.toml",
         r#"product = "demo"
 series = "1.0"
-package = "demo-1-0-alt"
-name = "alt"
-default = true
+package_name = "demo-1-0-alt"
+tag = "default"
 "#,
     );
     let out = run(&root, &["plan", "demo@1.0"]);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("多个默认 Product Bundle"), "{stderr}");
+    assert!(
+        stderr.contains("重复") || stderr.contains("冲突"),
+        "{stderr}"
+    );
     let _ = fs::remove_dir_all(&root);
 }

@@ -41,7 +41,7 @@ OCI 构建环境把工具装进一个由 phprt 自己管理的 rootless 容器�
 - 镜像由 phprt 从 Registry 拉取，不依赖 podman / docker。
 - 容器由 phprt 内部管理，不需要用户安装容器运行时。
 - 镜像缓存在用户级目录，同一台机器的多个项目共享。
-- 每个项目、每个产品系列有自己的可写实例，工具装一次后一直留在实例里。
+- 每个项目、每个安装目标系列有自己的可写实例，工具装一次后一直留在实例里。
 - 容器内执行的仍然是同一个 `phprt` 二进制，构建逻辑、recipe、catalog、下载、
   state 全部复用。
 
@@ -82,7 +82,7 @@ phprt install nginx@1.29 --instance fedora43mybuild_os
 
 `--image` + `--instance-name` 写在本次命令上，选择会写进该系列的 `state.json`，
 之后不需要再带。实例是用户级全局对象，名字全局唯一；不给 `--instance-name`
-时默认名是 `<产品>-<系列>-<项目hash8>`。换基础镜像必须新建实例。
+时默认名是 `<安装目标>-<系列>-<项目hash8>`。换基础镜像必须新建实例。
 `phprt buildimages list` 同时列出镜像和实例。
 
 ## 4. 命令
@@ -122,18 +122,19 @@ phprt buildimages add <镜像引用> [--name <别名>] [--offline]
 ### 4.3 buildimages use
 
 ```text
-phprt buildimages use <产品>@<系列> --instance <名字>
-phprt buildimages use <产品>@<系列> --image <digest|digest前缀|别名|引用> [--instance-name <名字>]
-phprt buildimages use <产品>@<系列> --host
+phprt buildimages use <安装目标>@<系列> --instance <名字>
+phprt buildimages use <安装目标>@<系列> --image <digest|digest前缀|别名|引用> [--instance-name <名字>]
+phprt buildimages use <安装目标>@<系列> --host
 ```
 
 - `--instance` 选择已有的全局实例；`--image` 选择镜像，`--instance-name` 给
   新实例起名。`--image` / `--instance` / `--host` 三选一，`--instance-name` 只能
   和 `--image` 一起用。`--image` 显式给出且本地没有时自动拉取。
-- 把选择写进 `.phprt/<产品>-<系列>/state.json` 的 `build` 段。
-- 只写选择，不创建容器；下一次 `install` / `plan` 才建实例。
-- 该系列还没有方案时，会按 bundle 的默认组件初始化一份方案；效果和第一次
-  `install` 的默认方案一致。
+- 把选择写进 `.phprt/<安装目标>-<系列>/state.json` 的 `build` 段；`<安装目标>` 支持
+  Product Bundle 生成的非默认目标（如 `php-zts-embed@8.6`），State 路径按目标隔离。
+- 只写选择和目标的 `product` / `series` / `target` / `tag` / `package_name` 身份，
+  不创建容器、不提前 seed 默认组件，也不把 state 标记为 active；下一次 `install` /
+  `plan` 才建实例，并在 `run_body` 初始化默认方案。
 - `--host` 删除 `build` 段，回到宿主构建。
 - 已经安装过的系列切换环境时，必须加 `--force`；否则报错，避免悄悄重编。
 - 只支持本地模式，不能和 `--global --prefix` 一起用。
@@ -245,7 +246,7 @@ state 的通用字段见 [USER.md](USER.md)。
 宿主 phprt
   1. 读 state，拿到实例名和 image digest
   2. 实例 rootfs 在：直接复用，不要求镜像缓存；rootfs 缺失才解析/拉取镜像
-  3. 实例 id 是 phprt-<名字>；没有名字时用 <产品>-<系列>-<项目hash8>
+  3. 实例 id 是 phprt-<名字>；没有名字时用 <安装目标>-<系列>-<项目hash8>
   4. 实例没建过：从镜像复制 rootfs；建过：复用
   5. 项目切了：保留 rootfs，只重启运行时容器并换挂载
   6. 拿实例锁；同一实例同时只允许一个 phprt，第二个等待
@@ -506,12 +507,12 @@ nginx 1.29 的默认做法是开 `xcrypt` feature：phprt 自己编译 libxcrypt
 （`packages/dep/libxcrypt/libxcrypt.star` 同时声明 shared / static），bundle 的
 `[dep_variants] libxcrypt = "static"` 选择 static 变体，nginx 的 `-lcrypt` 命中
 `libcrypt.a`，产物里没有 `DT_NEEDED libcrypt.so.1`。默认开启的 feature 写在
-`bundles/product/nginx/nginx-1.29.toml` 的 `features = ["xcrypt"]`，static 默认值写在
+`bundles/product/nginx/nginx@1.29.toml` 的 `features = ["xcrypt"]`，static 默认值写在
 同文件的 `[dep_variants]`（1.30 / 1.31 同名文件各自声明）；删掉 feature 就回到上面的系统 libcrypt 行为，也可以用
 `--dep 'libxcrypt=variant:shared'` 测试 shared 变体。
 
 PHP 7.4 / 8.0 / 8.1 也默认打开同名 `xcrypt` feature，并在
-`bundles/product/php/php-<系列>.toml` 的 `[dep_variants]` 里指定 libxcrypt 为 static。PHP 的 configure 和 Makefile 使用 `LDFLAGS`，
+`bundles/product/php/php@<系列>.toml` 的 `[dep_variants]` 里指定 libxcrypt 为 static。PHP 的 configure 和 Makefile 使用 `LDFLAGS`，
 依赖的 `-L` 由构建环境自动注入，不需要 nginx 那种单值 `--with-ld-opt`。PHP 8.2
 起默认使用自带的 crypt 实现，不链接系统 libcrypt，因此不启用这个 feature。
 

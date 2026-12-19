@@ -477,6 +477,7 @@ mod tests {
             selected_features: Vec::new(),
             feature_verify: Vec::new(),
             selected_thread_safety: String::new(),
+            entry_override: String::new(),
             extra_configure: Vec::new(),
             inputs: Default::default(),
             product: String::new(),
@@ -664,6 +665,11 @@ mod tests {
         let swoole = component("swoole", "external", &["shared"]);
         let installed = InstalledTree {
             version: "8.5.12".into(),
+            target: String::new(),
+            product: String::new(),
+            series: String::new(),
+            tag: String::new(),
+            package_name: String::new(),
             scheme: "s".into(),
             resolution: String::new(),
             inputs: String::new(),
@@ -696,6 +702,11 @@ mod tests {
         let swoole = component("swoole", "external", &["shared"]);
         let installed = InstalledTree {
             version: "8.5.12".into(),
+            target: String::new(),
+            product: String::new(),
+            series: String::new(),
+            tag: String::new(),
+            package_name: String::new(),
             scheme: "s".into(),
             resolution: String::new(),
             inputs: String::new(),
