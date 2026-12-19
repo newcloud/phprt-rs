@@ -24,7 +24,7 @@
 | 装 GreatSQL、初始化数据目录、启动服务 | [manual/GREATSQL.md](manual/GREATSQL.md) |
 | 用 OCI 镜像编译 | [manual/OCI.md](manual/OCI.md) |
 | 看 recipes / bundle / catalog 的设计关系 | [design/README.md#recipes](design/README.md#recipes) |
-| 看 Nginx Package 迁移边界与旧路径关系 | [design/PACKAGE-MIGRATION.md](design/PACKAGE-MIGRATION.md) |
+| 看 Package 分包迁移边界与旧路径关系 | [design/PACKAGE-MIGRATION.md](design/PACKAGE-MIGRATION.md) |
 | 复制一个改 recipes 的完整流程 | [agents/EXAMPLES.md](agents/EXAMPLES.md) |
 
 ## 未实现方案

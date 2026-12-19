@@ -38,6 +38,11 @@ pub fn lines(doc: &DocumentMut, component: &str) -> Option<Vec<String>> {
 /// 这条线当前的最大补丁；线不存在或数组为空时返回 None。
 pub fn max_version(doc: &DocumentMut, component: &str, line: &str) -> Option<String> {
     let array = line_array(doc, component, line)?;
+    array_max_version(array)
+}
+
+/// 补丁数组里的最大版本（catalog 与 source.toml 共用）。
+pub(crate) fn array_max_version(array: &toml_edit::Array) -> Option<String> {
     array
         .iter()
         .filter_map(|value| {
@@ -61,30 +66,39 @@ pub fn missing_sha256(doc: &DocumentMut) -> Vec<(String, String, String, String)
             let Some(array) = item.as_array() else {
                 continue;
             };
-            for value in array.iter() {
-                let Some(entry) = value.as_inline_table() else {
-                    continue;
-                };
-                let missing = entry
-                    .get("sha256")
-                    .and_then(|v| v.as_str())
-                    .is_none_or(|sha| sha.is_empty());
-                if !missing {
-                    continue;
-                }
-                let version = entry
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_owned();
-                let url = entry
-                    .get("url")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_owned();
+            for (version, url) in array_missing_sha256(array) {
                 out.push((component.to_owned(), line.to_owned(), version, url));
             }
         }
+    }
+    out
+}
+
+/// 补丁数组里缺 sha256 的条目：(版本, url)。
+pub(crate) fn array_missing_sha256(array: &toml_edit::Array) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for value in array.iter() {
+        let Some(entry) = value.as_inline_table() else {
+            continue;
+        };
+        let missing = entry
+            .get("sha256")
+            .and_then(|v| v.as_str())
+            .is_none_or(|sha| sha.is_empty());
+        if !missing {
+            continue;
+        }
+        let version = entry
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let url = entry
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        out.push((version, url));
     }
     out
 }
@@ -98,6 +112,11 @@ pub fn append_patch(
     patch: &Patch,
 ) -> Result<bool> {
     let array = line_array_mut(doc, component, line)?;
+    Ok(append_patch_to_array(array, patch))
+}
+
+/// 往一个补丁数组追加条目（catalog 与 source.toml 共用）；版本已存在时不写。
+pub(crate) fn append_patch_to_array(array: &mut toml_edit::Array, patch: &Patch) -> bool {
     for value in array.iter() {
         if value
             .as_inline_table()
@@ -105,7 +124,7 @@ pub fn append_patch(
             .and_then(|v| v.as_str())
             == Some(patch.version.as_str())
         {
-            return Ok(false);
+            return false;
         }
     }
     let mut table = toml_edit::InlineTable::new();
@@ -113,12 +132,21 @@ pub fn append_patch(
     table.insert("url", Value::from(patch.url.as_str()));
     table.insert("sha256", Value::from(patch.sha256.as_str()));
     let multiline = array.to_string().contains('\n');
+    // 多行数组沿用已有元素的换行和缩进（catalog 是 4 格，source.toml 是 2 格）。
+    let element_prefix = array
+        .iter()
+        .last()
+        .and_then(|value| value.decor().prefix())
+        .and_then(|prefix| prefix.as_str())
+        .filter(|prefix| prefix.contains('\n'))
+        .map(str::to_owned)
+        .unwrap_or_else(|| "\n    ".to_owned());
     array.push(Value::InlineTable(table));
     let last = array.len() - 1;
     if multiline {
         // 前缀装饰要在 push 之后才生效：多行数组的新元素独占一行。
         if let Some(value) = array.get_mut(last) {
-            value.decor_mut().set_prefix("\n    ");
+            value.decor_mut().set_prefix(element_prefix);
         }
     } else if last > 0 {
         // 单行数组：原末元素尾部的空格会被逗号挤到前面，把它挪走，
@@ -131,7 +159,7 @@ pub fn append_patch(
             value.decor_mut().set_suffix(" ");
         }
     }
-    Ok(true)
+    true
 }
 
 /// 给已有条目补 sha256；已有非空值时不覆盖。返回是否写了。只在 `--fill-sha256` 时用到。
@@ -143,6 +171,16 @@ pub fn fill_sha256(
     sha256: &str,
 ) -> Result<bool> {
     let array = line_array_mut(doc, component, line)?;
+    fill_sha256_in_array(array, version, sha256)
+        .map_err(|_| anyhow::anyhow!("catalog 里没有 {component}.{line} 的补丁 {version}"))
+}
+
+/// 给补丁数组里已有条目补 sha256（catalog 与 source.toml 共用）。
+pub(crate) fn fill_sha256_in_array(
+    array: &mut toml_edit::Array,
+    version: &str,
+    sha256: &str,
+) -> Result<bool> {
     for value in array.iter_mut() {
         let Some(table) = value.as_inline_table_mut() else {
             continue;
@@ -180,14 +218,19 @@ pub fn fill_sha256(
         }
         return Ok(true);
     }
-    bail!("catalog 里没有 {component}.{line} 的补丁 {version}")
+    bail!("没有 {version} 的条目")
 }
 
 /// 写文件前备份一次：`<备份目录>/<UTC 时间戳>_catalog.toml`，和 ini 备份共用配置。
 pub fn backup(path: &Path, dir: &Path) -> Result<PathBuf> {
+    backup_named(path, dir, "catalog.toml")
+}
+
+/// 按自定义后缀备份；source.toml 用 `<包目录名>_source.toml`。
+pub fn backup_named(path: &Path, dir: &Path, suffix: &str) -> Result<PathBuf> {
     let bytes = fs::read(path).with_context(|| format!("读不了 {}", path.display()))?;
     fs::create_dir_all(dir).with_context(|| format!("建不了 {}", dir.display()))?;
-    let name = format!("{}_catalog.toml", utc_stamp());
+    let name = format!("{}_{}", utc_stamp(), suffix);
     let saved = unique_path(dir, &name);
     fs::write(&saved, &bytes).with_context(|| format!("写不了 {}", saved.display()))?;
     Ok(saved)

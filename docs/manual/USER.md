@@ -150,8 +150,10 @@ recipe 目录单独解析，优先级是：
 - 第 3、4 项只在 `<候选>/catalog.toml` 是文件时才算命中，避免把无关的 `recipes/` 当成
   recipe 目录。安装包解压后，从其他项目目录执行时会命中可执行文件同级的 `recipes/`。
 - 全部落空时报错并列出尝试过的路径。`--recipes ""` 和没写一样。
-- 本次命令的读取和写回都使用最终确定的目录；`catalog update` 和在线补丁检查写回该目录
-  下的 `catalog.toml`，不自动复制到项目，也不切换目录。写入失败时直接报错并给出路径。
+- 本次命令的读取和写回都使用最终确定的目录；仓库存在 `packages/` 时，`catalog update`
+  和在线补丁检查写回 `packages/**/source.toml`（每个包自己的 `source.toml`），只有没有
+  `packages/` 的旧布局才写回该目录下的 `catalog.toml`。不自动复制到项目，也不切换目录；
+  写入失败时直接报错并给出路径。
 
 <a id="config-sample"></a>
 ### 2.2 完整配置
@@ -264,7 +266,7 @@ default_answer = "y"
 | `add <产品>@<系列> <组件> [--force] [--lock]` | 把组件加入方案并立即增量构建 | 是 | 是 |
 | `remove <产品>@<系列> <组件> [--force] [--lock]` | 移出方案并删掉产物；静态组件重编 | 是 | 是 |
 | `audit <产品>@<系列> [--json]` | 对照上游选项清单检查 recipe 的处置 | 否 | 否 |
-| `catalog update [--dry-run] [--fill-sha256] [组件名...]` | 查上游最新补丁，写进 `catalog.toml`（写前备份） | 否（改 catalog.toml） | 否 |
+| `catalog update [--dry-run] [--fill-sha256] [组件名...]` | 查上游最新补丁，写进 `packages/**/source.toml`（旧布局写 `catalog.toml`；写前备份） | 否（改源码索引） | 否 |
 | `buildimages add <引用> [--name <名字>] [--offline]` | 拉取并缓存 OCI 构建镜像 | 否（用户级缓存） | 否 |
 | `buildimages list` | 列出本地缓存的镜像和实例 | 否 | 否 |
 | `buildimages use <产品>@<系列> --image <镜像> [--instance-name <名字>] [--force]` | 用指定镜像新建或复用实例 | 是 | 否 |
@@ -683,7 +685,7 @@ phprt audit nginx@1.29
 <a id="install-flow"></a>
 ### 4.2 install
 
-这次会下载或编译时，先询问是否检查上游主线补丁；`y` 只更新本次闭包用到的组件主线，写回 `recipes/catalog.toml` 后重新算方案。下面的判定矩阵和「catalog 里的目标补丁」都指检查后的结果；`n`、`--offline`、`--lock` 或非交互环境用本地 catalog。完整规则见本手册 §catalog 更新。
+这次会下载或编译时，先询问是否检查上游主线补丁；`y` 只更新本次闭包用到的组件主线，写回当前布局的版本数据（Package 布局是 `packages/**/source.toml`，旧布局是 `recipes/catalog.toml`）后重新算方案。下面的判定矩阵和「catalog 里的目标补丁」都指检查后的结果；`n`、`--offline`、`--lock` 或非交互环境用本地数据。完整规则见本手册 §catalog 更新。
 
 state 里有 `build`（OCI 实例）时，整条命令转发进实例执行：判定矩阵、签名和 state 规则不变，只多一条“已安装时切换镜像要 `--reinstall`”。流程和签名见 [OCI.md](OCI.md)。
 
@@ -1025,8 +1027,9 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 ## 5. 状态文件
 
 状态文件记录**当前构建方案、已编译产物的状态，以及每个节点实际使用的版本**。
-默认解析只复用版本线，补丁仍从 `recipes/catalog.toml` 取；`--lock` 时把这里的
-`version` 当作精确补丁，源码地址仍只从 catalog 取（见本手册 §锁定与旧补丁）。
+默认解析只复用版本线，补丁仍从当前布局的版本数据取（Package 布局是
+`packages/**/source.toml`，旧布局是 `recipes/catalog.toml`）；`--lock` 时把这里的
+`version` 当作精确补丁，源码地址仍只从同一份版本数据取（见本手册 §锁定与旧补丁）。
 
 ### 5.1 路径
 
@@ -2796,15 +2799,18 @@ host commands
 ### 12.1 用户命令的主线补丁检查
 
 `install` / `update` / `add` / `remove` 在本次会下载或编译时，先询问是否检查上游主线
-补丁；`y` 只更新本次闭包用到的组件主线，写回 `recipes/catalog.toml` 后重新算方案。
-`n`、`--offline`、`--lock` 或非交互环境用本地 catalog。
+补丁；`y` 只更新本次闭包用到的组件主线，写回当前布局的版本数据（Package 布局是
+`packages/**/source.toml`，旧布局是 `recipes/catalog.toml`）后重新算方案。
+`n`、`--offline`、`--lock` 或非交互环境用本地数据。
 
 ### 12.2 `catalog update`
 
-维护者命令，查询上游最新补丁，把 url 和 sha256 写进 `recipes/catalog.toml`（写前备份）。
-只改 catalog，不改 recipe、bundle、state。查询规则在 `recipes/upstream/<组件名>.star`，
-同一组件的多条线共享一次查询；sha256 一律下载文件后计算；不新增版本线。完整方案见
-[../design/CATALOG-UPDATE.md](../design/CATALOG-UPDATE.md)。
+维护者命令，查询上游最新补丁，把 url 和 sha256 写进当前布局的版本数据（写前备份）：
+仓库有 `packages/` 时写 `packages/**/source.toml`，查询规则是各 `source.toml` 的
+`[upstream]`；没有 `packages/` 的旧布局写 `recipes/catalog.toml`，规则在
+`recipes/upstream/<组件名>.star`。只改版本数据，不改 recipe、bundle、state。同一组件
+的多条线共享一次查询（源按线访问的除外）；sha256 一律下载文件后计算；不新增版本线。
+完整方案见 [../design/CATALOG-UPDATE.md](../design/CATALOG-UPDATE.md)。
 
 `install` / `update` / `add` / `remove` 不会调用这个命令，它们只有上面的主线补丁检查。
 维护者命令扫全部组件、每条已有线，适合发版前或定时任务；两者共用上游脚本和写回逻辑。
@@ -2831,7 +2837,8 @@ phprt catalog update --fill-sha256 xdebug         # 回填已有条目缺失的 
   失败过一次后，后续 GitHub 请求直接走镜像。
 - 403 错误的说明里带请求地址和上游返回的 `message`。GitHub 限流时还会写明恢复时间、
   提示 `GITHUB_TOKEN`，本轮后续 GitHub 组件直接跳过。
-- 没有 upstream 脚本的组件：全量 sweep 记「跳过」，点名更新记「失败」。
+- 没有 upstream 规则（`[upstream]` / `upstream/*.star`）的组件：全量 sweep 记「跳过」，
+  点名更新记「失败」。
 - 单个组件失败不中断其它组件；结束后的报告每行一条线，结果文字和进度明细一致
   （`sqlite 3.54: 无更新 3.54.1`、`php 8.2: 8.2.29 → 8.2.36`），失败行下面再带原因。
 - 「无候选」表示上游返回里没有属于这条线的版本，不是失败，但需要人看。

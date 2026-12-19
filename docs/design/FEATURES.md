@@ -97,8 +97,6 @@ component:openssl
 
 ```python
 TARGET = product(
-    name = "greatsql",
-    series = "8.4",
     needs = ["openssl", "libaio", "ncurses"],
     features = {
         "rocksdb": feature(
@@ -121,6 +119,8 @@ TARGET = product(
 
 ```toml
 product = "greatsql"
+package = "greatsql"
+series = "8.4"
 features = []
 ```
 

@@ -1,8 +1,8 @@
 //! install / update / add / remove 前的上游补丁检查。
 //!
 //! 用户只关心本次方案用到的组件主线：只查这些线有没有更大的补丁，不跨线、
-//! 不新增线、不扫无关组件。查到后写回 `recipes/catalog.toml`（写前备份），
-//! 调用方重新算方案再下载、构建。
+//! 不新增线、不扫无关组件。查到后写回 `recipes/catalog.toml`（旧布局）或
+//! `packages/**/source.toml`（Package 布局，写前备份），调用方重新算方案再下载、构建。
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -45,7 +45,8 @@ pub struct Request<'a> {
     /// `--refresh`：不问，直接查；失败按错误处理。
     pub force: bool,
     pub default_yes: bool,
-    pub recipes: &'a Path,
+    /// 写回目标：旧 catalog.toml 或 Package 的 source.toml。
+    pub origin: phprt_upstream::Origin,
     pub cache: &'a Path,
     pub backup_dir: &'a Path,
     pub download: phprt_download::Options,
@@ -70,7 +71,13 @@ pub fn check(request: Request<'_>) -> Result<Outcome> {
         println!("非交互环境，跳过上游补丁检查，使用本地 catalog");
         return Ok(Outcome { changed: false });
     }
-    if !request.force && !ask(&request)? {
+    let packages_mode = request.origin.is_packages();
+    let write_target = if packages_mode {
+        "packages/**/source.toml"
+    } else {
+        "recipes/catalog.toml"
+    };
+    if !request.force && !ask(&request, write_target)? {
         println!("不检查，使用本地版本继续。");
         return Ok(Outcome { changed: false });
     }
@@ -85,7 +92,7 @@ pub fn check(request: Request<'_>) -> Result<Outcome> {
     }
 
     let report = phprt_upstream::run(phprt_upstream::Options {
-        recipes: request.recipes.to_path_buf(),
+        store: request.origin,
         cache: request.cache.to_path_buf(),
         backup_dir: request.backup_dir.to_path_buf(),
         download: request.download,
@@ -93,12 +100,20 @@ pub fn check(request: Request<'_>) -> Result<Outcome> {
         fill_sha256: false,
         components,
         lines,
-        validate: Box::new(|path| Catalog::load(path).map(|_| ())),
+        validate: if packages_mode {
+            Box::new(crate::package::validate_source_file)
+        } else {
+            Box::new(|path| Catalog::load(path).map(|_| ()))
+        },
     })?;
     print!("{}", report.text());
     let changed = report.changed();
     if changed {
-        println!("catalog 已更新，继续。");
+        if packages_mode {
+            println!("source.toml 已更新，继续。");
+        } else {
+            println!("catalog 已更新，继续。");
+        }
     }
     if request.force && report.partial_failure {
         bail!("上游补丁检查有失败项；--refresh 要求全部成功");
@@ -106,8 +121,8 @@ pub fn check(request: Request<'_>) -> Result<Outcome> {
     Ok(Outcome { changed })
 }
 
-fn ask(request: &Request<'_>) -> Result<bool> {
-    print_list(request);
+fn ask(request: &Request<'_>, write_target: &str) -> Result<bool> {
+    print_list(request, write_target);
     let default = if request.default_yes { "y" } else { "n" };
     print!("{} (y/n，回车默认 {default}) ", question(request.kind));
     std::io::stdout().flush()?;
@@ -136,7 +151,7 @@ fn question(kind: Kind) -> &'static str {
     }
 }
 
-fn print_list(request: &Request<'_>) {
+fn print_list(request: &Request<'_>, write_target: &str) {
     match request.kind {
         Kind::Update => {
             if request.items.iter().any(|item| !item.installed.is_empty()) {
@@ -199,7 +214,7 @@ fn print_list(request: &Request<'_>) {
         }
     }
     println!();
-    println!("只查上面这些主线；有新补丁会下载源码包计算 sha256，写回 recipes/catalog.toml。");
+    println!("只查上面这些主线；有新补丁会下载源码包计算 sha256，写回 {write_target}。");
     println!();
 }
 

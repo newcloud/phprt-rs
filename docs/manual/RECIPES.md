@@ -1,6 +1,6 @@
 # recipes 快速入门
 
-> 迁移说明：Nginx、PHP 7.4～8.6 与 FrankenPHP 已迁到 `packages/` + `bundles/` 的 Package 布局，事实来源和加载流程见 [../design/PACKAGE-MIGRATION.md](../design/PACKAGE-MIGRATION.md)；本文的 file map 主要适用于尚未迁移的 GreatSQL 和旧 `recipes/` 路径。
+> 迁移说明：Nginx、PHP 7.4～8.6、FrankenPHP 与 GreatSQL 已迁到 `packages/` + `bundles/` 的 Package 布局，事实来源和加载流程见 [../design/PACKAGE-MIGRATION.md](../design/PACKAGE-MIGRATION.md)；本文的 file map 与操作示例描述旧 `recipes/` 布局，新包布局以迁移文档为准。
 
 这篇是给**人**看的 recipes 入门：先知道文件在哪，再改最常见的东西。它不讲完整模型，
 也不复制字段表和求解规则；需要判断改动是否越界时，看

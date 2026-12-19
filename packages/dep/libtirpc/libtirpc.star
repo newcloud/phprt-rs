@@ -1,0 +1,37 @@
+# libtirpc：MySQL 的 RPC 支持（WITH_TIRPC=system）用 pkg-config 找它。
+#
+# 包名是 libtirpc，消费方的槽名是 tirpc；用 package.toml 的 [provides] 填这个槽。
+# 关掉 GSSAPI，避免把 krb5 拖进来；MySQL 只需要 RPC 本身。
+#
+# 不用 autoconf flow：libtirpc 的 configure 和 make 步骤需要显式控制。
+def target(ctx):
+    return dep(
+        needs = [],
+        build = script(
+            configure = [
+                "./configure",
+                "--prefix={prefix}",
+                "--disable-gssapi",
+                # 1.3.5 的 auth_none.c 还是 K&R 风格的
+                # `extern bool_t xdr_opaque_auth();`；GCC 15 默认 C23 会把 `()`
+                # 当成无参数函数并报错。只在 libtirpc 自己的构建里退回 gnu17，
+                # 不动产品全局的 C 标准。
+                "CFLAGS=-O2 -std=gnu17",
+            ],
+            make = ["make", "make install"],
+            shared = {
+                "on": ["--enable-shared"],
+                "off": ["--disable-shared"],
+                "artifacts": ["lib/libtirpc.so"],
+            },
+            static = {
+                "on": ["--enable-static"],
+                "off": ["--disable-static"],
+                "artifacts": ["lib/libtirpc.a"],
+            },
+        ),
+        desc = "libtirpc，MySQL 的 RPC 支持依赖它",
+    )
+
+
+TARGET = target

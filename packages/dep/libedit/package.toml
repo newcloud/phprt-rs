@@ -1,0 +1,10 @@
+schema = 1
+
+kind = "dep"
+name = "libedit"
+id = "libedit"
+
+recipe = "libedit.star"
+
+[provides."3.1"]
+editline = ["3.1"]

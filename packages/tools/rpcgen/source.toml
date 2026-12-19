@@ -1,0 +1,11 @@
+# 从 recipes/catalog.toml 迁移的 rpcgen 版本线（rpcsvc-proto）。
+[versions."1.4"]
+artifacts = [
+  { version = "1.4.4", url = "https://github.com/thkukuk/rpcsvc-proto/releases/download/v1.4.4/rpcsvc-proto-1.4.4.tar.xz", sha256 = "81c3aa27edb5d8a18ef027081ebb984234d5b5860c65bd99d4ac8f03145a558b" },
+]
+
+[upstream]
+url = "https://api.github.com/repos/thkukuk/rpcsvc-proto/releases?per_page=100"
+link = '"tag_name":\s*"v(?P<link>[0-9][0-9.]*)"'
+version = '^(?P<version>[0-9]+(?:\.[0-9]+)*)$'
+join = "https://github.com/thkukuk/rpcsvc-proto/releases/download/v{link}/rpcsvc-proto-{link}.tar.xz"

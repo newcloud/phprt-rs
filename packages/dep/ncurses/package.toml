@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "ncurses"
+id = "ncurses"
+
+recipe = "ncurses.star"

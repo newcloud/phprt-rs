@@ -1,5 +1,9 @@
 # GreatSQL 手册
 
+> 迁移说明：GreatSQL 8.4 已迁到 `packages/product/greatsql/`、`packages/dep/` 与
+> `bundles/product/greatsql/8.4.toml`；旧 `recipes/` 中的同名文件保留为迁移前历史，
+> 不参与加载。迁移边界见 [../design/PACKAGE-MIGRATION.md](../design/PACKAGE-MIGRATION.md)。
+
 这篇只写 GreatSQL 专用的安装、初始化和运行。通用的下载、离线、代理、全局安装、
 输出和 `scheme` 参数见 [USER.md](USER.md)，不在这里重复。
 
@@ -18,7 +22,7 @@ boost、lz4、protobuf、rapidjson、editline、libfido2、libtirpc 用源码包
 LDAP / Kerberos / WebAuthn / PAM 认证插件和 NUMA / systemd 支持关闭，宿主不需要
 对应的开发包。
 
-默认来源写在 `recipes/bundles/greatsql/8.4.toml` 的 `[dep_sources]`。要换某个库的来源：
+默认来源写在 `bundles/product/greatsql/8.4.toml` 的 `[dep_sources]`。要换某个库的来源：
 
 ```bash
 phprt install greatsql@8.4 --dep 'icu=source:managed'    # 链接 .phprt/opt 里构建的 ICU

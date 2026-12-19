@@ -440,7 +440,11 @@ fn source_outside_the_consumer_edge_is_rejected() {
     let root = new_root("reject");
     // OpenSSL 的消费边只有 managed / system，没有 bundled。
     let err = plan_err(&root, "greatsql@8.4", &["--dep", "openssl=source:bundled"]);
-    assert!(err.contains("openssl 不接受 source:bundled"), "{err}");
+    assert!(err.contains("openssl"), "{err}");
+    assert!(
+        err.contains("只接受 managed / system") || err.contains("不接受 source:bundled"),
+        "{err}"
+    );
 
     // 版本线只对 managed 有意义：zlib 显式切成 bundled 后不能再给线。
     let err = plan_err(

@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "rapidjson"
+id = "rapidjson"
+
+recipe = "rapidjson.star"

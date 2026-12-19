@@ -1,0 +1,11 @@
+# Pagure 的发布页随 pagure.io 下线，catalog 用 Debian 打包的同一份原始源码。
+[versions."0.3"]
+artifacts = [
+  { version = "0.3.113", url = "https://deb.debian.org/debian/pool/main/liba/libaio/libaio_0.3.113.orig.tar.gz", sha256 = "2c44d1c5fd0d43752287c9ae1eb9c023f04ef848ea8d4aafa46e9aedb678200b" },
+]
+
+[upstream]
+url = "https://deb.debian.org/debian/pool/main/liba/libaio/"
+link = 'href="(?P<link>libaio_[0-9][0-9.]*\.orig\.tar\.gz)"'
+version = '^libaio_(?P<version>[0-9]+(?:\.[0-9]+)*)\.orig\.tar\.gz$'
+join = "https://deb.debian.org/debian/pool/main/liba/libaio/{link}"

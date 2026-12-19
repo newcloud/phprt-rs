@@ -9441,4 +9441,186 @@ mod build_type_tests {
         );
         assert_eq!(product.profile.verify, ["{tree}/bin/frankenphp", "version"]);
     }
+
+    #[test]
+    fn greatsql_closure_declares_valid_definitions() {
+        let resources = crate::package::Resources::discover(&dir())
+            .unwrap()
+            .unwrap();
+        let (packages, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        let declarations = DeclarationCache::default();
+        let platform = crate::platform::PlatformContext::default();
+        let metas = load_package_metas(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            &platform,
+        )
+        .unwrap();
+        let greatsql = metas
+            .iter()
+            .find(|meta| meta.kind == Kind::Product && meta.name == "greatsql")
+            .unwrap();
+        assert_eq!(greatsql.series.as_deref(), Some("8.4"));
+        assert_eq!(greatsql.version, "8.4.4-5");
+
+        let defs = read_defs(&resources.packages_root).unwrap();
+        let host = crate::host_commands::Env::load(&resources.packages_root, &platform.os).unwrap();
+        let host_ctx = host.recipe_ctx();
+
+        let product_package = packages.product("greatsql").unwrap();
+        let product_artifact = catalog.get("greatsql", "8.4").unwrap();
+        let product_record = source_record_json(
+            "8.4",
+            &product_artifact.version,
+            &product_artifact.url,
+            &product_artifact.sha256,
+        );
+        let product = package_declaration(
+            &declarations,
+            &defs,
+            RecipeRole::Product,
+            product_package,
+            &product_package.recipe,
+            "greatsql",
+            Some("greatsql"),
+            Some("8.4"),
+            Some("8.4.4-5"),
+            Some(&product_record),
+            &host_ctx,
+            &platform,
+        )
+        .unwrap();
+        let needs: Vec<&str> = product.needs.iter().map(|need| need.slot()).collect();
+        assert_eq!(
+            needs,
+            [
+                "openssl",
+                "libaio",
+                "ncurses",
+                "zlib",
+                "zstd",
+                "icu",
+                "libcurl",
+                "lz4",
+                "libprotobuf",
+                "rapidjson",
+                "editline",
+                "tirpc",
+            ]
+        );
+        let openssl = product
+            .needs
+            .iter()
+            .find(|need| need.slot() == "openssl")
+            .unwrap();
+        assert_eq!(
+            openssl.source_set(),
+            BTreeSet::from([DepSource::Managed, DepSource::System])
+        );
+        let rocksdb = product.features.get("rocksdb").unwrap();
+        assert!(rocksdb.configure.contains(&"-DWITH_ROCKSDB=ON".to_owned()));
+        assert!(rocksdb.disable.contains(&"-DWITH_ROCKSDB=OFF".to_owned()));
+        assert_eq!(rocksdb.artifacts, ["lib/plugin/ha_rocksdb.so"]);
+        let router = product.features.get("router").unwrap();
+        assert!(router.configure.contains(&"-DWITH_ROUTER=ON".to_owned()));
+        assert!(router.disable.contains(&"-DWITH_ROUTER=OFF".to_owned()));
+        assert_eq!(
+            router.artifacts,
+            ["bin/mysqlrouter", "bin/mysqlrouter_keyring"]
+        );
+        assert_eq!(router.verify, ["{tree}/bin/mysqlrouter --version"]);
+        assert_eq!(product.artifacts, ["bin/mysqld"]);
+        assert!(product.build.is_some());
+        assert_eq!(product.toolchain.as_ref().unwrap().gcc[0].min, "11");
+        assert_eq!(product.profile.runtime.lib_dir, "lib/phprt");
+        assert_eq!(product.profile.runtime.self_managed, ["openssl"]);
+        assert!(
+            product
+                .profile
+                .tools
+                .iter()
+                .any(|tool| tool.name == "rpcgen" && tool.min == "1.4")
+        );
+
+        for (slot, package_name, line) in [
+            ("abseil", "abseil", "20230802"),
+            ("libaio", "libaio", "0.3"),
+            ("ncurses", "ncurses", "6.5"),
+            ("lz4", "lz4", "1.10"),
+            ("rapidjson", "rapidjson", "1.1"),
+            ("editline", "libedit", "3.1"),
+            ("tirpc", "libtirpc", "1.3"),
+            ("libprotobuf", "libprotobuf", "24"),
+        ] {
+            let package = packages
+                .packages
+                .iter()
+                .find(|package| package.kind == Kind::Dep && package.name == package_name)
+                .unwrap();
+            let artifact = catalog.get(package_name, line).unwrap();
+            let target = load_package_dep_target(
+                &resources.packages_root,
+                &packages,
+                &catalog,
+                &declarations,
+                package,
+                slot,
+                line,
+                line,
+                artifact,
+                &metas,
+                &platform,
+            )
+            .unwrap();
+            let definition = target.definition.as_ref().unwrap();
+            assert!(definition.build.is_some(), "{package_name}");
+            assert_eq!(target.name, slot, "{package_name}");
+            if package_name == "libprotobuf" {
+                assert_eq!(definition.needs, ["abseil"]);
+                let build = definition.build.as_ref().unwrap();
+                let shared = build.build_type("shared").unwrap();
+                assert!(
+                    shared
+                        .on
+                        .contains(&"-Dprotobuf_HAVE_LD_VERSION_SCRIPT=OFF".to_owned())
+                );
+            }
+            if package_name == "libedit" {
+                assert_eq!(definition.needs, ["ncurses"]);
+            }
+        }
+
+        let rpcgen_package = packages
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Tool && package.name == "rpcgen")
+            .unwrap();
+        let rpcgen_artifact = catalog.get("rpcgen", "1.4").unwrap();
+        let rpcgen_record = source_record_json(
+            "1.4",
+            &rpcgen_artifact.version,
+            &rpcgen_artifact.url,
+            &rpcgen_artifact.sha256,
+        );
+        let rpcgen = package_declaration(
+            &declarations,
+            &defs,
+            RecipeRole::Tool,
+            rpcgen_package,
+            &rpcgen_package.recipe,
+            "rpcgen",
+            None,
+            None,
+            None,
+            Some(&rpcgen_record),
+            &host_ctx,
+            &platform,
+        )
+        .unwrap();
+        assert_eq!(rpcgen.artifacts, ["bin/rpcgen"]);
+        assert!(rpcgen.build.is_some());
+    }
 }

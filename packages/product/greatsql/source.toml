@@ -1,0 +1,12 @@
+# GreatSQL 是 MySQL 8.4 LTS 的分支；源码包直接放在 product.greatdb.com，
+# 不做跳转。同一发布页上的 “Source code” 归档不是完整源码，不要用它。
+[versions."8.4"]
+artifacts = [
+  { version = "8.4.4-5", url = "https://product.greatdb.com/GreatSQL-8.4.4-5/greatsql-8.4.4-5.tar.xz", sha256 = "a1d300e01c13d41b3f53890b7d4cde5e0e4cae10bf42a684d182f0964e69464f" },
+]
+
+[upstream]
+url = "https://gitee.com/api/v5/repos/GreatSQL/GreatSQL/releases?per_page=100"
+link = 'https://product\.greatdb\.com/(?P<link>GreatSQL-[0-9.]+-[0-9]+/greatsql-[0-9.]+-[0-9]+\.tar\.xz)'
+version = '^GreatSQL-(?P<version>[0-9]+\.[0-9]+\.[0-9]+-[0-9]+)/greatsql-[0-9.]+-[0-9]+\.tar\.xz$'
+join = "https://product.greatdb.com/{link}"

@@ -1,0 +1,27 @@
+schema = 1
+
+kind = "product"
+name = "greatsql"
+id = "greatsql"
+series = ["8.4"]
+
+recipe = "greatsql.star"
+
+# 产品本体对依赖槽的允许版本线（来自原 recipe 的 LINES）。
+[deps."8.4"]
+openssl = ["3.5"]
+libaio = ["0.3"]
+ncurses = ["6.5"]
+# managed ICU 的允许线；bundled / system 时不参与选线。
+icu = ["73.2"]
+# managed lz4 的允许线；bundled / system 时不参与选线。
+lz4 = ["1.10"]
+# managed rapidjson 的允许线；bundled / system 时不参与选线。
+rapidjson = ["1.1"]
+# managed libedit 的允许线；bundled / system 时不参与选线。
+editline = ["3.1"]
+# managed libtirpc 的允许线；bundled / system 时不参与选线。
+tirpc = ["1.3"]
+# managed libprotobuf 的允许线；bundled / system 时不参与选线。
+# 24.4 与源码包内置的 protobuf 同版本，构建出的库形状和官方包一致。
+libprotobuf = ["24"]

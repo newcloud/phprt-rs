@@ -7,18 +7,22 @@ mod catalog;
 mod report;
 mod script;
 mod source;
+mod store;
 mod version;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
+#[cfg(test)]
 use toml_edit::DocumentMut;
 
 pub use report::{Report, Row, Status};
+pub use store::{Origin, SourceTarget};
 pub use version::{belongs_to_line, compare, is_unstable};
+
+use store::Backend;
 
 use phprt_download::{
     HostGate, Outcome, github_rate_limit_note, github_rate_limit_reset, host_bucket, is_github_api,
@@ -43,14 +47,14 @@ enum Step {
     Download(Pending),
 }
 
-/// 写回前对临时 catalog 的校验函数（main 注入 `Catalog::load`）。
-/// 查询和下载并行执行，所以要 `Send + Sync`。
+/// 写回前对临时文件的校验函数：Catalog 注入 `Catalog::load`，
+/// Package 注入 `source.toml` 解析。查询和下载并行执行，所以要 `Send + Sync`。
 pub type Validate = dyn Fn(&Path) -> Result<()> + Send + Sync;
 
-/// 一次 catalog 更新的全部输入。
+/// 一次源码更新的全部输入。
 pub struct Options {
-    /// recipes 目录（catalog.toml 和 upstream/ 都在它下面）。
-    pub recipes: PathBuf,
+    /// 写回目标：旧 `recipes/catalog.toml` 或 Package 的 `source.toml`。
+    pub store: Origin,
     /// 下载缓存目录（和 install 同一个缓存）。
     pub cache: PathBuf,
     /// catalog 备份目录（layout 已经按配置解析过）。
@@ -66,17 +70,16 @@ pub struct Options {
     /// 只检查这些 (组件, 线)；空表示跟随 `components` 的全部线。
     /// 用户路径按方案里的主线传值，维护者命令不传。
     pub lines: Vec<(String, String)>,
-    /// 写回前对临时文件做和加载时一样的校验（main 传 Catalog::load）。
+    /// 写回前对临时文件做和加载时一样的校验。
     pub validate: Box<Validate>,
 }
 
 pub fn run(options: Options) -> Result<Report> {
-    let catalog_path = options.recipes.join("catalog.toml");
-    let mut doc = catalog::read(&catalog_path)?;
+    let mut backend = Backend::load(&options.store)?;
     let mut report = Report::default();
 
     let components = if options.components.is_empty() {
-        catalog::components(&doc)
+        backend.components()
     } else {
         options.components.clone()
     };
@@ -108,7 +111,7 @@ pub fn run(options: Options) -> Result<Report> {
                         break;
                     };
                     let steps =
-                        check_component(&options, &doc, &ui, &gate, index, &components[index]);
+                        check_component(&options, &backend, &ui, &gate, index, &components[index]);
                     results.lock().expect("查询结果锁")[index] = Some(steps);
                 }
             });
@@ -128,13 +131,13 @@ pub fn run(options: Options) -> Result<Report> {
         .collect();
 
     if options.fill_sha256 {
-        plan_fill(&options, &doc, &mut steps);
+        plan_fill(&options, &backend, &mut steps);
     }
 
-    apply_steps(&options, &mut doc, &mut report, steps)?;
+    apply_steps(&options, &mut backend, &mut report, steps)?;
 
     if report.changed() && !options.dry_run {
-        write_back(&options, &catalog_path, &doc)?;
+        backend.write_back(&options.backup_dir, &*options.validate)?;
     }
     Ok(report)
 }
@@ -143,16 +146,17 @@ pub fn run(options: Options) -> Result<Report> {
 /// 查询也用 `HostGate` 限流；拿不到站点名额时进度行停在「等待」。
 fn check_component(
     options: &Options,
-    doc: &DocumentMut,
+    backend: &Backend,
     ui: &Tracker,
     gate: &HostGate,
     index: usize,
     component: &str,
 ) -> Vec<Step> {
     let mut steps = Vec::new();
-    let all = match catalog::lines(doc, component) {
+    let all = match backend.lines(component) {
         Some(lines) => lines,
         None => {
+            let note = backend.missing_component_note();
             if !options.components.is_empty() {
                 steps.push(done(
                     component,
@@ -161,11 +165,11 @@ fn check_component(
                     "",
                     "",
                     "",
-                    "catalog 里没有这个组件".to_owned(),
+                    note.to_owned(),
                 ));
-                ui.finish(index, "✗", "catalog 里没有这个组件");
+                ui.finish(index, "✗", note);
             } else {
-                ui.finish(index, "-", "catalog 里没有这个组件");
+                ui.finish(index, "-", note);
             }
             return steps;
         }
@@ -176,16 +180,20 @@ fn check_component(
         ui.finish(index, "-", "本次不用");
         return steps;
     }
-    let script = match script::Script::load(&options.recipes, component) {
+    let script = match backend.script(component) {
         Ok(script) => script,
         Err(err) => {
-            // 全量 sweep 记「跳过」；明确点名要更新、又找不到脚本才算失败。
+            // 全量 sweep 记「跳过」；明确点名要更新、又找不到规则才算失败。
             let status = if options.components.is_empty() {
                 Status::Skipped
             } else {
                 Status::Failed
             };
-            let note = format!("没有 upstream 脚本：{err:#}");
+            let note = if backend.is_package_source() {
+                format!("没有 upstream 配置：{err:#}")
+            } else {
+                format!("没有 upstream 脚本：{err:#}")
+            };
             steps.push(done(component, "", status, "", "", "", note.clone()));
             ui.finish(
                 index,
@@ -252,7 +260,7 @@ fn check_component(
         ui.set_status(index, &verb);
         steps.push(plan_line(
             options,
-            doc,
+            backend,
             component,
             &line,
             &script,
@@ -261,7 +269,7 @@ fn check_component(
     }
     gate.release(&host);
 
-    let (mark, details) = summarize(doc, component, &steps[before..]);
+    let (mark, details) = summarize(backend, component, &steps[before..]);
     if details.is_empty() {
         ui.finish(index, mark, "完成");
     } else {
@@ -285,8 +293,8 @@ fn selected_lines(all: Vec<String>, component: &str, wanted: &[(String, String)]
 }
 
 /// 一个组件这一轮的结果：每条版本线一行，`6.2  6.2.5 → 6.2.6` / `6.0  无更新 6.0.2`。
-/// 当前版本从 catalog 读；查询阶段还没写回，所以这里拿到的是升级前的最大值。
-fn summarize(doc: &DocumentMut, component: &str, steps: &[Step]) -> (&'static str, Vec<String>) {
+/// 当前版本从写回目标读；查询阶段还没写回，所以这里拿到的是升级前的最大值。
+fn summarize(backend: &Backend, component: &str, steps: &[Step]) -> (&'static str, Vec<String>) {
     let mut failed = false;
     let mut rows: Vec<(String, String)> = Vec::with_capacity(steps.len());
     for step in steps {
@@ -297,7 +305,7 @@ fn summarize(doc: &DocumentMut, component: &str, steps: &[Step]) -> (&'static st
         if status == Status::Failed {
             failed = true;
         }
-        let current = catalog::max_version(doc, component, line).unwrap_or_default();
+        let current = backend.max_version(component, line).unwrap_or_default();
         rows.push((line.clone(), report::detail(status, &current, version)));
     }
     let width = rows
@@ -321,13 +329,13 @@ fn summarize(doc: &DocumentMut, component: &str, steps: &[Step]) -> (&'static st
 /// 一条线的判断：取线内最大候选，比当前最大补丁大才排进下载队列。
 fn plan_line(
     options: &Options,
-    doc: &DocumentMut,
+    backend: &Backend,
     component: &str,
     line: &str,
     script: &script::Script,
     once: Option<&Vec<source::Candidate>>,
 ) -> Step {
-    let current = catalog::max_version(doc, component, line).unwrap_or_default();
+    let current = backend.max_version(component, line).unwrap_or_default();
     let candidates = match once {
         Some(list) => list.clone(),
         None => match source::query(script, Some(line), &options.download) {
@@ -427,8 +435,8 @@ fn plan_line(
 
 /// 回填已有条目缺失的 sha256；已有值的条目不动。只在 `--fill-sha256` 时调用。
 /// 传了组件名时只处理这些组件（和更新范围一致）。
-fn plan_fill(options: &Options, doc: &DocumentMut, steps: &mut Vec<Step>) {
-    let missing = catalog::missing_sha256(doc);
+fn plan_fill(options: &Options, backend: &Backend, steps: &mut Vec<Step>) {
+    let missing = backend.missing_sha256();
     for (component, line, version, url) in missing {
         if !options.components.is_empty() && !options.components.contains(&component) {
             continue;
@@ -534,7 +542,7 @@ fn check_cache_names(pending: &[(usize, &Pending)]) -> Result<()> {
 /// 一批下载结束后，按判断顺序逐条算哈希、写进 catalog。
 fn apply_steps(
     options: &Options,
-    doc: &mut DocumentMut,
+    backend: &mut Backend,
     report: &mut Report,
     steps: Vec<Step>,
 ) -> Result<()> {
@@ -577,14 +585,14 @@ fn apply_steps(
             Step::Done(row) => report.push_row(row),
             Step::Download(item) => {
                 let outcome = outcomes[index].take().expect("下载结果");
-                apply_one(doc, report, &item, outcome);
+                apply_one(backend, report, &item, outcome);
             }
         }
     }
     Ok(())
 }
 
-fn apply_one(doc: &mut DocumentMut, report: &mut Report, item: &Pending, outcome: Outcome) {
+fn apply_one(backend: &mut Backend, report: &mut Report, item: &Pending, outcome: Outcome) {
     if let Outcome::Failed(reason) = outcome {
         report.push(
             &item.component,
@@ -613,7 +621,7 @@ fn apply_one(doc: &mut DocumentMut, report: &mut Report, item: &Pending, outcome
         }
     };
     if item.status == Status::Filled {
-        match catalog::fill_sha256(doc, &item.component, &item.line, &item.version, &digest) {
+        match backend.fill_sha256(&item.component, &item.line, &item.version, &digest) {
             Ok(true) => report.push(
                 &item.component,
                 &item.line,
@@ -636,8 +644,7 @@ fn apply_one(doc: &mut DocumentMut, report: &mut Report, item: &Pending, outcome
         }
         return;
     }
-    match catalog::append_patch(
-        doc,
+    match backend.append_patch(
         &item.component,
         &item.line,
         &catalog::Patch {
@@ -671,33 +678,39 @@ fn apply_one(doc: &mut DocumentMut, report: &mut Report, item: &Pending, outcome
             &item.current,
             &item.version,
             "",
-            format!("写 catalog 失败: {err:#}"),
+            format!("写 {} 失败: {err:#}", backend.write_label()),
         ),
     }
-}
-
-/// 备份一次 → 写临时文件 → 用 main 注入的校验复检 → 原子替换。
-fn write_back(options: &Options, path: &Path, doc: &DocumentMut) -> Result<()> {
-    let saved = catalog::backup(path, &options.backup_dir)?;
-    let tmp = path.with_extension("toml.tmp");
-    catalog::write(&tmp, doc).with_context(|| format!("写临时文件失败: {}", tmp.display()))?;
-    if let Err(err) = (options.validate)(&tmp) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err.context(format!(
-            "复检 {} 失败，保留原文件；备份在 {}",
-            path.display(),
-            saved.display()
-        )));
-    }
-    fs::rename(&tmp, path).with_context(|| format!("替换不了 {}", path.display()))?;
-    println!("已备份: {}", saved.display());
-    println!("已写入: {}", path.display());
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn summarize_for_test(
+        doc: &DocumentMut,
+        component: &str,
+        steps: &[Step],
+    ) -> (&'static str, Vec<String>) {
+        let dir = std::env::temp_dir().join(format!(
+            "phprt-upstream-summary-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("catalog.toml");
+        crate::catalog::write(&path, doc).unwrap();
+        let backend = Backend::load(&Origin::Catalog {
+            recipes: dir.clone(),
+        })
+        .unwrap();
+        let result = summarize(&backend, component, steps);
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
 
     fn pending(component: &str, url: &str) -> Pending {
         let name = phprt_download::archive_name(url).expect("URL 有文件名");
@@ -773,7 +786,7 @@ mod tests {
                 String::new(),
             ),
         ];
-        let (mark, details) = summarize(&doc, "swoole", &steps);
+        let (mark, details) = summarize_for_test(&doc, "swoole", &steps);
         assert_eq!(mark, "✓");
         assert_eq!(details, ["6.2  6.2.5 → 6.2.6", "6.0  无更新 6.0.2"]);
     }
@@ -790,7 +803,7 @@ mod tests {
             "",
             "查询失败: 超时".to_owned(),
         )];
-        let (mark, details) = summarize(&doc, "swoole", &steps);
+        let (mark, details) = summarize_for_test(&doc, "swoole", &steps);
         assert_eq!(mark, "✗");
         assert_eq!(details, ["6.2  失败 6.2.6"]);
     }
@@ -807,7 +820,7 @@ mod tests {
             "",
             "没有属于这条线的版本".to_owned(),
         )];
-        let (_, details) = summarize(&doc, "swoole", &steps);
+        let (_, details) = summarize_for_test(&doc, "swoole", &steps);
         assert_eq!(details, ["6.0  无候选（本地 6.0.2）"]);
     }
 
@@ -914,6 +927,63 @@ mod script_inventory {
         for component in upstream_scripts(&recipes) {
             if let Err(err) = Script::load(&recipes, &component) {
                 panic!("upstream/{component}.star 不合法：{err:#}");
+            }
+        }
+    }
+
+    fn package_source_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in
+            std::fs::read_dir(dir).unwrap_or_else(|err| panic!("读不到 {}：{err}", dir.display()))
+        {
+            let path = entry.expect("读取 packages 目录").path();
+            if path.is_dir() {
+                package_source_files(&path, out);
+            } else if path.file_name().and_then(|name| name.to_str()) == Some("source.toml") {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn every_package_source_has_parsable_upstream() {
+        let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
+        let mut files = Vec::new();
+        package_source_files(&packages, &mut files);
+        files.sort();
+        assert!(!files.is_empty(), "没有找到 packages/**/source.toml");
+        for path in files {
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("读不到 {}：{err}", path.display()));
+            let doc: toml_edit::DocumentMut = text
+                .parse()
+                .unwrap_or_else(|err| panic!("{} 不是合法 TOML：{err}", path.display()));
+            let table = doc
+                .get("upstream")
+                .and_then(|item| item.as_table())
+                .unwrap_or_else(|| panic!("{} 缺少 [upstream]", path.display()));
+            let field = |key: &str| {
+                table
+                    .get(key)
+                    .and_then(|item| item.as_str())
+                    .map(str::to_owned)
+            };
+            let component = path
+                .parent()
+                .and_then(|dir| dir.file_name())
+                .and_then(|name| name.to_str())
+                .unwrap_or("package");
+            let url =
+                field("url").unwrap_or_else(|| panic!("{} 缺少 upstream.url", path.display()));
+            let link =
+                field("link").unwrap_or_else(|| panic!("{} 缺少 upstream.link", path.display()));
+            if let Err(err) = Script::from_upstream(
+                component,
+                &url,
+                &link,
+                field("version").as_deref(),
+                field("join"),
+            ) {
+                panic!("{} 的 [upstream] 不合法：{err:#}", path.display());
             }
         }
     }

@@ -184,6 +184,45 @@ impl PackageIndex {
         }
         Ok(out.into_iter().collect())
     }
+
+    /// 全部 source.toml：`(源码段名, 文件路径)`，按 Package 路径排序。
+    pub fn source_files(&self) -> Vec<(String, PathBuf)> {
+        let mut out: Vec<(String, PathBuf)> = self
+            .packages
+            .iter()
+            .filter_map(|package| {
+                package
+                    .source_file
+                    .as_ref()
+                    .map(|path| (package.catalog.clone(), path.clone()))
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// 只扫描 Package 清单，列出全部 `source.toml`；不解析 source 内容。
+///
+/// `catalog update` 用它定位写回目标；即使某个 source.toml 缺 sha256 等字段，
+/// 也能先启动 `--fill-sha256` 修复。
+pub fn source_file_entries(packages_root: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let mut out = Vec::new();
+    for manifest in collect_named_files(packages_root, "package.toml")? {
+        let package = parse_package(&manifest)?;
+        if let Some(path) = package.source_file {
+            out.push((package.catalog, path));
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// 写回后复检单个 `source.toml`：和加载时同一套解析与校验。
+pub fn validate_source_file(path: &Path) -> Result<()> {
+    parse_source(path).map(|_| ())
 }
 
 /// 所有 Source 文件的索引；key 是 Package 的 `name`。
@@ -195,7 +234,7 @@ pub struct SourceIndex {
 #[derive(Debug, Clone)]
 pub struct Source {
     pub versions: BTreeMap<String, Vec<Artifact>>,
-    /// 已解析校验；当前阶段还没有接入在线升级。
+    /// 已解析校验；在线更新写入 source.toml 时使用。
     #[allow(dead_code)]
     pub upstream: Option<Upstream>,
 }
@@ -1573,5 +1612,69 @@ artifacts = [
         let err = resources.load().unwrap_err().to_string();
         assert!(err.contains("同时声明了 version 和 source.toml"), "{err}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn greatsql_closure_matches_package_index_contract() {
+        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let (index, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+
+        let product = index.product("greatsql").unwrap();
+        assert_eq!(product.id, "greatsql");
+        assert_eq!(product.series, ["8.4"]);
+        assert_eq!(product.deps["8.4"]["openssl"], ["3.5"]);
+        assert_eq!(product.deps["8.4"]["libaio"], ["0.3"]);
+        assert_eq!(product.deps["8.4"]["ncurses"], ["6.5"]);
+        assert_eq!(product.deps["8.4"]["icu"], ["73.2"]);
+        assert_eq!(product.deps["8.4"]["lz4"], ["1.10"]);
+        assert_eq!(product.deps["8.4"]["rapidjson"], ["1.1"]);
+        assert_eq!(product.deps["8.4"]["editline"], ["3.1"]);
+        assert_eq!(product.deps["8.4"]["tirpc"], ["1.3"]);
+        assert_eq!(product.deps["8.4"]["libprotobuf"], ["24"]);
+        assert_eq!(catalog.get("greatsql", "8.4").unwrap().version, "8.4.4-5");
+        assert_eq!(sources.sources["greatsql"].versions["8.4"].len(), 1);
+        assert!(sources.sources["greatsql"].upstream.is_some());
+
+        for (name, line, version) in [
+            ("abseil", "20230802", "20230802.1"),
+            ("libaio", "0.3", "0.3.113"),
+            ("libedit", "3.1", "3.1-20240808"),
+            ("libprotobuf", "24", "24.4"),
+            ("libtirpc", "1.3", "1.3.5"),
+            ("lz4", "1.10", "1.10.0"),
+            ("ncurses", "6.5", "6.5"),
+            ("rapidjson", "1.1", "1.1.0-06d58b9e"),
+        ] {
+            let package = index
+                .packages
+                .iter()
+                .find(|package| package.kind == Kind::Dep && package.name == name)
+                .unwrap_or_else(|| panic!("缺少 dep package {name}"));
+            assert!(package.source_file.is_some(), "{name}");
+            assert_eq!(catalog.get(name, line).unwrap().version, version, "{name}");
+            assert!(sources.sources[name].upstream.is_some(), "{name}");
+        }
+        let libedit = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Dep && package.name == "libedit")
+            .unwrap();
+        assert_eq!(libedit.provides["3.1"]["editline"], ["3.1"]);
+        let libtirpc = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Dep && package.name == "libtirpc")
+            .unwrap();
+        assert_eq!(libtirpc.provides["1.3"]["tirpc"], ["1.3"]);
+
+        let rpcgen = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Tool && package.name == "rpcgen")
+            .unwrap();
+        assert!(rpcgen.source_file.is_some());
+        assert_eq!(catalog.get("rpcgen", "1.4").unwrap().version, "1.4.4");
+        assert!(sources.sources["rpcgen"].upstream.is_some());
     }
 }

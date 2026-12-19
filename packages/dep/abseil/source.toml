@@ -1,0 +1,12 @@
+# protobuf 24.4 的 third_party/abseil-cpp 指向这一条线，GreatSQL 源码包的
+# extra/abseil 也是 20230802.1；abseil 不承诺跨版本 ABI，先只保留这条线。
+[versions."20230802"]
+artifacts = [
+  { version = "20230802.1", url = "https://github.com/abseil/abseil-cpp/archive/refs/tags/20230802.1.tar.gz", sha256 = "987ce98f02eefbaf930d6e38ab16aa05737234d7afbab2d5c4ea7adbe50c28ed" },
+]
+
+[upstream]
+url = "https://github.com/abseil/abseil-cpp.git/info/refs?service=git-upload-pack"
+link = 'refs/tags/(?P<link>20[0-9]{6}\.[0-9]+)\n'
+version = '^(?P<version>20[0-9]{6}\.[0-9]+)$'
+join = "https://github.com/abseil/abseil-cpp/archive/refs/tags/{link}.tar.gz"

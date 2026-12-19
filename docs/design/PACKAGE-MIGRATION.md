@@ -21,7 +21,7 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 - `source.toml` 保存版本线、下载地址、SHA256 和上游段。
 - Star Recipe 按声明阶段 `ctx` 只求值一次，返回不可变 `BuildDefinition`；身份和源码记录由 Rust 从索引填充。
 - 平台工具链和包名映射分别来自 `packages/toolchain.toml` 与 `packages/images.toml`。
-- 旧 `recipes/` 中仍保留 Nginx 时代文件作为历史遗留，但 Nginx 命令不会读取它们；GreatSQL 继续走旧路径；FrankenPHP 在批次 14 切换到 Package 路径。
+- 旧 `recipes/` 中的文件保留为历史遗留，不参与已迁移产品的加载；GreatSQL 在批次 15 切换到 Package 路径，至此仓库内所有产品系列都由 Package/Source/Bundle 索引提供。
 - 第二阶段迁移过渡期按“当前系列是否存在默认 Product Bundle”决定新/旧路径：已接通完整 Package 闭包的系列走新路径，尚未迁移的系列仍走旧 `recipes/`。
 
 ## 2. 运行数据流
@@ -59,13 +59,14 @@ Resources::discover(recipes)
 
 ## 4. 与旧路径的边界
 
-仍由旧 `recipes/` 体系提供、尚未迁移的内容：
+当前仓库内所有产品系列（Nginx、PHP 7.4～8.6、FrankenPHP、GreatSQL）的事实来源都已迁到 `packages/` + `bundles/`；旧 `recipes/` 仅作为历史遗留保留，不参与这些产品的加载。
 
-- 产品：GreatSQL；其 recipe `ctx`、`RecipeMeta`、旧 `load_targets` / `load_meta`、旧三层 Bundle、旧 `catalog.toml`、旧 `patch_check` 都保持不变。
-- `recipes/dep/*` 中被旧 PHP / GreatSQL 复用的依赖库（如 openssl、zlib、libxcrypt 等）继续保留，不能因为 Nginx 已迁移就删除。
+- GreatSQL 在批次 15 迁入 `packages/product/greatsql/`、8 个依赖包、`rpcgen` 工具包与 `bundles/product/greatsql/8.4.toml`；旧 `recipes/` 中的同名文件原样保留。
+- `recipes/dep/*` 等被迁入的旧依赖库继续保留，不能因为迁移完成就删除。
+- 过渡分流与旧加载路径仍保留给未来尚未迁移的产品 / 系列：其 recipe `ctx`、`RecipeMeta`、旧 `load_targets` / `load_meta`、旧三层 Bundle、旧 `catalog.toml`、旧 `patch_check` 都保持不变。
 - 两个加载体系共享 `ResolvedTarget`（旧类型别名 `Target`）、`Registry`、`plan`、`render`、`flow`、`build`、`state`、`lock`、`marker` 和 domain 层；新旧差异集中在加载、解析和声明求值入口。
 
-新路径可复用的入口面向后续 PHP 迁移：
+新路径复用的入口（各批迁移共用）：
 
 1. `package::Resources` / `PackageIndex` / `SourceIndex` 与 `BundleLayers::load_package`；
 2. `recipe` 的五角色 `BuildDefinition` 声明缓存、字段权限与平台校验；
@@ -75,11 +76,11 @@ Resources::discover(recipes)
 
 ## 5. 明确的边界与未做项
 
-- 尚未实现 Source 在线升级 / 上游查询写回 `source.toml`；Nginx 新路径继续跳过旧 `patch_check`，`catalog update` 仍只维护旧 `recipes/`，不把旧 catalog 作为 Nginx 的事实来源。
+- Source 在线升级 / 上游查询写回 `source.toml` 已在批次 16 接入（见第 16 节）；Package 路径跳过旧 `patch_check` 的过渡分支已由同一写回后端替代。
 - 非默认 Platform / Product Bundle CLI 选择未实现；当前按声明选择默认 Bundle。
 - 统一参数装配顺序未重设；行为求值沿用现有稳定顺序，并通过 `NeedContribution` 保留归属。
-- `[compat]` 外部组件产品包 `id` 兼容维度、GreatSQL 资源迁移尚未实现；PHP 无独立 Recipe 内置组件已能在 Package 索引和冲突检查中登记，但仍由产品主 Recipe 统一构建，不生成独立构建节点。
-- 旧 `recipes/` 中 Nginx 时代的文件保留原样，不参与 Nginx 加载；它们不构成第二套事实来源。
+- `[compat]` 外部组件产品包 `id` 兼容维度尚未实现；PHP 无独立 Recipe 内置组件已能在 Package 索引和冲突检查中登记，但仍由产品主 Recipe 统一构建，不生成独立构建节点。
+- 旧 `recipes/` 中的文件保留原样，不参与已迁移产品的加载；它们不构成第二套事实来源。
 
 ## 6. 第二阶段前置：多 Product Package 与内置组件
 
@@ -215,3 +216,55 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - `tests/frankenphp_package.rs` 在无旧 `recipes/` 的隔离资源根下覆盖新路径 `plan`、`tools` / `dep` / 产品版本与构建参数；`src/package.rs` 增加 FrankenPHP 闭包索引契约测试与 `version` 字段约束测试；`src/recipe.rs` 增加 watcher / go / xcaddy / frankenphp 的 `BuildDefinition` 声明测试。
   - 真实安装（普通）：用 `php@8.6 --sapi cli,embed-static --thread-safety zts`（静态 embed，`libphp.a`）安装 `frankenphp@1.14` 成功；`frankenphp version`、`frankenphp php-cli -v`（PHP 8.6.0 ZTS）与内嵌 `php-cli` 执行正常，`ldd` 显示 `libwatcher-c.so` / `libbrotlicommon.so.1` / `libbrotlidec.so.1` / `libbrotlienc.so.1` 全部从树内 `lib/phprt` 解析、无动态 `libphp`；`list` / `scheme` 读取 state 正常。
   - 真实安装（全静态）：用 `php@8.6 --static --sapi cli,embed-static --thread-safety zts --offline` 编译，`bin/php` 的 `ldd` 只剩 `libm` / `libgcc_s` / `libc`；再用该 PHP 树执行 `install frankenphp@1.14 --static`，`plan` 中 `watcher` / `brotli` 均为 `static` 变体、`copy 0 shared libs`，`bin/frankenphp` 的 `ldd` 只剩 `libm` / `libstdc++` / `libresolv` / `libgcc_s` / `libc`，没有 `libphp`、`libwatcher-c`、`libbrotli*`、`libssl`、`libcurl`、`libxml2`、`libsqlite3`、`libbz2`、`liblzma`、`libzstd` 等基础库；`frankenphp version` 与内嵌 `php-cli -v`（PHP 8.6.0 ZTS）正常。
+
+## 15. GreatSQL 8.4 产品包与路由切换（批次 15）
+
+- `packages/product/greatsql/`：GreatSQL 8.4 Product Package（`id = "greatsql"`，`series = ["8.4"]`）。
+  - `package.toml` 的 `[deps."8.4"]` 承接原 Recipe 的 `LINES`：openssl、libaio、ncurses、icu、lz4、rapidjson、editline、tirpc、libprotobuf 的允许线。
+  - `greatsql.star` 从旧产品 Recipe 迁入，去掉 `LINES` 与身份字段；保留 12 条 `need`（含来源与各来源的 configure 参数）、`rocksdb` / `router` 两个 feature、CMake 配置、工具链和 `needs = [..., "editline", "tirpc"]`。
+  - `_profile.star` 迁入产品 profile：`runtime.lib_dir = "lib/phprt"`、`self_managed = ["openssl"]`、rpath 规则、工具要求（含 `rpcgen >= 1.4`）、`audit = "none"`。
+  - `source.toml` 携带 8.4 线（8.4.4-5）和 Gitee Releases upstream。
+- `bundles/product/greatsql/8.4.toml`：关联 `package = "greatsql"`，迁入默认依赖线、`[dep_variants] abseil = "static"` 与 `[dep_sources]` 默认来源。
+- 闭包内依赖与工具迁入新布局：
+  - `packages/dep/` 新增 8 个依赖包：`abseil`（20230802）、`libaio`（0.3）、`libedit`（3.1，`[provides]` 填 `editline` 槽）、`libprotobuf`（24，`needs = ["abseil"]`）、`libtirpc`（1.3，`[provides]` 填 `tirpc` 槽）、`lz4`（1.10）、`ncurses`（6.5）、`rapidjson`（1.1）。`source.toml` 均携带原 catalog 版本线与 upstream 规则；Recipe 保留 shared / static 变体、configure 参数和产物声明。
+  - `packages/tools/rpcgen/`：产品 profile 要求 `rpcgen >= 1.4`；`source.toml` 携带 1.4 线（1.4.4）与 upstream，Recipe 用 `autoconf` 构建 `bin/rpcgen`。
+  - 已有 `openssl`、`icu`、`libcurl`、`zlib-ng-compat`、`zstd` 等依赖包直接复用。
+- 验证：
+  - 新路径默认计划（含工具顺序、依赖顺序与变体、CMake 参数）与旧 `recipes/` 路径逐节点一致；`rocksdb`、`router`、`libprotobuf=source:managed`、`icu=source:system` 计划同样一致。
+  - 三种全局来源模式按 `8.4.star` 声明的来源能力指定，开关只传给声明了该来源的槽：
+    - 全 managed：openssl 与 9 个三来源槽全部 managed，libaio / ncurses 保持 managed；闭包包含 openssl、libaio、ncurses、zlib-ng-compat、zstd、icu、libunistring、libidn2、nghttp2、libcurl、lz4、abseil（static）、libprotobuf、rapidjson、editline、tirpc；CMake 参数带各 `{dep:...}` 前缀与缓存变量、protobuf 的传递 `-L`。
+    - 全 system：openssl 与 9 个三来源槽全部 system，libaio / ncurses 仍为 managed-only；依赖节点只剩 libaio / ncurses，`-DWITH_*` 均为 system，且没有 `ZLIB_ROOT` / `CMAKE_PREFIX_PATH` / `LZ4_*` / `Protobuf_*` / `PATH_TO_RAPIDJSON` / editline 变量与 protobuf 传递 `-L`。
+    - 全 bundled：9 个三来源槽全部 bundled；openssl 不允许 bundled 所以保持 managed，libaio / ncurses 保持 managed-only；依赖节点只剩 openssl / libaio / ncurses，9 个 `-DWITH_*` 均为 bundled，且没有 managed 前缀变量。
+    - 三个模式的新旧路径节点与 configure 参数逐项一致（零差异）。
+  - `tests/greatsql_package.rs` 在无旧 `recipes/` 的隔离资源根下覆盖默认 plan/list/graph、版本解析、`rocksdb` / `router` feature、全部单槽来源切换、全 managed / 全 system / 全 bundled 三模式、`abseil` static/shared 变体、非法来源拒绝和 `scheme` 导出。
+  - `src/package.rs` 增加 GreatSQL 闭包索引契约测试（Product deps、8 个依赖包与 `rpcgen` 的 source 线、`[provides]`、upstream）；`src/recipe.rs` 增加产品与 8 个依赖、`rpcgen` 工具的 `BuildDefinition` 声明测试。
+  - `cargo test --workspace` 与 `recipe_smoke every_product_series_plans -- --ignored` 通过。
+  - 真实离线安装（`--parallel 4`，复用已构建依赖）：`install greatsql@8.4 --offline --no-refresh` 成功，`bin/mysqld --version` 输出 `Ver 8.4.4-5 for Linux on x86_64 (GreatSQL Server)`，`list` 正常显示 `greatsql@8.4 8.4.4-5`。
+
+## 16. Package 源码在线更新与 PHP 多补丁实测（批次 16）
+
+- `crates/upstream` 增加 `store.rs` 写回后端与 `Origin`：
+  - `Origin::Catalog { recipes }` 保留旧布局 `recipes/catalog.toml` + `recipes/upstream/*.star`。
+  - `Origin::Packages { files }` 读取每个包的 `source.toml`：查询规则来自 `[upstream]`
+    （`Script::from_upstream` 沿用同一套槽位校验），版本线按 `[versions."<线>"].artifacts`
+    定位到所属文件；同一逻辑组件跨多个 `source.toml` 时按文件逐个更新（如 PHP 各系列）。
+  - 写回保持 `toml_edit` 注释、分组与缩进：多行数组沿用已有元素的缩进（catalog 4 格、
+    source.toml 2 格）；每个改动文件独立备份为
+    `<UTC 时间戳>_<包目录名>_source.toml`，全部临时文件复检通过后才逐个原子替换。
+- `src/package.rs` 增加 `PackageIndex::source_files`、`source_file_entries`（只扫描
+  `package.toml`，供 `--fill-sha256` 不被待补字段拦住）和 `validate_source_file`；
+  `packages/tools/go/source.toml` 补齐原 `recipes/upstream/go.star` 对应的 `[upstream]`。
+- `src/main.rs`：`catalog update` 在存在 `packages/` 时构造 `Origin::Packages`，写回
+  `packages/**/source.toml`；`patch_check` 同样接入 Package 路径，`install` / `update` /
+  `add` / `remove` 的主线补丁检查不再跳过新路径，提示文案按写回目标显示
+  `packages/**/source.toml`，写回后输出 `source.toml 已更新，继续。` 并重跑命令。
+- 测试与真实验证：
+  - `tests/catalog_update_package.rs` 用本地 HTTP 服务覆盖 `catalog update` 的多文件
+    写入、dry-run、备份、幂等，以及 `install --refresh --downloads` 的 Package 主线
+    补丁检查、写回与重算方案；`crates/upstream/src/store.rs` 单测覆盖跨文件线定位、
+    追加/回填/缺规则错误；`script_inventory` 新增检查全部 `packages/**/source.toml`
+    的 `[upstream]` 可解析。
+  - 真实 php.net 发布测试（2026-12-19，临时复制 `packages/` 后运行 `catalog update php`）：
+    8.2.36 → 8.2.37、8.3.37 → 8.3.38、8.4.28 → 8.4.29、8.5.13 → 8.5.14、8.6.0 → 8.6.1
+    五条线一次补齐；7.4 / 8.0 / 8.1 无更新；5 个下载包写入对应 5 个 `source.toml` 并生成
+    5 个备份，`plan php@8.5` 解析到 8.5.14，第二遍无更新。

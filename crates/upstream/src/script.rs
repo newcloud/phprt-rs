@@ -62,28 +62,44 @@ impl Script {
         let fields = json
             .as_object()
             .ok_or_else(|| anyhow!("UPSTREAM 必须是字典"))?;
-        let url = string_field(fields, "url")?.to_owned();
-        let link = Regex::new(string_field(fields, "link")?)
-            .with_context(|| format!("{component} 的 link 不是合法正则"))?;
-        require_group(&link, "link", component)?;
+        let url = string_field(fields, "url")?;
+        let link = string_field(fields, "link")?;
         let version = match fields.get("version") {
-            Some(Value::String(_)) => {
-                let regex = Regex::new(string_field(fields, "version")?)
-                    .with_context(|| format!("{component} 的 version 不是合法正则"))?;
-                require_group(&regex, "version", component)?;
-                Some(regex)
-            }
+            Some(Value::String(text)) => Some(text.as_str()),
             Some(_) => bail!("{component} 的 version 必须是字符串"),
-            None => {
-                // 没有 version 槽位时，版本必须和连接一起从 link 正则里抽出来。
-                require_group(&link, "version", component)?;
-                None
-            }
+            None => None,
         };
         let join = match fields.get("join") {
             Some(Value::String(join)) => Some(join.clone()),
             Some(_) => bail!("{component} 的 join 必须是字符串"),
             None => None,
+        };
+        Self::from_upstream(component, url, link, version, join)
+    }
+
+    /// 从已经读出的字段构造脚本；source.toml 的 `[upstream]` 也走这套校验。
+    pub fn from_upstream(
+        component: &str,
+        url: &str,
+        link: &str,
+        version: Option<&str>,
+        join: Option<String>,
+    ) -> Result<Self> {
+        let url = url.to_owned();
+        let link = Regex::new(link).with_context(|| format!("{component} 的 link 不是合法正则"))?;
+        require_group(&link, "link", component)?;
+        let version = match version {
+            Some(text) => {
+                let regex = Regex::new(text)
+                    .with_context(|| format!("{component} 的 version 不是合法正则"))?;
+                require_group(&regex, "version", component)?;
+                Some(regex)
+            }
+            None => {
+                // 没有 version 槽位时，版本必须和连接一起从 link 正则里抽出来。
+                require_group(&link, "version", component)?;
+                None
+            }
         };
         if join.as_deref().is_some_and(|join| join.contains("{line}")) && !url.contains("{line}") {
             bail!("{component} 的 url 没有 {{line}}，join 里不能写 {{line}}");

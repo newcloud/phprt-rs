@@ -631,8 +631,34 @@ fn run() -> Result<()> {
                 fill_sha256,
                 components,
             } => {
+                // Package 布局存在时，事实来源是 packages/**/source.toml；
+                // 只有没有 packages/ 的旧 recipes 项目才写回 catalog.toml。
+                let origin = match package::Resources::discover(&recipes)? {
+                    Some(resources) => {
+                        let entries = package::source_file_entries(&resources.packages_root)?;
+                        if entries.is_empty() {
+                            phprt_upstream::Origin::Catalog {
+                                recipes: recipes.clone(),
+                            }
+                        } else {
+                            phprt_upstream::Origin::Packages {
+                                files: entries
+                                    .into_iter()
+                                    .map(|(component, path)| phprt_upstream::SourceTarget {
+                                        component,
+                                        path,
+                                    })
+                                    .collect(),
+                            }
+                        }
+                    }
+                    None => phprt_upstream::Origin::Catalog {
+                        recipes: recipes.clone(),
+                    },
+                };
+                let packages_mode = origin.is_packages();
                 let report = phprt_upstream::run(phprt_upstream::Options {
-                    recipes: recipes.clone(),
+                    store: origin,
                     cache: layout::downloads_dir(&cli.root),
                     backup_dir: patch_check::backup_dir(&cli.root),
                     // 并发 / 分片 / 超时和 install 的默认值一致（docs/manual/USER.md §8）。
@@ -652,7 +678,11 @@ fn run() -> Result<()> {
                     fill_sha256: *fill_sha256,
                     components: components.clone(),
                     lines: Vec::new(),
-                    validate: Box::new(|path| Catalog::load(path).map(|_| ())),
+                    validate: if packages_mode {
+                        Box::new(package::validate_source_file)
+                    } else {
+                        Box::new(|path| Catalog::load(path).map(|_| ()))
+                    },
                 })?;
                 print!("{}", report.text());
                 if report.partial_failure {
@@ -2099,8 +2129,7 @@ fn run_body(
     }
     // 上游补丁检查放在真正下载/编译之前；查到新补丁后整条命令重跑一遍，
     // 让版本选择、绑定和方案都按新 catalog 重新算。只查本次方案用到的组件主线。
-    if package_repo.is_none()
-        && allow_online
+    if allow_online
         && !explicit_patch
         && let Some(download) = download.as_ref()
         && let Some(kind) = patch_kind(&cli.cmd)
@@ -2172,6 +2201,20 @@ fn run_body(
         };
         let cache = layout::downloads_dir(&cli.root);
         let backup = patch_check::backup_dir(&cli.root);
+        let origin = if let Some(repo) = &package_repo {
+            phprt_upstream::Origin::Packages {
+                files: repo
+                    .packages
+                    .source_files()
+                    .into_iter()
+                    .map(|(component, path)| phprt_upstream::SourceTarget { component, path })
+                    .collect(),
+            }
+        } else {
+            phprt_upstream::Origin::Catalog {
+                recipes: recipes.to_path_buf(),
+            }
+        };
         let request = patch_check::Request {
             kind,
             product: &product_name,
@@ -2192,7 +2235,7 @@ fn run_body(
             } else {
                 config.catalog_default_answer()?
             },
-            recipes,
+            origin,
             cache: &cache,
             backup_dir: &backup,
             download: phprt_download::Options {

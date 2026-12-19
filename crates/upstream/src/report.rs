@@ -101,7 +101,7 @@ impl Report {
             }
         }
         if self.rows.is_empty() {
-            out.push_str("没有组件可更新（catalog 为空，或全部组件没有 upstream 脚本）\n");
+            out.push_str("没有组件可更新（没有源码索引，或全部组件没有 upstream 规则）\n");
         }
         out
     }

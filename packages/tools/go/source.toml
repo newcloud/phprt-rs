@@ -5,3 +5,9 @@
 artifacts = [
   { version = "1.27.4", url = "https://dl.google.com/go/go1.27.4.linux-amd64.tar.gz", sha256 = "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840" },
 ]
+
+[upstream]
+url = "https://go.dev/dl/?mode=json"
+link = "\"version\":\\s*\"go(?P<link>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+version = "^(?P<version>[0-9]+\\.[0-9]+\\.[0-9]+)$"
+join = "https://dl.google.com/go/go{link}.linux-amd64.tar.gz"

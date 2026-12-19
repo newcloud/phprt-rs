@@ -1,0 +1,11 @@
+# MySQL 源码包自带的 editline 是 libedit 20240808 的快照；managed 用同一个版本。
+[versions."3.1"]
+artifacts = [
+  { version = "3.1-20240808", url = "https://thrysoee.dk/editline/libedit-20240808-3.1.tar.gz", sha256 = "5f0573349d77c4a48967191cdd6634dd7aa5f6398c6a57fe037cc02696d6099f" },
+]
+
+[upstream]
+url = "https://thrysoee.dk/editline/"
+link = 'href="(?P<link>libedit-[0-9]{8}-[0-9.]+\.tar\.gz)"'
+version = '^libedit-(?P<version>[0-9]{8}-[0-9.]+)\.tar\.gz$'
+join = "https://thrysoee.dk/editline/{link}"

@@ -27,7 +27,7 @@ recipes 是声明式模型：版本线、允许的依赖、构建参数、默认
 - 新增或更新产品、组件、版本线、补丁，以及下载地址判定：[ADD-RECIPE.md](ADD-RECIPE.md)
 - 上游开关盘点、feature 取舍、默认值判据、`audit`：[FEATURES.md](FEATURES.md)
 - PHP 8.6 的扩展支持矩阵与设计理由：[PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md)
-- Package 分包第一阶段（Nginx）迁移边界与旧路径关系：[PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)
+- Package 分包迁移边界与旧路径关系：[PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)
 
 <a id="catalog"></a>
 ## catalog
