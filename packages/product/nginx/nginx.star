@@ -11,6 +11,7 @@
 
 TOOLCHAIN = toolchain(
     gcc = [toolchain_range(min = "8")],
+    gxx = [toolchain_range(min = "8")],
 )
 
 # 可选的编译模块：默认全开，由 --modules 覆盖。nginx 没有对应的 --without-*，
