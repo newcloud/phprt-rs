@@ -1,0 +1,10 @@
+[versions."2.0"]
+artifacts = [
+  { version = "2.0.0", url = "https://pecl.php.net/get/ds-2.0.0.tgz", sha256 = "52dfed624fbca90ad9e426f7f91a0929db3575a1b8ff6ea0cf2606b7edbc3940" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/ds/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/ds-{link}.tgz"

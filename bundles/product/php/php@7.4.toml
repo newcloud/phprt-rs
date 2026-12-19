@@ -3,12 +3,21 @@ product = "php"
 series = "7.4"
 package_name = "php-7.4"
 tag = "default"
+ast = "1.1"
+pcov = "1.0"
+mailparse = "3.2"
 swoole = "4.8"
 xdebug = "3.1"
+amqp = "2.3"
 
 # 默认把 libxcrypt 静态链进 php；去掉这一项就回退到镜像自带的系统 libcrypt。
 features = ["xcrypt"]
 [deps]
+ncurses = "6.5"
+editline = "libedit@3.1"
+libpq = "18"
+tidy = "5.8"
+gmp = "6.3"
 openssl = "1.1.1"
 libcurl = "7.88"
 libxml2 = "2.11"

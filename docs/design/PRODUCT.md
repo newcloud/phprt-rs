@@ -399,7 +399,10 @@ libxcrypt = "static"
 
 zlib 的默认线由 Platform Bundle 提供，Product Bundle 不再重复。非默认形态示例：
 `bundles/product/php/php-zts-embed@8.6.toml`（`tag = "zts-embed"`、
-`package_name = "php-8.6"`），安装目标是 `php-zts-embed@8.6`。
+`package_name = "php-8.6"`），安装目标是 `php-zts-embed@8.6`；
+`bundles/product/php/php-full-ext@8.6.toml`（`tag = "full-ext"`、
+`package_name = "php-8.6"`），安装目标是 `php-full-ext@8.6`，入口
+`myphp-full-ext-8.6`，默认 ZTS 并启用 PHP 8.6 支持的全部扩展。
 
 #### 安装目标与路径身份
 

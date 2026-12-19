@@ -200,6 +200,24 @@ default = "nts"
   差异写在各自的系列文件里。
 - 扩展产物按 `lib/php/extensions/*/` 通配匹配，不按 API 目录写死。
 - `support` 里的每个值都必须有同名条目，条目也不能超出 `support`，否则加载失败。
+- 组件对线程模型的限制复用组件约束 `constraints`（`conflicts()`），在 `fact` 里写
+  `thread_safety` 表示禁止的父产品取值，而不是另加组件字段：
+
+  ```python
+  constraints = [
+      conflicts(
+          id = "parallel-zts",
+          when = {"mode": "shared"},
+          fact = {"unit": "parent", "thread_safety": "nts"},
+          reason = "parallel 只支持 ZTS PHP；请用 --thread-safety zts 构建，或改用 php-zts-embed。",
+      ),
+  ]
+  ```
+
+  `fact.thread_safety` 必须在产品 `thread_safety.support` 里；`plan::resolve` 按
+  CLI > state > bundle 默认值得到的最终线程模型检查，NTS 命中时在求解阶段报
+  `error[parallel-zts]`，不下载、不构建、不写 state。`remove` 时组件已从选择中
+  移除，仍允许清理。`plan` 的 `constraints` 段显示禁止值与剩余可用值。
 
 ## 5. PHP 附加 configure 参数
 

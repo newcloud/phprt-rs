@@ -37,9 +37,11 @@ tarball 里），`dep:openssl` 是要单独下载编译的库。命令里靠前�
 没有 `.a` / `.so`（如纯 Lua 数据包）。只构建一份，`build.json` 的 `variant` 为空，
 按主 unit 的变体解析它自己的 `{dep:名字}`。
 **组件约束（`constraints`）**：组件用 `conflicts()` 声明的一条组合冲突：`when`
-（目前是组件的某个 mode）成立时，`fact` 描述的父产品链接选择（`unit=parent` 对
-`dep` 用 `shared` / `static`）不允许出现。只做校验，命中就报错；不改请求、不换
-变体，也不进构建身份。规则按 `id` 断言和展示。
+（目前是组件的某个 mode）成立时，`fact` 描述的父产品状态不允许出现；`fact` 可以
+是链接选择（`unit=parent` 对 `dep` 用 `shared` / `static`），也可以是线程模型
+（`unit=parent` 的 `thread_safety`，在 PHP 的 `nts` / `zts` 里禁止某个值）。只做
+校验，命中就报错；不改请求、不换变体或线程模型，也不进构建身份。规则按 `id`
+断言和展示。
 
 ## 1.1 Toolchain 与 Linker
 

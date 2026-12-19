@@ -68,6 +68,10 @@ libultrahdr = ["2.0"]
 recipe = "ext/gettext.star"
 
 [components.gmp]
+recipe = "ext/gmp.star"
+
+[components.gmp.deps."8.2"]
+gmp = ["6.3"]
 
 [components.hash]
 
@@ -134,6 +138,10 @@ recipe = "ext/pdo_mysql.star"
 [components.pdo_odbc]
 
 [components.pdo_pgsql]
+recipe = "ext/pdo_pgsql.star"
+
+[components.pdo_pgsql.deps."8.2"]
+libpq = ["18"]
 
 [components.pdo_sqlite]
 recipe = "ext/pdo_sqlite.star"
@@ -142,6 +150,10 @@ recipe = "ext/pdo_sqlite.star"
 sqlite = ["3.54"]
 
 [components.pgsql]
+recipe = "ext/pgsql.star"
+
+[components.pgsql.deps."8.2"]
+libpq = ["18"]
 
 [components.phar]
 
@@ -152,6 +164,10 @@ sqlite = ["3.54"]
 [components.random]
 
 [components.readline]
+recipe = "ext/readline.star"
+
+[components.readline.deps."8.2"]
+editline = ["3.1"]
 
 [components.reflection]
 
@@ -195,6 +211,10 @@ recipe = "ext/sysvsem.star"
 recipe = "ext/sysvshm.star"
 
 [components.tidy]
+recipe = "ext/tidy.star"
+
+[components.tidy.deps."8.2"]
+tidy = ["5.8"]
 
 [components.tokenizer]
 

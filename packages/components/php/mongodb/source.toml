@@ -1,0 +1,12 @@
+# 源码包必须用带捆绑 libbson / libmongoc 的官方 release 资产；
+# PECL 页面与 GitHub release 资产是同一份源码，catalog 固定 GitHub release 地址。
+[versions."2.6"]
+artifacts = [
+  { version = "2.6.0", url = "https://github.com/mongodb/mongo-php-driver/releases/download/2.6.0/mongodb-2.6.0.tgz", sha256 = "9b7bf8089d09014c4a4b25151424f7304a28e4f90975da54d8d1f63cd2653d29" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/mongodb/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://github.com/mongodb/mongo-php-driver/releases/download/{link}/mongodb-{link}.tgz"

@@ -150,3 +150,165 @@ fn php_86_commands_work_without_legacy_recipes() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn php_86_full_ext_bundle_enables_all_supported_extensions() {
+    let root = isolated_root();
+
+    let available = ok(&root, &["available", "--product", "php", "--series", "8.6"]);
+    assert!(available.contains("php-full-ext@8.6"), "{available}");
+
+    let out = run(&root, &["plan", "php-full-ext@8.6"]);
+    assert!(
+        out.status.success(),
+        "plan php-full-ext@8.6 失败：\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plan = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("自动使用唯一可用线"), "{stderr}");
+    assert!(plan.contains(".phprt/php-full-ext-8.6.1"), "{plan}");
+
+    for component in [
+        "openssl",
+        "curl",
+        "libxml",
+        "opcache",
+        "zlib",
+        "sqlite3",
+        "pdo_sqlite",
+        "mysqli",
+        "pdo_mysql",
+        "mbstring",
+        "zip",
+        "sodium",
+        "gettext",
+        "pcntl",
+        "sockets",
+        "shmop",
+        "sysvmsg",
+        "sysvsem",
+        "sysvshm",
+        "ffi",
+        "gd",
+        "intl",
+        "ssh2",
+        "amqp",
+        "ast",
+        "mailparse",
+        "parallel",
+        "opentelemetry",
+        "mongodb",
+    ] {
+        assert!(
+            plan.contains(&format!("component:{component}")),
+            "缺少 component:{component}：\n{plan}"
+        );
+    }
+
+    for flag in [
+        "--enable-zts",
+        "--enable-parallel",
+        "--enable-gd",
+        "--with-jpeg",
+        "--with-webp",
+        "--with-freetype",
+        "--with-avif",
+        "--with-tiff",
+        "--with-heif",
+        "--with-imagequant",
+        "--with-uhdr",
+        "--enable-intl",
+        "--with-openssl-argon2",
+        "--with-mongodb-ssl=openssl",
+        "--with-librabbitmq-dir",
+        "--with-ssh2",
+    ] {
+        assert!(plan.contains(flag), "缺少 {flag}：\n{plan}");
+    }
+
+    for dep in [
+        "dep:libtiff",
+        "dep:libheif",
+        "dep:libimagequant",
+        "dep:libultrahdr",
+        "dep:libde265",
+        "dep:icu",
+        "dep:libssh2",
+        "dep:rabbitmq-c",
+    ] {
+        assert!(plan.contains(dep), "缺少 {dep}：\n{plan}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn parallel_requires_zts_in_plan_add_and_remove() {
+    let root = isolated_root();
+
+    // NTS 默认 bundle 下不能选择 parallel。
+    let out = run(&root, &["plan", "php@8.6", "--component", "parallel"]);
+    assert!(!out.status.success(), "NTS 下 plan parallel 应该失败");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[parallel-zts]"), "{stderr}");
+    assert!(
+        stderr.contains("parallel") && stderr.contains("zts"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("nts"), "{stderr}");
+
+    // add 在求解阶段失败，不写 state。
+    let out = run(&root, &["add", "php@8.6", "parallel", "--no-refresh"]);
+    assert!(!out.status.success(), "NTS 下 add parallel 应该失败");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[parallel-zts]"), "{stderr}");
+    assert!(
+        !root.join(".phprt/php-8.6/state.json").exists(),
+        "失败时不应写入 state"
+    );
+
+    // 默认 ZTS 的 bundle 可以求解并加入方案。
+    let plan = ok(
+        &root,
+        &["plan", "php-zts-embed@8.6", "--component", "parallel"],
+    );
+    assert!(plan.contains("thread_safety:nts"), "{plan}");
+    assert!(plan.contains("[parallel-zts]"), "{plan}");
+    assert!(plan.contains("--enable-zts"), "{plan}");
+    assert!(plan.contains("--enable-parallel"), "{plan}");
+    ok(
+        &root,
+        &["add", "php-zts-embed@8.6", "parallel", "--no-refresh"],
+    );
+    let state_file = root.join(".phprt/php-zts-embed-8.6/state.json");
+    let mut state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+    assert!(state["components"].get("parallel").is_some(), "{state}");
+    assert_eq!(state["thread_safety"], "zts");
+
+    // 构造已经是 NTS 的历史 state：plan / install 类命令应报错，但 remove 仍可执行。
+    state["thread_safety"] = serde_json::Value::String("nts".to_owned());
+    fs::write(&state_file, serde_json::to_string_pretty(&state).unwrap()).unwrap();
+    let out = run(&root, &["plan", "php-zts-embed@8.6"]);
+    assert!(!out.status.success(), "NTS state 含 parallel 应该报错");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[parallel-zts]"), "{stderr}");
+
+    let out = run(
+        &root,
+        &["remove", "php-zts-embed@8.6", "parallel", "--no-refresh"],
+    );
+    assert!(
+        out.status.success(),
+        "remove 应允许移除不兼容的 parallel：\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+    assert!(state["components"].get("parallel").is_none(), "{state}");
+    assert_eq!(state["thread_safety"], "nts");
+
+    let _ = fs::remove_dir_all(&root);
+}

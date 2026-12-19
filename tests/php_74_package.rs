@@ -99,8 +99,8 @@ fn php_74_commands_work_without_legacy_recipes() {
         list.lines()
             .filter(|line| line.contains("external") && line.contains("available"))
             .count(),
-        11,
-        "7.4 应只有 11 个可用外部组件：\n{list}"
+        14,
+        "7.4 应有 14 个可用外部组件：\n{list}"
     );
 
     ok(&root, &["graph", target]);
@@ -139,7 +139,7 @@ fn php_74_commands_work_without_legacy_recipes() {
         assert!(stderr.contains(name), "7.4 {name}: {stderr}");
     }
 
-    // 全部 11 个可用外部组件与依赖闭包可同时求解。
+    // 全部 14 个可用外部组件与依赖闭包可同时求解。
     let plan = ok(
         &root,
         &[
@@ -167,6 +167,12 @@ fn php_74_commands_work_without_legacy_recipes() {
             "igbinary",
             "--component",
             "msgpack",
+            "--component",
+            "ast",
+            "--component",
+            "mailparse",
+            "--component",
+            "pcov",
         ],
     );
     for component in [
@@ -181,6 +187,9 @@ fn php_74_commands_work_without_legacy_recipes() {
         "apcu",
         "igbinary",
         "msgpack",
+        "ast",
+        "mailparse",
+        "pcov",
     ] {
         assert!(
             plan.contains(&format!("component:{component}")),

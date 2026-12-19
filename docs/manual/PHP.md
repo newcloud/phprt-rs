@@ -47,6 +47,7 @@ PHP 8.6 扩展矩阵的设计理由见 [../design/PHP-8.6-EXTENSIONS.md](../desi
 ```bash
 phprt install php@8.5
 phprt install php-zts-embed@8.6   # 非默认 Product Bundle，独立安装实例
+phprt install php-full-ext@8.6    # 非默认 Product Bundle：ZTS + 8.6 支持的全部扩展
 ```
 
 - sapi 用 `--sapi` 选择，线程模型用 `--thread-safety` 选择。
@@ -56,6 +57,8 @@ phprt install php-zts-embed@8.6   # 非默认 Product Bundle，独立安装实�
   `php-zts-embed@8.6` 使用自己的 State、构建根和安装树
   （`.phprt/php-zts-embed-8.6/`、`.phprt/php-zts-embed-8.6.1/`）和入口 `myphp-zts-8.6`
   （来自该 Product Bundle 的 `[sapi] entry`），不会覆盖 `php@8.6` 的安装树和 `myphp-8.6`。
+  `php-full-ext@8.6` 同样独立：State / 安装树目录为 `.phprt/php-full-ext-8.6/`、
+  `.phprt/php-full-ext-8.6.1/`，入口 `myphp-full-ext-8.6`。
 - PHP 已经装过、或要改 sapi / 线程模型时，用 `--reinstall` 重建。
 - `install` / `update` / `plan` / `add` / `remove` 的通用语义见 [USER.md](USER.md)。
 
@@ -737,6 +740,19 @@ phprt install php@8.5 --component swoole=version:4.8  # 失败：4.8 不支持 8
 `--dep`。显式传入的 `version:` / `--dep` 会写进 `state.bindings`，后续不带参数时仍沿用；
 只想本次生效、不改项目方案时，用 `install --component` 且不写 `version:`。
 
+`parallel` 只支持 ZTS PHP，recipe 通过组件约束禁止 NTS：
+
+```bash
+phprt plan php@8.6 --component parallel
+# error[parallel-zts]: 组件 parallel 只支持 thread-safety=zts，当前 php@8.6 是 nts ...
+
+phprt plan php@8.6 --thread-safety zts --component parallel
+phprt install php-zts-embed@8.6 --component parallel
+```
+
+`plan` 的 `constraints` 段显示 `thread_safety:nts  only zts  ← parallel(shared)  [parallel-zts]`；
+NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
+
 ### 4.1 PHP 8.6 扩展矩阵
 
 实测方法：用 `php-8.6.0` 正式版源码构建最小 CLI，安装头文件和 `phpize`，逐个执行
@@ -747,6 +763,14 @@ phprt install php@8.5 --component swoole=version:4.8  # 失败：4.8 不支持 8
 | --- | --- | --- | --- |
 | opcache | 随 PHP 8.6.0 | 上游强制静态编入、总是加载；`phpize` 不产出 `opcache.so` | 已作为默认组件登记；不能 `remove` 扩展本身 |
 | ssh2 | 1.6.1 | 编译通过，模块可加载 | 已加入 `1.6` 线，并写入 8.6 bundle |
+| ast | 1.1.4 | 编译通过，模块可加载；`ast\parse_code()` 可用 | 已加入 `1.1` 线，并写入 7.4～8.6 bundle |
+| amqp | 2.3.0 | 编译通过，模块可加载；`AMQPConnection` 可用 | 已加入 `2.3` 线，并写入 7.4～8.6 bundle |
+| mongodb | 2.6.0 | 编译通过，模块可加载；`MongoDB\Driver\Manager` 可用 | 已加入 `2.6` 线，并写入 8.2～8.6 bundle；使用源码包自带 libbson / libmongoc |
+| opentelemetry | 1.5.0 | 编译通过，模块可加载；`opentelemetry` 扩展可用 | 已加入 `1.5` 线，并写入 8.0～8.6 bundle |
+| mailparse | 3.2.2 | 编译通过，模块可加载；`mailparse_msg_parse()` 可用 | 已加入 `3.2` 线，并写入 7.4～8.6 bundle |
+| parallel | 1.2.16 | 在 PHP 8.6 ZTS（`php-zts-embed@8.6`）上编译通过，模块可加载；`Parallel\Runtime` / `Future` 可用；NTS 在求解阶段报 `error[parallel-zts]` | 已加入 `1.2` 线，写入 8.0～8.6 与 `php-zts-embed@8.6` bundle；recipe 用 `constraints` 声明只支持 ZTS |
+| pcov | 1.0.12 | 7.4～8.5 编译通过；8.6 因 `INI_STR` 类型变化失败 | 已加入 `1.0` 线，写入 7.4～8.5 bundle |
+| ds | 2.0.0 | 8.2～8.5 编译通过；8.6 因 `XtOffsetOf` 删除失败 | 已加入 `2.0` 线，写入 8.2～8.5 bundle |
 | redis | 6.4.0RC1 | 6.3.0 编不过；6.4.0RC1 编译通过，但仍是 beta | 等 6.4.0 稳定版 |
 | xdebug | 3.5.3 | 3.5.3 的 `config.m4` 拒绝 `>= 8.6`；3.6.0alpha1 编译通过，但只是预发布 | 等 3.6.0 稳定版 |
 | swoole | 6.3.0 | 仍 `#error "require PHP version 8.5 or earlier"`；SUPPORTED.md 写 v6.3.x 支持 PHP 8.2–8.5 | 6.3 线已加入，支持 8.2–8.5；不支持 8.6 |
@@ -757,11 +781,63 @@ phprt install php@8.5 --component swoole=version:4.8  # 失败：4.8 不支持 8
 | imagick | 3.8.1 | 源码仍用 `zval_dtor` | 不支持 |
 | memcached | 3.4.0 | 源码仍用 `zval_dtor` | 不支持 |
 | yaml | 2.3.0 | 源码仍用 `zval_dtor` | 不支持 |
-| amqp | 2.2.0 | 源码仍用 `XtOffsetOf` / `INI_INT` | 不支持 |
 | rdkafka | 6.0.5 / 7.0.0alpha1 | 源码仍用 `XtOffsetOf` / `zval_dtor` | 不支持 |
 
-8.6 bundle 的顶层扩展默认线目前只有 `ssh2 = "1.6"`；其余扩展没有写入 `LINES`，
-显式选择会停在选线阶段，不会产出必失败的计划。
+8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`parallel`、
+`amqp`、`mongodb`、`opentelemetry`；其余扩展没有写入 `LINES`，显式选择会停在
+选线阶段，不会产出必失败的计划。`parallel` 只支持 PHP >= 8.0 且要求 ZTS：在默认
+NTS 的 `php@8.6` 上选择它会在求解阶段报错，需改用 `--thread-safety zts` 或
+`php-zts-embed@8.6`。
+
+内置扩展 `gmp`、`tidy`、`pgsql`、`pdo_pgsql`、`readline` 在 PHP 7.4～8.6 都注册为组件，
+默认不加入 bundle 的 `[default_components]`，用 `--component` / `add` 显式选择；未选中时
+PHP 默认不编它们（`posix` 等仍保持产品基础行为）。依赖库在 catalog 里的版本线：
+
+| 组件 | 依赖槽 | 默认线 | configure |
+| --- | --- | --- | --- |
+| `gmp` | `gmp` | 6.3（GNU MP 6.3.0） | `--with-gmp={dep:gmp}` |
+| `tidy` | `tidy` | 5.8（tidy-html5 5.8.0） | `--with-tidy={dep:tidy}` |
+| `pgsql` | `libpq` | 18（PostgreSQL libpq 18.7） | `--with-pgsql={dep:libpq}` |
+| `pdo_pgsql` | `libpq` | 18 | `--with-pdo-pgsql={dep:libpq}` |
+| `readline` | `editline` | `libedit@3.1` + `ncurses 6.5` | `--with-libedit`（libedit 提供 readline 接口） |
+
+```bash
+phprt add php@8.5 gmp
+phprt add php@8.5 tidy
+phprt add php@8.5 pgsql
+phprt add php@8.5 pdo_pgsql            # pgsql / pdo_pgsql 共用 libpq
+phprt add php@8.5 readline
+```
+
+`libpq` 只编客户端库和 `pg_config`，把 `libpgcommon_shlib.a` / `libpgport_shlib.a`
+合并进 `libpq.a`，所以 PHP 7.4～8.3 的 `pg_config` 查找和 8.4+ 的 pkg-config 路径、
+以及静态折叠都能用；`readline` 的 `readline` 扩展走 `--with-libedit`，不引入 GNU readline。
+`readline` 只对 CLI/CGI SAPI 有效。
+
+### 4.1.1 全扩展 Bundle `php-full-ext@8.6`
+
+`php-full-ext@8.6` 是新装实例，默认启用当前 PHP 8.6 支持的全部 29 个扩展：
+
+- 22 个内置扩展组件：默认 bundle 的 20 个，加上 `gd`（打开 `jpeg`、`webp`、
+  `freetype`、`avif`、`tiff`、`heif`、`imagequant`、`uhdr` 全部 8 个 feature）和
+  `intl`；
+- 7 个已适配 8.6 的外部扩展：`ssh2` 1.6、`amqp` 2.3、`ast` 1.1、`mailparse` 3.2、
+  `parallel` 1.2、`opentelemetry` 1.5、`mongodb` 2.6。
+
+`gmp`、`tidy`、`pgsql`、`pdo_pgsql`、`readline` 已注册为 7.4～8.6 的内置组件，但不在
+`php-full-ext@8.6` 的默认清单里；需要时用 `--component` 追加。
+
+```bash
+phprt plan php-full-ext@8.6
+phprt install php-full-ext@8.6
+```
+
+- 默认 `sapi` 是 `cli,fpm,embed`，默认线程模型是 `zts`（为了启用只支持 ZTS 的
+  `parallel`）；可用 `--sapi` / `--thread-safety` 覆盖。改成 `nts` 时需要同时
+  `--disable-default-component parallel`，否则求解阶段报 `error[parallel-zts]`。
+- 入口是 `myphp-full-ext-8.6`；State、安装树、构建根与 `php@8.6`、`php-zts-embed@8.6`
+  互相独立。
+- 默认启用集合只在新方案首次初始化时生效；已经有 state 的目标不自动追加。
 
 完整矩阵、catalog 选择规则和设计理由见
 [../design/PHP-8.6-EXTENSIONS.md](../design/PHP-8.6-EXTENSIONS.md)。

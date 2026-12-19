@@ -1,0 +1,11 @@
+# OpenTelemetry PHP 自动插桩扩展；PECL 包根目录直接是扩展源码。
+[versions."1.5"]
+artifacts = [
+  { version = "1.5.0", url = "https://pecl.php.net/get/opentelemetry-1.5.0.tgz", sha256 = "796676e071b2c6502c4dbdacccd1a2b29e12bf81d5d514b7ba85ce37de232073" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/opentelemetry/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/opentelemetry-{link}.tgz"

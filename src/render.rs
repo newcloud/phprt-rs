@@ -52,17 +52,23 @@ pub struct RuntimeReport {
     pub copy: String,
 }
 
-/// 一条组件约束：父产品主 unit 对某个依赖的链接方式被限制。
+/// 一条组件约束：父产品主 unit 对某个依赖的链接方式或线程模型被限制。
 #[derive(Debug, Serialize)]
 pub struct Constraint {
     /// 规则标识。
     pub id: String,
+    /// 被约束的依赖槽；线程模型约束时省略。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dep: String,
     /// 方向：目前只有 `parent`。
     pub unit: String,
-    /// 不允许的链接方式。
+    /// 不允许的链接方式；线程模型约束时省略。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub variant: String,
-    /// 允许的变体（dep 声明的变体去掉被禁止的）；目前一般只剩 `shared`。
+    /// 不允许的线程模型；链接约束时省略。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thread_safety: String,
+    /// 允许的取值（链接约束是剩余变体，线程模型约束是剩余取值）。
     pub only: Vec<String>,
     /// 声明方组件。
     pub by: String,
@@ -254,7 +260,7 @@ pub fn build(
     };
     let requests = crate::build::variant_requests(reg, sel, features, order, main, dep_variants)?;
     // 只用于展示：变体本身已经在 requests 里体现。
-    let constraints: Vec<Constraint> = crate::variant::active_conflicts(sel, order)
+    let mut constraints: Vec<Constraint> = crate::variant::active_conflicts(sel, order)
         .into_iter()
         .map(|rule| {
             let target = reg
@@ -265,6 +271,7 @@ pub fn build(
                 dep: rule.dep,
                 unit: rule.unit,
                 variant: rule.variant.as_str().to_owned(),
+                thread_safety: String::new(),
                 only: crate::variant::allowed_variants(target, &[rule.variant])
                     .iter()
                     .map(|item| item.as_str().to_owned())
@@ -275,6 +282,27 @@ pub fn build(
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    let thread_support: Vec<String> = crate::domain::for_product(product)?
+        .thread_safety()
+        .map(|ts| ts.support.clone())
+        .unwrap_or_default();
+    for rule in crate::variant::active_thread_safety_conflicts(sel, order) {
+        constraints.push(Constraint {
+            id: rule.id,
+            dep: String::new(),
+            unit: "parent".to_owned(),
+            variant: String::new(),
+            thread_safety: rule.value.clone(),
+            only: thread_support
+                .iter()
+                .filter(|value| *value != &rule.value)
+                .cloned()
+                .collect(),
+            by: rule.by,
+            mode: rule.mode,
+            reason: rule.reason,
+        });
+    }
     let resolution = &prepared.tools;
     let root_path = std::path::Path::new(root);
     let tree = layout::display_path(
@@ -1399,15 +1427,32 @@ pub fn to_text(sim: &Sim) -> String {
     if !sim.constraints.is_empty() {
         out.push_str("\nconstraints\n");
         for item in &sim.constraints {
-            out.push_str(&format!(
-                "  dep:{:<20} ({})  only {}  ← {}({})  [{}]\n",
-                item.dep,
-                crate::variant::unit_label(&item.unit),
-                item.only.join(" / "),
-                item.by,
-                item.mode,
-                item.id
-            ));
+            let only = if item.only.is_empty() {
+                "无".to_owned()
+            } else {
+                item.only.join(" / ")
+            };
+            if !item.thread_safety.is_empty() {
+                out.push_str(&format!(
+                    "  thread_safety:{:<8} ({})  only {}  ← {}({})  [{}]\n",
+                    item.thread_safety,
+                    crate::variant::unit_label(&item.unit),
+                    only,
+                    item.by,
+                    item.mode,
+                    item.id
+                ));
+            } else {
+                out.push_str(&format!(
+                    "  dep:{:<20} ({})  only {}  ← {}({})  [{}]\n",
+                    item.dep,
+                    crate::variant::unit_label(&item.unit),
+                    only,
+                    item.by,
+                    item.mode,
+                    item.id
+                ));
+            }
         }
     }
 

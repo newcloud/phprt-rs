@@ -1,18 +1,22 @@
 # PHP 线程安全（ZTS/NTs）支持方案
 
-**状态：方案，未实现。产品侧 `domain.thread_safety` + `--thread-safety` 已落地，见
-[DOMAIN.md](../design/DOMAIN.md) §4；组件侧未实现。§3~§8 是重写前的旧做法，仅作历史
-背景，不再执行。**
+**状态：产品侧与组件约束已落地。产品侧 `domain.thread_safety` + `--thread-safety`
+见 [DOMAIN.md](../design/DOMAIN.md) §4；组件侧用 `constraints = [conflicts(...)]` 的
+`fact.thread_safety` 声明禁止的线程模型，已用于 `parallel`。§3~§8 是重写前的旧做法
+（包括 `thread_safety_support` 字段），仅作历史背景，不再执行。**
 
 > 已落地的部分：
 > - 产品 recipe 用 `domain.thread_safety` 声明 `support` 和每个取值的 `flags`；
 > - 默认值在 bundle 的 `[thread_safety] default`，CLI 用 `--thread-safety` 覆盖；
 > - state 的 `thread_safety` 单独存，参与方案指纹；
 > - 7.4 的 `--enable-maintainer-zts` 与 8.x 的 `--enable-zts` 只是 recipe 数据差异；
-> - `embed`（§9）已作为独立的 sapi 条目落地，和线程安全无关。
+> - `embed`（§9）已作为独立的 sapi 条目落地，和线程安全无关；
+> - 组件用 `conflicts(fact = {"unit": "parent", "thread_safety": "nts"})` 声明禁止的
+>   线程模型，在 `plan::resolve` 求解阶段校验，不改写选择，`remove` 仍允许移除；
+>   `parallel` 1.2.16 只支持 ZTS，NTS 上报 `error[parallel-zts]`，ZTS 上已实测构建。
 >
-> 仍未实现：组件声明「只支持 nts」或「zts 下加额外参数」。等第一个真实组件需要时按
-> `domain.thread_safety` 的同形结构补，不做提前设计。
+> 仍未实现：`zts` 下给组件追加额外 configure 参数等其它线程安全能力；需要时再按
+> 现有 recipe 能力设计，不提前扩展。
 
 ---
 

@@ -90,6 +90,7 @@ phprt --global --prefix /usr/local/php scheme php@8.5
 ```bash
 phprt install php@8.5
 phprt install php-zts-embed@8.6
+phprt install php-full-ext@8.6
 phprt install nginx@1.29
 phprt plan php@8.5
 ```
@@ -101,8 +102,8 @@ phprt plan php@8.5
 - `系列` 是产品版本线，如 `8.5`、`1.29`；也接受该线上的补丁号（如 `php@8.5.12`、
   `php-zts-embed@8.6.1`）。补丁必须属于该安装目标候选 Bundle 引用的 Product Package
   的系列；同时匹配多个系列时报歧义错误。
-- 同一个逻辑 Product、同系列可以选择不同 Tag 的 Bundle（例如 `php@8.6` 和
-  `php-zts-embed@8.6`）；不会在缺少 default Bundle 时自动选择其他 Tag。
+- 同一个逻辑 Product、同系列可以选择不同 Tag 的 Bundle（例如 `php@8.6`、
+  `php-zts-embed@8.6` 和 `php-full-ext@8.6`）；不会在缺少 default Bundle 时自动选择其他 Tag。
 - 可用安装目标用 `phprt available` 查询，见 §3.7。
 - 一条命令只处理一个产品。多产品就写多条命令：
 
@@ -378,13 +379,17 @@ phprt install php@8.5 --static
   `lua-resty-core`），只构建一次，`plan` 里不显示变体，`build.json` 的 `variant`
   为空，`state.json` 的 `deps.<名字>.variants` 字段省略。
 - 组件声明 `constraints`（由 recipe 的 `conflicts()` 构造）时，`when` 成立且父产品
-  主 unit 以被禁止的链接方式构建点名的依赖就报错。这是声明而不是默认行为：本次
-  `--static` 让该依赖变成 static 时，`plan` / `install` 在构建前直接报错，指出
-  规则 id、方向、当前请求和可改法（换 mode 或去掉 `--static`），不会把依赖悄悄换成
-  shared 继续构建。默认（无 `--static`）安装本来就请求 shared，天然满足只禁止
-  static 的规则。`reason` 非空时按原文打印；为空时打印规则所在的 recipe 与 id。
-  `plan` 的 `constraints` 段会打印
-  `dep:pcre2  (父产品主 unit)  only shared  ← lua-nginx-module(dynamic)  [pcre2-dynamic-module]`。
+  主 unit 以被禁止的链接方式构建点名的依赖就报错；`fact.thread_safety` 则是禁止
+  父产品使用某个线程模型。这是声明而不是默认行为：本次 `--static` 让该依赖变成
+  static 时，`plan` / `install` 在构建前直接报错，指出规则 id、方向、当前请求和
+  可改法（换 mode 或去掉 `--static`），不会把依赖悄悄换成 shared 继续构建。默认
+  （无 `--static`）安装本来就请求 shared，天然满足只禁止 static 的规则。线程模型
+  约束同样只报错不改写：`parallel` 在 NTS 上报 `error[parallel-zts]`，提示改用
+  `--thread-safety zts --reinstall` 或移除组件；ZTS 下正常求解，`remove` 始终允许。
+  `reason` 非空时按原文打印；为空时打印规则所在的 recipe 与 id。`plan` 的
+  `constraints` 段会打印
+  `dep:pcre2  (父产品主 unit)  only shared  ← lua-nginx-module(dynamic)  [pcre2-dynamic-module]`
+  或 `thread_safety:nts  (父产品主 unit)  only zts  ← parallel(shared)  [parallel-zts]`。
   典型场景是 nginx 的 dynamic 模块从主程序解析 pcre2 符号：nginx 静态链 pcre2 时
   只抽入自己用到的对象，模块加载会缺 `pcre2_dfa_match_8`。
 - `plan` / `plan --json` 的 dep 节点会显示 `variant shared` / `variant static`；
@@ -566,7 +571,7 @@ phprt plan php@8.5 --sapi="fpm"
     方案 = state.components - --disable-default-component + --component
 ```
 
-- 默认值来自 Platform Bundle（`bundles/platform/*.toml`，只加载 `default = true` 的条目，当前为 `fedora43.toml`）和 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，默认 Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`），优先级 Product > Platform。`[default_components]` 只出现在 Product Bundle 层，写 `mode` / `features` / `deps`，可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`；系列文件可覆盖 `mode`。Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`，不再有 `default = true` 字段；每个安装目标独立安装实例。
+- 默认值来自 Platform Bundle（`bundles/platform/*.toml`，只加载 `default = true` 的条目，当前为 `fedora43.toml`）和 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，默认 Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`），优先级 Product > Platform。`[default_components]` 只出现在 Product Bundle 层，写 `mode` / `features` / `deps`，可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`；系列文件可覆盖 `mode`。默认组件可以写 bundled 组件，也可以写兼容当前系列的外部组件（如 `php-full-ext@8.6` 的 7 个外部扩展），外部组件按 profile 的 source 默认 mode 安装。Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`，不再有 `default = true` 字段；每个安装目标独立安装实例。
 - `[default_components]` 只在首次初始化方案（`active=false`）时、由最终执行环境的 `run_body` seed；已有方案不会自动补新默认项。OCI 的 `buildimages use` / 命令转发只准备构建环境，不会提前 seed 或把 state 标记为 active。要把新默认组件加到已有树，用 `add <安装目标>@<系列> <组件>=mode:<方式>`。
 - `[component_presets]` 只提供选中组件时的默认 feature，不会默认安装组件。
 - `--disable-default-component openssl` 从本次方案扣除；首次 install 成功后落盘。
@@ -665,6 +670,7 @@ phprt available --product php --series 8.6
 ```text
 php
 php@8.6
+php-full-ext@8.6
 php-zts-embed@8.6
 php@8.5
 php@8.4

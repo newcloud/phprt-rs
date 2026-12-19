@@ -1,0 +1,10 @@
+[versions."1.2"]
+artifacts = [
+  { version = "1.2.16", url = "https://pecl.php.net/get/parallel-1.2.16.tgz", sha256 = "c4bde596cd26f72bef0701b4b52678d9c6aced30163eddccb405d1c8dc1674eb" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/parallel/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/parallel-{link}.tgz"

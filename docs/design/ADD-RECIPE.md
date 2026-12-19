@@ -593,8 +593,8 @@ libxml = {}
   使用 `ref` 时不能再写本地 `features`/`deps`；`mode` 可以本地覆盖。
 - 不写 `ref` 时只使用本地配置，不会隐式套同名 preset。
 - key 是组件名；每个组件可写 `mode` / `features` / `deps`，都不允许 `version:`。
-- 只有产品包 `[components]` 登记且已有 component recipe 的组件，才能进
-  `default_components`。
+- `default_components` 可以写产品包 `[components]` 登记且有 component recipe 的 bundled
+  组件，也可以写兼容当前系列的外部组件；外部组件按 profile 的 source 默认 mode 安装。
 - 有依赖的 bundled 组件必须和依赖一起写，要转给依赖的 feature 显式列在 `deps` 里。
 - 不做依赖展开、不做依赖校验；漏写时产品 configure 会报错。
 - 未适配的产品系列不写 `[default_components]`，等价于空表。

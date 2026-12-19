@@ -1,0 +1,10 @@
+[versions."1.0"]
+artifacts = [
+  { version = "1.0.12", url = "https://pecl.php.net/get/pcov-1.0.12.tgz", sha256 = "23255c8c9335a9636ccb743f5302436a97a582a0bbde9869485be911bbc15da8" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/pcov/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/pcov-{link}.tgz"

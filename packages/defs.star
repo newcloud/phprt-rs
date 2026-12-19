@@ -522,14 +522,17 @@ def component(
 
 
 def conflicts(id, fact, when, reason = ""):
-    """组件对父产品的链接冲突。
+    """组件对父产品的冲突。
 
     id     规则标识；进报错首行和 plan，测试按它断言。
     when   规则何时生效。目前只支持 {"mode": "<mode>"}，必须是该组件的 modes 之一。
-    fact   不允许成立的事实：
+    fact   不允许成立的事实（两种写法二选一）：
              unit    "parent"（父产品主 unit）；其他值暂不支持。
              dep     依赖槽名；unit=parent 时必须在产品的依赖槽里。
              variant "shared" / "static"，dep 的链接方式。
+           或：
+             unit          "parent"
+             thread_safety 不允许的父产品线程模型，如 PHP 的 "nts"。
     reason 可选，只解释原因，不覆盖报错的首行、上下文和出路；
            为空时报错改为打印声明这条规则的 recipe 与 id。
     """

@@ -832,6 +832,171 @@ fn dep_build_type_is_rejected() {
     assert!(stderr.contains("dep_build_type"), "{stderr}");
 }
 
+#[test]
+fn parallel_constraint_rejects_nts_and_allows_zts() {
+    let fixture = Fixture::new("parallel-zts");
+    let out = plan_product("php@8.5", &fixture.root, &["--component", "parallel"]);
+    assert!(!out.status.success(), "NTS 下选择 parallel 应该报错");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[parallel-zts]"), "{stderr}");
+    assert!(stderr.contains("parallel"), "{stderr}");
+    assert!(stderr.contains("zts"), "{stderr}");
+    assert!(stderr.contains("nts"), "{stderr}");
+    assert!(stderr.contains("--thread-safety zts"), "{stderr}");
+
+    let out = plan_product(
+        "php@8.5",
+        &fixture.root,
+        &["--thread-safety", "zts", "--component", "parallel"],
+    );
+    assert!(
+        out.status.success(),
+        "ZTS 下应该能求解 parallel：\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let constraints = plan["constraints"].as_array().unwrap();
+    assert_eq!(constraints.len(), 1, "{constraints:?}");
+    assert_eq!(constraints[0]["id"], "parallel-zts");
+    assert_eq!(constraints[0]["unit"], "parent");
+    assert_eq!(constraints[0]["thread_safety"], "nts");
+    assert_eq!(constraints[0]["by"], "parallel");
+    assert_eq!(constraints[0]["mode"], "shared");
+    assert_eq!(strings(&constraints[0], "only"), ["zts"]);
+    assert!(constraints[0].get("dep").is_none(), "{constraints:?}");
+    assert!(constraints[0].get("variant").is_none(), "{constraints:?}");
+    let product = plan["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["kind"] == "product")
+        .unwrap();
+    assert!(
+        strings(product, "configure")
+            .iter()
+            .any(|arg| arg == "--enable-zts"),
+        "{product:?}"
+    );
+    let parallel = node(&plan, "component:parallel");
+    assert!(
+        strings(parallel, "configure")
+            .iter()
+            .any(|arg| arg == "--enable-parallel"),
+        "{parallel:?}"
+    );
+
+    let out = plan_product(
+        "php-zts-embed@8.6",
+        &fixture.root,
+        &["--component", "parallel"],
+    );
+    assert!(
+        out.status.success(),
+        "php-zts-embed 默认 ZTS，应该能求解 parallel：\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let product = plan["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["kind"] == "product")
+        .unwrap();
+    assert!(
+        strings(product, "configure")
+            .iter()
+            .any(|arg| arg == "--enable-zts"),
+        "{product:?}"
+    );
+    assert_eq!(plan["constraints"][0]["thread_safety"], "nts");
+}
+
+#[test]
+fn builtin_gmp_tidy_pgsql_readline_plan_for_every_series() {
+    let fixture = Fixture::new("php-builtins");
+    for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
+        let product = format!("php@{series}");
+        for (component, dep, flag) in [
+            ("gmp", "dep:gmp", "--with-gmp="),
+            ("tidy", "dep:tidy", "--with-tidy="),
+            ("pgsql", "dep:libpq", "--with-pgsql="),
+            ("pdo_pgsql", "dep:libpq", "--with-pdo-pgsql="),
+            ("readline", "dep:editline", "--with-libedit"),
+        ] {
+            let out = plan_product(&product, &fixture.root, &["--component", component]);
+            assert!(
+                out.status.success(),
+                "{product} 选择 {component} 失败：\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let ids: Vec<&str> = plan["order"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|node| node["id"].as_str())
+                .collect();
+            assert!(
+                ids.contains(&dep),
+                "{product} {component} 缺少 {dep}：{ids:?}"
+            );
+            let node = node(&plan, &format!("component:{component}"));
+            assert!(
+                strings(node, "configure")
+                    .iter()
+                    .any(|arg| arg == flag || arg.starts_with(flag)),
+                "{product} {component} 缺少 {flag}：{node:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parallel_thread_safety_constraint_is_validated() {
+    let fixture = Fixture::new("parallel-validation");
+    let path = fixture
+        .root
+        .join("packages/components/php/parallel/parallel.star");
+    let text = fs::read_to_string(&path).unwrap();
+
+    fs::write(
+        &path,
+        text.replace(
+            r#"fact = {"unit": "parent", "thread_safety": "nts"}"#,
+            r#"fact = {"unit": "parent", "dep": "openssl", "variant": "static", "thread_safety": "nts"}"#,
+        ),
+    )
+    .unwrap();
+    let out = plan_product(
+        "php@8.5",
+        &fixture.root,
+        &["--thread-safety", "zts", "--component", "parallel"],
+    );
+    assert!(!out.status.success(), "混写两种 fact 应该报错");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("不能同时写 thread_safety 和 dep/variant"),
+        "{stderr}"
+    );
+
+    fs::write(
+        &path,
+        text.replace(r#""thread_safety": "nts""#, r#""thread_safety": "bogus""#),
+    )
+    .unwrap();
+    let out = plan_product(
+        "php@8.5",
+        &fixture.root,
+        &["--thread-safety", "zts", "--component", "parallel"],
+    );
+    assert!(!out.status.success(), "不支持的线程模型值应该报错");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("不在产品 php 的 thread_safety.support 里"),
+        "{stderr}"
+    );
+}
+
 fn link_repo(root: &Path) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     std::os::unix::fs::symlink(repo.join("packages"), root.join("packages")).unwrap();

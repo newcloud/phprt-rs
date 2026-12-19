@@ -1,0 +1,12 @@
+# nikic/php-ast 的稳定 tag 归档；GitHub tag 归档会 302 到 codeload，
+# 这里写稳定的 tag 地址，下载器按 github.com 规则处理。
+[versions."1.1"]
+artifacts = [
+  { version = "1.1.4", url = "https://github.com/nikic/php-ast/archive/refs/tags/v1.1.4.tar.gz", sha256 = "e507786e402a8204dbd24e9ad6841be8e2819922cc36d4812e34513125f52038" },
+]
+
+[upstream]
+url = "https://github.com/nikic/php-ast.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>v[0-9][0-9.]*)\\n"
+version = "^v(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/nikic/php-ast/archive/refs/tags/{link}.tar.gz"

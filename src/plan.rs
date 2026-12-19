@@ -270,6 +270,7 @@ pub fn resolve<'a>(
     for target in &out {
         target.check_platform(&reg.platform)?;
     }
+    check_thread_safety_constraints(reg, sel, &out)?;
     // dep_configure 不参与遍历；激活组件声明了哪条依赖集成，就要求那条依赖已绑定。
     // 只由未激活 Feature 引入的依赖（如 gd 的 libtiff）此时本来就不在闭包里，
     // 对应的转发能力留到 Feature 激活后再校验。
@@ -305,6 +306,92 @@ pub fn resolve<'a>(
         }
     }
     Ok(out)
+}
+
+/// 检查选中组件对父产品线程模型的约束。
+///
+/// 只校验：当前产品线程模型命中组件声明的禁止值时在求解阶段报错，不改写
+/// 选择、不换线程模型。`remove` 时组件已经从选择中移除，不会触发自身约束。
+fn check_thread_safety_constraints(
+    reg: &Registry,
+    sel: &Selection,
+    order: &[&Target],
+) -> Result<()> {
+    let product = reg.product_any()?;
+    let current = product.selected_thread_safety.as_str();
+    let rules = crate::variant::active_thread_safety_conflicts(sel, order);
+    for rule in rules {
+        if rule.value != current {
+            continue;
+        }
+        let layer = crate::domain::for_product(product)?;
+        let allowed: Vec<String> = layer
+            .thread_safety()
+            .map(|ts| {
+                ts.support
+                    .iter()
+                    .filter(|value| *value != &rule.value)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        bail!(
+            "{}",
+            thread_safety_conflict_message(product, &rule, &allowed)
+        );
+    }
+    Ok(())
+}
+
+fn thread_safety_conflict_message(
+    product: &Target,
+    rule: &crate::variant::ThreadSafetyRule,
+    allowed: &[String],
+) -> String {
+    let series = if product.series.is_empty() {
+        product.version.as_str()
+    } else {
+        product.series.as_str()
+    };
+    let product_name = format!("{}@{}", product.name, series);
+    let current = product.selected_thread_safety.as_str();
+    let current = if current.is_empty() {
+        "（未选择）"
+    } else {
+        current
+    };
+    let head = if allowed.is_empty() {
+        format!(
+            "组件 {} 不能用于 thread_safety={} 的 {product_name}",
+            rule.by, current
+        )
+    } else {
+        format!(
+            "组件 {} 只支持 thread-safety={}，当前 {product_name} 是 {current}",
+            rule.by,
+            allowed.join(" / ")
+        )
+    };
+    let mut message = format!(
+        "error[{}]: {head}（父产品主 unit；component:{} 的 {} 约束）",
+        rule.id, rule.by, rule.mode
+    );
+    if rule.reason.is_empty() {
+        message.push_str(&format!("\n  规则：{}（{}）", rule.recipe, rule.id));
+    } else {
+        message.push_str(&format!("\n  原因：{}", rule.reason));
+    }
+    let hint = if allowed.is_empty() {
+        format!("移除组件 {}", rule.by)
+    } else {
+        format!(
+            "改用 --thread-safety {} --reinstall，或移除组件 {}",
+            allowed.join(" / "),
+            rule.by
+        )
+    };
+    message.push_str(&format!("\n  出路：{hint}"));
+    message
 }
 
 /// 按最终依赖图把 Bundle 默认 Feature 并入构建用的 Feature 表。

@@ -1189,7 +1189,7 @@ recipe = "recipe.star"
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            22
+            27
         );
         assert!(php.components["openssl"].recipe.is_some());
         assert!(php.components["bcmath"].recipe.is_none());
@@ -1199,6 +1199,14 @@ recipe = "recipe.star"
         );
         assert_eq!(php.components["gd"].deps["8.6"]["libtiff"], ["4.7"]);
         assert_eq!(php.components["intl"].deps["8.6"]["icu"], ["78.3", "79.1"]);
+        for name in ["gmp", "tidy", "pgsql", "pdo_pgsql", "readline"] {
+            assert!(php.components[name].recipe.is_some(), "{name}");
+        }
+        assert_eq!(php.components["gmp"].deps["8.6"]["gmp"], ["6.3"]);
+        assert_eq!(php.components["tidy"].deps["8.6"]["tidy"], ["5.8"]);
+        assert_eq!(php.components["pgsql"].deps["8.6"]["libpq"], ["18"]);
+        assert_eq!(php.components["pdo_pgsql"].deps["8.6"]["libpq"], ["18"]);
+        assert_eq!(php.components["readline"].deps["8.6"]["editline"], ["3.1"]);
 
         let ssh2 = index
             .packages
@@ -1250,7 +1258,6 @@ recipe = "recipe.star"
         assert_eq!(catalog.get("librdkafka", "2.16").unwrap().version, "2.16.0");
 
         for name in [
-            "amqp",
             "apcu",
             "igbinary",
             "imagick",
@@ -1278,6 +1285,20 @@ recipe = "recipe.star"
                 "{name} 不应兼容 8.6"
             );
         }
+
+        let amqp = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Component && package.name == "amqp")
+            .unwrap();
+        assert_eq!(
+            amqp.compat["2.2"].series,
+            ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]
+        );
+        assert_eq!(
+            amqp.compat["2.3"].series,
+            ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
+        );
 
         let swoole = index
             .packages
@@ -1328,7 +1349,7 @@ recipe = "recipe.star"
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            22
+            27
         );
         assert!(php.components["openssl"].recipe.is_some());
         assert!(php.components["bcmath"].recipe.is_none());
@@ -1370,7 +1391,7 @@ recipe = "recipe.star"
                     .values()
                     .filter(|entry| entry.recipe.is_some())
                     .count(),
-                22,
+                27,
                 "{series}"
             );
             assert!(php.components["openssl"].recipe.is_some(), "{series}");
@@ -1449,7 +1470,7 @@ recipe = "recipe.star"
                     .values()
                     .filter(|entry| entry.recipe.is_some())
                     .count(),
-                22,
+                27,
                 "{series}"
             );
             assert!(php.components["openssl"].recipe.is_some(), "{series}");
@@ -1493,7 +1514,7 @@ recipe = "recipe.star"
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            22
+            27
         );
         assert!(php.components["openssl"].recipe.is_some());
         assert!(php.components["bcmath"].recipe.is_none());

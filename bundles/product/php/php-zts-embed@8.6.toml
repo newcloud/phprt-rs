@@ -9,8 +9,19 @@ tag = "zts-embed"
 # 仍未支持 8.6；PECL 里目前只有 ssh2 1.6.1 实测可编（redis 6.4.0RC1 也可编，
 # 等稳定版）。其余扩展的现有版本线都编不过，等上游发支持 8.6 的版本再加回。
 ssh2 = "1.6"
+amqp = "2.3"
+ast = "1.1"
+mailparse = "3.2"
+parallel = "1.2"
+opentelemetry = "1.5"
+mongodb = "2.6"
 
 [deps]
+ncurses = "6.5"
+editline = "libedit@3.1"
+libpq = "18"
+tidy = "5.8"
+gmp = "6.3"
 openssl = "3.5"
 libcurl = "8.23"
 libxml2 = "2.15"

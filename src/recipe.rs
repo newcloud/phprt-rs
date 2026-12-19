@@ -1093,16 +1093,25 @@ pub struct ConstraintWhen {
     pub mode: String,
 }
 
-/// 约束描述的事实：某个 link unit 对依赖链接方式的选择。
+/// 约束描述的事实：父产品主 unit 的依赖链接方式，或父产品的线程模型。
+///
+/// 两种事实互斥：
+/// - 链接事实：`dep` + `variant`；
+/// - 线程模型事实：`thread_safety`。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConstraintFact {
     /// 方向：目前只有 `parent`（父产品主 unit）。
     pub unit: String,
-    /// 依赖槽名。
+    /// 依赖槽名；链接事实必填。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dep: String,
-    /// 链接方式：`shared` / `static`。
+    /// 链接方式：`shared` / `static`；链接事实必填。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub variant: String,
+    /// 不允许的线程模型值，例如 PHP 的 `nts`；线程模型事实必填。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thread_safety: String,
 }
 
 /// Recipe 的五种角色：由 Package Index 的入口位置和 Package 类型决定，
@@ -1530,10 +1539,11 @@ pub struct ResolvedTarget {
     /// 组件自己的环境变量；fold 时合并进产品节点。
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// 组件声明对父产品的链接约束；只有 component 可以写。
+    /// 组件声明对父产品的约束；只有 component 可以写。
     ///
     /// `when` 成立（组件按该 mode 挂载）且 `fact` 成立（父产品主 unit 以
-    /// `fact.variant` 构建 `fact.dep`）时报错，不改写请求、不自动换变体。
+    /// `fact.variant` 构建 `fact.dep`，或父产品线程模型等于 `fact.thread_safety`）
+    /// 时报错，不改写请求、不自动换变体或线程模型。
     #[serde(default)]
     pub constraints: Vec<ConstraintDecl>,
     /// 依赖集成：依赖名 -> 选中该依赖时额外加给组件的 configure 参数。
@@ -1838,20 +1848,30 @@ impl ResolvedTarget {
                             rule.fact.unit
                         );
                     }
-                    if rule.fact.dep.is_empty() {
-                        bail!(
-                            "{at}: component:{} 的约束 {} 的 fact.dep 不能为空",
-                            self.name,
-                            rule.id
-                        );
-                    }
-                    if !matches!(rule.fact.variant.as_str(), "shared" | "static") {
-                        bail!(
-                            "{at}: component:{} 的约束 {} 的 fact.variant={} 不合法，只能是 shared 或 static",
-                            self.name,
-                            rule.id,
-                            rule.fact.variant
-                        );
+                    if !rule.fact.thread_safety.is_empty() {
+                        if !rule.fact.dep.is_empty() || !rule.fact.variant.is_empty() {
+                            bail!(
+                                "{at}: component:{} 的约束 {} 的 fact 不能同时写 thread_safety 和 dep/variant",
+                                self.name,
+                                rule.id
+                            );
+                        }
+                    } else {
+                        if rule.fact.dep.is_empty() {
+                            bail!(
+                                "{at}: component:{} 的约束 {} 的 fact.dep 不能为空",
+                                self.name,
+                                rule.id
+                            );
+                        }
+                        if !matches!(rule.fact.variant.as_str(), "shared" | "static") {
+                            bail!(
+                                "{at}: component:{} 的约束 {} 的 fact.variant={} 不合法，只能是 shared 或 static",
+                                self.name,
+                                rule.id,
+                                rule.fact.variant
+                            );
+                        }
                     }
                 }
                 if !self.bundled.is_empty()
@@ -3343,7 +3363,32 @@ impl Registry {
                                 rule.id
                             );
                         }
-                        if !slots.contains(&rule.fact.dep) {
+                        if !rule.fact.thread_safety.is_empty() {
+                            let layer = crate::domain::for_product(product)?;
+                            let Some(thread_safety) = layer.thread_safety() else {
+                                bail!(
+                                    "{} 的约束 {} 使用 fact.thread_safety={}，但产品 {} 没有 thread_safety 段",
+                                    t.id(),
+                                    rule.id,
+                                    rule.fact.thread_safety,
+                                    product.name
+                                );
+                            };
+                            if !thread_safety
+                                .support
+                                .iter()
+                                .any(|value| value == &rule.fact.thread_safety)
+                            {
+                                bail!(
+                                    "{} 的约束 {} 的 fact.thread_safety={} 不在产品 {} 的 thread_safety.support 里（{}）",
+                                    t.id(),
+                                    rule.id,
+                                    rule.fact.thread_safety,
+                                    product.name,
+                                    thread_safety.support.join(", ")
+                                );
+                            }
+                        } else if !slots.contains(&rule.fact.dep) {
                             bail!(
                                 "{} 的约束 {} 指向 dep:{}，但它不在产品 {} 的依赖槽里",
                                 t.id(),

@@ -1,0 +1,12 @@
+schema = 1
+
+kind = "component"
+name = "parallel"
+id = "parallel"
+product = "php"
+
+recipe = "parallel.star"
+
+# parallel 要求 PHP >= 8.0 且只支持 ZTS。
+[compat."1.2"]
+series = ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]

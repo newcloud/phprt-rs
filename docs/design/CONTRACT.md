@@ -281,10 +281,11 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - bundle 的 `[dep_variants]` 是默认值：`static` 把自然的 shared 请求改成 static，
   `shared` 只作为默认值、不把 `--static` 意向降级；CLI/state 的显式 `variant:` 优先。
 - 组件可以声明 `constraints`（`conflicts()`），禁止父产品主 unit 以某个链接方式
-  构建点名的 dep（例如 nginx 的 dynamic 模块要从主程序解析 pcre2 符号）。这是声明，
-  不是默认行为：本次选择命中时直接报错，不会自动换成别的变体；默认的 shared 请求
-  天然满足只禁止 static 的规则。编进产品本体的 mode（如 nginx `static`）不声明
-  这条。
+  构建点名的 dep（例如 nginx 的 dynamic 模块要从主程序解析 pcre2 符号），或禁止
+  父产品使用某个线程模型（例如 `parallel` 禁止 NTS PHP）。这是声明，不是默认行为：
+  本次选择命中时在求解阶段直接报错，不会自动换成别的变体或线程模型；默认的 shared
+  请求天然满足只禁止 static 的规则。编进产品本体的 mode（如 nginx `static`）不声明
+  这条。`remove` 时组件已从选择中移除，不触发自身约束。
 - 一个变体对应一个真实前缀 `opt/<包名>-<版本>-<8 位 build_id>` 和一份 `build.json`；
   `build.json` 的 `variant` 参与 `build_id`。不再有 `static+shared`、`separate_builds`
   或静态链接视图。
@@ -473,7 +474,9 @@ libxml = {}
 - 使用 `ref` 时不能再写本地 `features` / `deps`；需要不同配置时另建 preset。
 - 不写 `ref` 时只使用本地配置，不会隐式套同名 preset。
 - 不允许写 `version:`；`[default_components]` / `[component_presets]` 里的名字必须是当前
-  产品系列的 component recipe。
+  产品系列的 component recipe。`[default_components]` 可以写 bundled 组件，也可以写
+  兼容当前系列的外部组件（如 PHP 8.6 的 `ssh2` / `amqp` / `mongodb`）；外部组件按
+  profile 的 source 默认 mode（通常 `shared`）和顶层默认版本线安装。
 - 激活组件的 `needs` / `feature.needs` / `dep_configure` 必须指向已加载、已绑定的依赖；
   缺线时报 `--dep <依赖>=<线>`。未选中组件的同类声明不做运行时检查。
 - 有依赖的 bundled 组件必须在 preset 或 `default_components` 里和依赖一起写，要转给依赖的
@@ -768,15 +771,19 @@ TARGET = target
 - `needs` 是链接和运行时需要的依赖库；产品运行时只收集它的闭包和已启用 feature 的
   `needs`，不会收集 `tools` 指向的构建工具。
 - `env` 是组件自己的环境变量；fold 时合并进产品节点，standalone 时用于自己的构建节点。
-- `constraints` 是组件对父产品的链接约束，元素由 `conflicts()` 构造：
+- `constraints` 是组件对父产品的约束，元素由 `conflicts()` 构造：
   `when` 是生效条件（目前只有 `{"mode": "<mode>"}`，必须是 `modes` 之一）；
-  `fact` 是不允许成立的事实（`unit` 目前只有 `"parent"`，`dep` 必须是产品依赖槽名，
-  `variant` 是 `shared` / `static`）；`id` 必填且全仓唯一；`reason` 可选。只有
-  component 能用。它不是依赖边，也不改组件自己的构建参数；只有选中的 mode 生效。
-  它是校验：命中就报错，不改写请求；`plan` 的 `constraints` 段会显示声明项
-  （`id` / 方向 / 不允许的链接方式 / 剩余可用变体）。`reason` 为空时报错改为打印
-  声明这条规则的 recipe 与 id。用于产出 `.so`、从主程序解析符号的组件
-  （nginx 的 pcre2）。
+  `fact` 是不允许成立的事实，`unit` 目前只有 `"parent"`，并分两种互斥写法：
+  链接事实写 `dep`（必须是产品依赖槽名）+ `variant`（`shared` / `static`）；
+  线程模型事实写 `thread_safety`（必须是产品 `domain.thread_safety.support` 里的值）。
+  两种写法不能同时出现。`id` 必填且全仓唯一；`reason` 可选。只有 component 能用。
+  它不是依赖边，也不改组件自己的构建参数；只有选中的 mode 生效。它是校验：命中就
+  报错，不改写请求；链接事实在变体求并集后校验，线程模型事实在 `plan::resolve`
+  形成最终依赖图后、构建前校验。`plan` 的 `constraints` 段会显示声明项
+  （`id` / 方向 / 不允许的取值 / 剩余可用取值），线程模型规则写成
+  `thread_safety:nts  only zts  ← parallel(shared)  [parallel-zts]`。`reason` 为空时
+  报错改为打印声明这条规则的 recipe 与 id。链接事实用于产出 `.so`、从主程序解析
+  符号的组件（nginx 的 pcre2）；线程模型事实用于 `parallel` 这类只支持 ZTS 的扩展。
 - `configure` 是正向参数：fold 时交给产品的 configure，standalone 时交给组件自己的
   （或 profile 步骤里的）configure。
 - 关闭参数不在组件 recipe 里，来自产品 recipe 的 `bundled_disable`。

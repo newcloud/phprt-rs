@@ -2128,28 +2128,33 @@ fn check_series_defaults(
         })
         .ok_or_else(|| anyhow!("没有找到产品 {product}@{series} 的 recipe 元数据"))?;
 
-    // 1. 默认组件必须是该系列的 bundled 组件，且有 component recipe。
+    // 1. 默认组件必须是该系列的 bundled 组件，或支持该系列的外部组件；
+    //    两种都必须有 component recipe。
     let default_names: Vec<String> = bundle.default_components.keys().cloned().collect();
     for name in &default_names {
-        if !product_meta.bundled.iter().any(|item| item == name) {
+        let is_bundled = product_meta.bundled.iter().any(|item| item == name);
+        if is_bundled {
+            let has_recipe = match &package {
+                Some(pkg) => pkg
+                    .packages
+                    .product_by_id(pkg.product_package_id)
+                    .and_then(|package| package.components.get(name))
+                    .is_some_and(|entry| entry.recipe.is_some()),
+                None => metas
+                    .iter()
+                    .any(|meta| meta.kind == Kind::Component && &meta.name == name),
+            };
+            if !has_recipe {
+                bail!(
+                    "bundle {product}/{series}.toml 的 default_components 里 {name} 没有 component recipe"
+                );
+            }
+            continue;
+        }
+        if !external_component_supports_series(metas, product, series, name) {
             bail!(
                 "bundle {product}/{series}.toml 的 default_components 里 {name} \
-                 不是该产品的 bundled 组件"
-            );
-        }
-        let has_recipe = match &package {
-            Some(pkg) => pkg
-                .packages
-                .product_by_id(pkg.product_package_id)
-                .and_then(|package| package.components.get(name))
-                .is_some_and(|entry| entry.recipe.is_some()),
-            None => metas
-                .iter()
-                .any(|meta| meta.kind == Kind::Component && &meta.name == name),
-        };
-        if !has_recipe {
-            bail!(
-                "bundle {product}/{series}.toml 的 default_components 里 {name} 没有 component recipe"
+                 不是该产品在系列 {series} 的 bundled 组件或受支持的外部组件"
             );
         }
     }
@@ -2266,7 +2271,7 @@ fn check_series_defaults(
         // 这次默认方案校验的活跃槽集合，否则像 PHP openssl 这类内置组件
         // 的依赖线约束没有候选绑定可检查。
         for name in &default_names {
-            let Some(component) = crate::recipe::load_package_component_target(
+            if let Some(component) = crate::recipe::load_package_component_target(
                 &package_root,
                 pkg.packages,
                 catalog,
@@ -2280,16 +2285,37 @@ fn check_series_defaults(
                 &crate::bind::Bindings::default(),
                 metas,
                 ctx,
-            )?
-            else {
+            )? {
+                let Some(component_def) = &component.definition else {
+                    continue;
+                };
+                for need in &component_def.needs {
+                    let edge = crate::dep_source::need_edge(&component.id(), "base", need)?;
+                    edges.entry(edge.slot.clone()).or_default().push(edge);
+                }
+                continue;
+            }
+            // 外部默认组件的版本线来自 bundle 顶层；这里按 LineMeta 声明的依赖槽
+            // 补充 managed 边，让默认方案的依赖线校验覆盖它。
+            let Some(meta) = external_component_meta(metas, product, series, name) else {
                 continue;
             };
-            let Some(component_def) = &component.definition else {
+            let Some(line) = bundle.component_lines.get(name) else {
                 continue;
             };
-            for need in &component_def.needs {
-                let edge = crate::dep_source::need_edge(&component.id(), "base", need)?;
-                edges.entry(edge.slot.clone()).or_default().push(edge);
+            let Some(line_meta) = meta.lines.get(line) else {
+                continue;
+            };
+            for slot in line_meta.deps.keys() {
+                edges
+                    .entry(slot.clone())
+                    .or_default()
+                    .push(crate::dep_source::NeedEdge {
+                        consumer: format!("component:{name}"),
+                        slot: slot.clone(),
+                        owner: "base".to_owned(),
+                        sources: BTreeSet::from([DepSource::Managed]),
+                    });
             }
         }
         for (slot, slot_edges) in &edges {
@@ -2300,13 +2326,18 @@ fn check_series_defaults(
             )?;
             sources.insert(slot.clone(), source);
         }
-        let active: BTreeSet<String> = edges
+        let mut active: BTreeSet<String> = edges
             .keys()
             .filter(|slot| {
                 sources.get(*slot).copied().unwrap_or(DepSource::Managed) == DepSource::Managed
             })
             .cloned()
             .collect();
+        for name in &default_names {
+            if external_component_meta(metas, product, series, name).is_some() {
+                active.insert(name.clone());
+            }
+        }
         crate::bind::resolve_scoped_for_package(
             catalog,
             bundle,
@@ -2344,6 +2375,34 @@ fn component_meta<'a>(metas: &'a [RecipeMeta], name: &str) -> Option<&'a RecipeM
     metas
         .iter()
         .find(|meta| meta.kind == Kind::Component && meta.name == name)
+}
+
+fn external_component_meta<'a>(
+    metas: &'a [RecipeMeta],
+    product: &str,
+    series: &str,
+    name: &str,
+) -> Option<&'a RecipeMeta> {
+    metas.iter().find(|meta| {
+        meta.kind == Kind::Component
+            && meta.name == name
+            && meta.product.as_deref() == Some(product)
+            && !meta.builtin
+            && (meta.lines.is_empty()
+                || meta
+                    .lines
+                    .values()
+                    .any(|line| line.product.iter().any(|item| item == series)))
+    })
+}
+
+fn external_component_supports_series(
+    metas: &[RecipeMeta],
+    product: &str,
+    series: &str,
+    name: &str,
+) -> bool {
+    external_component_meta(metas, product, series, name).is_some()
 }
 
 fn origin(map: &BTreeMap<String, Sourced>, key: &str) -> String {
@@ -3450,9 +3509,9 @@ recipe = "php.star"
         let (resources, packages, _, _) = package_parts();
         let index = ProductBundleIndex::load(&resources.root, &packages).unwrap();
         let php86 = index.filter("php", Some("8.6"));
-        assert_eq!(php86.len(), 2);
+        assert_eq!(php86.len(), 3);
         let tags: BTreeSet<&str> = php86.iter().map(|entry| entry.tag.as_str()).collect();
-        assert_eq!(tags, BTreeSet::from(["default", "zts-embed"]));
+        assert_eq!(tags, BTreeSet::from(["default", "full-ext", "zts-embed"]));
         assert!(php86.iter().all(|entry| entry.package_name == "php-8.6"));
         let target = index.resolve("php-zts-embed", "8.6").unwrap();
         assert_eq!(target.tag, "zts-embed");

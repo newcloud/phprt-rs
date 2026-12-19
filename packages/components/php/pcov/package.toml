@@ -1,0 +1,12 @@
+schema = 1
+
+kind = "component"
+name = "pcov"
+id = "pcov"
+product = "php"
+
+recipe = "pcov.star"
+
+# 1.0.12 在 PHP 8.6 上因 INI_STR 返回类型变化编译失败，先只覆盖 7.4～8.5。
+[compat."1.0"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]

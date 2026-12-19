@@ -1530,20 +1530,34 @@ fn run_body(
 
     let default_names: Vec<String> = bundle.default_components.keys().cloned().collect();
     for name in &default_names {
-        if !bundled.iter().any(|item| item == name) {
+        if bundled.iter().any(|item| item == name) {
+            let has_recipe = repo
+                .packages
+                .product_by_id(&repo.product_package_id)
+                .and_then(|package| package.components.get(name))
+                .is_some_and(|entry| entry.recipe.is_some());
+            if !has_recipe {
+                bail!(
+                    "bundle {target_name}@{series} 的 default_components 里 {name} 没有 component recipe"
+                );
+            }
+            continue;
+        }
+        let external = metas.iter().any(|meta| {
+            meta.kind == Kind::Component
+                && meta.name == *name
+                && meta.product.as_deref() == Some(product_name.as_str())
+                && !meta.builtin
+                && (meta.lines.is_empty()
+                    || meta
+                        .lines
+                        .values()
+                        .any(|line| line.product.iter().any(|item| item == &series)))
+        });
+        if !external {
             bail!(
                 "bundle {target_name}@{series} 的 default_components 里 {name} \
-                 不是该产品的 bundled 组件"
-            );
-        }
-        let has_recipe = repo
-            .packages
-            .product_by_id(&repo.product_package_id)
-            .and_then(|package| package.components.get(name))
-            .is_some_and(|entry| entry.recipe.is_some());
-        if !has_recipe {
-            bail!(
-                "bundle {target_name}@{series} 的 default_components 里 {name} 没有 component recipe"
+                 不是该产品在系列 {series} 的 bundled 组件或受支持的外部组件"
             );
         }
     }

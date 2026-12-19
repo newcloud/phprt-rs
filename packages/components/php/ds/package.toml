@@ -1,0 +1,12 @@
+schema = 1
+
+kind = "component"
+name = "ds"
+id = "ds"
+product = "php"
+
+recipe = "ds.star"
+
+# 2.0.0 在 PHP 8.6 上因 XtOffsetOf 删除编译失败，先覆盖上游支持的 8.2～8.5。
+[compat."2.0"]
+series = ["8.2", "8.3", "8.4", "8.5"]

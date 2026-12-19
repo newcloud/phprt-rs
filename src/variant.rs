@@ -175,7 +175,7 @@ pub fn unit_label(unit: &str) -> &str {
     }
 }
 
-/// 收集本次选择里生效的约束：组件的最终 mode 等于 `when.mode`。
+/// 收集本次选择里生效的链接约束：组件的最终 mode 等于 `when.mode`。
 ///
 /// 只读声明和本次选择，不看变体请求；同一事实被多个组件声明时保留每一条，
 /// 按 `(dep, id)` 排序，报错时取第一条。字段形状和依赖槽已由 recipe 加载期与
@@ -188,7 +188,7 @@ pub fn active_conflicts(sel: &Selection, order: &[&Target]) -> Vec<Rule> {
         }
         let mode = sel.mode_of(target);
         for rule in &target.constraints {
-            if rule.when.mode != mode {
+            if rule.when.mode != mode || !rule.fact.thread_safety.is_empty() {
                 continue;
             }
             let Some(variant) = Variant::parse(&rule.fact.variant) else {
@@ -207,5 +207,51 @@ pub fn active_conflicts(sel: &Selection, order: &[&Target]) -> Vec<Rule> {
         }
     }
     out.sort_by(|a, b| a.dep.cmp(&b.dep).then_with(|| a.id.cmp(&b.id)));
+    out
+}
+
+/// 本次选择里生效的线程模型约束：组件禁止父产品使用 `fact.thread_safety`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadSafetyRule {
+    /// 规则标识。
+    pub id: String,
+    /// 不允许的父产品线程模型值。
+    pub value: String,
+    /// 声明这条约束的组件名。
+    pub by: String,
+    /// 声明生效的挂载方式。
+    pub mode: String,
+    /// 可选原因；为空时由报错改用 `recipe`。
+    pub reason: String,
+    /// 声明这条约束的 recipe 文件路径。
+    pub recipe: String,
+}
+
+/// 收集本次选择里生效的线程模型约束。
+///
+/// 按 `(value, id)` 排序，同一条规则命中时只报第一条；字段形状和产品
+/// thread_safety 支持范围已由 recipe 加载期与 registry 组装期校验。
+pub fn active_thread_safety_conflicts(sel: &Selection, order: &[&Target]) -> Vec<ThreadSafetyRule> {
+    let mut out = Vec::new();
+    for target in order.iter().filter(|t| t.kind == Kind::Component) {
+        if target.constraints.is_empty() {
+            continue;
+        }
+        let mode = sel.mode_of(target);
+        for rule in &target.constraints {
+            if rule.when.mode != mode || rule.fact.thread_safety.is_empty() {
+                continue;
+            }
+            out.push(ThreadSafetyRule {
+                id: rule.id.clone(),
+                value: rule.fact.thread_safety.clone(),
+                by: target.name.clone(),
+                mode: mode.clone(),
+                reason: rule.reason.clone(),
+                recipe: target.recipe.clone(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.value.cmp(&b.value).then_with(|| a.id.cmp(&b.id)));
     out
 }

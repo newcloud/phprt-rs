@@ -55,16 +55,21 @@
 | `exif` | 内置 | 无（mbstring 可选） | 已静态编入 | 产品基础参数已有 `--enable-exif` |
 | `soap` | 内置 | libxml | 缺失 | 依赖已有 libxml 组件 |
 | `opcache` | 内置 | 无 | 已作为默认组件接入 | 7.4~8.4 上游强制 shared，需要 `zend_extension`；8.5 起强制 static、总是加载 |
-| `gmp` | 内置 | GNU MP | 缺失 | `--with-gmp`，支持 pkg-config |
-| `pgsql` | 内置 | libpq | 缺失 | `--with-pgsql`，pkg-config `libpq >= 10.0` |
-| `pdo_pgsql` | 内置 | libpq + PDO | 缺失 | 同 libpq；还要求 PDO |
+| `gmp` | 内置 | GNU MP 6.3.0 | 已接入 | 7.4～8.6 static/shared，`--with-gmp={dep:gmp}` |
+| `tidy` | 内置 | HTML Tidy（libtidy）5.8.0 | 已接入 | 7.4～8.6 static/shared，`--with-tidy={dep:tidy}` |
+| `pgsql` | 内置 | libpq 18.7 | 已接入 | 7.4～8.6 static/shared，`--with-pgsql={dep:libpq}` |
+| `pdo_pgsql` | 内置 | libpq + PDO | 已接入 | 7.4～8.6 static/shared，`--with-pdo-pgsql={dep:libpq}` |
+| `readline` | 内置 | libedit 3.1（复用已有 editline 依赖）+ ncurses 6.5 | 已接入 | 7.4～8.6 static/shared，`--with-libedit` |
 | `ldap` | 内置 | OpenLDAP，SASL 可选 | 缺失 | `--with-ldap`，pkg-config `lber ldap` |
-| `mongodb` | PECL | libmongoc / libbson（待核对是否随包） | 缺失 | 需先确认 PHP 8.6 兼容和依赖来源 |
-| `pcov` | PECL | 无 | 缺失 | 代码覆盖率驱动 |
+| `mongodb` | PIE / PECL | 源码包自带 libbson / libmongoc；树内 OpenSSL / zlib | 已接入 2.6.0 | 8.2～8.6 shared，关掉 SASL / Snappy / Zstd / 客户端字段加密 |
+| `pcov` | PIE / PECL | 无 | 已接入 1.0.12 | 代码覆盖率驱动；7.4～8.5 shared，8.6 上游暂不兼容 |
 | `memcache` | PECL | 无 | 缺失 | 旧 memcache 客户端，不是 memcached |
-| `mailparse` | PECL | 无（mbstring 可选） | 缺失 | MIME 解析 |
+| `mailparse` | PIE / PECL | 无（mbstring 可选） | 已接入 3.2.2 | MIME 解析；7.4～8.6 shared |
+| `ds` | PIE / PECL | 无 | 已接入 2.0.0 | 高效数据结构；8.2～8.5 shared，8.6 上游暂不兼容 |
 | `grpc` | PECL | gRPC core / protobuf / abseil / c-ares / OpenSSL / zlib | 缺失 | 依赖最重，放最后 |
-| `ast` | PECL | 无 | 缺失 | 抽象语法树 |
+| `opentelemetry` | PIE / PECL | 无 | 已接入 1.5.0 | 8.0～8.6 shared，Zend Observer 自动插桩 |
+| `parallel` | PECL | 无 | 已接入 1.2.16 | 8.0～8.6 shared，只支持 ZTS；用 `constraints` 禁止 NTS |
+| `ast` | PIE / GitHub | 无 | 已接入 1.1.4 | 抽象语法树；7.4～8.6 共用 `1.1` 线，shared |
 
 现状判断：
 
@@ -764,6 +769,138 @@ intl
     products/php/8.6.star、products/php/_profile.star（sbin/* rpath）；
   - docs/manual/USER.md、docs/design/PRODUCT.md 同步 rpath 表；
   - 测试：tests/ci/history/20261129-1830-intl/。
+```
+
+### 8.2 ast 接入记录
+
+```text
+扩展：ast（nikic/php-ast 1.1.4，PIE 包 nikic/php-ast）
+现象：
+  - PIE 元数据只有 php >=7.2 和扩展名，没有 configure 选项；源码 config.m4 实际
+    只有 --enable-ast；
+  - Packagist dist 是 GitHub zipball 且 shasum 为空，不能直接当作 catalog；
+  - GitHub tag 归档会 302 到 codeload，catalog 写稳定 tag 地址。
+根因：
+  - PIE/Composer 元数据只用于发现和筛选版本，下载地址、校验和和构建参数仍要按
+    phprt 规则从上游确认；
+  - ast 1.1.4 的上游 release note 明确增加 PHP 8.6 支持。
+新约束：
+  - 外部扩展的 upstream 可用 GitHub git refs；tag 正则排除带 ^{} 的 peeled ref；
+  - 扩展源码无外部依赖时仍要写 tools = autoconf（phpize 需要）。
+落点：
+  - packages/components/php/ast/（package.toml、source.toml、ast.star）；
+  - bundles/product/php/php@*.toml 与 php-zts-embed@8.6.toml；
+  - docs/manual/PHP.md、docs/design/PHP-8.6-EXTENSIONS.md；
+  - 测试：tests/ci/history/20261219-2058-common-extensions/。
+```
+
+### 8.3 mailparse / pcov / ds 批量接入记录
+
+```text
+扩展：mailparse 3.2.2、pcov 1.0.12、ds 2.0.0（PIE 包 pecl/mailparse、pecl/pcov、php-ds/ext-ds）
+现象：
+  - mailparse 3.2.2 编译通过，7.4～8.6 共用 3.2 线；
+  - pcov 1.0.12 在 PHP 8.6 上因 INI_STR 返回 zend_string* 后与 char* 不兼容失败，
+    7.4～8.5 可用；
+  - ds 2.0.0 在 PHP 8.6 上因 XtOffsetOf 被删除失败，8.2～8.5 可用；
+  - PECL 下载大小写敏感：LZF 大包实际地址是 /get/LZF-1.7.1.tgz；
+  - 上游源码与 PIE 元数据均不声明真实依赖，仍需按源码 config.m4 处置选项；
+  - 统一用一个测试脚本遍历各系列可用的扩展组合，避免逐个手工验证。
+新约束：
+  - 不在 LINES / compat 中声明实测失败的 PHP 系列；等待上游支持后再补；
+  - 批量接入时先按 PIE 元数据筛版本，再按源码和编译器报错收敛系列范围。
+落点：
+  - packages/components/php/{mailparse,pcov,ds}/；
+  - bundles/product/php/php@*.toml；
+  - docs/manual/PHP.md、docs/design/PHP-8.6-EXTENSIONS.md；
+  - 测试：tests/ci/history/20261219-2058-common-extensions/。
+```
+
+### 8.4 AMQP 2.3 / MongoDB / OpenTelemetry 接入记录
+
+```text
+扩展：amqp 2.3.0、mongodb 2.6.0、opentelemetry 1.5.0
+现象：
+  - amqp 2.3.0 支持 PHP 8.6，升级默认线到 2.3；
+  - mongodb 2.6.0 源码包自带 libbson / libmongoc；默认探宿主 SSL / SASL /
+    Snappy / Zstd 会受宿主库影响，recipe 显式指定树内 OpenSSL / zlib，关闭其余；
+  - opentelemetry 1.5.0 的 PECL 包根目录就是扩展源码，config.m4 里 --with-opentelemetry
+    是注释模板，实际开关是 --enable-opentelemetry，audit 需要把前者记 ignored；
+  - MongoDB 的 crypto-system-profile 选项在 included m4 里，audit 不识别，不能在
+    ignored 里写它。
+新约束：
+  - 源码包自带库的扩展按 bundled 路径构建，只把真正需要的树内依赖写进 needs；
+  - audit 的选项来源按实际 config.m4 解析结果处置，不按 PIE 元数据猜。
+落点：
+  - packages/components/php/{amqp,mongodb,opentelemetry}/；
+  - bundles/product/php/php@*.toml 与 php-zts-embed@8.6.toml；
+  - docs/manual/PHP.md、docs/design/PHP-8.6-EXTENSIONS.md；
+  - 测试：tests/ci/history/20261219-2130-priority-exts/。
+```
+
+### 8.5 parallel / 组件线程模型约束接入记录
+
+```text
+扩展：parallel 1.2.16（PECL）
+现象：
+  - config.m4 要求 PHP >= 8.0 且 PHP_THREAD_SAFETY != no；NTS 下 configure 才会失败，
+    不应等到编译阶段；
+  - nginx 的 lua-nginx-module 已有组件约束 constraints = [conflicts(...)]，用于
+    禁止父产品的链接选择；线程模型限制复用同一机制最一致。
+根因：
+  - 组件能力限制需要能在求解/计划阶段阻断，而不是靠构建失败；
+  - 旧 docs/plan/THREAD-SAFETY.md 的 thread_safety_support 字段方案未落地，改为
+    constraints 的第二种 fact。
+新约束：
+  - ConstraintFact 增加 thread_safety，与 dep/variant 互斥；值必须在产品
+    domain.thread_safety.support 里；registry 组装期校验；
+  - 线程模型约束在 plan::resolve 的最终依赖图形成后、构建前校验，命中报
+    error[<id>]；只校验不改写，remove 时组件已从选择中移除，仍可清理；
+  - plan 的 constraints 段和 JSON 增加 thread_safety 字段与 only 剩余取值。
+落点：
+  - src/recipe.rs、src/variant.rs、src/plan.rs、src/render.rs、packages/defs.star；
+  - packages/components/php/parallel/；
+  - bundles/product/php/php@8.0~8.6.toml 与 php-zts-embed@8.6.toml；
+  - docs/manual/PHP.md、docs/manual/USER.md、docs/design/CONTRACT.md、
+    docs/design/DOMAIN.md、docs/design/PHP-8.6-EXTENSIONS.md、docs/plan/THREAD-SAFETY.md；
+  - 测试：tests/ci/history/20261219-2145-parallel-zts/。
+```
+
+### 8.6 内置扩展 gmp / tidy / pgsql / pdo_pgsql / readline 接入记录
+
+```text
+扩展：gmp（GNU MP 6.3.0）、tidy（tidy-html5 5.8.0）、pgsql / pdo_pgsql（libpq 18.7）、
+      readline（libedit 3.1-20240808 + ncurses 6.5）
+现象：
+  - gmp configure 的 K&R 兼容测试在 GCC 15 默认 gnu23 下报 too many arguments，
+    需要 CFLAGS=-O2 -std=gnu17；
+  - tidy 的 CMakeLists 要求 < 3.5，CMake 4 默认拒绝，需要
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5；上游 BUILD_SHARED_LIB 控制共享库；
+  - PostgreSQL 18.7 只编 libpq 时，静态 libpq.a 引用 libpgcommon / libpgport
+    符号，旧 PHP 7.4~8.3 只认 pg_config；PHP 源码还需要 postgres_ext.h、
+    pg_config.h 和 libpq/libpq-fs.h；
+  - pdo_pgsql 8.4+ 源码包里的 pgsql_sql_parser.c 与 .re 同秒时间戳，在 phpize
+    副本里 .re 略新会触发空的 $(RE2C) 命令；
+  - readline 扩展可以复用已有 libedit（--with-libedit），无需再引 GNU readline。
+根因：
+  - 构建工具链和上游脚本的年代差异；libpq 的 Makefile 只承诺编库，安装头文件
+    和 pg_config 需要驱动自己的命令补齐；只做 libpq 子目录构建时也要处理它
+    对 pgcommon / pgport 的静态引用。
+新约束：
+  - 依赖库的旧式 C 兼容性测试统一在 recipe 里退回 gnu17（与 ncurses 一致）；
+  - 旧版仅认 pg_config 的扩展，dep 前缀必须提供可执行的 pg_config；静态库若
+    引用内部归档，安装时合并成自包含 .a；
+  - PHP 扩展源码目录时间戳可能被复制器扰动；需要生成器但 phpize 不设置变量时，
+    用组件 prepare 刷新已生成文件；
+  - 五个内置扩展默认关闭，不写 BUILTIN_DISABLE，保持产品默认签名；bundle 只
+    加 [deps] 默认线，不写进 [default_components]，用 --component / add 选择。
+落点：
+  - packages/dep/{gmp,tidy,libpq}/；
+  - packages/product/php-{7.4,8.0,8.1,8.2,8.3,8.4,8.5,8.6}/ext/{gmp,tidy,pgsql,pdo_pgsql,readline}.star
+    与各 package.toml；
+  - bundles/product/php/php@7.4~8.6.toml 与 php-zts-embed@8.6.toml 的 [deps]；
+  - docs/manual/PHP.md、docs/design/PHP-8.6-EXTENSIONS.md；
+  - 测试：tests/ci/history/20261219-2210-php-builtins/。
 ```
 
 ## 9. 待确认

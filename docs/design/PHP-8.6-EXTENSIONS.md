@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、22 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、27 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/components/php/{ast,mailparse,parallel,amqp,mongodb,opentelemetry}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -43,8 +43,17 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
   catalog 的 8.6 线，显式选择会在选线阶段失败。
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
-- 8.6 bundle 的顶层扩展默认线目前只有 `ssh2 = "1.6"`；其余扩展没有写入 `LINES`，
-  显式选择会停在选线阶段，不会产出必失败的计划。
+- 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`parallel`、
+  `amqp`、`mongodb`、`opentelemetry`；其余扩展没有写入 `LINES`，显式选择会停在
+  选线阶段，不会产出必失败的计划。
+- `parallel` 1.2.16 只支持 PHP >= 8.0 且要求 ZTS；组件 recipe 用
+  `constraints = [conflicts(fact = {"unit": "parent", "thread_safety": "nts"})]`
+  声明限制，NTS 在求解阶段报错，ZTS（含 `php-zts-embed@8.6`）编译、加载和
+  `Parallel\Runtime` 执行通过。
+- 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
+  `myphp-full-ext-8.6`，在 `[default_components]` 中启用 22 个内置扩展（`gd` 打开全部
+  8 个 feature，含 `intl`）和 7 个兼容 8.6 的外部扩展；默认依赖线补齐
+  `gd` 全功能与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
 
@@ -78,6 +87,28 @@ PHP 二进制、始终加载；8.6 延续这一行为：
 
 参考：PHP 8.5 `UPGRADING` 的 Opcache 段和
 https://wiki.php.net/rfc/make_opcache_required 。
+
+### 3.3 内置扩展 gmp / tidy / pgsql / pdo_pgsql / readline（7.4～8.6）
+
+这五个扩展在 PHP 7.4～8.6 都是源码自带（bundled）扩展，PHP 默认关闭，所以没有写进
+产品 `BUILTIN_DISABLE`（默认保持不编）；各系列 `ext/` 下新增 recipe，`package.toml`
+登记依赖线，bundle 的 `[deps]` 提供默认线：
+
+- `gmp`：依赖 `packages/dep/gmp`（GNU MP 6.3.0，`--with-pic`，configure 退回 gnu17
+  兼容 GCC 15 对旧式 K&R 测试的报错），`--with-gmp={dep:gmp}`；
+- `tidy`：依赖 `packages/dep/tidy`（tidy-html5 5.8.0，CMake 库，`BUILD_SHARED_LIB`
+  控制共享/静态，`CMAKE_POLICY_VERSION_MINIMUM=3.5` 兼容 CMake 4），
+  `--with-tidy={dep:tidy}`；
+- `pgsql` / `pdo_pgsql`：共用 `packages/dep/libpq`（PostgreSQL 18.7，只编
+  `src/interfaces/libpq` 和 `pg_config`；安装 `postgres_ext.h` / `pg_config.h` /
+  `libpq/libpq-fs.h`，把 `libpgcommon_shlib.a` / `libpgport_shlib.a` 合并进 `libpq.a`），
+  `--with-pgsql={dep:libpq}` / `--with-pdo-pgsql={dep:libpq}`；
+- `readline`：复用已有 `packages/dep/libedit`（提供 `editline` 槽）+ `ncurses`，
+  用 `--with-libedit` 而不是 GNU readline，`--with-readline` 记 ignored。
+
+`pdo_pgsql` 8.4+ 的 `pgsql_sql_parser.c` 由 re2c 生成，源码包携带生成文件，但 phpize
+Makefile 没有设 `RE2C`；组件 `prepare = ["touch pgsql_sql_parser.c"]` 防止时间戳顺序
+触发空命令。`php-full-ext@8.6` 的默认清单不变，这五个可按需 `--component` 追加。
 
 ## 4. 本轮变更
 
