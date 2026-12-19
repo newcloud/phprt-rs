@@ -28,7 +28,7 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 ## 2. 运行数据流
 
 ```text
-资源根（<root> 或可执行文件目录，必须含 packages/）
+资源根（--resources / phprt.toml resources / <root> / 可执行文件目录，必须含 packages/）
   -> Resources::discover -> packages/ + bundles/ 索引扫描（package.toml / source.toml）
   -> Bundle 合并默认选择（platform + product bundle）
   -> 产品 / 组件 / Dep / Tool Recipe 声明一次，得到 BuildDefinition
@@ -66,8 +66,9 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
   Git 中视为删除；不参与加载，也不随发行包分发。
 - 不再支持旧的 `catalog.toml` 读取或写回，`catalog update` 与 `patch_check` 只处理
   `packages/**/source.toml` 的 `[upstream]`。
-- 不再有 `--recipes` 选项或 `phprt.toml` 的 `recipes` 配置键；资源根只按 `<root>` →
-  可执行文件所在目录解析，候选必须含 `packages/`。
+- 资源目录用 `--resources <目录>` 或 `phprt.toml` 的 `resources` 指定（显式值必须含
+  `packages/` 与 `bundles/`）；未指定时按 `<root>` → 可执行文件所在目录自动查找，
+  候选必须含 `packages/`。
 - 共享的 `ResolvedTarget`（旧类型别名 `Target`）、`Registry`、`plan`、`render`、
   `flow`、`build`、`state`、`lock`、`marker` 和 domain 层不变；差异集中在加载、解析和
   声明求值入口。

@@ -60,6 +60,10 @@ struct Cli {
     #[arg(short = 'c', long = "config", global = true, value_parser = path_value)]
     config: Option<PathBuf>,
 
+    /// 资源目录（含 packages/ 和 bundles/）；覆盖 phprt.toml 的 resources
+    #[arg(long, global = true, value_name = "DIR", value_parser = path_value)]
+    resources: Option<PathBuf>,
+
     /// 项目根目录；本地模式的工具目录默认 <root>/.phprt
     #[arg(long, default_value = ".", global = true)]
     root: PathBuf,
@@ -596,7 +600,8 @@ fn run() -> Result<()> {
         }
     }
     let exe = std::env::current_exe().ok();
-    let resources_root = effective_resources(&cli.root, exe.as_deref())?;
+    let resources_root =
+        effective_resources_with(cli.resources.as_deref(), &cli.root, &config, exe.as_deref())?;
 
     if let Cmd::Buildimages { command } = &cli.cmd {
         buildenv::handle_buildimages(&cli, command, &resources_root)?;
@@ -3331,7 +3336,44 @@ fn effective_parallel(given: Option<usize>, config: &config::Config) -> Result<u
     }
 }
 
-/// 资源根目录的优先级：`<root>` > 可执行文件所在目录；候选必须含 `packages/`。
+/// 资源根目录：命令行 `--resources` > `phprt.toml` 的 `resources` > 自动查找。
+fn effective_resources_with(
+    given: Option<&Path>,
+    root: &Path,
+    config: &config::Config,
+    exe: Option<&Path>,
+) -> Result<PathBuf> {
+    if let Some(path) = given
+        && !path.as_os_str().is_empty()
+    {
+        ensure_resources_dir(path, "--resources")?;
+        return Ok(path.to_path_buf());
+    }
+    if let Some(path) = config.resources_path() {
+        let path = if path.is_absolute() {
+            path
+        } else {
+            root.join(path)
+        };
+        ensure_resources_dir(&path, "phprt.toml 的 resources")?;
+        return Ok(path);
+    }
+    effective_resources(root, exe)
+}
+
+fn ensure_resources_dir(path: &Path, source: &str) -> Result<()> {
+    if path.join("packages").is_dir() && path.join("bundles").is_dir() {
+        Ok(())
+    } else {
+        bail!(
+            "{} 指向的目录 {} 缺少 packages/ 或 bundles/",
+            source,
+            path.display()
+        )
+    }
+}
+
+/// 默认资源根目录的优先级：`<root>` > 可执行文件所在目录；候选必须含 `packages/`。
 fn effective_resources(root: &Path, exe: Option<&Path>) -> Result<PathBuf> {
     let mut candidates = vec![root.to_path_buf()];
     if let Some(dir) = exe.and_then(Path::parent)

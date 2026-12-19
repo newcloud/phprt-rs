@@ -1,7 +1,5 @@
 use std::fs;
-use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use phprt_download::GitHubProxy;
@@ -34,6 +32,10 @@ pub struct Config {
     /// local（放 `<build>/goruntime/`，默认）/ system（用构建环境的）/ auto（跟随实际用的 Go）。
     #[serde(default = "default_gocache")]
     pub gocache: String,
+    /// 资源目录（含 `packages/` 和 `bundles/`）；空表示按项目根 → 可执行文件目录
+    /// 自动查找。相对路径按项目根解析。
+    #[serde(default)]
+    pub resources: String,
     /// 本地模式的工具目录（状态、安装树、缓存、备份），相对项目根；空表示 `.phprt`。
     /// 例：项目根 `/www/blog`，空 → `/www/blog/.phprt`，`data` → `/www/blog/data`。
     #[serde(default)]
@@ -244,6 +246,7 @@ impl Default for Config {
             goproxy: String::new(),
             goruntime: default_goruntime(),
             gocache: default_gocache(),
+            resources: String::new(),
             local_internal_dir: String::new(),
             local_build_dir: String::new(),
             opt_dir: String::new(),
@@ -342,6 +345,16 @@ impl Config {
         self.parallel()?;
         self.catalog_default_answer()?;
         Ok(())
+    }
+
+    /// 配置里的资源目录；没配置或为空时返回 None。
+    pub fn resources_path(&self) -> Option<PathBuf> {
+        let value = self.resources.trim();
+        if value.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(value))
+        }
     }
 
     /// 运行时共享库布局；未知值在配置加载时已经报错。

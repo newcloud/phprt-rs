@@ -3,6 +3,10 @@
 # 这里保持可移植的默认值。
 
 # ---------- 两种模式共用 ----------
+# 资源目录（含 packages/ 和 bundles/），命令行 --resources 优先。
+# 留空时按项目根（--root，需含 packages/）、可执行文件同级目录自动查找；相对路径按项目根解析。
+resources = ""
+
 # 下载缓存目录，命令行 --download-dir 优先。
 # 留空时：本地用 local_internal_dir/downloads，全局用 ~/phprtdownloads。
 # 可绝对或相对（本地相对项目根，全局相对 $HOME）。

@@ -8,9 +8,12 @@
 
 phprt 从资源根读取 `packages/` 和 `bundles/`，按下面的顺序确定：
 
-1. `<root>/packages`（项目根，`--root` 默认当前目录）；
-2. 可执行文件所在目录的 `packages/`（发行包自带）。
+1. `--resources <目录>`；
+2. 项目 `phprt.toml` / `phprt.local.toml` 的 `resources`（相对路径按项目根解析）；
+3. `<root>`（项目根，`--root` 默认当前目录；需含 `packages/`）；
+4. 可执行文件所在目录（发行包自带；需含 `packages/`）。
 
+前两项显式指定必须同时包含 `packages/` 和 `bundles/`，否则直接报错且不回落；后两项的
 候选目录必须存在 `packages/`（且至少有一个 `package.toml`）；全部落空时报错并列出尝试过
 的路径。`bundles/` 与 `packages/` 同级，从同一个资源根加载。
 

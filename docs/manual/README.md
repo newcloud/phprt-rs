@@ -39,9 +39,9 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 
 不想在宿主装编译工具时，可以改用 OCI 构建环境，见 [OCI.md](OCI.md)。
 
-从源码运行、或把 `phprt` 单独拷到别的目录时，资源根必须有 `packages/` 和 `bundles/`：
-从仓库根目录运行，或把 `phprt` 与 `packages/`、`bundles/` 放在同一目录。资源解析规则见
-[USER.md](USER.md)。
+从源码运行、或把 `phprt` 单独拷到别的目录时，用 `--resources <目录>`（或在 `phprt.toml`
+写 `resources`）指向含 `packages/` 和 `bundles/` 的资源目录；不指定时按项目根、可执行
+文件同级目录自动查找。资源解析规则见 [USER.md](USER.md)。
 
 ## 常见任务
 

@@ -30,13 +30,14 @@
 ### 1.1 命令行总览
 
 ```bash
-phprt [-c <配置>] [--root <目录>] [--global --prefix <目录>] \
+phprt [-c <配置>] [--resources <目录>] [--root <目录>] [--global --prefix <目录>] \
       <子命令> <产品>@<系列> [组件或目标] [选项]
 ```
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `-c` / `--config` | `<root>/phprt.toml` + `<root>/phprt.local.toml` | 配置文件；指定后整体替换默认的两个配置文件，显式指定的文件不存在时报错 |
+| `--resources` | 自动查找 | 资源目录（含 `packages/` 和 `bundles/`）；覆盖 `phprt.toml` 的 `resources`；显式值必须存在且含 `packages/`、`bundles/` |
 | `--root` | `.` | 项目根目录；本地模式的工具目录默认 `<root>/.phprt` |
 | `--internal-dir` | 无 | 本地模式专用；覆盖 `local_internal_dir`，可绝对或相对 |
 | `--build-dir` | 无 | 覆盖 `local_build_dir`（本地）/ `global_build_dir`（全局）；可绝对或相对。本地默认 `<工具目录>/build`（即 `.phprt/build`），全局默认 `~/phprtbuild` |
@@ -138,12 +139,18 @@ goproxy = "https://goproxy.cn,direct"
 资源根包含同级的 `packages/` 和 `bundles/`，按下面的顺序确定：
 
 ```text
-1. <root>/packages
-2. 可执行文件所在目录的 packages/
+1. --resources <目录>
+2. phprt.toml / phprt.local.toml 的 resources
+3. <root>（需含 packages/）
+4. 可执行文件所在目录（需含 packages/）
 ```
 
-- 第 1 项命中时资源根是 `<root>`；否则命中可执行文件同级目录。安装包解压后，从其他
-  项目目录执行时会使用可执行文件同级的 `packages/` 与 `bundles/`。
+- 第 1、2 项是显式指定：必须存在且同时包含 `packages/` 和 `bundles/`，否则直接报错并
+  说明来源（`--resources` 还是配置文件），不向默认位置回落。配置里的相对路径按
+  `<root>` 解析，绝对路径原样使用。
+- 第 3、4 项只在候选目录有 `packages/` 时命中；第 3 项命中时资源根是 `<root>`，
+  否则命中可执行文件同级目录。安装包解压后，从其他项目目录执行时会使用可执行文件
+  同级的 `packages/` 与 `bundles/`。
 - 候选目录都必须有 `packages/` 且里面至少有一个 `package.toml`；全部落空时报错并列出
   尝试过的路径。
 - 本次命令的读取和写回都使用最终确定的资源根；`catalog update` 和在线补丁检查只写回
@@ -155,6 +162,10 @@ goproxy = "https://goproxy.cn,direct"
 
 ```toml
 # ---- 两种模式共用 ----
+# 资源目录（含 packages/ 和 bundles/）；空时按项目根、可执行文件同级目录自动查找。
+# 相对路径按项目根解析。
+resources = ""
+
 # 下载缓存；空时本地用 local_internal_dir/downloads，全局用 ~/phprtdownloads。
 download_dir = ""
 
@@ -237,7 +248,7 @@ default_answer = "y"
 <a id="config-priority"></a>
 ### 2.3 优先级与对应关系
 
-优先级：命令行参数 > `phprt.local.toml` > `phprt.toml` > 内置默认值；用 `-c` 时这两个文件换成指定的那一个。对应关系：`--internal-dir`/`local_internal_dir`、`--build-dir`/`local_build_dir`、`--opt-dir`/`opt_dir`、`--download-dir`/`download_dir`、`--backup-dir`/`local_backup_dir`、`--parallel`/`parallel`；全局模式对应 `--build-dir`/`global_build_dir`、`--opt-dir`/`global_opt_dir`、`--backup-dir`/`global_backup_dir`。本地模式的相对路径按项目根解析；全局模式的相对路径按 `$HOME` 解析。
+优先级：命令行参数 > `phprt.local.toml` > `phprt.toml` > 内置默认值；用 `-c` 时这两个文件换成指定的那一个。对应关系：`--resources`/`resources`、`--internal-dir`/`local_internal_dir`、`--build-dir`/`local_build_dir`、`--opt-dir`/`opt_dir`、`--download-dir`/`download_dir`、`--backup-dir`/`local_backup_dir`、`--parallel`/`parallel`；全局模式对应 `--build-dir`/`global_build_dir`、`--opt-dir`/`global_opt_dir`、`--backup-dir`/`global_backup_dir`。本地模式的相对路径按项目根解析；全局模式的相对路径按 `$HOME` 解析。
 
 <a id="commands"></a>
 ## 3. 子命令与组件

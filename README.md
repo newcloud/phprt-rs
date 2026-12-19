@@ -45,8 +45,9 @@ cp target/release/phprt ~/.local/bin/      # 或者直接用 ./target/release/ph
   能识别出 apt / dnf 发行版时给出安装命令（只提示，不执行）。autoconf、patchelf
   这类 source.toml 里有源码的工具，宿主不满足时 phprt 会自己构建到 `.phprt/build/tools/`。
 - 不想在宿主装编译工具，可以改用下面的 OCI 构建环境。
-- 资源目录只能是项目根 `<root>`（含 `packages/`、`bundles/`），其次可执行文件所在目录；
-  从仓库根目录运行，或把 `phprt` 与 `packages/`、`bundles/` 放在同一目录。
+- 资源目录用 `--resources <目录>` 或 `phprt.toml` 的 `resources` 指定；不指定时按项目根
+  `<root>`（需含 `packages/`）、可执行文件所在目录自动查找。从仓库根目录运行，或把
+  `phprt` 与 `packages/`、`bundles/` 放在同一目录。
 
 ## 用法
 
@@ -251,6 +252,7 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
+| `resources` | 项目根，其次可执行文件目录 | 资源目录（含 `packages/`、`bundles/`）；相对路径按项目根解析 |
 | `download_dir` | 本地 `.phprt/downloads`，全局 `~/phprtdownloads` | 源码缓存 |
 | `local_internal_dir` | `.phprt` | 状态、安装树、缓存、备份的根目录 |
 | `local_build_dir` | `<local_internal_dir>/build`（默认 `.phprt/build`） | 源码解压目录；依赖和工具跨产品共享（`deps/src`、`tools/src`），产品和组件按 `build-<产品>@<系列>` 分目录 |
