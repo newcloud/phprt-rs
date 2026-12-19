@@ -11,6 +11,10 @@ recipe = "php.star"
 [components.bcmath]
 
 [components.bz2]
+recipe = "ext/bz2.star"
+
+[components.bz2.deps."8.3"]
+bzip2 = ["1.0"]
 
 [components.calendar]
 
@@ -31,6 +35,10 @@ libcurl = ["8.23"]
 [components.dl_test]
 
 [components.dom]
+recipe = "ext/dom.star"
+
+[components.dom.deps."8.3"]
+libxml2 = ["2.15"]
 
 [components.enchant]
 
@@ -47,6 +55,7 @@ libffi = ["3.8"]
 [components.filter]
 
 [components.ftp]
+recipe = "ext/ftp.star"
 
 [components.gd]
 recipe = "ext/gd.star"
@@ -88,6 +97,10 @@ icu = ["77.1"]
 [components.json]
 
 [components.ldap]
+recipe = "ext/ldap.star"
+
+[components.ldap.deps."8.3"]
+openldap = ["2.6"]
 
 [components.libxml]
 recipe = "ext/libxml.star"
@@ -179,8 +192,16 @@ recipe = "ext/shmop.star"
 [components.simplexml]
 
 [components.snmp]
+recipe = "ext/snmp.star"
+
+[components.snmp.deps."8.3"]
+net-snmp = ["5.9"]
 
 [components.soap]
+recipe = "ext/soap.star"
+
+[components.soap.deps."8.3"]
+libxml2 = ["2.15"]
 
 [components.sockets]
 recipe = "ext/sockets.star"
@@ -225,6 +246,10 @@ tidy = ["5.8"]
 [components.xmlwriter]
 
 [components.xsl]
+recipe = "ext/xsl.star"
+
+[components.xsl.deps."8.3"]
+libxslt = ["1.1"]
 
 [components.zend_test]
 

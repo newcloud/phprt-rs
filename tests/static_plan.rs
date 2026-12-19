@@ -940,13 +940,73 @@ fn builtin_gmp_tidy_pgsql_readline_plan_for_every_series() {
                 ids.contains(&dep),
                 "{product} {component} 缺少 {dep}：{ids:?}"
             );
-            let node = node(&plan, &format!("component:{component}"));
+            let component_node = node(&plan, &format!("component:{component}"));
             assert!(
-                strings(node, "configure")
+                strings(component_node, "configure")
                     .iter()
                     .any(|arg| arg == flag || arg.starts_with(flag)),
-                "{product} {component} 缺少 {flag}：{node:?}"
+                "{product} {component} 缺少 {flag}：{component_node:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn builtin_bz2_ldap_ftp_soap_snmp_xsl_plan_for_every_series() {
+    let fixture = Fixture::new("php-builtins-2");
+    for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
+        let product = format!("php@{series}");
+        for (component, dep, flag) in [
+            ("bz2", Some("dep:bzip2"), "--with-bz2="),
+            ("ldap", Some("dep:openldap"), "--with-ldap="),
+            ("ftp", None, "--enable-ftp"),
+            ("soap", None, "--enable-soap"),
+            ("snmp", Some("dep:net-snmp"), "--with-snmp="),
+            ("xsl", Some("dep:libxslt"), "--with-xsl"),
+        ] {
+            let mut args = vec!["--component", component];
+            if component == "xsl" {
+                args.extend(["--component", "dom"]);
+            }
+            let out = plan_product(&product, &fixture.root, &args);
+            assert!(
+                out.status.success(),
+                "{product} 选择 {component} 失败：\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let ids: Vec<&str> = plan["order"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|node| node["id"].as_str())
+                .collect();
+            if let Some(dep) = dep {
+                assert!(
+                    ids.contains(&dep),
+                    "{product} {component} 缺少 {dep}：{ids:?}"
+                );
+            }
+            let component_node = node(&plan, &format!("component:{component}"));
+            assert!(
+                strings(component_node, "configure")
+                    .iter()
+                    .any(|arg| arg == flag || arg.starts_with(flag)),
+                "{product} {component} 缺少 {flag}：{component_node:?}"
+            );
+            if component == "xsl" {
+                assert!(
+                    ids.contains(&"component:dom"),
+                    "{product} xsl 缺少 dom：{ids:?}"
+                );
+                let dom = node(&plan, "component:dom");
+                assert!(
+                    strings(dom, "configure")
+                        .iter()
+                        .any(|arg| arg == "--enable-dom"),
+                    "{product} dom 缺少 --enable-dom：{dom:?}"
+                );
+            }
         }
     }
 }

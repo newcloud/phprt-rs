@@ -789,7 +789,8 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 NTS 的 `php@8.6` 上选择它会在求解阶段报错，需改用 `--thread-safety zts` 或
 `php-zts-embed@8.6`。
 
-内置扩展 `gmp`、`tidy`、`pgsql`、`pdo_pgsql`、`readline` 在 PHP 7.4～8.6 都注册为组件，
+内置扩展 `gmp`、`tidy`、`pgsql`、`pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、
+`soap`、`snmp`、`xsl`（以及 `xsl` 的前置 `dom`）在 PHP 7.4～8.6 都注册为组件，
 默认不加入 bundle 的 `[default_components]`，用 `--component` / `add` 显式选择；未选中时
 PHP 默认不编它们（`posix` 等仍保持产品基础行为）。依赖库在 catalog 里的版本线：
 
@@ -800,6 +801,13 @@ PHP 默认不编它们（`posix` 等仍保持产品基础行为）。依赖库�
 | `pgsql` | `libpq` | 18（PostgreSQL libpq 18.7） | `--with-pgsql={dep:libpq}` |
 | `pdo_pgsql` | `libpq` | 18 | `--with-pdo-pgsql={dep:libpq}` |
 | `readline` | `editline` | `libedit@3.1` + `ncurses 6.5` | `--with-libedit`（libedit 提供 readline 接口） |
+| `bz2` | `bzip2` | 1.0（bzip2 1.0.8） | `--with-bz2={dep:bzip2}` |
+| `ldap` | `openldap` | 2.6（OpenLDAP 2.6.16，未启用 SASL） | `--with-ldap={dep:openldap}` |
+| `ftp` | 无 | — | `--enable-ftp`（产品启用 openssl 时 FTP-SSL 隐式打开） |
+| `soap` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-soap`（同时需要 `libxml` 组件） |
+| `snmp` | `net-snmp` | 5.9（Net-SNMP 5.9.5.2） | `--with-snmp={dep:net-snmp}` |
+| `xsl` | `libxslt` | 1.1（libxslt 1.1.43） | `--with-xsl`（同时需要 `dom`、`libxml` 组件） |
+| `dom` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-dom`（`xsl` 的前置组件；8.5/8.6 仅支持 static） |
 
 ```bash
 phprt add php@8.5 gmp
@@ -807,12 +815,22 @@ phprt add php@8.5 tidy
 phprt add php@8.5 pgsql
 phprt add php@8.5 pdo_pgsql            # pgsql / pdo_pgsql 共用 libpq
 phprt add php@8.5 readline
+phprt add php@8.5 bz2
+phprt add php@8.5 ldap
+phprt add php@8.5 ftp
+phprt add php@8.5 soap
+phprt add php@8.5 snmp
+phprt add php@8.5 dom
+phprt add php@8.5 xsl                  # xsl 依赖 dom，先加 dom
 ```
 
 `libpq` 只编客户端库和 `pg_config`，把 `libpgcommon_shlib.a` / `libpgport_shlib.a`
 合并进 `libpq.a`，所以 PHP 7.4～8.3 的 `pg_config` 查找和 8.4+ 的 pkg-config 路径、
 以及静态折叠都能用；`readline` 的 `readline` 扩展走 `--with-libedit`，不引入 GNU readline。
-`readline` 只对 CLI/CGI SAPI 有效。
+`readline` 只对 CLI/CGI SAPI 有效。`libxslt` 1.1 线固定在 1.1.43，因为 1.1.45 要求
+libxml2 >= 2.15.1，而 PHP 7.4 / 8.0 的 libxml2 固定在 2.11；`openldap` 未启用 Cyrus SASL；
+`xsl` 需要 DOM 扩展，选择 `xsl` 时要同时选择 `dom` 组件；`dom` 在 8.5/8.6
+因源码树内 lexbor 头文件未安装，只支持 static（7.4～8.4 支持 static/shared）。
 
 ### 4.1.1 全扩展 Bundle `php-full-ext@8.6`
 
@@ -824,8 +842,9 @@ phprt add php@8.5 readline
 - 7 个已适配 8.6 的外部扩展：`ssh2` 1.6、`amqp` 2.3、`ast` 1.1、`mailparse` 3.2、
   `parallel` 1.2、`opentelemetry` 1.5、`mongodb` 2.6。
 
-`gmp`、`tidy`、`pgsql`、`pdo_pgsql`、`readline` 已注册为 7.4～8.6 的内置组件，但不在
-`php-full-ext@8.6` 的默认清单里；需要时用 `--component` 追加。
+`gmp`、`tidy`、`pgsql`、`pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、`soap`、`snmp`、
+`xsl`、`dom` 已注册为 7.4～8.6 的内置组件，但不在 `php-full-ext@8.6` 的默认清单里；
+需要时用 `--component` 追加（`xsl` 同时需要 `dom`）。
 
 ```bash
 phprt plan php-full-ext@8.6

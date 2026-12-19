@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "net-snmp"
+id = "net-snmp"
+
+recipe = "net-snmp.star"

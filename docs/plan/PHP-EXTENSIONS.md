@@ -53,14 +53,19 @@
 | `intl` | 内置 | ICU | 缺失 | 第一项；C++，ICU 数据打包 |
 | `bcmath` | 内置 | 无 | 已静态编入 | 产品基础参数已有 `--enable-bcmath` |
 | `exif` | 内置 | 无（mbstring 可选） | 已静态编入 | 产品基础参数已有 `--enable-exif` |
-| `soap` | 内置 | libxml | 缺失 | 依赖已有 libxml 组件 |
+| `soap` | 内置 | libxml | 已接入 | 7.4～8.6 static/shared，`--enable-soap`，复用 libxml2 依赖 |
 | `opcache` | 内置 | 无 | 已作为默认组件接入 | 7.4~8.4 上游强制 shared，需要 `zend_extension`；8.5 起强制 static、总是加载 |
 | `gmp` | 内置 | GNU MP 6.3.0 | 已接入 | 7.4～8.6 static/shared，`--with-gmp={dep:gmp}` |
 | `tidy` | 内置 | HTML Tidy（libtidy）5.8.0 | 已接入 | 7.4～8.6 static/shared，`--with-tidy={dep:tidy}` |
 | `pgsql` | 内置 | libpq 18.7 | 已接入 | 7.4～8.6 static/shared，`--with-pgsql={dep:libpq}` |
 | `pdo_pgsql` | 内置 | libpq + PDO | 已接入 | 7.4～8.6 static/shared，`--with-pdo-pgsql={dep:libpq}` |
 | `readline` | 内置 | libedit 3.1（复用已有 editline 依赖）+ ncurses 6.5 | 已接入 | 7.4～8.6 static/shared，`--with-libedit` |
-| `ldap` | 内置 | OpenLDAP，SASL 可选 | 缺失 | `--with-ldap`，pkg-config `lber ldap` |
+| `bz2` | 内置 | bzip2 1.0.8 | 已接入 | 7.4～8.6 static/shared，`--with-bz2={dep:bzip2}` |
+| `ftp` | 内置 | 无（FTP-SSL 跟随 openssl 扩展） | 已接入 | 7.4～8.6 static/shared，`--enable-ftp` |
+| `snmp` | 内置 | Net-SNMP 5.9.5.2 | 已接入 | 7.4～8.6 static/shared，`--with-snmp={dep:net-snmp}` |
+| `xsl` | 内置 | libxslt 1.1.43，+ DOM / libxml | 已接入 | 7.4～8.6 static/shared，`--with-xsl`；需同时选 `dom` |
+| `dom` | 内置 | libxml2 | 已接入 | 7.4～8.6 static/shared，`--enable-dom`；`xsl` 的前置 |
+| `ldap` | 内置 | OpenLDAP，SASL 可选 | 已接入 | 7.4～8.6 static/shared，`--with-ldap={dep:openldap}`，未启用 SASL |
 | `mongodb` | PIE / PECL | 源码包自带 libbson / libmongoc；树内 OpenSSL / zlib | 已接入 2.6.0 | 8.2～8.6 shared，关掉 SASL / Snappy / Zstd / 客户端字段加密 |
 | `pcov` | PIE / PECL | 无 | 已接入 1.0.12 | 代码覆盖率驱动；7.4～8.5 shared，8.6 上游暂不兼容 |
 | `memcache` | PECL | 无 | 缺失 | 旧 memcache 客户端，不是 memcached |
@@ -903,6 +908,57 @@ intl
   - 测试：tests/ci/history/20261219-2210-php-builtins/。
 ```
 
+### 8.7 内置扩展 bz2 / ldap / ftp / soap / snmp / xsl 接入记录
+
+```text
+扩展：bz2（bzip2 1.0.8）、ldap（OpenLDAP 2.6.16，无 SASL）、ftp（无外部依赖）、
+      soap（libxml2 2.11/2.15）、snmp（Net-SNMP 5.9.5.2）、xsl（libxslt 1.1.43，
+      并新增前置 dom 组件）
+现象：
+  - libxslt 1.1.45 的 configure.ac 要求 libxml2 >= 2.15.1；PHP 7.4/8.0 的
+    libxml2 固定在 2.11，不能用 1.1.45；1.1.43 同时编过 libxml2 2.11 和 2.15；
+  - net-snmp 在源码树内构建时默认生成 Perl 模块并执行 perlinstall；安装到宿主
+    /usr/local 的 Perl 目录失败；必须显式 --without-perl-modules；
+  - net-snmp 的 installheaders 对缺失的 snmpIPBaseDomain.h 会打印 cannot stat，
+    但 make 继续完成；不是致命错误；
+  - net-snmp 的顶层 install 在 MAKEFLAGS=-j 下会并行执行 installsubdirs /
+    installlibs，且 install 阶段会 relink agent；并行时 libnetsnmpmibs 抢在
+    libnetsnmpagent.so 生成前链接，报 cannot find ./.libs/libnetsnmpagent.so。
+    recipe 的安装命令改为 make -j1 install；
+  - net-snmp-config 直接返回带 OpenSSL 路径的 --netsnmp-libs / --external-libs，
+    PHP 8.4+ 的 pkg-config 分支在显式传目录时不会走，统一用 --with-snmp=DIR；
+  - ftp 的 SSL 选项名在 8.4 从 --with-openssl-dir 改成 --with-ftp-ssl；
+  - xsl 在 7.4～8.3 的 configure 检查 DOM 必须启用，8.4+ 仍依赖 dom 扩展；
+  - 7.4～8.3 的 ext/xsl/php_xsl.h 用相对路径 "../dom/xml_common.h" 引用 DOM 头；
+    standalone 组件只复制 ext/xsl，xsl 组件的 prepare 把已安装的 DOM 头复制到
+    构建目录的兄弟目录 ../dom；
+  - PHP 8.5+ 的 dom 源码引用 ext/lexbor/lexbor 头文件，phpize 独立编译
+    找不到，dom 组件在 8.5/8.6 只声明 static，7.4～8.4 支持 static/shared；
+  - openldap 实际安装 liblber.so / liblber.a，PHP ldap 同时链接 lber 与 ldap，
+    依赖 artifacts 需要包含 liblber 才能在树内运行时可用；
+  - PHP ldap 的 config.m4 不读 libldap.pc 的 Libs.private，静态折叠（openldap
+    用静态库、且产品未启用 openssl 扩展时）链接检查缺少 -lssl -lcrypto 失败；
+    PHP_ADD_LIBRARY 会把 -lldap -llber 前置到 LIBS，因此 ldap 组件 env 预置
+    LIBS=-lssl -lcrypto，让顺序变为 -lldap -llber ... -lssl -lcrypto。
+根因：
+  - 旧 PHP 系列绑定的 libxml2 线限制上游依赖上限；net-snmp 的 in-tree 构建和
+    安装脚本默认行为与跨版本选项名变化；xsl 的 PHP 扩展依赖关系没有在 phprt
+    的 needs 里表达（needs 只表达外部库），需要 dom 组件。
+新约束：
+  - libxslt 1.1 线固定 1.1.43，不追 1.1.45，直到 PHP 7.4/8.0 的 libxml2 线退役；
+  - 源码树内构建 net-snmp 必须 --without-perl-modules --without-python-modules；
+  - PHP 依赖另一个内置扩展（xsl -> dom）时，文档和测试方案必须同时选择两个组件；
+  - libtool 依赖安装多个 .so/.a 时，artifacts 要列全运行时/静态链接需要的库。
+落点：
+  - packages/dep/{libxslt,net-snmp}/；
+  - packages/dep/openldap/openldap.star（artifacts 增加 liblber）；
+  - packages/product/php-7.4~8.6/ext/{bz2,ldap,ftp,soap,snmp,xsl,dom}.star
+    与各 package.toml；
+  - bundles/product/php/php@7.4~8.6.toml、php-zts-embed@8.6.toml 的 [deps]；
+  - docs/manual/PHP.md、docs/design/PHP-8.6-EXTENSIONS.md；
+  - 测试：tests/ci/history/20261219-2300-new-builtins/。
+```
+
 ## 9. 待确认
 
 1. 已定：`intl` 声明 PHP 7.4 ~ 8.6 全系列，每系列按 §5.5 的表选 ICU 线；
@@ -915,7 +971,8 @@ intl
      `--disable-default-component opcache` 能真正关闭。
    - 8.5/8.6 上游没有关闭参数、强制 static；组件只做默认登记，不能移除扩展。
    - `bcmath` / `exif` 仍由产品基础 `configure` 静态打开，不改组件。
-4. `ldap` 第一版是否包含 `--with-ldap-sasl`（需要额外构建 Cyrus SASL）？
+4. 已定：`ldap` 第一版不包含 `--with-ldap-sasl`（需要额外构建 Cyrus SASL），
+   recipe 里把该选项记 ignored；openldap 依赖按 `--without-cyrus-sasl` 构建。
 5. 已定：intl 第一版在 recipe 里 `cd source`，不给 `dep` 增加 `source_path`；
    等出现第二个子目录构建的依赖再统一。
 6. 后续顺序是否按 §6 的建议执行？

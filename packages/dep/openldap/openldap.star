@@ -22,12 +22,12 @@ def target(ctx):
             shared = {
                 "on": [],
                 "off": ["--disable-shared"],
-                "artifacts": ["lib/libldap.so"],
+                "artifacts": ["lib/libldap.so", "lib/liblber.so"],
             },
             static = {
                 "on": [],
                 "off": ["--disable-static"],
-                "artifacts": ["lib/libldap.a"],
+                "artifacts": ["lib/libldap.a", "lib/liblber.a"],
             },
         ),
         desc = "OpenLDAP 客户端库，libcurl 的 LDAP/LDAPS 后端",

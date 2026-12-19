@@ -1,0 +1,12 @@
+# Net-SNMP 5.9 版本线；只构建客户端库（libnetsnmp）和 net-snmp-config / netsnmp.pc。
+
+[versions."5.9"]
+artifacts = [
+  { version = "5.9.5.2", url = "https://downloads.sourceforge.net/project/net-snmp/net-snmp/5.9.5.2/net-snmp-5.9.5.2.tar.gz", sha256 = "16707719f833184a4b72835dac359ae188123b06b5e42817c00790d7dc1384bf" },
+]
+
+[upstream]
+url = "https://sourceforge.net/projects/net-snmp/rss?path=/net-snmp"
+link = '<link>https://sourceforge\\.net/projects/net-snmp/files/(?P<link>net-snmp/[^<]*/net-snmp-[0-9.]+\\.tar\\.gz)/download</link>'
+version = "^net-snmp-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz$"
+join = "https://downloads.sourceforge.net/project/net-snmp/{link}"

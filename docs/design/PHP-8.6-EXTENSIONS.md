@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、27 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/components/php/{ast,mailparse,parallel,amqp,mongodb,opentelemetry}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、34 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/components/php/{ast,mailparse,parallel,amqp,mongodb,opentelemetry}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -109,6 +109,34 @@ https://wiki.php.net/rfc/make_opcache_required 。
 `pdo_pgsql` 8.4+ 的 `pgsql_sql_parser.c` 由 re2c 生成，源码包携带生成文件，但 phpize
 Makefile 没有设 `RE2C`；组件 `prepare = ["touch pgsql_sql_parser.c"]` 防止时间戳顺序
 触发空命令。`php-full-ext@8.6` 的默认清单不变，这五个可按需 `--component` 追加。
+
+### 3.4 内置扩展 bz2 / ldap / ftp / soap / snmp / xsl（7.4～8.6）
+
+这六个扩展在 PHP 7.4～8.6 也由源码自带、默认关闭，同样不写 `BUILTIN_DISABLE`，
+默认不加入 `[default_components]`；各系列 `ext/` 新增 recipe，`package.toml` 登记
+依赖线，bundle 的 `[deps]` 提供 `libxslt = "1.1"`、`net-snmp = "5.9"` 默认线
+（`bzip2` / `openldap` 沿用 platform bundle 的默认线）：
+
+- `bz2`：复用已有 `packages/dep/bzip2`（1.0.8），`--with-bz2={dep:bzip2}`；
+- `ldap`：复用已有 `packages/dep/openldap`（2.6.16，未启用 Cyrus SASL），
+  `--with-ldap={dep:openldap}`；openldap 构建产物同时声明 `liblber`，供 PHP
+  的 `-lldap -llber` 与运行时复制使用；
+- `ftp`：`--enable-ftp`，不引入外部依赖；FTP-SSL 在产品启用 openssl 扩展时由
+  上游隐式打开，`--with-openssl-dir`（7.4～8.3）/ `--with-ftp-ssl`（8.4～8.6）
+  记为 ignored（`xsl` 的 prepare 说明见下）；
+- `soap`：依赖已有 `libxml2` 依赖，`--enable-soap`，运行时依赖 PHP 的 `libxml` 扩展；
+- `snmp`：新增 `packages/dep/net-snmp`（Net-SNMP 5.9.5.2，只装客户端库 +
+  `netsnmp.pc` + `net-snmp-config`，认证/加密链接树内 OpenSSL，关闭 agent / apps /
+  docs / MIBs / Perl / Python 模块），`--with-snmp={dep:net-snmp}`；
+- `xsl`：新增 `packages/dep/libxslt`（libxslt 1.1.43，支持 libxml2 2.11 与 2.15，
+  1.1.45 要求 libxml2 >= 2.15.1 不能用于 PHP 7.4/8.0），`--with-xsl`；同时新增
+  `dom` 组件（`--enable-dom`，依赖 libxml2），因为 `xsl` 在 7.4～8.3 的 configure
+  要求 DOM 扩展，运行时也需要 `dom` 类。7.4～8.3 的 `ext/xsl/php_xsl.h` 用相对路径
+  `"../dom/xml_common.h"` 引用 DOM 头，standalone 构建时由 xsl recipe 的 `prepare`
+  把已安装的 DOM 头复制到 `../dom`；`dom` 在 8.5/8.6 只支持 static：DOM 的 HTML5
+  代码引用 PHP 源码树内 `ext/lexbor/lexbor` 头文件，phpize 独立构建找不到。
+
+`php-full-ext@8.6` 的默认清单不变，这些组件按需用 `--component` / `add` 追加。
 
 ## 4. 本轮变更
 
