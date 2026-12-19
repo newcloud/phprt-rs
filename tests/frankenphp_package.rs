@@ -84,7 +84,7 @@ fn frankenphp_commands_work_without_legacy_recipes() {
 
     let plan = ok(&root, &["plan", target, &shared_arg]);
     assert!(plan.contains("product:frankenphp@1.14.0"), "{plan}");
-    assert!(plan.contains("tool:go@1.27.4"), "{plan}");
+    assert!(plan.contains("tool:go@1.27.5"), "{plan}");
     assert!(plan.contains("tool:xcaddy@0.4.7"), "{plan}");
     assert!(plan.contains("tool:patchelf@0.19.3"), "{plan}");
     assert!(

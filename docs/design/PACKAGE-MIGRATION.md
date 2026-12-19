@@ -210,7 +210,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
 - `bundles/product/frankenphp/1.14.toml`：关联 `package = "frankenphp"`，默认依赖线 `watcher = "0.14"`、`brotli = "1.2"`，没有默认组件。
 - 闭包内依赖与工具迁入新布局：
   - `packages/dep/watcher/`：`source.toml` 携带 `0.14` 线（0.14.5）和 `release/` tag 的 upstream；`watcher.star` 直接编译 C 接口，支持 shared（`lib/libwatcher-c.so`）与 static（`lib/libwatcher-c.a`）两种变体，并安装 `include/wtr/watcher-c.h`；FrankenPHP 链接补 `-lstdc++` 以使用静态 C++ 包装。
-  - `packages/tools/go/`：`source.toml` 携带 `1.27` 线（1.27.4 官方预编译包）；`go.star` 声明 `prebuilt = True` 与产物 `bin/go`、`pkg/tool/*/compile`、`src/runtime`。
+  - `packages/tools/go/`：`source.toml` 携带 `1.27` 线（1.27.5 官方预编译包）；`go.star` 声明 `prebuilt = True` 与产物 `bin/go`、`pkg/tool/*/compile`、`src/runtime`。
   - `packages/tools/xcaddy/`：无源码工具，`package.toml` 的 `version = "0.4.7"` 提供版本；`xcaddy.star` 从声明 ctx 的 `self.version` 生成 `go install ...@v0.4.7`，依赖工具 `go >= 1.27` 和 `go_env()`。
 - Package schema 与加载补充：
   - `package.toml` 的 `version` 字段只允许 Product / Tool 使用；没有自己 `source.toml` 且同逻辑名 Package 也未提供该系列源码线的 Product 必须声明 `version`；同时有 `version` 与源码线会报错，避免双事实来源。

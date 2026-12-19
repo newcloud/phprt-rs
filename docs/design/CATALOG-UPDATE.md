@@ -257,7 +257,8 @@ v == line
 
 写进 catalog 前要满足：
 
-- 地址里的文件名版本号必须和 `version` 一致；
+- 地址里的文件名版本号必须和 `version` 一致；版本前允许 GitHub tag 的 `v` 和 Go 官方包的
+  `go` 前缀（如 `v2.1-20261117.tar.gz`、`go1.27.5.linux-amd64.tar.gz`），前缀本身也按边界比对；
 - 版本和连接从同一行提取时（`link` 自带 `version` 组、没有 `version` 槽位，如 sqlite
   的 `PRODUCT,3.54.1,2026/sqlite-autoconf-3540100.tar.gz`）不做这项核对：两者同源，
   `3540100` 和 `3.54.1` 的对应关系由脚本在同一行声明；

@@ -318,7 +318,7 @@ phprt install php@8.5 \
 `go` 和 `xcaddy` 都由 phprt 准备，不需要宿主安装：
 
 - `go` 要求 `>= 1.27`。宿主满足就用宿主；否则按 `packages/tools/go/source.toml`
-  下载官方预编译包，解压到 `<build-dir>/tools/go-1.27.4/`，不再复制一份。
+  下载官方预编译包，解压到 `<build-dir>/tools/go-1.27.5/`，不再复制一份。
 - `xcaddy` 要求 `>= 0.4.7`。宿主满足就用宿主；否则用解析到的 Go 执行
   `go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7`，装到
   `<build-dir>/tools/xcaddy-0.4.7/`；无源码工具版本来自
@@ -328,7 +328,7 @@ phprt install php@8.5 \
 
 ```bash
 phprt plan frankenphp@1.14 --php-path=./.phprt/php-8.5.13
-# tools  go 1.27.4 (store) -> .../tools/go-1.27.4
+# tools  go 1.27.5 (store) -> .../tools/go-1.27.5
 #        xcaddy 0.4.7 (store) -> .../tools/xcaddy-0.4.7
 ```
 
@@ -611,7 +611,7 @@ PHP 后要显式 `--reinstall`。
 
 ```bash
 phprt plan frankenphp@1.14 --php-path=./.phprt/php-8.5.13
-# tools  go 1.27.4 (store) -> .../tools/go-1.27.4
+# tools  go 1.27.5 (store) -> .../tools/go-1.27.5
 #        xcaddy 0.4.7 (store) -> .../tools/xcaddy-0.4.7
 ```
 
@@ -622,7 +622,7 @@ phprt plan frankenphp@1.14 --php-path=./.phprt/php-8.5.13
 ```bash
 env PATH=/home/z/.local/bin:/usr/bin:/bin \
   phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13
-# [tool] go 1.27.4 下载中 / 解压 / 完成
+# [tool] go 1.27.5 下载中 / 解压 / 完成
 # [tool] xcaddy 0.4.7 命令（go install ...@v0.4.7）
 ```
 

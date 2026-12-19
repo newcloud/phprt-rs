@@ -27,7 +27,7 @@ IMAGE="${IMAGE:-docker.m.daocloud.io/library/debian:13}"
 BUILD_DIR="${BUILD_DIR:-$PARENT/build}"
 DOWNLOAD_DIR="${DOWNLOAD_DIR:-$PARENT/downloads}"
 PHP_PATH="${PHP_PATH:-$REPO/.phprt/php-8.6.0}"
-GO_TARBALL="${GO_TARBALL:-$DOWNLOAD_DIR/go/go1.27.4.linux-amd64.tar.gz}"
+GO_TARBALL="${GO_TARBALL:-$DOWNLOAD_DIR/go/go1.27.5.linux-amd64.tar.gz}"
 # 容器内 apt 换的源；只换 deb.debian.org 部分，debian-security 一起跟上。
 # 用 http：debian:13 基础镜像里没有 ca-certificates，https 会证书校验失败；
 # 包本身仍由 apt 的 keyring 验签。

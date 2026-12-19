@@ -4,8 +4,9 @@
 /// catalog 里存的是脚本提取的稳定地址，不是跟随重定向后的临时地址。
 ///
 /// 按边界比对，不能退化成子串匹配：`1.3.2` 不能命中 `zlib-1.3.20.tar.gz`，
-/// `1.1.1` 也不能命中 `openssl-1.1.1w.tar.gz`。GitHub tag 归档的 `v` 前缀
-/// 算边界（`v2.1-20261117.tar.gz` 匹配版本 `2.1-20261117`）。
+/// `1.1.1` 也不能命中 `openssl-1.1.1w.tar.gz`。版本可以带约定的前缀：
+/// GitHub tag 归档的 `v`（`v2.1-20261117.tar.gz` 匹配 `2.1-20261117`），
+/// Go 官方包的 `go`（`go1.27.5.linux-amd64.tar.gz` 匹配 `1.27.5`）。
 pub fn filename_matches(url: &str, version: &str) -> bool {
     let name = url
         .split(['?', '#'])
@@ -15,13 +16,18 @@ pub fn filename_matches(url: &str, version: &str) -> bool {
         .next()
         .unwrap_or(url);
     name.match_indices(version).any(|(start, matched)| {
-        let before = name[..start].chars().next_back();
-        let before_v = name[..start].chars().rev().nth(1);
-        // GitHub tag 归档的文件名带 v 前缀（v2.1-20261117.tar.gz）；
-        // v 前面也得是边界，避免把 rev1.2.3 当成 1.2.3。
-        let v_prefix = before == Some('v') && before_v.is_none_or(|c| !c.is_ascii_alphanumeric());
+        let prefix = &name[..start];
+        let before = prefix.chars().next_back();
+        // 前缀前面也得是边界，避免把 rev1.2.3 当成 1.2.3、把 django1.2.3 当成带 go 前缀。
+        let prefixed = ["v", "go"].iter().any(|tag| {
+            prefix.strip_suffix(tag).is_some_and(|rest| {
+                rest.chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric())
+            })
+        });
         let after = name[start + matched.len()..].chars().next();
-        (v_prefix || before.is_none_or(|c| !c.is_ascii_alphanumeric()))
+        (prefixed || before.is_none_or(|c| !c.is_ascii_alphanumeric()))
             && after.is_none_or(|c| !c.is_ascii_alphanumeric())
     })
 }
@@ -55,6 +61,19 @@ mod tests {
             "https://x/openssl-1.1.1w.tar.gz",
             "1.1.1w"
         ));
+    }
+
+    #[test]
+    fn filename_matching_accepts_the_go_toolchain_prefix() {
+        assert!(filename_matches(
+            "https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz",
+            "1.27.5"
+        ));
+        assert!(!filename_matches(
+            "https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz",
+            "1.27.4"
+        ));
+        assert!(!filename_matches("https://x/django1.2.3.tar.gz", "1.2.3"));
     }
 
     #[test]

@@ -1539,7 +1539,7 @@ recipe = "recipe.star"
             .unwrap();
         assert!(go.source_file.is_some());
         assert_eq!(go.version, None);
-        assert_eq!(catalog.get("go", "1.27").unwrap().version, "1.27.4");
+        assert_eq!(catalog.get("go", "1.27").unwrap().version, "1.27.5");
 
         let xcaddy = index
             .packages
@@ -1634,7 +1634,7 @@ artifacts = [
             ("libaio", "0.3", "0.3.113"),
             ("libedit", "3.1", "3.1-20240808"),
             ("libprotobuf", "24", "24.4"),
-            ("libtirpc", "1.3", "1.3.5"),
+            ("libtirpc", "1.3", "1.3.8"),
             ("lz4", "1.10", "1.10.0"),
             ("ncurses", "6.5", "6.5"),
             ("rapidjson", "1.1", "1.1.0-06d58b9e"),
