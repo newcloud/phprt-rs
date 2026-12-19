@@ -1,0 +1,17 @@
+# 从 recipes/catalog.toml 迁移的 xdebug 版本线。
+
+[versions."3.1"]
+artifacts = [
+  { version = "3.1.6", url = "https://pecl.php.net/get/xdebug-3.1.6.tgz", sha256 = "554eca0b4d5b7b93cb2258fab0b0bd84cc8721e74322a2255c14e137cbcad5d2" },
+]
+
+[versions."3.5"]
+artifacts = [
+  { version = "3.5.3", url = "https://pecl.php.net/get/xdebug-3.5.3.tgz", sha256 = "f073de91bea046106abf4d6071c963ea71e58571df6ce58948ceca89d121cb2d" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/xdebug/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/xdebug-{link}.tgz"

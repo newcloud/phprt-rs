@@ -1,0 +1,11 @@
+schema = 1
+
+kind = "component"
+name = "redis"
+id = "redis"
+product = "php"
+
+recipe = "redis.star"
+
+[compat."6.3"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]

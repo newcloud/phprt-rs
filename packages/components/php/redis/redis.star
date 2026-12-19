@@ -1,16 +1,7 @@
-LINES = {
-    # PHP 8.6 删除了 XtOffsetOf，6.3.0 编不过；等上游支持再加回。
-    "6.3": {"product": ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]},
-}
-
-
 def target(ctx):
     self = ctx["self"]
-    builtin = ctx["is_bundled"]
 
     return component(
-        product = "php",
-        name = "redis",
         modules = ["redis"],
         modes = ["shared"],
         tools = [tool("autoconf", min = "2.68")],
@@ -32,9 +23,6 @@ def target(ctx):
             "--enable-redis-session",
             "--enable-redis-json",
         ],
-        version = ctx["product_version"] if builtin else self["version"],
-        url = "" if builtin else self["url"],
-        sha256 = "" if builtin else self["sha256"],
         ini = "20-redis.ini",
         desc = "Redis 客户端扩展，支持 session 和 JSON 序列化",
     )

@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 imagick 版本线。
+
+[versions."3.8"]
+artifacts = [
+  { version = "3.8.1", url = "https://pecl.php.net/get/imagick-3.8.1.tgz", sha256 = "3a3587c0a524c17d0dad9673a160b90cd776e836838474e173b549ed864352ee" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/imagick/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/imagick-{link}.tgz"

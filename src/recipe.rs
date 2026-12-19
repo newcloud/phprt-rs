@@ -2647,6 +2647,15 @@ pub fn parse_scheme(reg: &Registry, list: &str) -> Result<Selection> {
     Selection::parse(reg, &[list.to_owned()])
 }
 
+/// Package 路径第一遍解析：依赖目标可能要等 Feature needs 展开后才进入
+/// Registry，因此 `dep:` 只检查组件契约和表达式语法，完整校验放到第二遍。
+pub fn parse_scheme_lenient(reg: &Registry, list: &str) -> Result<Selection> {
+    if list.trim().is_empty() {
+        return Ok(Selection::default());
+    }
+    Selection::parse_lenient(reg, &[list.to_owned()])
+}
+
 impl Selection {
     /// 解析一组组件 spec；一个参数值里可以写多个组件（`;` 分隔），
     /// 和重复传参等价。
@@ -2654,13 +2663,25 @@ impl Selection {
         let mut sel = Selection::default();
         for text in specs {
             for chunk in component_spec_chunks(text)? {
-                sel.add_component(reg, &chunk)?;
+                sel.add_component(reg, &chunk, false)?;
             }
         }
         Ok(sel)
     }
 
-    fn add_component(&mut self, reg: &Registry, text: &str) -> Result<()> {
+    /// 供 Package 路径第一遍使用：`dep:` 引用的依赖可能尚未绑定，先跳过
+    /// 依赖目标上的 feature / requires 校验。
+    pub fn parse_lenient(reg: &Registry, specs: &[String]) -> Result<Self> {
+        let mut sel = Selection::default();
+        for text in specs {
+            for chunk in component_spec_chunks(text)? {
+                sel.add_component(reg, &chunk, true)?;
+            }
+        }
+        Ok(sel)
+    }
+
+    fn add_component(&mut self, reg: &Registry, text: &str, lenient: bool) -> Result<()> {
         let parsed = spec::parse_spec(text)?;
         let name = parsed.name.clone();
         if self.per_component.contains_key(&name) {
@@ -2701,7 +2722,11 @@ impl Selection {
                     else {
                         bail!("component:{name} 的 dep: 写法不完整：{}", attr.render());
                     };
-                    let (dep, features) = parse_dep(reg, component, dep_name, features)?;
+                    let (dep, features) = if lenient {
+                        parse_dep_spec(component, dep_name, features)?
+                    } else {
+                        parse_dep(reg, component, dep_name, features)?
+                    };
                     if component_spec.deps.insert(dep.clone(), features).is_some() {
                         bail!("组件 {name} 里重复指定了 dep:{dep}");
                     }
@@ -2880,8 +2905,7 @@ impl Selection {
 
 /// `dep:NAME` 或 `dep:NAME[f1,-f2]`；名字是依赖名，方括号里的 feature 转给该依赖，
 /// 前缀 `-` 表示把这个 feature 关掉（包括 bundle 默认值）。
-fn parse_dep(
-    reg: &Registry,
+fn parse_dep_spec(
     component: &Target,
     name: &str,
     list: &[String],
@@ -2902,9 +2926,25 @@ fn parse_dep(
             component.name
         );
     }
+    let expr = crate::spec::FeatureExpr::parse(list).map_err(|err| {
+        anyhow!(
+            "component:{} 的 dep:{name} 的 feature 表达式不合法：{err}",
+            component.name
+        )
+    })?;
+    Ok((name.to_owned(), expr.to_tokens()))
+}
+
+fn parse_dep(
+    reg: &Registry,
+    component: &Target,
+    name: &str,
+    list: &[String],
+) -> Result<(String, Vec<String>)> {
+    let (name, tokens) = parse_dep_spec(component, name, list)?;
     let dep = reg
         .get(&format!("dep:{name}"))
-        .ok_or_else(|| match reg.dep_line_hint(name) {
+        .ok_or_else(|| match reg.dep_line_hint(&name) {
             Some(hint) => anyhow!(
                 "component:{} 的 dep:{name} 没有绑定版本线；{hint}",
                 component.name
@@ -2914,8 +2954,7 @@ fn parse_dep(
                 component.name
             ),
         })?;
-
-    let expr = crate::spec::FeatureExpr::parse(list).map_err(|err| {
+    let expr = crate::spec::FeatureExpr::parse(&tokens).map_err(|err| {
         anyhow!(
             "component:{} 的 dep:{name} 的 feature 表达式不合法：{err}",
             component.name
@@ -2934,7 +2973,7 @@ fn parse_dep(
             bail!("dep:{} 契约没有 feature {f}", dep.name);
         }
     }
-    Ok((name.to_owned(), expr.to_tokens()))
+    Ok((name, tokens))
 }
 
 /// Feature 在当前环境的可用性。
@@ -4654,6 +4693,7 @@ pub fn load_package_targets(
     features: &[String],
     explicit_features: &[String],
     base_ctx: &serde_json::Value,
+    component_lines: &BTreeMap<String, String>,
     platform: &PlatformContext,
 ) -> Result<Registry> {
     let defs = read_defs(package_root)?;
@@ -4864,18 +4904,22 @@ pub fn load_package_targets(
                 artifact.clone(),
             )
         } else {
-            let Some(line) = package
-                .compat
-                .iter()
-                .filter(|(_, compat)| compat.series.iter().any(|item| item == series))
-                .map(|(line, _)| line)
-                .rfind(|line| {
-                    catalog
-                        .lines(&package.name)
-                        .is_some_and(|lines| lines.contains_key(*line))
-                })
+            let catalog_lines = catalog.lines(&package.name);
+            let usable = |line: &str| {
+                package
+                    .compat
+                    .get(line)
+                    .is_some_and(|compat| compat.series.iter().any(|item| item == series))
+                    && catalog_lines.is_some_and(|lines| lines.contains_key(line))
+            };
+            // 未选中的外部组件优先显示 Product Bundle 的默认线；没有默认线时
+            // 再按兼容矩阵取一条可用线，保持 list 的 available 展示。
+            let line = component_lines
+                .get(&package.name)
+                .filter(|line| usable(line))
                 .cloned()
-            else {
+                .or_else(|| package.compat.keys().rfind(|line| usable(line)).cloned());
+            let Some(line) = line else {
                 continue;
             };
             let Some(artifact) = catalog.get(&package.name, &line).cloned() else {
@@ -5599,30 +5643,20 @@ fn validate_feature_checks(checks: &BTreeMap<String, FeatureCheck>, path: &Path)
 }
 
 fn default_mode_of(product: &Target, component: &Target, path: &Path) -> Result<String> {
-    let mode = product
-        .profile
-        .defaults
-        .get(&component.source)
-        .cloned()
-        .or_else(|| component.modes.first().cloned())
-        .ok_or_else(|| {
-            anyhow!(
-                "{}: component:{} 没有 modes，产品 {} 的 profile.defaults 也没有 {} 的默认方式",
-                path.display(),
-                component.name,
-                product.name,
-                component.source
-            )
-        })?;
-    if !component.modes.iter().any(|m| m == &mode) {
-        bail!(
-            "{}: component:{} 的默认挂载方式 {mode} 不在 modes 里（{}）",
+    if let Some(mode) = product.profile.defaults.get(&component.source)
+        && component.modes.iter().any(|m| m == mode)
+    {
+        return Ok(mode.clone());
+    }
+    component.modes.first().cloned().ok_or_else(|| {
+        anyhow!(
+            "{}: component:{} 没有 modes，产品 {} 的 profile.defaults 也没有 {} 的默认方式",
             path.display(),
             component.name,
-            component.modes.join(", ")
-        );
-    }
-    Ok(mode)
+            product.name,
+            component.source
+        )
+    })
 }
 
 fn read_defs(dir: &Path) -> Result<String> {
@@ -8533,6 +8567,7 @@ TARGET = dep(
             &["xcrypt".to_owned()],
             &[],
             &ctx,
+            &BTreeMap::new(),
             &platform,
         )
         .unwrap();
@@ -9103,5 +9138,108 @@ mod build_type_tests {
         }
         #[cfg(target_arch = "x86_64")]
         assert!(bundle.global_dep_features["libjpeg-turbo"].contains_key("simd"));
+    }
+
+    #[test]
+    fn php_85_external_components_and_dependencies_declare_valid_definitions() {
+        let resources = crate::package::Resources::discover(&dir())
+            .unwrap()
+            .unwrap();
+        let (packages, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        let declarations = DeclarationCache::default();
+        let platform = crate::platform::PlatformContext::default();
+        let metas = load_package_metas(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            &platform,
+        )
+        .unwrap();
+
+        for name in [
+            "libyaml",
+            "libmemcached",
+            "imagemagick",
+            "rabbitmq-c",
+            "librdkafka",
+        ] {
+            let package = packages
+                .packages
+                .iter()
+                .find(|package| package.kind == Kind::Dep && package.name == name)
+                .unwrap_or_else(|| panic!("缺少 dep package {name}"));
+            let lines = catalog.lines(name).unwrap();
+            let (line, artifacts) = lines.iter().next().unwrap();
+            let artifact = artifacts.last().unwrap();
+            let target = load_package_dep_target(
+                &resources.packages_root,
+                &packages,
+                &catalog,
+                &declarations,
+                package,
+                name,
+                line,
+                line,
+                artifact,
+                &metas,
+                &platform,
+            )
+            .unwrap();
+            assert_eq!(target.name, name);
+            assert!(target.definition.is_some(), "{name} 缺少 BuildDefinition");
+        }
+
+        let defs = read_defs(&resources.packages_root).unwrap();
+        let host = crate::host_commands::Env::load(&resources.packages_root, &platform.os).unwrap();
+        let host_ctx = host.recipe_ctx();
+        for name in [
+            "amqp",
+            "apcu",
+            "igbinary",
+            "imagick",
+            "memcached",
+            "msgpack",
+            "protobuf",
+            "rdkafka",
+            "redis",
+            "swoole",
+            "xdebug",
+            "yaml",
+        ] {
+            let package = packages
+                .packages
+                .iter()
+                .find(|package| package.kind == Kind::Component && package.name == name)
+                .unwrap_or_else(|| panic!("缺少 component package {name}"));
+            for (line, compat) in &package.compat {
+                let series = compat.series.first().unwrap();
+                let artifact = catalog
+                    .lines(name)
+                    .and_then(|lines| lines.get(line))
+                    .and_then(|artifacts| artifacts.last())
+                    .unwrap_or_else(|| panic!("{name} {line} 缺少源码记录"));
+                let record =
+                    source_record_json(line, &artifact.version, &artifact.url, &artifact.sha256);
+                let definition = package_declaration(
+                    &declarations,
+                    &defs,
+                    RecipeRole::ExternalComponent,
+                    package,
+                    &package.recipe,
+                    name,
+                    Some("php"),
+                    Some(series),
+                    Some("8.5.13"),
+                    Some(&record),
+                    &host_ctx,
+                    &platform,
+                )
+                .unwrap_or_else(|error| panic!("{name} {line} 声明失败：{error}"));
+                assert_eq!(definition.modes, ["shared"], "{name} {line}");
+                assert!(!definition.ini.is_empty(), "{name} {line} 缺少 ini");
+            }
+        }
     }
 }

@@ -1086,7 +1086,202 @@ recipe = "recipe.star"
         assert_eq!(catalog.get("php", "8.6").unwrap().version, "8.6.0");
         assert_eq!(catalog.get("ssh2", "1.6").unwrap().version, "1.6.1");
         let php_source = &sources.sources["php"];
-        assert_eq!(php_source.versions.len(), 1);
+        assert_eq!(php_source.versions.len(), 5);
         assert!(php_source.upstream.is_some());
+    }
+
+    #[test]
+    fn php_85_external_components_and_deps_match_index_contract() {
+        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let (index, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+
+        for name in [
+            "libyaml",
+            "libmemcached",
+            "imagemagick",
+            "rabbitmq-c",
+            "librdkafka",
+        ] {
+            let package = index
+                .packages
+                .iter()
+                .find(|package| package.kind == Kind::Dep && package.name == name)
+                .unwrap_or_else(|| panic!("缺少 dep package {name}"));
+            assert!(package.source_file.is_some(), "{name} 缺少 source.toml");
+            assert!(catalog.lines(name).is_some(), "{name} 缺少 catalog 版本线");
+            assert!(
+                sources.sources[name].upstream.is_some(),
+                "{name} 缺少 upstream"
+            );
+        }
+        assert_eq!(catalog.get("libyaml", "0.2").unwrap().version, "0.2.5");
+        assert_eq!(
+            catalog.get("imagemagick", "7.1").unwrap().version,
+            "7.1.2-36"
+        );
+        assert_eq!(catalog.get("rabbitmq-c", "0.18").unwrap().version, "0.18.1");
+        assert_eq!(catalog.get("librdkafka", "2.16").unwrap().version, "2.16.0");
+
+        for name in [
+            "amqp",
+            "apcu",
+            "igbinary",
+            "imagick",
+            "memcached",
+            "msgpack",
+            "protobuf",
+            "rdkafka",
+            "redis",
+            "swoole",
+            "xdebug",
+            "yaml",
+        ] {
+            let package = index
+                .packages
+                .iter()
+                .find(|package| package.kind == Kind::Component && package.name == name)
+                .unwrap_or_else(|| panic!("缺少 component package {name}"));
+            assert_eq!(package.product.as_deref(), Some("php"), "{name}");
+            assert!(package.source_file.is_some(), "{name} 缺少 source.toml");
+            assert!(
+                package
+                    .compat
+                    .values()
+                    .all(|compat| !compat.series.iter().any(|series| series == "8.6")),
+                "{name} 不应兼容 8.6"
+            );
+        }
+
+        let swoole = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Component && package.name == "swoole")
+            .unwrap();
+        assert_eq!(swoole.compat["6.2"].series, ["8.4", "8.5"]);
+        assert_eq!(
+            swoole.compat["6.2"].platform.as_deref(),
+            Some("cfg(not(windows))")
+        );
+        assert_eq!(
+            swoole.compat["6.2"].deps["openssl"],
+            ["1.1.1", "3.0", "3.5", "4.0"]
+        );
+        assert_eq!(swoole.compat["6.3"].series, ["8.2", "8.3", "8.4", "8.5"]);
+        assert_eq!(swoole.compat["6.3"].platform, None);
+
+        let protobuf = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Component && package.name == "protobuf")
+            .unwrap();
+        assert_eq!(protobuf.compat["5.36"].series, ["8.2", "8.3", "8.4", "8.5"]);
+
+        let xdebug = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Component && package.name == "xdebug")
+            .unwrap();
+        assert_eq!(xdebug.compat["3.1"].series, ["7.4", "8.0", "8.1"]);
+        assert_eq!(
+            xdebug.compat["3.5"].series,
+            ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]
+        );
+    }
+
+    #[test]
+    fn php_85_product_package_matches_index_contract() {
+        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let (index, sources) = resources.load().unwrap();
+        let php = index.product_by_id("php-8.5").unwrap();
+        assert_eq!(php.name, "php");
+        assert_eq!(php.series, ["8.5"]);
+        assert_eq!(php.components.len(), 70);
+        assert_eq!(
+            php.components
+                .values()
+                .filter(|entry| entry.recipe.is_some())
+                .count(),
+            22
+        );
+        assert!(php.components["openssl"].recipe.is_some());
+        assert!(php.components["bcmath"].recipe.is_none());
+        assert_eq!(
+            php.components["openssl"].deps["8.5"]["openssl"],
+            ["1.1.1", "3.0", "3.5", "4.0"]
+        );
+        assert_eq!(php.components["intl"].deps["8.5"]["icu"], ["77.1"]);
+        assert_eq!(php.components["gd"].deps["8.5"]["libtiff"], ["4.7"]);
+
+        let catalog = sources.to_catalog();
+        assert_eq!(catalog.get("php", "8.5").unwrap().version, "8.5.13");
+        assert_eq!(sources.sources["php"].versions["8.5"].len(), 3);
+        assert_eq!(sources.sources["php"].versions["8.6"].len(), 1);
+    }
+
+    #[test]
+    fn php_84_83_82_product_packages_match_index_contract() {
+        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let (index, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        for (series, components, version, patches, openssl) in [
+            (
+                "8.4",
+                68usize,
+                "8.4.28",
+                5usize,
+                vec!["1.1.1", "3.0", "3.5"],
+            ),
+            ("8.3", 72, "8.3.37", 2, vec!["1.1.1", "3.0", "3.5"]),
+            ("8.2", 72, "8.2.36", 2, vec!["1.1.1", "3.0", "3.5"]),
+        ] {
+            let php = index.product_by_id(&format!("php-{series}")).unwrap();
+            assert_eq!(php.name, "php", "{series}");
+            assert_eq!(php.series, [series], "{series}");
+            assert_eq!(php.components.len(), components, "{series}");
+            assert_eq!(
+                php.components
+                    .values()
+                    .filter(|entry| entry.recipe.is_some())
+                    .count(),
+                22,
+                "{series}"
+            );
+            assert!(php.components["openssl"].recipe.is_some(), "{series}");
+            assert!(php.components["bcmath"].recipe.is_none(), "{series}");
+            assert!(php.components["opcache"].recipe.is_some(), "{series}");
+            let openssl_key = format!("openssl.deps.{series}");
+            let openssl_entry = php.components["openssl"].deps[series].clone();
+            assert_eq!(openssl_entry["openssl"], openssl, "{series}");
+            let _ = openssl_key;
+            assert_eq!(
+                php.components["intl"].deps[series]["icu"],
+                ["77.1"],
+                "{series}"
+            );
+            assert_eq!(
+                php.components["gd"].deps[series]["libtiff"],
+                ["4.7"],
+                "{series}"
+            );
+            assert_eq!(
+                catalog.get("php", series).unwrap().version,
+                version,
+                "{series}"
+            );
+            assert_eq!(
+                sources.sources["php"].versions[series].len(),
+                patches,
+                "{series}"
+            );
+            match series {
+                "8.4" => assert!(!php.components.contains_key("imap"), "{series}"),
+                _ => assert!(php.components.contains_key("imap"), "{series}"),
+            }
+            if series == "8.2" {
+                assert!(php.components.contains_key("random"), "{series}");
+            }
+        }
+        assert!(sources.sources["php"].upstream.is_some());
     }
 }

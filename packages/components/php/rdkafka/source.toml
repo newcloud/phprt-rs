@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 rdkafka 版本线。
+
+[versions."6.0"]
+artifacts = [
+  { version = "6.0.5", url = "https://pecl.php.net/get/rdkafka-6.0.5.tgz", sha256 = "0af6b665c963c8c7d1109cec738034378d9c8863cbf612c0bd3235e519a708f1" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/rdkafka/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/rdkafka-{link}.tgz"

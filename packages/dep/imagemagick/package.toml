@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "imagemagick"
+id = "imagemagick"
+
+recipe = "imagemagick.star"

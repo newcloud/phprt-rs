@@ -1,0 +1,20 @@
+schema = 1
+
+kind = "component"
+name = "xdebug"
+id = "xdebug"
+product = "php"
+
+recipe = "xdebug.star"
+
+[compat."3.1"]
+series = ["7.4", "8.0", "8.1"]
+
+[compat."3.1".deps]
+zlib = ["1.3"]
+
+[compat."3.5"]
+series = ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]
+
+[compat."3.5".deps]
+zlib = ["1.3"]

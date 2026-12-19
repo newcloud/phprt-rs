@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 redis 版本线。
+
+[versions."6.3"]
+artifacts = [
+  { version = "6.3.0", url = "https://pecl.php.net/get/redis-6.3.0.tgz", sha256 = "0d5141f634bd1db6c1ddcda053d25ecf2c4fc1c395430d534fd3f8d51dd7f0b5" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/redis/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/redis-{link}.tgz"

@@ -1,0 +1,13 @@
+# 从 recipes/catalog.toml 迁移的 imagemagick 版本线。
+
+[versions."7.1"]
+artifacts = [
+  { version = "7.1.2-35", url = "https://github.com/ImageMagick/ImageMagick/archive/refs/tags/7.1.2-35.tar.gz", sha256 = "40b6fefa88fe16ca5a4b3d3db5133eaebfb0157f21f98530bde8aec5dd5b0776" },
+  { version = "7.1.2-36", url = "https://github.com/ImageMagick/ImageMagick/archive/refs/tags/7.1.2-36.tar.gz", sha256 = "5ba807e38a6bcb7c3c96a166485e270c5017aaa6b166f0440dc4b2badf6e6167" },
+]
+
+[upstream]
+url = "https://github.com/ImageMagick/ImageMagick.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9][0-9.]*-[0-9]+)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)+-[0-9]+)$"
+join = "https://github.com/ImageMagick/ImageMagick/archive/refs/tags/{link}.tar.gz"

@@ -1,0 +1,14 @@
+schema = 1
+
+kind = "component"
+name = "imagick"
+id = "imagick"
+product = "php"
+
+recipe = "imagick.star"
+
+[compat."3.8"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]
+
+[compat."3.8".deps]
+imagemagick = ["7.1"]

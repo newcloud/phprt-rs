@@ -1,0 +1,11 @@
+schema = 1
+
+kind = "component"
+name = "protobuf"
+id = "protobuf"
+product = "php"
+
+recipe = "protobuf.star"
+
+[compat."5.36"]
+series = ["8.2", "8.3", "8.4", "8.5"]

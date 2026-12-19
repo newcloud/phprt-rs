@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "libmemcached"
+id = "libmemcached"
+
+recipe = "libmemcached.star"

@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 igbinary 版本线。
+
+[versions."3.2"]
+artifacts = [
+  { version = "3.2.16", url = "https://pecl.php.net/get/igbinary-3.2.16.tgz", sha256 = "8bf25d465abc7973d9e2c9a3039a5f8eea635b23bc1477017ff3999ff95836da" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/igbinary/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/igbinary-{link}.tgz"

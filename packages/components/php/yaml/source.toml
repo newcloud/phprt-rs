@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 yaml 版本线。
+
+[versions."2.3"]
+artifacts = [
+  { version = "2.3.0", url = "https://pecl.php.net/get/yaml-2.3.0.tgz", sha256 = "bc8404807a3a4dc896b310af21a7f8063aa238424ff77f27eb6ffa88b5874b8a" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/yaml/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/yaml-{link}.tgz"

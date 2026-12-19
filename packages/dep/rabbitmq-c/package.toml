@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "dep"
+name = "rabbitmq-c"
+id = "rabbitmq-c"
+
+recipe = "rabbitmq-c.star"

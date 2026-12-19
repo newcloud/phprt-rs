@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 protobuf 版本线。
+
+[versions."5.36"]
+artifacts = [
+  { version = "5.36.2", url = "https://pecl.php.net/get/protobuf-5.36.2.tgz", sha256 = "f0a17c67de29df0fb0e5215a381df9b155125e1ace6252dd617bf16b4194dd5b" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/protobuf/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/protobuf-{link}.tgz"

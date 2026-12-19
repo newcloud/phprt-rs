@@ -1075,6 +1075,7 @@ fn load_targets_for(
     features: &[String],
     explicit_features: &[String],
     ctx: &serde_json::Value,
+    component_lines: &BTreeMap<String, String>,
     platform: &PlatformContext,
 ) -> Result<Registry> {
     if let Some(repo) = repo {
@@ -1092,6 +1093,7 @@ fn load_targets_for(
             features,
             explicit_features,
             ctx,
+            component_lines,
             platform,
         )
     } else {
@@ -1733,6 +1735,7 @@ fn run_body(
             &product_features,
             &explicit_product_features,
             &ctx,
+            &bundle.component_lines,
             &platform,
         )?;
     } else {
@@ -1766,6 +1769,7 @@ fn run_body(
             &product_features,
             &explicit_product_features,
             &ctx,
+            &bundle.component_lines,
             &platform,
         )?;
     }
@@ -1858,9 +1862,18 @@ fn run_body(
     domain::apply_configure(&mut reg, &selected_configure)?;
     project.configure = selected_configure.clone();
 
-    let mut cli_sel = match &scheme_list {
-        Some(list) => recipe::parse_scheme(&reg, list)?,
-        None => Selection::parse(&reg, &components.component)?,
+    let mut cli_sel = if package_repo.is_some() {
+        // Package 路径第一遍的 dep: 可能引用尚未通过 Feature needs 展开的依赖；
+        // 等最终 Registry 组装后会在下面再做一次严格解析。
+        match &scheme_list {
+            Some(list) => recipe::parse_scheme_lenient(&reg, list)?,
+            None => Selection::parse_lenient(&reg, &components.component)?,
+        }
+    } else {
+        match &scheme_list {
+            Some(list) => recipe::parse_scheme(&reg, list)?,
+            None => Selection::parse(&reg, &components.component)?,
+        }
     };
     cli_sel.apply_dep_specs(&reg, &dep_specs)?;
     if static_intent {
@@ -1924,6 +1937,7 @@ fn run_body(
             &product_selected,
             &explicit_product_features,
             &ctx,
+            &bundle.component_lines,
             &platform,
         )?;
         dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
@@ -2035,6 +2049,7 @@ fn run_body(
                 &product_features,
                 &explicit_product_features,
                 &ctx,
+                &bundle.component_lines,
                 &platform,
             )?;
             preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;

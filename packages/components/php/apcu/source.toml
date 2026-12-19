@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 apcu 版本线。
+
+[versions."5.1"]
+artifacts = [
+  { version = "5.1.28", url = "https://pecl.php.net/get/apcu-5.1.28.tgz", sha256 = "ca9c1820810a168786f8048a4c3f8c9e3fd941407ad1553259fb2e30b5f057bf" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/apcu/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/apcu-{link}.tgz"

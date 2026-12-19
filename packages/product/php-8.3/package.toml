@@ -1,0 +1,221 @@
+schema = 1
+
+kind = "product"
+name = "php"
+id = "php-8.3"
+series = ["8.3"]
+extendable = true
+
+recipe = "php.star"
+
+[components.bcmath]
+
+[components.bz2]
+
+[components.calendar]
+
+[components.com_dotnet]
+
+[components.ctype]
+
+[components.curl]
+recipe = "ext/curl.star"
+
+[components.curl.deps."8.3"]
+libcurl = ["8.23"]
+
+[components.date]
+
+[components.dba]
+
+[components.dl_test]
+
+[components.dom]
+
+[components.enchant]
+
+[components.exif]
+
+[components.ffi]
+recipe = "ext/ffi.star"
+
+[components.ffi.deps."8.3"]
+libffi = ["3.8"]
+
+[components.fileinfo]
+
+[components.filter]
+
+[components.ftp]
+
+[components.gd]
+recipe = "ext/gd.star"
+
+[components.gd.deps."8.3"]
+zlib = ["1.3"]
+libpng = ["1.6"]
+jpeg = ["3.1"]
+webp = ["1.6"]
+aom = ["3.12"]
+avif = ["1.3"]
+freetype = ["2.13"]
+libtiff = ["4.7"]
+libheif = ["1.23"]
+libimagequant = ["2.18"]
+libultrahdr = ["2.0"]
+
+[components.gettext]
+recipe = "ext/gettext.star"
+
+[components.gmp]
+
+[components.hash]
+
+[components.iconv]
+
+[components.imap]
+
+[components.intl]
+recipe = "ext/intl.star"
+
+[components.intl.deps."8.3"]
+icu = ["77.1"]
+
+[components.json]
+
+[components.ldap]
+
+[components.libxml]
+recipe = "ext/libxml.star"
+
+[components.libxml.deps."8.3"]
+libxml2 = ["2.15"]
+
+[components.mbstring]
+recipe = "ext/mbstring.star"
+
+[components.mbstring.deps."8.3"]
+oniguruma = ["6.9"]
+
+[components.mysqli]
+recipe = "ext/mysqli.star"
+
+[components.mysqlnd]
+
+[components.oci8]
+
+[components.odbc]
+
+[components.opcache]
+recipe = "ext/opcache.star"
+
+[components.openssl]
+recipe = "ext/openssl.star"
+
+[components.openssl.deps."8.3"]
+openssl = ["1.1.1", "3.0", "3.5"]
+
+[components.pcntl]
+recipe = "ext/pcntl.star"
+
+[components.pcre]
+
+[components.pdo]
+
+[components.pdo_dblib]
+
+[components.pdo_firebird]
+
+[components.pdo_mysql]
+recipe = "ext/pdo_mysql.star"
+
+[components.pdo_oci]
+
+[components.pdo_odbc]
+
+[components.pdo_pgsql]
+
+[components.pdo_sqlite]
+recipe = "ext/pdo_sqlite.star"
+
+[components.pdo_sqlite.deps."8.3"]
+sqlite = ["3.54"]
+
+[components.pgsql]
+
+[components.phar]
+
+[components.posix]
+
+[components.pspell]
+
+[components.random]
+
+[components.readline]
+
+[components.reflection]
+
+[components.session]
+
+[components.shmop]
+recipe = "ext/shmop.star"
+
+[components.simplexml]
+
+[components.snmp]
+
+[components.soap]
+
+[components.sockets]
+recipe = "ext/sockets.star"
+
+[components.sodium]
+recipe = "ext/sodium.star"
+
+[components.sodium.deps."8.3"]
+libsodium = ["1.0"]
+
+[components.spl]
+
+[components.sqlite3]
+recipe = "ext/sqlite3.star"
+
+[components.sqlite3.deps."8.3"]
+sqlite = ["3.54"]
+
+[components.standard]
+
+[components.sysvmsg]
+recipe = "ext/sysvmsg.star"
+
+[components.sysvsem]
+recipe = "ext/sysvsem.star"
+
+[components.sysvshm]
+recipe = "ext/sysvshm.star"
+
+[components.tidy]
+
+[components.tokenizer]
+
+[components.xml]
+
+[components.xmlreader]
+
+[components.xmlwriter]
+
+[components.xsl]
+
+[components.zend_test]
+
+[components.zip]
+recipe = "ext/zip.star"
+
+[components.zip.deps."8.3"]
+libzip = ["1.12"]
+
+[components.zlib]
+recipe = "ext/zlib.star"
+
+[components.zlib.deps."8.3"]
+zlib = ["1.3"]

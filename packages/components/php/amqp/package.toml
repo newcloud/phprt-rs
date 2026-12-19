@@ -1,0 +1,14 @@
+schema = 1
+
+kind = "component"
+name = "amqp"
+id = "amqp"
+product = "php"
+
+recipe = "amqp.star"
+
+[compat."2.2"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]
+
+[compat."2.2".deps]
+rabbitmq-c = ["0.18"]

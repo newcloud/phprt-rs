@@ -1,0 +1,12 @@
+# 从 recipes/catalog.toml 迁移的 amqp 版本线。
+
+[versions."2.2"]
+artifacts = [
+  { version = "2.2.0", url = "https://pecl.php.net/get/amqp-2.2.0.tgz", sha256 = "5ae624bd785e299523f6132c204bd562cc73066dd33a10a12aa96389f55a4de7" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/amqp/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/amqp-{link}.tgz"

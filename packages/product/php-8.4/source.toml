@@ -1,0 +1,16 @@
+# 从 recipes/catalog.toml 迁移的 php 版本线。
+
+[versions."8.4"]
+artifacts = [
+    { version = "8.4.14", url = "https://www.php.net/distributions/php-8.4.14.tar.gz", sha256 = "40341f3e03a36d48facdb6cc2ec600ff887a1af9a5e5fee0b40f40b61488afae" },
+    { version = "8.4.13", url = "https://www.php.net/distributions/php-8.4.13.tar.gz", sha256 = "ba323619b322125dbd7bf09eefbd572863797359c7d127f986c58a71c872d531" },
+    { version = "8.4.12", url = "https://www.php.net/distributions/php-8.4.12.tar.gz", sha256 = "4963b0d3a6ca8a391317d1b80309c2cfdebf4318b131ff8e7d19e3ab79da9104" },
+    { version = "8.4.11", url = "https://www.php.net/distributions/php-8.4.11.tar.gz", sha256 = "422548cd8cf14ab0264ba510d3586476b0e77a3272356ba486bc82e706dc6cc8" },
+    { version = "8.4.28", url = "https://www.php.net/distributions/php-8.4.28.tar.gz", sha256 = "deffc88c60fcfb99f683a9f6689e9c91cf41b7cba50bd5f01a232a98c27f2cd4" },
+]
+
+[upstream]
+url = "https://www.php.net/releases/index.php?json&version={line}"
+link = "\"filename\":\"(?P<link>php-[0-9.]+\\.tar\\.gz)\""
+version = "php-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz"
+join = "https://www.php.net/distributions/{link}"
