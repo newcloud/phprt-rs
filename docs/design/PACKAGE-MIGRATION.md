@@ -1,7 +1,7 @@
 # Package 布局、加载流程与迁移记录
 
-本文记录 Package 布局的实际结构、加载路径和迁移记录。现行设计关系见
-`plan/phprt Package 分包设计方案 4(没确认).md`。旧 `recipes/` 已在本机改名为
+本文记录 Package 布局的实际结构、加载路径和迁移记录。设计来源见
+[历史方案](<../history/completed/phprt Package 分包设计方案 4.md>)。旧 `recipes/` 已在本机改名为
 `old_recipes/`，不进入 Git，也不参与加载；仓库源码/版本事实来源只有 `packages/` 和
 `bundles/`。
 

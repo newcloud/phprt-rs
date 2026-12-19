@@ -1,6 +1,8 @@
 # phprt Package 分包设计方案 4
 
-**状态：方案，未实现（设计讨论中，部分章节已确认）**
+状态：已完成（2026-12-19，commit 450df48）。仅作历史；现行行为见
+[design/PACKAGE-MIGRATION.md](../../design/PACKAGE-MIGRATION.md) 与
+[design/RECIPES.md](../../design/RECIPES.md)。
 
 本文在方案 3 的基础上继续演化，重点明确 Package 的版本组织边界、产品与扩展的关系，以及不同类型 Package 的身份和资源归属。
 
