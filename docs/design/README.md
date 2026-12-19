@@ -2,15 +2,15 @@
 
 本页是 `docs/design/` 的入口，不是全局文档索引。全局入口是
 [`docs/README.md`](../README.md)；使用手册从 [`manual/README.md`](../manual/README.md)
-开始；让 agent 改 recipes 的操作约束从 [`agents/README.md`](../agents/README.md) 开始。
+开始；让 agent 改 Package recipes 的操作约束从 [`agents/README.md`](../agents/README.md) 开始。
 
 `design/` 说明项目的设计模型和实现约束，同时服务两类读者：
 
 - 仓库里开发 phprt 的 agent：用这些文档约束实现方向，避免代码偏离设计；
 - 用户项目里的 agent：用同一份文档判断 recipes 定制是否越界。
 
-发行包包含 `docs/design/`，供用户 agent 修改 `recipes/` 时对照；`plan/`、`history/`
-不随发行包分发。用户 agent 改 recipes 前先读
+发行包包含 `docs/design/`，供用户 agent 修改 `packages/`、`bundles/` 时对照；`plan/`、`history/`
+不随发行包分发。用户 agent 改 Package recipes 前先读
 [`design/RECIPES.md`](RECIPES.md) 和对应的字段文档，再动手改。
 
 建议阅读顺序：recipes → catalog → bundle → domain → solver → architecture。
@@ -18,8 +18,9 @@
 <a id="recipes"></a>
 ## recipes
 
-recipes 是声明式模型：版本线、允许的依赖、构建参数、默认值分别放在不同层。硬约束是
-补丁只在 catalog、默认只在 bundle、组件只声明允许或不允许的线，不写具体补丁号。
+Package recipes 是声明式模型：Package 身份和约束在 `package.toml`，版本线、下载地址和
+sha256 在 `source.toml`，允许的依赖、构建参数在 Recipe，默认值在 `bundles/`。硬约束是
+补丁号只在 `source.toml`、默认只在 Bundle、组件只声明允许或不允许的线，不写具体补丁号。
 
 - 四层数据关系、硬约束、扩展点：[RECIPES.md](RECIPES.md)
 - recipe 字段、`ctx`、`LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES`、profile、
@@ -27,27 +28,30 @@ recipes 是声明式模型：版本线、允许的依赖、构建参数、默认
 - 新增或更新产品、组件、版本线、补丁，以及下载地址判定：[ADD-RECIPE.md](ADD-RECIPE.md)
 - 上游开关盘点、feature 取舍、默认值判据、`audit`：[FEATURES.md](FEATURES.md)
 - PHP 8.6 的扩展支持矩阵与设计理由：[PHP-8.6-EXTENSIONS.md](PHP-8.6-EXTENSIONS.md)
-- Package 分包迁移边界与旧路径关系：[PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)
+- Package 布局、兼容层与迁移记录：[PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)
 
 <a id="catalog"></a>
 ## catalog
 
-catalog 只有一份文件 `recipes/catalog.toml`，保存“组件 + 线 → 这条线的补丁数组”。
-默认取数组里版本最大的补丁，和顺序无关；旧补丁保留，不删除。
+源码数据分散在各 Package 的 `source.toml`，保存“源码段 + 线 → 这条线的补丁数组”和
+`[upstream]` 查询规则。`SourceIndex` 把同名源码段按版本线合并成只读的 `Catalog` 供求解器
+使用；默认取数组里版本最大的补丁，和顺序无关；旧补丁保留，不删除。
 
-- catalog 数据模型、维护者和用户两类使用路径、主线补丁检查：
+- 数据模型、维护者和用户两类使用路径、主线补丁检查：
   [CATALOG-MODEL.md](CATALOG-MODEL.md)
-- 维护者全量更新、`recipes/upstream/<组件>.star` 查询脚本、写回与备份：
+- 维护者全量更新、`source.toml` 的 `[upstream]`、写回与备份：
   [CATALOG-UPDATE.md](CATALOG-UPDATE.md)
 
 <a id="bundle"></a>
 ## bundle
 
-bundle 固定三层：全局 `bundles/defaults.toml`、产品 `bundles/<产品>/defaults.toml`、系列
-`bundles/<产品>/<系列>.toml`，只回答默认值：默认用哪条线、默认装哪些组件、默认选哪些
-target。优先级系列 > 产品 > 全局；前两层可选，系列文件必需。默认版本线只写在这里，
-不要在每个系列或组件 recipe 里重复。`[target...]` 平台表可以覆盖 `deps` /
-`dep_features` / `default_components` 和 domain 白名单字段。
+Bundle 布局为 Platform Bundle `bundles/platform/default.toml` 和 Product Bundle
+`bundles/product/<产品>/<系列>.toml`（文件名可自定义，用 `product` / `series` /
+`package` 字段绑定），只回答默认值：默认用哪条线、默认装哪些组件、默认选哪些
+target。当前只加载文件里 `default = true` 的 Platform / Product Bundle；Product Bundle
+优先级高于 Platform Bundle。默认版本线只写在这里，不要在 Recipe 里重复。
+`[target...]` 平台表可以覆盖 `deps` / `dep_features` / `default_components` 和 domain
+白名单字段。
 
 - 默认组件、`[deps]`、`[component_presets]`、`[default_components]`：
   [RECIPES.md](RECIPES.md)；字段表见 [CONTRACT.md](CONTRACT.md) 第 3 节

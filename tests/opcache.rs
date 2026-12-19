@@ -9,27 +9,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT_ROOT: AtomicUsize = AtomicUsize::new(0);
 
-fn recipes() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes")
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
 
 fn root() -> PathBuf {
     let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!("phprt-opcache-{}-{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(repo().join("packages"), root.join("packages")).unwrap();
+    std::os::unix::fs::symlink(repo().join("bundles"), root.join("bundles")).unwrap();
     root
 }
 
 fn plan(target: &str, extra: &[&str]) -> Output {
     let root = root();
     let mut command = Command::new(env!("CARGO_BIN_EXE_phprt"));
-    command
-        .arg("--root")
-        .arg(&root)
-        .arg("--recipes")
-        .arg(recipes())
-        .arg("plan")
-        .arg(target);
+    command.arg("--root").arg(&root).arg("plan").arg(target);
     for arg in extra {
         command.arg(arg);
     }

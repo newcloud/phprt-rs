@@ -16,18 +16,18 @@ impl Fixture {
             std::env::temp_dir().join(format!("phprt-static-plan-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        copy_dir(&repo.join("packages"), &root.join("packages"));
+        copy_dir(&repo.join("bundles"), &root.join("bundles"));
         Self { root }
     }
 
     fn plan(&self, args: &[&str]) -> Value {
-        let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
         let output = Command::new(env!("CARGO_BIN_EXE_phprt"))
             .args(["plan", "php@8.5", "--json"])
             .args(args)
             .arg("--root")
             .arg(&self.root)
-            .arg("--recipes")
-            .arg(&recipes)
             .output()
             .unwrap();
         assert!(
@@ -153,14 +153,12 @@ fn default_plan_builds_only_shared_deps() {
     assert_eq!(ffi["strategy"], "standalone");
 }
 
-fn plan_product(product: &str, root: &Path, recipes: &Path, args: &[&str]) -> std::process::Output {
+fn plan_product(product: &str, root: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_phprt"))
         .args(["plan", product, "--json"])
         .args(args)
         .arg("--root")
         .arg(root)
-        .arg("--recipes")
-        .arg(recipes)
         .output()
         .unwrap()
 }
@@ -171,9 +169,9 @@ fn nginx_bundle_selects_libxcrypt_static() {
         std::env::temp_dir().join(format!("phprt-dep-variants-nginx-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    link_repo(&root);
 
-    let output = plan_product("nginx@1.31", &root, &recipes, &[]);
+    let output = plan_product("nginx@1.31", &root, &[]);
     assert!(
         output.status.success(),
         "plan 失败:\n{}",
@@ -194,14 +192,14 @@ fn cli_dep_variant_overrides_bundle_default() {
     let root = std::env::temp_dir().join(format!("phprt-dep-variants-cli-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    link_repo(&root);
 
     for product in ["nginx@1.29", "nginx@1.30", "nginx@1.31"] {
         for (arg, expected) in [
             ("libxcrypt=variant:static", "static"),
             ("libxcrypt=variant:shared", "shared"),
         ] {
-            let output = plan_product(product, &root, &recipes, &["--dep", arg]);
+            let output = plan_product(product, &root, &["--dep", arg]);
             assert!(
                 output.status.success(),
                 "{product} --dep {arg} plan 失败:\n{}",
@@ -229,9 +227,9 @@ fn xcrypt_disabled_ignores_bundle_dep_variant() {
     let root = std::env::temp_dir().join(format!("phprt-dep-variants-off-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    link_repo(&root);
 
-    let output = plan_product("nginx@1.31", &root, &recipes, &["--feature=-xcrypt"]);
+    let output = plan_product("nginx@1.31", &root, &["--feature=-xcrypt"]);
     assert!(
         output.status.success(),
         "plan 失败:\n{}",
@@ -248,10 +246,10 @@ fn php_legacy_bundles_keep_libxcrypt_static() {
     let root = std::env::temp_dir().join(format!("phprt-dep-variants-php-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    link_repo(&root);
 
     for product in ["php@7.4", "php@8.0", "php@8.1"] {
-        let output = plan_product(product, &root, &recipes, &[]);
+        let output = plan_product(product, &root, &[]);
         assert!(
             output.status.success(),
             "{product} plan 失败:\n{}",
@@ -326,13 +324,10 @@ fn add_before_install_uses_bundle_dep_defaults() {
     // compression）也会给 order 带进 bzip2 / xz / zstd，变体计算必须用合并后的
     // feature 集合，否则会报“依赖 bzip2 不属于任何 link unit”。
     let fixture = Fixture::new("add-absent");
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
     let output = Command::new(env!("CARGO_BIN_EXE_phprt"))
         .args(["add", "php@8.5", "swoole=version:6.3"])
         .arg("--root")
         .arg(&fixture.root)
-        .arg("--recipes")
-        .arg(&recipes)
         .output()
         .unwrap();
     assert!(
@@ -345,14 +340,11 @@ fn add_before_install_uses_bundle_dep_defaults() {
 #[test]
 fn add_that_changes_dep_features_applies_to_an_existing_component() {
     let fixture = Fixture::new("add-dep-change");
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_phprt"))
             .args(args)
             .arg("--root")
             .arg(&fixture.root)
-            .arg("--recipes")
-            .arg(&recipes)
             .output()
             .unwrap()
     };
@@ -394,15 +386,13 @@ fn greatsql_icu_source_switches_graph_and_configure() {
     let root = std::env::temp_dir().join(format!("phprt-icu-source-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    link_repo(&root);
     let plan = |source: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_phprt"));
         command
             .args(["plan", "greatsql@8.4", "--json"])
             .arg("--root")
-            .arg(&root)
-            .arg("--recipes")
-            .arg(&recipes);
+            .arg(&root);
         if let Some(source) = source {
             command.args(["--dep", &format!("icu=source:{source}")]);
         }
@@ -451,7 +441,7 @@ fn variantless_deps_are_planned_once_without_variant() {
     let root = std::env::temp_dir().join(format!("phprt-variantless-plan-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    link_repo(&root);
     let output = Command::new(env!("CARGO_BIN_EXE_phprt"))
         .args([
             "plan",
@@ -462,8 +452,6 @@ fn variantless_deps_are_planned_once_without_variant() {
         ])
         .arg("--root")
         .arg(&root)
-        .arg("--recipes")
-        .arg(&recipes)
         .output()
         .unwrap();
     assert!(
@@ -488,15 +476,13 @@ fn node_variant_name(node: &Value) -> &str {
     node["variant"].as_str().unwrap()
 }
 
-/// 干净 root + 仓库 recipes 的 `plan --json`；`--component` 等参数原样透传。
-fn plan_json(root: &Path, recipes: &Path, args: &[&str]) -> std::process::Output {
+/// 夹具 root 的 `plan --json`；`--component` 等参数原样透传。
+fn plan_json(root: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_phprt"))
         .args(["plan", "nginx@1.30", "--json"])
         .args(args)
         .arg("--root")
         .arg(root)
-        .arg("--recipes")
-        .arg(recipes)
         .output()
         .unwrap()
 }
@@ -508,11 +494,10 @@ fn conflicts_reject_static_intent() {
     let root = std::env::temp_dir().join(format!("phprt-conflicts-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    link_repo(&root);
 
     let output = plan_json(
         &root,
-        &recipes,
         &["--static", "--component", "lua-nginx-module=mode:dynamic"],
     );
     assert!(
@@ -540,12 +525,9 @@ fn conflicts_from_two_components_report_only_the_first() {
     // 同一事实由两个组件声明：按 (dep, id) 排序只报第一条；
     // 第二条没有 reason，只输出「规则」行。
     let fixture = Fixture::new("conflicts-two");
-    let recipes = fixture.root.join("recipes");
-    copy_dir(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes"),
-        &recipes,
-    );
-    let brotli = recipes.join("components/nginx/ngx-brotli.star");
+    let brotli = fixture
+        .root
+        .join("packages/components/nginx/ngx-brotli/ngx-brotli.star");
     let text = fs::read_to_string(&brotli).unwrap();
     fs::write(
         &brotli,
@@ -558,7 +540,6 @@ fn conflicts_from_two_components_report_only_the_first() {
 
     let output = plan_json(
         &fixture.root,
-        &recipes,
         &[
             "--static",
             "--component",
@@ -585,13 +566,9 @@ fn static_intent_folds_nginx_component_into_product() {
     let root = std::env::temp_dir().join(format!("phprt-static-fold-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    link_repo(&root);
 
-    let output = plan_json(
-        &root,
-        &recipes,
-        &["--static", "--component", "lua-nginx-module"],
-    );
+    let output = plan_json(&root, &["--static", "--component", "lua-nginx-module"]);
     assert!(
         output.status.success(),
         "plan 失败:\n{}",
@@ -617,9 +594,9 @@ fn constraints_are_reported_with_direction_and_identity() {
     let root = std::env::temp_dir().join(format!("phprt-conflicts-shared-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    link_repo(&root);
 
-    let output = plan_json(&root, &recipes, &["--component", "lua-nginx-module"]);
+    let output = plan_json(&root, &["--component", "lua-nginx-module"]);
     assert!(
         output.status.success(),
         "plan 失败:\n{}",
@@ -653,11 +630,10 @@ fn constraints_only_apply_to_the_declaring_mode() {
     ));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    link_repo(&root);
 
     let output = plan_json(
         &root,
-        &recipes,
         &["--static", "--component", "lua-nginx-module=mode:static"],
     );
     assert!(
@@ -679,19 +655,16 @@ fn constraints_only_apply_to_the_declaring_mode() {
 
 #[test]
 fn conflicts_fire_for_static_only_dep() {
-    // 复制 recipes 并把 libxcrypt 改回只声明 static，构造真正的单变体 dep。
+    // 把 libxcrypt 改回只声明 static，构造真正的单变体 dep。
     let fixture = Fixture::new("conflicts-no-shared");
-    let recipes = fixture.root.join("recipes");
-    copy_dir(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes"),
-        &recipes,
-    );
-    let dep = recipes.join("dep/libxcrypt.star");
+    let dep = fixture.root.join("packages/dep/libxcrypt/libxcrypt.star");
     let text = fs::read_to_string(&dep).unwrap();
     let start = text.find("            shared = {").unwrap();
     let end = text[start..].find("            },\n").unwrap() + start + "            },\n".len();
     fs::write(&dep, format!("{}{}", &text[..start], &text[end..])).unwrap();
-    let component = recipes.join("components/nginx/lua-nginx-module.star");
+    let component = fixture
+        .root
+        .join("packages/components/nginx/lua-nginx-module/lua-nginx-module.star");
     let text = fs::read_to_string(&component).unwrap();
     fs::write(
         &component,
@@ -704,7 +677,6 @@ fn conflicts_fire_for_static_only_dep() {
 
     let output = plan_json(
         &fixture.root,
-        &recipes,
         &["--static", "--component", "lua-nginx-module=mode:dynamic"],
     );
     assert!(!output.status.success(), "缺 shared 变体时应该报错");
@@ -718,7 +690,6 @@ fn conflicts_fire_for_static_only_dep() {
 #[test]
 #[ignore = "slow: 逐个坏 recipe 跑一次完整加载；完整验收用 cargo test -- --include-ignored"]
 fn constraint_declarations_are_validated() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
     // (用例名, 原文, 替换后, 期望错误片段)
     let cases = [
         (
@@ -773,16 +744,15 @@ fn constraint_declarations_are_validated() {
 
     for (name, from, to, expected) in cases {
         let fixture = Fixture::new(name);
-        let recipes = fixture.root.join("recipes");
-        copy_dir(&base, &recipes);
-        let component = recipes.join("components/nginx/lua-nginx-module.star");
+        let component = fixture
+            .root
+            .join("packages/components/nginx/lua-nginx-module/lua-nginx-module.star");
         let text = fs::read_to_string(&component).unwrap();
         assert!(text.contains(from), "{name}: 原文没找到 {from}");
         fs::write(&component, text.replace(from, to)).unwrap();
 
         let output = plan_json(
             &fixture.root,
-            &recipes,
             &["--static", "--component", "lua-nginx-module=mode:dynamic"],
         );
         assert!(!output.status.success(), "{name}: 应该报错");
@@ -794,16 +764,15 @@ fn constraint_declarations_are_validated() {
 #[test]
 fn constraint_reason_does_not_change_the_plan() {
     // 约束只做校验：改 reason 不影响构建计划，只改 plan 的 constraints 文本。
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
     let fixture = Fixture::new("reason-digest");
-    let recipes = fixture.root.join("recipes");
-    copy_dir(&base, &recipes);
-    let component = recipes.join("components/nginx/lua-nginx-module.star");
+    let component = fixture
+        .root
+        .join("packages/components/nginx/lua-nginx-module/lua-nginx-module.star");
     let text = fs::read_to_string(&component).unwrap();
 
     let args = ["--component", "lua-nginx-module"];
     let first: Value = {
-        let output = plan_json(&fixture.root, &recipes, &args);
+        let output = plan_json(&fixture.root, &args);
         assert!(
             output.status.success(),
             "{}",
@@ -821,7 +790,7 @@ fn constraint_reason_does_not_change_the_plan() {
     )
     .unwrap();
     let second: Value = {
-        let output = plan_json(&fixture.root, &recipes, &args);
+        let output = plan_json(&fixture.root, &args);
         assert!(
             output.status.success(),
             "{}",
@@ -844,12 +813,7 @@ fn constraint_reason_does_not_change_the_plan() {
 #[test]
 fn dep_build_type_is_rejected() {
     let fixture = Fixture::new("rejected");
-    let recipes = fixture.root.join("recipes");
-    copy_dir(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes"),
-        &recipes,
-    );
-    let defaults = recipes.join("bundles/defaults.toml");
+    let defaults = fixture.root.join("bundles/platform/default.toml");
     let text = fs::read_to_string(&defaults).unwrap();
     fs::write(
         &defaults,
@@ -861,13 +825,17 @@ fn dep_build_type_is_rejected() {
         .args(["plan", "php@8.5", "--json"])
         .arg("--root")
         .arg(&fixture.root)
-        .arg("--recipes")
-        .arg(&recipes)
         .output()
         .unwrap();
     assert!(!output.status.success(), "dep_build_type 应该被拒绝");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("dep_build_type"), "{stderr}");
+}
+
+fn link_repo(root: &Path) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::os::unix::fs::symlink(repo.join("packages"), root.join("packages")).unwrap();
+    std::os::unix::fs::symlink(repo.join("bundles"), root.join("bundles")).unwrap();
 }
 
 fn copy_dir(from: &Path, to: &Path) {

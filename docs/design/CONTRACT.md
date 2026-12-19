@@ -1,25 +1,30 @@
 # recipe 契约
 
-recipe 是 `recipes/**/*.star`。三层目标：产品（product）、组件（component）、
-依赖库（dep）。`defs.star` 提供 `dep` / `component` / `product` /
+Recipe 是 `packages/**/*.star`。三层目标：产品（product）、组件（component）、
+依赖库（dep）。`packages/defs.star` 提供 `dep` / `component` / `product` /
 `product_profile` / `mode` / `runtime` / `feature` 构造函数；校验全部在 Rust 侧。
 
 目录固定为：
 
 ```text
-recipes/
-├── products/<产品>/<系列>.star
-├── components/<产品>/<名字>.star
-├── dep/<名字>.star
-├── bundles/<产品>/<系列>.toml
-├── catalog.toml
+packages/
+├── product/<产品>/<产品>.star          # 含 ext/*.star 内置组件
+├── components/<产品>/<名字>/<名字>.star
+├── dep/<名字>/<名字>.star
+├── tools/<名字>/<名字>.star
 └── defs.star
+
+bundles/
+├── platform/default.toml
+└── product/<产品>/<系列>.toml
 ```
 
-- `products/<产品>/<系列>.star` 的 `TARGET` 必须是 `product(...)` dict，不能是函数；
-  补丁、下载地址由 catalog 注入。
-- `components/<产品>/<名字>.star` 的 `TARGET` 可以是 dict 或 `target(ctx)` 函数。
-- 根目录的 `php<系列>.star` 和 `ext/` 目录不再识别，出现时报错并提示新路径。
+- 每个包目录用 `package.toml` 声明身份、入口和角色；`source.toml` 声明版本线、下载
+  地址、sha256 和 `[upstream]`。
+- 产品 Recipe 的 `TARGET` 必须是 `product(...)` dict，不能是函数；补丁、下载地址由
+  `source.toml` 注入。
+- 组件 Recipe 的 `TARGET` 可以是 dict 或 `target(ctx)` 函数。
+- 旧 `recipes/` 布局已归档到本机 `old_recipes/`，不参与加载。
 
 一个组件 / 依赖 recipe 可以写成两种形式：
 
@@ -55,11 +60,12 @@ TARGET = target
 
 - `bindings` 的 key 是依赖槽，值是**包线**（provider 填槽时也是包线，如 `2.3`）；
   `deps.<槽>` 的 `line` 同样是包线。
-- `self` 是当前 recipe 同名包在 catalog 里的记录；bundled 组件没有记录，为 `None`。
-- `is_bundled` 由产品 recipe 的 `bundled` 推导；dep / product 恒为 `False`。
+- `self` 是当前 recipe 同名包的 `source.toml` 记录；bundled 组件没有记录，为 `None`。
+- `is_bundled` 由产品包 `package.toml` 的 `[components]` 推导；dep / product 恒为
+  `False`。
 - `host` 是**构建宿主**的发行版事实：`id` 取 `/etc/os-release` 的 `ID`（小写，
   如 `fedora` / `debian`），`family` 只分 `rpm` / `deb`，认不出时为空。
-  它只用来选跟系统路径有关的构建参数（`dep/openssl.star` 按 family 选
+  它只用来选跟系统路径有关的构建参数（`packages/dep/openssl/openssl.star` 按 family 选
   `--openssldir`）；兼容性判断走 `requires` / `LINES`，不写在 `target(ctx)` 里。
   展开后的参数进构建签名，换发行版会重编对应节点。
 - 版本号、下载地址、sha256 都从 ctx 取，recipe 不写死。
@@ -185,34 +191,27 @@ feature(
 - `Feature.requires.platform` 参与 Feature 可用性检查；dep 的 feature 只允许
   `requires.commands` 和 `requires.platform`。
 
-## 2. catalog
+## 2. source（版本数据）
 
-`recipes/catalog.toml` 存“组件 + 线 → 这条线的全部补丁（version / url / sha256）”：
+`packages/**/source.toml` 存“源码段 + 线 → 这条线的全部补丁（version / url / sha256）”
+和 `[upstream]` 查询规则：
 
 ```toml
-[php]
-"8.4" = [
-    { version = "8.4.14", url = "https://www.php.net/distributions/php-8.4.14.tar.gz" },
-    { version = "8.4.13", url = "https://www.php.net/distributions/php-8.4.13.tar.gz" },
-    { version = "8.4.12", url = "https://www.php.net/distributions/php-8.4.12.tar.gz" },
+[versions."8.4"]
+artifacts = [
+  { version = "8.4.13", url = "https://www.php.net/distributions/php-8.4.13.tar.gz" },
+  { version = "8.4.14", url = "https://www.php.net/distributions/php-8.4.14.tar.gz" },
 ]
-"8.5" = [ { version = "8.5.12", url = "https://www.php.net/distributions/php-8.5.12.tar.xz" } ]
 
-[nginx]
-"1.29" = [ { version = "1.29.8", url = "https://nginx.org/download/nginx-1.29.8.tar.gz" } ]
-
-[swoole]
-"6.2" = [ { version = "6.2.5", url = "https://pecl.php.net/get/swoole-6.2.5.tgz", sha256 = "..." } ]
-
-[openssl]
-"3.5" = [
-    { version = "3.5.6", url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.6/openssl-3.5.6.tar.gz" },
-    { version = "3.5.9", url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz", sha256 = "..." },
-    { version = "3.5.8", url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.8/openssl-3.5.8.tar.gz" },
-]
+[upstream]
+url = "https://www.php.net/releases/index.php?json&version={line}"
+link = "\"filename\":\"(?P<link>php-[0-9.]+\\.tar\\.gz)\""
+version = "php-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz"
+join = "https://www.php.net/distributions/{link}"
 ```
 
-- 产品名就是 catalog 的组件名；不再强制 `[php]`。
+- 源码段名由 `package.toml` 的 `name` 或 `catalog` 别名决定；同名产品的多个 Package
+  按版本线合并成只读 `Catalog`。
 - 每条线是一个非空数组，数组里每个元素必须有 `version` 和 `url`；
   版本号在同一条线里不能重复。
 - 默认选择取数组中**最大版本**（数字段逐段比较），和数组顺序无关。
@@ -220,34 +219,35 @@ feature(
 - 新的补丁直接加进数组，旧补丁保留不删。
 - `url` 写上游最终地址；跳转链路用注释记录，判定规则见 [ADD-RECIPE.md](ADD-RECIPE.md)。
 - 不写产品兼容性、不写构建参数。
-- 补丁更新只改这里。
+- 补丁更新只改 `source.toml`。
 
-provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zlib`）。catalog 段是
-源码（`zlib-ng`），包名是构建变体，两者的对应由 recipe 的 `CATALOG` 声明，见 §4.1。
+provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zlib`）。源码段是
+`zlib-ng`，包名是构建变体，两者的对应由 `package.toml` 的 `catalog = "zlib-ng"` 声明，
+见 §4.1。
 
 ## 3. bundle
 
-默认配置固定为三层，优先级 **系列 > 产品 > 全局**：
+默认配置分 Platform Bundle 和 Product Bundle，优先级 **Product > Platform**：
 
 | 层 | 文件 | 是否必需 | 作用 |
 |---|---|---:|---|
-| 全局 | `recipes/bundles/defaults.toml` | 否 | 跨产品共享的依赖默认 |
-| 产品 | `recipes/bundles/<产品>/defaults.toml` | 否 | 该产品所有系列共享的默认 |
-| 系列 | `recipes/bundles/<产品>/<系列>.toml` | 是 | 该系列的默认值和覆盖项 |
+| Platform | `bundles/platform/default.toml` | 是（默认项） | 跨产品共享的依赖默认与工具链偏好 |
+| Product | `bundles/product/<产品>/<系列>.toml` | 是（默认项） | 该产品系列的默认值和覆盖项 |
 
-- 缺失全局层 / 产品默认层按空配置处理；缺失系列文件仍然报错。
-- 产品默认文件存在时，按第一阶段 `RecipeMeta` 发现该产品的全部系列，逐系列合并
-  Global + Product + Series 后做只读校验；不扫描 Bundle 目录，也不维护手写系列列表。
-- 全局层只允许顶层 `[toolchain]`、`[deps]`、`[dep_sources]`、`[dep_features]` 和
+- 当前只加载 Bundle 文件中 `default = true` 的条目；同一个流派的默认条目冲突时报错。
+  Platform / Product Bundle 都是对应层的配置入口。
+- Product Bundle 用 `product` / `series` / `package` 绑定产品包；`package` 指定选中的
+  Product Package id。
+- 平台层只允许顶层 `[toolchain]`、`[deps]`、`[dep_sources]`、`[dep_features]` 和
   `[target...]` 下的 `deps` / `dep_features`；出现 `product`、组件线、产品 Feature、
   `[dep_variants]`、preset、default_components、domain 字段或把 `[toolchain]` 写进
-  产品 / 系列层都直接报错。
+  产品层都直接报错。
 - `[dep_variants]` 是依赖槽 -> 默认变体（`shared` / `static`），只允许写在产品默认层
   和系列层，合并顺序同 `[dep_sources]`；只在依赖进入本次 managed 闭包时生效。
 - `[toolchain]` 只有 `linker` 和 `linker_fallback`，表达安装偏好和有序回退，属于
   Preference；`--linker` 是 Requirement。`system` 是保留值，不注入、不探测，只能
   显式写在回退链最后。空字符串报错。Linker 能力表和注入方式在
-  `recipes/toolchain.toml`，不在 bundle 里。
+  `packages/toolchain.toml`，不在 bundle 里。
 ### 依赖变体
 
 依赖的共享 / 静态形态不再由全局开关决定，而是按 link unit 推导：
@@ -330,7 +330,7 @@ dep recipe **不声明来源**；能力属于使用它的产品 / 组件。
   默认值，`[]` 是显式空；组件 `dep:NAME[...]` 和产品 recipe 的 `deps` 始终是 delta。
 
 ```toml
-# recipes/bundles/defaults.toml：跨产品共享
+# bundles/platform/default.toml：跨产品共享
 # Linker 偏好和有序回退；system 表示跟随系统默认。
 [toolchain]
 linker = "mold"
@@ -348,7 +348,7 @@ libjpeg-turbo = ["simd"]
 产品 / 系列层示例：
 
 ```toml
-# recipes/bundles/php/8.5.toml
+# bundles/product/php/php-8.5.toml
 product = "php"
 swoole = "6.2"
 xdebug = "3.5"
@@ -387,7 +387,7 @@ libxml = {}
 - 非当前平台的表仍然校验语法、字段和引用；只是不参与合并。
 - `target` 是保留字段，不会进入产品 domain。
 
-`recipes/bundles/<产品>/<系列>.toml` 原有的系列写法：
+`bundles/product/<产品>/<系列>.toml` 的系列写法：
 
 ```toml
 product = "php"
@@ -409,7 +409,8 @@ curl = {}
 libxml = {}
 ```
 
-- `product` 必须和目录名一致；系列由文件名给出。
+- `product` / `series` / `package` 必须和产品包声明一致；`name` 和 `default = true`
+  标识当前默认 Bundle。
 - 顶层键只写**有独立版本线的组件**（如 `swoole`、`xdebug`）；值只能是 catalog 里存在的线。
   bundled 组件（如 `openssl`、`curl`、`libxml`）没有自己的版本线，不能写在顶层。
 - `features = ["名字", ...]`：默认启用的**产品 feature**；名字必须是当前产品 recipe
@@ -615,19 +616,24 @@ provider 是一个 dep recipe 用另一份源码填某个依赖槽，产出的�
 
 | 身份 | 例子 | 用途 |
 | --- | --- | --- |
-| 源码段 | `zlib-ng` | catalog.toml 的段、补丁数组、下载缓存 |
+| 源码段 | `zlib-ng` | `source.toml` 的段、补丁数组、下载缓存 |
 | 具体包 | `zlib-ng-compat` | recipe 文件名、构建目录、安装前缀、构建签名 |
 | 依赖槽 | `zlib` | `needs`、`{dep:zlib}`、图节点、state `deps` 的 key、`--dep` 左边 |
 
-recipe 声明顶层 `CATALOG` 和 `PROVIDES`：
+provider 包在 `package.toml` 声明 `catalog = "zlib-ng"` 与 `[provides]`，recipe 只写构建：
+
+```toml
+# packages/dep/zlib-ng-compat/package.toml
+name = "zlib-ng-compat"
+id = "zlib-ng-compat"
+catalog = "zlib-ng"
+
+[provides."2.3"]
+zlib = ["1.3"]
+```
 
 ```python
-# recipes/dep/zlib-ng-compat.star
-CATALOG = "zlib-ng"
-
-PROVIDES = {
-    "2.3": {"zlib": ["1.3"]},
-}
+# packages/dep/zlib-ng-compat/zlib-ng-compat.star
 
 def target(ctx):
     self = ctx["self"]
@@ -646,21 +652,20 @@ def target(ctx):
 TARGET = target
 ```
 
-- 包名 = recipe 文件名；`TARGET.name` 必须等于包名，槽名在解析时绑定。
-- `CATALOG` 写源码段名，默认等于包名；该段必须存在，且不能是产品段。一个源码段可以
-  被多个包共用（native 包和 compat 包共享 `[zlib-ng]`），补丁只写一处。
-- 包名和源码段相同、只填别的槽时不用写 `CATALOG`：
+- 包名 = `package.toml` 的 `name`；槽名在解析时绑定。
+- `catalog` 写源码段名，默认等于包名；该段必须存在，且不能是产品段。一个源码段可以
+  被多个包共用（native 包和 compat 包共享 `zlib-ng`），补丁只写一处。
+- 包名和源码段相同、只填别的槽时不用写 `catalog`：
 
-  ```python
-  # recipes/dep/libjpeg-turbo.star：源码段 [libjpeg-turbo]，槽 jpeg
-  PROVIDES = {
-      "3.1": {"jpeg": ["3.1"]},
-  }
+  ```toml
+  # packages/dep/libjpeg-turbo/package.toml：源码段 libjpeg-turbo，槽 jpeg
+  [provides."3.1"]
+  jpeg = ["3.1"]
   ```
 
   这类槽没有同名包和同名 catalog 段，只由 provider 填充；bundle `[deps]`、`--dep`
   和 state 都按依赖槽处理。
-- `PROVIDES` 的 key 必须是 `CATALOG` 段里的线；value 是「依赖槽 -> 能填的逻辑线」，
+- `[provides]` 的 key 必须是源码段里的线；value 是「依赖槽 -> 能填的逻辑线」，
   一个 provider 只填一个槽，因此每行内层必须恰好一个 key。
 - `ctx["self"]["line"]` 是包线，也是源码段的线（`2.3`）；state 的 `line` 是同一条，
   逻辑线（`1.3`）单独算。
@@ -717,7 +722,7 @@ TARGET = target
 - `ini` / `ini_lines` 是安装后的登记文件，只有 profile 的 `register` 动作为 `php-ini`
   时使用；当前只有 shared 组件会写。静态 Zend 扩展没有 `.so`，必须把 `ini` 留空，
   不能靠默认的 `extension=<name>.so`。
-- `tools` 是构建期工具要求：宿主满足就用宿主，否则从 `recipes/tools/` 构建到
+- `tools` 是构建期工具要求：宿主满足就用宿主，否则从 `packages/tools/` 构建到
   `.phprt/build/tools/<name>-<version>`；参与构建顺序和 `PATH`，不参与 include/lib，
   也不进入产品运行时库收集。只有 standalone 组件解析自己的 `tools`。
 - `host_tools` 已删除，构建期工具统一写在 `tools`。
@@ -802,12 +807,12 @@ TARGET = target
 
 规则：
 
-- 路径是 `recipes/tools/<名字>.star`，节点 id 是 `tool:<名字>@<版本>`。
-- 版本、url、sha256 由 catalog 注入；catalog 里每条线的数组元素都是一个可选版本。
+- 路径是 `packages/tools/<名字>/<名字>.star`，节点 id 是 `tool:<名字>@<版本>`。
+- 版本、url、sha256 由该包 `source.toml` 注入；每条线的数组元素都是一个可选版本。
 - 安装前缀是 `.phprt/build/tools/<名字>-<版本>`，源码目录是
   `.phprt/build/tools/src/<名字>/<stem>`。
-- catalog 里没有同名条目时，这个工具**只由系统提供**：不下载、不编译，只读
-  `feature_checks`（例：`recipes/tools/perl.star`）。有没有 catalog 条目就是唯一判据，
+- 包没有 `source.toml` 时，这个工具**只由系统提供**：不下载、不编译，只读
+  `feature_checks`（例：`packages/tools/perl/`）。有没有 `source.toml` 就是唯一判据，
   recipe 里不写“可构建 / 只能用宿主机”之类的标记。
 - `feature_checks` 是“工具名 → 检查定义”，由使用方按名字点单：
   `tool("perl", min = "5.20", feature_checks = ["findbin"])`。检查用
@@ -1047,7 +1052,7 @@ TARGETS = {
    参数，不能多也不能少；`sources` 里不能有重复。
 5. `tools` 每项名字非空，且不能是编译器（`gcc` / `g++` / `gxx` / `cc` / `c++`）；
    编译器只属于产品 `toolchain`。工具在解析阶段按 catalog 选择版本，不要求 registry
-   里已有同名目标。`recipes/tools/` 也不允许编译器名。
+   里已有同名目标。`packages/tools/` 也不允许编译器名。
 6. `features.*.needs` 指向的 `dep:*` 在 managed 时必须存在。
 7. `dep_configure` 的 key 在 `needs` 或某个 feature 的 `needs` 里；component 的
    `features.*.requires.dep` 的 key 也在 `needs` 里。`requires.commands` 每项非空；
@@ -1074,10 +1079,9 @@ TARGETS = {
 10. component 的 `modes` 必须在产品 profile 的 `modes` 里；默认 mode 也必须在 `modes` 里。
 11. product 的 `bundled` 无重复；`bundled_disable` 的 key 是其子集，值是单个
    `--without-*` / `--disable-*`；profile 的 `modes` 非空、`strategy` 合法。
-12. catalog 的产品系列与 product recipe 集合一致。
-13. catalog 里每个组件（含 tool）都有同名 recipe，或有一个 dep 包的 `CATALOG` 指向它；
-    `recipes/tools/` 的 recipe 也必须在 catalog 里有同名条目，否则加载报错；组件声明
-    `LINES` 时线集合必须一致。
+12. source 的产品系列与 Product Package / Recipe 集合一致。
+13. Package Index 里每个组件（含 tool）都有对应入口；有 `source.toml` 的工具包必须有
+    同样的源码段；组件兼容矩阵里的线必须和 `source.toml` 一致。
 14. `LINES` 的每条线对组件必须有非空 `product` 数组；产品可以省略 `product`。
 15. dep / tool recipe 不声明 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES`。
 16. `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 只用于 component；引用的系列必须存在，
@@ -1087,8 +1091,8 @@ TARGETS = {
 18. `[component_presets]` 自己不能写 `ref`；`[default_components]` 的 `ref` 必须是
     `"component_presets.<同名组件>"`，指向存在的 preset，且不能和本地 `features`/`deps`
     同时写。
-19. `CATALOG` / `PROVIDES` 只用于 dep；`CATALOG` 指向的段必须存在且不是产品段，默认
-    等于包名；每条包线必须在自己的源码段（`CATALOG`）里，每行只能声明一个依赖槽，
+19. `catalog` / `[provides]` 只用于 dep；`catalog` 指向的段必须存在且不是产品段，默认
+    等于包名；每条包线必须在自己的源码段（`catalog`）里，每行只能声明一个依赖槽，
     内层是能填的逻辑线。
 20. provider recipe 的 `TARGET.name` 必须等于包名（文件名）；槽名由解析绑定，二者可以
     不同。

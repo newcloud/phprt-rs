@@ -265,6 +265,7 @@ pub fn pin(
 /// `desired` 是当前方案的组件 + 当前依赖闭包；只有这里面的名字才会被 pin。
 /// `bundled` 里的组件没有独立版本，它的源码跟随产品补丁，不参与 pin；
 /// 同名依赖（如 dep openssl）仍按 `state.deps` 参与。
+#[cfg(test)]
 pub fn effective_pins(
     state: &ProjectState,
     desired: &BTreeSet<String>,
@@ -428,6 +429,26 @@ mod tests {
     use super::*;
     use crate::state::{ComponentState, DepState};
     use std::collections::BTreeMap;
+
+    fn package_catalog() -> Catalog {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let resources = crate::package::Resources::discover(&root).unwrap();
+        resources.load().unwrap().1.to_catalog()
+    }
+
+    fn package_metas(catalog: &Catalog) -> Vec<crate::recipe::RecipeMeta> {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let resources = crate::package::Resources::discover(&root).unwrap();
+        let (packages, _) = resources.load().unwrap();
+        crate::recipe::load_package_metas(
+            &resources.packages_root,
+            &packages,
+            catalog,
+            &crate::recipe::DeclarationCache::default(),
+            &crate::platform::PlatformContext::default(),
+        )
+        .unwrap()
+    }
 
     fn state() -> ProjectState {
         let mut state = ProjectState {
@@ -623,9 +644,8 @@ mod tests {
 
     #[test]
     fn exact_versions_only_cover_the_current_closure() {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        let catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
-        let metas = crate::recipe::load_meta(&dir, &catalog).unwrap();
+        let catalog = package_catalog();
+        let metas = package_metas(&catalog);
         let mut state = state();
         // 已删除组件留下的历史依赖，而且这个补丁已经不在 catalog。
         state.deps.insert(
@@ -711,9 +731,8 @@ mod tests {
 
     #[test]
     fn exact_versions_fill_nodes_without_state_record() {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        let catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
-        let metas = crate::recipe::load_meta(&dir, &catalog).unwrap();
+        let catalog = package_catalog();
+        let metas = package_metas(&catalog);
         let mut state = state();
         // state 没有 zlib 的版本记录：不能因此整条 pin 都漏掉。
         state.deps.remove("zlib");
@@ -747,9 +766,8 @@ mod tests {
 
     #[test]
     fn cli_value_matches_line_before_patch() {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        let catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
-        let metas = crate::recipe::load_meta(&dir, &catalog).unwrap();
+        let catalog = package_catalog();
+        let metas = package_metas(&catalog);
         assert_eq!(
             cli_pin(&catalog, &metas, "openssl", "4.0").unwrap(),
             CliPin {

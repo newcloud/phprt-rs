@@ -76,20 +76,17 @@ mod tests {
     use super::*;
     use crate::version;
 
-    fn script(src: &str) -> Script {
-        Script::parse("demo", src).unwrap()
+    fn script(url: &str, link: &str, version: Option<&str>, join: Option<&str>) -> Script {
+        Script::from_upstream("demo", url, link, version, join.map(str::to_owned)).unwrap()
     }
 
     #[test]
     fn extracts_absolute_links_without_join() {
         let script = script(
-            r#"
-UPSTREAM = {
-    "url": "https://api.github.com/repos/o/r/releases?per_page=100",
-    "link": r'"browser_download_url":\s*"(?P<link>[^"]+\.tar\.gz)"',
-    "version": r'o-(?P<version>[0-9.]+)\.tar\.gz',
-}
-"#,
+            "https://api.github.com/repos/o/r/releases?per_page=100",
+            r#""browser_download_url":\s*"(?P<link>[^"]+\.tar\.gz)""#,
+            Some(r"o-(?P<version>[0-9.]+)\.tar\.gz"),
+            None,
         );
         let body = r#"{"assets": [{"browser_download_url": "https://x/o-1.2.3.tar.gz"}]}"#;
         let list = extract(&script, body, None).unwrap();
@@ -101,14 +98,10 @@ UPSTREAM = {
     #[test]
     fn joins_relative_links_and_dedupes_versions() {
         let script = script(
-            r#"
-UPSTREAM = {
-    "url": "https://example.com/fossils/",
-    "link": r'href="(?P<link>z-[0-9.]+\.tar\.gz)"',
-    "version": r'z-(?P<version>[0-9.]+)\.tar\.gz',
-    "join": "https://example.com/fossils/{link}",
-}
-"#,
+            "https://example.com/fossils/",
+            r#"href="(?P<link>z-[0-9.]+\.tar\.gz)""#,
+            Some(r"z-(?P<version>[0-9.]+)\.tar\.gz"),
+            Some("https://example.com/fossils/{link}"),
         );
         let body = r#"<a href="z-1.0.tar.gz">z-1.0.tar.gz</a><a href="z-1.0.tar.gz">again</a>"#;
         let list = extract(&script, body, None).unwrap();
@@ -119,13 +112,10 @@ UPSTREAM = {
     #[test]
     fn links_without_a_version_are_dropped() {
         let script = script(
-            r#"
-UPSTREAM = {
-    "url": "https://example.com/",
-    "link": r'href="(?P<link>[^"]+)"',
-    "version": r'z-(?P<version>[0-9.]+)\.tar\.gz',
-}
-"#,
+            "https://example.com/",
+            r#"href="(?P<link>[^"]+)""#,
+            Some(r"z-(?P<version>[0-9.]+)\.tar\.gz"),
+            None,
         );
         let body = r#"<a href="README.md">README</a>"#;
         assert!(extract(&script, body, None).unwrap().is_empty());
@@ -135,13 +125,10 @@ UPSTREAM = {
     fn version_can_come_from_the_link_regex() {
         // sqlite 的下载页里版本和相对地址在同一行，没有单独的 version 槽位。
         let script = script(
-            r#"
-UPSTREAM = {
-    "url": "https://www.sqlite.org/download.html",
-    "link": r'PRODUCT,(?P<version>[0-9.]+),(?P<link>[^,\n]*sqlite-autoconf-[0-9]+\.tar\.gz),',
-    "join": "https://www.sqlite.org/{link}",
-}
-"#,
+            "https://www.sqlite.org/download.html",
+            r"PRODUCT,(?P<version>[0-9.]+),(?P<link>[^,\n]*sqlite-autoconf-[0-9]+\.tar\.gz),",
+            None,
+            Some("https://www.sqlite.org/{link}"),
         );
         let body = "PRODUCT,3.54.1,2026/sqlite-autoconf-3540100.tar.gz,3332984,abc\n";
         let list = extract(&script, body, None).unwrap();
@@ -156,13 +143,10 @@ UPSTREAM = {
     #[test]
     fn strips_the_v_prefix_in_the_version_regex() {
         let script = script(
-            r#"
-UPSTREAM = {
-    "url": "https://example.com/tags",
-    "link": r'"(?P<link>v[0-9.]+)"',
-    "version": r'v(?P<version>[0-9.]+)',
-}
-"#,
+            "https://example.com/tags",
+            r#""(?P<link>v[0-9.]+)""#,
+            Some(r"v(?P<version>[0-9.]+)"),
+            None,
         );
         let list = extract(&script, r#""v2.1.33""#, None).unwrap();
         assert_eq!(list[0].version, "2.1.33");
@@ -173,13 +157,10 @@ UPSTREAM = {
         // PECL 会把 RC 标成 stable（igbinary 3.2.17RC1 实测），版本正则必须保留
         // 后缀，交给 is_unstable 过滤；截掉后缀会让 RC 混进 catalog。
         let script = script(
-            r#"
-UPSTREAM = {
-    "url": "https://pecl.php.net/rest/r/demo/allreleases.xml",
-    "link": r'<r><v>(?P<link>[^<]+)</v><s>stable</s></r>',
-    "version": r'(?P<version>[0-9]+(?:\.[0-9]+)*[a-zA-Z]*[0-9]*)',
-}
-"#,
+            "https://pecl.php.net/rest/r/demo/allreleases.xml",
+            r"<r><v>(?P<link>[^<]+)</v><s>stable</s></r>",
+            Some(r"(?P<version>[0-9]+(?:\.[0-9]+)*[a-zA-Z]*[0-9]*)"),
+            None,
         );
         let body = r#"<r><v>3.2.17RC1</v><s>stable</s></r><r><v>3.2.16</v><s>stable</s></r>"#;
         let list = extract(&script, body, None).unwrap();
@@ -194,14 +175,10 @@ UPSTREAM = {
     #[test]
     fn join_resolves_the_line_placeholder() {
         let script = script(
-            r#"
-UPSTREAM = {
-    "url": "https://example.com/sources/x/{line}/",
-    "link": r'href="(?P<link>x-[0-9.]+\.tar\.gz)"',
-    "version": r'x-(?P<version>[0-9.]+)\.tar\.gz',
-    "join": "https://example.com/sources/x/{line}/{link}",
-}
-"#,
+            "https://example.com/sources/x/{line}/",
+            r#"href="(?P<link>x-[0-9.]+\.tar\.gz)""#,
+            Some(r"x-(?P<version>[0-9.]+)\.tar\.gz"),
+            Some("https://example.com/sources/x/{line}/{link}"),
         );
         let body = r#"<a href="x-1.2.3.tar.gz">x-1.2.3.tar.gz</a>"#;
         let list = extract(&script, body, Some("2.15")).unwrap();
@@ -210,7 +187,4 @@ UPSTREAM = {
             "https://example.com/sources/x/2.15/x-1.2.3.tar.gz"
         );
     }
-
-    // join 带 {line} 而 url 不带的脚本在 Script::parse 就报错，见 script.rs 的
-    // join_line_requires_url_line；这里不再重复。
 }

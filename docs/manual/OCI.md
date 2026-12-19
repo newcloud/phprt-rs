@@ -250,7 +250,7 @@ state 的通用字段见 [USER.md](USER.md)。
   5. 项目切了：保留 rootfs，只重启运行时容器并换挂载
   6. 拿实例锁；同一实例同时只允许一个 phprt，第二个等待
   7. 生成 OCI spec：项目根、download_dir、build_dir、内部目录、备份目录、
-     配置文件（只读）、recipes（只读）、/phprt、/etc/resolv.conf；共享宿主网络
+     配置文件（只读）、/packages、/bundles（只读）、/phprt、/etc/resolv.conf；共享宿主网络
   8. 创建 / 复用 libcontainer 实例（rootless + systemd cgroup）
   9. 探测 /phprt --version，确认二进制能在镜像里跑
  10. 把整条命令转发进容器
@@ -289,7 +289,7 @@ catalog、下载、解压、编译仍然复用同一套代码。`PHPRT_IN_CONTAI
 apt 镜像会先执行 `apt-get update`，并按 [§9](#9-镜像家族与-apt-沙箱) 的家族设置在
 实例里关掉 apt 的降权沙箱。装完仍然缺就报错，不循环安装。
 
-Linker 的缺命令也走这份列表：`ld.bfd` / `mold` 在 `recipes/images.toml` 的
+Linker 的缺命令也走这份列表：`ld.bfd` / `mold` 在 `packages/images.toml` 的
 `[package_maps.*]` 里有映射。解析先看整条候选链是否已有可用项，都不可用才装包；
 所以容器里 mold 缺失、bfd 存在时，bundle 偏好 `mold` + 回退 `bfd` 会直接用 bfd，
 不会为了首选去装 mold。
@@ -344,7 +344,7 @@ phprt install php@8.5.13 '...' --sapi 'cli' --image sha256:c9fbab…
 
 ## 9. 镜像家族与 apt 沙箱
 
-镜像家族按**镜像内容**识别，不按引用或 digest。`recipes/images.toml` 的
+镜像家族按**镜像内容**识别，不按引用或 digest。`packages/images.toml` 的
 `[families.<名字>]` 只写事实和必要设置：
 
 ```toml
@@ -511,7 +511,7 @@ nginx 1.29 的默认做法是开 `xcrypt` feature：phprt 自己编译 libxcrypt
 `--dep 'libxcrypt=variant:shared'` 测试 shared 变体。
 
 PHP 7.4 / 8.0 / 8.1 也默认打开同名 `xcrypt` feature，并在
-`recipes/bundles/php/<系列>.toml` 的 `[dep_variants]` 里指定 libxcrypt 为 static。PHP 的 configure 和 Makefile 使用 `LDFLAGS`，
+`bundles/product/php/php-<系列>.toml` 的 `[dep_variants]` 里指定 libxcrypt 为 static。PHP 的 configure 和 Makefile 使用 `LDFLAGS`，
 依赖的 `-L` 由构建环境自动注入，不需要 nginx 那种单值 `--with-ld-opt`。PHP 8.2
 起默认使用自带的 crypt 实现，不链接系统 libcrypt，因此不启用这个 feature。
 
@@ -601,7 +601,7 @@ libc.so.6       => /lib64/libc.so.6
 
 **`error: 镜像同时匹配多个家族`**
 
-`recipes/images.toml` 的两个 `[families.*]` 都命中了该镜像（例如都写了
+`packages/images.toml` 的两个 `[families.*]` 都命中了该镜像（例如都写了
 `pm = "apt"`，且 `id_like` 与镜像的 ID / ID_LIKE 有交集）。收紧 `id_like`，
 让同一镜像只命中一个家族。
 

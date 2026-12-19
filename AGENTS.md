@@ -78,9 +78,9 @@
   - 不能为了“可配置”新增未验证的线（每条线都要有 catalog 地址并通过构建）；
   - 不要把同一个默认线在每个系列里重复一遍，也不要靠约束恰好剩一条来隐式选线；
     看到 `自动使用唯一可用线` 时，要么在 bundle 写明确默认，要么把约束收敛成只写例外。
-- 补丁号只写在 `recipes/catalog.toml`；recipe、bundle 不写补丁号。state 只记录实际装过的
-  `line` / `version`，不复制 `url` / `sha256`；解析时 `--lock` 从 state 取版本、从 catalog
-  取源码，详见 `docs/manual/USER.md`。
+- 补丁号只写在 `packages/**/source.toml`；recipe、bundle 不写补丁号。state 只记录实际装过的
+  `line` / `version`，不复制 `url` / `sha256`；解析时 `--lock` 从 state 取版本、从
+  `source.toml` 取源码，详见 `docs/manual/USER.md`。
 - bundle 顶层只写有独立版本线的组件；依赖库默认线写 `[deps]`。bundled 组件没有版本线，不能写顶层。
 - catalog 上的注释不删除。改地址、改版本时同步更新注释内容，保留原意。
 - catalog 的一条线是一个补丁数组：默认取数组中版本最大的补丁，和顺序无关。
@@ -90,11 +90,11 @@
 - 填 catalog 前先按 `docs/design/ADD-RECIPE.md` 判断下载地址是否跳转：跨站点跳转写跳转后的
   最终地址并注释说明；同一发布方的临时签名跳转写稳定发布地址。
 - dep recipe 不写产品关系；产品与库版本的对应写在消费组件或产品里。
-- 有自己版本线的组件用 `LINES`；bundled 组件用 `PRODUCT_LINES` 约束同名依赖库，
-  用 `PRODUCT_DEP_LINES` 约束不同名依赖槽（如 gd 的 libpng/jpeg）。
+- 外部组件的版本线和支持系列写在 `package.toml` 的 `[compat]`；内置组件的依赖约束和
+  产品自身的依赖线写产品包 `package.toml` 的 `[components.<名>.deps]` / `[deps]`。
 - `target(ctx)` 只写构建参数，不判断兼容性。
-- 是否 bundled、bundled 组件的关闭参数写在 `products/php/<系列>.star` 的
-  `bundled` / `bundled_disable`；component recipe 不写 `origin`、`static_enable`、
+- 内置组件清单写在产品包 `package.toml` 的 `[components]`，关闭参数写在产品 Recipe 的
+  `bundled_disable`；component recipe 不写 `origin`、`static_enable`、
   `static_disable`，用 `ctx["is_bundled"]`。
 - 上游源码要先改再编时（如删除已移除头文件的 include），或需要把只有 `config0.m4`
   的扩展准备成 `config.m4` 时，component recipe 用
@@ -121,8 +121,8 @@
 - 组件自己的条件能力用 `requires` 声明，不写成 `target(ctx)` 里的 if：
   `feature(configure=[...], requires={"product": ["8.5","8.6"], "dep": {"openssl": ["3.5","4.0"]}})`。
   显式选择不满足时报错并说明是哪一条不满足；bundle 默认不满足时提示并丢弃。
-- 新增/删除版本线时同步改 catalog、组件 recipe 的
-  `LINES`/`PRODUCT_LINES`/`PRODUCT_DEP_LINES`，必要时改 bundle。
+- 新增/删除版本线时同步改对应包的 `source.toml`、消费方 `package.toml` 的约束，
+  必要时改 Bundle。
 - 每个产品系列必须有对应的 `bundles/<产品>/<系列>.toml` 和
   `products/<产品>/<系列>.star`。
 - 产品共享 profile 写在 `products/<产品>/_profile.star`，只定义 `PROFILE`；
@@ -139,7 +139,7 @@
 - 新增 recipe 的硬校验（写错会直接加载失败，不静默忽略）：
   - `Target` 拒绝未知字段；旧的 `host_tools` 已删除，写了会报错；
   - `tools` 里不能写 `gcc` / `g++` / `gxx` / `cc` / `c++`，编译器只属于 `toolchain`；
-  - `recipes/tools/<名字>.star`：`catalog.toml` 有同名条目就按版本下载构建；没有
+  - `packages/tools/<名字>/<名字>.star`：`source.toml` 有同名条目就按版本下载构建；没有
     就是系统提供（如 perl），只读 `feature_checks`，不下载不编译。只能用
     `tool_target(...)`，不能声明 `needs` 或产品 / 组件字段；
   - `toolchain` 的档位不能重叠，`gcc` 档位只写 `cflags`、`gxx` 档位只写 `cxxflags`。
@@ -148,7 +148,7 @@
   产品 profile 的 `tools` 只作用于产品和组件；依赖不继承它，`defs.star` 的 `dep()`
   给每个依赖注入产品无关的 `make` / `ar` / `ranlib` / `sh` 基线，其余命令
   （cmake、nasm、perl）写在该 dep 的 `tools`。解析宿主优先，宿主不满足时
-  复用 `.phprt/build/tools`，再否则从 `recipes/tools/<名字>.star` 构建；同名工具允许
+  复用 `.phprt/build/tools`，再否则从 `packages/tools/<名字>/<名字>.star` 构建；同名工具允许
   多版本并存。gcc / g++ 不写在 `tools` 里，由产品系列 recipe 的
   `toolchain = TOOLCHAIN` 声明档位。详见 `docs/design/TOOLS.md`。
 - 安装后行为写在产品 profile 的 `post_install`：`ensure_dir` / `write_file` /

@@ -8,39 +8,37 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn recipes() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes")
+fn collect_bundles(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("读产品 bundles") {
+        let path = entry.expect("读 bundle 条目").path();
+        if path.is_dir() {
+            collect_bundles(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("toml") {
+            out.push(path);
+        }
+    }
 }
 
 fn product_series() -> Vec<String> {
-    let dir = recipes().join("bundles");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("bundles")
+        .join("product");
+    let mut files = Vec::new();
+    collect_bundles(&dir, &mut files);
     let mut out = Vec::new();
-    for product in fs::read_dir(&dir).expect("读不到 recipes/bundles") {
-        let product = product.expect("读 bundles 条目").path();
-        if !product.is_dir() {
+    for bundle in files {
+        let text = fs::read_to_string(&bundle).unwrap();
+        let table: toml::Table = toml::from_str(&text).unwrap();
+        let Some(product) = table.get("product").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(series) = table.get("series").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if table.get("default").and_then(|v| v.as_bool()) != Some(true) {
             continue;
         }
-        let name = product
-            .file_name()
-            .expect("bundles 子目录有名字")
-            .to_string_lossy()
-            .into_owned();
-        for bundle in fs::read_dir(&product).expect("读产品 bundles") {
-            let bundle = bundle.expect("读 bundle 条目").path();
-            if bundle.extension().and_then(|ext| ext.to_str()) != Some("toml") {
-                continue;
-            }
-            let series = bundle
-                .file_stem()
-                .expect("bundle 有文件名")
-                .to_string_lossy()
-                .into_owned();
-            // 产品默认层不是系列。
-            if series == "defaults" {
-                continue;
-            }
-            out.push(format!("{name}@{series}"));
-        }
+        out.push(format!("{product}@{series}"));
     }
     out.sort();
     out
@@ -51,18 +49,16 @@ fn product_series() -> Vec<String> {
 fn every_product_series_plans() {
     let root = std::env::temp_dir().join(format!("phprt-recipe-smoke-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::os::unix::fs::symlink(repo_root.join("packages"), root.join("packages")).unwrap();
+    std::os::unix::fs::symlink(repo_root.join("bundles"), root.join("bundles")).unwrap();
     let all = product_series();
-    assert!(!all.is_empty(), "recipes/bundles 下没有产品系列");
+    assert!(!all.is_empty(), "bundles/product 下没有产品系列");
     let php_tree = fake_php_tree(&root);
     for target in all {
         let mut command = Command::new(env!("CARGO_BIN_EXE_phprt"));
-        command
-            .arg("--root")
-            .arg(&root)
-            .arg("--recipes")
-            .arg(recipes())
-            .arg("plan")
-            .arg(&target);
+        command.arg("--root").arg(&root).arg("plan").arg(&target);
         if target.starts_with("frankenphp@") {
             command.arg(format!("--php-path={}", php_tree.display()));
         }

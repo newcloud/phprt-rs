@@ -60,7 +60,9 @@ for SERIES in "${SERIES_LIST[@]}"; do
   ROOT="$ROOT_BASE/$SERIES"
   rm -rf "$ROOT"
   mkdir -p "$ROOT"
-  GLOBAL_ARGS=(--root "$ROOT" --recipes "$REPO/recipes")
+  ln -s "$REPO/packages" "$ROOT/packages"
+  ln -s "$REPO/bundles" "$ROOT/bundles"
+  GLOBAL_ARGS=(--root "$ROOT")
   [ -n "$DOWNLOAD_DIR" ] && GLOBAL_ARGS+=(--download-dir "$DOWNLOAD_DIR")
   [ -n "${OPT_DIR:-}" ] && GLOBAL_ARGS+=(--opt-dir "$OPT_DIR")
   DOWNLOAD_ARGS=(--no-refresh)

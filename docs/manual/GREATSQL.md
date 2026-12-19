@@ -1,8 +1,8 @@
 # GreatSQL 手册
 
 > 迁移说明：GreatSQL 8.4 已迁到 `packages/product/greatsql/`、`packages/dep/` 与
-> `bundles/product/greatsql/8.4.toml`；旧 `recipes/` 中的同名文件保留为迁移前历史，
-> 不参与加载。迁移边界见 [../design/PACKAGE-MIGRATION.md](../design/PACKAGE-MIGRATION.md)。
+> `bundles/product/greatsql/8.4.toml`；事实来源都在 `packages/` 与 `bundles/`，旧的
+> `recipes/` 迁移前文件已归档为本地 `old_recipes/`，不进入 Git、不参与加载。迁移边界见 [../design/PACKAGE-MIGRATION.md](../design/PACKAGE-MIGRATION.md)。
 
 这篇只写 GreatSQL 专用的安装、初始化和运行。通用的下载、离线、代理、全局安装、
 输出和 `scheme` 参数见 [USER.md](USER.md)，不在这里重复。

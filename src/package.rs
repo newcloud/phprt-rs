@@ -1,7 +1,6 @@
 //! Package / Source 索引：扫描 `packages/` 下的 `package.toml` 和 `source.toml`。
 //!
-//! 当前阶段先接入 Nginx 闭包；`recipes/` 旧路径继续由 recipe.rs 处理。这里只做
-//! 扫描、严格校验和索引构建，Recipe 仍由现有加载流程按入口路径求值。
+//! 这里只做扫描、严格校验和索引构建，Recipe 由声明阶段按入口路径求值。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -21,25 +20,19 @@ pub struct Resources {
 }
 
 impl Resources {
-    /// 从 recipes 目录定位同级的 `packages/` 与 `bundles/`。
-    ///
-    /// 找不到任何 `package.toml` 时返回 `None`，旧 `recipes/` 路径照常使用。
-    pub fn discover(recipes: &Path) -> Result<Option<Self>> {
-        let root = match recipes.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-            _ => PathBuf::from("."),
-        };
+    /// 从资源根目录定位 `packages/` 与 `bundles/`。
+    pub fn discover(root: &Path) -> Result<Self> {
         let packages_root = root.join("packages");
         if !packages_root.is_dir() {
-            return Ok(None);
+            bail!("{} 里没有 packages/ 目录", root.display());
         }
         if collect_named_files(&packages_root, "package.toml")?.is_empty() {
-            return Ok(None);
+            bail!("{} 里没有任何 package.toml", packages_root.display());
         }
-        Ok(Some(Self {
-            root,
+        Ok(Self {
+            root: root.to_path_buf(),
             packages_root,
-        }))
+        })
     }
 
     pub fn load(&self) -> Result<(PackageIndex, SourceIndex)> {
@@ -998,8 +991,8 @@ fn parse_source(path: &Path) -> Result<Source> {
 mod tests {
     use super::*;
 
-    fn repo_recipes() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes")
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
     }
 
     fn temp_package(name: &str, manifest: &str) -> PathBuf {
@@ -1034,7 +1027,7 @@ mod tests {
 
     #[test]
     fn repository_index_loads_nginx_closure() {
-        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
         let product = index.product("nginx").unwrap();
         assert_eq!(product.id, "nginx");
@@ -1181,7 +1174,7 @@ recipe = "recipe.star"
 
     #[test]
     fn php_86_product_and_ssh2_packages_match_index_contract() {
-        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
         let php = index.product_by_id("php-8.6").unwrap();
         assert_eq!(php.name, "php");
@@ -1212,7 +1205,7 @@ recipe = "recipe.star"
         assert_eq!(ssh2.compat["1.6"].series, ["8.6"]);
         assert_eq!(ssh2.compat["1.6"].deps["libssh2"], ["1.11"]);
         let catalog = sources.to_catalog();
-        assert_eq!(catalog.get("php", "8.6").unwrap().version, "8.6.0");
+        assert_eq!(catalog.get("php", "8.6").unwrap().version, "8.6.1");
         assert_eq!(catalog.get("ssh2", "1.6").unwrap().version, "1.6.1");
         let php_source = &sources.sources["php"];
         assert_eq!(php_source.versions.len(), 8);
@@ -1221,7 +1214,7 @@ recipe = "recipe.star"
 
     #[test]
     fn php_85_external_components_and_deps_match_index_contract() {
-        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
         let catalog = sources.to_catalog();
 
@@ -1247,7 +1240,7 @@ recipe = "recipe.star"
         assert_eq!(catalog.get("libyaml", "0.2").unwrap().version, "0.2.5");
         assert_eq!(
             catalog.get("imagemagick", "7.1").unwrap().version,
-            "7.1.2-36"
+            "7.1.2-38"
         );
         assert_eq!(catalog.get("rabbitmq-c", "0.18").unwrap().version, "0.18.1");
         assert_eq!(catalog.get("librdkafka", "2.16").unwrap().version, "2.16.0");
@@ -1320,7 +1313,7 @@ recipe = "recipe.star"
 
     #[test]
     fn php_85_product_package_matches_index_contract() {
-        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
         let php = index.product_by_id("php-8.5").unwrap();
         assert_eq!(php.name, "php");
@@ -1343,26 +1336,26 @@ recipe = "recipe.star"
         assert_eq!(php.components["gd"].deps["8.5"]["libtiff"], ["4.7"]);
 
         let catalog = sources.to_catalog();
-        assert_eq!(catalog.get("php", "8.5").unwrap().version, "8.5.13");
-        assert_eq!(sources.sources["php"].versions["8.5"].len(), 3);
-        assert_eq!(sources.sources["php"].versions["8.6"].len(), 1);
+        assert_eq!(catalog.get("php", "8.5").unwrap().version, "8.5.14");
+        assert_eq!(sources.sources["php"].versions["8.5"].len(), 4);
+        assert_eq!(sources.sources["php"].versions["8.6"].len(), 2);
     }
 
     #[test]
     fn php_84_83_82_product_packages_match_index_contract() {
-        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
         let catalog = sources.to_catalog();
         for (series, components, version, patches, openssl) in [
             (
                 "8.4",
                 68usize,
-                "8.4.28",
-                5usize,
+                "8.4.29",
+                6usize,
                 vec!["1.1.1", "3.0", "3.5"],
             ),
-            ("8.3", 72, "8.3.37", 2, vec!["1.1.1", "3.0", "3.5"]),
-            ("8.2", 72, "8.2.36", 2, vec!["1.1.1", "3.0", "3.5"]),
+            ("8.3", 72, "8.3.38", 3, vec!["1.1.1", "3.0", "3.5"]),
+            ("8.2", 72, "8.2.37", 3, vec!["1.1.1", "3.0", "3.5"]),
         ] {
             let php = index.product_by_id(&format!("php-{series}")).unwrap();
             assert_eq!(php.name, "php", "{series}");
@@ -1416,7 +1409,7 @@ recipe = "recipe.star"
 
     #[test]
     fn php_81_80_product_packages_match_index_contract() {
-        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
         let catalog = sources.to_catalog();
         for (series, components, version, openssl, libcurl, libxml2, icu, dl_test, random) in [
@@ -1485,7 +1478,7 @@ recipe = "recipe.star"
 
     #[test]
     fn php_74_product_package_matches_index_contract() {
-        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
         let php = index.product_by_id("php-7.4").unwrap();
         assert_eq!(php.name, "php");
@@ -1517,7 +1510,7 @@ recipe = "recipe.star"
 
     #[test]
     fn frankenphp_closure_matches_package_index_contract() {
-        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
         let catalog = sources.to_catalog();
 
@@ -1616,7 +1609,7 @@ artifacts = [
 
     #[test]
     fn greatsql_closure_matches_package_index_contract() {
-        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
         let catalog = sources.to_catalog();
 
@@ -1637,7 +1630,7 @@ artifacts = [
         assert!(sources.sources["greatsql"].upstream.is_some());
 
         for (name, line, version) in [
-            ("abseil", "20230802", "20230802.1"),
+            ("abseil", "20230802", "20230802.3"),
             ("libaio", "0.3", "0.3.113"),
             ("libedit", "3.1", "3.1-20240808"),
             ("libprotobuf", "24", "24.4"),

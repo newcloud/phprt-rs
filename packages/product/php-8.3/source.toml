@@ -1,7 +1,7 @@
 # 从 recipes/catalog.toml 迁移的 php 版本线。
 
 [versions."8.3"]
-artifacts = [ { version = "8.3.26", url = "https://www.php.net/distributions/php-8.3.26.tar.gz", sha256 = "c96dac9745db9216a299007d144b593f4e4e7d95b4618b2a9591e5e5585200d5" }, { version = "8.3.37", url = "https://www.php.net/distributions/php-8.3.37.tar.gz", sha256 = "cdd2ed867cb104ececff7c0292142c807c68a6b6da1b114ead4d586fba628a4f" } ]
+artifacts = [ { version = "8.3.26", url = "https://www.php.net/distributions/php-8.3.26.tar.gz", sha256 = "c96dac9745db9216a299007d144b593f4e4e7d95b4618b2a9591e5e5585200d5" }, { version = "8.3.37", url = "https://www.php.net/distributions/php-8.3.37.tar.gz", sha256 = "cdd2ed867cb104ececff7c0292142c807c68a6b6da1b114ead4d586fba628a4f" }, { version = "8.3.38", url = "https://www.php.net/distributions/php-8.3.38.tar.gz", sha256 = "ca6f298ed88d636d0e5ae32e48d4676f9046ef1d1b7acdea8384a92a1e789c2e" } ]
 
 [upstream]
 url = "https://www.php.net/releases/index.php?json&version={line}"

@@ -26,6 +26,7 @@ artifacts = [
 [versions."6.3"]
 artifacts = [
   { version = "6.3.0", url = "https://pecl.php.net/get/swoole-6.3.0.tgz", sha256 = "f7693b21db9a92dd8144e0e29a4872bd4544b3080b38e0c7381afde32354982f" },
+  { version = "6.3.2", url = "https://pecl.php.net/get/swoole-6.3.2.tgz", sha256 = "c30c02e4b80047fe7b9f034672499e76239936b6ae068e648e2e90ba97ddda50" },
 ]
 
 [upstream]

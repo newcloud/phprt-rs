@@ -152,9 +152,9 @@ phprt install php@8.5 --downloads --proxy http://127.0.0.1:8080
 | --- | --- | --- |
 | `audit` 退出 1，提示 N 项未处理 | 没做完 | 按 [FEATURES.md](../design/FEATURES.md) 处置选项 |
 | `plan` 报约束冲突 / 版本线不支持产品 | 改错层或线不兼容 | 改 recipe 约束或换线，不要删约束 |
-| `plan` 报 catalog 没有线 | 漏加 catalog | 补 `catalog.toml`，旧补丁保留 |
+| `plan` 报 source 没有线 | 漏加版本数据 | 补对应包 `source.toml`，旧补丁保留 |
 | `install` 报宿主缺命令 | 环境问题 | 按提示安装；不要改 recipe 绕过 |
-| 下载失败 / sha256 不匹配 | 地址或校验值错 | 改 `catalog.toml`；sha256 必须重算 |
+| 下载失败 / sha256 不匹配 | 地址或校验值错 | 改 `source.toml`；sha256 必须重算 |
 | 构建日志末尾报编译器错误 | recipe 或上游不兼容 | 修 `configure` / feature / 版本线；不要伪造成功 |
 | `install` 失败后 state 没变 | 预期行为 | 修好后重跑，不要手改 state |
 | `add` 报 ini 已存在 | 现场冲突 | 先确认是不是用户文件；`--force` 只在明确要覆盖时用 |

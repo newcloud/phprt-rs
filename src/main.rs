@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 
-use crate::bundle::{Bundle, BundleLayers, validate_product_defaults};
+use crate::bundle::{Bundle, BundleLayers};
 use crate::catalog::Catalog;
 use crate::platform::PlatformContext;
 use crate::recipe::{Kind, RawComponent, RecipeMeta, Registry, Selection, Strategy, Target};
@@ -59,10 +59,6 @@ struct Cli {
     /// 配置文件；默认 <root>/phprt.toml，空值按默认处理
     #[arg(short = 'c', long = "config", global = true, value_parser = path_value)]
     config: Option<PathBuf>,
-
-    /// recipe 目录；空或未指定时用 phprt.toml 的 recipes，再退回 ./recipes
-    #[arg(long, global = true, value_parser = path_value)]
-    recipes: Option<PathBuf>,
 
     /// 项目根目录；本地模式的工具目录默认 <root>/.phprt
     #[arg(long, default_value = ".", global = true)]
@@ -134,7 +130,7 @@ enum Cmd {
         /// 把已有组件和依赖锁到 state 记录的实际补丁
         #[arg(long)]
         lock: bool,
-        /// Linker：system 或 recipes/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
+        /// Linker：system 或 packages/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
         #[arg(long, value_name = "NAME")]
         linker: Option<String>,
         /// 用哪个构建镜像预览（digest / digest 前缀 / 别名 / 镜像引用），不写 state
@@ -188,7 +184,7 @@ enum Cmd {
         /// 把已有组件和依赖锁到 state 记录的实际补丁
         #[arg(long)]
         lock: bool,
-        /// Linker：system 或 recipes/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
+        /// Linker：system 或 packages/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
         #[arg(long, value_name = "NAME")]
         linker: Option<String>,
         /// 用哪个构建镜像（digest / digest 前缀 / 别名 / 镜像引用）；本地没有时自动拉取，之后沿用
@@ -221,7 +217,7 @@ enum Cmd {
         /// 本次不备份 PHP 扩展的 ini
         #[arg(long = "no-backup-php-ext-ini")]
         no_backup_php_ext_ini: bool,
-        /// Linker：system 或 recipes/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
+        /// Linker：system 或 packages/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
         #[arg(long, value_name = "NAME")]
         linker: Option<String>,
         /// 用哪个构建镜像（digest / digest 前缀 / 别名 / 镜像引用）；本地没有时自动拉取，之后沿用
@@ -261,7 +257,7 @@ enum Cmd {
         /// 把已有组件和依赖锁到 state 记录的实际补丁
         #[arg(long)]
         lock: bool,
-        /// Linker：system 或 recipes/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
+        /// Linker：system 或 packages/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
         #[arg(long, value_name = "NAME")]
         linker: Option<String>,
         /// 用哪个构建镜像（digest / digest 前缀 / 别名 / 镜像引用）；本地没有时自动拉取，之后沿用
@@ -304,7 +300,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// 维护 recipes/catalog.toml：查上游、写回
+    /// 维护源码索引：查上游、写回 packages/**/source.toml
     Catalog {
         #[command(subcommand)]
         command: CatalogCmd,
@@ -391,7 +387,7 @@ enum BuildimagesCmd {
 
 #[derive(Subcommand, Clone)]
 enum CatalogCmd {
-    /// 查询上游最新补丁，写进 catalog.toml（写前备份）
+    /// 查询上游最新补丁，写进 packages/**/source.toml（写前备份）
     Update {
         /// 只打印计划，不写文件
         #[arg(long)]
@@ -399,7 +395,7 @@ enum CatalogCmd {
         /// 回填已有条目缺失的 sha256（默认不做，普通使用不用加）
         #[arg(long = "fill-sha256")]
         fill_sha256: bool,
-        /// 只更新这些组件；空表示全部（没有 upstream 脚本的跳过）
+        /// 只更新这些组件；空表示全部（没有 [upstream] 的跳过）
         components: Vec<String>,
     },
 }
@@ -600,13 +596,13 @@ fn run() -> Result<()> {
         }
     }
     let exe = std::env::current_exe().ok();
-    let recipes = effective_recipes(cli.recipes.as_deref(), &cli.root, &config, exe.as_deref())?;
+    let resources_root = effective_resources(&cli.root, exe.as_deref())?;
 
     if let Cmd::Buildimages { command } = &cli.cmd {
-        buildenv::handle_buildimages(&cli, command, &recipes)?;
+        buildenv::handle_buildimages(&cli, command, &resources_root)?;
         return Ok(());
     }
-    if buildenv::maybe_forward(&cli, &recipes)? {
+    if buildenv::maybe_forward(&cli, &resources_root)? {
         return Ok(());
     }
 
@@ -631,34 +627,14 @@ fn run() -> Result<()> {
                 fill_sha256,
                 components,
             } => {
-                // Package 布局存在时，事实来源是 packages/**/source.toml；
-                // 只有没有 packages/ 的旧 recipes 项目才写回 catalog.toml。
-                let origin = match package::Resources::discover(&recipes)? {
-                    Some(resources) => {
-                        let entries = package::source_file_entries(&resources.packages_root)?;
-                        if entries.is_empty() {
-                            phprt_upstream::Origin::Catalog {
-                                recipes: recipes.clone(),
-                            }
-                        } else {
-                            phprt_upstream::Origin::Packages {
-                                files: entries
-                                    .into_iter()
-                                    .map(|(component, path)| phprt_upstream::SourceTarget {
-                                        component,
-                                        path,
-                                    })
-                                    .collect(),
-                            }
-                        }
-                    }
-                    None => phprt_upstream::Origin::Catalog {
-                        recipes: recipes.clone(),
-                    },
-                };
-                let packages_mode = origin.is_packages();
+                let resources = package::Resources::discover(&resources_root)?;
+                let entries = package::source_file_entries(&resources.packages_root)?;
+                let files = entries
+                    .into_iter()
+                    .map(|(component, path)| phprt_upstream::SourceTarget { component, path })
+                    .collect();
                 let report = phprt_upstream::run(phprt_upstream::Options {
-                    store: origin,
+                    files,
                     cache: layout::downloads_dir(&cli.root),
                     backup_dir: patch_check::backup_dir(&cli.root),
                     // 并发 / 分片 / 超时和 install 的默认值一致（docs/manual/USER.md §8）。
@@ -678,11 +654,7 @@ fn run() -> Result<()> {
                     fill_sha256: *fill_sha256,
                     components: components.clone(),
                     lines: Vec::new(),
-                    validate: if packages_mode {
-                        Box::new(package::validate_source_file)
-                    } else {
-                        Box::new(|path| Catalog::load(path).map(|_| ()))
-                    },
+                    validate: Box::new(package::validate_source_file),
                 })?;
                 print!("{}", report.text());
                 if report.partial_failure {
@@ -695,7 +667,7 @@ fn run() -> Result<()> {
 
     let mut allow_online = true;
     loop {
-        match run_body(&cli, &config, &recipes, allow_online)? {
+        match run_body(&cli, &config, &resources_root, allow_online)? {
             RunOutcome::Done => return Ok(()),
             RunOutcome::Retry => allow_online = false,
         }
@@ -847,13 +819,14 @@ fn resolve_package_base(
     product_version: &str,
     selected: &[String],
     prelim_lines: &BTreeMap<String, bind::SlotChoice>,
+    version_pins: &BTreeMap<String, String>,
     platform: &PlatformContext,
     mut dep_sources: BTreeMap<String, recipe::DepSource>,
 ) -> Result<PackageBaseResolution> {
     let active_components = selected_external_components(&repo.packages, product_name, selected);
     let pins = lock::EffectivePins {
         lines: prelim_lines.clone(),
-        versions: BTreeMap::new(),
+        versions: version_pins.clone(),
     };
     let component_bindings = if active_components.is_empty() {
         bind::Bindings::default()
@@ -1015,6 +988,7 @@ fn expand_package_feature_needs(
     series: &str,
     selected: &[String],
     prelim_lines: &BTreeMap<String, bind::SlotChoice>,
+    version_pins: &BTreeMap<String, String>,
     platform: &PlatformContext,
     known: &mut BTreeMap<String, Target>,
     selected_features: &BTreeMap<String, Vec<String>>,
@@ -1024,7 +998,7 @@ fn expand_package_feature_needs(
     let active_components = selected_external_components(&repo.packages, product_name, selected);
     let pins = lock::EffectivePins {
         lines: prelim_lines.clone(),
-        versions: BTreeMap::new(),
+        versions: version_pins.clone(),
     };
     let mut bindings = bind::Bindings::default();
     let mut previous_lines: BTreeMap<String, bind::BoundLine> = BTreeMap::new();
@@ -1094,8 +1068,7 @@ fn expand_package_feature_needs(
 
 #[allow(clippy::too_many_arguments)]
 fn load_targets_for(
-    repo: Option<&PackageRepository>,
-    recipes: &Path,
+    repo: &PackageRepository,
     catalog: &Catalog,
     product_name: &str,
     series: &str,
@@ -1108,45 +1081,29 @@ fn load_targets_for(
     component_lines: &BTreeMap<String, String>,
     platform: &PlatformContext,
 ) -> Result<Registry> {
-    if let Some(repo) = repo {
-        recipe::load_package_targets(
-            &repo.resources.packages_root,
-            &repo.packages,
-            catalog,
-            &repo.declarations,
-            &repo.product_package_id,
-            product_name,
-            series,
-            product_version,
-            metas,
-            bindings,
-            features,
-            explicit_features,
-            ctx,
-            component_lines,
-            platform,
-        )
-    } else {
-        recipe::load_targets(
-            recipes,
-            catalog,
-            product_name,
-            series,
-            product_version,
-            metas,
-            bindings,
-            features,
-            explicit_features,
-            ctx,
-            platform,
-        )
-    }
+    recipe::load_package_targets(
+        &repo.resources.packages_root,
+        &repo.packages,
+        catalog,
+        &repo.declarations,
+        &repo.product_package_id,
+        product_name,
+        series,
+        product_version,
+        metas,
+        bindings,
+        features,
+        explicit_features,
+        ctx,
+        component_lines,
+        platform,
+    )
 }
 
 fn run_body(
     cli: &Cli,
     config: &config::Config,
-    recipes: &Path,
+    resources_root: &Path,
     allow_online: bool,
 ) -> Result<RunOutcome> {
     // 最终执行环境的唯一平台上下文：Bundle 平台条件、Recipe 平台能力、
@@ -1354,86 +1311,58 @@ fn run_body(
     };
     let (product_name, requested) = split_target(&target_spec)?;
 
-    // 产品有完整 Package 闭包并且当前系列存在默认 Product Bundle 时走新路径；
-    // 其余情况（未迁移产品或尚未迁移/接通的系列）继续走旧 recipes/ 过渡路径。
-    let resources = package::Resources::discover(recipes)?;
-    let mut package_repo: Option<PackageRepository> = None;
-    let mut package_layers: Option<BundleLayers> = None;
-    let (catalog, metas, series) = if let Some(resources) = resources {
-        let (packages, sources) = resources.load()?;
-        let mut selected = None;
-        if packages.has_product(&product_name) {
-            let catalog = sources.to_catalog();
-            let declarations = recipe::DeclarationCache::default();
-            let metas = recipe::load_package_metas(
-                &resources.packages_root,
-                &packages,
-                &catalog,
-                &declarations,
-                &platform,
-            )?;
-            let package_series = catalog
-                .find_product_series(&product_name, &requested)
-                .ok()
-                .or_else(|| {
-                    recipe::product_series(&metas, &catalog, &product_name, &requested).ok()
-                });
-            if let Some(series) = package_series
-                && bundle::has_default_product_bundle(&resources.root, &product_name, &series)?
-            {
-                let layers = BundleLayers::load_package(
-                    &resources.root,
-                    &product_name,
-                    &series,
-                    &packages,
-                    &metas,
-                    &platform,
-                )?;
-                let product_package_id = layers.product_package_id.clone().ok_or_else(|| {
-                    anyhow!("{product_name}@{series} 的 Product Bundle 没有关联 Product Package")
-                })?;
-                selected = Some((
-                    catalog,
-                    metas,
-                    series,
-                    declarations,
-                    layers,
-                    packages,
-                    product_package_id,
-                ));
-            }
-        }
-        if let Some((catalog, metas, series, declarations, layers, packages, product_package_id)) =
-            selected
-        {
-            package_repo = Some(PackageRepository {
-                resources,
-                packages,
-                declarations,
-                product_package_id,
-            });
-            package_layers = Some(layers);
-            (catalog, metas, series)
-        } else {
-            let catalog = Catalog::load(&recipes.join("catalog.toml"))
-                .with_context(|| format!("加载 {}", recipes.display()))?;
-            let metas = recipe::load_meta(recipes, &catalog)?;
-            let series = recipe::product_series(&metas, &catalog, &product_name, &requested)?;
-            (catalog, metas, series)
-        }
-    } else {
-        let catalog = Catalog::load(&recipes.join("catalog.toml"))
-            .with_context(|| format!("加载 {}", recipes.display()))?;
-        let metas = recipe::load_meta(recipes, &catalog)?;
-        let series = recipe::product_series(&metas, &catalog, &product_name, &requested)?;
-        (catalog, metas, series)
+    // 所有产品都由 packages/ + bundles/ 的 Package 布局提供。
+    let resources = package::Resources::discover(resources_root)?;
+    let (packages, sources) = resources.load()?;
+    if !packages.has_product(&product_name) {
+        let available: Vec<String> = packages
+            .packages
+            .iter()
+            .filter(|package| package.kind == Kind::Product)
+            .map(|package| package.name.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        bail!(
+            "没有 {product_name} 的 Product Package（可用：{}）",
+            available.join(", ")
+        );
+    }
+    let catalog = sources.to_catalog();
+    let declarations = recipe::DeclarationCache::default();
+    let metas = recipe::load_package_metas(
+        &resources.packages_root,
+        &packages,
+        &catalog,
+        &declarations,
+        &platform,
+    )?;
+    let series = catalog
+        .find_product_series(&product_name, &requested)
+        .ok()
+        .or_else(|| recipe::product_series(&metas, &catalog, &product_name, &requested).ok())
+        .ok_or_else(|| {
+            recipe::product_series(&metas, &catalog, &product_name, &requested).unwrap_err()
+        })?;
+    let layers = BundleLayers::load_package(
+        &resources.root,
+        &product_name,
+        &series,
+        &packages,
+        &metas,
+        &platform,
+    )?;
+    let product_package_id = layers.product_package_id.clone().ok_or_else(|| {
+        anyhow!("{product_name}@{series} 的 Product Bundle 没有关联 Product Package")
+    })?;
+    let repo = PackageRepository {
+        resources,
+        packages,
+        declarations,
+        product_package_id,
     };
     // 能力表每次都加载并校验，即使这次选 system：文件坏了是仓库资源的 bug。
-    let linker_table = if let Some(repo) = &package_repo {
-        linker::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?
-    } else {
-        linker::Table::load(&recipes.join("toolchain.toml"))?
-    };
+    let linker_table = linker::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     // 会修改产品树或产品状态的命令先拿 product 锁，覆盖现场判定、备份、安装和 state 保存。
     // `--downloads` 只取源码，不碰产品现场，不拿 product 锁。
     let modifies_product = match &cli.cmd {
@@ -1453,9 +1382,7 @@ fn run_body(
         None
     };
     let explicit_patch = requested != series;
-    let selected_package_id = package_repo
-        .as_ref()
-        .map(|repo| repo.product_package_id.as_str());
+    let selected_package_id = Some(repo.product_package_id.as_str());
     let product_meta = metas
         .iter()
         .find(|meta| {
@@ -1508,11 +1435,6 @@ fn run_body(
         update_cmd,
     )?;
 
-    // Bundle：新路径已在路由阶段加载默认 Product Bundle；旧路径仍读三层目录。
-    let layers = match package_layers {
-        Some(layers) => layers,
-        None => BundleLayers::load(recipes, &product_name, &series, &metas, &platform)?,
-    };
     let bundle = layers.effective(&platform)?;
     bundle.check_product(&product_name)?;
     // 产品 feature：CLI 表达式合成到 state 表达式上，再以 bundle 默认值为基底求值。
@@ -1537,19 +1459,15 @@ fn run_body(
     // state 参与是为了 add / remove 等增量命令不把上次的静态构建悄悄翻回动态。
     let static_intent = requested_static(&cli.cmd) || project.default_static;
     // 产品 defaults 存在时，按全部已发现系列逐个合并并校验（§10）。
-    if let Some(repo) = &package_repo {
-        bundle::validate_package_defaults(
-            &repo.resources.root,
-            &product_name,
-            &repo.packages,
-            &repo.declarations,
-            &metas,
-            &catalog,
-            &platform,
-        )?;
-    } else {
-        validate_product_defaults(recipes, &product_name, &metas, &catalog, &platform)?;
-    }
+    bundle::validate_package_defaults(
+        &repo.resources.root,
+        &product_name,
+        &repo.packages,
+        &repo.declarations,
+        &metas,
+        &catalog,
+        &platform,
+    )?;
 
     let bundled = product_meta.bundled.clone();
 
@@ -1561,16 +1479,11 @@ fn run_body(
                  不是该产品的 bundled 组件"
             );
         }
-        let has_recipe = if let Some(repo) = &package_repo {
-            repo.packages
-                .product_by_id(&repo.product_package_id)
-                .and_then(|package| package.components.get(name))
-                .is_some_and(|entry| entry.recipe.is_some())
-        } else {
-            metas
-                .iter()
-                .any(|meta| meta.kind == Kind::Component && &meta.name == name)
-        };
+        let has_recipe = repo
+            .packages
+            .product_by_id(&repo.product_package_id)
+            .and_then(|package| package.components.get(name))
+            .is_some_and(|entry| entry.recipe.is_some());
         if !has_recipe {
             bail!(
                 "bundle {product_name}/{series}.toml 的 default_components 里 {name} 没有 component recipe"
@@ -1708,11 +1621,34 @@ fn run_body(
     for (name, pin) in &cli_pins {
         prelim_lines.insert(name.clone(), pin.choice.clone());
     }
+    // `--lock`：用 state 记录的实际补丁参与解析；只对本次闭包里真正绑定的
+    // 槽生效，闭包外的历史依赖不会被读到。
+    let mut lock_versions: BTreeMap<String, String> = BTreeMap::new();
+    if lock {
+        for (name, component) in &project.components {
+            if !bundled.contains(name) && !component.version.is_empty() {
+                lock_versions.insert(name.clone(), component.version.clone());
+            }
+        }
+        for (name, dep) in &project.deps {
+            if !dep.version.is_empty() {
+                lock_versions.insert(name.clone(), dep.version.clone());
+            }
+        }
+    }
+    // CLI 精确补丁（如 --dep openssl=3.5.9）始终参与解析；显式换线时丢掉旧补丁。
+    for (name, pin) in &cli_pins {
+        match &pin.version {
+            Some(version) => {
+                lock_versions.insert(name.clone(), version.clone());
+            }
+            None => {
+                lock_versions.remove(name);
+            }
+        }
+    }
     // 来源在选线之前解析：非 managed 的槽不绑定线、不加载 dep recipe。
     let mut dep_sources = effective_dep_sources(&bundle, &project, &dep_specs);
-    if package_repo.is_none() {
-        crate::dep_source::infer_product_sources(&metas, &product_name, &series, &mut dep_sources)?;
-    }
     for spec in &dep_specs {
         let managed = dep_sources
             .get(&spec.name)
@@ -1730,79 +1666,41 @@ fn run_body(
     }
     let cli_source_slots = crate::dep_source::cli_slots(&dep_specs);
     let mut bindings;
-    let mut dep_defaults;
     let mut ctx;
     let mut reg;
-    if let Some(repo) = &package_repo {
-        // Package 路径：只解析基础顶层 needs 的真实闭包，不再预绑定所有单线槽。
-        let base = resolve_package_base(
-            repo,
-            &catalog,
-            &bundle,
-            &metas,
-            &product_name,
-            &series,
-            &version,
-            &selected,
-            &prelim_lines,
-            &platform,
-            dep_sources,
-        )?;
-        bindings = base.bindings;
-        dep_sources = base.dep_sources;
-        dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
-        ctx = bind::context(&product_name, &series, &version, &bindings);
-        ctx["dep_sources"] = dep_sources_json(&dep_sources);
-        reg = load_targets_for(
-            Some(repo),
-            recipes,
-            &catalog,
-            &product_name,
-            &series,
-            &version,
-            &metas,
-            &bindings,
-            &product_features,
-            &explicit_product_features,
-            &ctx,
-            &bundle.component_lines,
-            &platform,
-        )?;
-    } else {
-        bindings = bind::resolve(
-            &catalog,
-            &bundle,
-            &metas,
-            &product_name,
-            &series,
-            &selected,
-            &lock::EffectivePins {
-                lines: prelim_lines.clone(),
-                versions: BTreeMap::new(),
-            },
-            &platform,
-            &dep_sources,
-        )?;
-        // 三层 Bundle 的默认依赖 Feature：plan 只在真正访问 dep 节点时消费。
-        dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
-        ctx = bind::context(&product_name, &series, &version, &bindings);
-        ctx["dep_sources"] = dep_sources_json(&dep_sources);
-        reg = load_targets_for(
-            None,
-            recipes,
-            &catalog,
-            &product_name,
-            &series,
-            &version,
-            &metas,
-            &bindings,
-            &product_features,
-            &explicit_product_features,
-            &ctx,
-            &bundle.component_lines,
-            &platform,
-        )?;
-    }
+    // 只解析基础顶层 needs 的真实闭包，不再预绑定所有单线槽。
+    let base = resolve_package_base(
+        &repo,
+        &catalog,
+        &bundle,
+        &metas,
+        &product_name,
+        &series,
+        &version,
+        &selected,
+        &prelim_lines,
+        &lock_versions,
+        &platform,
+        dep_sources,
+    )?;
+    bindings = base.bindings;
+    dep_sources = base.dep_sources;
+    ctx = bind::context(&product_name, &series, &version, &bindings);
+    ctx["dep_sources"] = dep_sources_json(&dep_sources);
+    reg = load_targets_for(
+        &repo,
+        &catalog,
+        &product_name,
+        &series,
+        &version,
+        &metas,
+        &bindings,
+        &product_features,
+        &explicit_product_features,
+        &ctx,
+        &bundle.component_lines,
+        &platform,
+    )?;
     // 产品输入（目前是 FrankenPHP 的 --php-path）：CLI > state；
     // 必填、路径和产品专属校验都在这里完成。
     let resolved_inputs = {
@@ -1841,11 +1739,6 @@ fn run_body(
         }
     }
 
-    // Package 路径只加载基础闭包，state 里的 Feature 依赖要到 Feature 展开后
-    // 的最终 Registry 才完整，统一在最终阶段做 scoped 校验。
-    if package_repo.is_none() {
-        project.validate(&reg)?;
-    }
     domain::check_bundle(&reg, &bundle)?;
     let no_selection = crate::recipe::TargetSelection::new();
     let selected_sapi = sections::effective_section(
@@ -1892,240 +1785,118 @@ fn run_body(
     domain::apply_configure(&mut reg, &selected_configure)?;
     project.configure = selected_configure.clone();
 
-    let mut cli_sel = if package_repo.is_some() {
-        // Package 路径第一遍的 dep: 可能引用尚未通过 Feature needs 展开的依赖；
-        // 等最终 Registry 组装后会在下面再做一次严格解析。
-        match &scheme_list {
-            Some(list) => recipe::parse_scheme_lenient(&reg, list)?,
-            None => Selection::parse_lenient(&reg, &components.component)?,
-        }
-    } else {
-        match &scheme_list {
-            Some(list) => recipe::parse_scheme(&reg, list)?,
-            None => Selection::parse(&reg, &components.component)?,
-        }
+    // 第一遍的 dep: 可能引用尚未通过 Feature needs 展开的依赖；
+    // 等最终 Registry 组装后会在下面再做一次严格解析。
+    let mut cli_sel = match &scheme_list {
+        Some(list) => recipe::parse_scheme_lenient(&reg, list)?,
+        None => Selection::parse_lenient(&reg, &components.component)?,
     };
     cli_sel.apply_dep_specs(&reg, &dep_specs)?;
     if static_intent {
         expand_static_modes(&reg, &mut cli_sel, &selected)?;
     }
-    let mut product_id = reg.product_any()?.id();
-
-    if let Some(repo) = &package_repo {
-        // Feature 求解：requires.dep 只读基础依赖的最终 managed 绑定；把激活
-        // Feature 的 needs 加入依赖闭包，再把最终解析结果组装回 Registry。
-        let names = scheme_names(&project, &raw, None);
-        project.apply_scheme(&mut reg, &names)?;
-        let sel_base = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
-        let features_base = reg_features(&reg, &sel_base);
-        let product_selected = reg.product(&product_name)?.selected_features.clone();
-        let mut active_features: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let product = reg.product(&product_name)?;
-        active_features.insert(product.id(), product_selected.clone());
-        for component in reg.of_kind(Kind::Component) {
-            let mut selected_features: Vec<String> = sel_base
-                .features_of(component)
-                .map(|set| set.iter().cloned().collect())
-                .unwrap_or_default();
-            selected_features.sort();
-            active_features.insert(component.id(), selected_features);
-        }
-        let mut known: BTreeMap<String, Target> = reg
-            .targets
-            .iter()
-            .filter(|(_, target)| target.kind != Kind::Component || selected.contains(&target.name))
-            .map(|(id, target)| (id.clone(), target.clone()))
-            .collect();
-        let (final_bindings, final_sources) = expand_package_feature_needs(
-            repo,
-            &catalog,
-            &bundle,
-            &metas,
-            &product_name,
-            &series,
-            &selected,
-            &prelim_lines,
-            &platform,
-            &mut known,
-            &active_features,
-            &features_base,
-            dep_sources,
-        )?;
-        bindings = final_bindings;
-        dep_sources = final_sources;
-        ctx = bind::context(&product_name, &series, &version, &bindings);
-        ctx["dep_sources"] = dep_sources_json(&dep_sources);
-        reg = load_targets_for(
-            Some(repo),
-            recipes,
-            &catalog,
-            &product_name,
-            &series,
-            &version,
-            &metas,
-            &bindings,
-            &product_selected,
-            &explicit_product_features,
-            &ctx,
-            &bundle.component_lines,
-            &platform,
-        )?;
-        dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
-        domain::apply_inputs(&mut reg, &resolved_inputs)?;
-        sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
-        sections::apply_section(&mut reg, "modules", &selected_modules)?;
-        domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
-        domain::apply_configure(&mut reg, &selected_configure)?;
-        preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
-        cli_sel = match &scheme_list {
-            Some(list) => recipe::parse_scheme(&reg, list)?,
-            None => Selection::parse(&reg, &components.component)?,
-        };
-        cli_sel.apply_dep_specs(&reg, &dep_specs)?;
-        if static_intent {
-            expand_static_modes(&reg, &mut cli_sel, &selected)?;
-        }
-        product_id = reg.product_any()?.id();
-        project.validate_scoped(&reg)?;
-        project.apply_scheme(&mut reg, &names)?;
-        let sel_final = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
-        let features_final = reg_features(&reg, &sel_final);
-        crate::dep_source::apply_configure_full(
-            &mut reg,
-            &dep_sources,
-            Some(&sel_final),
+    // Feature 求解：requires.dep 只读基础依赖的最终 managed 绑定；把激活
+    // Feature 的 needs 加入依赖闭包，再把最终解析结果组装回 Registry。
+    let names = scheme_names(&project, &raw, None);
+    project.apply_scheme(&mut reg, &names)?;
+    let sel_base = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
+    let features_base = reg_features(&reg, &sel_base);
+    let product_selected = reg.product(&product_name)?.selected_features.clone();
+    let mut active_features: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let product = reg.product(&product_name)?;
+    active_features.insert(product.id(), product_selected.clone());
+    for component in reg.of_kind(Kind::Component) {
+        let mut selected_features: Vec<String> = sel_base
+            .features_of(component)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default();
+        selected_features.sort();
+        active_features.insert(component.id(), selected_features);
+    }
+    let mut known: BTreeMap<String, Target> = reg
+        .targets
+        .iter()
+        .filter(|(_, target)| target.kind != Kind::Component || selected.contains(&target.name))
+        .map(|(id, target)| (id.clone(), target.clone()))
+        .collect();
+    let (final_bindings, final_sources) = expand_package_feature_needs(
+        &repo,
+        &catalog,
+        &bundle,
+        &metas,
+        &product_name,
+        &series,
+        &selected,
+        &prelim_lines,
+        &lock_versions,
+        &platform,
+        &mut known,
+        &active_features,
+        &features_base,
+        dep_sources,
+    )?;
+    bindings = final_bindings;
+    dep_sources = final_sources;
+    ctx = bind::context(&product_name, &series, &version, &bindings);
+    ctx["dep_sources"] = dep_sources_json(&dep_sources);
+    reg = load_targets_for(
+        &repo,
+        &catalog,
+        &product_name,
+        &series,
+        &version,
+        &metas,
+        &bindings,
+        &product_selected,
+        &explicit_product_features,
+        &ctx,
+        &bundle.component_lines,
+        &platform,
+    )?;
+    let dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
+    domain::apply_inputs(&mut reg, &resolved_inputs)?;
+    sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
+    sections::apply_section(&mut reg, "modules", &selected_modules)?;
+    domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
+    domain::apply_configure(&mut reg, &selected_configure)?;
+    preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
+    cli_sel = match &scheme_list {
+        Some(list) => recipe::parse_scheme(&reg, list)?,
+        None => Selection::parse(&reg, &components.component)?,
+    };
+    cli_sel.apply_dep_specs(&reg, &dep_specs)?;
+    if static_intent {
+        expand_static_modes(&reg, &mut cli_sel, &selected)?;
+    }
+    let product_id = reg.product_any()?.id();
+    project.validate_scoped(&reg)?;
+    project.apply_scheme(&mut reg, &names)?;
+    let sel_final = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
+    let features_final = reg_features(&reg, &sel_final);
+    crate::dep_source::apply_configure_full(
+        &mut reg,
+        &dep_sources,
+        Some(&sel_final),
+        &features_final,
+        &dep_defaults,
+    )?;
+    if uses_resolver(&cli.cmd) {
+        let order = plan::resolve(
+            &reg,
+            &product_id,
+            &sel_final,
             &features_final,
             &dep_defaults,
         )?;
-        if uses_resolver(&cli.cmd) {
-            let order = plan::resolve(
-                &reg,
-                &product_id,
-                &sel_final,
-                &features_final,
-                &dep_defaults,
-            )?;
-            crate::dep_source::validate_with_registry(
-                &reg,
-                &order,
-                &sel_final,
-                &dep_sources,
-                &features_final,
-                &dep_defaults,
-                &cli_source_slots,
-            )?;
-        }
-    }
-
-    // 第二遍：算出当前方案真正会用到的节点，再和 state 求交生成 EffectivePins。
-    // 不能把整份 state 铺成 pin，否则已经被 remove 的组件和历史依赖会重新参与解析。
-    // Package 路径已在分阶段解析中完成闭包与 Feature 展开，不再重跑旧第二遍。
-    if package_repo.is_none() && uses_resolver(&cli.cmd) {
-        let names = scheme_names(&project, &raw, None);
-        project.apply_scheme(&mut reg, &names)?;
-        let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
-        let features = reg_features(&reg, &sel);
-        crate::dep_source::apply_configure(&mut reg, &dep_sources)?;
-        let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
-        crate::dep_source::validate(
+        crate::dep_source::validate_with_registry(
+            &reg,
             &order,
-            &sel,
+            &sel_final,
             &dep_sources,
-            &features,
+            &features_final,
             &dep_defaults,
             &cli_source_slots,
         )?;
-        let desired: BTreeSet<String> = order.iter().map(|target| target.name.clone()).collect();
-        let bundled_set: BTreeSet<String> = bundled.iter().cloned().collect();
-        let pins = lock::effective_pins(&project, &desired, &bundled_set, &cli_pins, lock);
-        let changed = desired.iter().any(|name| {
-            pins.lines.get(name).is_some_and(|choice| {
-                bind::resolve_choice(&catalog, &metas, name, choice).map_or(true, |resolved| {
-                    bindings.lines.get(name).is_none_or(|bound| {
-                        bound.package != resolved.package || bound.line != resolved.line
-                    })
-                })
-            }) || pins.versions.get(name).is_some_and(|version| {
-                bindings.artifacts.get(name).map(|a| &a.version) != Some(version)
-            })
-        });
-        if changed {
-            // 第二遍换线可能改变 recipe 求值结果，从而改变依赖闭包。这里只记录
-            // 第一遍的求解输入，第二遍结束后再算一次做比较；不再重新生成 pins。
-            let inputs_before = plan::inputs(&reg, &sel, &features, &dep_defaults, &order)?;
-            bindings = bind::resolve(
-                &catalog,
-                &bundle,
-                &metas,
-                &product_name,
-                &series,
-                &selected,
-                &pins,
-                &platform,
-                &dep_sources,
-            )?;
-            ctx = bind::context(&product_name, &series, &version, &bindings);
-            ctx["dep_sources"] = dep_sources_json(&dep_sources);
-            dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
-            reg = load_targets_for(
-                package_repo.as_ref(),
-                recipes,
-                &catalog,
-                &product_name,
-                &series,
-                &version,
-                &metas,
-                &bindings,
-                &product_features,
-                &explicit_product_features,
-                &ctx,
-                &bundle.component_lines,
-                &platform,
-            )?;
-            preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
-            cli_sel = match &scheme_list {
-                Some(list) => recipe::parse_scheme(&reg, list)?,
-                None => Selection::parse(&reg, &components.component)?,
-            };
-            cli_sel.apply_dep_specs(&reg, &dep_specs)?;
-            if static_intent {
-                expand_static_modes(&reg, &mut cli_sel, &selected)?;
-            }
-            product_id = reg.product_any()?.id();
-            project.validate(&reg)?;
-            sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
-            sections::apply_section(&mut reg, "modules", &selected_modules)?;
-            domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
-            domain::apply_configure(&mut reg, &selected_configure)?;
-            // 重新加载的 reg 不带方案里的组件列表，检查前先按方案挂回去。
-            project.apply_scheme(&mut reg, &names)?;
-            let sel_after = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
-            let features_after = reg_features(&reg, &sel_after);
-            crate::dep_source::apply_configure(&mut reg, &dep_sources)?;
-            let order_after = plan::resolve(
-                &reg,
-                &product_id,
-                &sel_after,
-                &features_after,
-                &dep_defaults,
-            )?;
-            crate::dep_source::validate(
-                &order_after,
-                &sel_after,
-                &dep_sources,
-                &features_after,
-                &dep_defaults,
-                &cli_source_slots,
-            )?;
-            let inputs_after = plan::inputs(
-                &reg,
-                &sel_after,
-                &features_after,
-                &dep_defaults,
-                &order_after,
-            )?;
-            check_closure_change(&inputs_before, &inputs_after, lock)?;
-        }
     }
     // 上游补丁检查放在真正下载/编译之前；查到新补丁后整条命令重跑一遍，
     // 让版本选择、绑定和方案都按新 catalog 重新算。只查本次方案用到的组件主线。
@@ -2201,20 +1972,12 @@ fn run_body(
         };
         let cache = layout::downloads_dir(&cli.root);
         let backup = patch_check::backup_dir(&cli.root);
-        let origin = if let Some(repo) = &package_repo {
-            phprt_upstream::Origin::Packages {
-                files: repo
-                    .packages
-                    .source_files()
-                    .into_iter()
-                    .map(|(component, path)| phprt_upstream::SourceTarget { component, path })
-                    .collect(),
-            }
-        } else {
-            phprt_upstream::Origin::Catalog {
-                recipes: recipes.to_path_buf(),
-            }
-        };
+        let files = repo
+            .packages
+            .source_files()
+            .into_iter()
+            .map(|(component, path)| phprt_upstream::SourceTarget { component, path })
+            .collect();
         let request = patch_check::Request {
             kind,
             product: &product_name,
@@ -2235,7 +1998,7 @@ fn run_body(
             } else {
                 config.catalog_default_answer()?
             },
-            origin,
+            files,
             cache: &cache,
             backup_dir: &backup,
             download: phprt_download::Options {
@@ -2494,7 +2257,6 @@ fn run_body(
             let build_key = buildenv::signature_key(&project);
             let build_opts = build::Options {
                 root: &cli.root,
-                recipes,
                 ui: download.ui,
                 parallel,
                 scheme: &scheme,
@@ -2659,9 +2421,6 @@ fn run_body(
         Cmd::Audit { .. } => {
             let names = scheme_names(&project, &raw, None);
             project.apply_scheme(&mut reg, &names)?;
-            if package_repo.is_none() {
-                crate::dep_source::apply_configure(&mut reg, &dep_sources)?;
-            }
             let product = reg.product_any()?.clone();
             let report = audit::run(
                 &reg,
@@ -2879,7 +2638,6 @@ fn run_body(
             let build_key = buildenv::signature_key(&project);
             let build_opts = build::Options {
                 root: &cli.root,
-                recipes,
                 ui: download.ui,
                 parallel,
                 scheme: &scheme,
@@ -2949,7 +2707,7 @@ fn run_body(
             let product = reg.product_any()?.clone();
             let component = if let Some(component) = reg.get(&format!("component:{name}")) {
                 component.clone()
-            } else if let Some(repo) = &package_repo {
+            } else {
                 let (_, line, version) = removed_component
                     .as_ref()
                     .filter(|(removed, _, _)| removed == &name)
@@ -2972,8 +2730,6 @@ fn run_body(
                     &platform,
                 )?
                 .ok_or_else(|| anyhow!("未知组件 component:{name}"))?
-            } else {
-                reg.component(&name)?.clone()
             };
             reg.targets
                 .entry(component.id())
@@ -3096,7 +2852,6 @@ fn run_body(
                 let build_key = buildenv::signature_key(&project);
                 let build_opts = build::Options {
                     root: &cli.root,
-                    recipes,
                     ui: download.ui,
                     parallel,
                     scheme: &scheme,
@@ -3481,11 +3236,6 @@ fn install_target(target: &[String]) -> Result<(String, Option<String>)> {
     }
 }
 
-/// recipe 目录的优先级：`--recipes` > phprt.toml 的 `recipes` > `<root>/recipes` >
-/// 可执行文件同级的 `recipes/`。
-/// 显式路径（`--recipes`、`phprt.toml`）必须存在且含 `catalog.toml`，不向默认位置回落；
-/// 候选路径只在含 `catalog.toml` 时命中。
-/// 允许 `--recipes ""`：空值按“没写”处理。
 fn path_value(value: &str) -> std::result::Result<PathBuf, String> {
     Ok(PathBuf::from(value))
 }
@@ -3581,34 +3331,16 @@ fn effective_parallel(given: Option<usize>, config: &config::Config) -> Result<u
     }
 }
 
-fn effective_recipes(
-    given: Option<&Path>,
-    root: &Path,
-    config: &config::Config,
-    exe: Option<&Path>,
-) -> Result<PathBuf> {
-    if let Some(path) = given
-        && !path.as_os_str().is_empty()
+/// 资源根目录的优先级：`<root>` > 可执行文件所在目录；候选必须含 `packages/`。
+fn effective_resources(root: &Path, exe: Option<&Path>) -> Result<PathBuf> {
+    let mut candidates = vec![root.to_path_buf()];
+    if let Some(dir) = exe.and_then(Path::parent)
+        && dir != root
     {
-        ensure_recipes_dir(path, "--recipes")?;
-        return Ok(path.to_path_buf());
-    }
-    if let Some(path) = config.recipes_path() {
-        let path = if path.is_absolute() {
-            path
-        } else {
-            root.join(path)
-        };
-        ensure_recipes_dir(&path, "phprt.toml 的 recipes")?;
-        return Ok(path);
-    }
-
-    let mut candidates = vec![root.join("recipes")];
-    if let Some(dir) = exe.and_then(Path::parent) {
-        candidates.push(dir.join("recipes"));
+        candidates.push(dir.to_path_buf());
     }
     for candidate in &candidates {
-        if candidate.join("catalog.toml").is_file() {
+        if candidate.join("packages").is_dir() {
             return Ok(candidate.clone());
         }
     }
@@ -3618,20 +3350,8 @@ fn effective_recipes(
         .collect::<Vec<_>>()
         .join("\n");
     bail!(
-        "找不到 recipes 目录：以下候选都没有 catalog.toml：\n{tried}\n用 --recipes 或 phprt.toml 的 recipes 指定"
+        "找不到资源目录：以下候选都没有 packages/：\n{tried}\n请在仓库根目录运行，或把 phprt 与 packages/、bundles/ 放在同一目录"
     );
-}
-
-fn ensure_recipes_dir(path: &Path, source: &str) -> Result<()> {
-    if path.join("catalog.toml").is_file() {
-        Ok(())
-    } else {
-        bail!(
-            "{} 指向的目录 {} 里没有 catalog.toml",
-            source,
-            path.display()
-        )
-    }
 }
 
 fn single_target(target: &[String], command: &str) -> Result<String> {
@@ -3891,62 +3611,6 @@ fn uses_resolver(cmd: &Cmd) -> bool {
                 | Cmd::Remove { .. }
         ),
     }
-}
-
-/// 两遍解析之间的闭包校验：第二遍会把 `state` 里的线纳入 pins，可能换线，
-/// 而 recipe 契约要求换线不改变 needs / features / tools。
-///
-/// 这里只比较结果，不重新 bind、不重新生成 pins。`--lock` 必须闭包一致，
-/// 否则锁住的不是最终闭包；普通操作只给出警告。
-fn check_closure_change(
-    before: &BTreeMap<String, plan::NodeInputs>,
-    after: &BTreeMap<String, plan::NodeInputs>,
-    lock: bool,
-) -> Result<()> {
-    let added: Vec<&str> = after
-        .keys()
-        .filter(|id| !before.contains_key(*id))
-        .map(String::as_str)
-        .collect();
-    let removed: Vec<&str> = before
-        .keys()
-        .filter(|id| !after.contains_key(*id))
-        .map(String::as_str)
-        .collect();
-    if !added.is_empty() || !removed.is_empty() {
-        let detail = format!(
-            "第二遍换线后依赖闭包变了：新增 [{}]，消失 [{}]",
-            added.join(", "),
-            removed.join(", ")
-        );
-        if lock {
-            bail!(
-                "{detail}\n  \
-                 --lock 依赖“换线不改变 needs / features / tools”这条 recipe 契约；\
-                 闭包变了就无法保证锁住的是最终闭包。去掉 --lock 重试，或修正 recipe"
-            );
-        }
-        eprintln!(
-            "注意: {detail}\n  \
-             这违反了“recipe 不能按 version / 线改变 needs / features / tools”的契约；\
-             本次按第二遍结果继续，不做第三遍解析。"
-        );
-        return Ok(());
-    }
-
-    let changed: Vec<&str> = before
-        .iter()
-        .filter(|(id, old)| after.get(*id).is_some_and(|new| new != *old))
-        .map(|(id, _)| id.as_str())
-        .collect();
-    if !changed.is_empty() {
-        eprintln!(
-            "注意: 第二遍换线后节点集合没变，但这些节点的 plan 输入变了：[{}]\n  \
-             当前只校验依赖闭包，不保证 configure、顺序等字段完全等价。",
-            changed.join(", ")
-        );
-    }
-    Ok(())
 }
 
 /// 产品补丁：显式写补丁 > update 跟 catalog；其他情况沿用 state.installed_version。
@@ -4363,10 +4027,6 @@ mod tests {
         assert_eq!(effective_dir_opt(None, &None, "backup_dir").unwrap(), None);
     }
 
-    fn config_with(recipes: &str) -> config::Config {
-        toml::from_str(&format!("recipes = '{recipes}'\n")).unwrap()
-    }
-
     #[test]
     fn parallel_prefers_cli_then_config_then_default() {
         let mut config: config::Config = toml::from_str("parallel = 4\n").unwrap();
@@ -4401,87 +4061,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn touch_catalog(dir: &Path) {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("catalog.toml"), "").unwrap();
-    }
-
     #[test]
-    fn recipes_precedence_is_cli_then_config_then_root_then_exe() {
-        let base = std::env::temp_dir().join(format!("phprt-recipes-{}", std::process::id()));
+    fn resources_prefer_root_then_executable_dir() {
+        let base = std::env::temp_dir().join(format!("phprt-resources-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("proj");
-        let cli = base.join("cli");
-        let cfg = base.join("cfg");
         let exe = base.join("bin");
-        for dir in [&root, &cli, &cfg, &exe] {
-            touch_catalog(&dir.join("recipes"));
-        }
-        let exe_dir = exe.join("phprt");
-
-        assert_eq!(
-            effective_recipes(
-                Some(&cli.join("recipes")),
-                &root,
-                &config_with(""),
-                Some(&exe_dir)
-            )
-            .unwrap(),
-            cli.join("recipes")
-        );
-        assert_eq!(
-            effective_recipes(
-                None,
-                &root,
-                &config_with(&cfg.join("recipes").display().to_string()),
-                Some(&exe_dir)
-            )
-            .unwrap(),
-            cfg.join("recipes")
-        );
-        assert_eq!(
-            effective_recipes(None, &root, &config_with("recipes"), Some(&exe_dir)).unwrap(),
-            root.join("recipes")
-        );
-
+        std::fs::create_dir_all(root.join("packages")).unwrap();
+        std::fs::create_dir_all(exe.join("packages")).unwrap();
+        let exe_file = exe.join("phprt");
+        assert_eq!(effective_resources(&root, Some(&exe_file)).unwrap(), root);
         let empty_root = base.join("empty");
         std::fs::create_dir_all(&empty_root).unwrap();
         assert_eq!(
-            effective_recipes(None, &empty_root, &config_with(""), Some(&exe_dir)).unwrap(),
-            exe.join("recipes")
+            effective_resources(&empty_root, Some(&exe_file)).unwrap(),
+            exe
         );
-        assert_eq!(
-            effective_recipes(Some(Path::new("")), &root, &config_with(""), Some(&exe_dir))
-                .unwrap(),
-            root.join("recipes")
-        );
-
-        let err = effective_recipes(
-            Some(&base.join("missing")),
-            &root,
-            &config_with(""),
-            Some(&exe_dir),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("--recipes"), "{err}");
-
-        let err = effective_recipes(None, &empty_root, &config_with(""), None)
+        let err = effective_resources(&empty_root, None)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("找不到 recipes 目录"), "{err}");
-
+        assert!(err.contains("找不到资源目录"), "{err}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
     fn catalog() -> Catalog {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        Catalog::load(&dir.join("catalog.toml")).unwrap()
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let resources = package::Resources::discover(&root).unwrap();
+        resources.load().unwrap().1.to_catalog()
     }
 
     fn metas() -> Vec<RecipeMeta> {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        recipe::load_meta(&dir, &catalog()).unwrap()
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let resources = package::Resources::discover(&root).unwrap();
+        let (packages, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        recipe::load_package_metas(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &recipe::DeclarationCache::default(),
+            &PlatformContext::default(),
+        )
+        .unwrap()
     }
 
     fn raw(name: &str, version: &str) -> RawComponent {
@@ -4548,18 +4169,31 @@ mod tests {
     #[test]
     fn product_patch_stays_on_installed_version_until_update() {
         // 用固定夹具，不跟随 recipes/catalog.toml 的日常补丁更新。
-        let catalog = Catalog::parse(
-            r#"
-[php]
-"8.4" = [
-    { version = "8.4.14", url = "https://example.com/8.4.14.tar.gz" },
-    { version = "8.4.13", url = "https://example.com/8.4.13.tar.gz" },
-    { version = "8.4.12", url = "https://example.com/8.4.12.tar.gz" },
-]
-"#,
-            "fixture",
-        )
-        .unwrap();
+        let catalog = Catalog {
+            components: BTreeMap::from([(
+                "php".to_owned(),
+                BTreeMap::from([(
+                    "8.4".to_owned(),
+                    vec![
+                        crate::catalog::Artifact {
+                            version: "8.4.14".into(),
+                            url: "https://example.com/8.4.14.tar.gz".into(),
+                            sha256: String::new(),
+                        },
+                        crate::catalog::Artifact {
+                            version: "8.4.13".into(),
+                            url: "https://example.com/8.4.13.tar.gz".into(),
+                            sha256: String::new(),
+                        },
+                        crate::catalog::Artifact {
+                            version: "8.4.12".into(),
+                            url: "https://example.com/8.4.12.tar.gz".into(),
+                            sha256: String::new(),
+                        },
+                    ],
+                )]),
+            )]),
+        };
         // 默认：已有 installed_version 就沿用它，不跟 catalog 当前补丁。
         assert_eq!(
             select_product_patch(&[], &catalog, "php", "8.4", "8.4", false, "8.4.13", false)
@@ -4780,17 +4414,32 @@ mod tests {
 
     #[test]
     fn patch_items_put_the_product_first_and_dedupe() {
-        let catalog = Catalog::parse(
-            r#"
-[php]
-"8.5" = [ { version = "8.5.12", url = "https://example.com/php-8.5.12.tar.xz", sha256 = "aa" } ]
-
-[openssl]
-"3.5" = [ { version = "3.5.9", url = "https://example.com/openssl-3.5.9.tar.gz", sha256 = "bb" } ]
-"#,
-            "fixture",
-        )
-        .unwrap();
+        let catalog = Catalog {
+            components: BTreeMap::from([
+                (
+                    "php".to_owned(),
+                    BTreeMap::from([(
+                        "8.5".to_owned(),
+                        vec![crate::catalog::Artifact {
+                            version: "8.5.12".into(),
+                            url: "https://example.com/php-8.5.12.tar.xz".into(),
+                            sha256: "aa".into(),
+                        }],
+                    )]),
+                ),
+                (
+                    "openssl".to_owned(),
+                    BTreeMap::from([(
+                        "3.5".to_owned(),
+                        vec![crate::catalog::Artifact {
+                            version: "3.5.9".into(),
+                            url: "https://example.com/openssl-3.5.9.tar.gz".into(),
+                            sha256: "bb".into(),
+                        }],
+                    )]),
+                ),
+            ]),
+        };
         let product = Target {
             kind: crate::recipe::Kind::Product,
             name: "php".to_owned(),
@@ -4821,8 +4470,7 @@ mod tests {
     #[test]
     fn patch_items_check_the_provider_catalog_section() {
         // 主线补丁检查是 catalog 级操作：提示、检查和写回都用段名，不写包名或槽名。
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        let catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
+        let catalog = catalog();
         let product = Target {
             kind: crate::recipe::Kind::Product,
             name: "php".to_owned(),

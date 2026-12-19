@@ -7,22 +7,20 @@
 
 ## 摘要
 
-- 源码版本数据按仓库布局二选一：
-  - **Package 布局**（当前仓库）：`packages/**/source.toml` 的 `[versions]` 和
-    `[upstream]`；同一个逻辑组件（如 `php`）可以分散在多个 `source.toml`，按版本线合并。
-  - **旧 `recipes/` 布局**：`recipes/catalog.toml` + `recipes/upstream/*.star`（仅在没有
-    `packages/` 的项目里使用）。
-  生效 `recipes/` 目录仍按 `--recipes` > 项目配置 `recipes` > `<root>/recipes` >
-  可执行文件同级 `recipes/` 解析；写回发生在这个布局对应的文件里，不引入项目级
-  overlay。没有发布服务器，也没有在线分片。
-- 维护者用 `phprt catalog update` 做全量更新：扫全部组件、全部已有线，写回对应布局的
-  `source.toml`（Package 布局）或 `catalog.toml`（旧布局）。
+- 源码版本数据在 `packages/**/source.toml` 的 `[versions]` 和 `[upstream]`；同一个逻辑
+  组件（如 `php`）可以分散在多个 `source.toml`，按版本线合并。`old_recipes/` 是本地
+  归档，不进入 Git，也不参与加载。
+- 资源根按 `<root>`（必须含 `packages/`）→ 可执行文件所在目录解析；`catalog update`
+  和主线补丁检查都写回资源根下的 `packages/**/source.toml`，不引入项目级 overlay。
+  没有发布服务器，也没有在线分片。
+- 维护者用 `phprt catalog update` 做全量更新：扫全部组件、全部已有线，写回
+  `packages/**/source.toml`。
 - 用户在 `install` / `update` / `add` / `remove` 里触发的是**主线补丁检查**：只查本次
-  方案用到的组件主线，只在这条线内找更新的补丁；查到后写回同一个数据源（写前备份），
-  重新算方案，再下载、构建。Package 布局同样会检查并写回 `source.toml`。
+  方案用到的组件主线，只在这条线内找更新的补丁；查到后写回同一个 `source.toml`
+  （写前备份），重新算方案，再下载、构建。
 - 只升补丁，不跨线、不新增线。`php 8.5` 不会因为上游出了 8.6 就变成 8.6。
 - 新补丁的 sha256 下载源码包后计算；下载缓存和构建共用，同一个包下一次直接命中。
-- 不联网或明确锁定版本时跳过检查，继续用本地 catalog。
+- 不联网或明确锁定版本时跳过检查，继续用本地数据。
 
 ## 1. 数据
 
@@ -46,22 +44,12 @@ join = "https://www.php.net/distributions/{link}"
 只能由一个文件提供，多个文件的 `[upstream]` 必须一致。只有 `source.toml` 没有 `[upstream]`
 的组件在全量 sweep 记「跳过」，点名更新记失败。
 
-旧 `recipes/` 布局的 `recipes/catalog.toml` 结构：组件名 → 版本线 → 补丁数组。
-
-```toml
-[openssl]
-"3.5" = [
-    { version = "3.5.6", url = "https://.../openssl-3.5.6.tar.gz", sha256 = "..." },
-    { version = "3.5.9", url = "https://.../openssl-3.5.9.tar.gz", sha256 = "..." },
-]
-```
-
 - 一条线是一个补丁数组；默认选线内版本最大的补丁，和数组顺序无关。
 - 旧补丁保留，不删除。`--lock` 和显式补丁版本按版本精确查。
-- 查询规则在 Package 布局的 `source.toml` `[upstream]`，旧布局在
-  `recipes/upstream/<组件名>.star`；版本比较、稳定性过滤、线归属在 Rust 侧。
-- 没有第二份 catalog，没有本地覆盖层，也没有组件分片。两种布局各自的文件就是唯一
-  数据源；仓库存在 `packages/` 时不会再去写或读旧的 `recipes/catalog.toml`。
+- 查询规则只写在 `source.toml` 的 `[upstream]`；版本比较、稳定性过滤、线归属在 Rust
+  侧。
+- 没有第二份 catalog，没有本地覆盖层，也没有组件分片。`packages/**/source.toml` 就是
+  唯一数据源。
 
 ## 2. 两类使用者
 
@@ -69,7 +57,7 @@ join = "https://www.php.net/distributions/{link}"
 | --- | --- | --- |
 | 入口 | `phprt catalog update` | `install` / `update` / `add` / `remove` |
 | 范围 | 全部组件、每条已有线 | 本次方案用到的组件主线 |
-| 产物 | 各 `packages/**/source.toml`（或旧 `catalog.toml`）+ 备份 | 同一数据源 + 备份 |
+| 产物 | 各 `packages/**/source.toml` + 备份 | 同一数据源 + 备份 |
 | 参数 | `--dry-run`、`--fill-sha256`、组件过滤 | `--refresh` / `--no-refresh`、`--offline`、`--lock` |
 | 失败 | 退出码 3，人工处理 | 单条线失败保留旧数据，安装继续 |
 
@@ -86,7 +74,7 @@ join = "https://www.php.net/distributions/{link}"
   → 这次不会下载或编译：不检查
   → 会：询问一次
     → n：用本地 catalog，继续
-    → y：只查这些主线 → 有新补丁就下载源码包算 sha256 → 写回 source.toml / catalog.toml（备份）
+    → y：只查这些主线 → 有新补丁就下载源码包算 sha256 → 写回 source.toml（备份）
          → 重新算方案 → 下载源码 → 构建
 ```
 
@@ -113,8 +101,8 @@ join = "https://www.php.net/distributions/{link}"
 - 只接受属于该主线的候选版本；上游出现的新线不写入。
 - 产品线取 `产品@系列` 的系列，依赖库和组件取本次绑定的线。显式
   `--component swoole=version:6.0` 只检查 `6.0` 线，不会升到 `6.2`。
-- 没有数据条目的节点不检查；没有 upstream 规则（`[upstream]` / `upstream/*.star`）的
-  组件会报失败，保留本地数据。
+- 没有数据条目的节点不检查；没有 upstream 规则（`[upstream]`）的组件会报失败，
+  保留本地数据。
 
 ### 3.3 提示
 
@@ -202,7 +190,7 @@ phprt catalog update [组件...] [--fill-sha256] [--dry-run]
 全量语义、查询规则、报告格式见 [CATALOG-UPDATE.md](CATALOG-UPDATE.md)：
 
 - 扫全部组件、每条已有线；只升补丁，不新增线。
-- Package 布局按 `package.toml` 的源码段名定位组件，更新 `packages/**/source.toml`；
+- 按 `package.toml` 的源码段名定位组件，更新 `packages/**/source.toml`；
   同组件的多条线可能分布在多个 `source.toml`（如 PHP 各系列），只改对应线所在的文件。
 - sha256 下载后计算；`--fill-sha256` 只回填已有条目缺失的值。
 - 写前备份，写前复检；没有变化不写文件。

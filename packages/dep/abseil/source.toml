@@ -3,6 +3,7 @@
 [versions."20230802"]
 artifacts = [
   { version = "20230802.1", url = "https://github.com/abseil/abseil-cpp/archive/refs/tags/20230802.1.tar.gz", sha256 = "987ce98f02eefbaf930d6e38ab16aa05737234d7afbab2d5c4ea7adbe50c28ed" },
+  { version = "20230802.3", url = "https://github.com/abseil/abseil-cpp/archive/refs/tags/20230802.3.tar.gz", sha256 = "052d1384266a3da0a4d16b644d7f9c4c2bfec4855720ac988a9407aebc06a3d8" },
 ]
 
 [upstream]

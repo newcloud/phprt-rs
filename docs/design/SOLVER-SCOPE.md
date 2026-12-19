@@ -52,7 +52,7 @@ phprt plan php@8.5 --disable-default-component libxml --dep libxml2=2.11
 当前 catalog 只有三个多线依赖（`openssl` 4 条、`libcurl` 2 条、`libxml2` 2 条），
 所以冲突只出现在这三个依赖上。
 
-`ffi` 是另一个例子。`libffi` 现在只有一条线 `3.8`，`recipes/bundles/php/*.toml`
+`ffi` 是另一个例子。`libffi` 现在只有一条线 `3.8`，`bundles/product/php/*.toml`
 也写了默认线，所以禁用 `ffi` 时 `ffi.star` 的 `PRODUCT_DEP_LINES` 没有实际效果。
 一旦 `libffi` 增加第二条线、bundle 默认线前进，而未选中 `ffi` 的安装就会被
 `ffi.star` 的允许集合挡住：
@@ -61,7 +61,7 @@ phprt plan php@8.5 --disable-default-component libxml --dep libxml2=2.11
 error: bundle 里 libffi = <新线> 与当前产品/组件选择冲突（可用：3.8）
 ```
 
-同类问题还会让 `PRODUCT_DEP_LINES` 的维护范围变大。`recipes/components/php/ffi.star`
+同类问题还会让 `PRODUCT_DEP_LINES` 的维护范围变大。`packages/product/php-*/ext/ffi.star`
 改造前写着「8 个系列都必须写……缺一个系列，那个系列即使不选 ffi 也会在 bind 阶段失败」，
 原因就是未选中的组件也参与约束。现在缺一个系列只影响选中 ffi 的方案，不影响其他安装。
 
@@ -250,7 +250,7 @@ lock 的机制不变，但语义变了：闭包内的 dep 不再被「未选中�
 
 ### 5.5 ffi 与 libffi 的线
 
-- 不为了复现问题往 `recipes/catalog.toml` 加假线。
+- 不为了复现问题往 `source.toml` 加假线。
 - 同一版本线的补丁继续放在数组里（例如 `3.8` 下的 3.8.2、3.8.3），不新开线。
 - 确实需要第二条真实线时（例如新的 ABI 系列），先按
   [ADD-RECIPE.md](ADD-RECIPE.md) 判断是否值得加，写真实 URL / sha256，跑构建验收。

@@ -344,18 +344,17 @@ feature 可以要求 PATH 里存在某个命令，或限制原生平台：
 
 ## 4. 要不要默认开启
 
-默认值只写在三层 Bundle，不写进 recipe：
+默认值只写在 Bundle，不写进 recipe：
 
-- `recipes/bundles/defaults.toml`：跨产品共享的依赖默认（`[deps]` / `[dep_features]`）。
-- `recipes/bundles/<产品>/defaults.toml`：该产品所有系列共享的默认。
-- `recipes/bundles/<产品>/<系列>.toml`：系列默认和覆盖。
+- `bundles/platform/default.toml`：跨产品共享的依赖默认（`[deps]` / `[dep_features]`）。
+- `bundles/product/<产品>/<系列>.toml`：系列默认和覆盖。
 - `[default_components]`：默认安装哪些扩展；
 - `[component_presets]`：扩展被选中时默认开哪些 feature，不决定是否默认安装。
 
 当前全局默认：
 
 ```toml
-# recipes/bundles/defaults.toml
+# bundles/platform/default.toml
 [deps]
 zlib = "zlib-ng-compat@2.3"
 jpeg = "libjpeg-turbo@3.1"

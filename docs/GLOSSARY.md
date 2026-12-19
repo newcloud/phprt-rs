@@ -20,7 +20,7 @@ tarball 里），`dep:openssl` 是要单独下载编译的库。命令里靠前�
 **external（外部组件）**：有自己源码和版本线的组件，如 `swoole`、`xdebug`。
 **依赖槽**：依赖在方案里的名字，如 `zlib`；`needs`、`dep:`、state `deps` 的 key 和
 `--dep` 左边都用它。
-**源码段**：catalog.toml 里的段，按上游项目命名，如 `zlib-ng`；版本和补丁挂在这里。
+**源码段**：`source.toml` 的 `[versions]` 段，按上游项目命名，如 `zlib-ng`；版本和补丁挂在这里。
 **具体包**：recipe 文件名，也是构建目录、安装前缀和构建签名，如 `zlib-ng-compat`。
 包默认从同名源码段取版本，写 `CATALOG` 时共用别的段。
 **provider**：包名和依赖槽不同、用 `PROVIDES` 声明填槽的 dep 包，如 `zlib-ng-compat`
@@ -44,7 +44,7 @@ tarball 里），`dep:openssl` 是要单独下载编译的库。命令里靠前�
 | 词 | 意思 |
 | --- | --- |
 | recipe `toolchain(...)` | 产品系列 recipe 里的编译器版本档位（gcc / gxx 及每档 flags），只探测、选档、合并参数 |
-| 能力表 | `recipes/toolchain.toml` 的 `[linkers.*]`：有哪些具名 Linker、探测哪个可执行文件、允许哪些平台 |
+| 能力表 | `packages/toolchain.toml` 的 `[linkers.*]`：有哪些具名 Linker、探测哪个可执行文件、允许哪些平台 |
 | 接入声明 | 同一个文件的 `[flow.<flow>.linker]`：每种 Build Flow 用哪个 method 注入，参数是什么 |
 | 偏好（Preference） | bundle 全局 `[toolchain]` 的 `linker` / `linker_fallback`；按链取第一个可用项，缺首选不算错误 |
 | 强制（Requirement） | `--linker <名字>`；只尝试这一个值，缺工具报错，不回落 |

@@ -30,14 +30,13 @@
 ### 1.1 命令行总览
 
 ```bash
-phprt [-c <配置>] [--recipes <目录>] [--root <目录>] [--global --prefix <目录>] \
+phprt [-c <配置>] [--root <目录>] [--global --prefix <目录>] \
       <子命令> <产品>@<系列> [组件或目标] [选项]
 ```
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `-c` / `--config` | `<root>/phprt.toml` + `<root>/phprt.local.toml` | 配置文件；指定后整体替换默认的两个配置文件，显式指定的文件不存在时报错 |
-| `--recipes` | `<root>/recipes` | recipe 目录；`catalog.toml`、`bundles/` 也在这里。空或未指定时按下一段的顺序回落；显式值必须存在且含 `catalog.toml` |
 | `--root` | `.` | 项目根目录；本地模式的工具目录默认 `<root>/.phprt` |
 | `--internal-dir` | 无 | 本地模式专用；覆盖 `local_internal_dir`，可绝对或相对 |
 | `--build-dir` | 无 | 覆盖 `local_build_dir`（本地）/ `global_build_dir`（全局）；可绝对或相对。本地默认 `<工具目录>/build`（即 `.phprt/build`），全局默认 `~/phprtbuild` |
@@ -136,33 +135,26 @@ goproxy = "https://goproxy.cn,direct"
 
 表（如 `[catalog]`）逐键合并，数组和标量整体替换。用 `-c/--config` 指定其他文件时整体替换上面两个文件，不自动叠加本地覆盖（显式指定但不存在会报错）。文件不存在时全部用默认值。
 
-recipe 目录单独解析，优先级是：
+资源根包含同级的 `packages/` 和 `bundles/`，按下面的顺序确定：
 
 ```text
-1. --recipes <目录>
-2. phprt.toml / phprt.local.toml 的 recipes
-3. <root>/recipes
-4. 可执行文件同级的 recipes/
+1. <root>/packages
+2. 可执行文件所在目录的 packages/
 ```
 
-- 第 1、2 项是显式指定：路径不存在、或目录里没有 `catalog.toml` 时直接报错，并说明来源
-  （`--recipes` 还是配置文件），不向默认位置回落。
-- 第 3、4 项只在 `<候选>/catalog.toml` 是文件时才算命中，避免把无关的 `recipes/` 当成
-  recipe 目录。安装包解压后，从其他项目目录执行时会命中可执行文件同级的 `recipes/`。
-- 全部落空时报错并列出尝试过的路径。`--recipes ""` 和没写一样。
-- 本次命令的读取和写回都使用最终确定的目录；仓库存在 `packages/` 时，`catalog update`
-  和在线补丁检查写回 `packages/**/source.toml`（每个包自己的 `source.toml`），只有没有
-  `packages/` 的旧布局才写回该目录下的 `catalog.toml`。不自动复制到项目，也不切换目录；
-  写入失败时直接报错并给出路径。
+- 第 1 项命中时资源根是 `<root>`；否则命中可执行文件同级目录。安装包解压后，从其他
+  项目目录执行时会使用可执行文件同级的 `packages/` 与 `bundles/`。
+- 候选目录都必须有 `packages/` 且里面至少有一个 `package.toml`；全部落空时报错并列出
+  尝试过的路径。
+- 本次命令的读取和写回都使用最终确定的资源根；`catalog update` 和在线补丁检查只写回
+  `packages/**/source.toml`（每个包自己的 `source.toml`）。不自动复制到项目，也不切换
+  目录；写入失败时直接报错并给出路径。
 
 <a id="config-sample"></a>
 ### 2.2 完整配置
 
 ```toml
 # ---- 两种模式共用 ----
-# recipe 目录；空时按项目根、可执行文件旁的顺序回落，相对路径按项目根解析。
-recipes = ""
-
 # 下载缓存；空时本地用 local_internal_dir/downloads，全局用 ~/phprtdownloads。
 download_dir = ""
 
@@ -245,7 +237,7 @@ default_answer = "y"
 <a id="config-priority"></a>
 ### 2.3 优先级与对应关系
 
-优先级：命令行参数 > `phprt.local.toml` > `phprt.toml` > 内置默认值；用 `-c` 时这两个文件换成指定的那一个。对应关系：`--recipes`/`recipes`、`--internal-dir`/`local_internal_dir`、`--build-dir`/`local_build_dir`、`--opt-dir`/`opt_dir`、`--download-dir`/`download_dir`、`--backup-dir`/`local_backup_dir`、`--parallel`/`parallel`；全局模式对应 `--build-dir`/`global_build_dir`、`--opt-dir`/`global_opt_dir`、`--backup-dir`/`global_backup_dir`。本地模式的相对路径按项目根解析；全局模式的相对路径按 `$HOME` 解析。
+优先级：命令行参数 > `phprt.local.toml` > `phprt.toml` > 内置默认值；用 `-c` 时这两个文件换成指定的那一个。对应关系：`--internal-dir`/`local_internal_dir`、`--build-dir`/`local_build_dir`、`--opt-dir`/`opt_dir`、`--download-dir`/`download_dir`、`--backup-dir`/`local_backup_dir`、`--parallel`/`parallel`；全局模式对应 `--build-dir`/`global_build_dir`、`--opt-dir`/`global_opt_dir`、`--backup-dir`/`global_backup_dir`。本地模式的相对路径按项目根解析；全局模式的相对路径按 `$HOME` 解析。
 
 <a id="commands"></a>
 ## 3. 子命令与组件
@@ -266,7 +258,7 @@ default_answer = "y"
 | `add <产品>@<系列> <组件> [--force] [--lock]` | 把组件加入方案并立即增量构建 | 是 | 是 |
 | `remove <产品>@<系列> <组件> [--force] [--lock]` | 移出方案并删掉产物；静态组件重编 | 是 | 是 |
 | `audit <产品>@<系列> [--json]` | 对照上游选项清单检查 recipe 的处置 | 否 | 否 |
-| `catalog update [--dry-run] [--fill-sha256] [组件名...]` | 查上游最新补丁，写进 `packages/**/source.toml`（旧布局写 `catalog.toml`；写前备份） | 否（改源码索引） | 否 |
+| `catalog update [--dry-run] [--fill-sha256] [组件名...]` | 查上游最新补丁，写进 `packages/**/source.toml`（写前备份） | 否（改源码索引） | 否 |
 | `buildimages add <引用> [--name <名字>] [--offline]` | 拉取并缓存 OCI 构建镜像 | 否（用户级缓存） | 否 |
 | `buildimages list` | 列出本地缓存的镜像和实例 | 否 | 否 |
 | `buildimages use <产品>@<系列> --image <镜像> [--instance-name <名字>] [--force]` | 用指定镜像新建或复用实例 | 是 | 否 |
@@ -377,7 +369,7 @@ phprt install php@8.5 --static
 - `plan` / `plan --json` 的 dep 节点会显示 `variant shared` / `variant static`；
   同一个 dep 需要两个变体时会出现两个节点。
 
-Linker 由能力表 `recipes/toolchain.toml` 声明（`[linkers.*]` 和 `[flow.*.linker]`），
+Linker 由能力表 `packages/toolchain.toml` 声明（`[linkers.*]` 和 `[flow.*.linker]`），
 选择走两个入口：
 
 ```bash
@@ -553,7 +545,7 @@ phprt plan php@8.5 --sapi="fpm"
     方案 = state.components - --disable-default-component + --component
 ```
 
-- 默认值来自三层 Bundle，优先级系列 > 产品 > 全局：`recipes/bundles/<产品>/<系列>.toml`、`recipes/bundles/<产品>/defaults.toml`、`recipes/bundles/defaults.toml`。`[default_components]` 只出现在产品 / 系列层，写 `mode` / `features` / `deps`，可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`；系列层可覆盖 `mode`。
+- 默认值来自 Platform Bundle `bundles/platform/default.toml` 和 Product Bundle `bundles/product/<产品>/<系列>.toml`（当前只加载 `default = true` 的 Bundle）；优先级 Product > Platform。`[default_components]` 只出现在 Product Bundle 层，写 `mode` / `features` / `deps`，可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`；系列文件可覆盖 `mode`。
 - `[default_components]` 只在首次初始化方案（`active=false`）时、由最终执行环境的 `run_body` seed；已有方案不会自动补新默认项。OCI 的 `buildimages use` / 命令转发只准备构建环境，不会提前 seed 或把 state 标记为 active。要把新默认组件加到已有树，用 `add <产品>@<系列> <组件>=mode:<方式>`。
 - `[component_presets]` 只提供选中组件时的默认 feature，不会默认安装组件。
 - `--disable-default-component openssl` 从本次方案扣除；首次 install 成功后落盘。
@@ -585,8 +577,8 @@ phprt install php@8.5 --component swoole=version:6.2
 phprt install php@8.5 --component swoole=mode:shared,version:6.0,dep:libcurl[ssl]
 ```
 
-- `6.2` 会从 `recipes/catalog.toml` 查到当前最新补丁，如 `6.2.5`。
-- 不能写 `6.2.5`；补丁由 catalog 决定。
+- `6.2` 会从对应 `packages/**/source.toml` 查到当前最新补丁，如 `6.2.7`。
+- 不能写 `6.2.7`；补丁由 `source.toml` 决定。
 - 不写 `version:` 时使用 bundle 默认线，如 php 8.5 的 swoole `6.2`。
 - `version:` 只作用于有独立版本线的组件；`openssl=version:4.0` 和 `curl=version:...` 都会报错：内置组件没有自己的版本线。
 - 显式指定的线如果在 `LINES[线].platform` 里不支持当前平台，直接报错并显示声明来源；自动选线会先跳过这些线，不会静默换线。
@@ -618,10 +610,10 @@ phprt install php@8.5 --dep jpeg=3.1                    # 唯一候选可省略�
 
 - 等号左边是依赖槽；右边是包名 + 源码段的线。省略包名时用同名包，没有同名包时要求只有一个候选。
 - provider 是替代品，不是附加库：`zlib=zlib-ng-compat@2.3` 用 zlib-ng 的 compat 构建替换依赖槽 `zlib`，产出的仍是 `zlib.h` / `libz.so`，依赖方不用改。
-- `jpeg` 没有同名包和同名 catalog 段，只由 `libjpeg-turbo` 填充；包和源码段都叫 `libjpeg-turbo`，槽仍是 `jpeg`。
-- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 `zlib = "zlib-ng-compat@2.3"` 和 PHP 7.4 ~ 8.6 的 `jpeg = "libjpeg-turbo@3.1"` 都在全局 `recipes/bundles/defaults.toml`，产品 / 系列 bundle 不再重复。
+- `jpeg` 没有同名包和同名源码段，只由 `libjpeg-turbo` 填充；包和源码段都叫 `libjpeg-turbo`，槽仍是 `jpeg`。
+- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 `zlib = "zlib-ng-compat@2.3"` 和 PHP 7.4 ~ 8.6 的 `jpeg = "libjpeg-turbo@3.1"` 都在 `bundles/platform/default.toml`，产品系列 Bundle 不再重复。
 - 选中结果写进 `state.deps`（`package` / `line` / `version`）；命令行显式传入时还会写进 `state.bindings`。`scheme --lock` 导出成 `--dep zlib=zlib-ng-compat@<补丁>`。
-- `--dep zlib=zlib-ng@2.3` 报错：`zlib-ng` 是源码段名，不是包。
+- `--dep zlib=zlib-ng@2.3` 报错：`zlib-ng` 是源码段名，不是包（包名是 `zlib-ng-compat`）。
 - `--dep zlib-ng-compat=2.3` 报错：provider 包不能直接当依赖槽选择。
 - `--dep zlib=openssl@3.5` 报错：openssl 没有声明能填 zlib。
 - `--dep libjpeg-turbo=3.1` 报错：provider 包不能直接当依赖槽选择，要写 `--dep jpeg=libjpeg-turbo@3.1`。
@@ -685,7 +677,7 @@ phprt audit nginx@1.29
 <a id="install-flow"></a>
 ### 4.2 install
 
-这次会下载或编译时，先询问是否检查上游主线补丁；`y` 只更新本次闭包用到的组件主线，写回当前布局的版本数据（Package 布局是 `packages/**/source.toml`，旧布局是 `recipes/catalog.toml`）后重新算方案。下面的判定矩阵和「catalog 里的目标补丁」都指检查后的结果；`n`、`--offline`、`--lock` 或非交互环境用本地数据。完整规则见本手册 §catalog 更新。
+这次会下载或编译时，先询问是否检查上游主线补丁；`y` 只更新本次闭包用到的组件主线，写回 `packages/**/source.toml` 后重新算方案。下面的判定矩阵和「catalog 里的目标补丁」都指检查后的结果；`n`、`--offline`、`--lock` 或非交互环境用本地数据。完整规则见本手册 §catalog 更新。
 
 state 里有 `build`（OCI 实例）时，整条命令转发进实例执行：判定矩阵、签名和 state 规则不变，只多一条“已安装时切换镜像要 `--reinstall`”。流程和签名见 [OCI.md](OCI.md)。
 
@@ -1027,9 +1019,8 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 ## 5. 状态文件
 
 状态文件记录**当前构建方案、已编译产物的状态，以及每个节点实际使用的版本**。
-默认解析只复用版本线，补丁仍从当前布局的版本数据取（Package 布局是
-`packages/**/source.toml`，旧布局是 `recipes/catalog.toml`）；`--lock` 时把这里的
-`version` 当作精确补丁，源码地址仍只从同一份版本数据取（见本手册 §锁定与旧补丁）。
+默认解析只复用版本线，补丁从 `packages/**/source.toml` 取；`--lock` 时把这里的
+`version` 当作精确补丁，源码地址仍从同一份 `source.toml` 取（见本手册 §锁定与旧补丁）。
 
 ### 5.1 路径
 
@@ -2111,7 +2102,7 @@ phprt install php@7.4 --component swoole --offline
 
 ### 8.4 候选 URL 与镜像
 
-`<项目根>/phprt.toml` 控制 GitHub 镜像（同一个文件也配置 recipes 和工具目录）；
+`<项目根>/phprt.toml` 控制 GitHub 镜像（同一个文件也配置工具目录）；
 本机差异写到同目录的 `phprt.local.toml`（不进 Git），它只覆盖写出的键，
 加载顺序见本手册 §项目配置：
 
@@ -2591,7 +2582,7 @@ configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CM
 | `dep()` 注入的依赖基线 | 每个依赖固定带 `make` / `ar` / `ranlib` / `sh`，与产品无关 |
 | feature 的 `requires.commands` | 选中 feature 时检查的宿主机命令（只做选择阶段门禁） |
 | feature 的 `requires.platform` | 选中或默认启用 feature 时检查原生平台；不可用时按来源 warning / error |
-| `recipes/tools/*.star` | 可从源码构建的工具；catalog 里每条线都是可选版本 |
+| `packages/tools/*/` | 可从源码构建的工具；`source.toml` 里每条线都是可选版本 |
 
 解析按节点进行：同名要求取交集（`min` 取大、`max` 取小），宿主优先，其次复用
 `.phprt/build/tools`，最后从 catalog 取满足区间的最高版本构建。同名工具允许多版本并存，
@@ -2646,7 +2637,7 @@ gd 的图片依赖靠 pkg-config 定位：PHP 8.5 的 `ext/gd/config.m4` 用
 
 ### 11.2 包名映射
 
-包名映射是数据，在 `recipes/images.toml` 的 `[package_maps.apt]` /
+包名映射是数据，在 `packages/images.toml` 的 `[package_maps.apt]` /
 `[package_maps.dnf]`：发行版改包名、拆包、EOL 都只改这里，不用重新编译 phprt。这张表
 和构建镜像实例里的自动装包共用一份，见 [OCI.md](OCI.md) §6.1。
 
@@ -2669,7 +2660,7 @@ autoconf   = "autoconf"
 - **未映射 = 不安装。** 不拼进安装命令，单列一行让用户自己确认包名。
 - `package_maps` 下只允许 `apt` / `dnf` 两张表；其它表名报错，不做通用抽象。
   某张表可以不写，缺的表按全部未映射处理。
-- 文件不存在时映射为空，行为等同“全部未映射”，不报错（`--recipes` 指向别处时）。
+- 文件不存在时映射为空，行为等同“全部未映射”，不报错。
 
 ### 11.3 包管理器识别
 
@@ -2799,21 +2790,19 @@ host commands
 ### 12.1 用户命令的主线补丁检查
 
 `install` / `update` / `add` / `remove` 在本次会下载或编译时，先询问是否检查上游主线
-补丁；`y` 只更新本次闭包用到的组件主线，写回当前布局的版本数据（Package 布局是
-`packages/**/source.toml`，旧布局是 `recipes/catalog.toml`）后重新算方案。
+补丁；`y` 只更新本次闭包用到的组件主线，写回 `packages/**/source.toml` 后重新算方案。
 `n`、`--offline`、`--lock` 或非交互环境用本地数据。
 
 ### 12.2 `catalog update`
 
-维护者命令，查询上游最新补丁，把 url 和 sha256 写进当前布局的版本数据（写前备份）：
-仓库有 `packages/` 时写 `packages/**/source.toml`，查询规则是各 `source.toml` 的
-`[upstream]`；没有 `packages/` 的旧布局写 `recipes/catalog.toml`，规则在
-`recipes/upstream/<组件名>.star`。只改版本数据，不改 recipe、bundle、state。同一组件
-的多条线共享一次查询（源按线访问的除外）；sha256 一律下载文件后计算；不新增版本线。
+维护者命令，查询上游最新补丁，把 url 和 sha256 写进 `packages/**/source.toml`（写前
+备份）；查询规则是各 `source.toml` 的 `[upstream]`。只改源码数据，不改 recipe、bundle、
+state。同一组件的多条线共享一次查询（源按线访问的除外）；sha256 一律下载文件后计算；
+不新增版本线。
 完整方案见 [../design/CATALOG-UPDATE.md](../design/CATALOG-UPDATE.md)。
 
 `install` / `update` / `add` / `remove` 不会调用这个命令，它们只有上面的主线补丁检查。
-维护者命令扫全部组件、每条已有线，适合发版前或定时任务；两者共用上游脚本和写回逻辑。
+维护者命令扫全部组件、每条已有线，适合发版前或定时任务；两者共用上游查询规则和写回逻辑。
 分工见 [../design/CATALOG-MODEL.md](../design/CATALOG-MODEL.md)。
 
 ```bash

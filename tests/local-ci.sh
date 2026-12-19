@@ -35,7 +35,9 @@ if [ -z "$DOWNLOAD_DIR" ] && [ -d "$REPO/../downloads" ]; then
   DOWNLOAD_DIR="$(cd "$REPO/../downloads" && pwd)"
 fi
 
-GLOBAL_ARGS=(--root "$ROOT" --recipes "$REPO/recipes")
+ln -s "$REPO/packages" "$ROOT/packages"
+ln -s "$REPO/bundles" "$ROOT/bundles"
+GLOBAL_ARGS=(--root "$ROOT")
 [ -n "$DOWNLOAD_DIR" ] && GLOBAL_ARGS+=(--download-dir "$DOWNLOAD_DIR")
 DOWNLOAD_ARGS=(--no-refresh)
 [ "${OFFLINE:-0}" = "1" ] && DOWNLOAD_ARGS+=(--offline)

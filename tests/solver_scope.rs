@@ -16,18 +16,15 @@ impl Fixture {
         let root =
             std::env::temp_dir().join(format!("phprt-solver-scope-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        copy_dir(&source, &root.join("recipes"));
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        copy_dir(&repo.join("packages"), &root.join("packages"));
+        copy_dir(&repo.join("bundles"), &root.join("bundles"));
         Self { root }
-    }
-
-    fn recipes(&self) -> PathBuf {
-        self.root.join("recipes")
     }
 
     /// 删掉 bundle `[deps]` 里的默认线，只影响本夹具。
     fn remove_dep_default(&self, dep: &str, line: &str) {
-        let path = self.recipes().join("bundles/php/8.5.toml");
+        let path = self.root.join("bundles/product/php/php-8.5.toml");
         let text = fs::read_to_string(&path).unwrap();
         let needle = format!("{dep} = \"{line}\"\n");
         assert!(text.contains(&needle), "8.5.toml 里没有 {needle:?}");
@@ -37,9 +34,7 @@ impl Fixture {
     fn plan(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_phprt"))
             .arg("--root")
-            .arg(self.root.join("project"))
-            .arg("--recipes")
-            .arg(self.recipes())
+            .arg(&self.root)
             .arg("plan")
             .args(args)
             .output()

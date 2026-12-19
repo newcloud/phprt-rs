@@ -23,7 +23,6 @@ use crate::variant::{self, DepKey, DepVariant, Requests, Variant};
 
 pub struct Options<'a> {
     pub root: &'a Path,
-    pub recipes: &'a Path,
     pub ui: Mode,
     /// 编译并发数：命令行 `--parallel` > `phprt.toml` 的 `parallel` > CPU 数 - 1。
     pub parallel: usize,
@@ -906,7 +905,7 @@ pub fn run(
     )?;
     verify(reg, product, &tree)?;
     let target = format!("{}@{}", product.name, product.series);
-    write_entry(&root, product, opts.recipes, &target)?;
+    write_entry(&root, product, &target)?;
     // 整条流水线（含产品校验和入口）都成功了才写完成标记，且是最后一步。
     let installed = marker::InstalledTree {
         version: product.version.clone(),
@@ -3944,7 +3943,7 @@ fn verify_one(
     Ok(())
 }
 
-fn write_entry(root: &Path, product: &Target, recipes: &Path, target: &str) -> Result<()> {
+fn write_entry(root: &Path, product: &Target, target: &str) -> Result<()> {
     let domain = crate::domain::for_product(product)?;
     let sections = domain.sections();
     let (entry, entry_template) = if sections.is_empty() {
@@ -3988,10 +3987,10 @@ fn write_entry(root: &Path, product: &Target, recipes: &Path, target: &str) -> R
     if entry.is_empty() || crate::layout::is_global() {
         return Ok(());
     }
-    let template_path = recipes
-        .join("products")
-        .join(&product.name)
-        .join(entry_template);
+    let package_dir = Path::new(&product.recipe)
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("产品 {} 的 Recipe 没有目录", product.name))?;
+    let template_path = package_dir.join(entry_template);
     let template = fs::read_to_string(&template_path)
         .with_context(|| format!("读不到入口模板 {}", template_path.display()))?;
     let name = entry.replace("{series}", &product.series);
@@ -5213,7 +5212,6 @@ mod tests {
         };
         let opts = Options {
             root: &root,
-            recipes: &root,
             ui: Mode::Plain,
             parallel: 1,
             scheme: &scheme,
@@ -5352,7 +5350,6 @@ mod tests {
     ) -> Options<'a> {
         Options {
             root,
-            recipes: root,
             ui: Mode::Plain,
             parallel: 1,
             scheme,

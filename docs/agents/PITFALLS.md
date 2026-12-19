@@ -1,7 +1,7 @@
 # recipes 常见错误
 
-本页列用户项目里的 agent 改 `recipes/` 时最常见的错误。每条按「症状 / 正确做法」写；
-先读 [README.md](README.md) 的硬规则和生效 recipes 定位，再按
+本页列用户项目里的 agent 改 `packages/`、`bundles/` 时最常见的错误。每条按
+「症状 / 正确做法」写；先读 [README.md](README.md) 的硬规则和资源根定位，再按
 [PLAYBOOK.md](PLAYBOOK.md) 执行、按 [VALIDATION.md](VALIDATION.md) 验收。
 
 模型依据见 [../design/RECIPES.md](../design/RECIPES.md)，字段细节见
@@ -18,7 +18,7 @@
 
 **正确做法**
 
-补丁号只写在 `recipes/catalog.toml` 的补丁数组里。recipe 和 bundle 只写版本线
+补丁号只写在 `packages/**/source.toml` 的补丁数组里。recipe 和 bundle 只写版本线
 （如 `8.5`、`3.5`），具体补丁由 catalog 决定；默认取数组里版本最大的补丁。
 确实要装旧补丁时，用 `产品@补丁`、`version:` 或锁文件按版本取，不要改 recipe 的线。
 详见 [../design/ADD-RECIPE.md](../design/ADD-RECIPE.md)。
@@ -142,19 +142,18 @@ external 组件有独立版本线，在 catalog 加线并写 `LINES`，需要时
 改动会触发重编；不要在里面写依赖当前目录残留状态的命令。规则见
 [../design/CONTRACT.md](../design/CONTRACT.md) 和 [../design/ADD-RECIPE.md](../design/ADD-RECIPE.md)。
 
-## 10. 改发行包 recipes 影响所有项目却不告诉用户
+## 10. 改发行包 packages 影响所有项目却不告诉用户
 
 **症状**
 
-直接改可执行文件同级的发行包 `recipes/`，本机能编过，但同一个 phprt 下没有自带
-recipes 的项目全部跟着变；用户不知道影响范围，换机器或升级发行包后行为又变回去。
+直接改可执行文件同级的发行包 `packages/`，本机能编过，但同一个 phprt 下没有自带资源的
+项目全部跟着变；用户不知道影响范围，换机器或升级发行包后行为又变回去。
 
 **正确做法**
 
-只给当前项目定制时，先把发行包 `recipes/` 整体复制到项目，在 `phprt.toml` 写
-`recipes = "recipes"`，或每次显式传 `--recipes ./recipes`，然后只改项目内副本。
-确实要改全局 recipes 时，先说明会影响这台机器上的其它项目并取得用户确认。
-定位规则见 [README.md](README.md) 第 1 节。
+只给当前项目定制时，先把发行包 `packages/` 和 `bundles/` 整体复制到项目根，在项目内
+改动，不要回头改发行包。确实要改全局 `packages/` 时，先说明会影响这台机器上的其它
+项目并取得用户确认。定位规则见 [README.md](README.md) 第 1 节。
 
 ## 11. 跳过验收就交付
 

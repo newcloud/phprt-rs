@@ -1,6 +1,6 @@
-//! catalog 自动更新：查上游最新补丁，写进 recipes/catalog.toml。
+//! 源码索引自动更新：查上游最新补丁，写进 `packages/**/source.toml`。
 //!
-//! 方案和边界见 docs/CATALOG-UPDATE.md。入口是 `run`；`src/main.rs` 只做参数解析。
+//! 方案和边界见 docs/design/CATALOG-UPDATE.md。入口是 `run`；`src/main.rs` 只做参数解析。
 
 mod artifact;
 mod catalog;
@@ -15,11 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Result, bail};
-#[cfg(test)]
-use toml_edit::DocumentMut;
 
 pub use report::{Report, Row, Status};
-pub use store::{Origin, SourceTarget};
+pub use store::SourceTarget;
 pub use version::{belongs_to_line, compare, is_unstable};
 
 use store::Backend;
@@ -47,14 +45,14 @@ enum Step {
     Download(Pending),
 }
 
-/// 写回前对临时文件的校验函数：Catalog 注入 `Catalog::load`，
-/// Package 注入 `source.toml` 解析。查询和下载并行执行，所以要 `Send + Sync`。
+/// 写回前对临时文件的校验函数：由 main 注入 `source.toml` 解析。
+/// 查询和下载并行执行，所以要 `Send + Sync`。
 pub type Validate = dyn Fn(&Path) -> Result<()> + Send + Sync;
 
 /// 一次源码更新的全部输入。
 pub struct Options {
-    /// 写回目标：旧 `recipes/catalog.toml` 或 Package 的 `source.toml`。
-    pub store: Origin,
+    /// 写回目标：各包的 `source.toml`。
+    pub files: Vec<SourceTarget>,
     /// 下载缓存目录（和 install 同一个缓存）。
     pub cache: PathBuf,
     /// catalog 备份目录（layout 已经按配置解析过）。
@@ -75,7 +73,7 @@ pub struct Options {
 }
 
 pub fn run(options: Options) -> Result<Report> {
-    let mut backend = Backend::load(&options.store)?;
+    let mut backend = Backend::load(&options.files)?;
     let mut report = Report::default();
 
     let components = if options.components.is_empty() {
@@ -189,11 +187,7 @@ fn check_component(
             } else {
                 Status::Failed
             };
-            let note = if backend.is_package_source() {
-                format!("没有 upstream 配置：{err:#}")
-            } else {
-                format!("没有 upstream 脚本：{err:#}")
-            };
+            let note = format!("没有 upstream 配置：{err:#}");
             steps.push(done(component, "", status, "", "", "", note.clone()));
             ui.finish(
                 index,
@@ -688,7 +682,7 @@ mod tests {
     use super::*;
 
     fn summarize_for_test(
-        doc: &DocumentMut,
+        source: &str,
         component: &str,
         steps: &[Step],
     ) -> (&'static str, Vec<String>) {
@@ -701,11 +695,12 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("catalog.toml");
-        crate::catalog::write(&path, doc).unwrap();
-        let backend = Backend::load(&Origin::Catalog {
-            recipes: dir.clone(),
-        })
+        let path = dir.join("source.toml");
+        std::fs::write(&path, source).unwrap();
+        let backend = Backend::load(&[SourceTarget {
+            component: component.to_owned(),
+            path,
+        }])
         .unwrap();
         let result = summarize(&backend, component, steps);
         let _ = std::fs::remove_dir_all(&dir);
@@ -753,19 +748,18 @@ mod tests {
         assert!(check_cache_names(&steps).is_ok());
     }
 
-    fn swoole_catalog() -> DocumentMut {
-        r#"
-[swoole]
-"6.2" = [ { version = "6.2.5", url = "https://x/swoole-6.2.5.tgz", sha256 = "aa" } ]
-"6.0" = [ { version = "6.0.2", url = "https://x/swoole-6.0.2.tgz", sha256 = "bb" } ]
+    fn swoole_source() -> &'static str {
+        r#"[versions."6.2"]
+artifacts = [ { version = "6.2.5", url = "https://x/swoole-6.2.5.tgz", sha256 = "aa" } ]
+
+[versions."6.0"]
+artifacts = [ { version = "6.0.2", url = "https://x/swoole-6.0.2.tgz", sha256 = "bb" } ]
 "#
-        .parse::<DocumentMut>()
-        .unwrap()
     }
 
     #[test]
     fn summary_lists_each_line_with_its_result() {
-        let doc = swoole_catalog();
+        let doc = swoole_source();
         let steps = vec![
             done(
                 "swoole",
@@ -786,14 +780,14 @@ mod tests {
                 String::new(),
             ),
         ];
-        let (mark, details) = summarize_for_test(&doc, "swoole", &steps);
+        let (mark, details) = summarize_for_test(doc, "swoole", &steps);
         assert_eq!(mark, "✓");
         assert_eq!(details, ["6.2  6.2.5 → 6.2.6", "6.0  无更新 6.0.2"]);
     }
 
     #[test]
     fn summary_marks_failed_lines() {
-        let doc = swoole_catalog();
+        let doc = swoole_source();
         let steps = vec![done(
             "swoole",
             "6.2",
@@ -803,14 +797,14 @@ mod tests {
             "",
             "查询失败: 超时".to_owned(),
         )];
-        let (mark, details) = summarize_for_test(&doc, "swoole", &steps);
+        let (mark, details) = summarize_for_test(doc, "swoole", &steps);
         assert_eq!(mark, "✗");
         assert_eq!(details, ["6.2  失败 6.2.6"]);
     }
 
     #[test]
     fn summary_keeps_the_local_version_for_missing_candidates() {
-        let doc = swoole_catalog();
+        let doc = swoole_source();
         let steps = vec![done(
             "swoole",
             "6.0",
@@ -820,7 +814,7 @@ mod tests {
             "",
             "没有属于这条线的版本".to_owned(),
         )];
-        let (_, details) = summarize_for_test(&doc, "swoole", &steps);
+        let (_, details) = summarize_for_test(doc, "swoole", &steps);
         assert_eq!(details, ["6.0  无候选（本地 6.0.2）"]);
     }
 
@@ -837,99 +831,16 @@ mod tests {
     }
 }
 
-/// 仓库自检：catalog 里的每个组件都必须有 upstream 脚本。
+/// 仓库自检：每个 `packages/**/source.toml` 的 `[upstream]` 都必须可解析。
 ///
-/// upstream 脚本服务 `catalog update` 和用户命令的主线补丁检查，构建不读它；漏加
-/// 不会让构建失败，全量 sweep 记「跳过」，点名更新则失败。这里把「有下载源但没有
-/// 查询规则」变成 `cargo test` 的硬失败，避免 catalog 加了组件却忘了补
-/// `recipes/upstream/<名字>.star`。
-///
-/// 检查用的是当前 workspace 里真实的 `recipes/`（不是夹具），所以直接跑
-/// `cargo test -p phprt-upstream` 就能看到缺口。
+/// 查询规则服务 `catalog update` 和用户命令的主线补丁检查，构建不读它；漏写或写错
+/// 不会让构建失败，全量 sweep 记「跳过」，点名更新则失败。这里把它变成
+/// `cargo test` 的硬失败。
 #[cfg(test)]
 mod script_inventory {
-    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
     use super::script::Script;
-
-    /// workspace 根下的 recipes；`CARGO_MANIFEST_DIR` 是 `crates/upstream`。
-    fn recipes() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../recipes")
-    }
-
-    /// catalog 的顶层 key 就是「需要下载源码的组件」全集：构建、工具、产品都从
-    /// 这里取 version / url / sha256，构建期不会再有别的下载来源。
-    fn catalog_components(recipes: &Path) -> BTreeSet<String> {
-        let path = recipes.join("catalog.toml");
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|err| panic!("读不到 {}：{err}", path.display()));
-        let doc: toml_edit::DocumentMut = text
-            .parse()
-            .unwrap_or_else(|err| panic!("{} 不是合法 TOML：{err}", path.display()));
-        doc.as_table()
-            .iter()
-            .map(|(key, _)| key.to_owned())
-            .collect()
-    }
-
-    fn upstream_scripts(recipes: &Path) -> BTreeSet<String> {
-        let dir = recipes.join("upstream");
-        let mut names = BTreeSet::new();
-        for entry in
-            std::fs::read_dir(&dir).unwrap_or_else(|err| panic!("读不到 {}：{err}", dir.display()))
-        {
-            let path = entry.expect("读取 upstream 目录").path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("star") {
-                continue;
-            }
-            let stem = path
-                .file_stem()
-                .expect("upstream 脚本有文件名")
-                .to_string_lossy()
-                .into_owned();
-            names.insert(stem);
-        }
-        names
-    }
-
-    fn missing(left: &BTreeSet<String>, right: &BTreeSet<String>) -> Vec<String> {
-        left.difference(right).cloned().collect()
-    }
-
-    #[test]
-    fn every_catalog_component_has_an_upstream_script() {
-        let recipes = recipes();
-        let missing = missing(&catalog_components(&recipes), &upstream_scripts(&recipes));
-        assert!(
-            missing.is_empty(),
-            "这些 catalog 组件没有 recipes/upstream/<名字>.star，全量更新会跳过它们、\n\
-             点名更新会失败：\n  {}\n\
-             补脚本的契约见 docs/CATALOG-UPDATE.md 4.1。",
-            missing.join("\n  ")
-        );
-    }
-
-    #[test]
-    fn every_upstream_script_matches_a_catalog_component() {
-        let recipes = recipes();
-        let orphan = missing(&upstream_scripts(&recipes), &catalog_components(&recipes));
-        assert!(
-            orphan.is_empty(),
-            "这些 recipes/upstream 脚本没有对应的 catalog 组件，永远不会被执行：\n  {}",
-            orphan.join("\n  ")
-        );
-    }
-
-    #[test]
-    fn every_upstream_script_parses() {
-        let recipes = recipes();
-        for component in upstream_scripts(&recipes) {
-            if let Err(err) = Script::load(&recipes, &component) {
-                panic!("upstream/{component}.star 不合法：{err:#}");
-            }
-        }
-    }
 
     fn package_source_files(dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in

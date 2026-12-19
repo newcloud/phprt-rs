@@ -1,26 +1,19 @@
-//! upstream star 脚本的加载与执行。
+//! source.toml `[upstream]` 查询规则的构造与校验。
 //!
-//! 契约（docs/CATALOG-UPDATE.md 4.1）：脚本顶层一个 UPSTREAM 字典，三个槽位——
-//! - `url`：访问哪个地址能拿到版本和下载连接列表；`{line}` 会被替换成线
-//!   （只有 URL 本身按线划分的源才写它，如 php.net）；
+//! 契约（docs/design/CATALOG-UPDATE.md 4.1）：
+//! - `url`：访问哪个地址能拿到版本和下载连接列表；`{line}` 会被替换成线；
 //! - `link`：从返回内容抽下载连接的正则，必须有命名组 `link`；
 //! - `version`：从下载连接抽版本的正则，必须有命名组 `version`
 //!   （`v2.1.33` 这类前缀在正则里过滤掉）；
-//! - `join`（可选）：连接是相对地址时，拼成绝对地址的模板，如 `"https://x/{link}"`；
-//!   源按线分目录时可再带 `{line}`（此时 url 必须也有 `{line}`）。
+//! - `join`（可选）：连接是相对地址时，拼成绝对地址的模板；源按线分目录时可再带
+//!   `{line}`（此时 url 必须也有 `{line}`）。
 //!
-//! 线归属、稳定性过滤、版本比较不在脚本里，在 Rust 侧（version.rs）。
+//! 线归属、稳定性过滤、版本比较不在规则里，在 Rust 侧（version.rs）。
 
-use std::path::Path;
-
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use regex::Regex;
-use serde_json::Value;
-use starlark::environment::{Globals, Module};
-use starlark::eval::Evaluator;
-use starlark::syntax::{AstModule, Dialect};
 
-/// 一个组件的查询脚本解析结果。
+/// 一个组件的上游查询规则。
 #[derive(Debug, Clone)]
 pub struct Script {
     pub component: String,
@@ -36,48 +29,7 @@ pub struct Script {
 }
 
 impl Script {
-    /// 读取并执行 `recipes/upstream/<组件>.star`。
-    pub fn load(recipes: &Path, component: &str) -> Result<Self> {
-        let path = recipes.join("upstream").join(format!("{component}.star"));
-        let src = std::fs::read_to_string(&path)
-            .with_context(|| format!("读不到 upstream 脚本 {}", path.display()))?;
-        Self::parse(component, &src)
-    }
-
-    /// 执行脚本源码，取出 UPSTREAM 字典。
-    pub fn parse(component: &str, src: &str) -> Result<Self> {
-        let ast = AstModule::parse("upstream.star", src.to_owned(), &Dialect::Standard)
-            .map_err(|err| anyhow!("upstream 脚本解析失败: {err}"))?;
-        let json = Module::with_temp_heap(|module| {
-            let mut eval = Evaluator::new(&module);
-            eval.eval_module(ast, &Globals::standard())
-                .map_err(|err| anyhow!("upstream 脚本求值失败: {err}"))?;
-            let value = module
-                .get("UPSTREAM")
-                .ok_or_else(|| anyhow!("upstream 脚本没有定义顶层 UPSTREAM"))?;
-            value
-                .to_json_value()
-                .map_err(|err| anyhow!("UPSTREAM 转 JSON 失败: {err}"))
-        })?;
-        let fields = json
-            .as_object()
-            .ok_or_else(|| anyhow!("UPSTREAM 必须是字典"))?;
-        let url = string_field(fields, "url")?;
-        let link = string_field(fields, "link")?;
-        let version = match fields.get("version") {
-            Some(Value::String(text)) => Some(text.as_str()),
-            Some(_) => bail!("{component} 的 version 必须是字符串"),
-            None => None,
-        };
-        let join = match fields.get("join") {
-            Some(Value::String(join)) => Some(join.clone()),
-            Some(_) => bail!("{component} 的 join 必须是字符串"),
-            None => None,
-        };
-        Self::from_upstream(component, url, link, version, join)
-    }
-
-    /// 从已经读出的字段构造脚本；source.toml 的 `[upstream]` 也走这套校验。
+    /// 从已经读出的字段构造规则；source.toml 的 `[upstream]` 走这套校验。
     pub fn from_upstream(
         component: &str,
         url: &str,
@@ -85,13 +37,16 @@ impl Script {
         version: Option<&str>,
         join: Option<String>,
     ) -> Result<Self> {
+        if component.trim().is_empty() {
+            bail!("upstream 组件名不能为空");
+        }
         let url = url.to_owned();
-        let link = Regex::new(link).with_context(|| format!("{component} 的 link 不是合法正则"))?;
+        let link = Regex::new(link).map_err(|_| anyhow!("{component} 的 link 不是合法正则"))?;
         require_group(&link, "link", component)?;
         let version = match version {
             Some(text) => {
-                let regex = Regex::new(text)
-                    .with_context(|| format!("{component} 的 version 不是合法正则"))?;
+                let regex =
+                    Regex::new(text).map_err(|_| anyhow!("{component} 的 version 不是合法正则"))?;
                 require_group(&regex, "version", component)?;
                 Some(regex)
             }
@@ -117,7 +72,7 @@ impl Script {
         })
     }
 
-    /// 把 `{line}` 替换成线；脚本 URL 不带占位符时忽略线。
+    /// 把 `{line}` 替换成线；URL 不带占位符时忽略线。
     pub fn url_for(&self, line: Option<&str>) -> Result<String> {
         if self.url.contains("{line}") {
             let line = line
@@ -127,13 +82,6 @@ impl Script {
             Ok(self.url.clone())
         }
     }
-}
-
-fn string_field<'a>(fields: &'a serde_json::Map<String, Value>, name: &str) -> Result<&'a str> {
-    fields
-        .get(name)
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("UPSTREAM 缺少字符串字段 {name}"))
 }
 
 /// 槽位里只认约定的占位符。写错的名字（如 `{verison}`）会原样留在下载地址里，
@@ -171,18 +119,20 @@ fn require_group(regex: &Regex, group: &str, component: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    const ZLIB: &str = r#"
-UPSTREAM = {
-    "url": "https://zlib.net/fossils/",
-    "link": r'href="(?P<link>zlib-[0-9.]+\.tar\.gz)"',
-    "version": r'zlib-(?P<version>[0-9.]+)\.tar\.gz',
-    "join": "https://zlib.net/fossils/{link}",
-}
-"#;
+    fn zlib() -> Script {
+        Script::from_upstream(
+            "zlib",
+            "https://zlib.net/fossils/",
+            r#"href="(?P<link>zlib-[0-9.]+\.tar\.gz)""#,
+            Some(r"zlib-(?P<version>[0-9.]+)\.tar\.gz"),
+            Some("https://zlib.net/fossils/{link}".to_owned()),
+        )
+        .unwrap()
+    }
 
     #[test]
     fn parses_the_three_slots() {
-        let script = Script::parse("zlib", ZLIB).unwrap();
+        let script = zlib();
         assert_eq!(script.url, "https://zlib.net/fossils/");
         assert_eq!(
             script.join.as_deref(),
@@ -193,7 +143,7 @@ UPSTREAM = {
 
     #[test]
     fn link_and_version_regexes_agree_on_a_listing_row() {
-        let script = Script::parse("zlib", ZLIB).unwrap();
+        let script = zlib();
         let body = r#"<a href="zlib-1.3.2.tar.gz">zlib-1.3.2.tar.gz</a>"#;
         let link = script
             .link
@@ -215,14 +165,14 @@ UPSTREAM = {
 
     #[test]
     fn version_regex_can_strip_the_v_prefix() {
-        let src = r#"
-UPSTREAM = {
-    "url": "https://example.com/tags",
-    "link": r'(?P<link>v[0-9.]+)',
-    "version": r'v(?P<version>[0-9.]+)',
-}
-"#;
-        let script = Script::parse("demo", src).unwrap();
+        let script = Script::from_upstream(
+            "demo",
+            "https://example.com/tags",
+            r"(?P<link>v[0-9.]+)",
+            Some(r"v(?P<version>[0-9.]+)"),
+            None,
+        )
+        .unwrap();
         let version = script
             .version
             .as_ref()
@@ -236,79 +186,84 @@ UPSTREAM = {
 
     #[test]
     fn unknown_placeholder_in_join_is_rejected() {
-        let src = r#"
-UPSTREAM = {
-    "url": "https://example.com/",
-    "link": r'(?P<link>[^"]+)',
-    "version": r'(?P<version>[0-9.]+)',
-    "join": "https://example.com/{verison}/{link}",
-}
-"#;
-        let err = Script::parse("demo", src).unwrap_err().to_string();
+        let err = Script::from_upstream(
+            "demo",
+            "https://example.com/",
+            r#"(?P<link>[^"]+)"#,
+            Some(r"(?P<version>[0-9.]+)"),
+            Some("https://example.com/{verison}/{link}".to_owned()),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("{verison}"), "{err}");
     }
 
     #[test]
     fn unknown_placeholder_in_url_is_rejected() {
-        let src = r#"
-UPSTREAM = {
-    "url": "https://example.com/{verison}/",
-    "link": r'(?P<link>[^"]+)',
-    "version": r'(?P<version>[0-9.]+)',
-}
-"#;
-        let err = Script::parse("demo", src).unwrap_err().to_string();
+        let err = Script::from_upstream(
+            "demo",
+            "https://example.com/{verison}/",
+            r#"(?P<link>[^"]+)"#,
+            Some(r"(?P<version>[0-9.]+)"),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("{verison}"), "{err}");
     }
 
     #[test]
     fn unclosed_placeholder_is_rejected() {
-        let src = r#"
-UPSTREAM = {
-    "url": "https://example.com/{line/",
-    "link": r'(?P<link>[^"]+)',
-    "version": r'(?P<version>[0-9.]+)',
-}
-"#;
-        let err = Script::parse("demo", src).unwrap_err().to_string();
+        let err = Script::from_upstream(
+            "demo",
+            "https://example.com/{line/",
+            r#"(?P<link>[^"]+)"#,
+            Some(r"(?P<version>[0-9.]+)"),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("没闭合"), "{err}");
     }
 
     #[test]
     fn missing_named_groups_are_rejected() {
-        let src = r#"
-UPSTREAM = {
-    "url": "https://example.com/",
-    "link": r'(?P<href>[^"]+)',
-    "version": r'(?P<version>[0-9.]+)',
-}
-"#;
-        assert!(Script::parse("demo", src).is_err());
+        assert!(
+            Script::from_upstream(
+                "demo",
+                "https://example.com/",
+                r#"(?P<href>[^"]+)"#,
+                Some(r"(?P<version>[0-9.]+)"),
+                None,
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn join_line_requires_url_line() {
-        let src = r#"
-UPSTREAM = {
-    "url": "https://example.com/",
-    "link": r'href="(?P<link>x-[0-9.]+\.tar\.gz)"',
-    "version": r'x-(?P<version>[0-9.]+)\.tar\.gz',
-    "join": "https://example.com/x/{line}/{link}",
-}
-"#;
-        assert!(Script::parse("demo", src).is_err());
+        assert!(
+            Script::from_upstream(
+                "demo",
+                "https://example.com/",
+                r#"href="(?P<link>x-[0-9.]+\.tar\.gz)""#,
+                Some(r"x-(?P<version>[0-9.]+)\.tar\.gz"),
+                Some("https://example.com/x/{line}/{link}".to_owned()),
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn url_with_line_placeholder_requires_a_line() {
-        let src = r#"
-UPSTREAM = {
-    "url": "https://example.com/releases/index.php?json&version={line}",
-    "link": r'(?P<link>[^"]+)',
-    "version": r'(?P<version>[0-9.]+)',
-}
-"#;
-        let script = Script::parse("demo", src).unwrap();
+        let script = Script::from_upstream(
+            "demo",
+            "https://example.com/releases/index.php?json&version={line}",
+            r#"(?P<link>[^"]+)"#,
+            Some(r"(?P<version>[0-9.]+)"),
+            None,
+        )
+        .unwrap();
         assert!(script.url_for(None).is_err());
         assert_eq!(
             script.url_for(Some("8.5")).unwrap(),

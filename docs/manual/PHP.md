@@ -681,7 +681,7 @@ go 和 xcaddy 都是宿主工具，只出现在 tools 报告里，不产生构�
 再确认没有走 catalog 下载 FrankenPHP 源码：
 
 ```bash
-grep -n '^\[frankenphp\]' recipes/catalog.toml   # 应无输出
+grep -rn 'frankenphp' packages --include=source.toml   # 应无输出
 ```
 
 版本来自 `packages/product/frankenphp/package.toml` 的 `version`，`list` 和 `scheme` 里应显示 `1.14.0`。
@@ -769,7 +769,7 @@ phprt install php@8.5 --component swoole=version:4.8  # 失败：4.8 不支持 8
 
 - PHP 7.4～8.6 已迁到 Package 布局：内置 Recipe 位于各产品包的
   `packages/product/php-<系列>/ext/intl.star`，依赖 `packages/dep/icu/`；
-  旧 `recipes/` 中同名文件保留为迁移前历史，不参与加载；
+  旧迁移前文件不参与加载；
 - bundle 的 `[deps]` 默认 ICU `79.1`，catalog 同时保留 `78.3` 替代线；
 - 8.6 的 `BUILTIN_DISABLE` 增加 `--disable-intl`，未选中或 shared 时关闭，
   static 选中时改用组件的 `--enable-intl`；

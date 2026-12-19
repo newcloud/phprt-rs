@@ -19,21 +19,16 @@ impl Fixture {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        copy_dir(&source, &root.join("recipes"));
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        copy_dir(&repo.join("packages"), &root.join("packages"));
+        copy_dir(&repo.join("bundles"), &root.join("bundles"));
         Self { root }
-    }
-
-    fn recipes(&self) -> PathBuf {
-        self.root.join("recipes")
     }
 
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_phprt"))
             .arg("--root")
             .arg(&self.root)
-            .arg("--recipes")
-            .arg(self.recipes())
             .args(args)
             .output()
             .unwrap()

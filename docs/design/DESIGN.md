@@ -58,17 +58,17 @@ v3 把它们拆开，同时把“只服务 PHP”推广成“产品 / 组件 / �
 
 | 层 | 文件 | 只回答 |
 | --- | --- | --- |
-| catalog | `recipes/catalog.toml` | 这条线有哪些补丁、从哪下载 |
-| recipe | `recipes/products/**`、`components/**`、`dep/**`、`tools/**` | 怎么编译、允许哪些线、需要哪些依赖和构建期工具 |
-| bundle | `recipes/bundles/defaults.toml`、`recipes/bundles/<产品>/defaults.toml`、`recipes/bundles/<产品>/<系列>.toml` | 默认用哪条线、默认装哪些组件、默认选哪些 target；按平台条件覆盖 |
+| package + source | `packages/**/package.toml`、`packages/**/source.toml` | 包身份与约束；这条线有哪些补丁、从哪下载 |
+| recipe | `packages/product/**`、`components/**`、`dep/**`、`tools/**` 的 `*.star` | 怎么编译、允许哪些线、需要哪些依赖和构建期工具 |
+| bundle | `bundles/platform/default.toml`、`bundles/product/<产品>/<系列>.toml` | 默认用哪条线、默认装哪些组件、默认选哪些 target；按平台条件覆盖 |
 | state | `.phprt/<产品>-<系列>/state.json`（工具目录在项目根下，默认 `.phprt`，可配置） | 本机这次实际选了什么、装到哪一步 |
 
-优先级从低到高：catalog < recipe < bundle < state < CLI。用户命令里的主线补丁检查
-直接写回 `recipes/catalog.toml`（追加，不删除），见 [CATALOG-MODEL.md](CATALOG-MODEL.md)。
+优先级从低到高：source/package < recipe < bundle < state < CLI。用户命令里的主线补丁检查
+直接写回 `packages/**/source.toml`（追加，不删除），见 [CATALOG-MODEL.md](CATALOG-MODEL.md)。
 
-Bundle 固定三层：全局 `recipes/bundles/defaults.toml` → 产品
-`recipes/bundles/<产品>/defaults.toml` → 系列 `recipes/bundles/<产品>/<系列>.toml`，
-优先级系列 > 产品 > 全局；前两层缺失按空层处理，系列文件必需。
+Bundle 分为 Platform Bundle `bundles/platform/default.toml` 和 Product Bundle
+`bundles/product/<产品>/<系列>.toml`，优先级 Product > Platform；当前只加载文件中
+`default = true` 的条目。默认版本线只在 Bundle 里写一处。
 
 平台条件由 `src/platform.rs` 的 `PlatformContext` 统一判断：编译目标来自 `build.rs`
 生成的 `OUT_DIR/phprt_target.rs`，发行版事实来自当前执行环境的
@@ -77,12 +77,12 @@ Recipe 的 `PLATFORM` / `LINES.<线>.platform` / `requires.platform` 都通过�
 `bundle.rs`、`bind.rs`、`recipe.rs` 不各自读取发行版文件。`images.toml` 的家族匹配
 复用同一套 os-release 解析，但读的是镜像 rootfs。
 
-Tool / Toolchain 不新增层：Tool 的 recipe 在 `recipes/tools/`、源码版本仍走
-`catalog.toml`，构建产物放在 `.phprt/build/tools/`（可重建缓存，不进 state 的产品身份）。
+Tool / Toolchain 不新增层：Tool 的 recipe 在 `packages/tools/`、源码版本走各自包的
+`source.toml`，构建产物放在 `.phprt/build/tools/`（可重建缓存，不进 state 的产品身份）。
 Toolchain 的编译器档位是产品 recipe 的字段，只探测和合并参数；Linker 的能力表和
-三种 Flow 的接入方式在 `recipes/toolchain.toml`，选择走 bundle 全局 `[toolchain]`
+三种 Flow 的接入方式在 `packages/toolchain.toml`，选择走 bundle `[toolchain]`
 和 `--linker`。构建环境（`phprt buildimages`）
-是执行层，不进这四层，见 [BUILD-IMAGES.md](../manual/OCI.md)；`recipes/images.toml`
+是执行层，不进这四层，见 [BUILD-IMAGES.md](../manual/OCI.md)；`packages/images.toml`
 只放镜像家族 `[families.*]` 和包名映射 `[package_maps.*]`，后者同时服务宿主模式的
 安装提示，见 [HOST-COMMANDS.md](../manual/USER.md)。把安装树产出为运行镜像仍是方案，
 见 [plan/RUNTIME-IMAGE.md](../plan/RUNTIME-IMAGE.md)。用户侧只查闭包组件主线的补丁，
@@ -346,13 +346,13 @@ product 锁隔离，可以并行；同一依赖由 dep 锁串行，见 [DEP-STOR
 ```text
 src/
 ├── main.rs       CLI、命令分派、状态读写
-├── catalog.rs    catalog.toml
+├── catalog.rs    只读 Catalog（由 SourceIndex 合并构建）
 ├── patch_check.rs      用户命令的主线补丁检查、询问与写回（CATALOG-MODEL.md）
 ├── spec.rs       构建选择的通用语法层：名字=属性:值，; / , / [] 切分，不依赖 recipe
 ├── recipe.rs     两阶段加载、契约校验（含 PROVIDES）、Registry、Selection（组件语义）
 ├── sections.rs   段选择解析、校验、规范化、scheme/指纹文本
 ├── domain/       产品域：mod.rs 路由，php.rs / nginx.rs / frankenphp.rs 解释各自的声明
-├── bundle.rs     三层 Bundle 解析 / 合并 / 平台表 / 跨系列校验
+├── bundle.rs     Package Bundle 解析 / 合并 / 平台表 / 跨系列校验
 ├── platform.rs   PlatformContext：编译目标、OsRelease、cfg 匹配和统一诊断
 ├── bind.rs       版本线求解、依赖槽与 provider 选择
 ├── plan.rs       依赖边与拓扑
@@ -365,7 +365,7 @@ src/
 ├── state.rs      state.json
 ├── tools.rs      构建期工具解析（宿主 / .phprt/build/tools / catalog）、版本探测
 ├── toolchain.rs  编译器探测、档位选择、CFLAGS 合并
-├── linker.rs     Toolchain 能力表（recipes/toolchain.toml）、Linker 选择与三种注入 method
+├── linker.rs     Toolchain 能力表（packages/toolchain.toml）、Linker 选择与三种注入 method
 ├── host_commands.rs  宿主包管理器 / 缺命令提示；接收 PlatformContext 的 OsEnvironment，不重复读 os-release
 ├── buildenv.rs   构建环境调度：镜像选型、实例创建 / 复用 / 锁、命令转发进容器（BUILD-IMAGES.md）；不提前 seed 默认组件
 ├── image_family.rs  按镜像 rootfs 识别发行版家族，套用构建环境设置（BUILD-IMAGES.md §9）；复用 OsRelease 解析
@@ -380,25 +380,27 @@ src/
 crates/
 ├── buildimages/  OCI 镜像拉取 / 解包、用户级缓存、libcontainer 实例与 exec（BUILD-IMAGES.md）
 ├── download/     下载、镜像、分片续传、进度
-├── upstream/     上游版本查询、upstream star 脚本执行、catalog 写回（CATALOG-UPDATE.md）
+├── upstream/     上游版本查询、source.toml [upstream] 解析与写回（CATALOG-UPDATE.md）
 ├── extract/      解压、原子目录、路径安全
 ├── build/        命令执行、签名、日志、产物检查
 ├── source/       下载清单类型
 └── ui/           进度显示
 
-recipes/
-├── products/<产品>/<系列>.star
-├── components/<产品>/<名字>.star
-├── dep/<名字>.star
-├── tools/<名字>.star
-├── bundles/<产品>/<系列>.toml
-├── upstream/<组件>.star
-├── catalog.toml
-├── toolchain.toml  Linker 能力表 [linkers.*] 与三种 Flow 的接入声明 [flow.*.linker]
-├── images.toml   镜像家族 [families.*]（apt 沙箱等设置，见 BUILD-IMAGES.md §9）
-│               + 包名映射 [package_maps.*]（HOST-COMMANDS.md）
+packages/
+├── product/<产品>/         Product Package（package.toml / source.toml / recipe / _profile）
+├── components/<产品>/<名字>/ 外部组件包
+├── dep/<名字>/            依赖包
+├── tools/<名字>/          工具包
+├── toolchain.toml         Linker 能力表 [linkers.*] 与三种 Flow 的接入声明 [flow.*.linker]
+├── images.toml            镜像家族 [families.*] + 包名映射 [package_maps.*]
 └── defs.star
+
+bundles/
+├── platform/default.toml  跨产品共享默认
+└── product/<产品>/<系列>.toml  产品系列默认 Bundle
 ```
+
+旧 `recipes/` 已归档到本机 `old_recipes/`（Git 忽略），不参与加载。
 
 `crates/download`、`crates/extract`、`crates/build` 只接收“工作目录 + 命令 + 环境 + 产物”，
 不关心产品是 PHP 还是 nginx。

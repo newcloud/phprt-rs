@@ -1,8 +1,7 @@
-//! 写回后端：旧版 `recipes/catalog.toml` 与 Package 布局的 `source.toml`。
+//! 写回后端：Package 布局的 `packages/**/source.toml`。
 //!
-//! 两种后端共用上游查询、版本比较、下载和后端校验回调；区别只在文档形状：
-//! - catalog：`[component][line] = [ {version, url, sha256}, ... ]`
-//! - source.toml：`[versions."line"].artifacts = [...]`，上游规则在 `[upstream]`
+//! 文档形状是 `[versions."line"].artifacts = [...]`，上游规则在 `[upstream]`；
+//! 共享上游查询、版本比较、下载和 main 注入的复检回调。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,223 +13,137 @@ use toml_edit::{Array, DocumentMut, Item, Table};
 use crate::catalog::{self, Patch};
 use crate::script::Script;
 
-/// `catalog update` 的写入目标。
-#[derive(Debug, Clone)]
-pub enum Origin {
-    /// 旧 `recipes/` 布局：写 `catalog.toml`，规则来自 `upstream/*.star`。
-    Catalog { recipes: PathBuf },
-    /// Package 布局：写 `source.toml`，规则来自 `[upstream]`。
-    Packages { files: Vec<SourceTarget> },
-}
-
-impl Origin {
-    pub fn is_packages(&self) -> bool {
-        matches!(self, Self::Packages { .. })
-    }
-}
-
+/// `catalog update` 的一个写回文件：源码段名 + `source.toml` 路径。
 #[derive(Debug, Clone)]
 pub struct SourceTarget {
     pub component: String,
     pub path: PathBuf,
 }
 
-pub(crate) enum Backend {
-    Catalog {
-        recipes: PathBuf,
-        path: PathBuf,
-        doc: DocumentMut,
-    },
-    Packages {
-        docs: BTreeMap<PathBuf, DocumentMut>,
-        components: BTreeMap<String, Vec<PathBuf>>,
-        file_components: BTreeMap<PathBuf, String>,
-        dirty: BTreeSet<PathBuf>,
-    },
+pub(crate) struct Backend {
+    docs: BTreeMap<PathBuf, DocumentMut>,
+    components: BTreeMap<String, Vec<PathBuf>>,
+    file_components: BTreeMap<PathBuf, String>,
+    dirty: BTreeSet<PathBuf>,
 }
 
 impl Backend {
-    pub fn load(origin: &Origin) -> Result<Self> {
-        match origin {
-            Origin::Catalog { recipes } => {
-                let path = recipes.join("catalog.toml");
-                let doc = catalog::read(&path)?;
-                Ok(Self::Catalog {
-                    recipes: recipes.clone(),
-                    path,
-                    doc,
-                })
-            }
-            Origin::Packages { files } => {
-                let mut docs = BTreeMap::new();
-                let mut components: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-                let mut file_components = BTreeMap::new();
-                for target in files {
-                    let doc = read_source(&target.path)?;
-                    docs.insert(target.path.clone(), doc);
-                    file_components.insert(target.path.clone(), target.component.clone());
-                    components
-                        .entry(target.component.clone())
-                        .or_default()
-                        .push(target.path.clone());
-                }
-                for paths in components.values_mut() {
-                    paths.sort();
-                    paths.dedup();
-                }
-                Ok(Self::Packages {
-                    docs,
-                    components,
-                    file_components,
-                    dirty: BTreeSet::new(),
-                })
-            }
+    pub fn load(files: &[SourceTarget]) -> Result<Self> {
+        let mut docs = BTreeMap::new();
+        let mut components: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+        let mut file_components = BTreeMap::new();
+        for target in files {
+            let doc = read_source(&target.path)?;
+            docs.insert(target.path.clone(), doc);
+            file_components.insert(target.path.clone(), target.component.clone());
+            components
+                .entry(target.component.clone())
+                .or_default()
+                .push(target.path.clone());
         }
-    }
-
-    pub fn is_package_source(&self) -> bool {
-        matches!(self, Self::Packages { .. })
+        for paths in components.values_mut() {
+            paths.sort();
+            paths.dedup();
+        }
+        Ok(Self {
+            docs,
+            components,
+            file_components,
+            dirty: BTreeSet::new(),
+        })
     }
 
     pub fn write_label(&self) -> &'static str {
-        match self {
-            Self::Catalog { .. } => "catalog",
-            Self::Packages { .. } => "source.toml",
-        }
+        "source.toml"
     }
 
     pub fn missing_component_note(&self) -> &'static str {
-        match self {
-            Self::Catalog { .. } => "catalog 里没有这个组件",
-            Self::Packages { .. } => "source 索引里没有这个组件",
-        }
+        "source 索引里没有这个组件"
     }
 
     pub fn components(&self) -> Vec<String> {
-        match self {
-            Self::Catalog { doc, .. } => catalog::components(doc),
-            Self::Packages { components, .. } => components.keys().cloned().collect(),
-        }
+        self.components.keys().cloned().collect()
     }
 
     pub fn lines(&self, component: &str) -> Option<Vec<String>> {
-        match self {
-            Self::Catalog { doc, .. } => catalog::lines(doc, component),
-            Self::Packages {
-                docs, components, ..
-            } => {
-                let paths = components.get(component)?;
-                let mut out = Vec::new();
-                for path in paths {
-                    if let Some(doc) = docs.get(path)
-                        && let Some(table) = versions_table(doc)
-                    {
-                        for (line, _) in table.iter() {
-                            if !out.iter().any(|item| item == line) {
-                                out.push(line.to_owned());
-                            }
-                        }
+        let paths = self.components.get(component)?;
+        let mut out = Vec::new();
+        for path in paths {
+            if let Some(doc) = self.docs.get(path)
+                && let Some(table) = versions_table(doc)
+            {
+                for (line, _) in table.iter() {
+                    if !out.iter().any(|item| item == line) {
+                        out.push(line.to_owned());
                     }
                 }
-                Some(out)
             }
         }
+        Some(out)
     }
 
     pub fn script(&self, component: &str) -> Result<Script> {
-        match self {
-            Self::Catalog { recipes, .. } => Script::load(recipes, component),
-            Self::Packages {
-                docs, components, ..
-            } => {
-                let paths = components
-                    .get(component)
-                    .with_context(|| format!("source 索引里没有组件 {component}"))?;
-                for path in paths {
-                    let Some(doc) = docs.get(path) else {
-                        continue;
-                    };
-                    let Some(table) = upstream_table(doc) else {
-                        continue;
-                    };
-                    return script_from_table(component, table, path);
-                }
-                bail!("source.toml 没有 [upstream] 配置")
-            }
+        let paths = self
+            .components
+            .get(component)
+            .with_context(|| format!("source 索引里没有组件 {component}"))?;
+        for path in paths {
+            let Some(doc) = self.docs.get(path) else {
+                continue;
+            };
+            let Some(table) = upstream_table(doc) else {
+                continue;
+            };
+            return script_from_table(component, table, path);
         }
+        bail!("source.toml 没有 [upstream] 配置")
     }
 
     pub fn max_version(&self, component: &str, line: &str) -> Option<String> {
-        match self {
-            Self::Catalog { doc, .. } => catalog::max_version(doc, component, line),
-            Self::Packages {
-                docs, components, ..
-            } => {
-                let paths = components.get(component)?;
-                for path in paths {
-                    let doc = docs.get(path)?;
-                    if let Some(array) = line_array(doc, line) {
-                        return catalog::array_max_version(array);
-                    }
-                }
-                None
+        let paths = self.components.get(component)?;
+        for path in paths {
+            let doc = self.docs.get(path)?;
+            if let Some(array) = line_array(doc, line) {
+                return catalog::array_max_version(array);
             }
         }
+        None
     }
 
     pub fn missing_sha256(&self) -> Vec<(String, String, String, String)> {
-        match self {
-            Self::Catalog { doc, .. } => catalog::missing_sha256(doc),
-            Self::Packages {
-                docs,
-                file_components,
-                ..
-            } => {
-                let mut out = Vec::new();
-                for (path, doc) in docs {
-                    let Some(component) = file_components.get(path) else {
-                        continue;
-                    };
-                    let Some(table) = versions_table(doc) else {
-                        continue;
-                    };
-                    for (line, item) in table.iter() {
-                        let Some(array) = item
-                            .as_table()
-                            .and_then(|table| table.get("artifacts"))
-                            .and_then(|item| item.as_array())
-                        else {
-                            continue;
-                        };
-                        for (version, url) in catalog::array_missing_sha256(array) {
-                            out.push((component.clone(), line.to_owned(), version, url));
-                        }
-                    }
+        let mut out = Vec::new();
+        for (path, doc) in &self.docs {
+            let Some(component) = self.file_components.get(path) else {
+                continue;
+            };
+            let Some(table) = versions_table(doc) else {
+                continue;
+            };
+            for (line, item) in table.iter() {
+                let Some(array) = item
+                    .as_table()
+                    .and_then(|table| table.get("artifacts"))
+                    .and_then(|item| item.as_array())
+                else {
+                    continue;
+                };
+                for (version, url) in catalog::array_missing_sha256(array) {
+                    out.push((component.clone(), line.to_owned(), version, url));
                 }
-                out
             }
         }
+        out
     }
 
     pub fn append_patch(&mut self, component: &str, line: &str, patch: &Patch) -> Result<bool> {
-        match self {
-            Self::Catalog { doc, .. } => catalog::append_patch(doc, component, line, patch),
-            Self::Packages {
-                docs,
-                components,
-                dirty,
-                ..
-            } => {
-                let path = owning_line_path(docs, components, component, line)?;
-                let doc = docs.get_mut(&path).expect("刚查到的 source.toml");
-                let array = line_array_mut(doc, line)?;
-                let changed = catalog::append_patch_to_array(array, patch);
-                if changed {
-                    dirty.insert(path);
-                }
-                Ok(changed)
-            }
+        let path = owning_line_path(&self.docs, &self.components, component, line)?;
+        let doc = self.docs.get_mut(&path).expect("刚查到的 source.toml");
+        let array = line_array_mut(doc, line)?;
+        let changed = catalog::append_patch_to_array(array, patch);
+        if changed {
+            self.dirty.insert(path);
         }
+        Ok(changed)
     }
 
     pub fn fill_sha256(
@@ -240,106 +153,68 @@ impl Backend {
         version: &str,
         sha256: &str,
     ) -> Result<bool> {
-        match self {
-            Self::Catalog { doc, .. } => {
-                catalog::fill_sha256(doc, component, line, version, sha256)
-            }
-            Self::Packages {
-                docs,
-                components,
-                dirty,
-                ..
-            } => {
-                let path = owning_line_path(docs, components, component, line)?;
-                let doc = docs.get_mut(&path).expect("刚查到的 source.toml");
-                let array = line_array_mut(doc, line)?;
-                let changed =
-                    catalog::fill_sha256_in_array(array, version, sha256).map_err(|_| {
-                        anyhow!("source.toml 里没有 {component}.{line} 的补丁 {version}")
-                    })?;
-                if changed {
-                    dirty.insert(path);
-                }
-                Ok(changed)
-            }
+        let path = owning_line_path(&self.docs, &self.components, component, line)?;
+        let doc = self.docs.get_mut(&path).expect("刚查到的 source.toml");
+        let array = line_array_mut(doc, line)?;
+        let changed = catalog::fill_sha256_in_array(array, version, sha256)
+            .map_err(|_| anyhow!("source.toml 里没有 {component}.{line} 的补丁 {version}"))?;
+        if changed {
+            self.dirty.insert(path);
         }
+        Ok(changed)
     }
 
-    /// 备份 → 写临时文件 → 用 main 注入的校验复检 → 原子替换。
-    /// Package 布局一次可能改多个 `source.toml`（如 php 的每条系列一个文件）。
+    /// 备份 → 写临时文件 → 复检 → 原子替换；一次可能改多个 source.toml。
     pub fn write_back(&self, backup_dir: &Path, validate: &crate::Validate) -> Result<()> {
-        match self {
-            Self::Catalog { path, doc, .. } => {
-                let saved = catalog::backup(path, backup_dir)?;
+        if self.dirty.is_empty() {
+            return Ok(());
+        }
+        let mut prepared: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
+        let result = (|| -> Result<()> {
+            for path in &self.dirty {
+                let doc = self.docs.get(path).expect("dirty source.toml 在文档表里");
+                let stem = path
+                    .parent()
+                    .and_then(|parent| parent.file_name())
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("package");
+                let suffix = format!("{stem}_source.toml");
+                let saved = catalog::backup_named(path, backup_dir, &suffix)?;
                 let tmp = path.with_extension("toml.tmp");
-                catalog::write(&tmp, doc)
-                    .with_context(|| format!("写临时文件失败: {}", tmp.display()))?;
-                if let Err(err) = validate(&tmp) {
+                if let Err(err) = catalog::write(&tmp, doc) {
                     let _ = fs::remove_file(&tmp);
+                    return Err(err);
+                }
+                prepared.push((path.clone(), saved, tmp));
+            }
+            for (path, saved, tmp) in &prepared {
+                if let Err(err) = validate(tmp) {
+                    for (_, _, tmp) in &prepared {
+                        let _ = fs::remove_file(tmp);
+                    }
                     return Err(err.context(format!(
                         "复检 {} 失败，保留原文件；备份在 {}",
                         path.display(),
                         saved.display()
                     )));
                 }
-                fs::rename(&tmp, path).with_context(|| format!("替换不了 {}", path.display()))?;
-                println!("已备份: {}", saved.display());
-                println!("已写入: {}", path.display());
-                Ok(())
             }
-            Self::Packages { docs, dirty, .. } => {
-                if dirty.is_empty() {
-                    return Ok(());
-                }
-                let mut prepared: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
-                let result = (|| -> Result<()> {
-                    for path in dirty {
-                        let doc = docs.get(path).expect("dirty source.toml 在文档表里");
-                        let stem = path
-                            .parent()
-                            .and_then(|parent| parent.file_name())
-                            .and_then(|name| name.to_str())
-                            .unwrap_or("package");
-                        let suffix = format!("{stem}_source.toml");
-                        let saved = catalog::backup_named(path, backup_dir, &suffix)?;
-                        let tmp = path.with_extension("toml.tmp");
-                        if let Err(err) = catalog::write(&tmp, doc) {
-                            let _ = fs::remove_file(&tmp);
-                            return Err(err);
-                        }
-                        prepared.push((path.clone(), saved, tmp));
-                    }
-                    for (path, saved, tmp) in &prepared {
-                        if let Err(err) = validate(tmp) {
-                            for (_, _, tmp) in &prepared {
-                                let _ = fs::remove_file(tmp);
-                            }
-                            return Err(err.context(format!(
-                                "复检 {} 失败，保留原文件；备份在 {}",
-                                path.display(),
-                                saved.display()
-                            )));
-                        }
-                    }
-                    for (path, _, tmp) in &prepared {
-                        fs::rename(tmp, path)
-                            .with_context(|| format!("替换不了 {}", path.display()))?;
-                    }
-                    Ok(())
-                })();
-                if let Err(err) = result {
-                    for (_, _, tmp) in &prepared {
-                        let _ = fs::remove_file(tmp);
-                    }
-                    return Err(err);
-                }
-                for (path, saved, _) in &prepared {
-                    println!("已备份: {}", saved.display());
-                    println!("已写入: {}", path.display());
-                }
-                Ok(())
+            for (path, _, tmp) in &prepared {
+                fs::rename(tmp, path).with_context(|| format!("替换不了 {}", path.display()))?;
             }
+            Ok(())
+        })();
+        if let Err(err) = result {
+            for (_, _, tmp) in &prepared {
+                let _ = fs::remove_file(tmp);
+            }
+            return Err(err);
         }
+        for (path, saved, _) in &prepared {
+            println!("已备份: {}", saved.display());
+            println!("已写入: {}", path.display());
+        }
+        Ok(())
     }
 }
 
@@ -497,7 +372,7 @@ artifacts = [
                 path: p85.clone(),
             },
         ];
-        let mut backend = Backend::load(&Origin::Packages { files }).unwrap();
+        let mut backend = Backend::load(&files).unwrap();
         assert_eq!(backend.components(), ["php"]);
         assert_eq!(backend.lines("php").unwrap(), ["8.5", "8.6"]);
         assert_eq!(backend.max_version("php", "8.5").as_deref(), Some("8.5.13"));
@@ -518,7 +393,6 @@ artifacts = [
         assert!(inserted);
         assert_eq!(backend.max_version("php", "8.5").as_deref(), Some("8.5.14"));
         assert_eq!(backend.max_version("php", "8.6").as_deref(), Some("8.6.0"));
-        // 同一版本再来一次不重复写。
         let again = backend
             .append_patch(
                 "php",
@@ -578,12 +452,10 @@ artifacts = [
 ]
 "#,
         );
-        let mut backend = Backend::load(&Origin::Packages {
-            files: vec![SourceTarget {
-                component: "go".to_owned(),
-                path,
-            }],
-        })
+        let mut backend = Backend::load(&[SourceTarget {
+            component: "go".to_owned(),
+            path,
+        }])
         .unwrap();
         let err = backend.script("go").unwrap_err().to_string();
         assert!(err.contains("没有 [upstream]"), "{err}");
@@ -615,12 +487,10 @@ artifacts = [
 ]
 "#,
         );
-        let mut backend = Backend::load(&Origin::Packages {
-            files: vec![SourceTarget {
-                component: "demo".to_owned(),
-                path: path.clone(),
-            }],
-        })
+        let mut backend = Backend::load(&[SourceTarget {
+            component: "demo".to_owned(),
+            path: path.clone(),
+        }])
         .unwrap();
         assert_eq!(
             backend.missing_sha256(),

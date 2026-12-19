@@ -1,8 +1,7 @@
 # catalog 自动更新
 
-状态：已实现。旧布局的 upstream 脚本与 Package 布局各 `source.toml` 的 `[upstream]`
-均已通过自检；2026-12-19 起 Package 布局写回 `packages/**/source.toml`（第 16 节有
-php 真实补丁实测）。
+状态：已实现。所有 `packages/**/source.toml` 的 `[upstream]` 均已通过自检；
+写回 `packages/**/source.toml`（第 16 节有 php 真实补丁实测）。
 
 本文讲维护者的全量命令：怎么查上游、怎么写回。用户命令里的主线补丁检查见
 [CATALOG-MODEL.md](CATALOG-MODEL.md)：两边共用查询规则、版本比较和写回逻辑，但用户
@@ -11,27 +10,27 @@ php 真实补丁实测）。
 `catalog update` 是维护者入口；`install` / `update` / `add` / `remove` 不会调用这条命令，
 而是走自己的主线补丁检查。
 
-目标读者：维护 `packages/**/source.toml`（或旧 `recipes/catalog.toml`）的人，以及实现
-这个功能的 agent。
+目标读者：维护 `packages/**/source.toml` 的人，以及实现这个功能的 agent。
 
 ## 1. 目的
 
-上游发布新补丁后，把「最新版本的下载地址和 sha256」写进 `packages/**/source.toml`
-（Package 布局）或 `recipes/catalog.toml`（旧布局），替代手工查版本、查跳转、下载算哈希。
+上游发布新补丁后，把「最新版本的下载地址和 sha256」写进 `packages/**/source.toml`，
+替代手工查版本、查跳转、下载算哈希。
 
 约束：
 
-- 只改 `source.toml` / `catalog.toml`，不改 recipe、bundle、state。
+- 只改 `source.toml`，不改 recipe、bundle、state。
 - 查询以组件为单位：同一组件的多条线共享一次请求的结果，不按线重复访问同一地址。
 - 写每个目标文件前先备份现有内容；Package 布局一个组件可以跨多个 `source.toml`。
 - 查不到、算不出哈希的条目宁可不写，也不写半条。
 - 先验证 openssl 和 zlib 两个源，行为确认后再扩大覆盖面。
 
-provider 包的版本来自源码段：`[zlib-ng]` 是源码段，包 `zlib-ng-compat` 用
-`CATALOG = "zlib-ng"` 读它，并用 `PROVIDES` 声明能填 `zlib` 槽。因此：
+provider 包的版本来自源码段：`packages/dep/zlib-ng-compat/package.toml` 用
+`catalog = "zlib-ng"` 让包读取 `source.toml` 里的源码段 `zlib-ng`，并用 `[provides]`
+声明能填 `zlib` 槽。因此：
 - `catalog update zlib-ng` 直接更新源码段的线和补丁，共用的包一起看到新版本；
-- `zlib` 槽的默认提供者是同名包 `[zlib]`；
-- `recipes/upstream/` 只放 `zlib-ng.star`（按上游项目，不按包名）。
+- `zlib` 槽的默认提供者是同名包 `zlib`；
+- `[upstream]` 按上游项目放在对应源码段的 `source.toml`（`packages/dep/zlib-ng-compat/source.toml`）。
 
 ## 2. 现状
 
@@ -62,7 +61,7 @@ v2 把查询规则写在 recipe 里（`upstream=` / `versions()`），v3 不沿�
 
 | 事实 | 影响 |
 | --- | --- |
-| `catalog.toml` 只有 `version` / `url` / `sha256` | 没有任何「去哪里查上游」的信息 |
+| 只有 `version` / `url` / `sha256` | 没有任何「去哪里查上游」的信息 |
 | recipe 是 Starlark，加载时要用 catalog 注入版本 | 查询规则不能写在 recipe 里，否则工具要先有一份正确的 catalog |
 | catalog 只放结果（`version` / `url` / `sha256`） | 查询规则也不写进 catalog；规则需要单独的载体，见第 4 节 |
 | `phprt update` 只跟随**已有** catalog | catalog 不更新，`update` 升不上去 |
@@ -75,8 +74,8 @@ v2 把查询规则写在 recipe 里（`upstream=` / `versions()`），v3 不沿�
 
 - 查询上游某个组件在**已有版本线**内的最新稳定补丁；
 - 生成下载地址，下载文件本身计算 sha256；
-- 备份后写回 `catalog.toml`；
-- `--fill-sha256` 时回填 catalog 里已有条目的 sha256；默认不做，普通使用用不到；
+- 备份后写回 `packages/**/source.toml`；
+- `--fill-sha256` 时回填 `source.toml` 里已有条目的 sha256；默认不做，普通使用用不到；
 - 文本和退出码报告哪些组件更新、跳过、失败。
 
 不做：
@@ -86,7 +85,6 @@ v2 把查询规则写在 recipe 里（`upstream=` / `versions()`），v3 不沿�
 - 自动执行 `phprt update` 或 `install`。
 - 被 `install` / `update` / `add` / `remove` 调用；用户命令只走按主线范围的补丁检查，
   见 [CATALOG-MODEL.md](CATALOG-MODEL.md) 的「主线补丁检查」。
-- 验证 catalog 更新后 `add` / `update` 的行为；这不在本次范围。
 - 独立 lock 文件；工具内自带的后台调度。定时更新由外部 CI 负责，直接调用
   `phprt catalog update`。
 
@@ -94,39 +92,27 @@ v2 把查询规则写在 recipe 里（`upstream=` / `versions()`），v3 不沿�
 
 ### 4.1 查询规则载体与写回文档
 
-Package 布局的查询规则直接写在每个包的 `source.toml` `[upstream]` 里（槽位与旧 star
-脚本完全相同：url / link / version / join）；构建、声明和在线更新都从同一个文件读
-版本线、地址、sha256 和规则。多个 `source.toml` 属于同一逻辑组件时（如 `php` 的
-7.4～8.6），`[upstream]` 必须一致，线归属仍由 Rust 侧判断；`source.toml` 的
-`[versions."<线>"]` 被查询和编辑，写回保持注释、缩进和 `[upstream]` 不变。
-`crates/upstream` 的 `store.rs` 负责两种文档形状：旧布局 `[component][line] = [...]`，
-Package 布局 `[versions."<line>"].artifacts = [...]`。
+查询规则直接写在每个包的 `source.toml` `[upstream]` 里（槽位：url / link / version /
+join）；构建、声明和在线更新都从同一个文件读版本线、地址、sha256 和规则。多个
+`source.toml` 属于同一逻辑组件时（如 `php` 的 7.4～8.6），`[upstream]` 必须一致，
+线归属仍由 Rust 侧判断；`source.toml` 的 `[versions."<线>"]` 被查询和编辑，写回保持
+注释、缩进和 `[upstream]` 不变。`crates/upstream` 的 `store.rs` 负责写回
+`[versions."<line>"].artifacts = [...]`。
 
-旧 `recipes/` 布局仍使用下面的 star 脚本，仅在没有 `packages/` 的项目里生效。
+### 4.2 `[upstream]` 槽位
 
-### 4.2 旧布局：每组件一个 star 脚本
-
-查询规则不写 recipe（recipe 加载时要用 catalog 注入版本，规则写进去会循环依赖），
-也不写 catalog（catalog 只回答有哪些补丁、从哪下载）。v2 把规则写在 recipe 头部
-（`upstream=` / `versions()`），v3 不沿用。
-
-每个组件一个「类似 recipe 的契约模板化 star 脚本」，只约定三件事：
+[upstream] 约定三件事：
 
 1. 提取的 URL 地址：访问哪个地址能拿到版本和下载连接列表；
 2. 下载连接提取：访问后如何从返回内容里解析出下载连接；
 3. 版本提取：如何从 tag / 文件名里取出版本号，例如 `v2.1.33` 过滤掉 `v`。
 
-线归属、稳定性过滤、版本比较不在脚本里，在 Rust 侧（第 6 节）。
-脚本不关心新版本线：只有 catalog 声明过的主线版本才触发更新（见 5、6.2）。
+线归属、稳定性过滤、版本比较不在规则里，在 Rust 侧（第 6 节）。
+规则不关心新版本线：只有 source 声明过的主线版本才触发更新（见 5、6.2）。
 
-旧布局的脚本放在 `recipes/upstream/<组件名>.star`，组件名与 catalog 的 key 一致；
-提供模板，新组件照抄改三处。旧 catalog 的每个组件都必须有同名脚本，`recipes/upstream/`
-里也不能留 catalog 之外的孤儿脚本；Package 布局的每个 `source.toml` 都必须有合法的
-`[upstream]`。`cargo test -p phprt-upstream` 的 `script_inventory` 自检会检查两类
-规则（槽位、正则命名组）并逐个解析。漏规则不影响构建，全量更新会跳过这个组件、
-点名更新会失败，所以必须靠这个自检发现。
-
-脚本 API 已定：顶层一个 `UPSTREAM` 字典，
+每个 `source.toml` 都必须有合法的 `[upstream]`；`cargo test -p phprt-upstream` 的
+`script_inventory` 自检会检查槽位、正则命名组并逐个解析。漏规则不影响构建，全量更新会
+跳过这个组件、点名更新会失败，所以必须靠这个自检发现。
 
 | 槽位 | 必需 | 内容 |
 | --- | --- | --- |
@@ -142,10 +128,12 @@ Package 布局 `[versions."<line>"].artifacts = [...]`。
 按 `<前缀>-<版本>.tar.gz` 用 `join` 拼，写入前由 `final_url` 探测兜底。`link` 正则要求
 tag 后直接换行，`^{}` 剥离行和 rc 后缀不会重复进候选。
 
-示例见 `recipes/upstream/luajit.star`（git info/refs + tag 归档）、`c-ares.star`
-（git info/refs + release 资产模板）、`zlib.star`（目录索引 + join）和
-`libxml2.star`（GNOME 按线分目录，url 和 join 都带 `{line}`）；
-`sqlite.star` 是版本和连接同一行的写法；`openssl.star` 仍查 GitHub Releases API。
+示例见 `packages/dep/luajit/source.toml`（git info/refs + tag 归档）、
+`packages/dep/nghttp2/source.toml`（git info/refs + release 资产模板）、
+`packages/dep/zlib-ng-compat/source.toml`（目录索引 + join）、
+`packages/dep/libxml2/source.toml`（GNOME 按线分目录，url 和 join 都带 `{line}`）、
+`packages/dep/sqlite/source.toml`（版本和连接同一行的写法）和
+`packages/dep/openssl/source.toml`（GitHub Releases API）。
 
 ### 4.3 上游源的形态（事实记录）
 
@@ -165,9 +153,9 @@ php.net 的 URL 带线，属于源形态决定的按线访问；其余形态一�
 ## 5. 流程
 
 ```text
-读取并校验数据源（Package：各 source.toml；旧布局：catalog.toml）
+读取并校验数据源（各 source.toml）
   → 对每个组件（点名或全部）：
-      Package：从 source.toml 的 [upstream] 构造规则；旧布局加载 recipes/upstream/<组件>.star
+      从 source.toml 的 [upstream] 构造规则
       没有规则：全量 sweep 记「跳过」，点名更新记「失败」
       → URL 不含 {line}：执行一次脚本查询，得全部 (版本, 下载连接) 候选
   → 对每条已有线（Package：按线找到所属 source.toml 的 artifacts 数组）：
@@ -181,8 +169,7 @@ php.net 的 URL 带线，属于源形态决定的按线访问；其余形态一�
       → 全部线判断完，把要下载的条目一次交给下载队列算 sha256（10 个文件 / 每站点 2 个）
       → 按原顺序追加到线数组末尾
   → --fill-sha256：已有条目里 sha256 为空的进入同一个下载批次补齐（默认不做）
-  → 有改动且非 dry-run：逐个改动文件备份 → 写临时文件 → 复检（Package 用
-    parse_source，旧布局用 Catalog::load）→ 原子替换
+  → 有改动且非 dry-run：逐个改动文件备份 → 写临时文件 → 复检（parse_source）→ 原子替换
   → 打印报告（新增 / 回填 / 无更新 / 无候选 / 跳过 / 失败）；有组件失败退出码 3
 ```
 
@@ -313,21 +300,19 @@ v == line
 写回规则：
 
 - 在对应线的数组末尾插入一条 `{ version = "...", url = "...", sha256 = "..." }`：
-  旧布局写 `[component][line]`，Package 布局写 `[versions."<line>"].artifacts`；
-- 多行数组沿用已有元素的换行和缩进（旧 catalog 4 格、source.toml 2 格），不重排、
+  写 `[versions."<line>"].artifacts`；
+- 多行数组沿用已有元素的换行和缩进（source.toml 2 格），不重排、
   不动旧元素；数组顺序不参与选择（取最大版本）；
 - 同一版本已存在则跳过，不产生重复；
 - Package 布局一次更新可能改多个 `source.toml`（如 PHP 每条系列一个文件）；每个改动
   文件各自写临时文件、各自备份，全部临时文件复检通过后才逐个 rename 覆盖；
-- 校验失败时保留原文件，提示备份路径；旧布局用 `Catalog::load` 复检，Package 布局
-  用与加载相同的 `source.toml` 解析复检。
+- 校验失败时保留原文件，提示备份路径；用与加载相同的 `source.toml` 解析复检。
 
 ## 10. 备份与失败处理
 
 - 每个真正被修改的文件写前备份一次（不是每个组件备一次，也不是每批只备一个）；
 - 默认位置 `<工具目录>/backup/`，和 ini 备份共用 `local_backup_dir` / `global_backup_dir`：
-  - 旧布局：`<UTC 时间戳>_catalog.toml`；
-  - Package 布局：`<UTC 时间戳>_<包目录名>_source.toml`（如 `..._php-8.5_source.toml`），
+  - `<UTC 时间戳>_<包目录名>_source.toml`（如 `..._php-8.5_source.toml`），
     同名冲突时用 `-2`、`-3` 后缀；
 - 备份失败则整个命令失败，不写目标文件；
 - 单个组件查询或下载失败不中断其它组件；
@@ -340,25 +325,24 @@ v == line
 
 | 文件 | 职责 |
 | --- | --- |
-| `script.rs` | 加载并执行组件的 upstream star 脚本，拿到 URL / 下载连接 / 版本提取结果 |
+| `script.rs` | 解析 `[upstream]` 规则（url / link / version / join），拿到 URL / 下载连接 / 版本提取结果 |
 | `source.rs` | 查询适配器，输出候选 `(版本, 下载连接)` |
 | `version.rs` | 预发布过滤、线归属、多排序方法比较与正则分类 |
 | `artifact.rs` | 文件名版本核对、下载并算 sha256 |
-| `catalog.rs` | `toml_edit` 数组操作（追加、回填哈希）、旧 catalog 读改写、备份与原子写入 |
-| `store.rs` | 写回后端：旧 `catalog.toml` 与 Package `source.toml`；解析 `[upstream]`、跨文件定位线、逐个备份/复检/替换 |
+| `catalog.rs` | `toml_edit` 数组操作（追加、回填哈希）、备份与原子写入 |
+| `store.rs` | 写回后端：Package `source.toml`；解析 `[upstream]`、跨文件定位线、逐个备份/复检/替换 |
 | `report.rs` | 结果结构、文本输出、`partial_failure` 标记（退出码由 main 判） |
-| `lib.rs` | 对外入口：`run(Options) -> Report`；`Options.store` 选择写回目标 |
+| `lib.rs` | 对外入口：`run(Options) -> Report`；`Options.files` 指定 `source.toml` 写回目标 |
 
-`src/main.rs` 新增子命令，只做参数解析和调用，不放查询逻辑；存在 `packages/` 时
-`catalog update` 构造 `Origin::Packages`（源码段名由 `package.toml` 推出），并注入
-`package::validate_source_file` 作为复检；`patch_check` 同样按 Package / 旧布局选择
-写回目标。`Packages` 的 `source.toml` 列表来自 Package Index，`--fill-sha256` 时用
+`src/main.rs` 新增子命令，只做参数解析和调用，不放查询逻辑；`catalog update` 由
+`source_file_entries` 构造 `SourceTarget` 列表（源码段名由 `package.toml` 推出），并
+注入 `package::validate_source_file` 作为复检；`patch_check` 走同一写回后端。`Packages` 的 `source.toml` 列表来自 Package Index，`--fill-sha256` 时用
 只扫描 `package.toml` 的入口，避免因待补 sha256 被 source 解析提前拦住。
 
 解耦约束（实现时不允许退化）：
 
-- Rust 侧不出现按组件名分发的分支；组件差异全部在 star 脚本里，Rust 只消费统一的
-  `(版本, 下载连接)` 候选列表。
+- Rust 侧不出现按组件名分发的分支；组件差异全部在 `source.toml` 的 `[upstream]` 里，
+  Rust 只消费统一的 `(版本, 下载连接)` 候选列表。
 - 线归属、稳定性过滤、版本比较是对候选列表的通用函数，构建时取最大和更新时认目标
   共用同一套，不各写一套。
 - 下载、镜像候选、代理、哈希计算复用 `phprt-download` 的现有路径，不复制第二份。
@@ -367,9 +351,9 @@ v == line
 需要说明的取舍：
 
 - 比较逻辑是两个目标共用的（第 6.3 节）。已落在 `crates/upstream/src/version.rs`（带单测）；`src/version.rs::compare` 已删除，`src/catalog.rs` 改调 `phprt_upstream::compare`。
-- star 脚本求值复用现有 starlark 依赖：`crates/upstream` 直接依赖 `starlark`，脚本解析在 `script.rs::Script::parse`；recipe 的 `eval_meta` / `eval_target` 仍在二进制里，两处不共享代码。
+- 查询规则从 `source.toml` 的 `[upstream]` 解析：`script.rs::Script::from_upstream`；不再有单独的 upstream star 脚本。
 - 下载复用 `phprt-download`：`final_url` / `run_outcomes` / `fetch_text` / `archive_name` 已导出为 `pub`，catalog 更新和 install 走同一条下载路径，不复制第二份；需要下载的条目先全部收进一个批次，一次交给下载队列（10 个文件 / 每站点 2 个），不逐条串行。
-- GitHub 组件默认不查 API：22 个脚本用 `github.com/<仓库>.git/info/refs` 列 tag（git
+- GitHub 组件默认不查 API：各 `source.toml` 的 url 用 `github.com/<仓库>.git/info/refs` 列 tag（git
   协议入口，不计 API 额度），release 资产地址按模板拼，写入前由 `final_url` 探测兜底。
   只剩 openssl 还查 `api.github.com`：它有 726 个 tag，refs 约 1.7MB，一次 API 请求更省。
 - `fetch_text` 对 github.com 连接失败时按下载用的 `proxy_urls` 镜像列表重试
@@ -550,7 +534,7 @@ cargo fmt --all --check
 cargo test --workspace
 cargo clippy --workspace --all-targets
 
-# 临时 catalog 夹具上跑，不碰 recipes/catalog.toml
+# 临时 source.toml 夹具上跑，不碰仓库真实数据
 cargo run -- catalog update --dry-run openssl zlib
 ```
 
@@ -701,8 +685,7 @@ cargo run -- catalog update --dry-run openssl zlib
 
 ## 16. Package 布局写回与实测（2026-12-19）
 
-- 写回目标：`packages/**/source.toml`；`[upstream]` 直接在 source.toml 中，旧
-  `recipes/catalog.toml` 与 `recipes/upstream/*.star` 保留给没有 `packages/` 的项目。
+- 写回目标：`packages/**/source.toml`；`[upstream]` 直接在 source.toml 中。
 - 用户命令（`install` / `update` / `add` / `remove`）的主线补丁检查同样覆盖 Package
   路径：提示里写 `packages/**/source.toml`，写回成功后命 `source.toml 已更新，继续。`
   并重跑命令。
@@ -714,8 +697,7 @@ cargo run -- catalog update --dry-run openssl zlib
     `catalog update --dry-run` 不改文件、不留备份；同时更新同一逻辑组件的多个
     `source.toml`（各自追加、保留注释/缩进/`[upstream]`、旧补丁保留、sha256 等于下载
     文件）；每个改动文件独立备份；第二遍「无更新」不再写；`install --refresh --downloads`
-    在 Package 路径触发主线补丁检查、写回 `source.toml`、重算方案并下载新补丁，
-    且不碰 `recipes/catalog.toml`。
+    在 Package 路径触发主线补丁检查、写回 `source.toml`、重算方案并下载新补丁。
   - 单元测试覆盖 source 文档的跨文件线定位、`append_patch`、`fill_sha256`、
     `missing_sha256`、`[upstream]` 解析与缺失规则错误。
 - 真实上游实测（2026-12-19，临时复制 `packages/` 后在 `php` 上运行

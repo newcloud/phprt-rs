@@ -11,13 +11,13 @@ https://www.php.net/distributions/php-8.6.0.tar.gz
 sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 ```
 
-`recipes/catalog.toml` 的 `8.6` 线只有 `8.6.0`，默认补丁取数组内最大版本。
+`packages/**/source.toml` 的 `8.6` 线只有 `8.6.0`，默认补丁取数组内最大版本。
 
 版本比较器把预发布后缀（`alpha` / `beta` / `rc` / `dev` / `pre`）排在无后缀正式版之前，例如 `2.0.0-beta1 < 2.0.0`。`1.1.1w` 这类补丁字母仍按字符串比较，规则见 [CATALOG-UPDATE.md](CATALOG-UPDATE.md) 6.3。
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、22 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/dep/` 与 `bundles/product/php/php-8.6.toml`；旧的 `recipes/` 中同名文件保留为迁移前历史，不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、22 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/dep/` 与 `bundles/product/php/php-8.6.toml`；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -50,8 +50,8 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 
 `intl` 是 PHP 内置扩展，外部依赖 ICU。8.6 已加入组件和依赖：
 
-- `recipes/components/php/intl.star`、`recipes/dep/icu.star`、
-  `recipes/upstream/icu.star`；
+- `packages/product/php-8.6/ext/intl.star`、`packages/dep/icu/icu.star`、
+  `packages/dep/icu/source.toml`；
 - bundle 的 `[deps]` 默认 ICU `79.1`，catalog 同时保留 `78.3` 替代线；
 - 8.6 的 `BUILTIN_DISABLE` 增加 `--disable-intl`，未选中或 shared 时关闭，
   static 选中时改用组件的 `--enable-intl`；
@@ -82,10 +82,10 @@ https://wiki.php.net/rfc/make_opcache_required 。
 ## 4. 本轮变更
 
 - `crates/upstream/src/version.rs`：预发布后缀排在正式版之前，补丁字母保持不变；单测覆盖 `8.6.0RC3 < 8.6.0`。
-- `recipes/catalog.toml`：`8.6` 线追加 `8.6.0`；`[ssh2]` 增加 `1.6` 线。
-- `recipes/components/php/ssh2.star`：增加 `LINES["1.6"]`，产品范围 `8.6`。
-- `recipes/bundles/php/8.6.toml`：增加 `ssh2 = "1.6"`。
-- `recipes/products/php/8.6.star`：注释与核对依据改为 `php-8.6.0`。
+- `packages/**/source.toml`：`8.6` 线追加 `8.6.0`；`[ssh2]` 增加 `1.6` 线。
+- `packages/components/php/ssh2/package.toml`：`[compat."1.6"]` 产品范围 `8.6`。
+- `bundles/product/php/php-8.6.toml`：增加 `ssh2 = "1.6"`。
+- `packages/product/php-8.6/php.star`：注释与核对依据改为 `php-8.6.0`。
 - 文档同步：`docs/design/ADD-RECIPE.md`、`docs/design/CATALOG-UPDATE.md`、
   `docs/design/TOOLS.md`、`docs/plan/SWOOLE.md`。
 

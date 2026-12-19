@@ -1,17 +1,19 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use phprt_download::GitHubProxy;
 use serde::Deserialize;
 
-/// 下载配置文件，和 catalog.toml 同级放在 recipe 目录下。
+/// 项目根下的配置文件。
 pub const FILE_NAME: &str = "phprt.toml";
 
 /// 项目根下的本机覆盖配置；存在时叠加在 `phprt.toml` 上，不进 Git。
 pub const LOCAL_FILE_NAME: &str = "phprt.local.toml";
 
-/// 项目根下的 `phprt.toml`：recipe 目录、工具目录和下载配置。文件不存在时用内置默认值。
+/// 项目根下的 `phprt.toml`：工具目录和下载配置。文件不存在时用内置默认值。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -36,9 +38,6 @@ pub struct Config {
     /// 例：项目根 `/www/blog`，空 → `/www/blog/.phprt`，`data` → `/www/blog/data`。
     #[serde(default)]
     pub local_internal_dir: String,
-    /// recipe 目录；空表示 `./recipes`。相对路径按项目根解析。
-    #[serde(default)]
-    pub recipes: String,
     /// 本地模式的源码解压目录；空表示 `<local_internal_dir>/build`。可绝对或相对。
     #[serde(default)]
     pub local_build_dir: String,
@@ -246,7 +245,6 @@ impl Default for Config {
             goruntime: default_goruntime(),
             gocache: default_gocache(),
             local_internal_dir: String::new(),
-            recipes: String::new(),
             local_build_dir: String::new(),
             opt_dir: String::new(),
             local_backup_dir: String::new(),
@@ -344,16 +342,6 @@ impl Config {
         self.parallel()?;
         self.catalog_default_answer()?;
         Ok(())
-    }
-
-    /// 配置里的 recipe 目录；没配置或为空时返回 None。
-    pub fn recipes_path(&self) -> Option<PathBuf> {
-        let value = self.recipes.trim();
-        if value.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(value))
-        }
     }
 
     /// 运行时共享库布局；未知值在配置加载时已经报错。

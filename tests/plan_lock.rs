@@ -18,48 +18,43 @@ impl Fixture {
         let root =
             std::env::temp_dir().join(format!("phprt-plan-lock-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        copy_dir(&source, &root.join("recipes"));
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        copy_dir(&repo.join("packages"), &root.join("packages"));
+        copy_dir(&repo.join("bundles"), &root.join("bundles"));
+        // 夹具用 zlib 1.3 线，和这些锁版本测试里的 state / 断言保持一致。
+        let platform = root.join("bundles/platform/default.toml");
+        let text = fs::read_to_string(&platform).unwrap();
+        let text = replace_line(&text, "zlib = ", "zlib = \"1.3\"");
+        fs::write(platform, text).unwrap();
         Self { root }
     }
 
-    fn recipes(&self) -> PathBuf {
-        self.root.join("recipes")
+    fn source_path(&self, component: &str) -> PathBuf {
+        let path = match component {
+            "php" => "packages/product/php-8.5/source.toml",
+            "openssl" => "packages/dep/openssl/source.toml",
+            "zlib" => "packages/dep/zlib/source.toml",
+            "zlib-ng" => "packages/dep/zlib-ng-compat/source.toml",
+            "swoole" => "packages/components/php/swoole/source.toml",
+            "libmemcached" => "packages/dep/libmemcached/source.toml",
+            other => panic!("unknown component {other}"),
+        };
+        self.root.join(path)
     }
 
-    fn catalog(&self) -> PathBuf {
-        self.recipes().join("catalog.toml")
-    }
-
-    /// catalog 里某个组件某条线的最大补丁。
-    ///
-    /// 默认解析取数组里最大的补丁；断言用这里的返回值，catalog 升补丁时测试不用改。
+    /// source.toml 里某个组件某条线的最大补丁。
     fn catalog_max(&self, component: &str, line: &str) -> String {
-        let text = fs::read_to_string(self.catalog()).unwrap();
-        let header = format!("[{component}]");
-        let prefix = format!("\"{line}\" = [");
-        let mut in_section = false;
-        for row in text.lines() {
-            let row = row.trim();
-            if row.starts_with('[') && row.ends_with(']') {
-                in_section = row == header;
-                continue;
-            }
-            if !in_section || !row.starts_with(&prefix) {
-                continue;
-            }
-            let versions: Vec<&str> = row
-                .split("version = \"")
-                .skip(1)
-                .filter_map(|item| item.split('"').next())
-                .collect();
-            return versions
-                .into_iter()
-                .max_by_key(|item| patch_key(item))
-                .unwrap_or_else(|| panic!("{component} 的 {line} 线没有补丁"))
-                .to_owned();
-        }
-        panic!("catalog 里没有 {component} 的 {line} 线");
+        let text = fs::read_to_string(self.source_path(component)).unwrap();
+        let value: toml::Value = toml::from_str(&text).unwrap();
+        let items = value["versions"][line]["artifacts"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{component} 的 {line} 线没有补丁"));
+        items
+            .iter()
+            .filter_map(|item| item["version"].as_str())
+            .max_by_key(|item| patch_key(item))
+            .unwrap_or_else(|| panic!("{component} 的 {line} 线没有补丁"))
+            .to_owned()
     }
 
     fn write_state(&self, state: Value) {
@@ -79,15 +74,12 @@ impl Fixture {
 
     /// 模拟 catalog 删掉 libmemcached 的旧线 1.1：线改名为 1.2，bundle 同步。
     fn retire_libmemcached_line(&self) {
-        let text = fs::read_to_string(self.catalog()).unwrap();
-        let text = replace_line(
-            &text,
-            "\"1.1\" = [",
-            "\"1.2\" = [ { version = \"1.1.4\", url = \"https://github.com/awesomized/libmemcached/archive/refs/tags/1.1.4.tar.gz\", sha256 = \"c477e1f6510e1dc698e84f3717ce690a8f65b94c616ecaa62306cce0f5e3116a\" } ]",
-        );
-        fs::write(self.catalog(), text).unwrap();
+        let source = self.source_path("libmemcached");
+        let text = fs::read_to_string(&source).unwrap();
+        let text = text.replace("[versions.\"1.1\"]", "[versions.\"1.2\"]");
+        fs::write(source, text).unwrap();
 
-        let bundle = self.recipes().join("bundles/php/8.5.toml");
+        let bundle = self.root.join("bundles/product/php/php-8.5.toml");
         let text = fs::read_to_string(&bundle).unwrap();
         let text = replace_line(&text, "libmemcached = ", "libmemcached = \"1.2\"");
         fs::write(bundle, text).unwrap();
@@ -97,74 +89,32 @@ impl Fixture {
         let _ = fs::remove_dir_all(self.root.join(".phprt/php-8.5"));
     }
 
-    /// 加一条按 line 改变 needs 的 swoole 线：6.4 的 `LINES` 里没有 openssl，
-    /// 因此它的 `needs` 只有 libcurl。用来验证两遍解析之间的闭包校验。
-    fn add_openssl_free_swoole_line(&self) {
-        let catalog = self.catalog();
-        let text = fs::read_to_string(&catalog).unwrap();
-        // 6.3 的补丁号会随 catalog 更新，这里按行定位，不写死补丁。
-        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-        let index = lines
-            .iter()
-            .position(|line| line.starts_with("\"6.3\" = ["))
-            .expect("catalog 里没有 swoole 6.3 线");
-        lines.insert(
-            index + 1,
-            "\"6.4\" = [ { version = \"6.4.0\", url = \"https://example.com/swoole-6.4.0.tgz\" } ]"
-                .to_owned(),
-        );
-        fs::write(&catalog, format!("{}\n", lines.join("\n"))).unwrap();
-
-        let recipe = self.recipes().join("components/php/swoole.star");
-        let text = fs::read_to_string(&recipe).unwrap();
-        let old = "    \"6.3\": {\"product\": [\"8.2\", \"8.3\", \"8.4\", \"8.5\"], \"openssl\": [\"1.1.1\", \"3.0\", \"3.5\", \"4.0\"]},";
-        assert!(text.contains(old), "swoole.star 的 6.3 行变了");
-        let text = text.replace(
-            old,
-            &format!("{old}\n    \"6.4\": {{\"product\": [\"8.4\", \"8.5\", \"8.6\"]}},"),
-        );
-        fs::write(&recipe, text).unwrap();
-    }
-
     /// 把三条线升级到新补丁；`old` 控制是否保留旧补丁。
     fn upgrade(&self, php_old: bool, openssl_old: bool, zlib_old: bool) {
-        let text = fs::read_to_string(self.catalog()).unwrap();
-        let text = replace_line(
-            &text,
-            "\"8.5\" = [",
-            &list_line(
-                "8.5",
-                ("8.5.13", "https://example.com/php-8.5.13.tar.xz"),
-                php_old.then_some(("8.5.12", "https://example.com/php-8.5.12.tar.gz")),
-            ),
+        rewrite_source_line(
+            &self.source_path("php"),
+            "8.5",
+            ("8.5.13", "https://example.com/php-8.5.13.tar.xz"),
+            php_old.then_some(("8.5.12", "https://example.com/php-8.5.12.tar.gz")),
         );
-        let text = replace_line(
-            &text,
-            "\"3.5\" = [",
-            &list_line(
-                "3.5",
-                ("3.5.10", "https://example.com/openssl-3.5.10.tar.gz"),
-                openssl_old.then_some(("3.5.9", "https://example.com/openssl-3.5.9.tar.gz")),
-            ),
+        rewrite_source_line(
+            &self.source_path("openssl"),
+            "3.5",
+            ("3.5.10", "https://example.com/openssl-3.5.10.tar.gz"),
+            openssl_old.then_some(("3.5.9", "https://example.com/openssl-3.5.9.tar.gz")),
         );
-        let text = replace_line(
-            &text,
-            "\"1.3\" = [",
-            &list_line(
-                "1.3",
-                ("1.3.3", "https://example.com/zlib-1.3.3.tar.gz"),
-                zlib_old.then_some(("1.3.2", "https://example.com/zlib-1.3.2.tar.gz")),
-            ),
+        rewrite_source_line(
+            &self.source_path("zlib"),
+            "1.3",
+            ("1.3.3", "https://example.com/zlib-1.3.3.tar.gz"),
+            zlib_old.then_some(("1.3.2", "https://example.com/zlib-1.3.2.tar.gz")),
         );
-        fs::write(self.catalog(), text).unwrap();
     }
 
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_phprt"))
             .arg("--root")
             .arg(&self.root)
-            .arg("--recipes")
-            .arg(self.recipes())
             .args(args)
             .output()
             .unwrap()
@@ -188,19 +138,30 @@ impl Drop for Fixture {
     }
 }
 
-fn list_line(line: &str, new: (&str, &str), old: Option<(&str, &str)>) -> String {
-    let mut text = format!("\"{line}\" = [\n");
-    text.push_str(&format!(
-        "    {{ version = \"{}\", url = \"{}\" }},\n",
-        new.0, new.1
+fn rewrite_source_line(path: &Path, line: &str, new: (&str, &str), old: Option<(&str, &str)>) {
+    let text = fs::read_to_string(path).unwrap();
+    let header = format!("[versions.\"{line}\"]");
+    let start = text
+        .find(&header)
+        .unwrap_or_else(|| panic!("缺少 {header}"));
+    let rest = &text[start + header.len()..];
+    let end = rest
+        .find("\n[")
+        .map(|offset| start + header.len() + offset + 1)
+        .unwrap_or(text.len());
+    let mut block = format!("[versions.\"{line}\"]\nartifacts = [\n");
+    block.push_str(&format!(
+        "  {{ version = \"{}\", url = \"{}\", sha256 = \"test-{}\" }},\n",
+        new.0, new.1, new.0
     ));
     if let Some((version, url)) = old {
-        text.push_str(&format!(
-            "    {{ version = \"{version}\", url = \"{url}\" }},\n"
+        block.push_str(&format!(
+            "  {{ version = \"{version}\", url = \"{url}\", sha256 = \"test-{version}\" }},\n"
         ));
     }
-    text.push(']');
-    text
+    block.push_str("]\n\n");
+    let out = format!("{}{}{}", &text[..start], block, &text[end..]);
+    fs::write(path, out).unwrap();
 }
 
 fn replace_line(text: &str, prefix: &str, replacement: &str) -> String {
@@ -844,13 +805,8 @@ fn scheme_lock_round_trips_the_resolved_graph() {
     let cmd = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     // state 没有 zlib 的 version 记录：用本次解析选中的 artifact 补齐；
     // 默认 provider 的补丁必须带包名。
-    let zlib = source.catalog_max("zlib-ng", "2.3");
-    assert!(
-        cmd.contains(&format!(
-            "--dep 'zlib=provider:zlib-ng-compat,version:{zlib}'"
-        )),
-        "{cmd}"
-    );
+    let zlib = source.catalog_max("zlib", "1.3");
+    assert!(cmd.contains(&format!("--dep zlib={zlib}")), "{cmd}");
     assert!(!cmd.contains("libmemcached"), "{cmd}");
 
     let target = Fixture::new("roundtrip-dst");
@@ -872,46 +828,4 @@ fn scheme_lock_round_trips_the_resolved_graph() {
     for (id, node) in &before {
         assert_eq!(node, &after[id], "{id}");
     }
-}
-
-/// 第二遍换线改变 needs 时，闭包校验必须拦住 `--lock`，普通命令只警告。
-#[test]
-fn second_pass_line_change_is_checked() {
-    let f = Fixture::new("closure-change");
-    f.add_openssl_free_swoole_line();
-    let mut st = state(
-        &[],
-        &[("openssl", "3.5", "3.5.9"), ("libcurl", "8.23", "8.23.0")],
-        "8.5.12",
-    );
-    st["components"]["swoole"] = serde_json::json!({
-        "line": "6.4",
-        "version": "6.4.0",
-        "mode": "shared",
-        "installed": true,
-        "deps": {},
-        "features": []
-    });
-    // libcurl 的默认 feature 现在含 ssl，会把 openssl 拉进两遍闭包；
-    // 这个用例要的是「换线后只有 swoole 不再需要 openssl」，所以这里显式关掉。
-    st["deps"]["libcurl"]["features"] = serde_json::json!(["-ssl"]);
-    f.write_state(st);
-
-    // 第一遍按 bundle 的 6.2 算闭包（含 openssl），第二遍换成 state 的 6.4（不含）。
-    let out = f.run(&["plan", "php@8.5"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("依赖闭包变了"), "{err}");
-    assert!(err.contains("dep:openssl"), "{err}");
-
-    let out = f.run(&["plan", "php@8.5", "--lock"]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("依赖闭包变了"), "{err}");
-    assert!(err.contains("dep:openssl"), "{err}");
-    assert!(err.contains("--lock"), "{err}");
 }

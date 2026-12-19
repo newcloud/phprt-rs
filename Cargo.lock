@@ -2313,7 +2313,6 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "starlark",
  "toml_edit",
 ]
 

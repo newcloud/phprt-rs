@@ -3,6 +3,7 @@
 [versions."8.6"]
 artifacts = [
   { version = "8.6.0", url = "https://www.php.net/distributions/php-8.6.0.tar.gz", sha256 = "62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1" },
+  { version = "8.6.1", url = "https://www.php.net/distributions/php-8.6.1.tar.gz", sha256 = "32684d9c10e9a412d7eec42697010f08eeef7fa225f28fef20fda95740c24018" },
 ]
 
 [upstream]

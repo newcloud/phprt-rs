@@ -62,6 +62,8 @@ BIN="$TARGET_DIR/release/phprt"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/phprt-frankenphp-podman-XXXXXX")"
 cleanup() { [ "$KEEP" = 1 ] || rm -rf "$WORK"; }
+ln -s "$REPO/packages" "$WORK/packages"
+ln -s "$REPO/bundles" "$WORK/bundles"
 trap cleanup EXIT
 
 cat >"$WORK/inner.sh" <<'INNER'
@@ -83,7 +85,7 @@ gocache = "local"
 EOF
 }
 
-phprt() { /usr/local/bin/phprt --root "$WORK" --recipes "$REPO/recipes" "$@"; }
+phprt() { /usr/local/bin/phprt --root "$WORK" "$@"; }
 
 echo "== 换 Debian 源：$MIRROR"
 if [ -f /etc/apt/sources.list.d/debian.sources ]; then

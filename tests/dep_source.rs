@@ -8,24 +8,24 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
-fn recipes() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes")
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
 
 fn new_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("phprt-dep-source-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(repo().join("packages"), root.join("packages")).unwrap();
+    std::os::unix::fs::symlink(repo().join("bundles"), root.join("bundles")).unwrap();
     root
 }
 
-fn run(root: &Path, recipes: &Path, args: &[&str]) -> Output {
+fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_phprt"))
         .args(args)
         .arg("--root")
         .arg(root)
-        .arg("--recipes")
-        .arg(recipes)
         .output()
         .unwrap()
 }
@@ -33,7 +33,7 @@ fn run(root: &Path, recipes: &Path, args: &[&str]) -> Output {
 fn plan(root: &Path, args: &[&str]) -> Value {
     let mut full = vec!["plan", "greatsql@8.4", "--json"];
     full.extend_from_slice(args);
-    let output = run(root, &recipes(), &full);
+    let output = run(root, &full);
     assert!(
         output.status.success(),
         "plan 失败:\n{}",
@@ -45,7 +45,7 @@ fn plan(root: &Path, args: &[&str]) -> Value {
 fn plan_err(root: &Path, product: &str, args: &[&str]) -> String {
     let mut full = vec!["plan", product, "--json"];
     full.extend_from_slice(args);
-    let output = run(root, &recipes(), &full);
+    let output = run(root, &full);
     assert!(!output.status.success(), "plan 应该失败: {args:?}");
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -466,50 +466,33 @@ fn source_outside_the_consumer_edge_is_rejected() {
 }
 
 /// 非 managed 时 dep recipe 不能被求值：这里把 ICU 的 `target()` 改成直接 fail。
-fn recipes_with_broken_icu(tag: &str) -> PathBuf {
-    let src = recipes();
-    let dst = std::env::temp_dir().join(format!("phprt-recipes-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dst);
-    fs::create_dir_all(&dst).unwrap();
-    for entry in fs::read_dir(&src).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        if name == "dep" {
-            continue;
-        }
-        std::os::unix::fs::symlink(entry.path(), dst.join(name)).unwrap();
-    }
-    fs::create_dir_all(dst.join("dep")).unwrap();
-    for entry in fs::read_dir(src.join("dep")).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        if name == "icu.star" {
-            continue;
-        }
-        std::os::unix::fs::symlink(entry.path(), dst.join("dep").join(name)).unwrap();
-    }
-    let text = fs::read_to_string(src.join("dep/icu.star")).unwrap();
+fn root_with_broken_icu(tag: &str) -> PathBuf {
+    let root = new_root(tag);
+    fs::remove_file(root.join("packages")).unwrap();
+    copy_dir(&repo().join("packages"), &root.join("packages"));
+    let path = root.join("packages/dep/icu/icu.star");
+    let text = fs::read_to_string(&path).unwrap();
     let text = text.replace(
         "def target(ctx):\n",
         "def target(ctx):\n    fail(\"icu.star must not be evaluated\")\n",
     );
     assert!(text.contains("must not be evaluated"));
-    fs::write(dst.join("dep/icu.star"), text).unwrap();
-    dst
+    fs::write(path, text).unwrap();
+    root
 }
 
 #[test]
 fn bundled_and_system_do_not_evaluate_the_dep_recipe() {
-    let root = new_root("no-eval");
-    let recipes = recipes_with_broken_icu("no-eval");
+    let root = root_with_broken_icu("no-eval");
+    let bundled_root = new_root("no-eval-bundled");
 
-    for args in [
-        vec!["--dep", "icu=source:bundled"],
-        vec!["--dep", "icu=source:system"],
+    for (target_root, args) in [
+        (&root, vec!["--dep", "icu=source:bundled"]),
+        (&root, vec!["--dep", "icu=source:system"]),
     ] {
         let mut full = vec!["plan", "greatsql@8.4", "--json"];
         full.extend_from_slice(&args);
-        let output = run(&root, &recipes, &full);
+        let output = run(target_root, &full);
         assert!(
             output.status.success(),
             "非 managed 不应该求值 icu.star:\n{}",
@@ -522,7 +505,6 @@ fn bundled_and_system_do_not_evaluate_the_dep_recipe() {
     // managed 必须求值，所以这里会撞上 fail()。
     let output = run(
         &root,
-        &recipes,
         &[
             "plan",
             "greatsql@8.4",
@@ -536,14 +518,12 @@ fn bundled_and_system_do_not_evaluate_the_dep_recipe() {
     assert!(err.contains("icu.star must not be evaluated"), "{err}");
 
     let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&recipes);
+    let _ = fs::remove_dir_all(&bundled_root);
 }
 
 #[test]
 fn scheme_exports_explicit_source_without_a_managed_line() {
     let root = new_root("scheme");
-    let copied = root.join("recipes");
-    copy_dir(&recipes(), &copied);
     let state_dir = root.join(".phprt/greatsql-8.4");
     fs::create_dir_all(&state_dir).unwrap();
     let state = serde_json::json!({
@@ -563,7 +543,7 @@ fn scheme_exports_explicit_source_without_a_managed_line() {
     )
     .unwrap();
 
-    let output = run(&root, &copied, &["scheme", "greatsql@8.4"]);
+    let output = run(&root, &["scheme", "greatsql@8.4"]);
     assert!(
         output.status.success(),
         "scheme 失败:\n{}",
@@ -579,8 +559,6 @@ fn scheme_exports_explicit_source_without_a_managed_line() {
 #[test]
 fn scheme_exports_explicit_managed_source() {
     let root = new_root("scheme-managed");
-    let copied = root.join("recipes");
-    copy_dir(&recipes(), &copied);
     let state_dir = root.join(".phprt/greatsql-8.4");
     fs::create_dir_all(&state_dir).unwrap();
     let state = serde_json::json!({
@@ -607,7 +585,7 @@ fn scheme_exports_explicit_managed_source() {
     )
     .unwrap();
 
-    let output = run(&root, &copied, &["scheme", "greatsql@8.4"]);
+    let output = run(&root, &["scheme", "greatsql@8.4"]);
     assert!(
         output.status.success(),
         "scheme 失败:\n{}",

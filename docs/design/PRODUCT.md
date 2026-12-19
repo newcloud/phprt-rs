@@ -12,10 +12,10 @@
 
 ## 1. 目录
 
-产品级文件固定在 `recipes/products/<产品>/`：
+产品级文件固定在 `packages/product/<产品>/`：
 
 ```text
-recipes/products/php/
+packages/product/php-8.5/
 ├── _profile.star     # 所有 PHP 系列共用的 profile；不是系列 recipe
 ├── entry.sh          # 项目入口模板；不是 .star，不会被当成 recipe
 ├── 7.4.star
@@ -31,7 +31,7 @@ recipes/products/php/
 ## 2. 共享 profile
 
 ```python
-# recipes/products/php/_profile.star
+# packages/product/php-8.5/_profile.star
 
 PHP_INI = """[PHP]
 date.timezone = Asia/Shanghai
@@ -107,7 +107,7 @@ PROFILE = product_profile(
 系列 recipe 只写版本事实：
 
 ```python
-# recipes/products/php/8.5.star
+# packages/product/php-8.5/8.5.star
 TARGET = product(
     name = "php",
     series = "8.5",
@@ -125,7 +125,7 @@ TARGET = product(
 编译器版本和兼容参数不走 `extend_profile`，写在系列自己的 `TOOLCHAIN` 里：
 
 ```python
-# recipes/products/php/8.0.star
+# packages/product/php-8.5/8.0.star
 TOOLCHAIN = toolchain(
     gcc = [
         toolchain_range(min = "9", max = "13"),
@@ -188,7 +188,7 @@ tool(name, min = "", max = "", probe = ["--version"], feature_checks = [])
   拒绝 14.0；空表示不限。
 - `probe` 是探测命令的参数列表，不经过 shell；默认 `--version`。
 - 版本从 stdout + stderr 里取第一个 `\d+(\.\d+)+` 片段。
-- `feature_checks` 是检查名列表，具体怎么检查写在 `recipes/tools/<name>.star` 里，
+- `feature_checks` 是检查名列表，具体怎么检查写在 `packages/tools/<name>/<name>.star` 里，
   使用方只声明"我要过这个检查"，比如
   `tool("perl", min = "5.20", feature_checks = ["findbin"])`。解析顺序是
   命令存在 → 版本满足 → 执行检查；失败按工具 recipe 的 `on_fail` 处理
@@ -306,7 +306,7 @@ TARGET = product(
 ```
 
 - 只声明 `gcc` / `gxx`；**不声明 glibc / binutils**。Linker 不在这里声明：
-  它由 `recipes/toolchain.toml` 的能力表 + bundle `[toolchain]` / `--linker`
+  它由 `packages/toolchain.toml` 的能力表 + bundle `[toolchain]` / `--linker`
   选择，和编译器的版本档位是两件事。glibc 只影响产物能否在目标系统运行。
 - 宿主构建：探测实际编译器（`env.CC` / `CXX` 优先，其次进程环境，缺省
   gcc / g++），不满足区间就报错；不下载、不安装、不回退。
@@ -346,8 +346,9 @@ TARGET = product(
 
 ### 4.5 产品默认 Bundle 与系列覆盖
 
-产品的默认值按三层 Bundle 合并：全局 `recipes/bundles/defaults.toml` → 产品
-`recipes/bundles/<产品>/defaults.toml` → 系列文件。优先级系列 > 产品 > 全局。
+产品的默认值来自 Platform Bundle `bundles/platform/default.toml` 和 Product Bundle
+`bundles/product/<产品>/<系列>.toml`。优先级 Product > Platform；当前只加载 `default = true`
+的 Bundle。
 
 - 产品默认文件可选；缺失时按空层处理，当前系列仍走正常的 EffectiveBundle 校验。
 - 产品默认文件存在时，loader 从 `RecipeMeta` 自动发现该产品全部系列，逐系列合并并
@@ -364,10 +365,9 @@ TARGET = product(
   `modules.default`）；同层多个命中的标量冲突报错，跨层严格按优先级覆盖。
 - 产品层新增的默认组件必须在所有继承系列都有效；只对部分系列成立的默认值写进系列文件。
 
-旧 `recipes/` 体系的产品仍使用三层 Bundle。Nginx 已切到 Package / Bundle 新布局：
-平台共享配置在 `bundles/platform/default.toml`，每个系列在
-`bundles/product/nginx/nginx-<系列>.toml` 声明自己的 Product Bundle（1.29 / 1.30 / 1.31
-各一份，公共字段按系列显式声明）：
+所有产品都使用 Package / Bundle 布局：平台共享配置在
+`bundles/platform/default.toml`，每个系列在 `bundles/product/nginx/nginx-<系列>.toml`
+声明自己的 Product Bundle（1.29 / 1.30 / 1.31 各一份）：
 
 ```toml
 # bundles/product/nginx/nginx-1.29.toml
@@ -469,7 +469,7 @@ entry = "myphp-{series}"
 entry_template = "entry.sh"
 ```
 
-Rust 读取 `recipes/products/<产品>/<entry_template>` 的内容，替换：
+Rust 读取产品包目录（`packages/product/<产品>/`）里 `<entry_template>` 的内容，替换：
 
 | 标记 | 展开为 |
 | --- | --- |

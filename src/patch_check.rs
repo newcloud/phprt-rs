@@ -1,15 +1,13 @@
 //! install / update / add / remove 前的上游补丁检查。
 //!
 //! 用户只关心本次方案用到的组件主线：只查这些线有没有更大的补丁，不跨线、
-//! 不新增线、不扫无关组件。查到后写回 `recipes/catalog.toml`（旧布局）或
-//! `packages/**/source.toml`（Package 布局，写前备份），调用方重新算方案再下载、构建。
+//! 不新增线、不扫无关组件。查到后写回 `packages/**/source.toml`（写前备份），
+//! 调用方重新算方案再下载、构建。
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-
-use crate::catalog::Catalog;
 
 /// 哪条命令在检查；决定标题和提问文案。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,8 +43,8 @@ pub struct Request<'a> {
     /// `--refresh`：不问，直接查；失败按错误处理。
     pub force: bool,
     pub default_yes: bool,
-    /// 写回目标：旧 catalog.toml 或 Package 的 source.toml。
-    pub origin: phprt_upstream::Origin,
+    /// 写回目标：各包的 source.toml。
+    pub files: Vec<phprt_upstream::SourceTarget>,
     pub cache: &'a Path,
     pub backup_dir: &'a Path,
     pub download: phprt_download::Options,
@@ -71,12 +69,7 @@ pub fn check(request: Request<'_>) -> Result<Outcome> {
         println!("非交互环境，跳过上游补丁检查，使用本地 catalog");
         return Ok(Outcome { changed: false });
     }
-    let packages_mode = request.origin.is_packages();
-    let write_target = if packages_mode {
-        "packages/**/source.toml"
-    } else {
-        "recipes/catalog.toml"
-    };
+    let write_target = "packages/**/source.toml";
     if !request.force && !ask(&request, write_target)? {
         println!("不检查，使用本地版本继续。");
         return Ok(Outcome { changed: false });
@@ -92,7 +85,7 @@ pub fn check(request: Request<'_>) -> Result<Outcome> {
     }
 
     let report = phprt_upstream::run(phprt_upstream::Options {
-        store: request.origin,
+        files: request.files,
         cache: request.cache.to_path_buf(),
         backup_dir: request.backup_dir.to_path_buf(),
         download: request.download,
@@ -100,20 +93,12 @@ pub fn check(request: Request<'_>) -> Result<Outcome> {
         fill_sha256: false,
         components,
         lines,
-        validate: if packages_mode {
-            Box::new(crate::package::validate_source_file)
-        } else {
-            Box::new(|path| Catalog::load(path).map(|_| ()))
-        },
+        validate: Box::new(crate::package::validate_source_file),
     })?;
     print!("{}", report.text());
     let changed = report.changed();
     if changed {
-        if packages_mode {
-            println!("source.toml 已更新，继续。");
-        } else {
-            println!("catalog 已更新，继续。");
-        }
+        println!("source.toml 已更新，继续。");
     }
     if request.force && report.partial_failure {
         bail!("上游补丁检查有失败项；--refresh 要求全部成功");

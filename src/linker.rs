@@ -1,7 +1,7 @@
 //! Toolchain 能力表与 Linker 选择。
 //!
 //! 三层分开：
-//! - 能力表 `recipes/toolchain.toml`：有哪些具名 Linker、在哪些平台可用、探测哪个
+//! - 能力表 `packages/toolchain.toml`：有哪些具名 Linker、在哪些平台可用、探测哪个
 //!   可执行文件，以及每种 Build Flow 怎么注入。
 //! - 选择：bundle 全局 `[toolchain]` 给偏好和有序回退，`--linker` 给强制选择。
 //! - 机制：这里实现固定的几种 method（`env` / `cmake_variable` / `cmake_flags`）。
@@ -19,7 +19,7 @@ use crate::flow::{BuildFlow, FlowPlan};
 use crate::recipe::Kind;
 use crate::version::compare_to_bound;
 
-/// 整个 `recipes/toolchain.toml`。
+/// 整个 `packages/toolchain.toml`。
 #[derive(Debug, Clone, Default)]
 pub struct Table {
     /// 配置名 -> 能力。
@@ -1077,7 +1077,7 @@ pub fn check_flows(resolved: &Resolved, order: &[&crate::recipe::Target]) -> Res
         };
         if !flows.contains_key(&kind) {
             bail!(
-                "linker={name} 需要 [flow.{}.linker] 声明，recipes/toolchain.toml 里没有；\
+                "linker={name} 需要 [flow.{}.linker] 声明，packages/toolchain.toml 里没有；\
                  具名 Linker 不能静默退回系统默认",
                 kind.as_str()
             );
@@ -1134,7 +1134,7 @@ pub fn target_usage(
     };
     let spec = flows.get(&kind).ok_or_else(|| {
         anyhow!(
-            "linker={name} 需要 [flow.{}.linker] 声明，recipes/toolchain.toml 里没有",
+            "linker={name} 需要 [flow.{}.linker] 声明，packages/toolchain.toml 里没有",
             kind.as_str()
         )
     })?;

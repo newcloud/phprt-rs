@@ -13,7 +13,7 @@
 - **Toolchain**：gcc / g++ 这类基础编译环境。产品声明版本档位，每档可以带兼容
   CFLAGS；Rust 只探测、选档、记录，不下载 gcc；执行环境由构建环境决定
   （[BUILD-IMAGES.md](../manual/OCI.md)）。glibc 不声明；Linker 由
-  `recipes/toolchain.toml` 能力表和 bundle `[toolchain]` / `--linker` 选择。
+  `packages/toolchain.toml` 能力表和 bundle `[toolchain]` / `--linker` 选择。
 
 两者都不新建一套平行的构建管线：Tool 复用现有 dep 节点的下载、解压、构建、日志、
 签名和跳过逻辑；Toolchain 只做环境探测和参数合并。
@@ -26,8 +26,8 @@
 
 | 现状 | 说明 |
 | --- | --- |
-| 没有 Tool Catalog | `recipes/catalog.toml` 里只有 `[autoconf]` 一条构建期工具的源码记录；patchelf、cmake、nasm 都只是宿主机命令检查 |
-| autoconf 已经能源码构建 | 它走的是 dep 管线：catalog `[autoconf]` + `recipes/dep/autoconf.star` + 组件的 `tools = ["autoconf"]` + `PHP_AUTOCONF = "{tool:autoconf}/bin/autoconf"` |
+| 没有 Tool Catalog | `packages/**/source.toml` 里只有 `[autoconf]` 一条构建期工具的源码记录；patchelf、cmake、nasm 都只是宿主机命令检查 |
+| autoconf 已经能源码构建 | 它走的是 dep 管线：`source.toml` + `packages/tools/autoconf/autoconf.star` + 组件的 `tools = [tool("autoconf")]` + `PHP_AUTOCONF = "{tool:autoconf}/bin/autoconf"` |
 | `host_tools` 只检查 | `src/tools.rs` 只探测 PATH 和版本；实际版本不进签名 |
 | `profile.tools` 完全不进签名 | `signature()` 只遍历节点的 `host_tools`，产品 profile 的 gcc / patchelf / m4 等不参与任何节点签名 |
 | 工具的安装前缀在产品树里 | autoconf 装到 `.phprt/<产品>-<版本>/deps/autoconf-2.72`，产品重建会换掉整棵树 |
@@ -48,9 +48,9 @@ Toolchain 方面，现状是：
   里，只检查最低版本；
 - 编译器太新带来的兼容参数写在系列 recipe 的 `env.CFLAGS` 里，**无条件应用**；
 - 没有按编译器版本分档的机制；glibc 只影响运行，不影响构建，不需要声明；
-  Linker 在 `recipes/toolchain.toml` 里按名字选择，不在产品 profile 里声明版本。
+  Linker 在 `packages/toolchain.toml` 里按名字选择，不在产品 profile 里声明版本。
 
-当前 `recipes/products/php/7.4.star` 和 `8.0.star` 已经有：
+当前 `packages/product/php-7.4/php.star` 和 `packages/product/php-8.0/php.star` 已经有：
 
 ```python
 env = {
@@ -67,16 +67,16 @@ env = {
 
 | 概念 | 典型成员 | 归谁 | 是否编译 | 是否部署 |
 | --- | --- | --- | --- | --- |
-| 库依赖（dep） | openssl、libxml2、libzip | `recipes/dep/` | 是 | 随产品收库 |
-| 组件（component） | PHP 扩展、nginx 模块 | `recipes/components/` | 是 | 是 |
-| **Tool** | autoconf、cmake、nasm、patchelf | `recipes/tools/` | 宿主不满足时编译 | 否 |
+| 库依赖（dep） | openssl、libxml2、libzip | `packages/dep/` | 是 | 随产品收库 |
+| 组件（component） | PHP 扩展、nginx 模块 | `packages/components/` | 是 | 是 |
+| **Tool** | autoconf、cmake、nasm、patchelf | `packages/tools/` | 宿主不满足时编译 | 否 |
 | **Toolchain** | gcc、g++ | 产品 `toolchain(...)` | 不编译 | 否 |
 
 判定规则：
 
 - 只要它**会被构建命令执行**、且不是链接进产物的库，就是 Tool。
 - 只要它决定**编译器**，就是 Toolchain。glibc 不声明；ld / binutils 也不在这里
-  声明——Linker 由 `recipes/toolchain.toml` 的能力表 + bundle `[toolchain]` /
+  声明——Linker 由 `packages/toolchain.toml` 的能力表 + bundle `[toolchain]` /
   `--linker` 选择，不声明版本。
 - 不要只凭名字判断：`cmake` 是 Tool，`libcmake` 若是库则仍是 dep；`autoconf` 是
   Tool，`m4` 也是 Tool，但 `libxml2` 不是。
@@ -91,12 +91,15 @@ env = {
 ### 3.1 目录与节点
 
 ```text
-recipes/
-├── products/
+packages/
+├── product/
 ├── components/
 ├── dep/
 └── tools/
-    └── autoconf.star
+    └── autoconf/
+        ├── package.toml
+        ├── source.toml
+        └── autoconf.star
 ```
 
 Recipe 形态：
@@ -164,9 +167,8 @@ TARGET = tool_target(
   `<build-dir>/tools/<name>-<version>/`，不再复制一份；`.phprt-sig` 和
   `.phprt-installed` 都写在前缀里，产物用 `artifacts` 校验。
   recipe 写了 `configure` / `make` 时加载报错。例：Go 的官方 tarball。
-- **无源码工具**：没有源码包，也不建 catalog 段 / `source.toml`；Package 路径把
-  版本写在工具包 `package.toml` 的 `version`，旧 `recipes/` 路径写在
-  `tool_target(version = ...)`。`make` 里的命令在安装前缀里执行，用 `{prefix}`
+- **无源码工具**：没有源码包，也不建 `source.toml`；版本写在工具包 `package.toml`
+  的 `version`。`make` 里的命令在安装前缀里执行，用 `{prefix}`
   拼安装路径。例：`xcaddy` 用
   `GOBIN={prefix}/bin go install ...@v<版本>` 安装。同一工具不能同时有
   `version` 和 `source.toml`，加载时报错。
@@ -175,7 +177,7 @@ TARGET = tool_target(
 对无源码工具不显示 `unpack`。`--downloads` 只下载预编译包；`go install` 的模块
 依赖走 `GOPROXY`，不经过 phprt 的下载缓存，第一次构建需要网络。
 
-预编译包的 catalog 条目同样要有 `recipes/upstream/<名字>.star`，否则
+预编译包的 catalog 条目同样要有 `对应 source.toml 的 [upstream]`，否则
 `cargo test -p phprt-upstream` 的自检会报缺口。
 
 `tool_target(env = {...})` 是工具自己的构建环境，只在构建该工具节点时使用；
@@ -212,16 +214,16 @@ tools = [tool("nasm", min = "2.13"), "cmake"]
   （cmake、nasm、perl……）。产品 profile 的 `tools` 不下发到依赖，见 §3.5。
 - gcc / g++ 不写在这里，由产品的 `toolchain(...)` 声明；它们也永远不会从
   Tool catalog 解析，避免出现“下载 gcc”的第二条路径。加载时校验：`tools` 里出现
-  `gcc` / `g++` / `gxx` / `cc` / `c++` 直接报错；`recipes/tools/` 也不允许这些名字。
+  `gcc` / `g++` / `gxx` / `cc` / `c++` 直接报错；`packages/tools/` 也不允许这些名字。
 - `tool(name, min = "", max = "", probe = ["--version"], feature_checks = [])`：`max` 是
   可选上界，语义与 `toolchain_range` 一致（按写出的段数比较）；不写表示不限制。
-  `feature_checks` 是检查名，具体怎么检查写在 `recipes/tools/<name>.star`：
+  `feature_checks` 是检查名，具体怎么检查写在 `packages/tools/<name>/<name>.star`：
 
   ```python
   # 使用方：谁需要谁声明
   tools = [tool("perl", min = "5.20", feature_checks = ["findbin"])]
 
-  # 工具 recipe：recipes/tools/perl.star
+  # 工具 recipe：packages/tools/perl/perl.star
   tool_target(
       name = "perl",
       feature_checks = {
@@ -293,7 +295,7 @@ recipe 的 `env` 里。
 ```
 
 - 产品 profile 的 `tools` 只作用于产品和组件，不是“整次构建只解析一次”；不同节点
-  可以因此落到不同版本。依赖节点不继承它：`recipes/defs.star` 的 `dep()` 给每个依赖
+  可以因此落到不同版本。依赖节点不继承它：`packages/defs.star` 的 `dep()` 给每个依赖
   注入一段产品无关的基线（`make`、`ar`、`ranlib`、`sh`），其余工具由 dep recipe 自己
   声明。这样同一个依赖在不同产品下算出的 `build_id` 相同，可以在 opt 存储里跨产品
   复用；否则依赖会被绑回某个产品的工具集，每个产品各建一份。工具节点同样只用自己的
@@ -427,7 +429,7 @@ gcc / g++ 不是 Tool：它们是**宿主机提供的编译环境**，只做版�
 - 构建镜像时要按它们核对实例里的编译器。
 
 glibc 不声明；ld / binutils 也不在这里声明——Linker 由能力表
-`recipes/toolchain.toml` + bundle `[toolchain]` / `--linker` 选择，不声明版本；
+`packages/toolchain.toml` + bundle `[toolchain]` / `--linker` 选择，不声明版本；
 它们只影响编译出的程序能否在目标系统上运行，不影响能不能编。
 
 因此 Toolchain 现在的交付物是：
@@ -485,7 +487,7 @@ TARGET = product(
 规则：
 
 - 只有 `gcc` / `gxx` 两项；没有 `glibc` / `binutils`。Linker 由
-  `recipes/toolchain.toml` 和 bundle `[toolchain]` / `--linker` 选择，不写进
+  `packages/toolchain.toml` 和 bundle `[toolchain]` / `--linker` 选择，不写进
   `toolchain(...)`。
 - `min` 包含；`max` 按写出的段数包含：`max = "13"` 允许 13.x、拒绝 14.0。
   具体比较语义和 `tool(max = ...)` 共用一份实现。
@@ -617,7 +619,7 @@ toolchain = TOOLCHAIN,
 | `docs/design/DESIGN.md` | 第 14 节登记本文；四层数据补充 Tool / Toolchain |
 | `docs/design/ADD-RECIPE.md` | 新增 Tool recipe、添加 toolchain 档位的步骤 |
 | `docs/manual/USER.md` | 宿主缺命令时的安装提示、`[package_maps.*]`、包管理器识别、聚合与输出 |
-| `AGENTS.md` / `README.md` | 简要说明 `recipes/tools/`、`.phprt/build/tools/`、host-first、toolchain 档位 |
+| `AGENTS.md` / `README.md` | 简要说明 `packages/tools/`、`.phprt/build/tools/`、host-first、toolchain 档位 |
 
 ---
 
@@ -627,7 +629,7 @@ toolchain = TOOLCHAIN,
 
 ### Phase 1：Tool
 
-1. `Kind::Tool`、`recipes/tools/` 加载、`tool_target(...)`。
+1. `Kind::Tool`、`packages/tools/` Package 加载、`tool_target(...)`。
 2. `layout::tools_dir(root)` = `<build-dir>/tools`；工具源码在
    `<build-dir>/tools/src/<name>/<stem>`（跨产品共享，产品源码在 `build-<产品>@<系列>/` 下）。
 3. 统一 `tools` 字段，删除 `host_tools`；`Target.tools: Vec<ToolSpec>`。
@@ -652,7 +654,7 @@ toolchain = TOOLCHAIN,
 - 构建环境与运行镜像（见 [BUILD-IMAGES.md](../manual/OCI.md)、
   [plan/RUNTIME-IMAGE.md](../plan/RUNTIME-IMAGE.md)）；
 - 下载或编译 gcc；
-- cmake / nasm 的源码 recipe（autoconf、patchelf 已有 `recipes/tools/` 下的真实用户）；
+- cmake / nasm 的源码 recipe（autoconf、patchelf 已有 `packages/tools/` 下的真实用户）；
 - 节点级 CFLAGS 档位；节点级 gcc 约束只做断言，不带 flags；
 - 由 Rust 自动推导兼容 flags。
 
@@ -676,7 +678,7 @@ toolchain = TOOLCHAIN,
 | `src/lock.rs` | built 工具 pin |
 | `src/audit.rs` / `src/manage.rs` | 工具与 toolchain 报告 |
 | `src/render.rs` | `{tool:}` / 工具节点展示 |
-| `recipes/defs.star` | `tool_target(...)`、`toolchain(...)`、`toolchain_range(...)`、删除 `host_tools` |
+| `packages/defs.star` | `tool_target(...)`、`toolchain(...)`、`toolchain_range(...)`、删除 `host_tools` |
 | `recipes/tools/autoconf.star` | 从 `recipes/dep/autoconf.star` 迁移 |
 | `recipes/components/php/*.star` | `tools = [tool("autoconf", min = "2.68")]` |
 | `recipes/dep/*.star` | `host_tools` → `tools` |

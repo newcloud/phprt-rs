@@ -24,8 +24,7 @@ fn isolated_root() -> PathBuf {
             .as_nanos()
     ));
     let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("recipes")).unwrap();
-    fs::write(root.join("recipes/catalog.toml"), "").unwrap();
+    fs::create_dir_all(&root).unwrap();
     symlink(repo().join("packages"), root.join("packages")).unwrap();
     symlink(repo().join("bundles"), root.join("bundles")).unwrap();
     root
@@ -35,8 +34,6 @@ fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_phprt"))
         .arg("--root")
         .arg(root)
-        .arg("--recipes")
-        .arg(root.join("recipes"))
         .args(args)
         .output()
         .expect("启动 phprt")
@@ -404,8 +401,6 @@ fn plan_for_mode(root: &Path, mode: &str) -> Value {
     command
         .arg("--root")
         .arg(root)
-        .arg("--recipes")
-        .arg(root.join("recipes"))
         .args(["plan", "greatsql@8.4", "--json"])
         .args(source_args(mode));
     let out = command.output().expect("启动 phprt");

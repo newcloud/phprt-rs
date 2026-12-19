@@ -1,8 +1,7 @@
-//! 三层 Bundle：全局 / 产品默认 / 产品系列，按固定顺序合并成一个 `EffectiveBundle`。
+//! Platform / Product Bundle 按固定顺序合并成一个 `EffectiveBundle`。
 //!
-//! - `recipes/bundles/defaults.toml`：跨产品共用的依赖默认（`[deps]` / `[dep_features]` / `[target...]`）。
-//! - `recipes/bundles/<产品>/defaults.toml`：当前产品所有系列共享的默认（可选）。
-//! - `recipes/bundles/<产品>/<系列>.toml`：当前系列的默认和覆盖（必需）。
+//! - `bundles/platform/default.toml`：跨产品共用的依赖默认与工具链偏好。
+//! - `bundles/product/<产品>/<系列>.toml`：当前系列的默认和覆盖（只加载 `default = true`）。
 //!
 //! 合并顺序固定为「全局基础 → 全局命中平台 → 产品基础 → 产品命中平台 →
 //! 系列基础 → 系列命中平台」，优先级永远是系列 > 产品 > 平台表达式更具体与否无关。
@@ -154,32 +153,13 @@ pub struct BundleLayers {
     pub product_package_id: Option<String>,
 }
 
-/// 新布局里是否存在匹配 `(product, series)` 的默认 Product Bundle。
-///
-/// 过渡期按系列决定走新路径还是旧 `recipes/` 路径时使用；只读取身份声明，
-/// 完整校验仍由 [`BundleLayers::load_package`] 完成。
-pub fn has_default_product_bundle(
-    resources_root: &Path,
-    product: &str,
-    series: &str,
-) -> Result<bool> {
-    let bundles_root = resources_root.join("bundles").join("product");
-    for path in collect_toml_files(&bundles_root)? {
-        let raw = read_toml_table(&path)?;
-        let header = product_bundle_header(&raw, &path)?;
-        if header.product == product && header.series == series && header.default {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 impl BundleLayers {
     /// 按三层固定路径加载：
     /// `<root>/defaults.toml`、`<root>/bundles/<产品>/defaults.toml`、
     /// `<root>/bundles/<产品>/<系列>.toml`（必需）。
     ///
     /// 前两层缺失按空配置处理；其他读取 / 解析 / schema 错误原样报错。
+    #[cfg(test)]
     pub fn load(
         root: &Path,
         product: &str,
@@ -378,6 +358,7 @@ impl Bundle {
 ///
 /// 全局层也放在 `bundles/` 下，和产品默认层、系列文件同一目录：
 /// `bundles/defaults.toml` → `bundles/<产品>/defaults.toml` → `bundles/<产品>/<系列>.toml`。
+#[cfg(test)]
 fn load_global(root: &Path, ctx: &PlatformContext) -> Result<GlobalBundle> {
     let path = root.join("bundles").join("defaults.toml");
     let Some(raw) = read_optional(&path)? else {
@@ -387,6 +368,7 @@ fn load_global(root: &Path, ctx: &PlatformContext) -> Result<GlobalBundle> {
 }
 
 /// 加载产品默认层；文件缺失返回 `None`（空产品层，跳过跨系列 pass）。
+#[cfg(test)]
 fn load_product_layer(
     root: &Path,
     product: &str,
@@ -402,6 +384,7 @@ fn load_product_layer(
 }
 
 /// 加载系列层；文件必需。
+#[cfg(test)]
 fn load_series_layer(
     root: &Path,
     product: &str,
@@ -501,12 +484,14 @@ fn product_bundle_header(table: &toml::Table, path: &Path) -> Result<ProductBund
     })
 }
 
+#[cfg(test)]
 fn read_required(path: &Path) -> Result<toml::Table> {
     let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
     toml::from_str(&text).with_context(|| format!("{} 不是合法的 bundle", path.display()))
 }
 
 /// 可选层只把 `NotFound` 视为空配置；权限 / 读取 / TOML / schema 错误原样报错。
+#[cfg(test)]
 fn read_optional(path: &Path) -> Result<Option<toml::Table>> {
     match fs::read_to_string(path) {
         Ok(text) => {
@@ -628,7 +613,7 @@ fn parse_layer(
         }
         if key == "toolchain" {
             bail!(
-                "{} 的 [toolchain] 只写在全局 Bundle recipes/bundles/defaults.toml，\
+                "{} 的 [toolchain] 只写在 Platform Bundle bundles/platform/default.toml，\
                  不放在产品 / 系列层",
                 path.display()
             );
@@ -1660,6 +1645,7 @@ fn validate_declared_keys(layer: &ProductBundle, metas: &[RecipeMeta]) -> Result
 /// 系列只从 `RecipeMeta` 发现（`recipe::all_product_series`），不扫 Bundle 目录；
 /// 每个系列都按同一份 `PlatformContext` 合并 Global + Product + Series。
 /// 文件不存在按空产品层处理并直接返回，跳过这层 pass。
+#[cfg(test)]
 pub fn validate_product_defaults(
     root: &Path,
     product: &str,
@@ -2164,16 +2150,50 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes")
     }
 
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    }
+
     fn ctx() -> PlatformContext {
         PlatformContext::current().unwrap()
     }
 
+    fn package_parts() -> (
+        crate::package::Resources,
+        crate::package::PackageIndex,
+        Catalog,
+        Vec<RecipeMeta>,
+    ) {
+        let resources = crate::package::Resources::discover(&repo_root()).unwrap();
+        let (packages, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        let ctx = PlatformContext::default();
+        let metas = crate::recipe::load_package_metas(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &crate::recipe::DeclarationCache::default(),
+            &ctx,
+        )
+        .unwrap();
+        (resources, packages, catalog, metas)
+    }
+
     fn catalog() -> Catalog {
-        Catalog::load(&dir().join("catalog.toml")).unwrap()
+        package_parts().2
     }
 
     fn metas() -> Vec<RecipeMeta> {
-        crate::recipe::load_meta(&dir(), &catalog()).unwrap()
+        package_parts().3
+    }
+
+    fn load_package_bundle(product: &str, series: &str) -> Bundle {
+        let (resources, packages, _, metas) = package_parts();
+        let ctx = PlatformContext::default();
+        BundleLayers::load_package(&resources.root, product, series, &packages, &metas, &ctx)
+            .unwrap()
+            .effective(&ctx)
+            .unwrap()
     }
 
     fn load_text(name: &str, body: &str) -> Result<Bundle> {
@@ -2207,7 +2227,7 @@ mod tests {
 
     #[test]
     fn default_components_is_a_table_of_features_and_deps() {
-        let bundle = Bundle::load(&dir().join("bundles/php/8.5.toml")).unwrap();
+        let bundle = load_package_bundle("php", "8.5");
         let openssl = &bundle.default_components["openssl"];
         assert_eq!(openssl.reference, "component_presets.openssl");
         assert!(openssl.features.is_empty());
@@ -2245,7 +2265,7 @@ mod tests {
 
     #[test]
     fn sapi_default_is_read() {
-        let bundle = Bundle::load(&dir().join("bundles/php/8.5.toml")).unwrap();
+        let bundle = load_package_bundle("php", "8.5");
         assert_eq!(
             bundle.domain.get("sapi"),
             Some(&toml::Value::Table(toml::Table::from_iter([(

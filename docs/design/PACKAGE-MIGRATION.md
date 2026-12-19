@@ -1,8 +1,9 @@
-# Package 分包迁移边界（第一阶段：Nginx）
+# Package 布局、加载流程与迁移记录
 
-本文记录第一阶段 Nginx 迁移完成后的实际布局、加载路径和旧 `recipes/` 的边界。
-现行设计关系见 `plan/phprt Package 分包设计方案 4(没确认).md`；
-本文只描述已经落地的行为和后续 PHP 迁移可以复用的接口。
+本文记录 Package 布局的实际结构、加载路径和迁移记录。现行设计关系见
+`plan/phprt Package 分包设计方案 4(没确认).md`。旧 `recipes/` 已在本机改名为
+`old_recipes/`，不进入 Git，也不参与加载；仓库源码/版本事实来源只有 `packages/` 和
+`bundles/`。
 
 ## 1. 新体系布局
 
@@ -21,14 +22,14 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 - `source.toml` 保存版本线、下载地址、SHA256 和上游段。
 - Star Recipe 按声明阶段 `ctx` 只求值一次，返回不可变 `BuildDefinition`；身份和源码记录由 Rust 从索引填充。
 - 平台工具链和包名映射分别来自 `packages/toolchain.toml` 与 `packages/images.toml`。
-- 旧 `recipes/` 中的文件保留为历史遗留，不参与已迁移产品的加载；GreatSQL 在批次 15 切换到 Package 路径，至此仓库内所有产品系列都由 Package/Source/Bundle 索引提供。
-- 第二阶段迁移过渡期按“当前系列是否存在默认 Product Bundle”决定新/旧路径：已接通完整 Package 闭包的系列走新路径，尚未迁移的系列仍走旧 `recipes/`。
+- 仓库内所有产品系列（Nginx、PHP 7.4～8.6、FrankenPHP、GreatSQL）都由 Package / Source /
+  Bundle 索引提供；旧布局已退场，不再保留 `--recipes`、旧 `catalog.toml` 或旧加载回退。
 
 ## 2. 运行数据流
 
 ```text
-Resources::discover(recipes)
-  -> packages/ + bundles/ 索引扫描（package.toml / source.toml）
+资源根（<root> 或可执行文件目录，必须含 packages/）
+  -> Resources::discover -> packages/ + bundles/ 索引扫描（package.toml / source.toml）
   -> Bundle 合并默认选择（platform + product bundle）
   -> 产品 / 组件 / Dep / Tool Recipe 声明一次，得到 BuildDefinition
   -> 分阶段 Resolver（基础 needs -> Feature 可用性 -> Feature needs）
@@ -39,15 +40,15 @@ Resources::discover(recipes)
 
 具体入口：
 
-- `src/package.rs`：`Resources::discover`、`PackageIndex`、`SourceIndex`，并生成兼容旧消费方的 `Catalog`。
+- `src/package.rs`：`Resources::discover`、`PackageIndex`、`SourceIndex`，并生成只读 `Catalog` 供消费方使用。
 - `src/bundle.rs`：`BundleLayers::load_package`、`validate_package_defaults`。
 - `src/recipe.rs`：`load_package_metas`、`load_package_product_target`、`load_package_dep_target`、`load_package_component_target`、`load_package_targets`，以及按角色的声明字段权限校验。
 - `src/bind.rs`：`resolve_scoped`，只解析当前 Need 实际需求和选中的外部组件。
 - `src/dep_source.rs`：消费边来源交集、`Need.configure` 分支和 `NeedContribution` 保留。
 - `src/behavior.rs`：基于 `ResolvedTarget` 的 Feature needs / configure / options / artifacts / verify 与 Need 参数求值。
 - `src/main.rs`：Package 路径分流、基础闭包解析、Feature needs 展开、最终 `Registry` 组装和命令执行。
-- `src/buildenv.rs`：OCI 镜像路径按 Package Index 解析目标，并挂载 `recipes/` 同级的 `packages/`、`bundles/`。
-- `scripts/package.sh`：发行包同时携带 `recipes/`、`packages/`、`bundles/`。
+- `src/buildenv.rs`：OCI 镜像路径按 Package Index 解析目标，把 `packages/`、`bundles/` 只读挂载到容器 `/packages`、`/bundles`。
+- `scripts/package.sh`：发行包携带 `packages/`、`bundles/`，不携带 `old_recipes/`。
 
 ## 3. Nginx 已覆盖的行为
 
@@ -57,16 +58,21 @@ Resources::discover(recipes)
 - 组件模式：`lua-nginx-module` / `ngx-brotli` 支持 static / dynamic 折叠方式，`modules/*.so` 动态产物进入安装结果。
 - 命令：`list`、`graph`、`plan`、`install`、`update`、`add`、`remove`、`audit`、`scheme` 均走 Package 路径。
 
-## 4. 与旧路径的边界
+## 4. 旧体系的退场
 
-当前仓库内所有产品系列（Nginx、PHP 7.4～8.6、FrankenPHP、GreatSQL）的事实来源都已迁到 `packages/` + `bundles/`；旧 `recipes/` 仅作为历史遗留保留，不参与这些产品的加载。
+当前仓库所有产品系列的事实来源都在 `packages/` 和 `bundles/`：
 
-- GreatSQL 在批次 15 迁入 `packages/product/greatsql/`、8 个依赖包、`rpcgen` 工具包与 `bundles/product/greatsql/8.4.toml`；旧 `recipes/` 中的同名文件原样保留。
-- `recipes/dep/*` 等被迁入的旧依赖库继续保留，不能因为迁移完成就删除。
-- 过渡分流与旧加载路径仍保留给未来尚未迁移的产品 / 系列：其 recipe `ctx`、`RecipeMeta`、旧 `load_targets` / `load_meta`、旧三层 Bundle、旧 `catalog.toml`、旧 `patch_check` 都保持不变。
-- 两个加载体系共享 `ResolvedTarget`（旧类型别名 `Target`）、`Registry`、`plan`、`render`、`flow`、`build`、`state`、`lock`、`marker` 和 domain 层；新旧差异集中在加载、解析和声明求值入口。
+- 旧 `recipes/` 目录已改名为 `old_recipes/`，在 `.gitignore` 中忽略，只保留在本机归档，
+  Git 中视为删除；不参与加载，也不随发行包分发。
+- 不再支持旧的 `catalog.toml` 读取或写回，`catalog update` 与 `patch_check` 只处理
+  `packages/**/source.toml` 的 `[upstream]`。
+- 不再有 `--recipes` 选项或 `phprt.toml` 的 `recipes` 配置键；资源根只按 `<root>` →
+  可执行文件所在目录解析，候选必须含 `packages/`。
+- 共享的 `ResolvedTarget`（旧类型别名 `Target`）、`Registry`、`plan`、`render`、
+  `flow`、`build`、`state`、`lock`、`marker` 和 domain 层不变；差异集中在加载、解析和
+  声明求值入口。
 
-新路径复用的入口（各批迁移共用）：
+新路径复用的入口：
 
 1. `package::Resources` / `PackageIndex` / `SourceIndex` 与 `BundleLayers::load_package`；
 2. `recipe` 的五角色 `BuildDefinition` 声明缓存、字段权限与平台校验；
@@ -77,12 +83,12 @@ Resources::discover(recipes)
 ## 5. 明确的边界与未做项
 
 - Source 在线升级 / 上游查询写回 `source.toml` 已在批次 16 接入（见第 16 节）；Package 路径跳过旧 `patch_check` 的过渡分支已由同一写回后端替代。
-- 非默认 Platform / Product Bundle CLI 选择未实现；当前按声明选择默认 Bundle。
 - 统一参数装配顺序未重设；行为求值沿用现有稳定顺序，并通过 `NeedContribution` 保留归属。
 - `[compat]` 外部组件产品包 `id` 兼容维度尚未实现；PHP 无独立 Recipe 内置组件已能在 Package 索引和冲突检查中登记，但仍由产品主 Recipe 统一构建，不生成独立构建节点。
-- 旧 `recipes/` 中的文件保留原样，不参与已迁移产品的加载；它们不构成第二套事实来源。
+- 非默认 Platform / Product Bundle 的 CLI 选择见 `docs/plan/BUNDLE-CLI.md`；当前只加载
+  `default = true` 的 Bundle。
 
-## 6. 第二阶段前置：多 Product Package 与内置组件
+## 6. 第二阶段前置：多 Product Package 与内置组件（历史批次记录）
 
 本批先把 PHP 迁移依赖的通用结构接入新路径，尚未迁入 PHP 资源：
 
@@ -96,8 +102,8 @@ Resources::discover(recipes)
   - 有独立 Recipe 的内置组件按 `BuiltinComponent` 角色进入 `RecipeMeta`；`[components.<name>.deps.<系列>]` 作为该组件在对应系列的依赖线约束进入 Resolver。
   - 无独立 Recipe 的内置组件保留在 Package 索引中，参与外部组件同名冲突检查、`bundled_disable` 校验和产品 `bundled` 清单，但不会成为可选择的组件目标；显式选择会明确报错。
   - 外部组件与内置组件的冲突检查仍按扫描阶段的完整 `[components]` 登记进行，不依赖是否有 Recipe。
-- **按系列过渡分流**
-  - 产品在 Package Index 中存在时，只有请求系列能解析且存在默认 Product Bundle 才进入 Package 路径；否则回退旧 `recipes/` 路径。这样 PHP 可以按系列逐批接通完整闭包，不会在某一批让未迁移系列失去旧路径。
+- **按系列过渡分流**（历史过渡，现所有系列均走 Package 路径）
+  - 迁移过程中按是否存在默认 Product Bundle 决定新 / 旧路径；旧路径已随旧体系退场移除。
 
 ## 7. PHP 8.6 迁移前置：依赖/工具包与平台默认（批次 7）
 
@@ -243,18 +249,18 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
 
 ## 16. Package 源码在线更新与 PHP 多补丁实测（批次 16）
 
-- `crates/upstream` 增加 `store.rs` 写回后端与 `Origin`：
-  - `Origin::Catalog { recipes }` 保留旧布局 `recipes/catalog.toml` + `recipes/upstream/*.star`。
-  - `Origin::Packages { files }` 读取每个包的 `source.toml`：查询规则来自 `[upstream]`
+- `crates/upstream` 增加 `store.rs` 写回后端：
+  - 读取每个包的 `source.toml`：查询规则来自 `[upstream]`
     （`Script::from_upstream` 沿用同一套槽位校验），版本线按 `[versions."<线>"].artifacts`
     定位到所属文件；同一逻辑组件跨多个 `source.toml` 时按文件逐个更新（如 PHP 各系列）。
+  - 旧 `recipes/catalog.toml` 后端已在旧体系退场时删除，只保留 Package 写回。
   - 写回保持 `toml_edit` 注释、分组与缩进：多行数组沿用已有元素的缩进（catalog 4 格、
     source.toml 2 格）；每个改动文件独立备份为
     `<UTC 时间戳>_<包目录名>_source.toml`，全部临时文件复检通过后才逐个原子替换。
 - `src/package.rs` 增加 `PackageIndex::source_files`、`source_file_entries`（只扫描
   `package.toml`，供 `--fill-sha256` 不被待补字段拦住）和 `validate_source_file`；
   `packages/tools/go/source.toml` 补齐原 `recipes/upstream/go.star` 对应的 `[upstream]`。
-- `src/main.rs`：`catalog update` 在存在 `packages/` 时构造 `Origin::Packages`，写回
+- `src/main.rs`：`catalog update` 构造 `SourceTarget` 列表，写回
   `packages/**/source.toml`；`patch_check` 同样接入 Package 路径，`install` / `update` /
   `add` / `remove` 的主线补丁检查不再跳过新路径，提示文案按写回目标显示
   `packages/**/source.toml`，写回后输出 `source.toml 已更新，继续。` 并重跑命令。

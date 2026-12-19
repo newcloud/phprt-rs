@@ -1,7 +1,7 @@
 # phprt 使用手册
 
 这是给使用者的手册入口。文档只描述已经实现的行为；设计模型看
-[../design/README.md](../design/README.md)，改 recipes 的约束看
+[../design/README.md](../design/README.md)，改 Package recipes 的约束看
 [../agents/README.md](../agents/README.md)。
 
 ## 阅读顺序
@@ -22,7 +22,7 @@
 ## 安装 phprt
 
 Linux x86_64 可以直接用预编译包：解压后把包目录加入 `PATH`。phprt 会自动使用包里的
-`recipes/`，不需要 `--recipes`，也不需要复制 `phprt.toml`。下载地址、校验和目录布局见
+`packages/` 和 `bundles/`，不需要复制 `phprt.toml`。下载地址、校验和目录布局见
 [仓库 README 的「预编译包」](https://github.com/newcloud/phprt-rs/blob/main/README.md#预编译包linux-x86_64)。
 
 从源码构建：
@@ -34,14 +34,14 @@ cp target/release/phprt ~/.local/bin/      # 或者直接用 ./target/release/ph
 
 需要 Linux 和 Rust（只用于编译 phprt）。编译产品还需要 gcc / g++ / make / pkg-config /
 perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候一次列全，并在能识别 apt / dnf
-发行版时给出安装命令（只提示，不执行）。autoconf、patchelf 这类 catalog 里有源码的工具，
+发行版时给出安装命令（只提示，不执行）。autoconf、patchelf 这类 `source.toml` 里有源码的工具，
 宿主不满足时 phprt 会自己构建到 `.phprt/build/tools/`。
 
 不想在宿主装编译工具时，可以改用 OCI 构建环境，见 [OCI.md](OCI.md)。
 
-从源码运行、或把 `phprt` 单独拷到别的目录时，包目录旁边没有 `recipes/`。在别的项目里
-使用仓库里的 recipes，要在 `phprt.toml` 里配 `recipes`，或显式传
-`--recipes /path/to/phprtv3/recipes`；命令参数见 [USER.md](USER.md)。
+从源码运行、或把 `phprt` 单独拷到别的目录时，资源根必须有 `packages/` 和 `bundles/`：
+从仓库根目录运行，或把 `phprt` 与 `packages/`、`bundles/` 放在同一目录。资源解析规则见
+[USER.md](USER.md)。
 
 ## 常见任务
 
@@ -57,7 +57,7 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | 换依赖来源 | `phprt install greatsql@8.4 --dep 'icu=source:managed'` | [USER.md](USER.md) |
 | 换组件版本线 | `phprt install php@8.2 --component swoole=version:6.0` | [RECIPES.md](RECIPES.md) |
 | 升到该系列最新补丁 | `phprt update php@8.5` | [USER.md](USER.md) |
-| 改 recipes 默认值 | 编辑 `recipes/bundles/php/8.5.toml` 的 `[deps]` 或顶层组件线 | [RECIPES.md](RECIPES.md) |
+| 改 recipes 默认值 | 编辑 `bundles/product/php/php-8.5.toml` 的 `[deps]` 或顶层组件线 | [RECIPES.md](RECIPES.md) |
 | 用 OCI 镜像编译 | `phprt install php@8.5 --image fedora43 --instance-name php-build` | [OCI.md](OCI.md) |
 | 全局安装 | `phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"` | [USER.md](USER.md) |
 | 导出重建方案 | `phprt scheme php@8.5` | [USER.md](USER.md) |

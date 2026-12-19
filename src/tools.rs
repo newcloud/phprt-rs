@@ -210,7 +210,7 @@ pub fn resolve(order: &[&Target], opts: &Options<'_>) -> Result<Resolution> {
 /// 产品 profile 的 tools 只作用于产品和组件（组件属于产品）。依赖和工具只用
 /// 自己的 tools：依赖的 build_id 必须与产品无关，否则同一个库在不同产品下会
 /// 各建一份；工具同样要跨产品共享。依赖的基线（make / ar / ranlib / sh）由
-/// `recipes/defs.star` 的 `dep()` 注入，不经过产品 profile。
+/// `packages/defs.star` 的 `dep()` 注入，不经过产品 profile。
 fn requirements(
     reg: &Registry,
     sel: &Selection,
@@ -476,14 +476,14 @@ impl Resolver<'_, '_> {
         for check_name in &spec.feature_checks {
             let Some(checks) = self.opts.reg.host_tools.get(&spec.name) else {
                 anyhow::bail!(
-                    "工具 {} 要求检查 {check_name}，但 recipes/tools/{}.star 没有定义任何检查",
+                    "工具 {} 要求检查 {check_name}，但 packages/tools/{}/package.toml 与 Recipe 没有定义任何检查",
                     spec.name,
                     spec.name
                 );
             };
             let Some(check) = checks.get(check_name) else {
                 anyhow::bail!(
-                    "工具 {} 没有定义 feature_check {check_name}（在 recipes/tools/{}.star 里加）",
+                    "工具 {} 没有定义 feature_check {check_name}（在 packages/tools/{}/ 的 Recipe 里加）",
                     spec.name,
                     spec.name
                 );

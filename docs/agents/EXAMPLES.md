@@ -1,7 +1,7 @@
-# 改 recipes 的完整示例
+# 改 Package recipes 的完整示例
 
-每个示例都按「改哪些文件 → 跑什么命令 → 看什么结果」写，命令里的 `recipes/` 是当前项目
-生效的那一份。先按 [README.md](README.md) 第 1 节确认目录，再复制命令。
+每个示例都按「改哪些文件 → 跑什么命令 → 看什么结果」写，命令里的 `packages/`、`bundles/`
+是当前项目生效资源根下的那一份。先按 [README.md](README.md) 第 1 节确认资源根，再复制命令。
 
 示例默认项目根就是当前目录，产品入口是 `./myphp-8.5`（`install` 后由 phprt 生成）。
 换产品、换系列时把命令里的名字一起换掉。
@@ -14,8 +14,8 @@
 
 通常不用改文件；如果扩展还没有 recipe，先按
 [`../design/ADD-RECIPE.md`](../design/ADD-RECIPE.md) 在
-`recipes/components/php/<名字>.star` 写好 `LINES` 和 `target(ctx)`，并在
-`recipes/catalog.toml` 加这条线。
+`packages/components/php/<名字>/` 写好 `package.toml` 的 `[compat.<线>]`、`source.toml`
+的版本线与 `[upstream]`、以及 `<名字>.star` 的 `target(ctx)`。
 
 **跑什么命令**
 
@@ -53,7 +53,7 @@ phprt install php@8.5 --component swoole
 不一定要改文件。只改当前项目时用命令行；要让某个系列默认就按 shared 构建，改 bundle：
 
 ```toml
-# recipes/bundles/php/8.5.toml 的 [default_components]
+# bundles/product/php/php-8.5.toml 的 [default_components]
 gd = { mode = "shared", ref = "component_presets.gd" }
 ```
 
@@ -79,20 +79,21 @@ ls .phprt/php-8.5/lib/php/extensions/*/gd.so
 
 ## 例 3：换某个依赖的默认版本线
 
-以 PHP 8.5 的 `openssl` 依赖从 `3.5` 换到 `4.0` 为例。catalog 已有 `4.0` 线，PHP 8.5 的
-`openssl` 组件 `PRODUCT_LINES` 也允许 `4.0`。
+以 PHP 8.5 的 `openssl` 依赖从 `3.5` 换到 `4.0` 为例。`packages/dep/openssl/source.toml`
+已有 `4.0` 线，PHP 8.5 产品包 `package.toml` 的 `[components.openssl.deps."8.5"]` 也允许 `4.0`。
 
 **改哪些文件**
 
 只改 bundle 的 `[deps]`：
 
 ```toml
-# recipes/bundles/php/8.5.toml
+# bundles/product/php/php-8.5.toml
 [deps]
 openssl = "4.0"
 ```
 
-不要改 `recipes/components/php/openssl.star` 去写默认值；它只声明允许哪些线。
+不要改 `packages/product/php-8.5/ext/openssl.star` 或产品 `package.toml` 去写默认值；
+它们只声明允许哪些线。
 
 **跑什么命令**
 
@@ -108,9 +109,9 @@ phprt install php@8.5
 - `install` 重新解析方案并构建依赖和受影响的组件；
 - PHP 输出的是 4.0.x 的 OpenSSL 版本。
 
-如果 `plan` 报约束冲突，说明消费方 recipe 不允许这条线。先按
-[`../design/ADD-RECIPE.md`](../design/ADD-RECIPE.md) 补 `LINES` / `PRODUCT_LINES` /
-`PRODUCT_DEP_LINES`，不要删掉约束来“让它过”。
+如果 `plan` 报约束冲突，说明消费方 `package.toml` 不允许这条线。先按
+[`../design/ADD-RECIPE.md`](../design/ADD-RECIPE.md) 补 `[compat]` / `[components.*.deps]` /
+`[deps]` 约束，不要删掉约束来“让它过”。
 
 ## 例 4：新增一条组件版本线
 
@@ -119,27 +120,27 @@ phprt install php@8.5
 
 **改哪些文件**
 
-1. 在 `recipes/catalog.toml` 的 `[xdebug]` 下加补丁数组：
+1. 在 `packages/components/php/xdebug/source.toml` 加版本线和补丁数组（`[upstream]` 已存在）：
 
 ```toml
-[xdebug]
-"3.4" = [
-    { version = "3.4.7", url = "https://pecl.php.net/get/xdebug-3.4.7.tgz", sha256 = "7592923501e3fdb9741ad35b90e08fc6b3c5dd31eadc4c83b7b3c9dda0627b24" },
+[versions."3.4"]
+artifacts = [
+  { version = "3.4.7", url = "https://pecl.php.net/get/xdebug-3.4.7.tgz", sha256 = "7592923501e3fdb9741ad35b90e08fc6b3c5dd31eadc4c83b7b3c9dda0627b24" },
 ]
 ```
 
-2. 在组件 recipe 的 `LINES` 声明这条线支持的产品系列：
+2. 在 `packages/components/php/xdebug/package.toml` 的 `[compat]` 声明这条线支持的产品系列：
 
-```python
-# recipes/components/php/xdebug.star
-LINES = {
-    "3.1": {"product": ["7.4", "8.0", "8.1"]},  # 原有，保留
-    "3.4": {"product": ["8.0", "8.1", "8.2", "8.3", "8.4"]},
-    "3.5": {"product": ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]},  # 原有，保留
-}
+```toml
+# packages/components/php/xdebug/package.toml
+[compat."3.4"]
+series = ["8.0", "8.1", "8.2", "8.3", "8.4"]
 ```
 
-3. 要让它成为默认，再改 bundle 顶层的 `xdebug = "3.4"`；只是增加可选线时不要改默认。
+（原有 `3.1` / `3.5` 的 `[compat.<线>]` 保留。）
+
+3. 要让它成为默认，再改 `bundles/product/php/php-8.4.toml` 顶层的 `xdebug = "3.4"`；
+   只是增加可选线时不要改默认。
 
 **跑什么命令**
 
@@ -199,7 +200,7 @@ nginx 不生成 `myphp` 那样的入口；用安装树里的 `sbin/nginx` 验证
 
 - 只给本次命令走代理：不改文件，用 `--proxy`；
 - 给当前项目改 GitHub 下载镜像：改 `phprt.local.toml`；
-- 某个源码的发布地址变了：只改 `recipes/catalog.toml` 里对应补丁的 `url`。
+- 某个源码的发布地址变了：只改 `packages/**/source.toml` 里对应补丁的 `url`。
 
 ```toml
 # phprt.local.toml（本机配置，不进 Git）
@@ -208,10 +209,10 @@ proxy_urls = ["https://gh-proxy.com/"]
 ```
 
 ```toml
-# recipes/catalog.toml：只改这一条补丁的 url，sha256 保持不变
-[openssl]
-"3.5" = [
-    { version = "3.5.9", url = "<发布方给出的最终地址>", sha256 = "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a" },
+# packages/dep/openssl/source.toml：只改这一条补丁的 url，sha256 保持不变
+[versions."3.5"]
+artifacts = [
+  { version = "3.5.9", url = "<发布方给出的最终地址>", sha256 = "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a" },
 ]
 ```
 
@@ -243,7 +244,7 @@ phprt plan php@8.5
 
 **改哪些文件**
 
-只改 `recipes/bundles/php/8.5.toml`：
+只改 `bundles/product/php/php-8.5.toml`：
 
 ```toml
 [component_presets]

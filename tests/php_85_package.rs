@@ -23,8 +23,7 @@ fn isolated_root() -> PathBuf {
             .as_nanos()
     ));
     let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("recipes")).unwrap();
-    fs::write(root.join("recipes/catalog.toml"), "").unwrap();
+    fs::create_dir_all(&root).unwrap();
     symlink(repo().join("packages"), root.join("packages")).unwrap();
     symlink(repo().join("bundles"), root.join("bundles")).unwrap();
     root
@@ -34,8 +33,6 @@ fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_phprt"))
         .arg("--root")
         .arg(root)
-        .arg("--recipes")
-        .arg(root.join("recipes"))
         .args(args)
         .output()
         .expect("启动 phprt")
@@ -57,7 +54,7 @@ fn ok(root: &Path, args: &[&str]) -> String {
 fn php_85_commands_work_without_legacy_recipes() {
     let root = isolated_root();
     let plan = ok(&root, &["plan", "php@8.5"]);
-    assert!(plan.contains("product:php@8.5.13"), "{plan}");
+    assert!(plan.contains("product:php@8.5.14"), "{plan}");
     assert!(plan.contains("component:openssl"), "{plan}");
     assert!(plan.contains("--with-openssl-argon2"), "{plan}");
     assert!(plan.contains("dep:libcurl"), "{plan}");
@@ -199,7 +196,7 @@ fn php_85_commands_work_without_legacy_recipes() {
     assert!(plan.contains("component:gd"), "{plan}");
     assert!(plan.contains("--enable-gd"), "{plan}");
     assert!(
-        plan.find("product:php@8.5.13").unwrap() < plan.find("component:gd").unwrap(),
+        plan.find("product:php@8.5.14").unwrap() < plan.find("component:gd").unwrap(),
         "{plan}"
     );
     ok(&root, &["remove", "php@8.5", "gd"]);

@@ -1168,12 +1168,49 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn setup() -> (Catalog, Bundle, Vec<RecipeMeta>) {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        let catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
-        let metas = crate::recipe::load_meta(&dir, &catalog).unwrap();
-        let bundle = Bundle::load(&dir.join("bundles/php/8.5.toml")).unwrap();
+    fn package_setup(product: &str, series: &str) -> (Catalog, Bundle, Vec<RecipeMeta>) {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let resources = crate::package::Resources::discover(&root).unwrap();
+        let (packages, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        let platform = PlatformContext::default();
+        let mut metas = crate::recipe::load_package_metas(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &crate::recipe::DeclarationCache::default(),
+            &platform,
+        )
+        .unwrap();
+        let selected_id = packages
+            .packages
+            .iter()
+            .find(|package| {
+                package.kind == Kind::Product
+                    && package.name == product
+                    && package.series.iter().any(|item| item == series)
+            })
+            .map(|package| package.id.as_str());
+        metas.retain(|meta| {
+            !(meta.kind == Kind::Component && meta.builtin)
+                || selected_id == Some(meta.package_id.as_str())
+        });
+        let bundle = crate::bundle::BundleLayers::load_package(
+            &resources.root,
+            product,
+            series,
+            &packages,
+            &metas,
+            &platform,
+        )
+        .unwrap()
+        .effective(&platform)
+        .unwrap();
         (catalog, bundle, metas)
+    }
+
+    fn setup() -> (Catalog, Bundle, Vec<RecipeMeta>) {
+        package_setup("php", "8.5")
     }
 
     #[test]
@@ -1200,10 +1237,7 @@ mod tests {
 
     #[test]
     fn bundled_component_does_not_need_a_version_line() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        let catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
-        let mut metas = crate::recipe::load_meta(&dir, &catalog).unwrap();
-        let bundle = Bundle::load(&dir.join("bundles/php/7.4.toml")).unwrap();
+        let (catalog, bundle, mut metas) = package_setup("php", "7.4");
         // ssh2 的 LINES 只覆盖 8.0+；把它当成 7.4 的内置扩展时，
         // 不应再要求版本线，也不该拿 LINES 的产品范围去校验。
         metas
@@ -1439,7 +1473,11 @@ mod tests {
         bundle.dep_lines.remove("jpeg");
         metas
             .iter_mut()
-            .find(|meta| meta.kind == Kind::Component && meta.name == "gd")
+            .find(|meta| {
+                meta.kind == Kind::Component
+                    && meta.name == "gd"
+                    && meta.product_dep_lines.contains_key("8.5")
+            })
             .unwrap()
             .product_dep_lines
             .get_mut("8.5")
@@ -1467,7 +1505,11 @@ mod tests {
         bundle.dep_lines.remove("jpeg");
         metas
             .iter_mut()
-            .find(|meta| meta.kind == Kind::Component && meta.name == "gd")
+            .find(|meta| {
+                meta.kind == Kind::Component
+                    && meta.name == "gd"
+                    && meta.product_dep_lines.contains_key("8.5")
+            })
             .unwrap()
             .product_dep_lines
             .get_mut("8.5")
@@ -1563,10 +1605,7 @@ mod tests {
 
     #[test]
     fn bundle_line_for_the_wrong_series_is_an_error() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        let catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
-        let metas = crate::recipe::load_meta(&dir, &catalog).unwrap();
-        let mut bundle = Bundle::load(&dir.join("bundles/php/7.4.toml")).unwrap();
+        let (catalog, mut bundle, metas) = package_setup("php", "7.4");
         bundle
             .component_lines
             .insert("xdebug".to_owned(), "3.5".to_owned());
@@ -1592,10 +1631,7 @@ mod tests {
 
     #[test]
     fn single_line_component_not_for_this_series_is_skipped() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("recipes");
-        let catalog = Catalog::load(&dir.join("catalog.toml")).unwrap();
-        let metas = crate::recipe::load_meta(&dir, &catalog).unwrap();
-        let bundle = Bundle::load(&dir.join("bundles/php/7.4.toml")).unwrap();
+        let (catalog, bundle, metas) = package_setup("php", "7.4");
         let bindings = resolve(
             &catalog,
             &bundle,

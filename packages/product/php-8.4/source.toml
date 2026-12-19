@@ -7,6 +7,7 @@ artifacts = [
     { version = "8.4.12", url = "https://www.php.net/distributions/php-8.4.12.tar.gz", sha256 = "4963b0d3a6ca8a391317d1b80309c2cfdebf4318b131ff8e7d19e3ab79da9104" },
     { version = "8.4.11", url = "https://www.php.net/distributions/php-8.4.11.tar.gz", sha256 = "422548cd8cf14ab0264ba510d3586476b0e77a3272356ba486bc82e706dc6cc8" },
     { version = "8.4.28", url = "https://www.php.net/distributions/php-8.4.28.tar.gz", sha256 = "deffc88c60fcfb99f683a9f6689e9c91cf41b7cba50bd5f01a232a98c27f2cd4" },
+    { version = "8.4.29", url = "https://www.php.net/distributions/php-8.4.29.tar.gz", sha256 = "af98d3953944696a41a2264fbea8551170ebbcc933527dc846d93ff17849097a" },
 ]
 
 [upstream]

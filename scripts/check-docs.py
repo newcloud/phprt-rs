@@ -6,7 +6,7 @@
     python3 scripts/check-docs.py check --root dist/staging
 
 第一种检查仓库 docs/ 下的链接。第二种把 --root 当作发行包根目录，检查
-<root>/docs 里的链接是否落在发行版白名单内，或指向包根的 recipes/。
+<root>/docs 里的链接是否落在发行版白名单内，或指向包根的 packages/、bundles/。
 """
 
 from __future__ import annotations
@@ -92,7 +92,7 @@ def check_release(root: Path) -> list[str]:
             except ValueError:
                 errors.append(f"{source_rel}: 链接指向发行包外: {target}")
                 continue
-            if rel.startswith(("recipes/", "packages/", "bundles/")):
+            if rel.startswith(("packages/", "bundles/")):
                 continue
             if rel.startswith("docs/"):
                 docs_rel = rel[len("docs/") :]
@@ -100,7 +100,7 @@ def check_release(root: Path) -> list[str]:
                     continue
                 errors.append(f"{source_rel}: 链接指向白名单外的文档: {target}")
                 continue
-            errors.append(f"{source_rel}: 链接不在白名单或 recipes/ 内: {target}")
+            errors.append(f"{source_rel}: 链接不在白名单或 packages/ / bundles/ 内: {target}")
     return errors
 
 

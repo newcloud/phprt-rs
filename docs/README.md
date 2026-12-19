@@ -4,9 +4,9 @@
 
 | 你是 | 从这里开始 | 内容 |
 | --- | --- | --- |
-| 用户 | [manual/README.md](manual/README.md) | 安装、命令、配置、输出、recipes 快速入门、PHP / nginx / GreatSQL / OCI 专用操作 |
-| 设计者 / 开发 agent | [design/README.md](design/README.md) | recipes 模型、bundle、catalog、domain、solver、架构 |
-| 用户项目里的 agent | [agents/README.md](agents/README.md) | 改 recipes 的硬规则、任务路由、执行步骤、验收和常见错误 |
+| 用户 | [manual/README.md](manual/README.md) | 安装、命令、配置、输出、Package recipes 快速入门、PHP / nginx / GreatSQL / OCI 专用操作 |
+| 设计者 / 开发 agent | [design/README.md](design/README.md) | Package、recipes 模型、bundle、source、domain、solver、架构 |
+| 用户项目里的 agent | [agents/README.md](agents/README.md) | 改 Package recipes 的硬规则、任务路由、执行步骤、验收和常见错误 |
 | 查历史 | [plan/](plan/) | 未实现方案，只作设计依据，不代表当前行为 |
 | 查历史 | [history/completed/](history/completed/) | 已完成方案，仅作历史；现行行为见 manual / design / agents |
 | 查历史 | [history/notes/](history/notes/) | 一次性验证记录；含 [install 的 --reinstall / --reset](history/notes/INSTALL-FLAGS.md) |
@@ -23,8 +23,8 @@
 | 加 nginx 模块、改编译模块 | [manual/NGINX.md](manual/NGINX.md) |
 | 装 GreatSQL、初始化数据目录、启动服务 | [manual/GREATSQL.md](manual/GREATSQL.md) |
 | 用 OCI 镜像编译 | [manual/OCI.md](manual/OCI.md) |
-| 看 recipes / bundle / catalog 的设计关系 | [design/README.md#recipes](design/README.md#recipes) |
-| 看 Package 分包迁移边界与旧路径关系 | [design/PACKAGE-MIGRATION.md](design/PACKAGE-MIGRATION.md) |
+| 看 Package / recipes / bundle / source 的设计关系 | [design/README.md#recipes](design/README.md#recipes) |
+| 看 Package 布局与加载流程 | [design/PACKAGE-MIGRATION.md](design/PACKAGE-MIGRATION.md) |
 | 复制一个改 recipes 的完整流程 | [agents/EXAMPLES.md](agents/EXAMPLES.md) |
 
 ## 未实现方案
@@ -35,6 +35,7 @@
 | [构建产物契约与运行时依赖解析重构](plan/构建产物契约与运行时依赖解析重构.md) | 把产物声明、产物消费、运行时加载拆成三个层次；产物 type、ELF 读取均已定。运行时部署已由 [DEPENDENCY-LAYOUT](history/completed/DEPENDENCY-LAYOUT.md) 落地，本方案余下产物契约 M1/M2 |
 | [lua-resty 运行时库的落盘与查找](plan/LUA-RESTY-LIBS.md) | `lua-resty-core` / `lua-resty-lrucache` 改为装进自己的 opt 前缀，安装阶段复制到产品树 `share/lua/5.1`，nginx 通过包装脚本或 `lua_package_path` 读取 |
 | [recipes 按包拆分（packages 目录）](plan/PACKAGES.md) | 把 recipes 拆成 `packages/` 下通过 `package.toml` 识别的独立包，拆分包内 recipe/catalog/upstream，先迁移 PHP 8.5 / 8.6 |
+| [非默认 Bundle CLI 选择](plan/BUNDLE-CLI.md) | 当前只按 `default = true` 选择 Platform / Product Bundle；非默认 Bundle 的命令行选择、优先级、state / lock / scheme 交互待实现 |
 
 ## 目录含义
 
@@ -78,10 +79,10 @@ docs/design/
 docs/agents/
 ```
 
-`design/` 是**刻意随发行包分发**的：用户会让自己项目里的 agent 修改 `recipes/` 做定制，agent 需要读设计文档判断改动是否违反 recipes、bundle、catalog 的约束。同一份设计文档也约束仓库里开发 phprt 的 agent，避免实现方向偏离设计。
+`design/` 是**刻意随发行包分发**的：用户会让自己项目里的 agent 修改 `packages/`、`bundles/` 里的 Package、Recipe、Bundle 和 `source.toml` 做定制，agent 需要读设计文档判断改动是否违反约束。同一份设计文档也约束仓库里开发 phprt 的 agent，避免实现方向偏离设计。
 
 `plan/` 是未实现方案，`history/` 是开发记录，两者只服务仓库内的方案评审和开发历史，不发给用户。
 
 ## 仓库开发文档
 
-`AGENTS.md` 是 phprt 仓库自己的开发约定，面向改 Rust 和 recipes 的开发者，不属于发行版用户手册。文档目录怎么分层、改功能要同步哪篇文档，以 `AGENTS.md` 第 1 节为准。
+`AGENTS.md` 是 phprt 仓库自己的开发约定，面向改 Rust 和 Package recipes 的开发者，不属于发行版用户手册。文档目录怎么分层、改功能要同步哪篇文档，以 `AGENTS.md` 第 1 节为准。

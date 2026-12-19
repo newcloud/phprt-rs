@@ -4,7 +4,7 @@
 //! 镜像里的包管理器和 `/etc/os-release` 的 ID / ID_LIKE；引用可以换镜像站，
 //! tag 和 digest 会漂，不能作为判断条件。
 //!
-//! 配置写在 `recipes/images.toml` 的 `[families.<名字>]`：
+//! 配置写在 `packages/images.toml` 的 `[families.<名字>]`：
 //!
 //! ```toml
 //! [families.debian]
@@ -87,7 +87,7 @@ impl Facts {
     }
 }
 
-/// 读 `recipes/images.toml` 里的 `[families.*]`，并做严格校验。
+/// 读 `packages/images.toml` 里的 `[families.*]`，并做严格校验。
 pub fn load(path: &Path) -> Result<BTreeMap<String, Family>> {
     let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
     let file: FamiliesFile =
@@ -158,7 +158,7 @@ pub fn matched<'a>(
         _ => {
             let names: Vec<&str> = hits.iter().map(|family| family.name.as_str()).collect();
             bail!(
-                "镜像同时匹配多个家族：{}；请检查 recipes/images.toml 的 [families.*]",
+                "镜像同时匹配多个家族：{}；请检查 packages/images.toml 的 [families.*]",
                 names.join(", ")
             )
         }

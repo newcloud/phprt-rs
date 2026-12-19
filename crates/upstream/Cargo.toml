@@ -11,5 +11,4 @@ phprt-ui.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-starlark.workspace = true
 toml_edit.workspace = true

@@ -441,10 +441,6 @@ impl ProjectState {
         write_atomic(path, text.as_bytes())
     }
 
-    pub fn validate(&self, reg: &Registry) -> Result<()> {
-        self.validate_inner(reg, false)
-    }
-
     /// 新 Package 路径的 state 校验。
     ///
     /// 新路径只加载当前闭包真正用到的依赖槽；state 里可能保留上次方案用过、

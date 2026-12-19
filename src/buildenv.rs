@@ -16,7 +16,6 @@ use phprt_buildimages::{
     short_digest, try_lock_instance, validate_instance_name,
 };
 
-use crate::catalog::Catalog;
 use crate::host_commands;
 use crate::image_family;
 use crate::layout;
@@ -55,7 +54,11 @@ pub fn run_container_exec(
     std::process::exit(code);
 }
 
-pub fn handle_buildimages(cli: &Cli, command: &BuildimagesCmd, recipes: &Path) -> Result<()> {
+pub fn handle_buildimages(
+    cli: &Cli,
+    command: &BuildimagesCmd,
+    resources_root: &Path,
+) -> Result<()> {
     if in_container() {
         bail!("buildimages 只能在宿主上运行");
     }
@@ -86,7 +89,7 @@ pub fn handle_buildimages(cli: &Cli, command: &BuildimagesCmd, recipes: &Path) -
             }
             println!("平台      {}", image.platform);
             println!("大小      {:.1} MB", image.size as f64 / 1024.0 / 1024.0);
-            let families = image_family::load(&recipes.join("images.toml"))?;
+            let families = image_family::load(&resources_root.join("packages/images.toml"))?;
             if let Some(family) = image_family::detect(&families, &image.rootfs())? {
                 image_family::print_details(family);
             }
@@ -121,7 +124,7 @@ pub fn handle_buildimages(cli: &Cli, command: &BuildimagesCmd, recipes: &Path) -
                     "{:<14} {:<20} {:<10} {:<12} {:<12} {:>8}  {:<24}  refs",
                     "digest", "alias", "family", "platform", "created", "size", "instances"
                 );
-                let families = image_family::load(&recipes.join("images.toml"))?;
+                let families = image_family::load(&resources_root.join("packages/images.toml"))?;
                 for image in images {
                     let family = image_family::name_for(&families, &image.rootfs())?;
                     let users = by_digest
@@ -191,12 +194,12 @@ pub fn handle_buildimages(cli: &Cli, command: &BuildimagesCmd, recipes: &Path) -
             if instance_name.is_some() && image.is_none() {
                 bail!("--instance-name 需要和 --image 一起用；使用已有实例用 --instance <名字>");
             }
-            let (product, series) = resolve_target(target, recipes)?;
+            let (product, series) = resolve_target(target, resources_root)?;
             let (selection, family) = if *host {
                 (None, None)
             } else if let Some(name) = instance {
                 let info = store.resolve_instance(name)?;
-                let family = family_for_digest(&store, recipes, &info.image)?;
+                let family = family_for_digest(&store, resources_root, &info.image)?;
                 (
                     Some(BuildState {
                         mode: "oci".to_string(),
@@ -229,7 +232,7 @@ pub fn handle_buildimages(cli: &Cli, command: &BuildimagesCmd, recipes: &Path) -
                 } else if store.resolve(&name).is_ok() {
                     bail!("{name} 已经是镜像别名；实例名请换一个，或改用 --image {name}");
                 }
-                let family = family_for_digest(&store, recipes, &info.digest)?;
+                let family = family_for_digest(&store, resources_root, &info.digest)?;
                 (
                     Some(BuildState {
                         mode: "oci".to_string(),
@@ -370,7 +373,7 @@ fn record_build_selection(
 }
 
 /// 返回 true 表示命令已经转发进容器并处理完退出码。
-pub fn maybe_forward(cli: &Cli, recipes: &Path) -> Result<bool> {
+pub fn maybe_forward(cli: &Cli, resources_root: &Path) -> Result<bool> {
     if in_container() {
         return Ok(false);
     }
@@ -466,7 +469,7 @@ pub fn maybe_forward(cli: &Cli, recipes: &Path) -> Result<bool> {
     if target.is_empty() {
         return Ok(false);
     }
-    let (product, series) = resolve_target(&target, recipes)?;
+    let (product, series) = resolve_target(&target, resources_root)?;
     let state_file = state::state_path(&cli.root, &product, &series);
     let mut project = ProjectState::load(&state_file)?;
     project.check(&product, &series)?;
@@ -536,12 +539,12 @@ pub fn maybe_forward(cli: &Cli, recipes: &Path) -> Result<bool> {
         image: choice.image.clone(),
         image_ref: choice.image_ref.clone(),
         project_root: root.clone(),
-        mounts: mount_specs(cli, recipes, &root),
+        mounts: mount_specs(cli, resources_root, &root),
         executable: env::current_exe().context("读不到当前 phprt 可执行文件")?,
     };
     let _lock = acquire_instance_lock(&store, &request.id, &request.name)?;
     let instance = phprt_buildimages::ensure_instance(&store, &request)?;
-    let families = image_family::load(&recipes.join("images.toml"))?;
+    let families = image_family::load(&resources_root.join("packages/images.toml"))?;
     if let Some(family) = image_family::detect(&families, &instance.rootfs)? {
         image_family::apply(family, &instance.rootfs)?;
         if plan && !plan_json {
@@ -560,7 +563,6 @@ pub fn maybe_forward(cli: &Cli, recipes: &Path) -> Result<bool> {
 
     let paths = ForwardPaths {
         root: root.clone(),
-        recipes: std::fs::canonicalize(recipes).unwrap_or_else(|_| recipes.to_path_buf()),
         downloads: layout::downloads_dir(&root),
         internal: layout::internal_dir(&root),
         build: resolve_dir(&root, layout::build_dir_name()),
@@ -754,20 +756,19 @@ fn canonical_or(path: &Path) -> PathBuf {
 
 fn family_for_digest(
     store: &Store,
-    recipes: &Path,
+    resources_root: &Path,
     digest: &str,
 ) -> Result<Option<image_family::Family>> {
     let rootfs = store.image_dir(digest).join("rootfs");
     if !rootfs.is_dir() {
         return Ok(None);
     }
-    let families = image_family::load(&recipes.join("images.toml"))?;
+    let families = image_family::load(&resources_root.join("packages/images.toml"))?;
     Ok(image_family::detect(&families, &rootfs)?.cloned())
 }
 
 struct ForwardPaths {
     root: PathBuf,
-    recipes: PathBuf,
     downloads: PathBuf,
     internal: PathBuf,
     build: PathBuf,
@@ -807,7 +808,6 @@ fn forward(instance: &str, root: &Path, paths: &ForwardPaths) -> Result<i32> {
         command.arg(arg);
     }
     command.arg("--root").arg(&paths.root);
-    command.arg("--recipes").arg(&paths.recipes);
     command.arg("--download-dir").arg(&paths.downloads);
     command.arg("--internal-dir").arg(&paths.internal);
     command.arg("--build-dir").arg(&paths.build);
@@ -828,7 +828,6 @@ fn forwarded_args() -> Vec<String> {
 fn filter_forward_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
     const PATH_FLAGS: &[&str] = &[
         "--root",
-        "--recipes",
         "--download-dir",
         "--internal-dir",
         "--build-dir",
@@ -889,48 +888,57 @@ fn probe_instance(instance: &str, root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn mount_specs(cli: &Cli, recipes: &Path, root: &Path) -> Vec<MountSpec> {
-    let recipes = std::fs::canonicalize(recipes).unwrap_or_else(|_| recipes.to_path_buf());
-    let mut mounts = vec![
-        MountSpec {
-            source: root.to_path_buf(),
-            destination: root.to_path_buf(),
-            readonly: false,
-        },
-        MountSpec {
-            source: recipes.clone(),
-            destination: recipes.clone(),
-            readonly: true,
-        },
-    ];
+fn mount_specs(cli: &Cli, resources_root: &Path, root: &Path) -> Vec<MountSpec> {
+    let resources_root =
+        std::fs::canonicalize(resources_root).unwrap_or_else(|_| resources_root.to_path_buf());
+    let mut mounts = vec![MountSpec {
+        source: root.to_path_buf(),
+        destination: root.to_path_buf(),
+        readonly: false,
+    }];
     let mut seen: BTreeSet<PathBuf> = mounts.iter().map(|m| m.destination.clone()).collect();
-    let mut push = |source: PathBuf, readonly: bool| {
-        if !source.exists() || seen.contains(&source) {
+    let mut push = |source: PathBuf, destination: PathBuf, readonly: bool| {
+        if !source.exists() || seen.contains(&destination) {
             return;
         }
-        seen.insert(source.clone());
+        seen.insert(destination.clone());
         mounts.push(MountSpec {
-            source: source.clone(),
-            destination: source,
+            source,
+            destination,
             readonly,
         });
     };
-    // Package 路径的资源与 recipes 并列（仓库根下 packages/ 与 bundles/）；
-    // 容器里的 phprt 通过 --recipes 定位同级目录，必须一起只读挂载。
-    if let Some(parent) = recipes.parent() {
-        push(parent.join("packages"), true);
-        push(parent.join("bundles"), true);
-    }
-    push(layout::downloads_dir(root), false);
-    push(layout::internal_dir(root), false);
-    push(resolve_dir(root, layout::build_dir_name()), false);
+    // 容器里的 phprt 在 `/phprt`，资源根从可执行文件同级查找；挂到 `/` 下。
+    push(
+        resources_root.join("packages"),
+        PathBuf::from("/packages"),
+        true,
+    );
+    push(
+        resources_root.join("bundles"),
+        PathBuf::from("/bundles"),
+        true,
+    );
+    push(
+        layout::downloads_dir(root),
+        layout::downloads_dir(root),
+        false,
+    );
+    push(
+        layout::internal_dir(root),
+        layout::internal_dir(root),
+        false,
+    );
+    let build = resolve_dir(root, layout::build_dir_name());
+    push(build.clone(), build, false);
     if let Some(name) = layout::backup_dir_name() {
-        push(resolve_dir(root, name), false);
+        let backup = resolve_dir(root, name);
+        push(backup.clone(), backup, false);
     }
     if let Some(config) = explicit_config_path(cli)
         && let Ok(config) = std::fs::canonicalize(config)
     {
-        push(config, true);
+        push(config.clone(), config, true);
     }
     mounts
 }
@@ -944,40 +952,32 @@ fn resolve_dir(root: &Path, value: &str) -> PathBuf {
     }
 }
 
-fn resolve_target(target: &str, recipes: &Path) -> Result<(String, String)> {
+fn resolve_target(target: &str, resources_root: &Path) -> Result<(String, String)> {
     let (product, requested) = target
         .split_once('@')
         .ok_or_else(|| anyhow!("需要 产品@系列，例如 php@8.5"))?;
-    if let Some(resources) = crate::package::Resources::discover(recipes)? {
-        let (packages, sources) = resources.load()?;
-        if packages.has_product(product) {
-            let catalog = sources.to_catalog();
-            let platform = crate::platform::PlatformContext::current()?;
-            let declarations = crate::recipe::DeclarationCache::default();
-            let metas = crate::recipe::load_package_metas(
-                &resources.packages_root,
-                &packages,
-                &catalog,
-                &declarations,
-                &platform,
-            )?;
-            let series = catalog
-                .find_product_series(product, requested)
-                .ok()
-                .or_else(|| {
-                    crate::recipe::product_series(&metas, &catalog, product, requested).ok()
-                });
-            if let Some(series) = series
-                && crate::bundle::has_default_product_bundle(&resources.root, product, &series)?
-            {
-                return Ok((product.to_string(), series));
-            }
-        }
+    let resources = crate::package::Resources::discover(resources_root)?;
+    let (packages, sources) = resources.load()?;
+    let catalog = sources.to_catalog();
+    let platform = crate::platform::PlatformContext::current()?;
+    let declarations = crate::recipe::DeclarationCache::default();
+    let metas = crate::recipe::load_package_metas(
+        &resources.packages_root,
+        &packages,
+        &catalog,
+        &declarations,
+        &platform,
+    )?;
+    if !packages.has_product(product) {
+        bail!("没有 {product} 的 Product Package");
     }
-    let catalog = Catalog::load(&recipes.join("catalog.toml"))
-        .with_context(|| format!("加载 {}", recipes.join("catalog.toml").display()))?;
-    let metas = crate::recipe::load_meta(recipes, &catalog)?;
-    let series = crate::recipe::product_series(&metas, &catalog, product, requested)?;
+    let series = catalog
+        .find_product_series(product, requested)
+        .ok()
+        .or_else(|| crate::recipe::product_series(&metas, &catalog, product, requested).ok())
+        .ok_or_else(|| {
+            crate::recipe::product_series(&metas, &catalog, product, requested).unwrap_err()
+        })?;
     Ok((product.to_string(), series))
 }
 
@@ -1234,7 +1234,6 @@ mod tests {
             "--instance".to_string(),
             "fedora43mybuild_os".to_string(),
             "--instance-name=php-build".to_string(),
-            "--recipes=/r".to_string(),
             "--parallel".to_string(),
             "4".to_string(),
         ];
@@ -1266,18 +1265,18 @@ mod tests {
     #[test]
     fn resolve_target_uses_package_index_for_migrated_product() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let (product, series) = resolve_target("nginx@1.29", &repo.join("recipes")).unwrap();
+        let (product, series) = resolve_target("nginx@1.29", repo).unwrap();
         assert_eq!(product, "nginx");
         assert_eq!(series, "1.29");
-        let (_, series) = resolve_target("nginx@1.29.8", &repo.join("recipes")).unwrap();
+        let (_, series) = resolve_target("nginx@1.29.8", repo).unwrap();
         assert_eq!(series, "1.29");
-        let (product, series) = resolve_target("php@8.5", &repo.join("recipes")).unwrap();
+        let (product, series) = resolve_target("php@8.5", repo).unwrap();
         assert_eq!(product, "php");
         assert_eq!(series, "8.5");
     }
 
     #[test]
-    fn mount_specs_mounts_packages_and_bundles_next_to_recipes() {
+    fn mount_specs_mounts_packages_and_bundles_at_container_root() {
         use clap::Parser;
 
         let dir = std::env::temp_dir().join(format!(
@@ -1292,29 +1291,27 @@ mod tests {
         let resources = dir.join("resources");
         for path in [
             root.clone(),
-            resources.join("recipes"),
             resources.join("packages"),
             resources.join("bundles"),
         ] {
             std::fs::create_dir_all(path).unwrap();
         }
-        let cli = Cli::try_parse_from([
-            "phprt",
-            "--root",
-            root.to_str().unwrap(),
-            "--recipes",
-            resources.join("recipes").to_str().unwrap(),
-            "plan",
-            "php@8.5",
-        ])
-        .unwrap();
-        let mounts = mount_specs(&cli, &resources.join("recipes"), &root);
-        let destinations: BTreeSet<PathBuf> = mounts
+        let cli =
+            Cli::try_parse_from(["phprt", "--root", root.to_str().unwrap(), "plan", "php@8.5"])
+                .unwrap();
+        let mounts = mount_specs(&cli, &resources, &root);
+        let by_dest: BTreeMap<PathBuf, PathBuf> = mounts
             .iter()
-            .map(|mount| mount.destination.clone())
+            .map(|mount| (mount.destination.clone(), mount.source.clone()))
             .collect();
-        assert!(destinations.contains(&resources.join("packages")));
-        assert!(destinations.contains(&resources.join("bundles")));
+        assert_eq!(
+            by_dest.get(&PathBuf::from("/packages")),
+            Some(&resources.join("packages"))
+        );
+        assert_eq!(
+            by_dest.get(&PathBuf::from("/bundles")),
+            Some(&resources.join("bundles"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7,7 +7,7 @@
 
 | 身份 | 例子 | 用途 |
 | --- | --- | --- |
-| 源码段 | `zlib-ng` | catalog.toml 的段、补丁数组、下载缓存 |
+| 源码段 | `zlib-ng` | `source.toml` 的段、补丁数组、下载缓存 |
 | 具体包 | `zlib-ng-compat` | recipe 文件名、构建目录、安装前缀、构建签名 |
 | 依赖槽（虚拟名） | `zlib` | `needs`、`dep:`、state `deps` 的 key、命令行 `--dep` 左边 |
 
@@ -23,8 +23,7 @@
 ## 2. recipe
 
 ```python
-# recipes/dep/zlib-ng-compat.star
-CATALOG = "zlib-ng"                    # 版本和下载地址来自 [zlib-ng] 段
+# packages/dep/zlib-ng-compat/package.toml 声明 catalog = "zlib-ng" 与 [provides]
 PROVIDES = {
     "2.3": {"zlib": ["1.3"]},          # 包线 2.3 填 zlib 槽时，声明逻辑线 1.3
 }
@@ -49,7 +48,7 @@ def target(ctx):
 包名和源码段同名时不用写 `CATALOG`，只写 `PROVIDES`：
 
 ```python
-# recipes/dep/libjpeg-turbo.star：源码段 [libjpeg-turbo]，槽 jpeg
+# packages/dep/libjpeg-turbo/package.toml：源码段 libjpeg-turbo，槽 jpeg
 PROVIDES = {
     "3.1": {"jpeg": ["3.1"]},          # 包线 3.1 填 jpeg 槽时，声明逻辑线 3.1
 }
@@ -61,7 +60,7 @@ PROVIDES = {
 ## 3. 写法
 
 ```toml
-# recipes/bundles/defaults.toml：全局默认
+# bundles/platform/default.toml：全局默认
 [deps]
 zlib = "zlib-ng-compat@2.3"   # 槽 zlib，包 zlib-ng-compat，源码线 2.3
 jpeg = "libjpeg-turbo@3.1"    # 槽 jpeg，包 libjpeg-turbo，源码线 3.1
@@ -87,7 +86,7 @@ phprt install php@8.5 --dep jpeg=3.1                    # 唯一候选可省略�
 ```
 
 PHP 7.4–8.6、nginx 1.29–1.31 的 `zlib = "zlib-ng-compat@2.3"` 和 PHP 7.4–8.6 的
-`jpeg = "libjpeg-turbo@3.1"` 都在全局 `recipes/bundles/defaults.toml`，产品 / 系列 bundle 不再重复。
+`jpeg = "libjpeg-turbo@3.1"` 都在全局 `bundles/platform/default.toml`，产品 / 系列 bundle 不再重复。
 
 已安装项目切换提供者会改变方案绑定（命令行多了 `--dep`），`install` 会要求
 `--reinstall` 或 `--reset`；旧树改名备份后按新方案重装。`update` 保持 state 里的线和包，

@@ -1,29 +1,29 @@
 # 添加或更新 recipe
 
-本文件说明新增产品、版本线、组件、升级补丁号、更换下载地址时怎么改，以及 catalog
-下载地址的判定规则。字段含义见 [CONTRACT.md](CONTRACT.md)，版本数据规则见 `AGENTS.md`
+本文件说明新增产品、版本线、组件、升级补丁号、更换下载地址时怎么改，以及
+`source.toml` 下载地址的判定规则。字段含义见 [CONTRACT.md](CONTRACT.md)，版本数据规则见 `AGENTS.md`
 第 4 节。
 
 ## 1. 改哪里
 
 | 改什么 | 动哪些文件 |
 | --- | --- |
-| 升补丁号、换下载地址 | `recipes/catalog.toml` |
-| 新增版本线 | `recipes/catalog.toml` + 消费方的 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES`，必要时 `recipes/bundles/<产品>/<系列>.toml` |
-| 换默认线 | `recipes/bundles/<产品>/<系列>.toml` |
-| 新增组件 / 改构建参数 | `recipes/components/<产品>/<名字>.star` |
-| 新增可下载组件（dep / 组件 / 工具） | `recipes/catalog.toml` + 对应的 `recipes/<类别>/<名字>.star` + `recipes/upstream/<名字>.star`（漏了 `cargo test -p phprt-upstream` 会失败） |
-| 新增 bundled 组件事实 | `recipes/products/<产品>/<系列>.star` 的 `bundled` / `bundled_disable` |
-| 默认启用的组件集合 | `recipes/bundles/<产品>/<系列>.toml` 的 `default_components` |
-| 新产品 | `recipes/catalog.toml` + `recipes/products/<产品>/_profile.star` + `recipes/products/<产品>/<系列>.star` + `recipes/bundles/<产品>/<系列>.toml` |
-| 新增 / 升级构建期工具 | `recipes/catalog.toml` + `recipes/tools/<名字>.star`；无源码工具只改 `recipes/tools/<名字>.star` |
-| 编译器版本档位 | 产品系列 recipe 的 `TOOLCHAIN` |
+| 升补丁号、换下载地址 | 对应包的 `packages/**/source.toml` |
+| 新增版本线 | 对应包的 `packages/**/source.toml` + 消费方 `package.toml` 的 `[compat]` / `[components.<名>.deps]` / `[deps]`，必要时 `bundles/product/<产品>/<系列>.toml` |
+| 换默认线 | `bundles/product/<产品>/<系列>.toml` |
+| 新增组件 / 改构建参数 | `packages/components/<产品>/<名字>/`（`package.toml` + Recipe） |
+| 新增可下载组件（dep / 组件 / 工具） | 对应 package 目录的 `package.toml` + `source.toml`（含 `[upstream]`）+ Recipe（漏了 `[upstream]` 时 `cargo test -p phprt-upstream` 会失败） |
+| 新增内置组件（bundled）事实 | 产品包 `package.toml` 的 `[components.<名>]` 与 Recipe 的 `bundled_disable` |
+| 默认启用的组件集合 | `bundles/product/<产品>/<系列>.toml` 的 `[default_components]` |
+| 新产品 | `packages/product/<产品>/`（`package.toml` + Recipe + `_profile.star` + `source.toml`）+ `bundles/product/<产品>/<系列>.toml` |
+| 新增 / 升级构建期工具 | `packages/tools/<名字>/` + `source.toml`；无源码工具只在 `package.toml` 写 `version` 与 Recipe |
+| 编译器版本档位 | 产品系列 Recipe 的 `TOOLCHAIN` |
 
-补丁号只写在 `recipes/catalog.toml`。recipe、bundle 不写补丁号；state 只记录实际装过的
-`line` / `version`，作为 `--lock` 的版本来源，源码仍从 catalog 取（见 [LOCK.md](../manual/USER.md)）。
-例外：没有源码包的工具（如 xcaddy 的 `go install`）版本写在
-`recipes/tools/<名字>.star`，catalog 不建段；一旦建了同名段，recipe 就不能再写
-`version`，加载时报错。
+补丁号只写在 `source.toml`。Recipe、Bundle 不写补丁号；state 只记录实际装过的
+`line` / `version`，作为 `--lock` 的版本来源，源码仍从 `source.toml` 取（见
+[LOCK.md](../manual/USER.md)）。例外：没有源码包的工具（如 xcaddy 的 `go install`）
+版本写在 `packages/tools/<名字>/package.toml` 的 `version`，不建 `source.toml`；一旦有
+`source.toml`，`package.toml` 不能再写 `version`，加载时报错。
 
 ## 2. 版本声明原则
 
@@ -175,27 +175,32 @@ sha256sum <下载缓存>/<项名>/<包名>
 
 除 catalog 外，还要同步：
 
-- 有自己版本线的组件：`recipes/components/<产品>/<名字>.star` 的 `LINES`，
-  线集合必须和 catalog 一致
-- bundled 组件：`recipes/components/<产品>/<名字>.star` 的 `PRODUCT_LINES`（同名依赖）
-  或 `PRODUCT_DEP_LINES`（不同名依赖槽，如 gd 的 libpng/jpeg）
-- 产品自己对依赖的约束：`recipes/products/<产品>/<系列>.star` 的 `LINES`
-- 默认线变化：`recipes/bundles/<产品>/<系列>.toml`
-- 新增产品系列：`recipes/products/<产品>/<系列>.star` +
-  `recipes/bundles/<产品>/<系列>.toml` + catalog 里该产品的线
+- 外部组件：`packages/components/<产品>/<名字>/package.toml` 的 `[compat.<线>]`，
+  线集合必须和 `source.toml` 一致
+- bundled 组件依赖线：产品包 `package.toml` 的 `[components.<名>.deps."<系列>"]`
+- 产品自己对依赖的约束：产品包 `package.toml` 的 `[deps."<系列>"]`
+- 默认线变化：`bundles/product/<产品>/<系列>.toml`
+- 新增产品系列：产品包 `packages/product/<产品>/`（`package.toml`、Recipe、`source.toml`）+
+  `bundles/product/<产品>/<系列>.toml`
 
 ### 6.1 provider dep
 
-用另一份源码填某个依赖槽、保持 ABI 时，新增一个包 recipe。包名写构建变体，catalog 段
-写源码：
+用另一份源码填某个依赖槽、保持 ABI 时，新增一个包。包名写构建变体，源码段写源码：
+
+```toml
+# packages/dep/zlib-ng-compat/package.toml
+name = "zlib-ng-compat"
+id = "zlib-ng-compat"
+catalog = "zlib-ng"
+
+[provides."2.3"]
+zlib = ["1.3"]
+```
+
+Recipe 只声明构建参数与产物：
 
 ```python
-# recipes/dep/zlib-ng-compat.star
-CATALOG = "zlib-ng"
-PROVIDES = {
-    "2.3": {"zlib": ["1.3"]},
-}
-
+# packages/dep/zlib-ng-compat/zlib-ng-compat.star
 def target(ctx):
     self = ctx["self"]
     return dep(name="zlib-ng-compat", version=self["version"], url=self["url"],
@@ -206,23 +211,23 @@ def target(ctx):
 TARGET = target
 ```
 
-- catalog 段 `[zlib-ng]` 和 `recipes/upstream/zlib-ng.star` 按上游项目命名；同一个段可以
-  被多个包共用（native 包和 compat 包），补丁只写一处。
-- `CATALOG` 默认等于包名；只有共用源码段时才写。包名和源码段相同、只填别的槽时
-  只写 `PROVIDES`，例如 `libjpeg-turbo` 填 `jpeg`；这时槽没有同名包和同名 catalog 段。
-- `PROVIDES` 的校验见 [CONTRACT.md](CONTRACT.md) §4.1。
-- 新包线必须同时写进 `PROVIDES`，否则这条线不能被选来填槽。
+- `source.toml` 的源码段和 `[upstream]` 按上游项目命名；同一个段可以被多个包共用
+  （native 包和 compat 包），补丁只写一处。
+- `catalog` 默认等于包名；只有共用源码段时才写。包名和源码段相同、只填别的槽时
+  只写 `[provides]`，例如 `libjpeg-turbo` 填 `jpeg`。
+- `[provides]` 的校验见 [CONTRACT.md](CONTRACT.md) §4.1。
+- 新包线必须同时写进 `[provides]`，否则这条线不能被选来填槽。
 - compat 只影响这个包的构建参数，不写进包名；不要再拆一个 `-compat` 源码段。
-- 默认使用 provider 时改 bundle 的 `[deps]`：`zlib = "zlib-ng-compat@2.3"`；
-  消费者 recipe 的 `PRODUCT_LINES` / `LINES` 继续写依赖槽的逻辑线。
+- 默认使用 provider 时改 Bundle 的 `[deps]`：`zlib = "zlib-ng-compat@2.3"`；
+  消费者 `package.toml` 继续写依赖槽的逻辑线。
 
 ## 7. 添加产品
 
 ### 7.1 产品 recipe
 
-路径是 `recipes/products/<产品>/<系列>.star`。`TARGET` 必须是 `product(...)` dict。
+路径是 `packages/product/<产品>/<产品>.star`。`TARGET` 必须是 `product(...)` dict。
 
-产品级共享 profile 放在 `recipes/products/<产品>/_profile.star`，只定义 `PROFILE`；
+产品级共享 profile 放在 `packages/product/<产品>/_profile.star`，只定义 `PROFILE`；
 系列 recipe 用 `profile = PROFILE`。需要按系列改工具或编译参数时用
 `extend_profile(PROFILE, ...)`，规则见 [PRODUCT.md](PRODUCT.md)。
 
@@ -247,7 +252,7 @@ TARGET = product(
 - `_profile.star` 里的 `tools` 声明构建期工具和版本区间；gcc / g++ 不在 `tools` 里，
   系列 recipe 用 `toolchain = TOOLCHAIN` 声明编译器档位。`post_install` 声明安装后
   写哪些文件、复制 CA、写组件 ini。
-- 产品自己的 `LINES[系列]` 可以约束依赖线。
+- 产品包 `package.toml` 的 `[deps."<系列>"]` 可以约束依赖线。
 
 #### 构建期工具 tools
 
@@ -255,11 +260,11 @@ TARGET = product(
 
 - 宿主机命令（make / perl / patchelf / m4 / cmake / nasm）：直接用 `tool(...)` 声明，
   不需要 catalog 记录；
-- 可从源码构建的工具（目前只有 autoconf）：在 `recipes/tools/<名字>.star` 写
-  `tool_target(...)`，并在 `recipes/catalog.toml` 里给同名条目。
+- 可从源码构建的工具：在 `packages/tools/<名字>/<名字>.star` 写 `tool_target(...)`，
+  并在同目录 `source.toml` 给版本线。
 
 ```python
-# recipes/tools/autoconf.star
+# packages/tools/autoconf/autoconf.star
 def target(ctx):
     self = ctx["self"]
     return tool_target(
@@ -371,7 +376,7 @@ TARGET = product(..., domain = DOMAIN)
 
 ### 7.2 组件 recipe
 
-路径是 `recipes/components/<产品>/<名字>.star`：
+路径是 `packages/components/<产品>/<名字>/<名字>.star`：
 
 ```python
 def target(ctx):
@@ -511,11 +516,11 @@ needs = [
 
 ### 7.3 PHP 版本事实
 
-新增或适配一个 PHP 版本时，在 `recipes/products/php/<系列>.star` 写两组常量：
+新增或适配一个 PHP 版本时，在 `packages/product/php-<系列>/package.toml` 登记内置
+组件，在本目录的产品 Recipe 写 `BUNDLED_DISABLE`：
 
 ```python
-BUNDLED = ["openssl", "curl", "libxml", "dom", ...]
-
+# packages/product/php-8.5/php.star
 BUNDLED_DISABLE = {
     "openssl": "--without-openssl",
     "libxml": "--without-libxml",
@@ -526,15 +531,15 @@ BUNDLED_DISABLE = {
 
 规则：
 
-- `bundled` 从该 PHP 版本的 `configure --help` / 源码 `ext/` 查出来，固定成常量；
-  不管当前有没有组件 recipe。
+- 内置组件清单在 `package.toml` 的 `[components]` 登记，从该 PHP 版本的
+  `configure --help` / 源码 `ext/` 查出来。
 - `bundled_disable` 是每个 bundled 组件的关闭参数，一个组件一个参数，允许写成字符串，
   不允许列表或空格。
 - 只有 PHP 会**自动启用**的内置扩展才必须写关闭参数。PHP 默认就关闭的扩展（如 intl）
   不需要加 `--disable-intl`：加了只会改产品签名，让已有安装树在第一次 `add` 时重编
   PHP。
 - 只列 phprt 需要控制的 bundled 组件；`--enable-filter` 这类基础参数不放进表里。
-- 未适配的 PHP 系列先写最小 `bundled` 和 `bundled_disable`，等适配时再补全。
+- 未适配的 PHP 系列先写最小 `[components]` 和 `bundled_disable`，等适配时再补全。
 
 #### 7.3.1 同一扩展在不同系列来源不同
 
@@ -553,7 +558,7 @@ PHP 升级时会把扩展移出核心或并入核心。7.4 ~ 8.6 范围内的例
 - 各产品系列的 `bundled` 只列该系列真正内置的扩展；外部系列的 `bundled` 里不写。
 - component recipe 用 `ctx["is_bundled"]` 决定 `version` / `url` / `sha256`：
   内置时取 `ctx["product_version"]`，`url` / `sha256` 留空；外部时取 `self`。
-- `LINES` 只覆盖外部来源的系列，`catalog.toml` 里只放这些系列的线。
+- `[compat]` 只覆盖外部来源的系列，`source.toml` 里只放这些系列的线。
 - bundle 顶层的默认线只写在外部来源的系列；内置系列不写，靠 `bundled` 加载。
 - 默认 mode 跟着 source 走：内置 `static`，外部 `shared`；组件可以用 recipe 的
   `default_mode` 覆盖，选择时也可以显式写。
@@ -562,13 +567,12 @@ PHP 升级时会把扩展移出核心或并入核心。7.4 ~ 8.6 范围内的例
 
 ### 7.4 默认启用
 
-默认集合可以写在三层 Bundle：
+默认集合写在 Bundle：
 
-- `recipes/bundles/defaults.toml`：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]`；
-- `recipes/bundles/<产品>/defaults.toml`：该产品所有系列共享的默认；
-- `recipes/bundles/<产品>/<系列>.toml`：系列默认和覆盖。
+- `bundles/platform/default.toml`：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]`；
+- `bundles/product/<产品>/<系列>.toml`：系列默认和覆盖。
 
-`[default_components]` 只出现在产品 / 系列层：
+`[default_components]` 只出现在 Product Bundle：
 
 ```toml
 [component_presets]
@@ -589,7 +593,7 @@ libxml = {}
   使用 `ref` 时不能再写本地 `features`/`deps`；`mode` 可以本地覆盖。
 - 不写 `ref` 时只使用本地配置，不会隐式套同名 preset。
 - key 是组件名；每个组件可写 `mode` / `features` / `deps`，都不允许 `version:`。
-- 只有产品 `bundled` 列表里的组件、并且已有 component recipe，才能进
+- 只有产品包 `[components]` 登记且已有 component recipe 的组件，才能进
   `default_components`。
 - 有依赖的 bundled 组件必须和依赖一起写，要转给依赖的 feature 显式列在 `deps` 里。
 - 不做依赖展开、不做依赖校验；漏写时产品 configure 会报错。
@@ -600,7 +604,7 @@ libxml = {}
 
 ### 7.5 PHP 8.5 当前默认
 
-PHP 7.4–8.6 的 zlib / jpeg 依赖线在全局 `recipes/bundles/defaults.toml`：
+PHP 7.4–8.6 的 zlib / jpeg 依赖线在 `bundles/platform/default.toml`：
 `zlib = "zlib-ng-compat@2.3"`、`jpeg = "libjpeg-turbo@3.1"`。各系列 `[deps]` 不再重复；
 消费者 recipe 的 zlib 允许线仍是逻辑线 `1.3`，jpeg 槽同样只写逻辑线 `3.1`。
 

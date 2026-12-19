@@ -205,8 +205,7 @@ fn temp_root(name: &str) -> PathBuf {
             .as_nanos()
     ));
     let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("recipes")).unwrap();
-    fs::write(root.join("recipes/catalog.toml"), "").unwrap();
+    fs::create_dir_all(&root).unwrap();
     root
 }
 
@@ -220,8 +219,6 @@ fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_phprt"))
         .arg("--root")
         .arg(root)
-        .arg("--recipes")
-        .arg(root.join("recipes"))
         .args(args)
         .output()
         .expect("启动 phprt")
@@ -449,11 +446,6 @@ fn patch_check_refresh_updates_package_source_and_retries() {
         "{text}"
     );
     assert!(text.contains("version = \"1.0.0\""), "{text}");
-    // 旧 recipes/catalog.toml 没有被写。
-    assert_eq!(
-        fs::read_to_string(root.join("recipes/catalog.toml")).unwrap(),
-        ""
-    );
     // 备份文件名包含包目录名。
     let backups: Vec<String> = fs::read_dir(root.join(".phprt/backup"))
         .unwrap()

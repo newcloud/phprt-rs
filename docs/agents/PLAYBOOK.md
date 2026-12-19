@@ -16,7 +16,8 @@ phprt plan <产品>@<系列>
 ```
 
 `plan` 会显示当前选中的版本线、具体补丁、依赖和构建参数。先看清现状，再决定改哪一层。
-同时按 [README.md](README.md) 第 1 节确认本次生效的 `recipes/`，不要改错副本。
+同时按 [README.md](README.md) 第 1 节确认本次生效的资源根（`packages/` 与 `bundles/`），
+不要改错副本。
 
 ### 第 2 步：判断属于哪类改动
 
@@ -25,9 +26,9 @@ phprt plan <产品>@<系列>
 | 要装一个还没选的组件 | 加组件 | `components/` + bundle preset |
 | 已选组件要开 / 关编译开关 | 改 feature | bundle preset 或组件 recipe |
 | 要换依赖库版本 | 换默认线 | bundle `[deps]` |
-| 要新增可选版本 | 加线 | `catalog.toml` + `LINES` |
-| 只是上游出了新补丁 | 升补丁 | `catalog.toml` |
-| 下载地址变了 | 换源码 | `catalog.toml` |
+| 要新增可选版本 | 加线 | 包的 `source.toml` + 消费方 `package.toml` |
+| 只是上游出了新补丁 | 升补丁 | `source.toml` |
+| 下载地址变了 | 换源码 | `source.toml` |
 | 首次安装就要带上某组件 | 改默认集 | `[component_presets]` + `[default_components]` |
 | 构建后要写文件、建目录 | 安装后动作 | 产品 `_profile.star` 的 `post_install` |
 
@@ -101,7 +102,7 @@ bundled 组件没有独立版本线；不要在 bundle 顶层写它的版本。
 
 对应 [EXAMPLES.md](EXAMPLES.md) 例 3。
 
-1. 确认新线在 `catalog.toml` 存在。
+1. 确认新线在 `source.toml` 存在。
 2. 确认消费方 recipe 的 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 允许这条线。
 3. 改 bundle 的 `[deps]` 一行。
 4. `phprt plan php@8.5`，看选中的线和补丁。
@@ -113,7 +114,7 @@ bundled 组件没有独立版本线；不要在 bundle 顶层写它的版本。
 
 对应 [EXAMPLES.md](EXAMPLES.md) 例 4。
 
-1. 在 `catalog.toml` 加这条线的补丁数组，填真实 `version` / `url` / `sha256`。
+1. 在对应包的 `source.toml` 加这条线的补丁数组，填真实 `version` / `url` / `sha256` 和 `[upstream]`。
 2. 在组件 recipe 的 `LINES` 加线，写清支持的产品系列和需要的依赖线。
 3. 如果是 bundled 组件，改 `PRODUCT_LINES` 或 `PRODUCT_DEP_LINES`。
 4. 不设默认时不要动 bundle；要设默认才改 bundle。
@@ -141,7 +142,7 @@ bundled 组件没有独立版本线；不要在 bundle 顶层写它的版本。
 1. 先判断是单次网络问题还是源码地址变了。
 2. 单次：`phprt install ... --downloads --proxy <URL>`。
 3. 项目级镜像：改 `phprt.local.toml` 的 `enable_github_proxy_download` / `proxy_urls`。
-4. 源码地址：只改 `catalog.toml` 的 `url`，按跳转规则写最终地址；`sha256` 不变就不要动。
+4. 源码地址：只改对应包 `source.toml` 的 `url`，按跳转规则写最终地址；`sha256` 不变就不要动。
 5. `phprt install ... --downloads` 验证缓存和校验。
 6. `phprt plan` 确认选线没有变化。
 

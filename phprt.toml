@@ -3,10 +3,6 @@
 # 这里保持可移植的默认值。
 
 # ---------- 两种模式共用 ----------
-# recipe 目录。留空用 ./recipes；相对路径按项目根解析。
-# 命令行 --recipes 优先于这里。
-recipes = ""
-
 # 下载缓存目录，命令行 --download-dir 优先。
 # 留空时：本地用 local_internal_dir/downloads，全局用 ~/phprtdownloads。
 # 可绝对或相对（本地相对项目根，全局相对 $HOME）。

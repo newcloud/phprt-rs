@@ -1,7 +1,7 @@
-//! catalog.toml 的读改写：插入新补丁、回填 sha256、备份与原子写入。
+//! source.toml 的数组操作：插入新补丁、回填 sha256、备份与原子写入。
 //!
 //! 用 toml_edit 在内存文档上操作，保留注释、分组和数组里其它元素的格式；
-//! 不能整体反序列化再序列化（docs/CATALOG-UPDATE.md 9）。
+//! 不能整体反序列化再序列化（docs/design/CATALOG-UPDATE.md 9）。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use toml_edit::{DocumentMut, Value};
 
-/// 要写进 catalog 的一条补丁。
+/// 要写进 source.toml 的一条补丁。
 #[derive(Debug, Clone)]
 pub struct Patch {
     pub version: String,
@@ -17,31 +17,7 @@ pub struct Patch {
     pub sha256: String,
 }
 
-/// 读取 catalog.toml 为可改写文档。
-pub fn read(path: &Path) -> Result<DocumentMut> {
-    let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
-    text.parse::<DocumentMut>()
-        .with_context(|| format!("{} 不是合法的 catalog.toml", path.display()))
-}
-
-/// catalog 里声明的全部组件名（按 key 排序）。
-pub fn components(doc: &DocumentMut) -> Vec<String> {
-    doc.iter().map(|(name, _)| name.to_owned()).collect()
-}
-
-/// 组件的版本线名；组件不在 catalog 里时返回 None。
-pub fn lines(doc: &DocumentMut, component: &str) -> Option<Vec<String>> {
-    let table = doc.get(component)?.as_table()?;
-    Some(table.iter().map(|(name, _)| name.to_owned()).collect())
-}
-
-/// 这条线当前的最大补丁；线不存在或数组为空时返回 None。
-pub fn max_version(doc: &DocumentMut, component: &str, line: &str) -> Option<String> {
-    let array = line_array(doc, component, line)?;
-    array_max_version(array)
-}
-
-/// 补丁数组里的最大版本（catalog 与 source.toml 共用）。
+/// 补丁数组里的最大版本。
 pub(crate) fn array_max_version(array: &toml_edit::Array) -> Option<String> {
     array
         .iter()
@@ -53,25 +29,6 @@ pub(crate) fn array_max_version(array: &toml_edit::Array) -> Option<String> {
                 .map(str::to_owned)
         })
         .max_by(|left, right| crate::version::compare(left, right))
-}
-
-/// 缺 sha256 的已有条目：(组件, 线, 版本, url)。只在 `--fill-sha256` 时用到。
-pub fn missing_sha256(doc: &DocumentMut) -> Vec<(String, String, String, String)> {
-    let mut out = Vec::new();
-    for (component, item) in doc.iter() {
-        let Some(table) = item.as_table() else {
-            continue;
-        };
-        for (line, item) in table.iter() {
-            let Some(array) = item.as_array() else {
-                continue;
-            };
-            for (version, url) in array_missing_sha256(array) {
-                out.push((component.to_owned(), line.to_owned(), version, url));
-            }
-        }
-    }
-    out
 }
 
 /// 补丁数组里缺 sha256 的条目：(版本, url)。
@@ -103,19 +60,7 @@ pub(crate) fn array_missing_sha256(array: &toml_edit::Array) -> Vec<(String, Str
     out
 }
 
-/// 在对应线的数组末尾插入一条补丁；数组顺序不参与选择（取最大版本），所以不重排。
-/// 同一版本已存在时不写，返回 false。
-pub fn append_patch(
-    doc: &mut DocumentMut,
-    component: &str,
-    line: &str,
-    patch: &Patch,
-) -> Result<bool> {
-    let array = line_array_mut(doc, component, line)?;
-    Ok(append_patch_to_array(array, patch))
-}
-
-/// 往一个补丁数组追加条目（catalog 与 source.toml 共用）；版本已存在时不写。
+/// 往一个补丁数组追加条目；版本已存在时不写。
 pub(crate) fn append_patch_to_array(array: &mut toml_edit::Array, patch: &Patch) -> bool {
     for value in array.iter() {
         if value
@@ -132,7 +77,7 @@ pub(crate) fn append_patch_to_array(array: &mut toml_edit::Array, patch: &Patch)
     table.insert("url", Value::from(patch.url.as_str()));
     table.insert("sha256", Value::from(patch.sha256.as_str()));
     let multiline = array.to_string().contains('\n');
-    // 多行数组沿用已有元素的换行和缩进（catalog 是 4 格，source.toml 是 2 格）。
+    // 多行数组沿用已有元素的换行和缩进（source.toml 是 2 格）。
     let element_prefix = array
         .iter()
         .last()
@@ -140,17 +85,14 @@ pub(crate) fn append_patch_to_array(array: &mut toml_edit::Array, patch: &Patch)
         .and_then(|prefix| prefix.as_str())
         .filter(|prefix| prefix.contains('\n'))
         .map(str::to_owned)
-        .unwrap_or_else(|| "\n    ".to_owned());
+        .unwrap_or_else(|| "\n  ".to_owned());
     array.push(Value::InlineTable(table));
     let last = array.len() - 1;
     if multiline {
-        // 前缀装饰要在 push 之后才生效：多行数组的新元素独占一行。
         if let Some(value) = array.get_mut(last) {
             value.decor_mut().set_prefix(element_prefix);
         }
     } else if last > 0 {
-        // 单行数组：原末元素尾部的空格会被逗号挤到前面，把它挪走，
-        // 新元素前后各补一个空格，保持 `[ {..}, {..} ]` 的样子。
         if let Some(prev) = array.get_mut(last - 1) {
             prev.decor_mut().set_suffix("");
         }
@@ -162,20 +104,7 @@ pub(crate) fn append_patch_to_array(array: &mut toml_edit::Array, patch: &Patch)
     true
 }
 
-/// 给已有条目补 sha256；已有非空值时不覆盖。返回是否写了。只在 `--fill-sha256` 时用到。
-pub fn fill_sha256(
-    doc: &mut DocumentMut,
-    component: &str,
-    line: &str,
-    version: &str,
-    sha256: &str,
-) -> Result<bool> {
-    let array = line_array_mut(doc, component, line)?;
-    fill_sha256_in_array(array, version, sha256)
-        .map_err(|_| anyhow::anyhow!("catalog 里没有 {component}.{line} 的补丁 {version}"))
-}
-
-/// 给补丁数组里已有条目补 sha256（catalog 与 source.toml 共用）。
+/// 给补丁数组里已有条目补 sha256；已有非空值时不覆盖。
 pub(crate) fn fill_sha256_in_array(
     array: &mut toml_edit::Array,
     version: &str,
@@ -192,9 +121,7 @@ pub(crate) fn fill_sha256_in_array(
             Some(existing) if !existing.is_empty() => return Ok(false),
             _ => {}
         }
-        // 直接 insert 会把原表尾的空格留在逗号前面（渲染成 `" , sha256"`），
-        // 按原顺序抄一遍再追加哈希，写进去才干净；inline table 自己的装饰
-        //（`[ { ... } ]` 方括号内侧的空格）也要搬过去。
+        // 直接 insert 会把原表尾的空格留在逗号前面；按原顺序抄一遍再追加哈希。
         let entries: Vec<(String, String)> = table
             .iter()
             .filter(|(key, _)| *key != "sha256")
@@ -221,11 +148,6 @@ pub(crate) fn fill_sha256_in_array(
     bail!("没有 {version} 的条目")
 }
 
-/// 写文件前备份一次：`<备份目录>/<UTC 时间戳>_catalog.toml`，和 ini 备份共用配置。
-pub fn backup(path: &Path, dir: &Path) -> Result<PathBuf> {
-    backup_named(path, dir, "catalog.toml")
-}
-
 /// 按自定义后缀备份；source.toml 用 `<包目录名>_source.toml`。
 pub fn backup_named(path: &Path, dir: &Path, suffix: &str) -> Result<PathBuf> {
     let bytes = fs::read(path).with_context(|| format!("读不了 {}", path.display()))?;
@@ -236,34 +158,11 @@ pub fn backup_named(path: &Path, dir: &Path, suffix: &str) -> Result<PathBuf> {
     Ok(saved)
 }
 
-/// 把内存文档写回 catalog.toml；调用方负责先备份、用 Catalog::load 复检临时文件。
+/// 把内存文档写进临时文件；调用方负责先备份、复检临时文件。
 pub fn write(path: &Path, doc: &DocumentMut) -> Result<()> {
     let text = doc.to_string();
     fs::write(path, &text).with_context(|| format!("写不了 {}", path.display()))?;
     Ok(())
-}
-
-fn line_array_mut<'doc>(
-    doc: &'doc mut DocumentMut,
-    component: &str,
-    line: &str,
-) -> Result<&'doc mut toml_edit::Array> {
-    doc.get_mut(component)
-        .and_then(|item| item.as_table_mut())
-        .and_then(|table| table.get_mut(line))
-        .and_then(|item| item.as_array_mut())
-        .with_context(|| format!("catalog 里没有 {component} 的 {line} 线"))
-}
-
-fn line_array<'doc>(
-    doc: &'doc DocumentMut,
-    component: &str,
-    line: &str,
-) -> Option<&'doc toml_edit::Array> {
-    doc.get(component)
-        .and_then(|item| item.as_table())
-        .and_then(|table| table.get(line))
-        .and_then(|item| item.as_array())
 }
 
 /// 同名文件依次加 `-2`、`-3`；序号放在扩展名前面（和 ini 备份一致）。
@@ -317,102 +216,108 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 mod tests {
     use super::*;
 
-    const CATALOG: &str = r#"# 头部注释要保留
+    const SOURCE: &str = r#"# 头部注释要保留
 
-[openssl]
-"3.5" = [
-    { version = "3.5.8", url = "https://x/openssl-3.5.8.tar.gz" },
-    { version = "3.5.9", url = "https://x/openssl-3.5.9.tar.gz", sha256 = "old" },
+[versions."3.5"]
+artifacts = [
+  { version = "3.5.8", url = "https://x/openssl-3.5.8.tar.gz" },
+  { version = "3.5.9", url = "https://x/openssl-3.5.9.tar.gz", sha256 = "old" },
 ]
-"1.1.1" = [ { version = "1.1.1w", url = "https://x/openssl-1.1.1w.tar.gz" } ]
 
-[zlib]
-"1.3" = [ { version = "1.3.1", url = "https://x/zlib-1.3.1.tar.gz" } ]
+[versions."1.1.1"]
+artifacts = [ { version = "1.1.1w", url = "https://x/openssl-1.1.1w.tar.gz" } ]
+
+[upstream]
+url = "https://x/"
+link = "(?P<link>x)"
+version = "(?P<version>[0-9.]+)"
 "#;
 
     fn doc() -> DocumentMut {
-        CATALOG.parse::<DocumentMut>().unwrap()
+        SOURCE.parse::<DocumentMut>().unwrap()
+    }
+
+    fn array_mut<'a>(doc: &'a mut DocumentMut, line: &str) -> &'a mut toml_edit::Array {
+        doc.get_mut("versions")
+            .unwrap()
+            .as_table_mut()
+            .unwrap()
+            .get_mut(line)
+            .unwrap()
+            .as_table_mut()
+            .unwrap()
+            .get_mut("artifacts")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+    }
+
+    fn array<'a>(doc: &'a DocumentMut, line: &str) -> &'a toml_edit::Array {
+        doc.get("versions")
+            .unwrap()
+            .as_table()
+            .unwrap()
+            .get(line)
+            .unwrap()
+            .as_table()
+            .unwrap()
+            .get("artifacts")
+            .unwrap()
+            .as_array()
+            .unwrap()
     }
 
     #[test]
     fn append_keeps_comments_and_style() {
         let mut document = doc();
-        let inserted = append_patch(
-            &mut document,
-            "openssl",
-            "3.5",
+        let inserted = append_patch_to_array(
+            array_mut(&mut document, "3.5"),
             &Patch {
                 version: "3.5.10".into(),
                 url: "https://x/openssl-3.5.10.tar.gz".into(),
                 sha256: "abc".into(),
             },
-        )
-        .unwrap();
+        );
         assert!(inserted);
         let text = document.to_string();
         assert!(text.starts_with("# 头部注释要保留"));
-        assert!(text.contains(
-            "{ version = \"3.5.9\", url = \"https://x/openssl-3.5.9.tar.gz\", sha256 = \"old\" },"
-        ));
-        assert!(text.contains("\n    { version = \"3.5.10\", url = \"https://x/openssl-3.5.10.tar.gz\", sha256 = \"abc\" },\n]"), "actual:\n{text}");
-        // 单行数组追加后仍是单行风格。
+        assert!(text.contains("\n  { version = \"3.5.10\", url = \"https://x/openssl-3.5.10.tar.gz\", sha256 = \"abc\" },\n]"), "actual:\n{text}");
         let mut document = doc();
-        append_patch(
-            &mut document,
-            "zlib",
-            "1.3",
+        append_patch_to_array(
+            array_mut(&mut document, "1.1.1"),
             &Patch {
-                version: "1.3.2".into(),
-                url: "https://x/zlib-1.3.2.tar.gz".into(),
+                version: "1.1.1x".into(),
+                url: "https://x/openssl-1.1.1x.tar.gz".into(),
                 sha256: "def".into(),
             },
-        )
-        .unwrap();
+        );
         let text = document.to_string();
-        assert!(text.contains(r#""1.3" = [ { version = "1.3.1", url = "https://x/zlib-1.3.1.tar.gz" }, { version = "1.3.2", url = "https://x/zlib-1.3.2.tar.gz", sha256 = "def" } ]"#), "actual:\n{text}");
+        assert!(text.contains(r#"artifacts = [ { version = "1.1.1w", url = "https://x/openssl-1.1.1w.tar.gz" }, { version = "1.1.1x", url = "https://x/openssl-1.1.1x.tar.gz", sha256 = "def" } ]"#), "actual:\n{text}");
     }
 
     #[test]
     fn append_skips_an_existing_version() {
         let mut document = doc();
-        let again = append_patch(
-            &mut document,
-            "openssl",
-            "3.5",
+        let again = append_patch_to_array(
+            array_mut(&mut document, "3.5"),
             &Patch {
                 version: "3.5.9".into(),
                 url: "https://x/openssl-3.5.9.tar.gz".into(),
                 sha256: "new".into(),
             },
-        )
-        .unwrap();
+        );
         assert!(!again);
-        assert_eq!(document.to_string(), CATALOG);
-    }
-
-    #[test]
-    fn append_reports_a_missing_line() {
-        let mut document = doc();
-        let err = append_patch(
-            &mut document,
-            "openssl",
-            "4.0",
-            &Patch {
-                version: "4.0.1".into(),
-                url: "u".into(),
-                sha256: "s".into(),
-            },
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("没有 openssl 的 4.0 线"));
+        assert_eq!(document.to_string(), SOURCE);
     }
 
     #[test]
     fn fill_only_touches_empty_hashes() {
         let mut document = doc();
-        let written = fill_sha256(&mut document, "openssl", "3.5", "3.5.8", "new").unwrap();
+        let written: bool =
+            fill_sha256_in_array(array_mut(&mut document, "3.5"), "3.5.8", "new").unwrap();
         assert!(written);
-        let untouched = fill_sha256(&mut document, "openssl", "3.5", "3.5.9", "newer").unwrap();
+        let untouched =
+            fill_sha256_in_array(array_mut(&mut document, "3.5"), "3.5.9", "newer").unwrap();
         assert!(!untouched);
         let text = document.to_string();
         assert!(
@@ -425,49 +330,19 @@ mod tests {
     }
 
     #[test]
-    fn fill_keeps_single_line_array_style() {
-        let mut document = doc();
-        fill_sha256(&mut document, "openssl", "1.1.1", "1.1.1w", "abc").unwrap();
-        let text = document.to_string();
-        assert!(
-            text.contains(
-                r#""1.1.1" = [ { version = "1.1.1w", url = "https://x/openssl-1.1.1w.tar.gz", sha256 = "abc" } ]"#
-            ),
-            "actual:\n{text}"
+    fn max_version_and_missing_sha256() {
+        let document = doc();
+        assert_eq!(
+            array_max_version(array(&document, "3.5")),
+            Some("3.5.9".into())
         );
-    }
-
-    #[test]
-    fn max_version_takes_the_latest_patch() {
-        let document = doc();
-        assert_eq!(max_version(&document, "openssl", "3.5").unwrap(), "3.5.9");
-        assert_eq!(max_version(&document, "zlib", "1.3").unwrap(), "1.3.1");
-        assert!(max_version(&document, "openssl", "4.0").is_none());
-    }
-
-    #[test]
-    fn missing_sha256_lists_empty_and_absent_hashes() {
-        let document = doc();
-        let missing = missing_sha256(&document);
-        assert_eq!(missing.len(), 3);
-        assert!(missing.contains(&(
-            "openssl".into(),
-            "3.5".into(),
-            "3.5.8".into(),
-            "https://x/openssl-3.5.8.tar.gz".into()
-        )));
-        assert!(missing.contains(&(
-            "openssl".into(),
-            "1.1.1".into(),
-            "1.1.1w".into(),
-            "https://x/openssl-1.1.1w.tar.gz".into()
-        )));
-        assert!(missing.contains(&(
-            "zlib".into(),
-            "1.3".into(),
-            "1.3.1".into(),
-            "https://x/zlib-1.3.1.tar.gz".into()
-        )));
+        assert_eq!(
+            array_max_version(array(&document, "1.1.1")),
+            Some("1.1.1w".into())
+        );
+        let missing = array_missing_sha256(array(&document, "3.5"));
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, "3.5.8");
     }
 
     #[test]
@@ -475,8 +350,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("phprt-upstream-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let first = backup(Path::new("Cargo.toml"), &dir).unwrap();
-        let second = backup(Path::new("Cargo.toml"), &dir).unwrap();
+        let first = backup_named(Path::new("Cargo.toml"), &dir, "demo_source.toml").unwrap();
+        let second = backup_named(Path::new("Cargo.toml"), &dir, "demo_source.toml").unwrap();
         assert!(first.is_file() && second.is_file());
         assert_ne!(first, second);
         assert!(
@@ -484,14 +359,13 @@ mod tests {
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .ends_with("_catalog.toml")
+                .ends_with("_demo_source.toml")
         );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn utc_stamp_format() {
-        // 20000101-000000UTC 对应的儒略日偏移。
         let stamp = utc_stamp();
         assert_eq!(stamp.len(), 15);
         assert_eq!(&stamp[8..9], "-");

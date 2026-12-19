@@ -23,8 +23,7 @@ fn isolated_root(tag: &str) -> PathBuf {
             .as_nanos()
     ));
     let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("recipes")).unwrap();
-    fs::write(root.join("recipes/catalog.toml"), "").unwrap();
+    fs::create_dir_all(&root).unwrap();
     symlink(repo().join("packages"), root.join("packages")).unwrap();
     symlink(repo().join("bundles"), root.join("bundles")).unwrap();
     root
@@ -34,8 +33,6 @@ fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_phprt"))
         .arg("--root")
         .arg(root)
-        .arg("--recipes")
-        .arg(root.join("recipes"))
         .args(args)
         .output()
         .expect("启动 phprt")
@@ -56,9 +53,9 @@ fn ok(root: &Path, args: &[&str]) -> String {
 #[test]
 fn php_84_83_82_commands_work_without_legacy_recipes() {
     for (series, patch, swoole_patch, swoole_line, argon2) in [
-        ("8.4", "8.4.28", "6.2.7", "6.2", true),
-        ("8.3", "8.3.37", "6.0.2", "6.0", false),
-        ("8.2", "8.2.36", "6.0.2", "6.0", false),
+        ("8.4", "8.4.29", "6.2.7", "6.2", true),
+        ("8.3", "8.3.38", "6.0.2", "6.0", false),
+        ("8.2", "8.2.37", "6.0.2", "6.0", false),
     ] {
         let root = isolated_root(series);
         let target = format!("php@{series}");

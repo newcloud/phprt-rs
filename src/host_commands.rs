@@ -1,7 +1,7 @@
 //! 宿主缺命令：包名映射、包管理器识别、安装命令。
 //!
 //! 只提示，不执行：不跑 `sudo`、不装包、不改 `PATH`。包名映射是数据，
-//! 放在 `recipes/images.toml` 的 `[package_maps.*]`，发行版改包名不用重编 phprt。
+//! 放在 `packages/images.toml` 的 `[package_maps.*]`，发行版改包名不用重编 phprt。
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -45,7 +45,7 @@ impl Pm {
     }
 }
 
-/// `recipes/images.toml` 里的包名映射。
+/// `packages/images.toml` 里的包名映射。
 #[derive(Debug, Clone, Default)]
 struct Maps {
     apt: BTreeMap<String, String>,
@@ -74,7 +74,7 @@ pub struct Env {
 }
 
 impl Env {
-    /// 读 `recipes/images.toml` 的 `[package_maps.*]`，并结合当前进程已有的
+    /// 读 `packages/images.toml` 的 `[package_maps.*]`，并结合当前进程已有的
     /// `OsEnvironment` 识别包管理器。
     ///
     /// 文件不存在时映射为空，行为等同“全部未映射”，不报错。
