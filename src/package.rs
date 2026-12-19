@@ -123,6 +123,9 @@ pub struct Package {
     pub kind: Kind,
     pub name: String,
     pub id: String,
+    /// 源码段（catalog）身份；默认等于 name，provider 包可用 `catalog` 指向
+    /// 与包名不同的源码段（如 zlib-ng-compat -> zlib-ng）。
+    pub catalog: String,
     pub manifest: PathBuf,
     /// `recipe` 指向的 Star 文件（已通过路径和存在性校验）。
     pub recipe: PathBuf,
@@ -218,17 +221,17 @@ impl SourceIndex {
             // （如 php-8.5 与 php-8.6），按“逻辑名 + 版本线”合并。
             for line in source.versions.keys() {
                 if let Some(previous) =
-                    line_files.insert((package.name.clone(), line.clone()), path.clone())
+                    line_files.insert((package.catalog.clone(), line.clone()), path.clone())
                 {
                     bail!(
                         "{}: Package {:?} 的版本线 {line} 与 {} 重复；同一逻辑名同一条线只能由一个包提供",
                         path.display(),
-                        package.name,
+                        package.catalog,
                         previous.display()
                     );
                 }
             }
-            match sources.entry(package.name.clone()) {
+            match sources.entry(package.catalog.clone()) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(source);
                 }
@@ -239,7 +242,7 @@ impl SourceIndex {
                         (Some(previous), Some(next)) if previous != &next => bail!(
                             "{}: Package {:?} 的 upstream 与其它同逻辑名 Package 不一致；当前无法合并",
                             path.display(),
-                            package.name
+                            package.catalog
                         ),
                         (None, Some(next)) => existing.upstream = Some(next),
                         _ => {}
@@ -403,7 +406,7 @@ fn check_builtin_conflict(component: &Package, packages: &[Package]) -> Result<(
 // package.toml
 // ---------------------------------------------------------------------------
 
-const COMMON_KEYS: &[&str] = &["schema", "kind", "name", "id", "recipe"];
+const COMMON_KEYS: &[&str] = &["schema", "kind", "name", "id", "catalog", "recipe"];
 
 fn parse_package(path: &Path) -> Result<Package> {
     let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
@@ -430,6 +433,18 @@ fn parse_package(path: &Path) -> Result<Package> {
     if name.trim().is_empty() {
         bail!("{at}: name 不能为空");
     }
+    let catalog = match table.get("catalog") {
+        Some(value) => {
+            let text = value
+                .as_str()
+                .ok_or_else(|| anyhow!("{at}: catalog 必须是字符串"))?;
+            if text.trim().is_empty() {
+                bail!("{at}: catalog 不能为空");
+            }
+            text.to_owned()
+        }
+        None => name.clone(),
+    };
     let id = required_string(&table, "id", path)?;
     if id.trim().is_empty() {
         bail!("{at}: id 不能为空");
@@ -638,6 +653,7 @@ fn parse_package(path: &Path) -> Result<Package> {
     Ok(Package {
         kind,
         name,
+        catalog,
         id,
         manifest: path.to_path_buf(),
         recipe,
@@ -902,6 +918,27 @@ mod tests {
     }
 
     #[test]
+    fn package_catalog_defaults_to_name_and_can_alias_source_segment() {
+        let dir = temp_package(
+            "catalog-default",
+            "schema = 1\nkind = \"dep\"\nname = \"zlib\"\nid = \"zlib\"\nrecipe = \"recipe.star\"\n",
+        );
+        let package = parse_package(&dir.join("package.toml")).unwrap();
+        assert_eq!(package.name, "zlib");
+        assert_eq!(package.catalog, "zlib");
+        let _ = fs::remove_dir_all(dir);
+
+        let dir = temp_package(
+            "catalog-alias",
+            "schema = 1\nkind = \"dep\"\nname = \"zlib-ng-compat\"\nid = \"zlib-ng-compat\"\ncatalog = \"zlib-ng\"\nrecipe = \"recipe.star\"\n",
+        );
+        let package = parse_package(&dir.join("package.toml")).unwrap();
+        assert_eq!(package.name, "zlib-ng-compat");
+        assert_eq!(package.catalog, "zlib-ng");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn repository_index_loads_nginx_closure() {
         let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
         let (index, sources) = resources.load().unwrap();
@@ -927,10 +964,8 @@ mod tests {
 
         let catalog = sources.to_catalog();
         assert_eq!(catalog.get("nginx", "1.29").unwrap().version, "1.29.8");
-        assert_eq!(
-            catalog.get("zlib-ng-compat", "2.3").unwrap().version,
-            "2.3.3"
-        );
+        assert_eq!(provider.catalog, "zlib-ng");
+        assert_eq!(catalog.get("zlib-ng", "2.3").unwrap().version, "2.3.3");
         assert!(sources.sources["nginx"].upstream.is_some());
         assert!(!sources.sources.contains_key("perl"));
     }
@@ -1086,7 +1121,7 @@ recipe = "recipe.star"
         assert_eq!(catalog.get("php", "8.6").unwrap().version, "8.6.0");
         assert_eq!(catalog.get("ssh2", "1.6").unwrap().version, "1.6.1");
         let php_source = &sources.sources["php"];
-        assert_eq!(php_source.versions.len(), 5);
+        assert_eq!(php_source.versions.len(), 7);
         assert!(php_source.upstream.is_some());
     }
 
@@ -1281,6 +1316,75 @@ recipe = "recipe.star"
             if series == "8.2" {
                 assert!(php.components.contains_key("random"), "{series}");
             }
+        }
+        assert!(sources.sources["php"].upstream.is_some());
+    }
+
+    #[test]
+    fn php_81_80_product_packages_match_index_contract() {
+        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let (index, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        for (series, components, version, openssl, libcurl, libxml2, icu, dl_test, random) in [
+            (
+                "8.1",
+                71usize,
+                "8.1.34",
+                vec!["1.1.1", "3.0", "3.5"],
+                vec!["8.23"],
+                vec!["2.15"],
+                vec!["77.1"],
+                true,
+                false,
+            ),
+            (
+                "8.0",
+                70usize,
+                "8.0.30",
+                vec!["1.1.1"],
+                vec!["7.88"],
+                vec!["2.11"],
+                vec!["73.2"],
+                false,
+                false,
+            ),
+        ] {
+            let php = index.product_by_id(&format!("php-{series}")).unwrap();
+            assert_eq!(php.name, "php", "{series}");
+            assert_eq!(php.series, [series], "{series}");
+            assert_eq!(php.components.len(), components, "{series}");
+            assert_eq!(
+                php.components
+                    .values()
+                    .filter(|entry| entry.recipe.is_some())
+                    .count(),
+                22,
+                "{series}"
+            );
+            assert!(php.components["openssl"].recipe.is_some(), "{series}");
+            assert!(php.components["bcmath"].recipe.is_none(), "{series}");
+            assert_eq!(
+                php.components["openssl"].deps[series]["openssl"], openssl,
+                "{series}"
+            );
+            assert_eq!(
+                php.components["curl"].deps[series]["libcurl"], libcurl,
+                "{series}"
+            );
+            assert_eq!(
+                php.components["libxml"].deps[series]["libxml2"], libxml2,
+                "{series}"
+            );
+            assert_eq!(php.components["intl"].deps[series]["icu"], icu, "{series}");
+            assert_eq!(php.deps[series]["libxcrypt"], ["4.5"], "{series}");
+            assert_eq!(php.components.contains_key("dl_test"), dl_test, "{series}");
+            assert_eq!(php.components.contains_key("random"), random, "{series}");
+            assert_eq!(
+                catalog.get("php", series).unwrap().version,
+                version,
+                "{series}"
+            );
+            assert_eq!(sources.sources["php"].versions[series].len(), 1, "{series}");
         }
         assert!(sources.sources["php"].upstream.is_some());
     }

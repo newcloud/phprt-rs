@@ -21,7 +21,7 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 - `source.toml` 保存版本线、下载地址、SHA256 和上游段。
 - Star Recipe 按声明阶段 `ctx` 只求值一次，返回不可变 `BuildDefinition`；身份和源码记录由 Rust 从索引填充。
 - 平台工具链和包名映射分别来自 `packages/toolchain.toml` 与 `packages/images.toml`。
-- 旧 `recipes/` 中仍保留 Nginx 时代文件作为历史遗留，但 Nginx 命令不会读取它们；PHP 7.4～8.1、GreatSQL、FrankenPHP 继续走旧路径。
+- 旧 `recipes/` 中仍保留 Nginx 时代文件作为历史遗留，但 Nginx 命令不会读取它们；PHP 7.4、GreatSQL、FrankenPHP 继续走旧路径。
 - 第二阶段迁移过渡期按“当前系列是否存在默认 Product Bundle”决定新/旧路径：已接通完整 Package 闭包的系列走新路径，尚未迁移的系列仍走旧 `recipes/`。
 
 ## 2. 运行数据流
@@ -61,7 +61,7 @@ Resources::discover(recipes)
 
 仍由旧 `recipes/` 体系提供、尚未迁移的内容：
 
-- 产品：PHP 7.4～8.1、GreatSQL、FrankenPHP；其 recipe `ctx`、`RecipeMeta`、旧 `load_targets` / `load_meta`、旧三层 Bundle、旧 `catalog.toml`、旧 `patch_check` 都保持不变。
+- 产品：PHP 7.4、GreatSQL、FrankenPHP；其 recipe `ctx`、`RecipeMeta`、旧 `load_targets` / `load_meta`、旧三层 Bundle、旧 `catalog.toml`、旧 `patch_check` 都保持不变。
 - `recipes/dep/*` 中被旧 PHP / GreatSQL 复用的依赖库（如 openssl、zlib、libxcrypt 等）继续保留，不能因为 Nginx 已迁移就删除。
 - 两个加载体系共享 `ResolvedTarget`（旧类型别名 `Target`）、`Registry`、`plan`、`render`、`flow`、`build`、`state`、`lock`、`marker` 和 domain 层；新旧差异集中在加载、解析和声明求值入口。
 
@@ -164,3 +164,17 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - PHP 8.5 全扩展测试：`install php@8.5 --offline` 后静态加入 `gd` 与 `intl`，再逐个 `add php@8.5 <扩展> --offline --force` 编译并加载 13 个外部 PECL 组件（`ssh2`、`yaml`、`apcu`、`igbinary`、`msgpack`、`protobuf`、`redis`、`xdebug`、`amqp`、`rdkafka`、`memcached`、`imagick`、`swoole`）；修复后上述组件全部编译成功并由 `php -m` 确认加载。
   - 8.4 / 8.3 / 8.2 的默认计划和选中全部 15 个可选组件（`gd`、`intl` + 13 个 PECL）的计划与旧路径实质一致（新路径额外显示 `source` / `sha256`）；`tests/php_84_package.rs` 在无旧 `recipes/` 的隔离资源根下覆盖三条系列的 `plan/list/graph/add/remove`、opcache shared 与移除、可选内置组件、gd feature 约束、13 个外部 PECL 闭包、无 Recipe 内置组件拒绝及 SAPI 差异；`src/package.rs` 新增三条系列 Product Package 索引契约测试。
   - 真实离线安装：`php@8.4`（8.4.28）、`php@8.3`（8.3.37）、`php@8.2`（8.2.36）均成功，`myphp-8.x -v` 正常；默认 `openssl` / `curl` / `libxml` / `mbstring` / `mysqli` / `pdo_mysql` / `pdo_sqlite` / `sqlite3` / `sodium` / `zip` / `zlib` / `FFI` 与 shared opcache（`10-opcache.ini` + `Zend OPcache`）加载正常；三条系列 `add/remove yaml` 均编译 `libyaml 0.2.5`、加载 `yaml.so` 并链接树内 `libyaml-0.so.2`，移除后清理正常。
+
+## 12. PHP 8.1 / 8.0 产品包与路由切换（批次 12）
+
+- `packages/product/php-8.1/`、`php-8.0/`：两条系列的 Product Package（`id = "php-8.1"` / `"php-8.0"`），复用 22 个 `ext/*.star` 内置组件 Recipe。
+  - 8.1 登记 71 个内置组件（8.2 去掉 `random`），8.0 登记 70 个（再去掉 `dl_test`）。
+  - 两条系列都迁入旧 Recipe 的 `xcrypt` Feature（`needs = ["libxcrypt"]`），`package.toml` 增加顶层 `[deps."<系列>"] libxcrypt = ["4.5"]` 约束。
+  - 组件依赖线按系列填写：8.1 与 8.2 相同（OpenSSL `1.1.1/3.0/3.5`、libcurl `8.23`、libxml2 `2.15`、ICU `77.1`）；8.0 使用旧依赖线（OpenSSL `1.1.1`、libcurl `7.88`、libxml2 `2.11`、ICU `73.2`），并在 GCC >= 14 档位保留 `-std=gnu17 -Wno-error=incompatible-pointer-types`。
+  - `source.toml` 携带 8.1.34 / 8.0.30 单补丁版本线和 php.net upstream。
+- `bundles/product/php/php-8.1.toml`、`php-8.0.toml`：关联对应 package，默认启用 `features = ["xcrypt"]` 与 `[dep_variants] libxcrypt = "static"`；不包含 `protobuf`（5.36 只支持 8.2+）。8.1 默认 `swoole = "6.0"`、依赖默认线同 8.2；8.0 默认 `swoole = "5.1"`，依赖默认线为 OpenSSL 1.1.1 / libcurl 7.88 / libxml2 2.11 / ICU 73.2。
+- Package schema 补充 `catalog` 可选字段：包名与源码段不同时用它声明源码段身份，默认等于 `name`。`packages/dep/zlib-ng-compat/package.toml` 声明 `catalog = "zlib-ng"`，让 SourceIndex、RecipeMeta 的 catalog 字段和下载缓存目录继续按源码段 `zlib-ng` 走，与旧 Recipe 的 `CATALOG` 一致。
+- 验证：
+  - 8.1 / 8.0 默认计划和选中全部可选组件的计划与旧路径实质一致（新路径仅额外显示 `source` / `sha256`，以及批次 11 对 `libmemcached` / `imagemagick` / `xdebug` 声明修复带来的差异）。
+  - `tests/php_81_package.rs` 在无旧 `recipes/` 的隔离资源根下覆盖两条系列的 `plan/list/graph/add/remove`、`xcrypt` 与 `libxcrypt`、opcache shared 与移除、gd `avif` 系列边界（8.1 可用 / 8.0 拒绝）、`protobuf` 拒绝、12 个外部 PECL 组件闭包、无 Recipe 内置组件拒绝及 SAPI 差异；`src/package.rs` 新增两条系列 Product Package 索引契约测试和 `catalog` 字段测试。
+  - 真实离线安装：`php@8.1`（8.1.34）、`php@8.0`（8.0.30）均成功，`myphp-8.1 -v` / `myphp-8.0 -v` 正常；默认 `openssl` / `curl` / `libxml` / `mbstring` / `mysqli` / `pdo_mysql` / `pdo_sqlite` / `sqlite3` / `sodium` / `zip` / `zlib` / `FFI` 与 shared opcache（`10-opcache.ini` + `Zend OPcache`）加载正常；`xcrypt` 静态链入树内 `libxcrypt`（8.1 链接 OpenSSL 3.5，8.0 链接 OpenSSL 1.1.1）；两条系列 `add/remove yaml` 均编译 `libyaml 0.2.5`、加载 `yaml.so`，移除后清理正常。

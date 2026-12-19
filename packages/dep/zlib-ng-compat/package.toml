@@ -3,6 +3,7 @@ schema = 1
 kind = "dep"
 name = "zlib-ng-compat"
 id = "zlib-ng-compat"
+catalog = "zlib-ng"
 
 recipe = "zlib-ng-compat.star"
 
