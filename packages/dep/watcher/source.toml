@@ -1,0 +1,13 @@
+# watcher 的上游查询规则：tag 形如 release/0.14.5。
+#
+# catalog 里记的是归档里的版本号 0.14.5，tag 前缀 release/ 只出现在 link 里。
+[versions."0.14"]
+artifacts = [
+  { version = "0.14.5", url = "https://github.com/e-dant/watcher/archive/refs/tags/release/0.14.5.tar.gz", sha256 = "b8cd0169e60cded6c684f8ea34399a548b6df83efa5586f93a42125b0455d6c7" },
+]
+
+[upstream]
+url = "https://github.com/e-dant/watcher.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>release/[0-9][0-9.]*)\\n"
+version = "^release/(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/e-dant/watcher/archive/refs/tags/{link}.tar.gz"

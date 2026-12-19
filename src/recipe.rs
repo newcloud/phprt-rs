@@ -3958,7 +3958,11 @@ pub fn load_package_metas(
                             artifact.url.clone(),
                             artifact.sha256.clone(),
                         ),
-                        None => (String::new(), String::new(), String::new()),
+                        None => (
+                            package.version.clone().unwrap_or_default(),
+                            String::new(),
+                            String::new(),
+                        ),
                     };
                     let self_record = source_record_json(series, &version, &url, &sha256);
                     let definition = package_declaration(
@@ -4020,7 +4024,7 @@ pub fn load_package_metas(
                         source: package.recipe.clone(),
                         platform: None,
                         series: Some(series.clone()),
-                        version: String::new(),
+                        version: version.clone(),
                         product: Some(package.name.clone()),
                         package_id: package.id.clone(),
                         builtin: false,
@@ -4129,7 +4133,7 @@ pub fn load_package_metas(
                     source: package.recipe.clone(),
                     platform: None,
                     series: None,
-                    version: String::new(),
+                    version: package.version.clone().unwrap_or_default(),
                     product: None,
                     package_id: package.id.clone(),
                     builtin: false,
@@ -4824,6 +4828,48 @@ pub fn load_package_targets(
         .filter(|package| package.kind == Kind::Tool)
     {
         let Some(lines) = catalog.lines(&package.name) else {
+            if let Some(version) = package.version.clone() {
+                let record = source_record_json("", &version, "", "");
+                let definition = package_declaration(
+                    declarations,
+                    &defs,
+                    RecipeRole::Tool,
+                    package,
+                    &package.recipe,
+                    &package.name,
+                    None,
+                    None,
+                    None,
+                    Some(&record),
+                    &host_ctx,
+                    platform,
+                )?;
+                validate_feature_checks(&definition.feature_checks, &package.recipe)?;
+                if !definition.feature_checks.is_empty() {
+                    host_tools.insert(package.name.clone(), definition.feature_checks.clone());
+                }
+                let target = resolved_from_definition(
+                    definition,
+                    ResolvedMetadata {
+                        kind: Kind::Tool,
+                        name: package.name.clone(),
+                        version,
+                        url: String::new(),
+                        sha256: String::new(),
+                        product: String::new(),
+                        source: String::new(),
+                        line: String::new(),
+                        series: String::new(),
+                        package: String::new(),
+                        catalog: String::new(),
+                        platform: declaration_meta_platform(metas, &package.recipe),
+                        recipe: package.recipe.display().to_string(),
+                    },
+                );
+                target.validate(&package.recipe)?;
+                targets.push(target);
+                continue;
+            }
             let definition = package_declaration(
                 declarations,
                 &defs,
@@ -9241,5 +9287,158 @@ mod build_type_tests {
                 assert!(!definition.ini.is_empty(), "{name} {line} 缺少 ini");
             }
         }
+    }
+
+    #[test]
+    fn frankenphp_closure_declares_valid_definitions() {
+        let resources = crate::package::Resources::discover(&dir())
+            .unwrap()
+            .unwrap();
+        let (packages, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        let declarations = DeclarationCache::default();
+        let platform = crate::platform::PlatformContext::default();
+        let metas = load_package_metas(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            &platform,
+        )
+        .unwrap();
+        let frankenphp = metas
+            .iter()
+            .find(|meta| meta.kind == Kind::Product && meta.name == "frankenphp")
+            .unwrap();
+        assert_eq!(frankenphp.series.as_deref(), Some("1.14"));
+        assert_eq!(frankenphp.version, "1.14.0");
+
+        let package = packages
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Dep && package.name == "watcher")
+            .unwrap();
+        let artifact = catalog.get("watcher", "0.14").unwrap();
+        let target = load_package_dep_target(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            package,
+            "watcher",
+            "0.14",
+            "0.14",
+            artifact,
+            &metas,
+            &platform,
+        )
+        .unwrap();
+        let definition = target.definition.as_ref().unwrap();
+        assert!(definition.build.is_some());
+        assert_eq!(definition.artifacts, ["include/wtr/watcher-c.h"]);
+        assert!(
+            definition
+                .build
+                .as_ref()
+                .unwrap()
+                .build_type_artifacts("shared")
+                .contains(&"lib/libwatcher-c.so".to_owned())
+        );
+
+        let defs = read_defs(&resources.packages_root).unwrap();
+        let host = crate::host_commands::Env::load(&resources.packages_root, &platform.os).unwrap();
+        let host_ctx = host.recipe_ctx();
+
+        let go_package = packages
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Tool && package.name == "go")
+            .unwrap();
+        let go_artifact = catalog.get("go", "1.27").unwrap();
+        let go_record = source_record_json(
+            "1.27",
+            &go_artifact.version,
+            &go_artifact.url,
+            &go_artifact.sha256,
+        );
+        let go = package_declaration(
+            &declarations,
+            &defs,
+            RecipeRole::Tool,
+            go_package,
+            &go_package.recipe,
+            "go",
+            None,
+            None,
+            None,
+            Some(&go_record),
+            &host_ctx,
+            &platform,
+        )
+        .unwrap();
+        assert!(go.prebuilt);
+        assert!(go.artifacts.contains(&"bin/go".to_owned()));
+
+        let xcaddy_package = packages
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Tool && package.name == "xcaddy")
+            .unwrap();
+        let xcaddy_record = source_record_json("", "0.4.7", "", "");
+        let xcaddy = package_declaration(
+            &declarations,
+            &defs,
+            RecipeRole::Tool,
+            xcaddy_package,
+            &xcaddy_package.recipe,
+            "xcaddy",
+            None,
+            None,
+            None,
+            Some(&xcaddy_record),
+            &host_ctx,
+            &platform,
+        )
+        .unwrap();
+        assert!(!xcaddy.prebuilt);
+        assert!(
+            xcaddy
+                .tools
+                .iter()
+                .any(|tool| tool.name == "go" && tool.min == "1.27")
+        );
+        assert!(xcaddy.build.is_some());
+
+        let product_package = packages.product_by_id("frankenphp").unwrap();
+        let product_record = source_record_json("1.14", "1.14.0", "", "");
+        let product = package_declaration(
+            &declarations,
+            &defs,
+            RecipeRole::Product,
+            product_package,
+            &product_package.recipe,
+            "frankenphp",
+            Some("frankenphp"),
+            Some("1.14"),
+            Some("1.14.0"),
+            Some(&product_record),
+            &host_ctx,
+            &platform,
+        )
+        .unwrap();
+        let needs: Vec<&str> = product.needs.iter().map(|need| need.slot()).collect();
+        assert_eq!(needs, ["watcher", "brotli"]);
+        assert_eq!(product.artifacts, ["bin/frankenphp"]);
+        assert!(product.build.is_some());
+        assert!(product.domain.as_ref().unwrap().get("php_path").is_some());
+        assert!(product.toolchain.as_ref().unwrap().gxx.len() == 1);
+        assert!(
+            product
+                .profile
+                .tools
+                .iter()
+                .any(|tool| tool.name == "xcaddy" && tool.min == "0.4.7")
+        );
+        assert_eq!(product.profile.verify, ["{tree}/bin/frankenphp", "version"]);
     }
 }

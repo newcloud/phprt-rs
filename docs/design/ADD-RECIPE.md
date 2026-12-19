@@ -239,10 +239,9 @@ TARGET = product(
 ```
 
 - `name` 必须和目录名一致，`series` 必须和文件名一致。
-- `version` / `url` / `sha256` 由 catalog 注入，不要写死。catalog 没有这个产品段的
-  产品（目前只有 FrankenPHP）例外：直接在 recipe 写 `version`，不要再写
-  `url` / `sha256`，也不要在 catalog 里加下载条目；这类产品没有源码包，
-  `profile.modes` 也可以为空。
+- `version` / `url` / `sha256` 由 catalog 注入，不要写死。没有源码包的产品
+  （目前只有 FrankenPHP）例外：在 `package.toml` 写 `version`，不提供
+  `source.toml`，也不要在 catalog 里加下载条目；`profile.modes` 也可以为空。
 - `bundled` / `bundled_disable` 是“产品源码包里自带哪些组件、没选中时怎么关闭”。
 - `profile` 定义组件怎么挂到产品上，见 [CONTRACT.md](CONTRACT.md) 第 6 节。
 - `_profile.star` 里的 `tools` 声明构建期工具和版本区间；gcc / g++ 不在 `tools` 里，

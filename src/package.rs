@@ -131,6 +131,8 @@ pub struct Package {
     pub recipe: PathBuf,
     /// 是否存在 `source.toml` 由文件存在性决定。
     pub source_file: Option<PathBuf>,
+    /// 无源码 Product / Tool 的版本；有 `source.toml` 时版本只能来自那里。
+    pub version: Option<String>,
     pub series: Vec<String>,
     pub product: Option<String>,
     pub components: BTreeMap<String, ComponentEntry>,
@@ -215,6 +217,13 @@ impl SourceIndex {
                 validate_source_absence(package)?;
                 continue;
             };
+            if package.version.is_some() {
+                bail!(
+                    "{}: Package {:?} 同时声明了 version 和 source.toml；版本只能来自一处",
+                    path.display(),
+                    package.name
+                );
+            }
             let source = parse_source(path)?;
             validate_source_shape(package, &source, path)?;
             // 同一逻辑包名可以由多个 Product Package 定义负责不同版本线
@@ -247,6 +256,33 @@ impl SourceIndex {
                         (None, Some(next)) => existing.upstream = Some(next),
                         _ => {}
                     }
+                }
+            }
+        }
+        for package in packages {
+            if package.kind != Kind::Product || package.source_file.is_some() {
+                continue;
+            }
+            let lines = sources
+                .get(&package.catalog)
+                .map(|source| &source.versions)
+                .filter(|versions| !versions.is_empty());
+            for series in &package.series {
+                let shared = lines.is_some_and(|versions| versions.contains_key(series));
+                if let Some(version) = &package.version {
+                    if shared {
+                        bail!(
+                            "{}: product package {:?} 声明了 version={version}，但源码线 {series} 由其它 source.toml 提供；版本只能来自一处",
+                            package.manifest.display(),
+                            package.name
+                        );
+                    }
+                } else if !shared {
+                    bail!(
+                        "{}: 无源码 product package {:?} 的系列 {series} 没有对应 source.toml 源码线，必须声明 version",
+                        package.manifest.display(),
+                        package.name
+                    );
                 }
             }
         }
@@ -458,10 +494,10 @@ fn parse_package(path: &Path) -> Result<Package> {
 
     let mut allowed = COMMON_KEYS.to_vec();
     match kind {
-        Kind::Product => allowed.extend(["series", "extendable", "components", "deps"]),
+        Kind::Product => allowed.extend(["series", "extendable", "components", "deps", "version"]),
         Kind::Component => allowed.extend(["product", "compat"]),
         Kind::Dep => allowed.push("provides"),
-        Kind::Tool => {}
+        Kind::Tool => allowed.push("version"),
     }
     for key in table.keys() {
         if !allowed.iter().any(|item| item == key) {
@@ -474,6 +510,7 @@ fn parse_package(path: &Path) -> Result<Package> {
     }
 
     let mut series = Vec::new();
+    let mut version = None;
     let mut extendable = false;
     let mut product = None;
     let mut components = BTreeMap::new();
@@ -487,6 +524,9 @@ fn parse_package(path: &Path) -> Result<Package> {
                 .get("series")
                 .ok_or_else(|| anyhow!("{at}: product package 缺少 series"))?;
             series = parse_string_list(value, path, "series", true)?;
+            if let Some(value) = table.get("version") {
+                version = Some(parse_version_field(value, path)?);
+            }
             if let Some(value) = table.get("extendable") {
                 extendable = value
                     .as_bool()
@@ -639,7 +679,11 @@ fn parse_package(path: &Path) -> Result<Package> {
                 }
             }
         }
-        Kind::Tool => {}
+        Kind::Tool => {
+            if let Some(value) = table.get("version") {
+                version = Some(parse_version_field(value, path)?);
+            }
+        }
     }
 
     let source_file = root.join("source.toml");
@@ -658,6 +702,7 @@ fn parse_package(path: &Path) -> Result<Package> {
         manifest: path.to_path_buf(),
         recipe,
         source_file,
+        version,
         series,
         product,
         components,
@@ -665,6 +710,16 @@ fn parse_package(path: &Path) -> Result<Package> {
         compat,
         deps,
     })
+}
+
+fn parse_version_field(value: &toml::Value, path: &Path) -> Result<String> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| anyhow!("{}: version 必须是字符串", path.display()))?;
+    if text.trim().is_empty() {
+        bail!("{}: version 不能为空", path.display());
+    }
+    Ok(text.to_owned())
 }
 
 fn required_string(table: &toml::Table, key: &str, path: &Path) -> Result<String> {
@@ -1419,5 +1474,104 @@ recipe = "recipe.star"
         assert_eq!(catalog.get("php", "7.4").unwrap().version, "7.4.33");
         assert_eq!(sources.sources["php"].versions["7.4"].len(), 1);
         assert!(sources.sources["php"].upstream.is_some());
+    }
+
+    #[test]
+    fn frankenphp_closure_matches_package_index_contract() {
+        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let (index, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+
+        let product = index.product_by_id("frankenphp").unwrap();
+        assert_eq!(product.name, "frankenphp");
+        assert_eq!(product.series, ["1.14"]);
+        assert_eq!(product.version.as_deref(), Some("1.14.0"));
+        assert!(product.source_file.is_none());
+        assert!(product.components.is_empty());
+        assert!(catalog.get("frankenphp", "1.14").is_none());
+
+        let watcher = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Dep && package.name == "watcher")
+            .unwrap();
+        assert!(watcher.source_file.is_some());
+        assert_eq!(watcher.version, None);
+        assert_eq!(catalog.get("watcher", "0.14").unwrap().version, "0.14.5");
+        assert!(sources.sources["watcher"].upstream.is_some());
+
+        let go = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Tool && package.name == "go")
+            .unwrap();
+        assert!(go.source_file.is_some());
+        assert_eq!(go.version, None);
+        assert_eq!(catalog.get("go", "1.27").unwrap().version, "1.27.4");
+
+        let xcaddy = index
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Tool && package.name == "xcaddy")
+            .unwrap();
+        assert!(xcaddy.source_file.is_none());
+        assert_eq!(xcaddy.version.as_deref(), Some("0.4.7"));
+        assert!(catalog.lines("xcaddy").is_none());
+    }
+
+    #[test]
+    fn version_field_is_only_for_source_less_product_or_tool() {
+        let dir = temp_package(
+            "product-no-version",
+            r#"
+schema = 1
+kind = "product"
+name = "demo"
+id = "demo"
+series = ["1.0"]
+recipe = "recipe.star"
+"#,
+        );
+        let root = dir.join("root");
+        fs::create_dir_all(root.join("packages/product")).unwrap();
+        let pkg = root.join("packages/product/demo");
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(pkg.join("recipe.star"), "TARGET = {}\n").unwrap();
+        fs::copy(dir.join("package.toml"), pkg.join("package.toml")).unwrap();
+        let resources = Resources {
+            root: root.clone(),
+            packages_root: root.join("packages"),
+        };
+        let err = resources.load().unwrap_err().to_string();
+        assert!(err.contains("必须声明 version"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+
+        let dir = temp_package(
+            "version-with-source",
+            r#"
+schema = 1
+kind = "tool"
+name = "demo"
+id = "demo"
+version = "1.0.0"
+recipe = "recipe.star"
+"#,
+        );
+        fs::write(
+            dir.join("source.toml"),
+            r#"[versions."1.0"]
+artifacts = [
+  { version = "1.0.0", url = "https://example.invalid/demo-1.0.0.tar.gz", sha256 = "aaaa" },
+]
+"#,
+        )
+        .unwrap();
+        let resources = Resources {
+            root: dir.clone(),
+            packages_root: dir.clone(),
+        };
+        let err = resources.load().unwrap_err().to_string();
+        assert!(err.contains("同时声明了 version 和 source.toml"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -107,6 +107,14 @@ TARGET = product(
             "--enable-calendar",
             "--enable-exif",
         ],
+        make = [
+            "make",
+            "make install",
+            # PHP_LDFLAGS 只记 configure 直接发现的 -L；libcurl / libzip 的传递静态
+            # 依赖（如 bzip2 / xz / zstd）只在构建环境 LDFLAGS 里。把完整搜索路径
+            # 补进 php-config，embed-static 消费者才能静态链接这些依赖。
+            "sed -i \"s#^ldflags=\\\"#ldflags=\\\"$LDFLAGS #\" {tree}/bin/php-config",
+        ],
     ),
     domain = {
         "sapi": TARGETS,

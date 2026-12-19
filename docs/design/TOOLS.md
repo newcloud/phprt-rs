@@ -164,11 +164,12 @@ TARGET = tool_target(
   `<build-dir>/tools/<name>-<version>/`，不再复制一份；`.phprt-sig` 和
   `.phprt-installed` 都写在前缀里，产物用 `artifacts` 校验。
   recipe 写了 `configure` / `make` 时加载报错。例：Go 的官方 tarball。
-- **无源码工具**：不给 `url`，版本直接写在
-  `tool_target(version = ...)`，catalog 里不建段；`make` 里的命令在安装前缀里执行，
-  用 `{prefix}` 拼安装路径。例：`xcaddy` 用
-  `GOBIN={prefix}/bin go install ...@v<版本>` 安装。catalog 有同名工具段时
-  recipe 不能再写 `version`，加载时报错。
+- **无源码工具**：没有源码包，也不建 catalog 段 / `source.toml`；Package 路径把
+  版本写在工具包 `package.toml` 的 `version`，旧 `recipes/` 路径写在
+  `tool_target(version = ...)`。`make` 里的命令在安装前缀里执行，用 `{prefix}`
+  拼安装路径。例：`xcaddy` 用
+  `GOBIN={prefix}/bin go install ...@v<版本>` 安装。同一工具不能同时有
+  `version` 和 `source.toml`，加载时报错。
 
 两种工具的工作目录都是安装前缀：`plan` 对预编译工具显示 `unpack` 为前缀，
 对无源码工具不显示 `unpack`。`--downloads` 只下载预编译包；`go install` 的模块

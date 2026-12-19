@@ -64,6 +64,9 @@ fn php_86_commands_work_without_legacy_recipes() {
     assert!(plan.contains("dep:libzip"), "{plan}");
     assert!(plan.contains("--disable-gd"), "{plan}");
     assert!(plan.contains("--disable-intl"), "{plan}");
+    assert!(plan.contains("sed -i"), "{plan}");
+    assert!(plan.contains("$LDFLAGS"), "{plan}");
+    assert!(plan.contains("bin/php-config"), "{plan}");
 
     let list = ok(&root, &["list", "php@8.6"]);
     assert!(list.contains("ssh2"), "{list}");

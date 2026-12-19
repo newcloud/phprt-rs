@@ -494,7 +494,7 @@ build = autoconf(
 - CMake 的 `build_dir` 可以写 `{variant}`（如 `{build}/libzip-build-{variant}`），
   每个变体用自己的构建子目录。
 - 上游能区分 `.so` / `.a` 的 dep 都应声明 shared / static；只声明一种表示该 dep
-  永远按那种形态使用（如 `watcher` 只 shared）。两种都没声明才报错。libxcrypt
+  永远按那种形态使用（如 `jbigkit` 只声明 static）。两种都没声明才报错。libxcrypt
   同时声明 shared / static，nginx 与 PHP 7.4～8.1 的 bundle 用 `[dep_variants]`
   选择 static。
 - `Target.artifacts` 只放不随变体变化的产物（头文件、pkg-config、bin）；`.so` / `.a`

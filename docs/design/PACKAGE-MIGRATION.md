@@ -21,7 +21,7 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 - `source.toml` 保存版本线、下载地址、SHA256 和上游段。
 - Star Recipe 按声明阶段 `ctx` 只求值一次，返回不可变 `BuildDefinition`；身份和源码记录由 Rust 从索引填充。
 - 平台工具链和包名映射分别来自 `packages/toolchain.toml` 与 `packages/images.toml`。
-- 旧 `recipes/` 中仍保留 Nginx 时代文件作为历史遗留，但 Nginx 命令不会读取它们；GreatSQL、FrankenPHP 继续走旧路径。
+- 旧 `recipes/` 中仍保留 Nginx 时代文件作为历史遗留，但 Nginx 命令不会读取它们；GreatSQL 继续走旧路径；FrankenPHP 在批次 14 切换到 Package 路径。
 - 第二阶段迁移过渡期按“当前系列是否存在默认 Product Bundle”决定新/旧路径：已接通完整 Package 闭包的系列走新路径，尚未迁移的系列仍走旧 `recipes/`。
 
 ## 2. 运行数据流
@@ -61,7 +61,7 @@ Resources::discover(recipes)
 
 仍由旧 `recipes/` 体系提供、尚未迁移的内容：
 
-- 产品：GreatSQL、FrankenPHP；其 recipe `ctx`、`RecipeMeta`、旧 `load_targets` / `load_meta`、旧三层 Bundle、旧 `catalog.toml`、旧 `patch_check` 都保持不变。
+- 产品：GreatSQL；其 recipe `ctx`、`RecipeMeta`、旧 `load_targets` / `load_meta`、旧三层 Bundle、旧 `catalog.toml`、旧 `patch_check` 都保持不变。
 - `recipes/dep/*` 中被旧 PHP / GreatSQL 复用的依赖库（如 openssl、zlib、libxcrypt 等）继续保留，不能因为 Nginx 已迁移就删除。
 - 两个加载体系共享 `ResolvedTarget`（旧类型别名 `Target`）、`Registry`、`plan`、`render`、`flow`、`build`、`state`、`lock`、`marker` 和 domain 层；新旧差异集中在加载、解析和声明求值入口。
 
@@ -78,7 +78,7 @@ Resources::discover(recipes)
 - 尚未实现 Source 在线升级 / 上游查询写回 `source.toml`；Nginx 新路径继续跳过旧 `patch_check`，`catalog update` 仍只维护旧 `recipes/`，不把旧 catalog 作为 Nginx 的事实来源。
 - 非默认 Platform / Product Bundle CLI 选择未实现；当前按声明选择默认 Bundle。
 - 统一参数装配顺序未重设；行为求值沿用现有稳定顺序，并通过 `NeedContribution` 保留归属。
-- `[compat]` 外部组件产品包 `id` 兼容维度、PHP/GreatSQL 资源迁移尚未实现；PHP 无独立 Recipe 内置组件已能在 Package 索引和冲突检查中登记，但仍由产品主 Recipe 统一构建，不生成独立构建节点。
+- `[compat]` 外部组件产品包 `id` 兼容维度、GreatSQL 资源迁移尚未实现；PHP 无独立 Recipe 内置组件已能在 Package 索引和冲突检查中登记，但仍由产品主 Recipe 统一构建，不生成独立构建节点。
 - 旧 `recipes/` 中 Nginx 时代的文件保留原样，不参与 Nginx 加载；它们不构成第二套事实来源。
 
 ## 6. 第二阶段前置：多 Product Package 与内置组件
@@ -192,3 +192,26 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - 7.4 默认计划、选中全部 11 个可用外部组件及 embed/ZTS 计划与旧路径实质一致（新路径仅额外显示 `source` / `sha256`，以及批次 11 依赖声明修复差异）。
   - `tests/php_74_package.rs` 在无旧 `recipes/` 的隔离资源根下覆盖 `plan/list/graph/add/remove`、`xcrypt` 与 `libxcrypt`、`--with-openssl`、opcache shared 与移除、gd `avif` 拒绝、`protobuf` / `ssh2` 拒绝、11 个外部 PECL 闭包、只登记无 Recipe 的 `bcmath` / `xmlrpc` 拒绝及 `--enable-maintainer-zts` / `libphp7.so` / `libphp7.a`；`src/package.rs` 新增 7.4 Product Package 索引契约测试。
   - 真实离线安装：`php@7.4`（7.4.33）成功，`myphp-7.4 -v` 正常；默认 `openssl` / `curl` / `libxml` / `mbstring` / `mysqli` / `pdo_mysql` / `pdo_sqlite` / `sodium` / `sqlite3` / `zip` / `zlib` / `FFI` 与 shared opcache（`10-opcache.ini` + `Zend OPcache`）加载正常，`libcrypt.so` 未出现在 `ldd` 中；`add/remove yaml` 均成功、加载 `yaml.so`，移除正常。
+
+## 14. FrankenPHP 产品包与路由切换（批次 14）
+
+- `packages/product/frankenphp/`：FrankenPHP 1.14 Product Package（`id = "frankenphp"`，`series = ["1.14"]`，`version = "1.14.0"`），没有 `source.toml`。
+  - `package.toml` 用顶层 `version` 记录无源码产品版本，明确不进入 catalog 源码段；catalog 里仍没有 `[frankenphp]`。
+  - `frankenphp.star` 从旧产品 Recipe 迁入，去掉身份/版本字段；保留 `--php-path` domain、`xcaddy build` 命令、shared / static embed 链接分支、`toolchain` 的 gcc / gxx 档位和 `needs = ["watcher", "brotli"]`。
+  - `_profile.star` 迁入产品 profile：`go`、`xcaddy`、`pkg-config`、`patchelf`、`sh` 工具要求，外部 PHP 树 rpath，`go_env({"CC": "gcc", "CXX": "g++"})` 和 `{tree}/bin/frankenphp version` 验证。
+- `bundles/product/frankenphp/1.14.toml`：关联 `package = "frankenphp"`，默认依赖线 `watcher = "0.14"`、`brotli = "1.2"`，没有默认组件。
+- 闭包内依赖与工具迁入新布局：
+  - `packages/dep/watcher/`：`source.toml` 携带 `0.14` 线（0.14.5）和 `release/` tag 的 upstream；`watcher.star` 直接编译 C 接口，支持 shared（`lib/libwatcher-c.so`）与 static（`lib/libwatcher-c.a`）两种变体，并安装 `include/wtr/watcher-c.h`；FrankenPHP 链接补 `-lstdc++` 以使用静态 C++ 包装。
+  - `packages/tools/go/`：`source.toml` 携带 `1.27` 线（1.27.4 官方预编译包）；`go.star` 声明 `prebuilt = True` 与产物 `bin/go`、`pkg/tool/*/compile`、`src/runtime`。
+  - `packages/tools/xcaddy/`：无源码工具，`package.toml` 的 `version = "0.4.7"` 提供版本；`xcaddy.star` 从声明 ctx 的 `self.version` 生成 `go install ...@v0.4.7`，依赖工具 `go >= 1.27` 和 `go_env()`。
+- Package schema 与加载补充：
+  - `package.toml` 的 `version` 字段只允许 Product / Tool 使用；没有自己 `source.toml` 且同逻辑名 Package 也未提供该系列源码线的 Product 必须声明 `version`；同时有 `version` 与源码线会报错，避免双事实来源。
+  - `load_package_metas` 为无源码产品填入 `package.version`，`product_series` / `product_version`、`select_product_patch` 与默认 Bundle 校验沿用它；无源码工具在 `load_package_targets` 中以 `package.version` 构造节点，宿主仍满足版本要求时优先用宿主。
+- 真实安装发现并修复的问题：
+  - `packages/dep/brotli/brotli.star` 之前只声明 `libbrotlienc` / `libbrotlicommon`，FrankenPHP 的 `caddy-cbrotli` 还会链接 `libbrotlidec`，导致运行时审计把它解析到宿主 `/lib64`；补齐 `lib/libbrotlidec.so` 与 static 的 `lib/libbrotlidec.a` 声明。
+  - 所有 PHP 产品包的 `make` 阶段在 `make install` 后把构建环境的 `LDFLAGS` 追加进 `{tree}/bin/php-config` 的 `ldflags`。PHP 的 `php-config --ldflags` 原先只记录 configure 直接发现的 `-L`，漏掉 libzip 传递依赖的 bzip2 / xz / zstd；静态 embed 消费者会因此把这三个库链到宿主 `/lib64`，而不是树内构建的静态库。
+- 验证：
+  - FrankenPHP 默认 `plan`（含工具顺序、`xcaddy` 命令、watcher / brotli 构建与产品 `xcaddy build` 参数）与旧 `recipes/` 路径逐行一致，仅 `root` 路径不同；shared / static embed 的假 PHP 树、缺 `--php-path`、NTS、PHP < 8.2 和无 embed 错误路径均符合预期。
+  - `tests/frankenphp_package.rs` 在无旧 `recipes/` 的隔离资源根下覆盖新路径 `plan`、`tools` / `dep` / 产品版本与构建参数；`src/package.rs` 增加 FrankenPHP 闭包索引契约测试与 `version` 字段约束测试；`src/recipe.rs` 增加 watcher / go / xcaddy / frankenphp 的 `BuildDefinition` 声明测试。
+  - 真实安装（普通）：用 `php@8.6 --sapi cli,embed-static --thread-safety zts`（静态 embed，`libphp.a`）安装 `frankenphp@1.14` 成功；`frankenphp version`、`frankenphp php-cli -v`（PHP 8.6.0 ZTS）与内嵌 `php-cli` 执行正常，`ldd` 显示 `libwatcher-c.so` / `libbrotlicommon.so.1` / `libbrotlidec.so.1` / `libbrotlienc.so.1` 全部从树内 `lib/phprt` 解析、无动态 `libphp`；`list` / `scheme` 读取 state 正常。
+  - 真实安装（全静态）：用 `php@8.6 --static --sapi cli,embed-static --thread-safety zts --offline` 编译，`bin/php` 的 `ldd` 只剩 `libm` / `libgcc_s` / `libc`；再用该 PHP 树执行 `install frankenphp@1.14 --static`，`plan` 中 `watcher` / `brotli` 均为 `static` 变体、`copy 0 shared libs`，`bin/frankenphp` 的 `ldd` 只剩 `libm` / `libstdc++` / `libresolv` / `libgcc_s` / `libc`，没有 `libphp`、`libwatcher-c`、`libbrotli*`、`libssl`、`libcurl`、`libxml2`、`libsqlite3`、`libbz2`、`liblzma`、`libzstd` 等基础库；`frankenphp version` 与内嵌 `php-cli -v`（PHP 8.6.0 ZTS）正常。

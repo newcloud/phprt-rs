@@ -267,7 +267,7 @@ phprt 不编译 PHP；xcaddy 和 Go 由 phprt 准备，`xcaddy build` 自己生�
 - Go 固定 `GOTOOLCHAIN=local`，版本由工具解析决定，不让 go 自己再拉工具链。
 - 构建统一走 xcaddy，不用源码里的 `caddy/frankenphp` 直接 `go build`。
 - 每个 `--with` 都写死版本；FrankenPHP 本身和三个 Caddy 模块的版本写在产品
-  recipe 里，不经过 catalog。
+  `packages/product/frankenphp/frankenphp.star` 与 `package.toml` 里，不经过 catalog。
 - phprt 额外处理的只有依赖：准备 `watcher-c` 和 `brotli` 的 include / lib /
   pkg-config，让 xcaddy 的 cgo 编译能链接到它们，保留文件监听和 Brotli 压缩。
 - `--php-path` 只指向已经装好的 PHP；PHP 的编译、升级、重装都由用户自己执行。
@@ -317,11 +317,12 @@ phprt install php@8.5 \
 
 `go` 和 `xcaddy` 都由 phprt 准备，不需要宿主安装：
 
-- `go` 要求 `>= 1.27`。宿主满足就用宿主；否则按 catalog 的 `[go]` 下载官方预编译包，
-  解压到 `<build-dir>/tools/go-1.27.4/`，不再复制一份。
+- `go` 要求 `>= 1.27`。宿主满足就用宿主；否则按 `packages/tools/go/source.toml`
+  下载官方预编译包，解压到 `<build-dir>/tools/go-1.27.4/`，不再复制一份。
 - `xcaddy` 要求 `>= 0.4.7`。宿主满足就用宿主；否则用解析到的 Go 执行
   `go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7`，装到
-  `<build-dir>/tools/xcaddy-0.4.7/`。
+  `<build-dir>/tools/xcaddy-0.4.7/`；无源码工具版本来自
+  `packages/tools/xcaddy/package.toml` 的 `version`。
 
 两者都在工具解析阶段完成，`plan` 能看到实际版本：
 
@@ -382,7 +383,7 @@ phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13
 `--php-path` 是 FrankenPHP 自己的 domain 声明，不是依赖，也不是通用产品输入：
 
 ```python
-# recipes/products/frankenphp/1.14.star
+# packages/product/frankenphp/frankenphp.star
 DOMAIN = {
     "php_path": {
         "flag": "php-path",
@@ -431,11 +432,11 @@ TARGET = product(..., domain = DOMAIN)
 ### 3.4 源码与版本
 
 当前不往 catalog 加 `[frankenphp]` 条目：源码由 xcaddy 从 Go module proxy 拉取，
-版本写死在产品系列 recipe 里：
+版本写在产品包 `packages/product/frankenphp/package.toml` 里：
 
-```python
-SERIES = "1.14"
-VERSION = "1.14.0"
+```toml
+series = ["1.14"]
+version = "1.14.0"
 ```
 
 固定这些模块：
@@ -450,9 +451,11 @@ VERSION = "1.14.0"
 - `--with` 不带版本时会取最新，和 `1.14` 的组合可能漂移；每个模块都写死版本。
 - Caddy 本身由 xcaddy 的 `build` 选择（`frankenphp/caddy` 的 `go.mod` 要求
   `github.com/caddyserver/caddy/v2`）；phprt 不写 Caddy 版本，也不下载 Caddy。
-- 升级补丁时改 `VERSION` 和四个 `--with` 版本，并跑一次完整构建。
-- catalog 只加依赖 `[watcher]` 和构建期工具 `[go]`（[§3.2.2](#322-go-与-xcaddy)）；
-  FrankenPHP 的版本不经过 catalog。
+- 升级补丁时改 `package.toml` 的 `version` 和四个 `--with` 版本，并跑一次完整构建。
+- 依赖和工具也按 Package 布局：`packages/dep/watcher/`（`source.toml` 带 `0.14` 线）、
+  `packages/tools/go/`（`source.toml` 带预编译包）和 `packages/tools/xcaddy/`
+  （`package.toml` 的 `version = "0.4.7"`）；FrankenPHP 的版本不经过 `source.toml`，
+  也不经过 catalog。
 - 第一次构建需要联网拉 Go 模块，缓存在 [§3.9](#39-go-module-缓存与离线) 的 module cache 里。
 
 ### 3.5 构建行为
@@ -485,17 +488,21 @@ VERSION = "1.14.0"
 
 ### 3.6 依赖
 
-FrankenPHP 1.14 依赖 `github.com/e-dant/watcher` 的 C 库。catalog 有 `[watcher]`
-`0.14` 线，源码按 C 库目录声明的 `release/0.14.5` 归档；`recipes/dep/watcher.star`
-不走上游 cmake，直接编 C 接口，产物是 `lib/libwatcher-c.so` 和
-`include/wtr/watcher-c.h`。
+FrankenPHP 1.14 依赖 `github.com/e-dant/watcher` 的 C 库。
+`packages/dep/watcher/source.toml` 有 `0.14` 线（0.14.5，源码按 C 库目录声明的
+`release/0.14.5` 归档）；`packages/dep/watcher/watcher.star` 不走上游 cmake，
+直接编 C 接口，产物是 `lib/libwatcher-c.so` 和 `include/wtr/watcher-c.h`。
 
-brotli 复用 nginx 的 `[brotli]` 依赖；Caddy 的 `caddy-cbrotli` 通过 pkg-config
+brotli 复用 nginx 的 `brotli` 依赖；Caddy 的 `caddy-cbrotli` 通过 pkg-config
 找它。bundle 默认依赖：
 
 ```toml
-# recipes/bundles/frankenphp/1.14.toml
+# bundles/product/frankenphp/1.14.toml
 product = "frankenphp"
+series = "1.14"
+package = "frankenphp"
+name = "default"
+default = true
 
 [deps]
 watcher = "0.14"
@@ -520,8 +527,13 @@ runtime = runtime(
 - watcher / brotli 从各自 dep 收进 `lib/phprt`；`bin/frankenphp` 指向 `lib/phprt`
   的 `$ORIGIN` rpath 由布局自动生成，不写在 recipe 里。
 - `{input:php_path}/lib` 用来找 `libphp.so`；static embed 时用同一目录下的
-  `libphp.a`，依赖库路径由 `php-config --ldflags` 带出。
+  `libphp.a`，依赖库路径由 `php-config --ldflags` 带出。PHP 产品构建时会把完整
+  依赖 `-L` 路径（含 libcurl / libzip 传递依赖的 bzip2、xz、zstd）写进
+  `php-config --ldflags`。
 - `{input:php_path}/lib/phprt` 用来找 shared embed 时 `php-config --libs` 带出的依赖。
+- PHP 用 `--static --sapi cli,embed-static --thread-safety zts` 构建、FrankenPHP
+  再带 `--static` 安装时，PHP 依赖和 watcher / brotli 都静态链入 `bin/frankenphp`；
+  `ldd` 只剩系统运行库（实测 `libm` / `libstdc++` / `libresolv` / `libgcc_s` / `libc`）。
 - PHP 树被删、搬家或重编到新版本后，FrankenPHP 需要重新链接；
   重新执行 `install frankenphp@1.14 --php-path=<新路径> --reinstall`。
 - 同一个路径下把 PHP 从 shared embed 换成 static embed（或反过来）也要
@@ -672,7 +684,7 @@ go 和 xcaddy 都是宿主工具，只出现在 tools 报告里，不产生构�
 grep -n '^\[frankenphp\]' recipes/catalog.toml   # 应无输出
 ```
 
-版本来自 recipe 的 `VERSION`，`list` 和 `scheme` 里应显示 `1.14.0`。
+版本来自 `packages/product/frankenphp/package.toml` 的 `version`，`list` 和 `scheme` 里应显示 `1.14.0`。
 
 ## 4. 扩展
 

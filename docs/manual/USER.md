@@ -357,8 +357,8 @@ phprt install php@8.5 --static
   `libxcrypt = "static"`：不带 `--static` 时 openssl / pcre2 / zlib 仍按 shared
   构建，只有 libxcrypt 构建 static。bundle 默认值不写入 state；`--dep
   'libxcrypt=variant:shared'` 可覆盖它。
-- 依赖只声明一种变体时按声明构建：例如 `watcher` 只提供 `.so`，静态主 unit 也会
-  动态链接它。plan 会显示实际变体。
+- 依赖只声明一种变体时按声明构建：静态主 unit 也按实际声明的变体链接。plan 会
+  显示实际变体。
 - 两种变体都不声明表示不区分变体：这类 dep 没有 `.a` / `.so`（如纯 Lua 数据包
   `lua-resty-core`），只构建一次，`plan` 里不显示变体，`build.json` 的 `variant`
   为空，`state.json` 的 `deps.<名字>.variants` 字段省略。
@@ -1411,7 +1411,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | --- | --- |
 | `id` | 产品 `product:<名字>@<版本>`；工具 `tool:<名字>@<版本>`；组件 / 依赖 `component:<名字>` / `dep:<名字>` |
 | `kind` | `dep` / `component` / `product` / `tool` |
-| `name` / `version` | 目标名和版本（补丁默认来自 catalog；`--lock` 时用 state 指定、源码仍来自 catalog；没有 catalog 产品段的 FrankenPHP 用 recipe 里的版本） |
+| `name` / `version` | 目标名和版本（补丁默认来自 catalog 或 Source Index；`--lock` 时用 state 指定、源码仍来自 catalog；无源码产品 FrankenPHP 用 `package.toml` 的 `version`） |
 | `line` | 选中的版本线，如 `6.2`；bundled 组件为空 |
 | `source` | 组件的来源 `bundled` / `external`；产品 / 依赖为空 |
 | `mode` | 组件挂载方式，如 `static` / `shared` / `dynamic`；其他为空 |

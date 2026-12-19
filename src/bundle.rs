@@ -1870,7 +1870,13 @@ fn check_series_defaults(
         let product_version = catalog
             .get(product, series)
             .map(|artifact| artifact.version.clone())
-            .unwrap_or_else(|| series.to_owned());
+            .unwrap_or_else(|| {
+                if product_meta.version.is_empty() {
+                    series.to_owned()
+                } else {
+                    product_meta.version.clone()
+                }
+            });
         let (product_target, _) = crate::recipe::load_package_product_target(
             &package_root,
             pkg.packages,

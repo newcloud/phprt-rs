@@ -1,0 +1,8 @@
+schema = 1
+
+kind = "tool"
+name = "xcaddy"
+id = "xcaddy"
+version = "0.4.7"
+
+recipe = "xcaddy.star"

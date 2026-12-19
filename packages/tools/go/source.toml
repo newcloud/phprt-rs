@@ -1,0 +1,7 @@
+# Go 官方预编译包（xcaddy / FrankenPHP 需要 >= 1.27）。
+# go.dev/dl 只做跳转，这里写 dl.google.com 的最终地址；只声明 linux-amd64，
+# 其他平台要补对应地址和 sha256。
+[versions."1.27"]
+artifacts = [
+  { version = "1.27.4", url = "https://dl.google.com/go/go1.27.4.linux-amd64.tar.gz", sha256 = "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840" },
+]

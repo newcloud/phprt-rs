@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "tool"
+name = "go"
+id = "go"
+
+recipe = "go.star"
