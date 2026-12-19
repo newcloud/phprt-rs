@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、22 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/dep/` 与 `bundles/product/php/php-8.6.toml`；旧的 `recipes/` 中同名文件保留给尚未迁移的 PHP 7.4，不再参与 8.6 加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、22 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/dep/` 与 `bundles/product/php/php-8.6.toml`；旧的 `recipes/` 中同名文件保留为迁移前历史，不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：

@@ -1,0 +1,10 @@
+# 从 recipes/catalog.toml 迁移的 php 版本线。
+
+[versions."7.4"]
+artifacts = [ { version = "7.4.33", url = "https://www.php.net/distributions/php-7.4.33.tar.gz", sha256 = "5a2337996f07c8a097e03d46263b5c98d2c8e355227756351421003bea8f463e" } ]
+
+[upstream]
+url = "https://www.php.net/releases/index.php?json&version={line}"
+link = "\"filename\":\"(?P<link>php-[0-9.]+\\.tar\\.gz)\""
+version = "php-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz"
+join = "https://www.php.net/distributions/{link}"

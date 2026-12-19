@@ -755,9 +755,9 @@ phprt install php@8.5 --component swoole=version:4.8  # 失败：4.8 不支持 8
 
 `intl` 是 PHP 内置扩展，外部依赖 ICU。8.6 已加入组件和依赖：
 
-- PHP 8.0～8.6 已迁到 Package 布局：内置 Recipe 位于各产品包的
+- PHP 7.4～8.6 已迁到 Package 布局：内置 Recipe 位于各产品包的
   `packages/product/php-<系列>/ext/intl.star`，依赖 `packages/dep/icu/`；
-  PHP 7.4 仍使用 `recipes/components/php/intl.star`、`recipes/dep/icu.star`；
+  旧 `recipes/` 中同名文件保留为迁移前历史，不参与加载；
 - bundle 的 `[deps]` 默认 ICU `79.1`，catalog 同时保留 `78.3` 替代线；
 - 8.6 的 `BUILTIN_DISABLE` 增加 `--disable-intl`，未选中或 shared 时关闭，
   static 选中时改用组件的 `--enable-intl`；

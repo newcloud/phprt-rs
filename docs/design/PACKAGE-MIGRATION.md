@@ -21,7 +21,7 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 - `source.toml` 保存版本线、下载地址、SHA256 和上游段。
 - Star Recipe 按声明阶段 `ctx` 只求值一次，返回不可变 `BuildDefinition`；身份和源码记录由 Rust 从索引填充。
 - 平台工具链和包名映射分别来自 `packages/toolchain.toml` 与 `packages/images.toml`。
-- 旧 `recipes/` 中仍保留 Nginx 时代文件作为历史遗留，但 Nginx 命令不会读取它们；PHP 7.4、GreatSQL、FrankenPHP 继续走旧路径。
+- 旧 `recipes/` 中仍保留 Nginx 时代文件作为历史遗留，但 Nginx 命令不会读取它们；GreatSQL、FrankenPHP 继续走旧路径。
 - 第二阶段迁移过渡期按“当前系列是否存在默认 Product Bundle”决定新/旧路径：已接通完整 Package 闭包的系列走新路径，尚未迁移的系列仍走旧 `recipes/`。
 
 ## 2. 运行数据流
@@ -61,7 +61,7 @@ Resources::discover(recipes)
 
 仍由旧 `recipes/` 体系提供、尚未迁移的内容：
 
-- 产品：PHP 7.4、GreatSQL、FrankenPHP；其 recipe `ctx`、`RecipeMeta`、旧 `load_targets` / `load_meta`、旧三层 Bundle、旧 `catalog.toml`、旧 `patch_check` 都保持不变。
+- 产品：GreatSQL、FrankenPHP；其 recipe `ctx`、`RecipeMeta`、旧 `load_targets` / `load_meta`、旧三层 Bundle、旧 `catalog.toml`、旧 `patch_check` 都保持不变。
 - `recipes/dep/*` 中被旧 PHP / GreatSQL 复用的依赖库（如 openssl、zlib、libxcrypt 等）继续保留，不能因为 Nginx 已迁移就删除。
 - 两个加载体系共享 `ResolvedTarget`（旧类型别名 `Target`）、`Registry`、`plan`、`render`、`flow`、`build`、`state`、`lock`、`marker` 和 domain 层；新旧差异集中在加载、解析和声明求值入口。
 
@@ -178,3 +178,17 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - 8.1 / 8.0 默认计划和选中全部可选组件的计划与旧路径实质一致（新路径仅额外显示 `source` / `sha256`，以及批次 11 对 `libmemcached` / `imagemagick` / `xdebug` 声明修复带来的差异）。
   - `tests/php_81_package.rs` 在无旧 `recipes/` 的隔离资源根下覆盖两条系列的 `plan/list/graph/add/remove`、`xcrypt` 与 `libxcrypt`、opcache shared 与移除、gd `avif` 系列边界（8.1 可用 / 8.0 拒绝）、`protobuf` 拒绝、12 个外部 PECL 组件闭包、无 Recipe 内置组件拒绝及 SAPI 差异；`src/package.rs` 新增两条系列 Product Package 索引契约测试和 `catalog` 字段测试。
   - 真实离线安装：`php@8.1`（8.1.34）、`php@8.0`（8.0.30）均成功，`myphp-8.1 -v` / `myphp-8.0 -v` 正常；默认 `openssl` / `curl` / `libxml` / `mbstring` / `mysqli` / `pdo_mysql` / `pdo_sqlite` / `sqlite3` / `sodium` / `zip` / `zlib` / `FFI` 与 shared opcache（`10-opcache.ini` + `Zend OPcache`）加载正常；`xcrypt` 静态链入树内 `libxcrypt`（8.1 链接 OpenSSL 3.5，8.0 链接 OpenSSL 1.1.1）；两条系列 `add/remove yaml` 均编译 `libyaml 0.2.5`、加载 `yaml.so`，移除后清理正常。
+
+## 13. PHP 7.4 产品包与路由切换（批次 13）
+
+- `packages/product/php-7.4/`：PHP 7.4 Product Package（`id = "php-7.4"`，`series = ["7.4"]`），登记 71 个内置组件（8.0 的 70 个加 `xmlrpc`，无 `dl_test` / `random`），复用 22 个 `ext/*.star` Recipe。
+  - 继承 `xcrypt` Feature 与顶层 `[deps."7.4"] libxcrypt = ["4.5"]`；组件依赖线同 8.0（OpenSSL `1.1.1`、libcurl `7.88`、libxml2 `2.11`、ICU `73.2`、sqlite `3.54`、libzip `1.12` 等）。
+  - `php.star` 保留 7.4 特例：embed / embed-static 产物为 `lib/libphp7.so` / `lib/libphp7.a`；ZTS 参数为 `--enable-maintainer-zts`；GCC >= 14 档位使用 `-std=gnu17 -Wno-error=incompatible-pointer-types`。
+  - `source.toml` 携带 7.4.33 单补丁版本线和 php.net upstream；`ext/openssl.star` 的 7.4 分支走 `--with-openssl`（pkg-config），不走目录参数。
+- `bundles/product/php/php-7.4.toml`：关联 `package = "php-7.4"`；默认只带 `swoole = "4.8"`、`xdebug = "3.1"`，依赖默认线为 OpenSSL 1.1.1 / libcurl 7.88 / libxml2 2.11 / libxcrypt 4.5 / libffi 3.8 / ICU 73.2；启用 `xcrypt` 并静态链入 libxcrypt；默认组件与 component preset 同 8.0。
+- 外部组件兼容：`protobuf 5.36`、`ssh2 1.5` 不支持 7.4，选择时报错；7.4 可用外部组件为 `amqp`、`apcu`、`igbinary`、`imagick`、`memcached`、`msgpack`、`rdkafka`、`redis`、`swoole 4.8`、`xdebug 3.1`、`yaml`。
+- 新增 `tests/php-series-smoke.sh`：多版本离线安装回归脚本，按系列参数执行 `install php@<系列>`、默认模块与 `10-opcache.ini` 检查、确认静态 libxcrypt，并可对 `COMPONENTS` 中的组件执行 `add/remove`；8.0 / 8.1 多版本验证通过（`ALL PASS: 8.0 8.1`）。
+- 验证：
+  - 7.4 默认计划、选中全部 11 个可用外部组件及 embed/ZTS 计划与旧路径实质一致（新路径仅额外显示 `source` / `sha256`，以及批次 11 依赖声明修复差异）。
+  - `tests/php_74_package.rs` 在无旧 `recipes/` 的隔离资源根下覆盖 `plan/list/graph/add/remove`、`xcrypt` 与 `libxcrypt`、`--with-openssl`、opcache shared 与移除、gd `avif` 拒绝、`protobuf` / `ssh2` 拒绝、11 个外部 PECL 闭包、只登记无 Recipe 的 `bcmath` / `xmlrpc` 拒绝及 `--enable-maintainer-zts` / `libphp7.so` / `libphp7.a`；`src/package.rs` 新增 7.4 Product Package 索引契约测试。
+  - 真实离线安装：`php@7.4`（7.4.33）成功，`myphp-7.4 -v` 正常；默认 `openssl` / `curl` / `libxml` / `mbstring` / `mysqli` / `pdo_mysql` / `pdo_sqlite` / `sodium` / `sqlite3` / `zip` / `zlib` / `FFI` 与 shared opcache（`10-opcache.ini` + `Zend OPcache`）加载正常，`libcrypt.so` 未出现在 `ldd` 中；`add/remove yaml` 均成功、加载 `yaml.so`，移除正常。

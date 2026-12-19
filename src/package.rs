@@ -1121,7 +1121,7 @@ recipe = "recipe.star"
         assert_eq!(catalog.get("php", "8.6").unwrap().version, "8.6.0");
         assert_eq!(catalog.get("ssh2", "1.6").unwrap().version, "1.6.1");
         let php_source = &sources.sources["php"];
-        assert_eq!(php_source.versions.len(), 7);
+        assert_eq!(php_source.versions.len(), 8);
         assert!(php_source.upstream.is_some());
     }
 
@@ -1386,6 +1386,38 @@ recipe = "recipe.star"
             );
             assert_eq!(sources.sources["php"].versions[series].len(), 1, "{series}");
         }
+        assert!(sources.sources["php"].upstream.is_some());
+    }
+
+    #[test]
+    fn php_74_product_package_matches_index_contract() {
+        let resources = Resources::discover(&repo_recipes()).unwrap().unwrap();
+        let (index, sources) = resources.load().unwrap();
+        let php = index.product_by_id("php-7.4").unwrap();
+        assert_eq!(php.name, "php");
+        assert_eq!(php.series, ["7.4"]);
+        assert_eq!(php.components.len(), 71);
+        assert_eq!(
+            php.components
+                .values()
+                .filter(|entry| entry.recipe.is_some())
+                .count(),
+            22
+        );
+        assert!(php.components["openssl"].recipe.is_some());
+        assert!(php.components["bcmath"].recipe.is_none());
+        assert!(php.components.contains_key("xmlrpc"));
+        assert!(php.components["xmlrpc"].recipe.is_none());
+        assert!(!php.components.contains_key("dl_test"));
+        assert!(!php.components.contains_key("random"));
+        assert_eq!(php.deps["7.4"]["libxcrypt"], ["4.5"]);
+        assert_eq!(php.components["openssl"].deps["7.4"]["openssl"], ["1.1.1"]);
+        assert_eq!(php.components["curl"].deps["7.4"]["libcurl"], ["7.88"]);
+        assert_eq!(php.components["libxml"].deps["7.4"]["libxml2"], ["2.11"]);
+        assert_eq!(php.components["intl"].deps["7.4"]["icu"], ["73.2"]);
+        let catalog = sources.to_catalog();
+        assert_eq!(catalog.get("php", "7.4").unwrap().version, "7.4.33");
+        assert_eq!(sources.sources["php"].versions["7.4"].len(), 1);
         assert!(sources.sources["php"].upstream.is_some());
     }
 }
