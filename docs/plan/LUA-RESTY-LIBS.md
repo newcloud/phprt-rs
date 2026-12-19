@@ -1,6 +1,6 @@
 # lua-resty 运行时库的落盘与查找
 
-状态：方案，未实现。
+状态：方案，未实现；当前不处理，仅记录问题与后续方案。
 
 本方案只处理一件事：`lua-resty-core` / `lua-resty-lrucache` 的 Lua 文件现在写进了
 共享的 LuaJIT 条目，产品树里没有；要把它们放进产品树，并让 nginx 能读到。
@@ -13,7 +13,8 @@
 两个 dep recipe 的安装命令把文件写进另一个依赖的前缀：
 
 ```python
-# recipes/dep/lua-resty-core.star、lua-resty-lrucache.star
+# packages/dep/lua-resty-core/lua-resty-core.star
+# packages/dep/lua-resty-lrucache/lua-resty-lrucache.star
 make install PREFIX={dep:luajit} LUA_LIB_DIR={dep:luajit}/share/lua/5.1
 ```
 
@@ -60,7 +61,7 @@ make install PREFIX={dep:luajit} LUA_LIB_DIR={dep:luajit}/share/lua/5.1
 
 ### 3.1 dep 只写自己的前缀
 
-两个 recipe 改成：
+两个 dep Package 的 recipe 改成：
 
 ```python
 make install PREFIX={prefix} LUA_LIB_DIR={prefix}/share/lua/5.1
@@ -173,11 +174,11 @@ LUA_PATH="$here/../share/lua/5.1/?.lua;;" exec "$here/../sbin/nginx" "$@"
 
 | 文件 | 改动 |
 | --- | --- |
-| `recipes/defs.star` | `dep()` 增加 `runtime_dirs` |
+| `packages/defs.star` | `dep()` 增加 `runtime_dirs` |
 | `src/recipe.rs` | 解析、校验 `runtime_dirs`（`check_relative`） |
 | `src/build.rs` | 部署阶段复制数据目录、写 `.phprt-files.json`、清理旧目录 |
-| `recipes/dep/lua-resty-core.star` / `lua-resty-lrucache.star` | 改 `PREFIX`、加 `artifacts` 和 `runtime_dirs` |
-| `recipes/products/nginx/_profile.star` | `post_install` 写 `bin/nginx` 包装脚本 |
+| `packages/dep/lua-resty-core/lua-resty-core.star` / `packages/dep/lua-resty-lrucache/lua-resty-lrucache.star` | 改 `PREFIX`、加 `artifacts` 和 `runtime_dirs` |
+| `packages/product/nginx/_profile.star` | `post_install` 写 `bin/nginx` 包装脚本 |
 | `src/actions.rs` | `write_file` 增加 `mode` |
 | `docs/design/CONTRACT.md` / `PRODUCT.md` / `DEP-STORE.md` | 字段和部署规则 |
 | `docs/manual/NGINX.md` / `USER.md` / `RECIPES.md` / `ADD-RECIPE.md` | 入口、树结构、dep 字段 |
