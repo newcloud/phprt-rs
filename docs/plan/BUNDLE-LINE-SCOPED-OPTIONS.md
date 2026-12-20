@@ -379,10 +379,48 @@ Plan
 - 不能先合并所有 Options，再决定最终版本。
 - 不能让旧版本的 Options 因为名称相同而自动作用于新版本。
 - 不能因为更换 Provider 而继续使用不属于该 Provider 的选项。
-- 先确定初始 Selection 和依赖来源，再匹配 Options；Options 新增的依赖槽必须进入下一轮，
-  直到没有新的绑定或 Options 变化。实现需要检测循环并报错。
 - 依赖来源、pin、Provider、逻辑线拆分等 Selection 信息在 Options 匹配前确定。
 - 所有合并结果保留来源（Platform / Product 文件、State、CLI），用于错误信息和诊断。
+
+### 5.1 迭代状态、收敛条件与循环诊断
+
+多阶段求解固定以下输入：Platform Bundle、Product Bundle、CLI、State 中的 Selection
+请求，以及当前平台上下文。每次迭代维护一个确定性的求解状态 `S`：
+
+- `bindings`：每个依赖槽 / 组件的最终绑定（组件线；槽的 package、package line、Provider、
+  逻辑线；来源 managed / bundled / system）。
+- `effective_options`：按当前 `bindings` 匹配并完成跨层合并后的组件 / 依赖 Options
+  （features、mode、variant、deps 转发）。
+- `targets`：当前激活的 Product、Component、Dependency 目标及其 Recipe 版本 / 线。
+- `closure`：每个激活目标的 feature 闭包，以及 feature `needs` 展开后产生的依赖槽和约束。
+
+每轮按固定顺序执行：
+
+1. 根据 Selection 请求、组件 / 产品约束、已激活目标和来源，重新解析或校验 `bindings`。
+   Bundle / CLI / State 写明的线、Provider 和来源是硬要求；冲突直接报错，不自动改选。
+2. 用当前 `bindings` 匹配各对象的 Options 作用域，合并 Platform -> Product -> State 显式 ->
+   CLI 显式，得到 `effective_options`。
+3. 展开激活目标和 feature 闭包；处理 feature `needs` / `dep_configure` 新增的依赖槽和
+   依赖约束，加载对应目标。
+4. 比较新一轮状态 `S'` 与 `S`。
+
+需要重新迭代（不能用上一轮结果直接结束）的条件：
+
+- 新增了依赖槽，或删除了不再需要的槽；
+- 任意槽 / 组件的 package、package line、Provider、逻辑线或来源发生变化；
+- 新增了激活的 Component / Dependency 目标；
+- feature 闭包变化导致新的 `requires` / `needs` / 约束出现；
+- 作用域重新匹配导致 `effective_options`、mode 或 variant 变化。
+
+**收敛判据**：连续一轮迭代后 `bindings`、激活目标集合、`effective_options`、`closure`
+（含全部激活目标的 feature 集合与产生的依赖槽）均不再变化。仅检查“没有新增依赖槽”不够，
+因为 Options 变化也可能导致 feature 或变体重新求值。
+
+**循环诊断**：每轮保存状态摘要（按固定顺序规范化 `bindings`、目标集合、Options 和
+feature 闭包后做哈希 / 比较）。若出现曾经出现过的状态且尚未收敛，立即报错，不无限循环；
+错误列出循环中发生变化的槽、组件、线和来源，并给出触发链（例如
+`component feature X needs dep Y -> dep Y 绑定 Provider@line -> 匹配 dep_options -> 新增 feature X`）。
+冲突约束、未知作用域和 Recipe 校验失败在产生时立即报错，不进入下一轮。
 
 ## 6. 跨层覆盖规则
 
@@ -423,9 +461,10 @@ Bundle 内层之间是 Product 覆盖 Platform；同一作用域块按 §4.2 做
 **State 与 CLI**
 
 - State 保存显式 Options，并记录所属作用域（组件线 / 依赖 `包@线`）。Bundle 默认 Options
-  不写入 State，每次求解按最终选择重新取匹配块。
-- 组件 / 依赖线变化且 CLI 没有给新 Options 时，旧作用域的 State 显式 Options 不匹配、
-  不生效；新线按新线的 Bundle 默认生效。成功同步后清理旧作用域显式块。
+  不写入 State，每次求解按最终选择重新取匹配块。旧 State 迁移产生的 `migrated` 快照按
+  §9.1 单独处理：只在原作用域生效，不算用户显式配置。
+- 组件 / 依赖线变化且 CLI 没有给新 Options 时，旧作用域的 State 显式 Options 与
+  `migrated` 快照都不匹配、不生效；新线按新线的 Bundle 默认生效。成功同步后清理旧作用域块。
 - CLI 显式 Options 绑定到本次解析出的作用域；没有作用域概念的 CLI 参数在解析出最终线后
   归入对应作用域。
 - `[dep_sources]` 保持 CLI > State > Bundle；来源非 `managed` 时不应用该槽 `dep_options`。
@@ -466,11 +505,22 @@ Bundle 默认还是 CLI / State，始终报错。
   Provider 包与包线是否存在、bundled 组件作用域是否等于当前系列、TOML 布局。
 - 这些结构校验不要求为未选中的槽加载未使用 Recipe；非 `managed` 来源的依赖仍按现有规则
   不加载 dep Recipe。
-- Plan 阶段对最终匹配并生效的块做严格 Recipe 能力与兼容性校验；对已经加载的 Recipe 也可
-  校验其他声明块中的选项名。
+- Plan 阶段对最终匹配并生效的块做严格 Recipe 能力与兼容性校验。
 - 未匹配块不生效，也不逐个输出 warning；避免平台层为多个产品系列 / 多个 Provider 写块时
-  产生噪音。`phprt audit` / 验收测试覆盖现有 Bundle 中所有声明块的有效性。
-- `[target...]` 条件未命中的块继续做结构与作用域引用校验，不参与合并。
+  产生噪音。但未匹配块不能长期缺少能力校验：实现中必须提供“离选校验”入口，由
+  `phprt audit` 和测试套件承担：
+  - 遍历 Platform Bundle 与全部 Product Bundle 中所有
+    `component_options` / `dep_options` 块（包括当前未选中线、未选中 Provider 和
+    `[target...]` 条件未命中的块）；
+  - 按块的作用域直接找到对应 Recipe（组件线 / bundled 组件所属产品系列 /
+    Provider `package@line`），不依赖它们进入当前 Plan 闭包；
+  - 校验对象存在、Recipe 线 / Provider `PROVIDES` 对应槽正确、feature / mode / variant 名
+    存在、组件 `deps` 转发的目标槽和 feature 可达、`requires` 中引用的声明合法；
+  - 环境相关条件（当前平台、命令是否存在、thread_safety 当前值）只做声明结构校验，不在
+    离选校验中判断“当前环境是否可用”，由激活时的 Plan 做严格校验；
+  - 离选校验失败时指出 Bundle 文件、表名、作用域和对应 Recipe 的可用项。所有 in-tree
+    Bundle 的离选校验必须通过。
+- `[target...]` 条件未命中的块同样纳入上述离选校验，不参与合并。
 
 ### 7.3 兼容约束
 
@@ -520,11 +570,25 @@ Bundle 默认还是 CLI / State，始终报错。
 
 ### 9.1 State 与 CLI 的具体语义
 
-- State 的组件显式 Options 记录作用域（组件线与显式 `mode` / `features` / `deps`）；依赖
-  显式意图记录 `source`、作用域（`package@package_line`）及显式 `variant` / `features`。
+- State 的组件显式 Options 记录来源（用户显式）、作用域（组件线与显式 `mode` /
+  `features` / `deps`）；依赖显式意图记录 `source`、作用域（`package@package_line`）及
+  显式 `variant` / `features`。
 - Bundle 默认 Options 不写入 State；`sync_selection` 不再把 Bundle 解析结果烘焙进 State。
-- 旧 `state.json` 迁移：把现有已保存的组件 / 依赖已解析值附加到其当前线的作用域，作为
-  显式 Options 保存；之后若线发生变化，旧作用域块不匹配且不会作用于新线。
+- **旧 `state.json` 迁移不能假设已有值都是用户显式配置。** 旧格式没有保存“显式 vs
+  Bundle 继承”的来源信息（例如旧的组件 `mode` / `features`、依赖 `features` 可能来自
+  当时的 Bundle 默认，却已写进 State）。迁移规则：
+  - 把旧格式中当前选中对象的已解析值附加到其当时的组件线 / 依赖 `package@package_line`
+    作用域，标记为 `migrated` 快照，而不是标记为用户显式 Options；
+  - 在作用域未变化时，`migrated` 快照作为匹配该作用域的兼容配置生效，优先级高于当前
+    Bundle 默认、低于用户新的显式 State Options 和 CLI 显式 Options，保证升级本身不改变
+    原有构建结果；
+  - 它不作为用户显式配置参与后续版本切换：组件线、依赖 Provider / 包线或产品系列变化后，
+    作用域不匹配则不生效，成功同步后清理旧快照，按新作用域匹配 Bundle 默认；
+  - 用户显式写入新 Options 或执行 `--reset` / `--reinstall --reset` 时，覆盖或清除
+    `migrated` 快照；`show` / 诊断信息需要能标出该配置来自旧 State 迁移，避免被误认为
+    用户当前显式配置；
+  - 若迁移后的快照在当前作用域已不合法（Recipe 能力随升级变化），按 §7.1 给出明确错误
+    和来源（`migrated`），提示用户修改 Options 或重置，不静默把它当作仍有效。
 - CLI / State 的 `feature:[...]` 集合表达式保持现有 `...` 语法：
   - `...` 以最终作用域下低优先级层（Bundle + 已合并的 State 显式）的集合为 base；
   - 没有 `...` 替换低优先级集合；
@@ -612,6 +676,12 @@ Bundle 文件隔离，产品选项不会跨文件混用。
 - `[dep_sources]` 为 `bundled` / `system` 时不应用 `dep_options`，不因缺少能力报错。
 - State 已有旧线显式 Options，仅执行 `version:6.0` 时旧块不继承，新线默认生效；成功同步后
   旧作用域块被清理。
+- 旧 `state.json` 升级：`migrated` 快照在同一作用域下保持原有效配置，高于 Bundle 默认、
+  低于新的显式配置；切换组件线 / Provider 后快照不继承并被清理；`show` 能标明来源。
+- 多阶段求解：feature `needs` 新增依赖槽后重新匹配 Options；构造循环用例确认报错并给出
+  触发链。
+- 离选校验：人为让未选中的作用域块引用不存在的 feature / mode / variant，`phprt audit`
+  与测试能报错，而不是只在切到该线时才发现。
 - CLI `feature:[...]` 的 `...` base、替换、`[]` 与 Bundle Options 的衔接正确。
 - 修改 `pin` 不使同线 Options 失效。
 - `--static` 与 Bundle variant、CLI / State 显式 variant 的优先级与现有规则一致。
@@ -705,8 +775,9 @@ DSL 的统一性体现在语义、归属和合并规则一致，而不是强迫�
    做结构与作用域校验，匹配块做严格能力校验。
 7. **解析顺序**：先合并 Selection、确定 Provider / 线，再匹配 Options；feature `needs`
    新增依赖槽时迭代求解直到稳定并检测循环。
-8. **State / CLI**：State 保存带作用域的显式 Options，Bundle 默认不写入；改线后旧作用域
-   显式 Options 不继承并在同步后清理；`...` 以低优先级合并结果为 base；`pin` 不进入作用域。
+8. **State / CLI**：State 保存带作用域的显式 Options，Bundle 默认不写入；旧 State 的
+   未知来源值保存为 `migrated` 快照而不是假定为用户显式；改线后旧作用域显式 Options 与
+   快照都不继承并在同步后清理；`...` 以低优先级合并结果为 base；`pin` 不进入作用域。
 9. **来源、variant、转发**：`dep_sources` 保持 Selection 语义，非 managed 不应用 Options；
    variant 保持现有优先级与 `--static` 规则；组件固定依赖关系属于 Recipe，Bundle 的
    `component_options.deps` 是显式转发并在最终依赖作用域上严格校验。
