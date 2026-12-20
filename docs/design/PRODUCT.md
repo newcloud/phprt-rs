@@ -349,8 +349,14 @@ TARGET = product(
 默认值来自两层配置，优先级 **Product > Platform**：
 
 - **Platform Bundle**：`bundles/platform/*.toml`（当前 `fedora43.toml` 默认、`debian13.toml`
-  非默认）。继续使用 `name` / `default` 字段，只按 `default = true` 选择；不引入 Tag
-  机制，也不参与安装目标身份。当前没有按名称选择 Platform Bundle 的参数。
+  非默认）。使用 `name` / `default` 字段和 `PlatformBundleIndex`；按
+  `--platform-bundle <name>`（CLI）> `state.platform_bundle`（已选实例）> 唯一
+  `default = true` 选择。不引入 Tag 机制，也不参与安装目标身份；多个默认、无默认、
+  名字重复或未知名字明确报错。选择只影响共享默认值，不改变 `[target...]` 对当前
+  执行环境的平台判断。安装 / 写入方案时记录到 state，后续 `add` / `remove` /
+  `update` / `scheme` / `show` 沿用；已安装实例切换需要 `install --reinstall` 或
+  `--reset` 配 `--platform-bundle`，`plan` / `graph` 可只预览。`scheme` 导出带
+  `--platform-bundle <name>`；`--lock` 仍锁精确补丁。
 - **Product Bundle**：`bundles/product/<产品>/<产品>@<系列>.toml`（`tag = "default"`）
   或 `<产品>-<tag>@<系列>.toml`（非默认 Tag）。固定 Header 是
   `product` / `series` / `package_name` / `tag`；禁止旧字段 `name` / `default` /

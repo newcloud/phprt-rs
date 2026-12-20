@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, target: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    10
+    11
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -139,6 +139,9 @@ pub struct ProjectState {
     /// Bundle 精确引用的 Product Package ID。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub package_name: String,
+    /// 当前实例选用的 Platform Bundle 名字；旧 state 为空时按默认 Platform Bundle 处理。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub platform_bundle: String,
     #[serde(default)]
     pub installed_version: String,
     /// 用户显式指定的版本线；bundle 解析出来的默认线不写在这里。
@@ -192,6 +195,7 @@ impl Default for ProjectState {
             target: String::new(),
             tag: String::new(),
             package_name: String::new(),
+            platform_bundle: String::new(),
             installed_version: String::new(),
             bindings: BTreeMap::new(),
             sections: BTreeMap::new(),
@@ -387,6 +391,10 @@ impl ProjectState {
         if version == 9 {
             // v9 -> v10：新增 target / tag / package_name；旧 state 留空，check 时按
             // 默认目标兼容恢复。
+            value["version"] = serde_json::Value::from(state_version());
+        }
+        if version == 10 {
+            // v10 -> v11：新增 platform_bundle；旧 state 留空，按默认 Platform Bundle 处理。
             value["version"] = serde_json::Value::from(state_version());
         }
         migrate_jpeg_package(&mut value);
@@ -1766,6 +1774,31 @@ mod tests {
         assert_eq!(state.deps["libcurl"].features, ["...", "-ssl"]);
         // 组件本来就是替换语义，不补 ...。
         assert_eq!(state.components["curl"].features, ["argon2"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v10_state_migrates_with_empty_platform_bundle() {
+        let path =
+            std::env::temp_dir().join(format!("phprt-state-v10-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 10, "active": true, "product": "demo", "series": "1.0",
+              "target": "demo", "tag": "default", "package_name": "demo-1.0",
+              "installed_version": "1.0.0", "components": {}, "deps": {}
+            }"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.version, state_version());
+        assert!(state.platform_bundle.is_empty());
+        state.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            saved.contains(&format!("\"version\": {}", state_version())),
+            "{saved}"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

@@ -30,14 +30,15 @@
 ### 1.1 命令行总览
 
 ```bash
-phprt [-c <配置>] [--resources <目录>] [--root <目录>] [--global --prefix <目录>] \
-      <子命令> <安装目标>@<系列> [组件或目标] [选项]
+phprt [-c <配置>] [--resources <目录>] [--platform-bundle <名字>] [--root <目录>] \
+      [--global --prefix <目录>] <子命令> <安装目标>@<系列> [组件或目标] [选项]
 ```
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `-c` / `--config` | `<root>/phprt.toml` + `<root>/phprt.local.toml` | 配置文件；指定后整体替换默认的两个配置文件，显式指定的文件不存在时报错 |
 | `--resources` | 自动查找 | 资源目录（含 `packages/` 和 `bundles/`）；覆盖 `phprt.toml` 的 `resources`；显式值必须存在且含 `packages/`、`bundles/` |
+| `--platform-bundle <名字>` | 状态记录；无记录时唯一 `default = true` | 选择 `bundles/platform/*.toml` 里的 Platform Bundle，取文件里的 `name`（如 `debian13`）；优先级 CLI > `state.platform_bundle` > 默认条目；全局参数，可写在子命令前后 |
 | `--root` | `.` | 项目根目录；本地模式的工具目录默认 `<root>/.phprt` |
 | `--internal-dir` | 无 | 本地模式专用；覆盖 `local_internal_dir`，可绝对或相对 |
 | `--build-dir` | 无 | 覆盖 `local_build_dir`（本地）/ `global_build_dir`（全局）；可绝对或相对。本地默认 `<工具目录>/build`（即 `.phprt/build`），全局默认 `~/phprtbuild` |
@@ -307,7 +308,7 @@ default_answer = "y"
 | `--modules <SPEC>` | nginx 的编译模块；如 `http_ssl,http_v2` |
 | `--php-path <PATH>` | FrankenPHP 的 PHP 树；必须已经装好、带 embed（`libphp.so` 或 `libphp.a`）和 ZTS。见 [PHP.md](PHP.md) |
 
-持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。
+持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。全局 `--platform-bundle` 在解析 Bundle 的命令上生效，选择规则见 §3.5。
 
 `--feature` 控制产品自己的布尔编译开关（如 nginx 的 `xcrypt`、GreatSQL 的 `rocksdb` / `router`）：
 
@@ -571,7 +572,8 @@ phprt plan php@8.5 --sapi="fpm"
     方案 = state.components - --disable-default-component + --component
 ```
 
-- 默认值来自 Platform Bundle（`bundles/platform/*.toml`，只加载 `default = true` 的条目，当前为 `fedora43.toml`）和 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，默认 Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`），优先级 Product > Platform。`[default_components]` 只出现在 Product Bundle 层，写 `mode` / `features` / `deps`，可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`；系列文件可覆盖 `mode`。默认组件可以写 bundled 组件，也可以写兼容当前系列的外部组件（如 `php-full-ext@8.6` 的 15 个外部扩展），外部组件按 profile 的 source 默认 mode 安装。Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`，不再有 `default = true` 字段；每个安装目标独立安装实例。
+- 默认值来自 Platform Bundle（`bundles/platform/*.toml`，由 `--platform-bundle <名字>` / `state.platform_bundle` 选择；未指定时要求有且只有一个 `default = true`，当前默认 `fedora43.toml`，`debian13.toml` 是非默认可选配置）和 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，默认 Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`），优先级 Product > Platform。`[default_components]` 只出现在 Product Bundle 层，写 `mode` / `features` / `deps`，可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`；系列文件可覆盖 `mode`。默认组件可以写 bundled 组件，也可以写兼容当前系列的外部组件（如 `php-full-ext@8.6` 的 15 个外部扩展），外部组件按 profile 的 source 默认 mode 安装。Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`，不再有 `default = true` 字段；每个安装目标独立安装实例。
+- Platform Bundle 的选择优先级是 CLI `--platform-bundle` > state 记录的 `platform_bundle` > 唯一 `default = true`；它只决定共享默认值，不改变 `[target...]` 对实际执行环境的平台判断。重复的 `name`、多个 `default = true`、没有默认项或找不到指定名字都直接报错。安装 / 首次写入方案时记录到 `state.platform_bundle`，后续 `add` / `remove` / `update` / `scheme` / `show` 沿用；已安装实例切换 Platform Bundle 需要用 `install --reinstall --platform-bundle <名字>` 或 `install --reset --platform-bundle <名字>`，普通命令会拒绝并提示。
 - `[default_components]` 只在首次初始化方案（`active=false`）时、由最终执行环境的 `run_body` seed；已有方案不会自动补新默认项。OCI 的 `buildimages use` / 命令转发只准备构建环境，不会提前 seed 或把 state 标记为 active。要把新默认组件加到已有树，用 `add <安装目标>@<系列> <组件>=mode:<方式>`。
 - `[component_presets]` 只提供选中组件时的默认 feature，不会默认安装组件。
 - `--disable-default-component openssl` 从本次方案扣除；首次 install 成功后落盘。
@@ -637,7 +639,7 @@ phprt install php@8.5 --dep jpeg=3.1                    # 唯一候选可省略�
 - 等号左边是依赖槽；右边是包名 + 源码段的线。省略包名时用同名包，没有同名包时要求只有一个候选。
 - provider 是替代品，不是附加库：`zlib=zlib-ng-compat@2.3` 用 zlib-ng 的 compat 构建替换依赖槽 `zlib`，产出的仍是 `zlib.h` / `libz.so`，依赖方不用改。
 - `jpeg` 没有同名包和同名源码段，只由 `libjpeg-turbo` 填充；包和源码段都叫 `libjpeg-turbo`，槽仍是 `jpeg`。
-- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 `zlib = "zlib-ng-compat@2.3"` 和 PHP 7.4 ~ 8.6 的 `jpeg = "libjpeg-turbo@3.1"` 都在默认 Platform Bundle `bundles/platform/fedora43.toml`，产品系列 Bundle 不再重复。
+- PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 `zlib = "zlib-ng-compat@2.3"` 和 PHP 7.4 ~ 8.6 的 `jpeg = "libjpeg-turbo@3.1"` 都在默认 Platform Bundle `bundles/platform/fedora43.toml`，产品系列 Bundle 不再重复；选择 `--platform-bundle debian13` 时同槽默认线来自 `debian13.toml`（如 `zlib = "1.3"`）。
 - 选中结果写进 `state.deps`（`package` / `line` / `version`）；命令行显式传入时还会写进 `state.bindings`。`scheme --lock` 导出成 `--dep zlib=zlib-ng-compat@<补丁>`。
 - Bundle 可以用 `{ version = "...", pin = "..." }` 固定当前 Bundle 的依赖或外部组件补丁版本，例如 `[deps.luajit] version = "2.1"; pin = "2.1-20261107"`（或 inline table `luajit = { version = "2.1", pin = "2.1-20261107" }`；顶层组件同理）。`pin` 只是 Bundle 内对选用补丁的锁定，不是禁用 catalog 更新：它本身不写入 `source.toml`，`catalog update` 仍照常更新该线上游补丁；install / update / add / remove 使用 pin 的补丁并跳过该依赖的自动补丁检查，不会在使用时自动升到线内新补丁。`pin` 必须属于 `version` 线且在该线 catalog 里存在，否则直接报错，不回落其他版本；只影响当前 Bundle，不影响其他 Bundle。解析具体补丁时 CLI 显式补丁 / `--lock` > Bundle pin > 线内最大补丁（pin 只在声明线和选中线一致时生效）。仓库中 `bundles/product/nginx/nginx@1.30.toml` 留有注释掉的 luajit pin 示例。
 - `--dep zlib=zlib-ng@2.3` 报错：`zlib-ng` 是源码段名，不是包（包名是 `zlib-ng-compat`）。
@@ -660,8 +662,8 @@ phprt available --product php --series 8.6
 
 - `list` 只列安装实例，不接受位置参数和过滤选项。
 - `show` 查看单个安装实例的方案和组件状态；`--installed` 和 `--pending` 互斥。
-- `available` 列出仓库声明的可选安装目标；`--product` 过滤逻辑 Product，`--series`
-  过滤产品 Series（不是补丁版本）。
+- `available` 列出仓库声明的可选安装目标；不带过滤参数时末尾另列 Platform Bundle（`名字 (default)` 表示默认项）；`--product` 过滤逻辑 Product，`--series` 过滤产品 Series（不是补丁版本）。`--platform-bundle` 不影响 available 的列表内容。
+- `list` 的 `platform` 列显示该实例记录的 Platform Bundle（旧 state 或未写入时显示 `-`）；`show` 额外输出一行 `platform-bundle <名字>`。
 
 `show` 的输出格式和组件状态见本手册 §输出。
 
@@ -675,6 +677,10 @@ php-full-ext@8.6
 php-zts-embed@8.6
 php@8.5
 php@8.4
+
+platform
+fedora43 (default)
+debian13
 ```
 
 列表展示的是仓库声明的可选方案，不保证每个方案在当前平台都已通过 Recipe / 平台校验。
@@ -998,6 +1004,7 @@ phprt install php@8.5 'curl=mode:static,dep:libcurl[ssl],gd=mode:static,feature:
 - 产品输入，写成 `--php-path=PATH`；值来自 state，含空格时给值加 shell 引号；
 - 用户用 `--dep` 钉的依赖线，写成命令行上的 `--dep NAME=LINE`；
 - **不含**补丁号、解析出的依赖线交集、feature 并集、recipe 的 configure 参数（只导出选择和用户附加的参数，不展开 recipe flags）；要连补丁一起复制用 `scheme --lock`，见本手册 §锁定与旧补丁。
+- Platform Bundle 选择写成命令末尾的 `--platform-bundle <名字>`，保证默认条目以后变化时也能复现同一组默认值。
 - 构建环境是 OCI 实例时，命令末尾加 `--image <digest>`，并打印准备镜像的注释；实例名不导出。见 [OCI.md](OCI.md)。
 
 导入就是 `install` 的第二个位置参数，并带同样的 `--sapi`：
@@ -1020,7 +1027,8 @@ phprt install php@8.5 'curl=mode:static,swoole=mode:shared,xdebug=mode:shared' -
 ### 4.7 `--reinstall` / `--reset` 的边界
 
 - `install --reinstall`：保持已安装的方案、版本线和 Bundle 身份，在“目标补丁已经装过”时等下载和解压成功后把现有树改名 `<安装目标>-<补丁>-backup-<日期>`（重名加 `-2`），再全新安装；补丁不同时不改名；
-- `install --reset`：忽略已安装的组件、版本线和段配置，按当前 bundle 默认值和命令行参数重新求解，再按同样规则备份安装；reset 不改变安装目标和 Bundle 身份；
+- `install --reset`：忽略已安装的组件、版本线和段配置，按当前 bundle 默认值和命令行参数重新求解，再按同样规则备份安装；reset 不改变安装目标和 Product Bundle 身份；Platform Bundle 不传 `--platform-bundle` 时保留 state 记录的选择，传了则切换；
+- 已安装实例切换 Platform Bundle 必须用 `install --reinstall --platform-bundle <名字>` 或 `install --reset --platform-bundle <名字>`；`plan` / `graph` 可只用 `--platform-bundle` 预览，不写 state；
 - 已安装实例的 `add` / `remove` / `update` / `reinstall` / `reset` / `scheme` / `audit` /
   `buildimages use` 都从 state / marker 恢复原目标与 Bundle 身份；原 Bundle 被删除、或
   同一 tag 指向了不同 `package_name` 时明确报错，不会静默切换 Bundle；
@@ -1100,19 +1108,20 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 ### 5.2 格式
 
-当前 schema 版本是 10；`target` / `tag` / `package_name` 记录安装目标与 Bundle 身份，
+当前 schema 版本是 11；`target` / `tag` / `package_name` / `platform_bundle` 记录安装目标与 Bundle 身份，
 `sections` / `thread_safety` / `features` / `tools` / `build` / `default_static` 等是
 可选字段，旧文件没有它们时按兼容规则读取：
 
 ```json
 {
-  "version": 10,
+  "version": 11,
   "active": true,
   "product": "php",
   "series": "8.5",
   "target": "php",
   "tag": "default",
   "package_name": "php-8.5",
+  "platform_bundle": "fedora43",
   "installed_version": "8.5.12",
   "bindings": {
     "swoole": { "line": "6.2" },
@@ -1175,13 +1184,14 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，当前 10；v3–v9 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`），更旧的直接报错 |
+| `version` | schema 版本，当前 11；v3–v10 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`，旧 state 留空并按默认 Platform Bundle 解析），更旧的直接报错 |
 | `active` | 方案是否已经初始化。false 时下次 `run_body` 按当前 EffectiveBundle seed 默认组件；写过方案（包括空方案）后 `components` 就是权威列表 |
 | `product` | 逻辑 Product（如 `php`），用于 Recipe / Component / Package 归属 |
 | `series` | 产品系列 |
 | `target` | 用户安装目标（不带 `@系列`），如 `php`、`php-zts-embed`；旧 State 缺失时默认为 `product` |
 | `tag` | Product Bundle Tag；旧 State 缺失时默认为 `default` |
 | `package_name` | 精确引用的 Product Package ID；旧 State 缺失时按当前默认 Product Bundle 恢复并校验 |
+| `platform_bundle` | 选用的 Platform Bundle 名字（`bundles/platform/*.toml` 的 `name`）；旧 State 缺失时按唯一 `default = true` 解析；后续命令沿用，切换需 `--reinstall` 或 `--reset` |
 | `installed_version` | 最近一次成功安装的产品补丁版本；默认解析沿用它，`update` 才前进 |
 | `bindings` | 用户显式指定的版本线：`{line}` 或 `{package, line}`；bundle 默认线不写在这里 |
 | `sections` | 产品段选择：段名 → 条目名 → 配置名 → 值；空/缺失表示沿用 bundle 的 `[段名] default` |
@@ -1723,15 +1733,16 @@ dep 节点有可选字段 `package`（具体包名）；`line` 是源码段的�
 `list` 不带参数：
 
 ```text
-product        version      tree
-php@8.5        8.5.12       .phprt/php-8.5.12
-nginx@1.29     1.29.8       .phprt/nginx-1.29.8
+product        version      platform     tree
+php@8.5        8.5.12       fedora43     .phprt/php-8.5.12
+nginx@1.29     1.29.8       debian13     .phprt/nginx-1.29.8
 ```
 
 `show <安装目标>@<系列>`：
 
 ```text
 series 8.5（php 8.5.12）
+platform-bundle fedora43
 name             source    modes              version    status
 curl             bundled   static,shared      8.5.12     installed
 swoole           external  shared             6.2.5      pending

@@ -1,6 +1,7 @@
 //! Platform / Product Bundle 按固定顺序合并成一个 `EffectiveBundle`。
 //!
-//! - `bundles/platform/*.toml`：跨产品共用的依赖默认与工具链偏好（只加载 `default = true`）。
+//! - `bundles/platform/*.toml`：跨产品共用的依赖默认与工具链偏好；按 `--platform-bundle`
+//!   选择，没选时要求唯一的 `default = true`。
 //! - `bundles/product/<产品>/*.toml`：仓库维护的产品形态配置，由 `ProductBundleIndex` 索引和选择。
 //!
 //! 合并顺序固定为「全局基础 → 全局命中平台 → 产品基础 → 产品命中平台 →
@@ -152,6 +153,108 @@ pub struct TargetTable {
     pub dep_features: BTreeMap<String, Vec<String>>,
     pub default_components: BTreeMap<String, ComponentDefault>,
     pub domain: BTreeMap<String, toml::Value>,
+}
+
+/// Platform Bundle 索引条目：只记录名称、默认标记和文件位置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformBundleEntry {
+    pub name: String,
+    pub default: bool,
+    pub source_file: PathBuf,
+}
+
+/// 全部 Platform Bundle 的身份索引。
+#[derive(Debug, Clone, Default)]
+pub struct PlatformBundleIndex {
+    pub entries: Vec<PlatformBundleEntry>,
+}
+
+impl PlatformBundleIndex {
+    /// 扫描 `bundles/platform/*.toml`，只读取并校验 Header（name / default）和名称唯一性。
+    pub fn load(resources_root: &Path) -> Result<Self> {
+        let platform_root = resources_root.join("bundles").join("platform");
+        let mut entries = Vec::new();
+        let mut seen: BTreeMap<String, PathBuf> = BTreeMap::new();
+        for path in collect_toml_files(&platform_root)? {
+            let raw = read_toml_table(&path)?;
+            let header = platform_header(&raw, &path)?;
+            if let Some(previous) = seen.insert(header.name.clone(), path.clone()) {
+                bail!(
+                    "{}: Platform Bundle 的 name={:?} 重复（已由 {} 声明）",
+                    path.display(),
+                    header.name,
+                    previous.display()
+                );
+            }
+            entries.push(PlatformBundleEntry {
+                name: header.name,
+                default: header.default,
+                source_file: path,
+            });
+        }
+        entries.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then_with(|| a.source_file.cmp(&b.source_file))
+        });
+        Ok(Self { entries })
+    }
+
+    /// 选择 Platform Bundle：显式名字优先，否则要求恰好一个 `default = true`。
+    pub fn resolve(&self, requested: Option<&str>) -> Result<&PlatformBundleEntry> {
+        if let Some(name) = requested {
+            return self
+                .entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .ok_or_else(|| {
+                    anyhow!(
+                        "找不到 Platform Bundle {name:?}（可用：{}）",
+                        self.available_text()
+                    )
+                });
+        }
+        let defaults: Vec<&PlatformBundleEntry> =
+            self.entries.iter().filter(|entry| entry.default).collect();
+        match defaults.as_slice() {
+            [entry] => Ok(*entry),
+            [] if self.entries.is_empty() => bail!(
+                "没有找到任何 Platform Bundle（bundles/platform/*.toml）；\
+                 请添加 default = true 或使用 --platform-bundle <名字>"
+            ),
+            [] => bail!(
+                "没有 default = true 的 Platform Bundle（可用：{}）；\
+                 请保留一个默认，或用 --platform-bundle <名字> 指定",
+                self.available_text()
+            ),
+            _ => bail!(
+                "多个 Platform Bundle 声明了 default = true（{}）；\
+                 请只保留一个默认，或用 --platform-bundle <名字> 指定",
+                defaults
+                    .iter()
+                    .map(|entry| entry.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+
+    fn available_text(&self) -> String {
+        if self.entries.is_empty() {
+            return "无".to_owned();
+        }
+        self.entries
+            .iter()
+            .map(|entry| {
+                if entry.default {
+                    format!("{}（默认）", entry.name)
+                } else {
+                    entry.name.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 /// Product Bundle 索引条目：只记录身份信息，不解析 Bundle 内容。
@@ -515,11 +618,9 @@ impl BundleLayers {
         })
     }
 
-    /// 按新 Repository 布局加载：`bundles/platform/` 的默认 Platform Bundle +
-    /// 由 Product Bundle Index 选中的 Product Bundle 条目。
-    ///
-    /// 只完整解析选中的 Bundle；未选中的文件只读取身份声明。Product Bundle
-    /// 的 `package_name` 必须引用 Package Index 中匹配的 Product Package `id`。
+    /// 按新 Repository 布局加载：默认 Platform Bundle + 由 Product Bundle Index 选中的
+    /// Product Bundle 条目。
+    #[cfg(test)]
     pub fn load_package(
         resources_root: &Path,
         entry: &ProductBundleEntry,
@@ -527,24 +628,34 @@ impl BundleLayers {
         metas: &[RecipeMeta],
         ctx: &PlatformContext,
     ) -> Result<Self> {
-        let bundles_root = resources_root.join("bundles");
+        let index = PlatformBundleIndex::load(resources_root)?;
+        let platform_bundle = index.resolve(None)?;
+        Self::load_package_selected(entry, platform_bundle, packages, metas, ctx)
+    }
 
-        let mut selected_platform: Option<(PathBuf, toml::Table)> = None;
-        for path in collect_toml_files(&bundles_root.join("platform"))? {
-            let raw = read_toml_table(&path)?;
-            let header = platform_header(&raw, &path)?;
-            if header.default && selected_platform.is_none() {
-                selected_platform = Some((path, raw));
-            }
+    /// 按显式选中的 Platform Bundle 和 Product Bundle 条目加载。
+    ///
+    /// 只完整解析选中的 Bundle；未选中的文件只读取身份声明。Product Bundle
+    /// 的 `package_name` 必须引用 Package Index 中匹配的 Product Package `id`。
+    pub fn load_package_selected(
+        entry: &ProductBundleEntry,
+        platform_bundle: &PlatformBundleEntry,
+        packages: &crate::package::PackageIndex,
+        metas: &[RecipeMeta],
+        ctx: &PlatformContext,
+    ) -> Result<Self> {
+        let path = &platform_bundle.source_file;
+        let mut raw = read_toml_table(path)?;
+        let header = platform_header(&raw, path)?;
+        if header.name != platform_bundle.name || header.default != platform_bundle.default {
+            bail!(
+                "{}: Platform Bundle Header 与索引条目不一致",
+                path.display()
+            );
         }
-        let global = match selected_platform {
-            Some((path, mut raw)) => {
-                raw.remove("name");
-                raw.remove("default");
-                parse_layer(&path, raw, BundleLayer::Global, ctx, None)?.into_global(&path)
-            }
-            None => GlobalBundle::default(),
-        };
+        raw.remove("name");
+        raw.remove("default");
+        let global = parse_layer(path, raw, BundleLayer::Global, ctx, None)?.into_global(path);
         validate_global_keys(&global, metas)?;
 
         let path = &entry.source_file;
@@ -744,6 +855,7 @@ fn read_toml_table(path: &Path) -> Result<toml::Table> {
 }
 
 struct PlatformHeader {
+    name: String,
     default: bool,
 }
 
@@ -785,10 +897,28 @@ fn platform_header(table: &toml::Table, path: &Path) -> Result<PlatformHeader> {
             );
         }
     }
-    let _name = string_field(table, "name", path)?;
+    let name = string_field(table, "name", path)?;
+    if !valid_platform_bundle_name(&name) {
+        bail!(
+            "{}: Platform Bundle 的 name={name:?} 含非法字符（只允许 ASCII 字母、数字、点、下划线、连字符，且不能是 . 或 ..）",
+            path.display()
+        );
+    }
     Ok(PlatformHeader {
+        name,
         default: bool_field(table, "default", path)?,
     })
+}
+
+fn valid_platform_bundle_name(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.starts_with('.')
+        && !value.ends_with('.')
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
 fn product_bundle_header(table: &toml::Table, path: &Path) -> Result<ProductBundleHeader> {
@@ -2244,6 +2374,7 @@ pub fn validate_package_defaults(
     resources_root: &Path,
     product: &str,
     index: &ProductBundleIndex,
+    platform_bundle: &PlatformBundleEntry,
     packages: &crate::package::PackageIndex,
     declarations: &crate::recipe::DeclarationCache,
     metas: &[RecipeMeta],
@@ -2257,6 +2388,7 @@ pub fn validate_package_defaults(
         validate_bundle_entry(
             resources_root,
             entry,
+            platform_bundle,
             packages,
             declarations,
             metas,
@@ -2272,13 +2404,14 @@ pub fn validate_package_defaults(
 pub fn validate_bundle_entry(
     resources_root: &Path,
     entry: &ProductBundleEntry,
+    platform_bundle: &PlatformBundleEntry,
     packages: &crate::package::PackageIndex,
     declarations: &crate::recipe::DeclarationCache,
     metas: &[RecipeMeta],
     catalog: &Catalog,
     ctx: &PlatformContext,
 ) -> Result<()> {
-    let layers = BundleLayers::load_package(resources_root, entry, packages, metas, ctx)?;
+    let layers = BundleLayers::load_package_selected(entry, platform_bundle, packages, metas, ctx)?;
     let bundle = layers.effective(ctx)?;
     bundle.check_product(&entry.product)?;
     let product_package_id = layers.product_package_id.as_deref().ok_or_else(|| {

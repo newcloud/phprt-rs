@@ -64,6 +64,10 @@ struct Cli {
     #[arg(long, global = true, value_name = "DIR", value_parser = path_value)]
     resources: Option<PathBuf>,
 
+    /// Platform Bundle 名字（bundles/platform/*.toml 的 name）；不写时用 default = true
+    #[arg(long = "platform-bundle", global = true, value_name = "NAME")]
+    platform_bundle: Option<String>,
+
     /// 项目根目录；本地模式的工具目录默认 <root>/.phprt
     #[arg(long, default_value = ".", global = true)]
     root: PathBuf,
@@ -1385,22 +1389,6 @@ fn run_body(
     let product_name = identity.product.clone();
     let target_name = identity.target.clone();
     let series = identity.series.clone();
-    let layers =
-        BundleLayers::load_package(&resources.root, bundle_entry, &packages, &metas, &platform)?;
-    let product_package_id = layers.product_package_id.clone().ok_or_else(|| {
-        anyhow!(
-            "{} 的 Product Bundle 没有关联 Product Package",
-            identity.label()
-        )
-    })?;
-    let repo = PackageRepository {
-        resources,
-        packages,
-        declarations,
-        product_package_id,
-    };
-    // 能力表每次都加载并校验，即使这次选 system：文件坏了是仓库资源的 bug。
-    let linker_table = linker::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     // 会修改产品树或产品状态的命令先拿 product 锁，覆盖现场判定、备份、安装和 state 保存。
     // `--downloads` 只取源码，不碰产品现场，不拿 product 锁。
     let modifies_product = match &cli.cmd {
@@ -1419,6 +1407,84 @@ fn run_body(
     } else {
         None
     };
+    let state_file = state::state_path(&cli.root, &target_name, &series);
+    let mut project = ProjectState::load(&state_file)?;
+    project.check(&identity)?;
+    if project.active
+        && !project.installed_version.is_empty()
+        && let marker::Site::Complete(tree) =
+            marker::site(&cli.root, &target_name, &project.installed_version)
+    {
+        tree.check_identity(&identity)?;
+    }
+    // Platform Bundle：CLI > state 记录 > default = true；已安装实例切换需要显式重建。
+    let platform_index = bundle::PlatformBundleIndex::load(&resources.root)?;
+    let cli_platform = cli
+        .platform_bundle
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    let selected_platform = match cli_platform.as_deref() {
+        Some(name) => platform_index.resolve(Some(name))?,
+        None if !project.platform_bundle.is_empty() => {
+            platform_index.resolve(Some(&project.platform_bundle))?
+        }
+        None => platform_index.resolve(None)?,
+    };
+    let recorded_platform = if !project.platform_bundle.is_empty() {
+        Some(project.platform_bundle.clone())
+    } else if project.active || !project.installed_version.is_empty() {
+        Some(platform_index.resolve(None)?.name.clone())
+    } else {
+        None
+    };
+    if let Some(previous) = recorded_platform.as_deref()
+        && previous != selected_platform.name
+    {
+        let preview = matches!(&cli.cmd, Cmd::Plan { .. } | Cmd::Graph { .. });
+        let rebuilding = matches!(
+            &cli.cmd,
+            Cmd::Install {
+                reinstall: true,
+                ..
+            } | Cmd::Install { reset: true, .. }
+        );
+        if !preview && !rebuilding {
+            bail!(
+                "{target_name}@{series} 当前使用 Platform Bundle {previous}；\
+                 切换为 {} 需要 --reinstall 或 --reset：\n  \
+                 phprt install {target_name}@{series} --reset --platform-bundle {}\n  \
+                 或 phprt install {target_name}@{series} --reinstall --platform-bundle {}",
+                selected_platform.name,
+                selected_platform.name,
+                selected_platform.name
+            );
+        }
+    }
+    project.platform_bundle = selected_platform.name.clone();
+
+    let layers = BundleLayers::load_package_selected(
+        bundle_entry,
+        selected_platform,
+        &packages,
+        &metas,
+        &platform,
+    )?;
+    let product_package_id = layers.product_package_id.clone().ok_or_else(|| {
+        anyhow!(
+            "{} 的 Product Bundle 没有关联 Product Package",
+            identity.label()
+        )
+    })?;
+    let repo = PackageRepository {
+        resources,
+        packages,
+        declarations,
+        product_package_id,
+    };
+    // 能力表每次都加载并校验，即使这次选 system：文件坏了是仓库资源的 bug。
+    let linker_table = linker::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let explicit_patch = requested != series;
     let selected_package_id = Some(repo.product_package_id.as_str());
     let product_meta = metas
@@ -1437,18 +1503,9 @@ fn run_body(
         })?;
     // 产品 recipe 的 PLATFORM 加载后立即检查；组件 / 依赖留到最终依赖图。
     recipe::check_recipe_platform(product_meta, &platform)?;
-    let state_file = state::state_path(&cli.root, &target_name, &series);
-    let mut project = ProjectState::load(&state_file)?;
-    project.check(&identity)?;
-    if project.active
-        && !project.installed_version.is_empty()
-        && let marker::Site::Complete(tree) =
-            marker::site(&cli.root, &target_name, &project.installed_version)
-    {
-        tree.check_identity(&identity)?;
-    }
     // 按当前默认配置重来：丢掉已装记录的组件、版本选择和段配置，保留产品补丁、
-    // 产品输入和构建环境。之后会和首次安装一样从 bundle 默认组件开始求解。
+    // 产品输入、构建环境和 Platform Bundle 选择。之后会和首次安装一样从 bundle
+    // 默认组件开始求解。
     if reset {
         project.reset_to_defaults();
     }
@@ -1508,6 +1565,7 @@ fn run_body(
         &repo.resources.root,
         &product_name,
         &bundle_index,
+        selected_platform,
         &repo.packages,
         &repo.declarations,
         &metas,
@@ -1518,6 +1576,7 @@ fn run_body(
         bundle::validate_bundle_entry(
             &repo.resources.root,
             bundle_entry,
+            selected_platform,
             &repo.packages,
             &repo.declarations,
             &metas,
@@ -2109,6 +2168,7 @@ fn run_body(
             installed, pending, ..
         } => {
             println!("series {series}（{target_name} {version}）");
+            println!("platform-bundle {}", selected_platform.name);
             if let Ok(product) = reg.product(&product_name) {
                 print!(
                     "{}",
@@ -2163,7 +2223,7 @@ fn run_body(
                 resolved,
                 probe,
             )?;
-            let sim = render::build(
+            let mut sim = render::build(
                 &reg,
                 &prepared.order,
                 &cli.root.display().to_string(),
@@ -2175,6 +2235,7 @@ fn run_body(
                 &bundle.dep_variants,
                 &prepared,
             )?;
+            sim.platform_bundle = selected_platform.name.clone();
             if json {
                 println!("{}", render::to_json(&sim)?);
             } else {
@@ -2202,6 +2263,9 @@ fn run_body(
                 &is_dep_kind(&metas),
                 &project.features,
             );
+            scheme
+                .command
+                .push_str(&format!(" --platform-bundle {}", selected_platform.name));
             // 静态意向不进方案指纹，但导出的重建命令要能复现它。
             if static_intent {
                 scheme.command.push_str(" --static");
@@ -2319,7 +2383,7 @@ fn run_body(
             // 默认 Feature 只进入本次构建，不写回 State（避免默认值变成 sticky）。
             let build_features =
                 plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
-            let sim = render::build(
+            let mut sim = render::build(
                 &reg,
                 &prepared.order,
                 &cli.root.display().to_string(),
@@ -2331,6 +2395,7 @@ fn run_body(
                 &bundle.dep_variants,
                 &prepared,
             )?;
+            sim.platform_bundle = selected_platform.name.clone();
             print!("{}", render::to_text(&sim));
             let build_key = buildenv::signature_key(&project);
             let build_opts = build::Options {
@@ -2479,7 +2544,8 @@ fn run_body(
                     &is_dep,
                     &project.features,
                 );
-                let command = with_static_intent(command, static_intent);
+                let mut command = with_static_intent(command, static_intent);
+                command.push_str(&format!(" --platform-bundle {}", selected_platform.name));
                 print!("{}", buildenv::scheme_text(&project, command));
             } else {
                 let command = marker::scheme_command(
@@ -2494,7 +2560,8 @@ fn run_body(
                     &is_dep_kind(&metas),
                     &project.features,
                 );
-                let command = with_static_intent(command, static_intent);
+                let mut command = with_static_intent(command, static_intent);
+                command.push_str(&format!(" --platform-bundle {}", selected_platform.name));
                 print!("{}", buildenv::scheme_text(&project, command));
             }
         }
@@ -2652,7 +2719,7 @@ fn run_body(
             let features = reg_features(&reg, &sel);
             let mut scheme_bindings = project.bindings.clone();
             scheme_bindings.extend(pin_lines(&cli_pins));
-            let scheme = marker::Scheme::new(
+            let mut scheme = marker::Scheme::new(
                 &target_name,
                 &series,
                 &sel,
@@ -2664,6 +2731,9 @@ fn run_body(
                 &is_dep_kind(&metas),
                 &project.features,
             );
+            scheme
+                .command
+                .push_str(&format!(" --platform-bundle {}", selected_platform.name));
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
 
             // 没有安装树时不代跑 install，只记方案。
@@ -2830,7 +2900,7 @@ fn run_body(
             project.bindings.extend(pin_lines(&cli_pins));
             let desired: BTreeSet<String> = order.iter().map(|t| t.name.clone()).collect();
             project.prune_bindings(&desired);
-            let scheme = marker::Scheme::new(
+            let mut scheme = marker::Scheme::new(
                 &target_name,
                 &series,
                 &sel,
@@ -2842,6 +2912,9 @@ fn run_body(
                 &is_dep_kind(&metas),
                 &project.features,
             );
+            scheme
+                .command
+                .push_str(&format!(" --platform-bundle {}", selected_platform.name));
 
             let tree_version = project.installed_version.clone();
             let tree = marker::tree_path(&cli.root, &target_name, &tree_version);
@@ -3547,6 +3620,7 @@ fn print_available_bundles(
     let resources = package::Resources::discover(resources_root)?;
     let (packages, _) = resources.load()?;
     let index = bundle::ProductBundleIndex::load(&resources.root, &packages)?;
+    let platform_index = bundle::PlatformBundleIndex::load(&resources.root)?;
     let mut rows: Vec<_> = index
         .entries
         .iter()
@@ -3572,6 +3646,17 @@ fn print_available_bundles(
         }
         println!("{}@{}", entry.target_name, entry.series);
     }
+    if product.is_none() && series.is_none() {
+        println!();
+        println!("platform");
+        for entry in &platform_index.entries {
+            if entry.default {
+                println!("{} (default)", entry.name);
+            } else {
+                println!("{}", entry.name);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -3586,16 +3671,24 @@ fn print_states(root: &Path) -> Result<()> {
             return Ok(());
         }
         let state = ProjectState::load(&file)?;
-        println!("{:<14} {:<12} tree", "product", "version");
+        println!(
+            "{:<14} {:<12} {:<12} tree",
+            "product", "version", "platform"
+        );
         let state_target = if state.target.is_empty() {
             state.product.as_str()
         } else {
             state.target.as_str()
         };
         println!(
-            "{:<14} {:<12} {}",
+            "{:<14} {:<12} {:<12} {}",
             format!("{state_target}@{}", state.series),
             state.installed_version,
+            if state.platform_bundle.is_empty() {
+                "-"
+            } else {
+                state.platform_bundle.as_str()
+            },
             prefix.display()
         );
         return Ok(());
@@ -3617,20 +3710,30 @@ fn print_states(root: &Path) -> Result<()> {
         } else {
             state.target
         };
-        rows.push((target, state.series, state.installed_version, path));
+        rows.push((
+            target,
+            state.series,
+            state.installed_version,
+            state.platform_bundle,
+            path,
+        ));
     }
     rows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    println!("{:<14} {:<12} tree", "product", "version");
-    for (product, series, version, path) in rows {
+    println!(
+        "{:<14} {:<12} {:<12} tree",
+        "product", "version", "platform"
+    );
+    for (product, series, version, platform, path) in rows {
         let root_dir = path.parent().unwrap_or(&path);
         let tree = root_dir
             .join(format!("{product}-{version}"))
             .display()
             .to_string();
         println!(
-            "{:<14} {:<12} {}",
+            "{:<14} {:<12} {:<12} {}",
             format!("{product}@{series}"),
             version,
+            if platform.is_empty() { "-" } else { &platform },
             tree
         );
     }

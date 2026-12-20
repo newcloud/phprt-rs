@@ -1,18 +1,19 @@
 # 非默认 Platform Bundle CLI 选择
 
-状态：方案，未实现。
+状态：已完成（2026-12-20，本次提交）。仅作历史；现行行为见
+[manual/USER.md](../../manual/USER.md)、[design/CONTRACT.md](../../design/CONTRACT.md)、
+[design/PRODUCT.md](../../design/PRODUCT.md)。
 
 Product Bundle 的非默认 Tag 已由
-[Product Bundle 索引与独立安装实例](<../history/completed/Product Bundle 索引与独立安装实例.md>)
+[Product Bundle 索引与独立安装实例](<Product Bundle 索引与独立安装实例.md>)
 实现：Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`，
 通过仓库维护的 Bundle 和安装目标 `target_name@series` 选择，不再按 `default = true`
 自动选择。
 
-本方案只剩 Platform Bundle 的非默认 CLI 选择待实现：当前 Platform Bundle 仍只加载
-`bundles/platform/*.toml` 中 `default = true` 的条目（当前 `fedora43.toml` 默认，
-`debian13.toml` 为非默认的独立配置），没有 `--platform-bundle` 参数。
+本方案补齐 Platform Bundle 的非默认 CLI 选择（实现记录见对应提交；现行行为以
+manual / design 为准）。
 
-## 待实现
+## 实现范围
 
 - 为 Platform Bundle 增加命令行选择能力，用户可以显式指定非默认 Platform Bundle，而不是只走 `default = true` 的声明。
 - 明确多个同名默认 Bundle、所选 Bundle 不匹配当前产品 / 系列 / 平台条件时的报错。

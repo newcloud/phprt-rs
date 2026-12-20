@@ -67,7 +67,8 @@ v3 把它们拆开，同时把“只服务 PHP”推广成“产品 / 组件 / �
 直接写回 `packages/**/source.toml`（追加，不删除），见 [CATALOG-MODEL.md](CATALOG-MODEL.md)。
 
 Bundle 分为 Platform Bundle 和 Product Bundle，优先级 Product > Platform：Platform Bundle
-（`bundles/platform/*.toml`）只加载 `default = true` 的条目；Product Bundle
+（`bundles/platform/*.toml`）按 `--platform-bundle` > `state.platform_bundle` > 唯一
+`default = true` 选择；Product Bundle
 （`bundles/product/<产品>/<产品>@<系列>.toml` / `<产品>-<tag>@<系列>.toml`）由
 `ProductBundleIndex` 索引，按安装目标 `target_name@series` 选择，固定 Header 为
 `product` / `series` / `package_name` / `tag`，不存在没有 default 就自动选其他 Bundle
@@ -400,7 +401,7 @@ packages/
 
 bundles/
 ├── platform/fedora43.toml  跨产品共享默认（default = true）
-├── platform/debian13.toml  非默认 Platform Bundle
+├── platform/debian13.toml  可选非默认 Platform Bundle（--platform-bundle debian13）
 └── product/<产品>/<产品>@<系列>.toml  Product Bundle（默认 Tag）
     └── <产品>-<tag>@<系列>.toml       非默认 Tag
 ```

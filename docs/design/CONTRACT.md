@@ -240,7 +240,7 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 
 | 层 | 文件 | 选择方式 | 作用 |
 |---|---|---|---|
-| Platform | `bundles/platform/*.toml`（如 `fedora43.toml`、`debian13.toml`） | 只加载 `default = true` 的条目 | 跨产品共享的依赖默认与工具链偏好 |
+| Platform | `bundles/platform/*.toml`（如 `fedora43.toml`、`debian13.toml`） | `PlatformBundleIndex` 按 `--platform-bundle <name>`、`state.platform_bundle`、唯一 `default = true` 选择 | 跨产品共享的依赖默认与工具链偏好 |
 | Product | `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag）或 `<产品>-<tag>@<系列>.toml`（非 default Tag） | `ProductBundleIndex` 按安装目标的 `target_name + series` 选择 | 该产品形态的默认值和覆盖项 |
 
 - Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`；
@@ -262,9 +262,20 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   先按 `target_name` 枚举候选 Bundle，再用候选 `package_name` 对应 Product Package 的
   series / catalog 判断补丁归属，必须唯一命中；不按逻辑 Product 猜测。`default` 只是
   目标生成规则，不再自动选择默认 Bundle。
-- Platform Bundle 继续使用 `name` / `default` 字段和 `default = true` 的选择逻辑；
-  本次不新增 `--platform-bundle`，也不让 Platform Bundle 参与安装目标身份。
-- `BundleLayers::load_package` 只加载 Index 选中的条目，不再内部扫描 `default = true`。
+- Platform Bundle 使用 `name` / `default` 字段；`PlatformBundleIndex` 扫描
+  `bundles/platform/*.toml`，只读取 Header 并校验 `name` 唯一、名字是合法标识符。
+  选择优先级为 CLI `--platform-bundle <name>` > `state.platform_bundle` > 唯一
+  `default = true`；没有 `default = true`、多个 `default = true`、找不到指定名字或
+  `name` 重复都明确报错。Platform Bundle 不引入 Tag、不参与安装目标身份和 state 路径。
+- Platform Bundle 只选择共享默认值（依赖线、dep_features、toolchain），不改变
+  `[target...]` 的平台条件；平台条件仍由当前执行环境的 `PlatformContext` 判断。
+  安装 / 首次写入方案时把选中的名字写进 `state.platform_bundle`，后续命令沿用；
+  已安装实例切换需要 `install --reinstall --platform-bundle <name>` 或
+  `install --reset --platform-bundle <name>`，`plan` / `graph` 可只预览。
+  `scheme` / `scheme --lock` 的命令末尾导出 `--platform-bundle <name>`，`show` 输出
+  `platform-bundle` 行，`available` 无过滤时列出全部 Platform Bundle。
+- `BundleLayers::load_package` / `load_package_selected` 只加载选中的 Platform Bundle
+  条目和 Product Bundle 条目；未选中的 Platform Bundle 不解析内容。
 - PHP 的 Product Bundle 可在 `[sapi]` 表额外写 `entry`，覆盖选中 sapi 条目的入口名模板
   （例如 `php-zts-embed@8.6.toml` 写 `entry = "myphp-zts-{series}"`，入口仍是条目自带的
   `entry_template`）；只有选中条目本身声明了 `entry` 时覆盖才生效，其他段不允许写 `entry`。

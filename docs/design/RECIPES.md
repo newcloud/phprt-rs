@@ -36,7 +36,7 @@ bundles/product/<产品>/<产品>@<系列>.toml         产品系列默认方案
 | source | `packages/**/source.toml` | 每条线有哪些补丁、源码地址、sha256、`[upstream]` 或按线引用的 `[upstreams.<名字>]` | 默认用哪条线、组件关系 |
 | recipe | `packages/**/*.star` | 构建参数、允许的版本线、依赖槽、feature | 默认装哪些、默认用哪条线、补丁号 |
 | bundle | Platform `bundles/platform/*.toml`；Product `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml` | 默认组件、默认依赖线、可选 `pin` 固定当前 Bundle 的补丁版本、domain 默认值、组件 preset；Product Bundle 还决定可选安装目标 | 构建参数、源码数据、下载地址、全局 Pin 策略 |
-| state | `.phprt/<安装目标>-<系列>/state.json` | 实际装过的 `line` / `version`、绑定、构建环境、目标与 Bundle 身份 | 源码地址、sha256、默认方案 |
+| state | `.phprt/<安装目标>-<系列>/state.json` | 实际装过的 `line` / `version`、绑定、构建环境、目标与 Bundle 身份、Platform Bundle 选择 | 源码地址、sha256、默认方案 |
 
 补充规则：
 
@@ -48,8 +48,10 @@ bundles/product/<产品>/<产品>@<系列>.toml         产品系列默认方案
   `--lock` 从 state 取版本、从 `source.toml` 取源码。
 - 默认线只在 bundle 里写一处。组件 recipe 只声明“允许 / 不允许哪些线”，不替用户选默认。
 - 依赖库的默认线写在 bundle 的 `[deps]`；有独立版本线的组件写在 bundle 顶层。
-- Platform Bundle 只加载 `default = true` 的条目（当前 `fedora43.toml`；`debian13.toml`
-  为独立可解析的非默认配置，没有 `--platform-bundle`）。
+- Platform Bundle 由 `--platform-bundle <name>` > `state.platform_bundle` > 唯一
+  `default = true` 选择（当前默认 `fedora43.toml`；`debian13.toml` 为可选非默认配置）；
+  名字取自文件 `name` 字段，重复 name、多个默认、无默认或未知名字都报错。它只影响
+  共享默认值，不改变 `[target...]` 的平台判断。
 - Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`；文件名必须
   是 `{product}@{series}.toml`（default Tag）或 `{product}-{tag}@{series}.toml`（非默认 Tag）。
   `ProductBundleIndex` 扫描全部 Product Bundle 并按安装目标 `target_name@series` 选择，

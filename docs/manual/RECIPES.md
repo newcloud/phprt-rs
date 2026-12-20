@@ -32,7 +32,7 @@ packages/
 
 bundles/
 ├── platform/fedora43.toml        # 默认 Platform Bundle（default = true）
-├── platform/debian13.toml        # 非默认 Platform Bundle（当前独立存在）
+├── platform/debian13.toml        # 可选非默认 Platform Bundle（--platform-bundle debian13）
 └── product/<产品>/<产品>@<系列>.toml   # Product Bundle（default Tag）
     └── <产品>-<tag>@<系列>.toml        # Product Bundle（非默认 Tag）
 
@@ -45,8 +45,8 @@ old_recipes/                     # 旧布局本机归档，Git 忽略，不参�
 | `packages/**/source.toml` | TOML | 源码段版本线 → 补丁数组；每个补丁写 `version`、`url`、`sha256`；`[upstream]` 写默认查询规则，`[upstreams.<名字>]` + 线内 `upstream` 写按线规则 | 版本号、下载地址、`catalog update` |
 | `packages/toolchain.toml` | TOML | `[linkers.*]` 声明具名 Linker、探测命令和平台；`[flow.*.linker]` 声明注入方式 | Bundle `[toolchain]` / `--linker` |
 | `packages/images.toml` | TOML | 构建镜像家族和 `[package_maps.*]` 命令 → 包名 | 宿主缺命令提示、容器自动装包 |
-| `bundles/platform/fedora43.toml` | TOML | 默认 Platform Bundle（`default = true`）：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]` / `[target...]` / `[toolchain]` | 所有产品可继承的默认 |
-| `bundles/platform/debian13.toml` | TOML | 非默认 Platform Bundle，当前独立可解析配置 | `--platform-bundle` 未实现，不参与自动选择 |
+| `bundles/platform/fedora43.toml` | TOML | 默认 Platform Bundle（`default = true`）：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]` / `[target...]` / `[toolchain]` | 未指定 `--platform-bundle` 且 state 无记录时使用 |
+| `bundles/platform/debian13.toml` | TOML | 非默认 Platform Bundle 示例（`name = "debian13"`，`default = false`） | `--platform-bundle debian13` 显式选择；选中后写入 state 供后续命令沿用 |
 | `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag） | TOML | 固定 Header `product` / `series` / `package_name` / `tag`；组件线、`[deps]`（可带 `pin`）、`[dep_sources]`、`[dep_variants]`、domain 默认值、`[component_presets]`、`[default_components]` | 对应安装目标的默认值；没有 default Tag 时不会自动选其他 Tag |
 | `packages/product/<产品>/<产品>.star` | Starlark | 产品怎么构建：`TARGET`、`bundled_disable`、`domain`、`toolchain` | 构建产品本体 |
 | `packages/components/<产品>/<名字>/<名字>.star` | Starlark | 组件怎么构建：`modes`、`needs`、`features`、`prepare` | 选中该组件时参与方案和构建 |
@@ -66,7 +66,8 @@ old_recipes/                     # 旧布局本机归档，Git 忽略，不参�
   不选线、不下载、不构建。
 - 平台条件：Recipe 用 `PLATFORM` / `compat.<线>.platform` / `requires.platform`，
   只允许 Target 键；Bundle 用 `[target...]`，允许再加 `distro` / `distro_version` /
-  `distro_like`。
+  `distro_like`。Platform Bundle 的选择只取共享默认值，不改变 `[target...]` 对实际
+  执行环境的匹配；优先级是 `--platform-bundle` > state 记录 > 唯一 `default = true`。
 - 产品共享 profile 在 `packages/product/<产品>/_profile.star`，只定义 `PROFILE`。
 - Linker 的名字、探测命令和注入方式写在 `packages/toolchain.toml`，不写进 Rust。
 

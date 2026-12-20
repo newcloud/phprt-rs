@@ -15,6 +15,9 @@ pub struct Sim {
     pub tree: String,
     /// 运行时共享库布局。
     pub dependency_layout: String,
+    /// 本次选用的 Platform Bundle 名字；旧调用可能为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub platform_bundle: String,
     /// 本次各段选择：段名 -> 条目名 -> 配置。
     #[serde(flatten)]
     pub sections: BTreeMap<String, TargetSelection>,
@@ -877,6 +880,7 @@ pub fn build(
         root: root.to_owned(),
         tree,
         dependency_layout: layout.as_str().to_owned(),
+        platform_bundle: String::new(),
         sections: product.selected_sections.clone(),
         features: product.selected_features.clone(),
         toolchain,
@@ -1295,6 +1299,9 @@ pub fn to_text(sim: &Sim) -> String {
     out.push_str(&format!("  root    {}\n", sim.root));
     out.push_str(&format!("  tree    {}\n", sim.tree));
     out.push_str(&format!("  layout  {}\n", sim.dependency_layout));
+    if !sim.platform_bundle.is_empty() {
+        out.push_str(&format!("  platform-bundle {}\n", sim.platform_bundle));
+    }
     if !sim.features.is_empty() {
         out.push_str(&format!("  features {}\n", sim.features.join(",")));
     }

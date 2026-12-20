@@ -41,7 +41,7 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 具体入口：
 
 - `src/package.rs`：`Resources::discover`、`PackageIndex`、`SourceIndex`，并生成只读 `Catalog` 供消费方使用。
-- `src/bundle.rs`：`ProductBundleIndex` / `resolve_bundle_request`、`BundleLayers::load_package`、`validate_package_defaults`、`validate_bundle_entry`。
+- `src/bundle.rs`：`PlatformBundleIndex` / `ProductBundleIndex` / `resolve_bundle_request`、`BundleLayers::load_package_selected`、`validate_package_defaults`、`validate_bundle_entry`。
 - `src/recipe.rs`：`load_package_metas`、`load_package_product_target`、`load_package_dep_target`、`load_package_component_target`、`load_package_targets`，以及按角色的声明字段权限校验。
 - `src/bind.rs`：`resolve_scoped`，只解析当前 Need 实际需求和选中的外部组件。
 - `src/dep_source.rs`：消费边来源交集、`Need.configure` 分支和 `NeedContribution` 保留。
@@ -89,8 +89,9 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 - 统一参数装配顺序未重设；行为求值沿用现有稳定顺序，并通过 `NeedContribution` 保留归属。
 - `[compat]` 外部组件产品包 `id` 兼容维度尚未实现；PHP 无独立 Recipe 内置组件已能在 Package 索引和冲突检查中登记，但仍由产品主 Recipe 统一构建，不生成独立构建节点。
 - Product Bundle 由 `ProductBundleIndex` 索引，按安装目标 `target_name@series` 选择
-  （包括非默认 Tag）；Platform Bundle 仍只按 `default = true` 选择，`debian13.toml`
-  目前作为独立可解析的非默认配置存在，没有 `--platform-bundle`。
+  （包括非默认 Tag）；Platform Bundle 由 `PlatformBundleIndex` 按
+  `--platform-bundle` > `state.platform_bundle` > 唯一 `default = true` 选择，
+  `debian13.toml` 可用 `--platform-bundle debian13` 选择并记录到 state。
 
 ## 6. 第二阶段前置：多 Product Package 与内置组件（历史批次记录）
 

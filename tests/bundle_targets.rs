@@ -447,7 +447,7 @@ fn available_filters_and_argument_validation() {
     let all = ok(&root, &["available"]);
     assert_eq!(
         all.trim(),
-        "demo\ndemo@2.0\ndemo@1.0\ndemo-minimal@1.0",
+        "demo\ndemo@2.0\ndemo@1.0\ndemo-minimal@1.0\n\nplatform\ndefault (default)",
         "{all}"
     );
     let demo = ok(

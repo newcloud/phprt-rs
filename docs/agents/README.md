@@ -57,8 +57,8 @@ bundles/
 ## 3. 硬规则
 
 1. **补丁号只在 `source.toml`。** Recipe 和 Bundle 只写版本线，不写 `8.5.14` 这类补丁号。
-2. **默认线只在 Bundle。** 默认值在 Platform Bundle（`bundles/platform/*.toml`，只按
-   `default = true` 选择）与 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，
+2. **默认线只在 Bundle。** 默认值在 Platform Bundle（`bundles/platform/*.toml`，按
+   `--platform-bundle` > state > 唯一 `default = true` 选择）与 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，
    非默认 Tag 为 `<产品>-<tag>@<系列>.toml`）中合并，优先级 Product > Platform。组件线写
    Product Bundle 顶层，依赖线写 `[deps]`。不要在产品 / 组件 Recipe 里重复默认值。
    Product Bundle Header 固定为 `product` / `series` / `package_name` / `tag`，不写旧的

@@ -176,8 +176,9 @@ Item        := "..." | NAME | "-" NAME
   preset 只在组件还没有 state 时生效。
 - bundle `[dep_features]` 在产品 / 系列层允许 `-名字` 减掉全局默认；同一名字以后写
   的层为准。产品 / 系列层的 key 必须是真实依赖槽，写错直接报错。
-- state schema 为 v10：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的
-  隐式追加行为；v9→v10 新增 `target` / `tag` / `package_name` 身份字段；组件 state 不动。
+- state schema 为 v11：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的
+  隐式追加行为；v9→v10 新增 `target` / `tag` / `package_name` 身份字段；v10→v11
+  新增 `platform_bundle`（旧 state 留空并按默认 Platform Bundle 解析）；组件 state 不动。
 - `scheme` 导出 state 里的表达式（含 `...`、`[]`），不导出 bundle 默认值；
   `--feature=` 只清空产品表达式，`--feature '[]'` 才是显式空集合。
 

@@ -47,8 +47,8 @@ sha256 在 `source.toml`，允许的依赖、构建参数在 Recipe，默认值�
 ## bundle
 
 Bundle 分为 Platform Bundle 和 Product Bundle：Platform Bundle 在
-`bundles/platform/*.toml`（只按 `default = true` 选择，当前 `fedora43.toml` 默认、
-`debian13.toml` 非默认）；Product Bundle 在 `bundles/product/<产品>/<产品>@<系列>.toml`
+`bundles/platform/*.toml`（按 `--platform-bundle` > `state.platform_bundle` > 唯一
+`default = true` 选择，当前 `fedora43.toml` 默认、`debian13.toml` 可选非默认）；Product Bundle 在 `bundles/product/<产品>/<产品>@<系列>.toml`
 （default Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag），固定 Header 为 `product` /
 `series` / `package_name` / `tag`。`ProductBundleIndex` 扫描全部 Product Bundle，按安装
 目标 `target_name@series` 选择和校验；没有 default Bundle 的系列不会自动选其他 Tag。
