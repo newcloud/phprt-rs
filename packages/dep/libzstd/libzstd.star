@@ -26,7 +26,7 @@ def target(ctx):
                 "artifacts": ["lib/libzstd.a"],
             },
         ),
-        desc = "Zstandard 压缩库，供 libzip 的 zstd 后端链接",
+        desc = "Zstandard 压缩库，供 libzip 的 zstd 后端和 PHP zstd 扩展链接",
     )
 
 

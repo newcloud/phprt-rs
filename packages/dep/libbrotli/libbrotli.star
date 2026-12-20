@@ -21,7 +21,7 @@ def target(ctx):
                 "artifacts": ["lib/libbrotlienc.a", "lib/libbrotlidec.a", "lib/libbrotlicommon.a"],
             },
         ),
-        desc = "Brotli 压缩库，供 nginx 的 ngx_brotli 模块链接",
+        desc = "Brotli 压缩库，供 nginx 的 ngx_brotli、PHP brotli 扩展等链接",
     )
 
 

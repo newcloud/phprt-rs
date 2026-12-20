@@ -103,7 +103,7 @@ fn php_86_commands_work_without_legacy_recipes() {
     );
     assert!(plan.contains("dep:libtiff"), "{plan}");
     assert!(plan.contains("--with-tiff"), "{plan}");
-    for dep in ["dep:webp", "dep:zstd", "dep:jbig", "dep:lerc"] {
+    for dep in ["dep:webp", "dep:libzstd", "dep:jbig", "dep:lerc"] {
         assert!(plan.contains(dep), "缺少 {dep}：\n{plan}");
     }
 
@@ -174,6 +174,10 @@ fn php_86_full_ext_bundle_enables_all_supported_extensions() {
         "openssl",
         "curl",
         "libxml",
+        "simplexml",
+        "xml",
+        "xmlreader",
+        "xmlwriter",
         "opcache",
         "zlib",
         "sqlite3",
@@ -197,6 +201,8 @@ fn php_86_full_ext_bundle_enables_all_supported_extensions() {
         "amqp",
         "ast",
         "mailparse",
+        "zstd",
+        "brotli",
         "parallel",
         "opentelemetry",
         "mongodb",
@@ -209,6 +215,10 @@ fn php_86_full_ext_bundle_enables_all_supported_extensions() {
 
     for flag in [
         "--enable-zts",
+        "--enable-simplexml",
+        "--enable-xml",
+        "--enable-xmlreader",
+        "--enable-xmlwriter",
         "--enable-parallel",
         "--enable-gd",
         "--with-jpeg",

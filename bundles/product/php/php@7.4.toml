@@ -12,7 +12,12 @@ amqp = "2.3"
 
 # 默认把 libxcrypt 静态链进 php；去掉这一项就回退到镜像自带的系统 libcrypt。
 features = ["xcrypt"]
+brotli = "0.21"
+zstd = "0.19"
+
 [deps]
+libzstd = "1.6"
+libbrotli = "1.2"
 ncurses = "6.5"
 editline = "libedit@3.1"
 libpq = "18"

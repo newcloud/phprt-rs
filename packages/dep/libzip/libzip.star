@@ -9,12 +9,12 @@ def target(ctx):
         # 加密后端默认关，打开时用 PHP 自己编的 openssl。
         features = {
             "compression": feature(
-                needs = ["bzip2", "xz", "zstd"],
+                needs = ["bzip2", "xz", "libzstd"],
                 configure = [
                     "-DENABLE_BZIP2=ON",
                     "-DENABLE_LZMA=ON",
                     "-DENABLE_ZSTD=ON",
-                    "-DCMAKE_PREFIX_PATH={dep:zlib};{dep:bzip2};{dep:xz};{dep:zstd}",
+                    "-DCMAKE_PREFIX_PATH={dep:zlib};{dep:bzip2};{dep:xz};{dep:libzstd}",
                 ],
                 disable = [
                     "-DENABLE_BZIP2=OFF",

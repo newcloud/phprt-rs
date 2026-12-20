@@ -13,7 +13,7 @@ Nginx 第一阶段闭包的事实来源全部位于仓库根下的 `packages/` �
 | --- | --- |
 | Product Package | `packages/product/nginx/`（`package.toml`、`source.toml`、`nginx.star`、`_profile.star`） |
 | External Component | `packages/components/nginx/{lua-nginx-module,ngx-brotli}/` |
-| Dep | `packages/dep/{openssl,pcre2,zlib-ng-compat,libxcrypt,luajit,brotli,lua-resty-core,lua-resty-lrucache}/` |
+| Dep | `packages/dep/{openssl,pcre2,zlib-ng-compat,libxcrypt,luajit,libbrotli,lua-resty-core,lua-resty-lrucache}/` |
 | Tool | `packages/tools/{perl,patchelf}/` |
 | Platform Bundle | `bundles/platform/fedora43.toml`（默认）、`bundles/platform/debian13.toml`（非默认） |
 | Product Bundle | `bundles/product/nginx/nginx@{1.29,1.30,1.31}.toml` |
@@ -208,9 +208,9 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
 
 - `packages/product/frankenphp/`：FrankenPHP 1.14 Product Package（`id = "frankenphp"`，`series = ["1.14"]`，`version = "1.14.0"`），没有 `source.toml`。
   - `package.toml` 用顶层 `version` 记录无源码产品版本，明确不进入 catalog 源码段；catalog 里仍没有 `[frankenphp]`。
-  - `frankenphp.star` 从旧产品 Recipe 迁入，去掉身份/版本字段；保留 `--php-path` domain、`xcaddy build` 命令、shared / static embed 链接分支、`toolchain` 的 gcc / gxx 档位和 `needs = ["watcher", "brotli"]`。
+  - `frankenphp.star` 从旧产品 Recipe 迁入，去掉身份/版本字段；保留 `--php-path` domain、`xcaddy build` 命令、shared / static embed 链接分支、`toolchain` 的 gcc / gxx 档位和 `needs = ["watcher", "libbrotli"]`。
   - `_profile.star` 迁入产品 profile：`go`、`xcaddy`、`pkg-config`、`patchelf`、`sh` 工具要求，外部 PHP 树 rpath，`go_env({"CC": "gcc", "CXX": "g++"})` 和 `{tree}/bin/frankenphp version` 验证。
-- `bundles/product/frankenphp/frankenphp@1.14.toml`：关联 `package_name = "frankenphp"`、`tag = "default"`，默认依赖线 `watcher = "0.14"`、`brotli = "1.2"`，没有默认组件。
+- `bundles/product/frankenphp/frankenphp@1.14.toml`：关联 `package_name = "frankenphp"`、`tag = "default"`，默认依赖线 `watcher = "0.14"`、`libbrotli = "1.2"`，没有默认组件。
 - 闭包内依赖与工具迁入新布局：
   - `packages/dep/watcher/`：`source.toml` 携带 `0.14` 线（0.14.5）和 `release/` tag 的 upstream；`watcher.star` 直接编译 C 接口，支持 shared（`lib/libwatcher-c.so`）与 static（`lib/libwatcher-c.a`）两种变体，并安装 `include/wtr/watcher-c.h`；FrankenPHP 链接补 `-lstdc++` 以使用静态 C++ 包装。
   - `packages/tools/go/`：`source.toml` 携带 `1.27` 线（1.27.5 官方预编译包）；`go.star` 声明 `prebuilt = True` 与产物 `bin/go`、`pkg/tool/*/compile`、`src/runtime`。
@@ -219,7 +219,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - `package.toml` 的 `version` 字段只允许 Product / Tool 使用；没有自己 `source.toml` 且同逻辑名 Package 也未提供该系列源码线的 Product 必须声明 `version`；同时有 `version` 与源码线会报错，避免双事实来源。
   - `load_package_metas` 为无源码产品填入 `package.version`，`product_series` / `product_version`、`select_product_patch` 与默认 Bundle 校验沿用它；无源码工具在 `load_package_targets` 中以 `package.version` 构造节点，宿主仍满足版本要求时优先用宿主。
 - 真实安装发现并修复的问题：
-  - `packages/dep/brotli/brotli.star` 之前只声明 `libbrotlienc` / `libbrotlicommon`，FrankenPHP 的 `caddy-cbrotli` 还会链接 `libbrotlidec`，导致运行时审计把它解析到宿主 `/lib64`；补齐 `lib/libbrotlidec.so` 与 static 的 `lib/libbrotlidec.a` 声明。
+  - `packages/dep/libbrotli/libbrotli.star` 之前只声明 `libbrotlienc` / `libbrotlicommon`，FrankenPHP 的 `caddy-cbrotli` 还会链接 `libbrotlidec`，导致运行时审计把它解析到宿主 `/lib64`；补齐 `lib/libbrotlidec.so` 与 static 的 `lib/libbrotlidec.a` 声明。
   - 所有 PHP 产品包的 `make` 阶段在 `make install` 后把构建环境的 `LDFLAGS` 追加进 `{tree}/bin/php-config` 的 `ldflags`。PHP 的 `php-config --ldflags` 原先只记录 configure 直接发现的 `-L`，漏掉 libzip 传递依赖的 bzip2 / xz / zstd；静态 embed 消费者会因此把这三个库链到宿主 `/lib64`，而不是树内构建的静态库。
 - 验证：
   - FrankenPHP 默认 `plan`（含工具顺序、`xcaddy` 命令、watcher / brotli 构建与产品 `xcaddy build` 参数）与旧 `recipes/` 路径逐行一致，仅 `root` 路径不同；shared / static embed 的假 PHP 树、缺 `--php-path`、NTS、PHP < 8.2 和无 embed 错误路径均符合预期。
@@ -238,11 +238,11 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
 - 闭包内依赖与工具迁入新布局：
   - `packages/dep/` 新增 8 个依赖包：`abseil`（20230802）、`libaio`（0.3）、`libedit`（3.1，`[provides]` 填 `editline` 槽）、`libprotobuf`（24，`needs = ["abseil"]`）、`libtirpc`（1.3，`[provides]` 填 `tirpc` 槽）、`lz4`（1.10）、`ncurses`（6.5）、`rapidjson`（1.1）。`source.toml` 均携带原 catalog 版本线与 upstream 规则；Recipe 保留 shared / static 变体、configure 参数和产物声明。
   - `packages/tools/rpcgen/`：产品 profile 要求 `rpcgen >= 1.4`；`source.toml` 携带 1.4 线（1.4.4）与 upstream，Recipe 用 `autoconf` 构建 `bin/rpcgen`。
-  - 已有 `openssl`、`icu`、`libcurl`、`zlib-ng-compat`、`zstd` 等依赖包直接复用。
+  - 已有 `openssl`、`icu`、`libcurl`、`zlib-ng-compat`、`libzstd` 等依赖包直接复用。
 - 验证：
   - 新路径默认计划（含工具顺序、依赖顺序与变体、CMake 参数）与旧 `recipes/` 路径逐节点一致；`rocksdb`、`router`、`libprotobuf=source:managed`、`icu=source:system` 计划同样一致。
   - 三种全局来源模式按 `8.4.star` 声明的来源能力指定，开关只传给声明了该来源的槽：
-    - 全 managed：openssl 与 9 个三来源槽全部 managed，libaio / ncurses 保持 managed；闭包包含 openssl、libaio、ncurses、zlib-ng-compat、zstd、icu、libunistring、libidn2、nghttp2、libcurl、lz4、abseil（static）、libprotobuf、rapidjson、editline、tirpc；CMake 参数带各 `{dep:...}` 前缀与缓存变量、protobuf 的传递 `-L`。
+    - 全 managed：openssl 与 9 个三来源槽全部 managed，libaio / ncurses 保持 managed；闭包包含 openssl、libaio、ncurses、zlib-ng-compat、libzstd、icu、libunistring、libidn2、nghttp2、libcurl、lz4、abseil（static）、libprotobuf、rapidjson、editline、tirpc；CMake 参数带各 `{dep:...}` 前缀与缓存变量、protobuf 的传递 `-L`。
     - 全 system：openssl 与 9 个三来源槽全部 system，libaio / ncurses 仍为 managed-only；依赖节点只剩 libaio / ncurses，`-DWITH_*` 均为 system，且没有 `ZLIB_ROOT` / `CMAKE_PREFIX_PATH` / `LZ4_*` / `Protobuf_*` / `PATH_TO_RAPIDJSON` / editline 变量与 protobuf 传递 `-L`。
     - 全 bundled：9 个三来源槽全部 bundled；openssl 不允许 bundled 所以保持 managed，libaio / ncurses 保持 managed-only；依赖节点只剩 openssl / libaio / ncurses，9 个 `-DWITH_*` 均为 bundled，且没有 managed 前缀变量。
     - 三个模式的新旧路径节点与 configure 参数逐项一致（零差异）。

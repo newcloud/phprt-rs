@@ -26,7 +26,12 @@ opentelemetry = "1.5"
 mongodb = "2.6"
 
 # 依赖库的默认版本线，按 dep recipe 的名字索引。
+brotli = "0.21"
+zstd = "0.19"
+
 [deps]
+libzstd = "1.6"
+libbrotli = "1.2"
 ncurses = "6.5"
 editline = "libedit@3.1"
 libpq = "18"

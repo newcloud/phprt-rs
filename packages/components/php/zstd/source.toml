@@ -1,0 +1,11 @@
+# PECL zstd 扩展；上游源码包自带 zstd 拷贝，配方显式 --with-libzstd 走树内依赖。
+[versions."0.19"]
+artifacts = [
+  { version = "0.19.1", url = "https://pecl.php.net/get/zstd-0.19.1.tgz", sha256 = "b280d9e9c146586648b0d4c14720220b9e1aaa1a3083a31ab1665784c90601d0" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/zstd/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/zstd-{link}.tgz"

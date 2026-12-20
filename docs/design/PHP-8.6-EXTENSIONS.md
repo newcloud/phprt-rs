@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、34 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/components/php/{ast,mailparse,parallel,amqp,mongodb,opentelemetry}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、38 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/components/php/{ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -43,16 +43,16 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
   catalog 的 8.6 线，显式选择会在选线阶段失败。
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
-- 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`parallel`、
-  `amqp`、`mongodb`、`opentelemetry`；其余扩展没有写入 `LINES`，显式选择会停在
+- 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
+  `parallel`、`amqp`、`mongodb`、`opentelemetry`；其余扩展没有写入 `LINES`，显式选择会停在
   选线阶段，不会产出必失败的计划。
 - `parallel` 1.2.16 只支持 PHP >= 8.0 且要求 ZTS；组件 recipe 用
   `constraints = [conflicts(fact = {"unit": "parent", "thread_safety": "nts"})]`
   声明限制，NTS 在求解阶段报错，ZTS（含 `php-zts-embed@8.6`）编译、加载和
   `Parallel\Runtime` 执行通过。
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
-  `myphp-full-ext-8.6`，在 `[default_components]` 中启用 22 个内置扩展（`gd` 打开全部
-  8 个 feature，含 `intl`）和 7 个兼容 8.6 的外部扩展；默认依赖线补齐
+  `myphp-full-ext-8.6`，在 `[default_components]` 中启用 26 个内置扩展（`gd` 打开全部
+  8 个 feature，含 `intl`）和 9 个兼容 8.6 的外部扩展；默认依赖线补齐
   `gd` 全功能与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -137,6 +137,30 @@ Makefile 没有设 `RE2C`；组件 `prepare = ["touch pgsql_sql_parser.c"]` 防�
   代码引用 PHP 源码树内 `ext/lexbor/lexbor` 头文件，phpize 独立构建找不到。
 
 `php-full-ext@8.6` 的默认清单不变，这些组件按需用 `--component` / `add` 追加。
+
+### 3.5 内置 XML 四件套与 PIE zstd / brotli（7.4～8.6）
+
+2026-12-20 按 PIE Supported 列表完成第一批：
+
+- 内置 XML：`simplexml`、`xml`、`xmlreader`、`xmlwriter` 在 PHP 7.4～8.6 注册为
+  `packages/product/php-<系列>/ext/<名>.star`，`--enable-simplexml` / `--enable-xml` /
+  `--enable-xmlreader` / `--enable-xmlwriter`，复用 `libxml2` 依赖线；`xml` 的
+  `--with-expat` 记 ignored（统一用 libxml2）。未选中时由既有 `BUILTIN_DISABLE`
+  关闭，默认不加入 `php@8.6` 等默认 bundle 的 `[default_components]`；`php-full-ext@8.6`
+  作为全扩展形态默认加入这四个内置组件；`xmlreader` 在 `HAVE_DOM` 时还会用到已安装的
+  DOM 头。
+- 外部扩展：新增 `packages/components/php/zstd/`（0.19.1，`kjdev/zstd`）与
+  `packages/components/php/brotli/`（0.21.1，`kjdev/brotli`），shared；显式
+  `--with-libzstd` / `--with-libbrotli` 使用树内 `packages/dep/libzstd`（1.6.0）与
+  `packages/dep/libbrotli`（1.2.1），不编译源码包自带拷贝；`--enable-apcu`、
+  zstd 的 `--enable-coverage` 记 ignored。
+- 同名冲突处理：扩展名 `zstd` / `brotli` 与旧依赖包同名会导致 Package id、catalog
+  源码段和 bundle 顶层/`[deps]` 冲突；按 `libprotobuf` 先例把依赖包改名为
+  `libzstd` / `libbrotli`，同步更新 libcurl / libzip / libtiff / GreatSQL / nginx /
+  FrankenPHP / PHP 产品依赖和平台 bundle。
+- 实测：8 个系列 × 6 个组件 plan 通过；7.4～8.6 每系列一次 PHP 安装完成 6 个组件
+  的真实编译/加载/功能烟测（内置 XML static，zstd/brotli shared）；7.4 额外验证
+  XML 四件套 shared；验证脚本见 `tests/ci/history/20261220-1241-pie-batch1/`。
 
 ## 4. 本轮变更
 

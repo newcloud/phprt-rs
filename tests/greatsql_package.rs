@@ -147,7 +147,7 @@ fn greatsql_commands_work_without_legacy_recipes() {
             "dep:libaio",
             "dep:ncurses",
             "dep:zlib",
-            "dep:zstd",
+            "dep:libzstd",
             "dep:icu",
             "dep:libunistring",
             "dep:libidn2",
@@ -165,7 +165,7 @@ fn greatsql_commands_work_without_legacy_recipes() {
     assert_eq!(configure_arg(&sim, "-DWITH_ZSTD="), "-DWITH_ZSTD=system");
     assert!(
         configure_arg(&sim, "-DCMAKE_PREFIX_PATH=")
-            .starts_with("-DCMAKE_PREFIX_PATH=.phprt/opt/zstd-"),
+            .starts_with("-DCMAKE_PREFIX_PATH=.phprt/opt/libzstd-"),
         "{}",
         configure_arg(&sim, "-DCMAKE_PREFIX_PATH=")
     );
@@ -372,7 +372,7 @@ fn greatsql_source_and_variant_switches_follow_package_deps() {
 /// libaio / ncurses 是裸声明（managed-only），不传 source 覆盖。
 const MULTI_SOURCE_SLOTS: &[&str] = &[
     "zlib",
-    "zstd",
+    "libzstd",
     "icu",
     "libcurl",
     "lz4",
@@ -426,7 +426,7 @@ fn greatsql_all_managed_all_system_all_bundled() {
             "dep:libaio",
             "dep:ncurses",
             "dep:zlib",
-            "dep:zstd",
+            "dep:libzstd",
             "dep:icu",
             "dep:libunistring",
             "dep:libidn2",
@@ -456,7 +456,7 @@ fn greatsql_all_managed_all_system_all_bundled() {
     );
     assert!(
         configure_arg(&managed, "-DCMAKE_PREFIX_PATH=")
-            .starts_with("-DCMAKE_PREFIX_PATH=.phprt/opt/zstd-")
+            .starts_with("-DCMAKE_PREFIX_PATH=.phprt/opt/libzstd-")
     );
     assert!(configure_arg(&managed, "-DWITH_ICU=").starts_with("-DWITH_ICU=.phprt/opt/icu-"));
     assert!(configure_arg(&managed, "-DWITH_CURL=").starts_with("-DWITH_CURL=.phprt/opt/libcurl-"));

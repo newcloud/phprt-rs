@@ -293,7 +293,7 @@ features = {
 | gd `--with-external-gd` / `--with-xpm` / `--enable-gd-jis-conv` | 少用 | ignored |
 | libjpeg-turbo `WITH_SIMD` | 常用（性能） | dep feature `simd`；全局默认在 x86_64 开启，`requires.commands=["nasm"]` |
 | libzip `ENABLE_OPENSSL` | 常用（读写 AES 加密的 zip） | dep feature `encryption` + `needs=["openssl"]`，默认开（`[component_presets].zip`） |
-| libzip `ENABLE_BZIP2` / `ENABLE_LZMA` / `ENABLE_ZSTD` | 常用（读写 bzip2 / lzma / zstd 压缩的 zip），Fedora spec 全开 | dep feature `compression` + `needs=["bzip2","xz","zstd"]`，默认开（`[dep_features].libzip`）；三个后端共用一个 feature，避免多条 `CMAKE_PREFIX_PATH` 互相覆盖 |
+| libzip `ENABLE_BZIP2` / `ENABLE_LZMA` / `ENABLE_ZSTD` | 常用（读写 bzip2 / lzma / zstd 压缩的 zip），Fedora spec 全开 | dep feature `compression` + `needs=["bzip2","xz","libzstd"]`，默认开（`[dep_features].libzip`）；三个后端共用一个 feature，避免多条 `CMAKE_PREFIX_PATH` 互相覆盖 |
 | libtiff `jpeg` / `old-jpeg` / `zlib` / `pixarlog` | TIFF 基线压缩，Fedora 全开 | configure 固定开 |
 | libtiff `webp` / `zstd` / `lzma` / `jbig` / `lerc` | 常用，Fedora 43 spec 全开（LZMA2 自 4.7.2-3 起） | dep feature，默认开（`[dep_features].libtiff`）；每个后端一个 feature，用 `<Name>_ROOT` 定位，见 §2.1 |
 | libtiff `libdeflate` | Deflate 加速后端，Fedora 不开 | dep feature，默认关，显式 `dep:libtiff[libdeflate]` |
@@ -361,7 +361,7 @@ zlib = "zlib-ng-compat@2.3"
 jpeg = "libjpeg-turbo@3.1"
 bzip2 = "bzip2@1.0"
 xz = "xz@5.8"
-zstd = "zstd@1.6"
+libzstd = "libzstd@1.6"
 
 [dep_features]
 libzip = ["compression"]

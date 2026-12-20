@@ -25,10 +25,23 @@
 ```text
 tests/ci/
   README.md
+  php-ext-matrix.sh # 可选：多 PHP 版本扩展 plan/编译矩阵脚本
   history/
     20261129-1238-ffi/
       note.md       # 一句话描述 + 未测项 + 可能问题
       test.sh       # 这次实际跑的脚本，可以硬编码、可以很脏
+```
+
+## 多版本扩展矩阵脚本
+
+`tests/ci/php-ext-matrix.sh` 是机械逻辑的复用脚本：自动读内置 recipe 和外部扩展
+`[compat]` 推导各 PHP 系列支持的组件，按系列跑 `plan`，再按需每系列一次安装编译并做
+模块/功能烟测。它不规定测试内容，批次脚本仍放在 `history/<时间>-<主题>/test.sh` 里调用：
+
+```bash
+tests/ci/php-ext-matrix.sh simplexml xml xmlreader xmlwriter zstd brotli
+PLAN_ONLY=1 tests/ci/php-ext-matrix.sh simplexml zstd
+tests/ci/php-ext-matrix.sh --series "7.4 8.6" --matrix "7.4:ast;8.6:ast"
 ```
 
 每次测试新建一个带时间戳的目录：

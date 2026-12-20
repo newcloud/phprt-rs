@@ -5480,7 +5480,7 @@ mod tests {
         // 未选组件的依赖、未激活 Feature 的依赖都不应被预绑定。
         for unused in [
             "libxcrypt",
-            "brotli",
+            "libbrotli",
             "luajit",
             "lua-resty-core",
             "lua-resty-lrucache",
@@ -5569,7 +5569,7 @@ mod tests {
         ] {
             assert!(bindings.lines.contains_key(expected), "缺少 {expected}");
         }
-        assert!(!bindings.lines.contains_key("brotli"));
+        assert!(!bindings.lines.contains_key("libbrotli"));
         assert!(!bindings.lines.contains_key("ngx-brotli"));
     }
 
@@ -5788,6 +5788,7 @@ mod build_type_tests {
             "jbigkit",
             "krb5",
             "lerc",
+            "libbrotli",
             "libcurl",
             "libde265",
             "libffi",
@@ -5811,7 +5812,7 @@ mod build_type_tests {
             "sqlite",
             "webp",
             "xz",
-            "zstd",
+            "libzstd",
         ];
         for name in deps {
             let package = packages
@@ -5921,7 +5922,7 @@ mod build_type_tests {
         assert_eq!(bundle.dep_lines["jpeg"], "libjpeg-turbo@3.1");
         assert_eq!(bundle.dep_lines["bzip2"], "bzip2@1.0");
         assert_eq!(bundle.dep_lines["xz"], "xz@5.8");
-        assert_eq!(bundle.dep_lines["zstd"], "zstd@1.6");
+        assert_eq!(bundle.dep_lines["libzstd"], "libzstd@1.6");
         assert_eq!(bundle.dep_lines["libunistring"], "1.5");
         assert_eq!(bundle.dep_lines["libidn2"], "2.3");
         assert_eq!(bundle.dep_lines["libpsl"], "0.23");
@@ -6187,7 +6188,7 @@ mod build_type_tests {
         )
         .unwrap();
         let needs: Vec<&str> = product.needs.iter().map(|need| need.slot()).collect();
-        assert_eq!(needs, ["watcher", "brotli"]);
+        assert_eq!(needs, ["watcher", "libbrotli"]);
         assert_eq!(product.artifacts, ["bin/frankenphp"]);
         assert!(product.build.is_some());
         assert!(product.domain.as_ref().unwrap().get("php_path").is_some());
@@ -6259,7 +6260,7 @@ mod build_type_tests {
                 "libaio",
                 "ncurses",
                 "zlib",
-                "zstd",
+                "libzstd",
                 "icu",
                 "libcurl",
                 "lz4",

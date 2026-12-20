@@ -112,7 +112,7 @@ ls .phprt/nginx-1.29.8/modules/
 
 `ngx-brotli` 提供 `ngx_http_brotli_filter_module` 和 `ngx_http_brotli_static_module`，
 支持 `static` 和 `dynamic` 两种方式；不写 `mode` 时按 external 组件的默认值走
-`dynamic`。它依赖 `brotli` 库，由 recipe 的 `needs` 引入。
+`dynamic`。它依赖 `libbrotli`（仓库里的依赖槽，库名 Brotli），由 recipe 的 `needs` 引入。
 
 持久加入当前项目：
 

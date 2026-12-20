@@ -40,8 +40,8 @@ def target(ctx):
                 disable = ["--without-gssapi"],
             ),
             "brotli": feature(
-                needs = ["brotli"],
-                configure = ["--with-brotli={dep:brotli}"],
+                needs = ["libbrotli"],
+                configure = ["--with-brotli={dep:libbrotli}"],
                 disable = ["--without-brotli"],
             ),
             "libpsl": feature(

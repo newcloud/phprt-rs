@@ -1,0 +1,11 @@
+# PECL brotli 扩展；上游源码包自带 brotli 拷贝，配方显式 --with-libbrotli 走树内依赖。
+[versions."0.21"]
+artifacts = [
+  { version = "0.21.1", url = "https://pecl.php.net/get/brotli-0.21.1.tgz", sha256 = "33574094e39a433ede3570ba6fcf15d356fc3489abbda396f8cdac472338e1ce" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/brotli/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/brotli-{link}.tgz"

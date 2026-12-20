@@ -92,7 +92,7 @@ fn frankenphp_commands_work_without_legacy_recipes() {
         "{plan}"
     );
     assert!(
-        plan.contains("dep:brotli                1.2.1  shared"),
+        plan.contains("dep:libbrotli             1.2.1  shared"),
         "{plan}"
     );
     assert!(
@@ -141,7 +141,7 @@ fn frankenphp_commands_work_without_legacy_recipes() {
         "{plan}"
     );
     assert!(
-        plan.contains("dep:brotli                1.2.1  static"),
+        plan.contains("dep:libbrotli             1.2.1  static"),
         "{plan}"
     );
     assert!(

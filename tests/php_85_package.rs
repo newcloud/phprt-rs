@@ -144,6 +144,10 @@ fn php_85_commands_work_without_legacy_recipes() {
             "msgpack",
             "--component",
             "protobuf",
+            "--component",
+            "zstd",
+            "--component",
+            "brotli",
         ],
     );
     for component in [
@@ -160,6 +164,8 @@ fn php_85_commands_work_without_legacy_recipes() {
         "igbinary",
         "msgpack",
         "protobuf",
+        "zstd",
+        "brotli",
     ] {
         assert!(
             plan.contains(&format!("component:{component}")),
@@ -173,6 +179,8 @@ fn php_85_commands_work_without_legacy_recipes() {
         "dep:librdkafka",
         "dep:rabbitmq-c",
         "dep:libssh2",
+        "dep:libzstd",
+        "dep:libbrotli",
     ] {
         assert!(plan.contains(dep), "缺少依赖 {dep}：\n{plan}");
     }

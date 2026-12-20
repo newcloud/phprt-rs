@@ -1,0 +1,15 @@
+schema = 1
+
+kind = "component"
+name = "brotli"
+id = "brotli"
+product = "php"
+
+recipe = "brotli.star"
+
+# 0.21.1 支持 PHP 7.0+；上游按稳定版发布，先用单一 0.21 线验证 7.4～8.6。
+[compat."0.21"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
+
+[compat."0.21".deps]
+libbrotli = ["1.2"]

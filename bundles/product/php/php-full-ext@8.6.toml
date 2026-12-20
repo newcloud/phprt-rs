@@ -15,7 +15,12 @@ parallel = "1.2"
 opentelemetry = "1.5"
 mongodb = "2.6"
 
+brotli = "0.21"
+zstd = "0.19"
+
 [deps]
+libzstd = "1.6"
+libbrotli = "1.2"
 openssl = "3.5"
 libcurl = "8.23"
 libxml2 = "2.15"
@@ -74,6 +79,10 @@ pdo_sqlite = { deps = { sqlite = ["column_metadata"] } }
 openssl = { ref = "component_presets.openssl" }
 curl = {}
 libxml = {}
+simplexml = {}
+xml = {}
+xmlreader = {}
+xmlwriter = {}
 opcache = {}
 zlib = {}
 sqlite3 = { ref = "component_presets.sqlite3" }
@@ -101,3 +110,5 @@ mailparse = {}
 parallel = {}
 opentelemetry = {}
 mongodb = {}
+brotli = {}
+zstd = {}

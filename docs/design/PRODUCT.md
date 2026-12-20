@@ -391,7 +391,7 @@ openssl = "3.5"
 pcre2 = "10.49"
 libxcrypt = "4.5"
 luajit = "2.1"
-brotli = "1.2"
+libbrotli = "1.2"
 
 [dep_variants]
 libxcrypt = "static"

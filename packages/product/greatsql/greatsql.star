@@ -45,7 +45,7 @@ def target(ctx):
                 },
             ),
             need(
-                "zstd",
+                "libzstd",
                 sources = ["bundled", "managed", "system"],
                 # cmake/zstd.cmake 同样只认 bundled / system；用 CMAKE_PREFIX_PATH
                 # 让 FIND_PATH / FIND_LIBRARY 在 phprt 前缀里找 zstd.h / libzstd。
@@ -53,7 +53,7 @@ def target(ctx):
                     "bundled": ["-DWITH_ZSTD=bundled"],
                     "managed": [
                         "-DWITH_ZSTD=system",
-                        "-DCMAKE_PREFIX_PATH={dep:zstd}",
+                        "-DCMAKE_PREFIX_PATH={dep:libzstd}",
                     ],
                     "system": ["-DWITH_ZSTD=system"],
                 },

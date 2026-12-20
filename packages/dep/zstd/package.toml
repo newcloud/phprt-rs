@@ -1,7 +1,0 @@
-schema = 1
-
-kind = "dep"
-name = "zstd"
-id = "zstd"
-
-recipe = "zstd.star"

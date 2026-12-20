@@ -27,7 +27,7 @@ abseil = "static"
 [dep_sources]
 openssl = "managed"
 zlib = "managed"
-zstd = "managed"
+libzstd = "managed"
 icu = "managed"
 libcurl = "managed"
 lz4 = "bundled"

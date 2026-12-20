@@ -192,6 +192,10 @@ editline = ["3.1"]
 recipe = "ext/shmop.star"
 
 [components.simplexml]
+recipe = "ext/simplexml.star"
+
+[components.simplexml.deps."8.0"]
+libxml2 = ["2.11"]
 
 [components.snmp]
 recipe = "ext/snmp.star"
@@ -242,10 +246,22 @@ tidy = ["5.8"]
 [components.tokenizer]
 
 [components.xml]
+recipe = "ext/xml.star"
+
+[components.xml.deps."8.0"]
+libxml2 = ["2.11"]
 
 [components.xmlreader]
+recipe = "ext/xmlreader.star"
+
+[components.xmlreader.deps."8.0"]
+libxml2 = ["2.11"]
 
 [components.xmlwriter]
+recipe = "ext/xmlwriter.star"
+
+[components.xmlwriter.deps."8.0"]
+libxml2 = ["2.11"]
 
 [components.xsl]
 recipe = "ext/xsl.star"

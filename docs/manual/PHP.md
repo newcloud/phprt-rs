@@ -275,7 +275,7 @@ phprt 不编译 PHP；xcaddy 和 Go 由 phprt 准备，`xcaddy build` 自己生�
 - 构建统一走 xcaddy，不用源码里的 `caddy/frankenphp` 直接 `go build`。
 - 每个 `--with` 都写死版本；FrankenPHP 本身和三个 Caddy 模块的版本写在产品
   `packages/product/frankenphp/frankenphp.star` 与 `package.toml` 里，不经过 catalog。
-- phprt 额外处理的只有依赖：准备 `watcher-c` 和 `brotli` 的 include / lib /
+- phprt 额外处理的只有依赖：准备 `watcher-c` 和 `libbrotli` 的 include / lib /
   pkg-config，让 xcaddy 的 cgo 编译能链接到它们，保留文件监听和 Brotli 压缩。
 - `--php-path` 只指向已经装好的 PHP；PHP 的编译、升级、重装都由用户自己执行。
 
@@ -471,7 +471,7 @@ version = "1.14.0"
 产物是 `bin/frankenphp`。
 
 - `CGO_CFLAGS` / `CGO_LDFLAGS` 从 `php-config --includes` / `--ldflags` / `--libs`
-  和 `{input:php_path}` 取；watcher、brotli 的 `-I`、`-L` 由依赖补上。
+  和 `{input:php_path}` 取；watcher、libbrotli 的 `-I`、`-L` 由依赖补上。
 - 构建标签是 `nobadger,nomysql,nopgx,deprecated_topic,deprecated_claim`，不额外加
   `nowatcher` / `nobrotli`。
 - 链接时写绝对 rpath：xcaddy 编完会立刻执行 `frankenphp version` 验证，这时
@@ -500,7 +500,7 @@ FrankenPHP 1.14 依赖 `github.com/e-dant/watcher` 的 C 库。
 `release/0.14.5` 归档）；`packages/dep/watcher/watcher.star` 不走上游 cmake，
 直接编 C 接口，产物是 `lib/libwatcher-c.so` 和 `include/wtr/watcher-c.h`。
 
-brotli 复用 nginx 的 `brotli` 依赖；Caddy 的 `caddy-cbrotli` 通过 pkg-config
+brotli 复用 nginx 的 `libbrotli` 依赖；Caddy 的 `caddy-cbrotli` 通过 pkg-config
 找它。bundle 默认依赖：
 
 ```toml
@@ -512,7 +512,7 @@ tag = "default"
 
 [deps]
 watcher = "0.14"
-brotli = "1.2"
+libbrotli = "1.2"
 ```
 
 ### 3.7 运行时
@@ -530,7 +530,7 @@ runtime = runtime(
 )
 ```
 
-- watcher / brotli 从各自 dep 收进 `lib/phprt`；`bin/frankenphp` 指向 `lib/phprt`
+- watcher / libbrotli 从各自 dep 收进 `lib/phprt`；`bin/frankenphp` 指向 `lib/phprt`
   的 `$ORIGIN` rpath 由布局自动生成，不写在 recipe 里。
 - `{input:php_path}/lib` 用来找 `libphp.so`；static embed 时用同一目录下的
   `libphp.a`，依赖库路径由 `php-config --ldflags` 带出。PHP 产品构建时会把完整
@@ -538,7 +538,7 @@ runtime = runtime(
   `php-config --ldflags`。
 - `{input:php_path}/lib/phprt` 用来找 shared embed 时 `php-config --libs` 带出的依赖。
 - PHP 用 `--static --sapi cli,embed-static --thread-safety zts` 构建、FrankenPHP
-  再带 `--static` 安装时，PHP 依赖和 watcher / brotli 都静态链入 `bin/frankenphp`；
+  再带 `--static` 安装时，PHP 依赖和 watcher / libbrotli 都静态链入 `bin/frankenphp`；
   `ldd` 只剩系统运行库（实测 `libm` / `libstdc++` / `libresolv` / `libgcc_s` / `libc`）。
 - PHP 树被删、搬家或重编到新版本后，FrankenPHP 需要重新链接；
   重新执行 `install frankenphp@1.14 --php-path=<新路径> --reinstall`。
@@ -608,7 +608,7 @@ PHP 后要显式 `--reinstall`。
   vulcain / cbrotli）需要联网；之后用同一份 module cache，`--offline` 在缓存齐全
   时可以重编。`--offline` 只约束 phprt 自己的下载器，不阻止 `go` / `xcaddy`
   访问网络。
-- `--downloads` 只下载 watcher、brotli 和 Go 预编译包；xcaddy 与 Go 模块在第一次
+- `--downloads` 只下载 watcher、libbrotli 和 Go 预编译包；xcaddy 与 Go 模块在第一次
   `install` 时拉取。缓存为空时 `--offline` 报错，提示先联网装一次。
 
 ### 3.10 验收
@@ -681,7 +681,7 @@ phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13 --offline
 ```
 
 同时确认安装 FrankenPHP 时没有编译 PHP：构建日志里不出现 `product:php@...`，
-只出现 `dep:watcher` / `dep:brotli` / `product:frankenphp`；
+只出现 `dep:watcher` / `dep:libbrotli` / `product:frankenphp`；
 go 和 xcaddy 都是宿主工具，只出现在 tools 报告里，不产生构建节点。
 
 再确认没有走 catalog 下载 FrankenPHP 源码：
@@ -768,6 +768,8 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 | mongodb | 2.6.0 | 编译通过，模块可加载；`MongoDB\Driver\Manager` 可用 | 已加入 `2.6` 线，并写入 8.2～8.6 bundle；使用源码包自带 libbson / libmongoc |
 | opentelemetry | 1.5.0 | 编译通过，模块可加载；`opentelemetry` 扩展可用 | 已加入 `1.5` 线，并写入 8.0～8.6 bundle |
 | mailparse | 3.2.2 | 编译通过，模块可加载；`mailparse_msg_parse()` 可用 | 已加入 `3.2` 线，并写入 7.4～8.6 bundle |
+| zstd | 0.19.1 | 7.4～8.6 编译、安装、压缩往返通过 | 已加入 `0.19` 线，并写入 7.4～8.6 bundle；使用树内 `libzstd` 1.6 |
+| brotli | 0.21.1 | 7.4～8.6 编译、安装、压缩往返通过 | 已加入 `0.21` 线，并写入 7.4～8.6 bundle；使用树内 `libbrotli` 1.2 |
 | parallel | 1.2.16 | 在 PHP 8.6 ZTS（`php-zts-embed@8.6`）上编译通过，模块可加载；`Parallel\Runtime` / `Future` 可用；NTS 在求解阶段报 `error[parallel-zts]` | 已加入 `1.2` 线，写入 8.0～8.6 与 `php-zts-embed@8.6` bundle；recipe 用 `constraints` 声明只支持 ZTS |
 | pcov | 1.0.12 | 7.4～8.5 编译通过；8.6 因 `INI_STR` 类型变化失败 | 已加入 `1.0` 线，写入 7.4～8.5 bundle |
 | ds | 2.0.0 | 8.2～8.5 编译通过；8.6 因 `XtOffsetOf` 删除失败 | 已加入 `2.0` 线，写入 8.2～8.5 bundle |
@@ -783,15 +785,16 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 | yaml | 2.3.0 | 源码仍用 `zval_dtor` | 不支持 |
 | rdkafka | 6.0.5 / 7.0.0alpha1 | 源码仍用 `XtOffsetOf` / `zval_dtor` | 不支持 |
 
-8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`parallel`、
-`amqp`、`mongodb`、`opentelemetry`；其余扩展没有写入 `LINES`，显式选择会停在
+8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
+`parallel`、`amqp`、`mongodb`、`opentelemetry`；其余扩展没有写入 `LINES`，显式选择会停在
 选线阶段，不会产出必失败的计划。`parallel` 只支持 PHP >= 8.0 且要求 ZTS：在默认
 NTS 的 `php@8.6` 上选择它会在求解阶段报错，需改用 `--thread-safety zts` 或
 `php-zts-embed@8.6`。
 
-内置扩展 `gmp`、`tidy`、`pgsql`、`pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、
-`soap`、`snmp`、`xsl`（以及 `xsl` 的前置 `dom`）在 PHP 7.4～8.6 都注册为组件，
-默认不加入 bundle 的 `[default_components]`，用 `--component` / `add` 显式选择；未选中时
+内置扩展 `simplexml`、`xml`、`xmlreader`、`xmlwriter`、`gmp`、`tidy`、`pgsql`、
+`pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、`soap`、`snmp`、`xsl`（以及 `xsl` 的
+前置 `dom`）在 PHP 7.4～8.6 都注册为组件，默认不加入 bundle 的 `[default_components]`，
+用 `--component` / `add` 显式选择；未选中时
 PHP 默认不编它们（`posix` 等仍保持产品基础行为）。依赖库在 catalog 里的版本线：
 
 | 组件 | 依赖槽 | 默认线 | configure |
@@ -808,6 +811,10 @@ PHP 默认不编它们（`posix` 等仍保持产品基础行为）。依赖库�
 | `snmp` | `net-snmp` | 5.9（Net-SNMP 5.9.5.2） | `--with-snmp={dep:net-snmp}` |
 | `xsl` | `libxslt` | 1.1（libxslt 1.1.43） | `--with-xsl`（同时需要 `dom`、`libxml` 组件） |
 | `dom` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-dom`（`xsl` 的前置组件；8.5/8.6 仅支持 static） |
+| `simplexml` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-simplexml`（同时需要 `libxml` 组件） |
+| `xml` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xml`（`--with-expat` 记 ignored；同时需要 `libxml` 组件） |
+| `xmlreader` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xmlreader`（同时需要 `libxml` 组件） |
+| `xmlwriter` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xmlwriter`（同时需要 `libxml` 组件） |
 
 ```bash
 phprt add php@8.5 gmp
@@ -822,6 +829,12 @@ phprt add php@8.5 soap
 phprt add php@8.5 snmp
 phprt add php@8.5 dom
 phprt add php@8.5 xsl                  # xsl 依赖 dom，先加 dom
+phprt add php@8.5 simplexml
+phprt add php@8.5 xml
+phprt add php@8.5 xmlreader
+phprt add php@8.5 xmlwriter
+phprt add php@8.5 zstd                 # 外部扩展，shared；使用树内 libzstd
+phprt add php@8.5 brotli               # 外部扩展，shared；使用树内 libbrotli
 ```
 
 `libpq` 只编客户端库和 `pg_config`，把 `libpgcommon_shlib.a` / `libpgport_shlib.a`
@@ -831,20 +844,24 @@ phprt add php@8.5 xsl                  # xsl 依赖 dom，先加 dom
 libxml2 >= 2.15.1，而 PHP 7.4 / 8.0 的 libxml2 固定在 2.11；`openldap` 未启用 Cyrus SASL；
 `xsl` 需要 DOM 扩展，选择 `xsl` 时要同时选择 `dom` 组件；`dom` 在 8.5/8.6
 因源码树内 lexbor 头文件未安装，只支持 static（7.4～8.4 支持 static/shared）。
+`simplexml` / `xml` / `xmlreader` / `xmlwriter` 复用 libxml2，未选中时由
+`BUILTIN_DISABLE` 的 `--disable-*` 关闭；`zstd` / `brotli` 是外部扩展，显式使用
+`--with-libzstd` / `--with-libbrotli` 链接树内 `libzstd` / `libbrotli` 依赖（不是源码包
+自带拷贝）。
 
 ### 4.1.1 全扩展 Bundle `php-full-ext@8.6`
 
-`php-full-ext@8.6` 是新装实例，默认启用当前 PHP 8.6 支持的全部 29 个扩展：
+`php-full-ext@8.6` 是新装实例，默认启用当前 PHP 8.6 支持的全部 35 个扩展：
 
-- 22 个内置扩展组件：默认 bundle 的 20 个，加上 `gd`（打开 `jpeg`、`webp`、
-  `freetype`、`avif`、`tiff`、`heif`、`imagequant`、`uhdr` 全部 8 个 feature）和
-  `intl`；
-- 7 个已适配 8.6 的外部扩展：`ssh2` 1.6、`amqp` 2.3、`ast` 1.1、`mailparse` 3.2、
-  `parallel` 1.2、`opentelemetry` 1.5、`mongodb` 2.6。
+- 26 个内置扩展组件：默认 bundle 的 20 个，加上 `gd`（打开 `jpeg`、`webp`、
+  `freetype`、`avif`、`tiff`、`heif`、`imagequant`、`uhdr` 全部 8 个 feature）、
+  `intl`、`simplexml`、`xml`、`xmlreader`、`xmlwriter`；
+- 9 个已适配 8.6 的外部扩展：`ssh2` 1.6、`amqp` 2.3、`ast` 1.1、`mailparse` 3.2、
+  `zstd` 0.19、`brotli` 0.21、`parallel` 1.2、`opentelemetry` 1.5、`mongodb` 2.6。
 
-`gmp`、`tidy`、`pgsql`、`pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、`soap`、`snmp`、
-`xsl`、`dom` 已注册为 7.4～8.6 的内置组件，但不在 `php-full-ext@8.6` 的默认清单里；
-需要时用 `--component` 追加（`xsl` 同时需要 `dom`）。
+`gmp`、`tidy`、`pgsql`、`pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、`soap`、
+`snmp`、`xsl`、`dom` 已注册为 7.4～8.6 的内置组件，但不在 `php-full-ext@8.6` 的默认
+清单里；需要时用 `--component` 追加（`xsl` 同时需要 `dom`）。
 
 ```bash
 phprt plan php-full-ext@8.6

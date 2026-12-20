@@ -110,7 +110,7 @@ fn greatsql_default_sources_build_managed_deps() {
             "dep:libaio",
             "dep:ncurses",
             "dep:zlib",
-            "dep:zstd",
+            "dep:libzstd",
             "dep:icu",
             "dep:libunistring",
             "dep:libidn2",
@@ -134,7 +134,7 @@ fn greatsql_default_sources_build_managed_deps() {
     );
     assert!(
         product_configure(&plan, "-DCMAKE_PREFIX_PATH=")
-            .starts_with("-DCMAKE_PREFIX_PATH=.phprt/opt/zstd-")
+            .starts_with("-DCMAKE_PREFIX_PATH=.phprt/opt/libzstd-")
     );
     assert!(product_configure(&plan, "-DWITH_ICU=").starts_with("-DWITH_ICU=.phprt/opt/icu-"));
     assert!(

@@ -1189,7 +1189,7 @@ recipe = "recipe.star"
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            34
+            38
         );
         assert!(php.components["openssl"].recipe.is_some());
         assert!(php.components["bcmath"].recipe.is_none());
@@ -1212,9 +1212,17 @@ recipe = "recipe.star"
             "snmp",
             "xsl",
             "dom",
+            "simplexml",
+            "xml",
+            "xmlreader",
+            "xmlwriter",
         ] {
             assert!(php.components[name].recipe.is_some(), "{name}");
         }
+        assert_eq!(php.components["simplexml"].deps["8.6"]["libxml2"], ["2.15"]);
+        assert_eq!(php.components["xml"].deps["8.6"]["libxml2"], ["2.15"]);
+        assert_eq!(php.components["xmlreader"].deps["8.6"]["libxml2"], ["2.15"]);
+        assert_eq!(php.components["xmlwriter"].deps["8.6"]["libxml2"], ["2.15"]);
         assert_eq!(php.components["gmp"].deps["8.6"]["gmp"], ["6.3"]);
         assert_eq!(php.components["tidy"].deps["8.6"]["tidy"], ["5.8"]);
         assert_eq!(php.components["pgsql"].deps["8.6"]["libpq"], ["18"]);
@@ -1368,7 +1376,7 @@ recipe = "recipe.star"
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            34
+            38
         );
         assert!(php.components["openssl"].recipe.is_some());
         assert!(php.components["bcmath"].recipe.is_none());
@@ -1410,7 +1418,7 @@ recipe = "recipe.star"
                     .values()
                     .filter(|entry| entry.recipe.is_some())
                     .count(),
-                34,
+                38,
                 "{series}"
             );
             assert!(php.components["openssl"].recipe.is_some(), "{series}");
@@ -1489,7 +1497,7 @@ recipe = "recipe.star"
                     .values()
                     .filter(|entry| entry.recipe.is_some())
                     .count(),
-                34,
+                38,
                 "{series}"
             );
             assert!(php.components["openssl"].recipe.is_some(), "{series}");
@@ -1533,7 +1541,7 @@ recipe = "recipe.star"
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            34
+            38
         );
         assert!(php.components["openssl"].recipe.is_some());
         assert!(php.components["bcmath"].recipe.is_none());

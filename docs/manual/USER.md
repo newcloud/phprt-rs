@@ -571,7 +571,7 @@ phprt plan php@8.5 --sapi="fpm"
     方案 = state.components - --disable-default-component + --component
 ```
 
-- 默认值来自 Platform Bundle（`bundles/platform/*.toml`，只加载 `default = true` 的条目，当前为 `fedora43.toml`）和 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，默认 Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`），优先级 Product > Platform。`[default_components]` 只出现在 Product Bundle 层，写 `mode` / `features` / `deps`，可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`；系列文件可覆盖 `mode`。默认组件可以写 bundled 组件，也可以写兼容当前系列的外部组件（如 `php-full-ext@8.6` 的 7 个外部扩展），外部组件按 profile 的 source 默认 mode 安装。Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`，不再有 `default = true` 字段；每个安装目标独立安装实例。
+- 默认值来自 Platform Bundle（`bundles/platform/*.toml`，只加载 `default = true` 的条目，当前为 `fedora43.toml`）和 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，默认 Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`），优先级 Product > Platform。`[default_components]` 只出现在 Product Bundle 层，写 `mode` / `features` / `deps`，可用 `ref = "component_presets.<同名组件>"` 引用 `[component_presets]`；系列文件可覆盖 `mode`。默认组件可以写 bundled 组件，也可以写兼容当前系列的外部组件（如 `php-full-ext@8.6` 的 9 个外部扩展），外部组件按 profile 的 source 默认 mode 安装。Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`，不再有 `default = true` 字段；每个安装目标独立安装实例。
 - `[default_components]` 只在首次初始化方案（`active=false`）时、由最终执行环境的 `run_body` seed；已有方案不会自动补新默认项。OCI 的 `buildimages use` / 命令转发只准备构建环境，不会提前 seed 或把 state 标记为 active。要把新默认组件加到已有树，用 `add <安装目标>@<系列> <组件>=mode:<方式>`。
 - `[component_presets]` 只提供选中组件时的默认 feature，不会默认安装组件。
 - `--disable-default-component openssl` 从本次方案扣除；首次 install 成功后落盘。

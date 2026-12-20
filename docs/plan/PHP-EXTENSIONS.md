@@ -701,6 +701,9 @@ intl
   -> grpc
 ```
 
+PIE `Supported` 列表的批量筛选和批量开发流程单独见
+[PHP-EXTENSIONS-PIE.md](PHP-EXTENSIONS-PIE.md)。
+
 ## 7. 每项完成后的回写规则
 
 每完成一个扩展，在 §8 追加一条记录，字段固定：
@@ -957,6 +960,43 @@ intl
   - bundles/product/php/php@7.4~8.6.toml、php-zts-embed@8.6.toml 的 [deps]；
   - docs/manual/PHP.md、docs/design/PHP-8.6-EXTENSIONS.md；
   - 测试：tests/ci/history/20261219-2300-new-builtins/。
+```
+
+### 8.8 内置 XML 四件套与 PIE zstd / brotli 接入记录
+
+```text
+扩展：simplexml / xml / xmlreader / xmlwriter（PHP 内置，复用 libxml2）、
+      zstd 0.19.1（PECL，依赖 libzstd 1.6.0）、brotli 0.21.1（PECL，依赖 libbrotli 1.2.1）
+现象：
+  - 内置 XML 四件套原先只在 package.toml/BUILTIN_DISABLE 有名字，没有 ext recipe，
+    默认被 --disable-* 关闭；补上 recipe 后 static fold 和 shared（phpize）都能用，
+    需要已有 libxml 组件和 libxml2 依赖线（7.4/8.0 用 2.11，其余 2.15）；
+  - xml 的 config.m4 还有 --with-expat，统一走 libxml2，记 ignored；
+  - zstd / brotli 源码包自带同名库拷贝；配方显式 --with-libzstd /
+    --with-libbrotli 走树内 pkg-config 依赖，不编译自带拷贝；
+  - 扩展名 zstd / brotli 与原有 dep 包同名，Package id / catalog 源码段和 bundle
+    顶层/[deps] 会冲突；按 libprotobuf 先例把依赖包改名为 libzstd / libbrotli，
+    同步更新 libcurl / libzip / libtiff / GreatSQL / nginx / FrankenPHP / 平台 bundle；
+  - zstd 的 --enable-apcu / --enable-coverage 与 brotli 的 --enable-apcu 记 ignored；
+  - zstd/brotli 只声明 shared，不使用 zend_extension（普通 extension=*.so）。
+根因：
+  - 内置扩展默认关闭事实在 BUILTIN_DISABLE，必须同时有 recipe 才能按组件打开；
+  - 仓库的包、catalog 源码段和 bundle 顶层/[deps] 共享同一套名字，扩展和依赖
+    同名会互相覆盖（libprotobuf 已有同一先例）。
+新约束：
+  - 新增外部扩展前先检查是否与已有 dep 槽同名；同名依赖用 lib<名> 包名，
+    组件保留扩展名，bundle 顶层写扩展线、[deps] 写 lib<名> 线；
+  - PIE 源码包自带库时优先显式使用树内 dep（pkg-config）并固定版本线；
+  - 内置扩展新 recipe 保持默认不加入 [default_components]，bundle 只加 [deps] 线。
+落点：
+  - packages/product/php-7.4~8.6/ext/{simplexml,xml,xmlreader,xmlwriter}.star 与 package.toml；
+  - packages/components/php/{zstd,brotli}/；
+  - packages/dep/libzstd/、packages/dep/libbrotli/（由 dep/zstd、dep/brotli 改名）及
+    libcurl / libzip / libtiff / GreatSQL / nginx / FrankenPHP 的依赖引用；
+  - bundles/product/php/php@7.4~8.6.toml、php-full-ext@8.6.toml、php-zts-embed@8.6.toml、
+    nginx / frankenphp / greatsql bundle 与 platform bundle；
+  - docs/manual/PHP.md、docs/design/PHP-8.6-EXTENSIONS.md、docs/plan/PHP-EXTENSIONS-PIE.md；
+  - 测试：tests/ci/history/20261220-1241-pie-batch1/。
 ```
 
 ## 9. 待确认
