@@ -1,6 +1,9 @@
 # Bundle 统一选择范围选项 DSL
 
-状态：方案，未实现。本文是已定稿的开发方案，作为设计依据；实现按本文确定的 DSL 和语义落地。
+状态：已完成（2026-12-20，本次提交）。仅作历史；现行行为见
+[manual/RECIPES.md](../../manual/RECIPES.md)、[manual/USER.md](../../manual/USER.md)、
+[design/CONTRACT.md](../../design/CONTRACT.md)、[design/SOLVER.md](../../design/SOLVER.md)、
+[design/FEATURES.md](../../design/FEATURES.md) 和 [agents/EXAMPLES.md](../../agents/EXAMPLES.md)。
 
 ## 1. 目标
 

@@ -56,8 +56,14 @@ phprt install php@8.5 --component swoole
 不一定要改文件。只改当前项目时用命令行；要让某个系列默认就按 shared 构建，改 bundle：
 
 ```toml
-# bundles/product/php/php@8.5.toml 的 [default_components]
-gd = { mode = "shared", ref = "component_presets.gd" }
+# bundles/product/php/php@8.5.toml：组件被选中时的默认 Options 按作用域写
+[component_options.gd."8.5"]
+mode = "shared"
+features = ["jpeg", "webp", "freetype"]
+
+# 默认安装集合只写组件名，条目是空表
+[default_components]
+gd = {}
 ```
 
 **跑什么命令**
@@ -76,7 +82,7 @@ ls .phprt/php-8.5/lib/php/extensions/*/gd.so
 - `php -m` 有 `gd`；
 - 安装树里存在 `gd.so`，并且 `etc/conf.d/` 下有对应的 ini。
 
-`gd` 的默认 feature 来自 bundle 的 `[component_presets].gd`（jpeg / webp / freetype）。要
+`gd` 的默认 feature 来自 bundle 的 `[component_options.gd."8.5"]`（jpeg / webp / freetype）。要
 临时加别的后端，用 `phprt add php@8.5 'gd=mode:shared,feature:[jpeg,webp,freetype,avif]'`；
 不要改组件 recipe 里的固定 `configure`。
 
@@ -178,8 +184,8 @@ phprt show php@8.4
 
 - `packages/components/nginx/<名字>/`：`package.toml` 声明身份 / `[compat]`，`source.toml`
   声明版本线与源码，`<名字>.star` 声明 `modes`、`needs`、`constraints`、`target(ctx)`；
-- `bundles/product/nginx/nginx@<系列>.toml` 的 `[component_presets]`（需要默认时再加
-  `[default_components]`）。
+- `bundles/product/nginx/nginx@<系列>.toml` 的 `[component_options]`（需要默认安装时再加
+  `[default_components]`）；外部模块作用域用组件版本线，bundled 组件用产品系列。
 
 **跑什么命令**
 
@@ -243,7 +249,7 @@ phprt plan php@8.5
 
 代理只影响下载，不会把代理写进构建签名，也不会改变已装组件的版本。
 
-## 例 7：加一个默认组件并让 bundle 引用 preset
+## 例 7：加一个默认组件并配置默认 Options
 
 以 `redis` 为例。`redis` 是 external 组件，bundle 已有默认线 `6.3`；这里把它加进 PHP 8.5
 的首次安装默认集，并默认打开 `lzf` feature。
@@ -253,18 +259,19 @@ phprt plan php@8.5
 只改 `bundles/product/php/php@8.5.toml`：
 
 ```toml
-[component_presets]
-redis = { features = ["lzf"] }
+# redis 是外部组件，作用域是组件版本线
+[component_options.redis."6.3"]
+features = ["lzf"]
 
-# [default_components] 必须放在文件最后
+# [default_components] 只写默认安装集合，条目是 {}，必须放在文件最后
 [default_components]
 # ...原有的默认项...
-redis = { ref = "component_presets.redis" }
+redis = {}
 ```
 
-`ref` 只接受 `component_presets.<同名组件>`；写了 `ref` 就不要再重复 `features` / `deps`。
-`[component_presets]` 只决定组件被选中时用什么 feature，不会让组件默认安装；默认安装靠
-`[default_components]`。
+`[component_options]` 只决定组件被选中时用什么 Options，不会让组件默认安装；默认安装靠
+`[default_components]`。旧 `[component_presets]` / `[dep_features]` / `[dep_variants]` 已移除，
+分别迁移到 `[component_options]` / `[dep_options]`。
 
 **跑什么命令**
 

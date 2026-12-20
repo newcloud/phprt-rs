@@ -1684,8 +1684,8 @@ pub fn component_list_text(
     pending_only: bool,
 ) -> String {
     let mut out = format!(
-        "{:<16} {:<9} {:<18} {:<10} {}\n",
-        "name", "source", "modes", "version", "status"
+        "{:<16} {:<9} {:<18} {:<10} {:<9} {}\n",
+        "name", "source", "modes", "version", "status", "options"
     );
     for component in reg.of_kind(Kind::Component) {
         let status = state.component_status(&component.name);
@@ -1695,13 +1695,23 @@ pub fn component_list_text(
         if pending_only && status != "pending" {
             continue;
         }
+        let options = if state
+            .components
+            .get(&component.name)
+            .is_some_and(|entry| entry.options_source == "migrated")
+        {
+            "migrated"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "{:<16} {:<9} {:<18} {:<10} {}\n",
+            "{:<16} {:<9} {:<18} {:<10} {:<9} {}\n",
             component.name,
             component.source,
             component.modes.join(","),
             component.version,
-            status
+            status,
+            options
         ));
     }
     out

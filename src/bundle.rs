@@ -14,18 +14,34 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use cargo_platform::Platform;
-use serde::Deserialize;
 
-use crate::bind::{BundleLayer, DepFeatureDefault, FeatureSet};
+use crate::bind::BundleLayer;
 use crate::catalog::Catalog;
 use crate::lock::EffectivePins;
+use crate::options::{
+    ComponentOptionKey, ComponentOptions, DepOptionKey, DepOptions, OptionOrigin,
+    ResolvedComponentOptions, ResolvedDepOptions, apply_component_options, apply_dep_options,
+    parse_dep_scope,
+};
 use crate::platform::{PlatformContext, PlatformDecl, Scope};
 use crate::recipe::{ComponentSpec, DepSource, Kind, RecipeMeta, Registry, Selection};
 
+/// 块级 Options 声明：键、原始内容和来源。
+#[derive(Debug, Clone)]
+pub struct ScopedComponentBlock {
+    pub key: ComponentOptionKey,
+    pub options: ComponentOptions,
+    pub origin: OptionOrigin,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScopedDepBlock {
+    pub key: DepOptionKey,
+    pub options: DepOptions,
+    pub origin: OptionOrigin,
+}
+
 /// 三层合并后的有效 Bundle；Resolver 和后续流程只读这一份。
-///
-/// `dep_features` 保留三个独立命名空间：全局按具体包名，产品 / 系列按依赖槽，
-/// key 语义不同的表不能合成一个 map。
 #[derive(Debug, Clone, Default)]
 pub struct Bundle {
     pub product: String,
@@ -43,24 +59,20 @@ pub struct Bundle {
     pub dep_line_source: BTreeMap<String, Sourced>,
     /// 依赖槽 -> 默认来源（managed / bundled / system）。
     pub dep_sources: BTreeMap<String, String>,
-    /// 依赖槽 -> 默认变体（shared / static）。
-    pub dep_variants: BTreeMap<String, String>,
-    pub component_presets: BTreeMap<String, ComponentDefault>,
-    pub default_components: BTreeMap<String, ComponentDefault>,
+    /// 默认安装的组件名集合；Options 不在这里。
+    pub default_components: BTreeSet<String>,
+    /// 组件 Options：按组件 + 作用域（组件线或 bundled 产品系列）合并。
+    pub component_options: BTreeMap<ComponentOptionKey, ResolvedComponentOptions>,
+    /// 依赖 / Provider Options：按槽 + 最终 `(package, line)` 合并。
+    pub dep_options: BTreeMap<DepOptionKey, ResolvedDepOptions>,
     /// `domain` 段名 -> 段默认值，原样保存（如 `[sapi] default`、`[thread_safety] default`）。
     /// 段里怎么写由产品模块解释，通用层只按段名校验。
     pub domain: BTreeMap<String, toml::Value>,
-    /// 全局层默认 Feature：具体包名 -> Feature 集合。
-    pub global_dep_features: BTreeMap<String, FeatureSet>,
     /// 全局层的 Linker 偏好；None 表示不表达偏好，按 `system` 处理。
     pub linker: Option<String>,
     /// 全局层的 Linker 回退链；第一项是第一备选。
     pub linker_fallback: Vec<String>,
-    /// 产品默认层 Feature：依赖槽 -> Feature 集合。
-    pub product_dep_features: BTreeMap<String, FeatureSet>,
-    /// 系列层 Feature：依赖槽 -> Feature 集合。
-    pub series_dep_features: BTreeMap<String, FeatureSet>,
-    /// 其余默认值的来源：`component_presets.<名>` / `default_components.<名>` / `domain.<段>`。
+    /// 其余默认值的来源：`default_components.<名>` / `domain.<段>`。
     pub sources: BTreeMap<String, Sourced>,
 }
 
@@ -73,24 +85,6 @@ pub struct Sourced {
 
 pub type EffectiveBundle = Bundle;
 
-/// 一个组件的默认配置：挂载方式可选，feature 和依赖功能都是集合。
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ComponentDefault {
-    /// 只用于 `[default_components]`：引用 `component_presets.<名字>`。
-    #[serde(default, rename = "ref")]
-    pub reference: String,
-    /// 省略时按 source 推导。
-    #[serde(default)]
-    pub mode: Option<String>,
-    /// 组件自己的 feature，如 `["argon2"]`。
-    #[serde(default)]
-    pub features: Vec<String>,
-    /// 依赖名 -> 转给它的 feature，如 `{ libcurl = ["ssl"] }`。
-    #[serde(default)]
-    pub deps: BTreeMap<String, Vec<String>>,
-}
-
 /// 全局 Bundle：只放跨产品共用的依赖默认。
 #[derive(Debug, Clone, Default)]
 pub struct GlobalBundle {
@@ -101,8 +95,8 @@ pub struct GlobalBundle {
     pub dep_pins: BTreeMap<String, String>,
     /// 依赖槽 -> 默认来源。
     pub dep_sources: BTreeMap<String, String>,
-    /// 具体包名（`Kind::Dep` recipe 名）-> 默认 Feature 列表。
-    pub dep_features: BTreeMap<String, Vec<String>>,
+    /// 依赖 / Provider Options 块。
+    pub dep_options: Vec<ScopedDepBlock>,
     /// Linker 偏好；只在全局层允许。
     pub linker: Option<String>,
     /// Linker 回退链；只在全局层允许。
@@ -125,12 +119,9 @@ pub struct ProductBundle {
     pub dep_pins: BTreeMap<String, String>,
     /// 依赖槽 -> 默认来源。
     pub dep_sources: BTreeMap<String, String>,
-    /// 依赖槽 -> 默认变体（shared / static）。
-    pub dep_variants: BTreeMap<String, String>,
-    /// 依赖槽 -> 默认 Feature 列表。
-    pub dep_features: BTreeMap<String, Vec<String>>,
-    pub component_presets: BTreeMap<String, ComponentDefault>,
-    pub default_components: BTreeMap<String, ComponentDefault>,
+    pub component_options: Vec<ScopedComponentBlock>,
+    pub dep_options: Vec<ScopedDepBlock>,
+    pub default_components: BTreeSet<String>,
     pub domain: BTreeMap<String, toml::Value>,
     pub target: Vec<TargetTable>,
 }
@@ -150,8 +141,9 @@ pub struct TargetTable {
     pub platform: Platform,
     pub deps: BTreeMap<String, String>,
     pub dep_pins: BTreeMap<String, String>,
-    pub dep_features: BTreeMap<String, Vec<String>>,
-    pub default_components: BTreeMap<String, ComponentDefault>,
+    pub dep_options: Vec<ScopedDepBlock>,
+    pub component_options: Vec<ScopedComponentBlock>,
+    pub default_components: BTreeSet<String>,
     pub domain: BTreeMap<String, toml::Value>,
 }
 
@@ -599,7 +591,6 @@ impl BundleLayers {
 
         let product_layer = match load_product_layer(root, product, ctx)? {
             Some(layer) => {
-                layer.validate_refs()?;
                 validate_declared_keys(&layer, metas)?;
                 Some(layer)
             }
@@ -607,7 +598,6 @@ impl BundleLayers {
         };
 
         let series_layer = load_series_layer(root, product, series, ctx)?;
-        series_layer.validate_refs()?;
         validate_declared_keys(&series_layer, metas)?;
 
         Ok(Self {
@@ -655,11 +645,12 @@ impl BundleLayers {
         }
         raw.remove("name");
         raw.remove("default");
-        let global = parse_layer(path, raw, BundleLayer::Global, ctx, None)?.into_global(path);
+        let global =
+            parse_layer(path, raw, BundleLayer::Global, ctx, None, None)?.into_global(path);
         validate_global_keys(&global, metas)?;
 
         let path = &entry.source_file;
-        let mut raw = read_toml_table(path)?;
+        let raw = read_toml_table(path)?;
         let header = product_bundle_header(&raw, path)?;
         if header.product != entry.product
             || header.series != entry.series
@@ -680,13 +671,24 @@ impl BundleLayers {
                     entry.package_name
                 )
             })?;
-        for key in ["series", "package_name", "tag"] {
-            raw.remove(key);
-        }
-        let series_layer = parse_layer(path, raw, BundleLayer::Series, ctx, Some(&entry.product))?
-            .into_product(path);
-        series_layer.validate_refs()?;
+        let series_layer = parse_layer(
+            path,
+            raw,
+            BundleLayer::Series,
+            ctx,
+            Some(&entry.product),
+            Some(&entry.series),
+        )?
+        .into_product(path);
         validate_declared_keys(&series_layer, metas)?;
+        validate_bundled_scopes(
+            &series_layer,
+            metas,
+            packages,
+            &entry.product,
+            &entry.series,
+            &entry.package_name,
+        )?;
 
         Ok(Self {
             global,
@@ -716,8 +718,8 @@ impl Bundle {
     pub fn load(path: &Path) -> Result<Self> {
         let ctx = PlatformContext::current()?;
         let raw = read_required(path)?;
-        let series = parse_layer(path, raw, BundleLayer::Series, &ctx, None)?.into_product(path);
-        series.validate_refs()?;
+        let series =
+            parse_layer(path, raw, BundleLayer::Series, &ctx, None, None)?.into_product(path);
         BundleLayers {
             global: GlobalBundle::default(),
             product: None,
@@ -737,24 +739,16 @@ impl Bundle {
         Ok(())
     }
 
-    /// `[default_components]` 解析 ref 后实际使用的 feature。
-    pub fn default_features(&self, name: &str) -> Option<&[String]> {
-        let def = self.default_components.get(name)?;
-        if def.reference.is_empty() {
-            Some(&def.features)
-        } else {
-            let preset_name = preset_name(&def.reference).ok()?;
-            self.component_presets
-                .get(preset_name)
-                .map(|preset| preset.features.as_slice())
-        }
-    }
-
-    /// `[component_presets]` 里的 feature；不解析 ref。
-    pub fn preset_features(&self, name: &str) -> Option<&[String]> {
-        self.component_presets
-            .get(name)
-            .map(|preset| preset.features.as_slice())
+    /// 某组件当前作用域下合并后的 Options；未匹配返回 None。
+    pub fn component_options_for(
+        &self,
+        component: &str,
+        scope: &str,
+    ) -> Option<&ResolvedComponentOptions> {
+        self.component_options.get(&ComponentOptionKey {
+            component: component.to_owned(),
+            scope: scope.to_owned(),
+        })
     }
 
     /// 某个依赖默认线的来源；错误信息用它指出版本线来自哪一层。
@@ -794,7 +788,7 @@ fn load_global(root: &Path, ctx: &PlatformContext) -> Result<GlobalBundle> {
     let Some(raw) = read_optional(&path)? else {
         return Ok(GlobalBundle::default());
     };
-    Ok(parse_layer(&path, raw, BundleLayer::Global, ctx, None)?.into_global(&path))
+    Ok(parse_layer(&path, raw, BundleLayer::Global, ctx, None, None)?.into_global(&path))
 }
 
 /// 加载产品默认层；文件缺失返回 `None`（空产品层，跳过跨系列 pass）。
@@ -808,8 +802,8 @@ fn load_product_layer(
     let Some(raw) = read_optional(&path)? else {
         return Ok(None);
     };
-    let layer =
-        parse_layer(&path, raw, BundleLayer::Product, ctx, Some(product))?.into_product(&path);
+    let layer = parse_layer(&path, raw, BundleLayer::Product, ctx, Some(product), None)?
+        .into_product(&path);
     Ok(Some(layer))
 }
 
@@ -826,7 +820,15 @@ fn load_series_layer(
         .join(product)
         .join(format!("{series}.toml"));
     let raw = read_required(&path)?;
-    Ok(parse_layer(&path, raw, BundleLayer::Series, ctx, Some(product))?.into_product(&path))
+    Ok(parse_layer(
+        &path,
+        raw,
+        BundleLayer::Series,
+        ctx,
+        Some(product),
+        Some(series),
+    )?
+    .into_product(&path))
 }
 
 fn collect_toml_files(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -849,8 +851,40 @@ fn collect_toml_files(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+fn check_default_components_last(path: &Path, text: &str) -> Result<()> {
+    fn header_name(line: &str) -> Option<&str> {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('[') {
+            return None;
+        }
+        let end = trimmed.find(']')?;
+        let rest = trimmed[end + 1..].trim_start();
+        if !rest.is_empty() && !rest.starts_with('#') {
+            return None;
+        }
+        Some(trimmed[1..end].trim())
+    }
+    let mut seen = false;
+    for line in text.lines() {
+        let Some(name) = header_name(line) else {
+            continue;
+        };
+        if seen {
+            bail!(
+                "{}: [default_components] 必须是 Bundle 文件最后一个表（后面不能再跟 [{name}]）",
+                path.display()
+            );
+        }
+        if name == "default_components" {
+            seen = true;
+        }
+    }
+    Ok(())
+}
+
 fn read_toml_table(path: &Path) -> Result<toml::Table> {
     let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
+    check_default_components_last(path, &text)?;
     toml::from_str(&text).with_context(|| format!("{} 不是合法的 TOML", path.display()))
 }
 
@@ -864,6 +898,7 @@ struct ProductBundleHeader {
     series: String,
     package_name: String,
     tag: String,
+    features: Vec<String>,
 }
 
 fn string_field(table: &toml::Table, key: &str, path: &Path) -> Result<String> {
@@ -921,11 +956,56 @@ fn valid_platform_bundle_name(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
-fn product_bundle_header(table: &toml::Table, path: &Path) -> Result<ProductBundleHeader> {
+/// 取 Product Bundle 的 `[product]` 表；旧顶层裸键给出迁移错误。
+fn product_table<'a>(raw: &'a toml::Table, path: &Path) -> Result<&'a toml::Table> {
     for forbidden in ["name", "default", "package"] {
-        if table.contains_key(forbidden) {
+        if raw.contains_key(forbidden) {
             bail!(
                 "{}: Product Bundle 不能声明旧字段 {forbidden}（固定 Header 为 product / series / package_name / tag）",
+                path.display()
+            );
+        }
+    }
+    for old in ["series", "package_name", "tag"] {
+        if raw.contains_key(old) {
+            bail!(
+                "{}: Product Bundle 的 {old} 必须写在 [product] 表里，不再使用顶层裸键",
+                path.display()
+            );
+        }
+    }
+    if raw.get("features").is_some() {
+        bail!(
+            "{}: 产品 features 必须写在 [product] 表的 features，不再使用顶层 features",
+            path.display()
+        );
+    }
+    match raw.get("product") {
+        Some(toml::Value::Table(table)) => Ok(table),
+        Some(toml::Value::String(_)) => bail!(
+            "{}: Product Bundle 的 product 必须写在 [product] 表里（例如 product = \"php\" 应放进 [product]）",
+            path.display()
+        ),
+        Some(_) => bail!("{}: [product] 必须是表", path.display()),
+        None => bail!("{}: Product Bundle 缺少 [product] 表", path.display()),
+    }
+}
+
+fn product_bundle_header(raw: &toml::Table, path: &Path) -> Result<ProductBundleHeader> {
+    let table = product_table(raw, path)?;
+    let mut allowed = ["product", "series", "package_name", "tag", "features"]
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    for key in table.keys() {
+        if !allowed.remove(key.as_str()) {
+            if matches!(key.as_str(), "name" | "default" | "package") {
+                bail!(
+                    "{}: Product Bundle 不能声明旧字段 {key}（固定 Header 为 product / series / package_name / tag）",
+                    path.display()
+                );
+            }
+            bail!(
+                "{}: [product] 里未知字段 {key}（允许：product、series、package_name、tag、features）",
                 path.display()
             );
         }
@@ -937,11 +1017,16 @@ fn product_bundle_header(table: &toml::Table, path: &Path) -> Result<ProductBund
     validate_product_identifier(&product, "product", path)?;
     validate_series_identifier(&series, "series", path)?;
     validate_tag(&tag, path)?;
+    let features = match table.get("features") {
+        Some(value) => parse_features(value.clone(), path)?,
+        None => Vec::new(),
+    };
     Ok(ProductBundleHeader {
         product,
         series,
         package_name,
         tag,
+        features,
     })
 }
 
@@ -993,6 +1078,7 @@ fn validate_tag(value: &str, path: &Path) -> Result<()> {
 #[cfg(test)]
 fn read_required(path: &Path) -> Result<toml::Table> {
     let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
+    check_default_components_last(path, &text)?;
     toml::from_str(&text).with_context(|| format!("{} 不是合法的 bundle", path.display()))
 }
 
@@ -1020,12 +1106,11 @@ struct ParsedLayer {
     deps: BTreeMap<String, String>,
     dep_pins: BTreeMap<String, String>,
     dep_sources: BTreeMap<String, String>,
-    dep_variants: BTreeMap<String, String>,
-    dep_features: BTreeMap<String, Vec<String>>,
+    component_options: Vec<ScopedComponentBlock>,
+    dep_options: Vec<ScopedDepBlock>,
+    default_components: BTreeSet<String>,
     linker: Option<String>,
     linker_fallback: Vec<String>,
-    component_presets: BTreeMap<String, ComponentDefault>,
-    default_components: BTreeMap<String, ComponentDefault>,
     domain: BTreeMap<String, toml::Value>,
     target: Vec<TargetTable>,
 }
@@ -1037,7 +1122,7 @@ impl ParsedLayer {
             deps: self.deps,
             dep_pins: self.dep_pins,
             dep_sources: self.dep_sources,
-            dep_features: self.dep_features,
+            dep_options: self.dep_options,
             linker: self.linker,
             linker_fallback: self.linker_fallback,
             target: self.target,
@@ -1054,9 +1139,8 @@ impl ParsedLayer {
             deps: self.deps,
             dep_pins: self.dep_pins,
             dep_sources: self.dep_sources,
-            dep_variants: self.dep_variants,
-            dep_features: self.dep_features,
-            component_presets: self.component_presets,
+            component_options: self.component_options,
+            dep_options: self.dep_options,
             default_components: self.default_components,
             domain: self.domain,
             target: self.target,
@@ -1064,131 +1148,172 @@ impl ParsedLayer {
     }
 }
 
-/// 解析一个 Bundle 文件；每一层有独立的顶层字段白名单，
-/// 全局层的 `product`、组件线、产品 Feature、预设、默认组件和 domain 都在这里被拒绝。
+/// 解析一个 Bundle 文件；每一层有独立的顶层字段白名单。
 fn parse_layer(
     path: &Path,
     raw: toml::Table,
     layer: BundleLayer,
     ctx: &PlatformContext,
     expected_product: Option<&str>,
+    expected_series: Option<&str>,
 ) -> Result<ParsedLayer> {
     let mut out = ParsedLayer::default();
 
-    // product 先取：target 表的 domain 段白名单按产品静态声明。
-    let declared = if layer == BundleLayer::Global {
-        None
-    } else {
-        match raw.get("product") {
-            Some(toml::Value::String(text)) => {
-                if let Some(expected) = expected_product
-                    && text != expected
-                {
-                    bail!(
-                        "{} 的 product={text} 与目录 {expected} 不一致",
-                        path.display()
-                    );
+    if layer == BundleLayer::Global {
+        for (key, value) in raw {
+            match key.as_str() {
+                "deps" => {
+                    let parsed = parse_dep_lines(value, path, "[deps]")?;
+                    out.deps = parsed.lines;
+                    out.dep_pins = parsed.pins;
                 }
-                Some(text.clone())
+                "dep_sources" => out.dep_sources = parse_dep_sources(value, path)?,
+                "dep_options" => {
+                    out.dep_options =
+                        parse_dep_options_table(value, path, layer, "dep_options", "")?;
+                }
+                "dep_features" => bail!(
+                    "{}: [dep_features] 已被 [dep_options.<槽>.\"<包@线>\"] 取代；\
+                     请按实际支持的包线迁移",
+                    path.display()
+                ),
+                "toolchain" => {
+                    let (linker, fallback) = parse_toolchain(value, path)?;
+                    out.linker = linker;
+                    out.linker_fallback = fallback;
+                }
+                "target" => {
+                    out.target = parse_target(value, path, ctx, layer, None)?;
+                }
+                _ => bail!(
+                    "{} 的 {key} 不是全局 Bundle 允许的字段（允许：[toolchain]、[deps]、[dep_sources]、[dep_options]、[target...]）",
+                    path.display()
+                ),
             }
-            Some(_) => bail!("{} 的 product 必须是字符串", path.display()),
-            None => bail!("{} 缺少 product", path.display()),
         }
-    };
+        return Ok(out);
+    }
+
+    // Product / Series 层必须有 [product] 表；Header 与产品 features 都从这里读。
+    let header = product_bundle_header(&raw, path)?;
+    if let Some(expected) = expected_product
+        && header.product != expected
+    {
+        bail!(
+            "{} 的 product={} 与目录 {expected} 不一致",
+            path.display(),
+            header.product
+        );
+    }
+    if let Some(expected) = expected_series
+        && header.series != expected
+    {
+        bail!(
+            "{} 的 [product].series={} 与当前系列 {expected} 不一致",
+            path.display(),
+            header.series
+        );
+    }
+    out.product = Some(header.product);
+    out.features = header.features;
 
     for (key, value) in raw {
-        if layer == BundleLayer::Global {
-            if key == "deps" {
-                let parsed = parse_dep_lines(value, path, "[deps]")?;
-                out.deps = parsed.lines;
-                out.dep_pins = parsed.pins;
-            } else if key == "dep_sources" {
-                out.dep_sources = parse_dep_sources(value, path)?;
-            } else if key == "dep_features" {
-                out.dep_features = parse_dep_features(value, path, "[dep_features]")?;
-            } else if key == "toolchain" {
-                let (linker, fallback) = parse_toolchain(value, path)?;
-                out.linker = linker;
-                out.linker_fallback = fallback;
-            } else if key == "target" {
-                out.target = parse_target(value, path, ctx, layer, None)?;
-            } else {
-                bail!(
-                    "{} 的 {key} 不是全局 Bundle 允许的字段（允许：[toolchain]、[deps]、[dep_sources]、[dep_features]、[target...]）",
-                    path.display()
-                );
-            }
-            continue;
-        }
-
-        if key == "product" {
-            continue; // 已在预扫描里校验
-        }
-        if key == "toolchain" {
-            bail!(
+        match key.as_str() {
+            "product" => continue,
+            "toolchain" => bail!(
                 "{} 的 [toolchain] 只写在 Platform Bundle bundles/platform/*.toml，\
                  不放在产品 / 系列层",
                 path.display()
-            );
-        }
-        if key == "features" {
-            out.features = parse_features(value, path)?;
-        } else if key == "deps" {
-            let parsed = parse_dep_lines(value, path, "[deps]")?;
-            out.deps = parsed.lines;
-            out.dep_pins = parsed.pins;
-        } else if key == "dep_sources" {
-            out.dep_sources = parse_dep_sources(value, path)?;
-        } else if key == "dep_variants" {
-            out.dep_variants = parse_dep_variants(value, path)?;
-        } else if key == "dep_features" {
-            out.dep_features = parse_dep_features(value, path, "[dep_features]")?;
-        } else if key == "component_presets" {
-            out.component_presets = value
-                .try_into()
-                .with_context(|| format!("{} 的 [component_presets] 不合法", path.display()))?;
-        } else if key == "default_components" {
-            out.default_components = value
-                .try_into()
-                .with_context(|| format!("{} 的 [default_components] 不合法", path.display()))?;
-        } else if key == "targets" {
-            bail!(
+            ),
+            "features" => bail!(
+                "{}: 产品 features 必须写在 [product] 表的 features，不再使用顶层 features",
+                path.display()
+            ),
+            "components" => {
+                let table = value
+                    .as_table()
+                    .ok_or_else(|| anyhow!("{} 的 [components] 必须是表", path.display()))?;
+                for (name, spec) in table {
+                    if name.is_empty() {
+                        bail!("{} 的 [components] 里有空名字", path.display());
+                    }
+                    if spec.as_table().is_some_and(|t| t.is_empty()) {
+                        bail!(
+                            "{} 的 [components] 里 {name} 必须是版本线字符串或 {{ version, pin }} 表",
+                            path.display()
+                        );
+                    }
+                    let decl =
+                        parse_line_decl(spec.clone(), path, &format!("[components].{name}"))?;
+                    out.component_lines.insert(name.clone(), decl.line);
+                    if let Some(pin) = decl.pin {
+                        out.component_pins.insert(name.clone(), pin);
+                    }
+                }
+            }
+            "deps" => {
+                let parsed = parse_dep_lines(value, path, "[deps]")?;
+                out.deps = parsed.lines;
+                out.dep_pins = parsed.pins;
+            }
+            "dep_sources" => out.dep_sources = parse_dep_sources(value, path)?,
+            "component_options" => {
+                out.component_options =
+                    parse_component_options_table(value, path, layer, "component_options", "")?;
+            }
+            "dep_options" => {
+                out.dep_options = parse_dep_options_table(value, path, layer, "dep_options", "")?;
+            }
+            "default_components" => {
+                out.default_components =
+                    parse_default_components(value, path, "default_components")?;
+            }
+            "dep_features" => bail!(
+                "{}: [dep_features] 已被 [dep_options.<槽>.\"<包@线>\"] 取代；\
+                 请按实际支持的包线迁移",
+                path.display()
+            ),
+            "dep_variants" => bail!(
+                "{}: [dep_variants] 已被 [dep_options.<槽>.\"<包@线>\"] 的 variant 取代",
+                path.display()
+            ),
+            "component_presets" => bail!(
+                "{}: [component_presets] 已被 [component_options.<组件>.\"<作用域>\"] 取代",
+                path.display()
+            ),
+            "targets" => bail!(
                 "{} 的 [targets] 已改名为 [sapi]：产品段名就是命令行参数名",
                 path.display()
-            );
-        } else if key == "target" {
-            out.target = parse_target(value, path, ctx, layer, declared.as_deref())?;
-        } else {
-            // 未知表是产品 domain 段；`target` 的独立分支在它之前。
-            // `{ version = "...", pin = "..." }` 是组件版本线声明，和 domain 表区分开。
-            match value {
-                toml::Value::String(text) => {
-                    out.component_lines.insert(key, text);
-                }
+            ),
+            "target" => {
+                let product = out.product.clone();
+                out.target = parse_target(value, path, ctx, layer, product.as_deref())?;
+            }
+            _ => match value {
+                toml::Value::String(_) => bail!(
+                    "{}: 组件默认线 {key} 必须写在 [components] 表里，不再使用顶层裸键",
+                    path.display()
+                ),
                 toml::Value::Table(table)
                     if table.contains_key("version") || table.contains_key("pin") =>
                 {
-                    let decl =
-                        parse_line_decl(toml::Value::Table(table), path, &format!("组件 {key}"))?;
-                    out.component_lines.insert(key.clone(), decl.line);
-                    if let Some(pin) = decl.pin {
-                        out.component_pins.insert(key, pin);
-                    }
+                    bail!(
+                        "{}: 组件默认线 {key} 必须写在 [components] 表里，不再使用顶层裸键",
+                        path.display()
+                    )
                 }
                 toml::Value::Table(_) => {
                     out.domain.insert(key, value);
                 }
                 _ => bail!(
-                    "{} 的 {key} 必须是版本线字符串或表：组件默认线写顶层，依赖库默认线写在 [deps]，\
-                     组件预设写在 [component_presets]，默认组件写在 [default_components]，\
-                     产品段默认值写成 [段名]",
+                    "{} 的 {key} 必须是表：组件默认线写在 [components]，依赖库默认线写在 [deps]，\
+                     组件选项写在 [component_options]，依赖选项写在 [dep_options]，\
+                     默认组件写在 [default_components]，产品段默认值写成 [段名]",
                     path.display()
                 ),
-            }
+            },
         }
     }
-
-    out.product = declared;
     Ok(out)
 }
 
@@ -1321,29 +1446,280 @@ fn parse_dep_sources(value: toml::Value, path: &Path) -> Result<BTreeMap<String,
     Ok(out)
 }
 
-/// `[dep_variants]`：依赖槽 -> shared / static。
-fn parse_dep_variants(value: toml::Value, path: &Path) -> Result<BTreeMap<String, String>> {
+/// 解析 Options 里的集合表达式；空数组是显式空集合。
+fn parse_bundle_features(
+    value: toml::Value,
+    path: &Path,
+    label: &str,
+) -> Result<crate::spec::FeatureExpr> {
+    let list = value
+        .as_array()
+        .ok_or_else(|| anyhow!("{} 的 {label}.features 必须是数组", path.display()))?;
+    if list.is_empty() {
+        return Ok(crate::spec::FeatureExpr {
+            empty: true,
+            ..Default::default()
+        });
+    }
+    let mut items = Vec::new();
+    for item in list {
+        let name = item
+            .as_str()
+            .ok_or_else(|| anyhow!("{} 的 {label}.features 里必须是字符串", path.display()))?;
+        if name.trim().is_empty() {
+            bail!("{} 的 {label}.features 里有空名字", path.display());
+        }
+        if items.iter().any(|other: &String| other == name) {
+            bail!("{} 的 {label}.features 重复: {name}", path.display());
+        }
+        items.push(name.to_owned());
+    }
+    crate::spec::FeatureExpr::parse(&items)
+        .map_err(|err| anyhow!("{} 的 {label}.features 不合法：{err}", path.display()))
+}
+
+fn parse_component_options_table(
+    value: toml::Value,
+    path: &Path,
+    layer: BundleLayer,
+    prefix: &str,
+    container: &str,
+) -> Result<Vec<ScopedComponentBlock>> {
+    let table_prefix = if container.is_empty() {
+        prefix.to_owned()
+    } else {
+        format!("{container}.{prefix}")
+    };
     let table = value
         .as_table()
-        .ok_or_else(|| anyhow!("{} 的 [dep_variants] 必须是表", path.display()))?;
-    let mut out = BTreeMap::new();
-    for (slot, value) in table {
-        if slot.is_empty() {
-            bail!("{} 的 [dep_variants] 里有空名字", path.display());
+        .ok_or_else(|| anyhow!("{} 的 [{table_prefix}] 必须是表", path.display()))?;
+    let mut out = Vec::new();
+    for (component, scopes) in table {
+        if component.is_empty() {
+            bail!("{} 的 [{table_prefix}] 里有空组件名", path.display());
         }
-        let variant = value.as_str().ok_or_else(|| {
+        let scopes = scopes.as_table().ok_or_else(|| {
             anyhow!(
-                "{} 的 [dep_variants] 里 {slot} 必须是字符串",
+                "{} 的 [{table_prefix}.{component}] 必须是「作用域 -> Options」表",
                 path.display()
             )
         })?;
-        if !matches!(variant, "shared" | "static") {
-            bail!(
-                "{} 的 [dep_variants] 里 {slot}={variant} 不合法，只能是 shared / static",
+        for (scope, body) in scopes {
+            if scope.trim().is_empty() {
+                bail!(
+                    "{} 的 [{table_prefix}.{component}] 里有空作用域",
+                    path.display()
+                );
+            }
+            let table = body.as_table().ok_or_else(|| {
+                anyhow!(
+                    "{} 的 [{table_prefix}.{component}.\"{scope}\"] 必须是表",
+                    path.display()
+                )
+            })?;
+            let label = format!("{table_prefix}.{component}.\"{scope}\"");
+            let mut options = ComponentOptions::default();
+            for (key, value) in table {
+                match key.as_str() {
+                    "features" => {
+                        options.features =
+                            Some(parse_bundle_features(value.clone(), path, &label)?);
+                    }
+                    "mode" => {
+                        let mode = value.as_str().ok_or_else(|| {
+                            anyhow!("{} 的 [{label}].mode 必须是字符串", path.display())
+                        })?;
+                        if mode.trim().is_empty() {
+                            bail!("{} 的 [{label}].mode 不能为空", path.display());
+                        }
+                        options.mode = Some(mode.to_owned());
+                    }
+                    "deps" => {
+                        let deps = value.as_table().ok_or_else(|| {
+                            anyhow!("{} 的 [{label}].deps 必须是表", path.display())
+                        })?;
+                        let mut map = BTreeMap::new();
+                        for (slot, value) in deps {
+                            if slot.is_empty() {
+                                bail!("{} 的 [{label}].deps 里有空依赖槽名", path.display());
+                            }
+                            let list = value.as_array().ok_or_else(|| {
+                                anyhow!(
+                                    "{} 的 [{label}].deps.{slot} 必须是 feature 名数组",
+                                    path.display()
+                                )
+                            })?;
+                            let mut features = Vec::new();
+                            for item in list {
+                                let name = item.as_str().ok_or_else(|| {
+                                    anyhow!(
+                                        "{} 的 [{label}].deps.{slot} 里必须是字符串",
+                                        path.display()
+                                    )
+                                })?;
+                                if name.is_empty()
+                                    || name.starts_with('-')
+                                    || name == "..."
+                                    || name == "[]"
+                                {
+                                    bail!(
+                                        "{} 的 [{label}].deps.{slot} 里只接受 feature 名，不支持表达式 {name:?}",
+                                        path.display()
+                                    );
+                                }
+                                if features.iter().any(|other| other == name) {
+                                    bail!(
+                                        "{} 的 [{label}].deps.{slot} 重复: {name}",
+                                        path.display()
+                                    );
+                                }
+                                features.push(name.to_owned());
+                            }
+                            map.insert(slot.clone(), features);
+                        }
+                        options.deps = Some(map);
+                    }
+                    other => bail!(
+                        "{} 的 [{label}] 里未知字段 {other}（允许：features、mode、deps）",
+                        path.display()
+                    ),
+                }
+            }
+            out.push(ScopedComponentBlock {
+                key: ComponentOptionKey {
+                    component: component.clone(),
+                    scope: scope.clone(),
+                },
+                options,
+                origin: OptionOrigin {
+                    layer,
+                    source_file: path.to_path_buf(),
+                    table: label,
+                },
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn parse_dep_options_table(
+    value: toml::Value,
+    path: &Path,
+    layer: BundleLayer,
+    prefix: &str,
+    container: &str,
+) -> Result<Vec<ScopedDepBlock>> {
+    let table_prefix = if container.is_empty() {
+        prefix.to_owned()
+    } else {
+        format!("{container}.{prefix}")
+    };
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{} 的 [{table_prefix}] 必须是表", path.display()))?;
+    let mut out = Vec::new();
+    let mut seen: BTreeSet<DepOptionKey> = BTreeSet::new();
+    for (slot, scopes) in table {
+        if slot.is_empty() {
+            bail!("{} 的 [{table_prefix}] 里有空依赖槽名", path.display());
+        }
+        let scopes = scopes.as_table().ok_or_else(|| {
+            anyhow!(
+                "{} 的 [{table_prefix}.{slot}] 必须是「作用域 -> Options」表",
                 path.display()
+            )
+        })?;
+        for (scope, body) in scopes {
+            let (package, line) =
+                parse_dep_scope(slot, scope).map_err(|err| anyhow!("{}: {err}", path.display()))?;
+            let table = body.as_table().ok_or_else(|| {
+                anyhow!(
+                    "{} 的 [{table_prefix}.{slot}.\"{scope}\"] 必须是表",
+                    path.display()
+                )
+            })?;
+            let label = format!("{table_prefix}.{slot}.\"{scope}\"");
+            let mut options = DepOptions::default();
+            for (key, value) in table {
+                match key.as_str() {
+                    "features" => {
+                        options.features =
+                            Some(parse_bundle_features(value.clone(), path, &label)?);
+                    }
+                    "variant" => {
+                        let variant = value.as_str().ok_or_else(|| {
+                            anyhow!("{} 的 [{label}].variant 必须是字符串", path.display())
+                        })?;
+                        if !matches!(variant, "shared" | "static") {
+                            bail!(
+                                "{} 的 [{label}].variant={variant} 不合法，只能是 shared / static",
+                                path.display()
+                            );
+                        }
+                        options.variant = Some(variant.to_owned());
+                    }
+                    other => bail!(
+                        "{} 的 [{label}] 里未知字段 {other}（允许：features、variant）",
+                        path.display()
+                    ),
+                }
+            }
+            let key = DepOptionKey {
+                slot: slot.clone(),
+                package,
+                line,
+            };
+            if !seen.insert(key.clone()) {
+                bail!(
+                    "{} 的 [{table_prefix}.{slot}] 里重复声明了同一作用域 {}@{}",
+                    path.display(),
+                    key.package,
+                    key.line
+                );
+            }
+            out.push(ScopedDepBlock {
+                key,
+                options,
+                origin: OptionOrigin {
+                    layer,
+                    source_file: path.to_path_buf(),
+                    table: label,
+                },
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn parse_default_components(
+    value: toml::Value,
+    path: &Path,
+    label: &str,
+) -> Result<BTreeSet<String>> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{} 的 [{label}] 必须是表", path.display()))?;
+    let mut out = BTreeSet::new();
+    for (name, value) in table {
+        if name.is_empty() {
+            bail!("{} 的 [{label}] 里有空名字", path.display());
+        }
+        let body = value.as_table().ok_or_else(|| {
+            anyhow!(
+                "{} 的 [{label}].{name} 必须是空表 {{}}；Options 请写在 [component_options]",
+                path.display()
+            )
+        })?;
+        if !body.is_empty() {
+            let keys: Vec<&str> = body.keys().map(String::as_str).collect();
+            bail!(
+                "{} 的 [{label}].{name} 只保留默认安装集合，不支持内联字段 {}；\
+                 请把 Options 移到 [component_options.<组件>.\"<作用域>\"]",
+                path.display(),
+                keys.join("、")
             );
         }
-        out.insert(slot.clone(), variant.to_owned());
+        out.insert(name.clone());
     }
     Ok(out)
 }
@@ -1431,52 +1807,6 @@ fn parse_toolchain(value: toml::Value, path: &Path) -> Result<(Option<String>, V
     Ok((linker, fallback))
 }
 
-fn parse_dep_features(
-    value: toml::Value,
-    path: &Path,
-    label: &str,
-) -> Result<BTreeMap<String, Vec<String>>> {
-    let table = value
-        .as_table()
-        .ok_or_else(|| anyhow!("{} 的 {label} 必须是表", path.display()))?;
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (name, spec) in table {
-        let list = spec
-            .as_array()
-            .ok_or_else(|| anyhow!("{} 的 {label}.{name} 必须是数组", path.display()))?;
-        let mut features: Vec<String> = Vec::new();
-        let mut seen: BTreeSet<String> = BTreeSet::new();
-        for item in list {
-            let feature = item
-                .as_str()
-                .ok_or_else(|| anyhow!("{} 的 {label}.{name} 里必须是字符串", path.display()))?;
-            let (negative, feature) = match feature.strip_prefix('-') {
-                Some(inner) => (true, inner),
-                None => (false, feature),
-            };
-            if feature.is_empty() {
-                bail!("{} 的 {label}.{name} 里有空名字", path.display());
-            }
-            if feature == "..." || feature == "[]" {
-                bail!(
-                    "{} 的 {label}.{name} 里不能写 {feature}；bundle 默认值只写具体名字",
-                    path.display()
-                );
-            }
-            if !seen.insert(feature.to_owned()) {
-                bail!("{} 的 {label}.{name} 重复: {feature}", path.display());
-            }
-            features.push(if negative {
-                format!("-{feature}")
-            } else {
-                feature.to_owned()
-            });
-        }
-        out.insert(name.clone(), features);
-    }
-    Ok(out)
-}
-
 /// 诊断用的 target 表名：cfg 表达式用单引号，triple 用双引号。
 fn target_table_name(expr: &str) -> String {
     if expr.starts_with("cfg(") {
@@ -1499,9 +1829,10 @@ fn parse_target(
         .as_table()
         .ok_or_else(|| anyhow!("{} 的 [target] 必须是表", path.display()))?;
 
-    let mut fields: Vec<String> = vec!["deps".to_owned(), "dep_features".to_owned()];
+    let mut fields: Vec<String> = vec!["deps".to_owned(), "dep_options".to_owned()];
     if layer != BundleLayer::Global {
         fields.push("default_components".to_owned());
+        fields.push("component_options".to_owned());
         for section in crate::domain::target_section_fields(product.unwrap_or_default()) {
             fields.push((*section).to_owned());
         }
@@ -1517,6 +1848,21 @@ fn parse_target(
             .as_table()
             .ok_or_else(|| anyhow!("{} 的 {name} 必须是表", path.display()))?;
         for key in body.keys() {
+            match key.as_str() {
+                "dep_features" => bail!(
+                    "{} 的 {name} 的 [dep_features] 已被 [dep_options.<槽>.\"<包@线>\"] 取代",
+                    path.display()
+                ),
+                "dep_variants" => bail!(
+                    "{} 的 {name} 的 [dep_variants] 已被 [dep_options.<槽>.\"<包@线>\"] 的 variant 取代",
+                    path.display()
+                ),
+                "component_presets" => bail!(
+                    "{} 的 {name} 的 [component_presets] 已被 [component_options.<组件>.\"<作用域>\"] 取代",
+                    path.display()
+                ),
+                _ => {}
+            }
             if !fields.iter().any(|field| field == key) {
                 bail!(
                     "{} 的 {name} 里未知字段 {key}（允许：{}）",
@@ -1533,8 +1879,9 @@ fn parse_target(
             platform,
             deps: BTreeMap::new(),
             dep_pins: BTreeMap::new(),
-            dep_features: BTreeMap::new(),
-            default_components: BTreeMap::new(),
+            dep_options: Vec::new(),
+            component_options: Vec::new(),
+            default_components: BTreeSet::new(),
             domain: BTreeMap::new(),
         };
         for (key, body) in body {
@@ -1543,16 +1890,27 @@ fn parse_target(
                 let parsed_deps = parse_dep_lines(body.clone(), path, &label)?;
                 parsed.deps = parsed_deps.lines;
                 parsed.dep_pins = parsed_deps.pins;
-            } else if key == "dep_features" {
-                let label = format!("{name} 的 [dep_features]");
-                parsed.dep_features = parse_dep_features(body.clone(), path, &label)?;
+            } else if key == "dep_options" {
+                let container = name.trim_start_matches('[').trim_end_matches(']');
+                parsed.dep_options =
+                    parse_dep_options_table(body.clone(), path, layer, "dep_options", container)?;
+            } else if key == "component_options" {
+                let container = name.trim_start_matches('[').trim_end_matches(']');
+                parsed.component_options = parse_component_options_table(
+                    body.clone(),
+                    path,
+                    layer,
+                    "component_options",
+                    container,
+                )?;
             } else if key == "default_components" {
-                parsed.default_components = body.clone().try_into().with_context(|| {
-                    format!(
-                        "{} 的 {name} 的 [default_components] 不合法",
-                        path.display()
-                    )
-                })?;
+                parsed.default_components =
+                    parse_default_components(body.clone(), path, "default_components")?;
+            } else if key == "dep_features" {
+                bail!(
+                    "{} 的 {name} 的 [dep_features] 已被 [dep_options.<槽>.\"<包@线>\"] 取代",
+                    path.display()
+                );
             } else {
                 // domain 段覆盖只开放 `<段>.default`。
                 let section = body
@@ -1623,59 +1981,6 @@ fn validate_domain_default(
     }
 }
 
-impl ProductBundle {
-    /// 单层的 ref 规则：preset 里禁止 ref，ref 必须写成 `component_presets.<同名组件>`，
-    /// 且不能和 inline `features` / `deps` 同时写。preset 是否存在留到三层合并后校验。
-    fn validate_refs(&self) -> Result<()> {
-        let path = &self.source_file;
-        for (name, def) in &self.component_presets {
-            if name.is_empty() {
-                bail!("{}: [component_presets] 里有空名字", path.display());
-            }
-            if !def.reference.is_empty() {
-                bail!("{}: component_presets.{name} 不能写 ref", path.display());
-            }
-        }
-
-        for (name, def) in &self.default_components {
-            if def.reference.is_empty() {
-                continue;
-            }
-            let preset_name = match preset_name(&def.reference) {
-                Ok(name) => name,
-                Err(err) => bail!(
-                    "{}: default_components.{name} 的 ref 不合法：{err}",
-                    path.display()
-                ),
-            };
-            if preset_name != name {
-                bail!(
-                    "{}: default_components.{name} 的 ref 必须指向 component_presets.{name}",
-                    path.display()
-                );
-            }
-            if !def.features.is_empty() || !def.deps.is_empty() {
-                bail!(
-                    "{}: default_components.{name} 使用 ref 时不能再写 features/deps；\
-                     需要不同配置时另建 preset",
-                    path.display()
-                );
-            }
-        }
-        Ok(())
-    }
-}
-
-fn preset_name(reference: &str) -> Result<&str> {
-    let Some(name) = reference.strip_prefix("component_presets.") else {
-        bail!("ref 必须是 \"component_presets.<名字>\"，例如 \"component_presets.gd\"");
-    };
-    if name.is_empty() || name.contains('.') {
-        bail!("ref 必须是 \"component_presets.<名字>\"，例如 \"component_presets.gd\"");
-    }
-    Ok(name)
-}
-
 // ---------------------------------------------------------------------------
 // 合并
 // ---------------------------------------------------------------------------
@@ -1685,25 +1990,26 @@ fn preset_name(reference: &str) -> Result<&str> {
 struct TargetValues {
     deps: BTreeMap<String, String>,
     dep_pins: BTreeMap<String, String>,
-    dep_features: BTreeMap<String, FeatureSet>,
-    default_components: BTreeMap<String, ComponentDefault>,
+    dep_options: Vec<ScopedDepBlock>,
+    component_options: Vec<ScopedComponentBlock>,
+    default_components: BTreeSet<String>,
     domain: BTreeMap<String, toml::Value>,
 }
 
-/// 合并同一层内命中的平台表：集合去重并集，标量 / 完整列表冲突报错。
+/// 合并同一层内命中的平台表：标量冲突报错，集合与列表按表顺序叠加。
 ///
 /// 基础值与平台值之间是「平台值覆盖基础值」，不报冲突；冲突只发生在
 /// 同一层的多个命中平台表之间，跨层永不冲突。
 fn merge_targets(
     targets: &[TargetTable],
     ctx: &PlatformContext,
-    layer: BundleLayer,
+    _layer: BundleLayer,
     file: &Path,
 ) -> Result<TargetValues> {
     let mut out = TargetValues::default();
     let mut seen_deps: BTreeMap<String, (String, Option<String>, String)> = BTreeMap::new();
-    let mut seen_modes: BTreeMap<String, (String, String)> = BTreeMap::new();
-    let mut seen_refs: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut seen_modes: BTreeMap<ComponentOptionKey, (String, String)> = BTreeMap::new();
+    let mut seen_variants: BTreeMap<DepOptionKey, (String, String)> = BTreeMap::new();
     let mut seen_domain: BTreeMap<String, (toml::Value, String)> = BTreeMap::new();
 
     for table in targets {
@@ -1750,63 +2056,52 @@ fn merge_targets(
             }
         }
 
-        for (key, features) in &table.dep_features {
-            let set = out.dep_features.entry(key.clone()).or_default();
-            for raw in features {
-                let (negative, feature) = match raw.strip_prefix('-') {
-                    Some(name) => (true, name),
-                    None => (false, raw.as_str()),
-                };
-                set.insert(
-                    feature.to_owned(),
-                    DepFeatureDefault {
-                        feature: feature.to_owned(),
-                        negative,
-                        source: layer,
-                        source_file: file.to_path_buf(),
-                    },
-                );
-            }
-        }
-
-        for (name, def) in &table.default_components {
-            let entry = out.default_components.entry(name.clone()).or_default();
-            if !def.reference.is_empty() {
-                if let Some((prev, prev_expr)) = seen_refs.get(name)
-                    && prev != &def.reference
-                {
-                    bail!(conflict(
-                        file,
-                        &format!("default_components.{name}.ref"),
-                        prev,
-                        prev_expr,
-                        &def.reference,
-                        expr
-                    ));
-                }
-                seen_refs.insert(name.clone(), (def.reference.clone(), expr.to_owned()));
-                entry.reference = def.reference.clone();
-            }
-            if let Some(mode) = &def.mode {
-                if let Some((prev, prev_expr)) = seen_modes.get(name)
+        for block in &table.component_options {
+            if let Some(mode) = &block.options.mode {
+                if let Some((prev, prev_expr)) = seen_modes.get(&block.key)
                     && prev != mode
                 {
                     bail!(conflict(
                         file,
-                        &format!("default_components.{name}.mode"),
+                        &format!(
+                            "component_options.{}.\"{}\".mode",
+                            block.key.component, block.key.scope
+                        ),
                         prev,
                         prev_expr,
                         mode,
                         expr
                     ));
                 }
-                seen_modes.insert(name.clone(), (mode.clone(), expr.to_owned()));
-                entry.mode = Some(mode.clone());
+                seen_modes.insert(block.key.clone(), (mode.clone(), expr.to_owned()));
             }
-            push_all(&mut entry.features, &def.features);
-            for (dep, list) in &def.deps {
-                push_all(entry.deps.entry(dep.clone()).or_default(), list);
+            out.component_options.push(block.clone());
+        }
+
+        for block in &table.dep_options {
+            if let Some(variant) = &block.options.variant {
+                if let Some((prev, prev_expr)) = seen_variants.get(&block.key)
+                    && prev != variant
+                {
+                    bail!(conflict(
+                        file,
+                        &format!(
+                            "dep_options.{}.\"{}@{}\".variant",
+                            block.key.slot, block.key.package, block.key.line
+                        ),
+                        prev,
+                        prev_expr,
+                        variant,
+                        expr
+                    ));
+                }
+                seen_variants.insert(block.key.clone(), (variant.clone(), expr.to_owned()));
             }
+            out.dep_options.push(block.clone());
+        }
+
+        for name in &table.default_components {
+            out.default_components.insert(name.clone());
         }
 
         for (section, body) in &table.domain {
@@ -1848,14 +2143,6 @@ fn conflict<A: std::fmt::Display, B: std::fmt::Display>(
     )
 }
 
-fn push_all(into: &mut Vec<String>, from: &[String]) {
-    for item in from {
-        if !into.iter().any(|other| other == item) {
-            into.push(item.clone());
-        }
-    }
-}
-
 /// 三层逐步合并出的中间结果。
 #[derive(Debug, Default)]
 struct Merged {
@@ -1868,27 +2155,16 @@ struct Merged {
     dep_pins: BTreeMap<String, String>,
     dep_line_source: BTreeMap<String, Sourced>,
     dep_sources: BTreeMap<String, String>,
-    dep_variants: BTreeMap<String, String>,
-    component_presets: BTreeMap<String, ComponentDefault>,
-    default_components: BTreeMap<String, ComponentDefault>,
+    default_components: BTreeSet<String>,
+    component_options: BTreeMap<ComponentOptionKey, ResolvedComponentOptions>,
+    dep_options: BTreeMap<DepOptionKey, ResolvedDepOptions>,
     domain: BTreeMap<String, toml::Value>,
-    global_dep_features: BTreeMap<String, FeatureSet>,
-    product_dep_features: BTreeMap<String, FeatureSet>,
-    series_dep_features: BTreeMap<String, FeatureSet>,
     linker: Option<String>,
     linker_fallback: Vec<String>,
     sources: BTreeMap<String, Sourced>,
 }
 
 impl Merged {
-    fn namespace_mut(&mut self, layer: BundleLayer) -> &mut BTreeMap<String, FeatureSet> {
-        match layer {
-            BundleLayer::Global => &mut self.global_dep_features,
-            BundleLayer::Product => &mut self.product_dep_features,
-            BundleLayer::Series => &mut self.series_dep_features,
-        }
-    }
-
     fn set_dep(
         &mut self,
         slot: &str,
@@ -1938,6 +2214,28 @@ impl Merged {
         );
     }
 
+    fn apply_component_block(&mut self, block: &ScopedComponentBlock) {
+        let entry = self.component_options.entry(block.key.clone()).or_default();
+        apply_component_options(entry, &block.options, &block.origin);
+    }
+
+    fn apply_dep_block(&mut self, block: &ScopedDepBlock) {
+        let entry = self.dep_options.entry(block.key.clone()).or_default();
+        apply_dep_options(entry, &block.options, &block.origin);
+    }
+
+    fn apply_default_names(
+        &mut self,
+        names: impl IntoIterator<Item = String>,
+        layer: BundleLayer,
+        file: &Path,
+    ) {
+        for name in names {
+            self.default_components.insert(name.clone());
+            self.mark(&format!("default_components.{name}"), layer, file);
+        }
+    }
+
     /// 合并顺序第 1、2 步：全局基础配置 + 全局命中的平台覆盖。
     fn apply_global(&mut self, layer: &GlobalBundle, ctx: &PlatformContext) -> Result<()> {
         let file = &layer.source_file;
@@ -1961,12 +2259,9 @@ impl Merged {
         for (slot, source) in &layer.dep_sources {
             self.dep_sources.insert(slot.clone(), source.clone());
         }
-        add_features(
-            self.namespace_mut(BundleLayer::Global),
-            &layer.dep_features,
-            BundleLayer::Global,
-            file,
-        );
+        for block in &layer.dep_options {
+            self.apply_dep_block(block);
+        }
 
         let values = merge_targets(&layer.target, ctx, BundleLayer::Global, file)?;
         for (slot, line) in &values.deps {
@@ -1978,9 +2273,8 @@ impl Merged {
                 file,
             );
         }
-        let namespace = self.namespace_mut(BundleLayer::Global);
-        for (key, set) in &values.dep_features {
-            merge_feature_set(namespace.entry(key.clone()).or_default(), set);
+        for block in &values.dep_options {
+            self.apply_dep_block(block);
         }
         Ok(())
     }
@@ -2026,18 +2320,13 @@ impl Merged {
         for (slot, source) in &layer.dep_sources {
             self.dep_sources.insert(slot.clone(), source.clone());
         }
-        for (slot, variant) in &layer.dep_variants {
-            self.dep_variants.insert(slot.clone(), variant.clone());
-            self.mark(&format!("dep_variants.{slot}"), which, file);
+        for block in &layer.component_options {
+            self.apply_component_block(block);
         }
-        add_features(self.namespace_mut(which), &layer.dep_features, which, file);
-        for (name, def) in &layer.component_presets {
-            merge_preset(&mut self.component_presets, name, def);
-            self.mark(&format!("component_presets.{name}"), which, file);
+        for block in &layer.dep_options {
+            self.apply_dep_block(block);
         }
-        for (name, def) in &layer.default_components {
-            self.merge_default(name, def, which, file)?;
-        }
+        self.apply_default_names(layer.default_components.iter().cloned(), which, file);
         for section in layer.domain.keys() {
             self.mark(&format!("domain.{section}"), which, file);
         }
@@ -2055,13 +2344,13 @@ impl Merged {
                 file,
             );
         }
-        let namespace = self.namespace_mut(which);
-        for (key, set) in &values.dep_features {
-            merge_feature_set(namespace.entry(key.clone()).or_default(), set);
+        for block in &values.component_options {
+            self.apply_component_block(block);
         }
-        for (name, def) in &values.default_components {
-            self.merge_default(name, def, which, file)?;
+        for block in &values.dep_options {
+            self.apply_dep_block(block);
         }
+        self.apply_default_names(values.default_components, which, file);
         for (section, body) in &values.domain {
             self.mark(&format!("domain.{section}"), which, file);
             merge_domain(&mut self.domain, section, body);
@@ -2069,72 +2358,8 @@ impl Merged {
         Ok(())
     }
 
-    /// `default_components` 跨层合并：ref 只能同名同引用，mode 后层覆盖，
-    /// inline `features` / `deps` 按集合合并。
-    fn merge_default(
-        &mut self,
-        name: &str,
-        def: &ComponentDefault,
-        which: BundleLayer,
-        file: &Path,
-    ) -> Result<()> {
-        {
-            let entry = self.default_components.entry(name.to_owned()).or_default();
-            if !def.reference.is_empty() {
-                if !entry.reference.is_empty() && entry.reference != def.reference {
-                    bail!(
-                        "{}: default_components.{name} 的 ref 跨层不一致（{} 与 {}）",
-                        file.display(),
-                        entry.reference,
-                        def.reference
-                    );
-                }
-                entry.reference = def.reference.clone();
-            }
-            if let Some(mode) = &def.mode {
-                entry.mode = Some(mode.clone());
-            }
-            push_all(&mut entry.features, &def.features);
-            for (dep, list) in &def.deps {
-                push_all(entry.deps.entry(dep.clone()).or_default(), list);
-            }
-        }
-        self.mark(&format!("default_components.{name}"), which, file);
-        Ok(())
-    }
-
-    /// 三层合并完成后的 ref 校验：最终必须指向最终有效配置里的同名 preset。
+    /// 三层合并完成。
     fn finish(self) -> Result<EffectiveBundle> {
-        for (name, def) in &self.default_components {
-            if def.reference.is_empty() {
-                continue;
-            }
-            let source = self
-                .sources
-                .get(&format!("default_components.{name}"))
-                .map(|s| s.source_file.display().to_string())
-                .unwrap_or_default();
-            let preset_name = preset_name(&def.reference).map_err(|err| {
-                anyhow!("{source}: default_components.{name} 的 ref 不合法：{err}")
-            })?;
-            if preset_name != name {
-                bail!(
-                    "{source}: default_components.{name} 的 ref 必须指向 component_presets.{name}"
-                );
-            }
-            if !self.component_presets.contains_key(preset_name) {
-                bail!(
-                    "{source}: default_components.{name} 的 ref 指向不存在的 component_presets.{preset_name}"
-                );
-            }
-            if !def.features.is_empty() || !def.deps.is_empty() {
-                bail!(
-                    "{source}: default_components.{name} 使用 ref 时不能再写 features/deps；\
-                     需要不同配置时另建 preset"
-                );
-            }
-        }
-
         Ok(Bundle {
             product: self.product,
             component_lines: self.component_lines,
@@ -2145,63 +2370,14 @@ impl Merged {
             dep_pins: self.dep_pins,
             dep_line_source: self.dep_line_source,
             dep_sources: self.dep_sources,
-            dep_variants: self.dep_variants,
-            component_presets: self.component_presets,
             default_components: self.default_components,
+            component_options: self.component_options,
+            dep_options: self.dep_options,
             domain: self.domain,
-            global_dep_features: self.global_dep_features,
-            product_dep_features: self.product_dep_features,
-            series_dep_features: self.series_dep_features,
             linker: self.linker,
             linker_fallback: self.linker_fallback,
             sources: self.sources,
         })
-    }
-}
-
-fn add_features(
-    map: &mut BTreeMap<String, FeatureSet>,
-    raw: &BTreeMap<String, Vec<String>>,
-    layer: BundleLayer,
-    file: &Path,
-) {
-    for (key, features) in raw {
-        let set = map.entry(key.clone()).or_default();
-        for raw in features {
-            let (negative, feature) = match raw.strip_prefix('-') {
-                Some(name) => (true, name),
-                None => (false, raw.as_str()),
-            };
-            set.insert(
-                feature.to_owned(),
-                DepFeatureDefault {
-                    feature: feature.to_owned(),
-                    negative,
-                    source: layer,
-                    source_file: file.to_path_buf(),
-                },
-            );
-        }
-    }
-}
-
-fn merge_feature_set(into: &mut FeatureSet, from: &FeatureSet) {
-    for (name, def) in from {
-        into.insert(name.clone(), def.clone());
-    }
-}
-
-fn merge_preset(into: &mut BTreeMap<String, ComponentDefault>, name: &str, def: &ComponentDefault) {
-    let entry = into.entry(name.to_owned()).or_default();
-    if let Some(mode) = &def.mode {
-        entry.mode = Some(mode.clone());
-    }
-    if !def.reference.is_empty() {
-        entry.reference = def.reference.clone();
-    }
-    push_all(&mut entry.features, &def.features);
-    for (dep, list) in &def.deps {
-        push_all(entry.deps.entry(dep.clone()).or_default(), list);
     }
 }
 
@@ -2236,7 +2412,72 @@ fn is_dep_package(metas: &[RecipeMeta], name: &str) -> bool {
         .any(|meta| meta.kind == Kind::Dep && meta.name == name)
 }
 
-/// 全局层：`[deps]` / `[dep_features]` 的 key 必须在全仓 Recipe 元数据里存在。
+fn validate_dep_option_block(block: &ScopedDepBlock, metas: &[RecipeMeta]) -> Result<()> {
+    let key = &block.key;
+    let origin = block.origin.label();
+    if !crate::bind::slot_exists(metas, &key.slot) {
+        bail!("{origin} 的依赖槽 {} 不存在", key.slot);
+    }
+    if key.package == key.slot {
+        if !is_dep_package(metas, &key.package) {
+            let hints: Vec<&str> = metas
+                .iter()
+                .filter(|meta| meta.kind == Kind::Dep)
+                .filter(|meta| {
+                    meta.provides
+                        .values()
+                        .any(|slots| slots.contains_key(&key.slot))
+                })
+                .map(|meta| meta.name.as_str())
+                .collect();
+            if !hints.is_empty() {
+                bail!(
+                    "{origin} 的槽 {} 没有同名依赖包；请写成 包@线（可用提供者：{}）",
+                    key.slot,
+                    hints.join(", ")
+                );
+            }
+            bail!("{origin} 的依赖包 {} 不存在", key.package);
+        }
+        return Ok(());
+    }
+    let Some(meta) = metas
+        .iter()
+        .find(|meta| meta.kind == Kind::Dep && meta.name == key.package)
+    else {
+        bail!("{origin} 的 Provider 包 {} 不存在", key.package);
+    };
+    let provides = meta
+        .provides
+        .get(&key.line)
+        .and_then(|slots| slots.get(&key.slot))
+        .is_some();
+    if !provides {
+        bail!(
+            "{origin} 的 Provider {}@{} 没有声明提供槽 {}",
+            key.package,
+            key.line,
+            key.slot
+        );
+    }
+    Ok(())
+}
+
+fn validate_component_option_block(
+    block: &ScopedComponentBlock,
+    _metas: &[RecipeMeta],
+) -> Result<()> {
+    let origin = block.origin.label();
+    if block.key.component.trim().is_empty() {
+        bail!("{origin} 缺少组件名");
+    }
+    if block.key.scope.trim().is_empty() {
+        bail!("{origin} 缺少作用域");
+    }
+    Ok(())
+}
+
+/// 全局层：`[deps]` / `[dep_options]` 的 key 必须在全仓 Recipe 元数据里存在。
 fn validate_global_keys(global: &GlobalBundle, metas: &[RecipeMeta]) -> Result<()> {
     let file = &global.source_file;
     for key in global.deps.keys() {
@@ -2252,13 +2493,8 @@ fn validate_global_keys(global: &GlobalBundle, metas: &[RecipeMeta]) -> Result<(
             );
         }
     }
-    for key in global.dep_features.keys() {
-        if !is_dep_package(metas, key) {
-            bail!(
-                "{} 的 [dep_features] 里 {key} 不是依赖 recipe 的包名",
-                file.display()
-            );
-        }
+    for block in &global.dep_options {
+        validate_dep_option_block(block, metas)?;
     }
     for table in &global.target {
         for key in table.deps.keys() {
@@ -2270,23 +2506,33 @@ fn validate_global_keys(global: &GlobalBundle, metas: &[RecipeMeta]) -> Result<(
                 );
             }
         }
-        for key in table.dep_features.keys() {
-            if !is_dep_package(metas, key) {
+        for block in &table.dep_options {
+            validate_dep_option_block(block, metas)?;
+        }
+    }
+    Ok(())
+}
+
+/// 产品 / 系列层：校验对象、依赖槽和作用域键。
+/// `[deps]` 的槽校验沿用 `bind::resolve` 的现有报错。
+fn validate_declared_keys(layer: &ProductBundle, metas: &[RecipeMeta]) -> Result<()> {
+    let file = &layer.source_file;
+    for slot in layer.deps.keys() {
+        if !crate::bind::slot_exists(metas, slot) {
+            bail!("{} 的 [deps] 里 {slot} 不是依赖槽", file.display());
+        }
+    }
+    for table in &layer.target {
+        for slot in table.deps.keys() {
+            if !crate::bind::slot_exists(metas, slot) {
                 bail!(
-                    "{} {} 的 [dep_features] 里 {key} 不是依赖 recipe 的包名",
+                    "{} 的 {} 的 [deps] 里 {slot} 不是依赖槽",
                     file.display(),
                     table.table
                 );
             }
         }
     }
-    Ok(())
-}
-
-/// 产品 / 系列层：`[dep_features]` 的 key 是依赖槽。
-/// `[deps]` 的槽校验沿用 `bind::resolve` 的现有报错。
-fn validate_declared_keys(layer: &ProductBundle, metas: &[RecipeMeta]) -> Result<()> {
-    let file = &layer.source_file;
     for key in layer.dep_sources.keys() {
         if !crate::bind::slot_exists(metas, key) && !declared_source_slot(metas, key) {
             bail!(
@@ -2295,25 +2541,651 @@ fn validate_declared_keys(layer: &ProductBundle, metas: &[RecipeMeta]) -> Result
             );
         }
     }
-    for key in layer.dep_variants.keys() {
-        if !crate::bind::slot_exists(metas, key) {
-            bail!("{} 的 [dep_variants] 里 {key} 不是依赖槽", file.display());
-        }
+    for block in &layer.component_options {
+        validate_component_option_block(block, metas)?;
     }
-    for key in layer.dep_features.keys() {
-        if !crate::bind::slot_exists(metas, key) {
-            bail!("{} 的 [dep_features] 里 {key} 不是依赖槽", file.display());
-        }
+    for block in &layer.dep_options {
+        validate_dep_option_block(block, metas)?;
     }
     for table in &layer.target {
-        for key in table.dep_features.keys() {
-            if !crate::bind::slot_exists(metas, key) {
+        for block in &table.component_options {
+            validate_component_option_block(block, metas)?;
+        }
+        for block in &table.dep_options {
+            validate_dep_option_block(block, metas)?;
+        }
+    }
+    Ok(())
+}
+
+/// 校验 bundled 组件作用域等于当前产品系列，且 bundled 组件不能写默认版本线。
+fn validate_bundled_scopes(
+    layer: &ProductBundle,
+    metas: &[RecipeMeta],
+    packages: &crate::package::PackageIndex,
+    product: &str,
+    series: &str,
+    package_name: &str,
+) -> Result<()> {
+    let mut bundled: BTreeSet<String> = metas
+        .iter()
+        .find(|meta| {
+            meta.kind == Kind::Product
+                && meta.name == product
+                && meta.series.as_deref() == Some(series)
+                && meta.package_id == package_name
+        })
+        .map(|meta| meta.bundled.iter().cloned().collect())
+        .unwrap_or_default();
+    if let Some(package) = packages.product_by_id(package_name) {
+        bundled.extend(package.components.keys().cloned());
+    }
+    if let Some(meta) = metas.iter().find(|meta| {
+        meta.kind == Kind::Product
+            && meta.name == product
+            && meta.series.as_deref() == Some(series)
+            && meta.package_id == package_name
+    }) {
+        bundled.extend(meta.bundled.iter().cloned());
+    }
+    for name in layer.component_lines.keys() {
+        if bundled.contains(name) {
+            bail!(
+                "{}: [components] 里的 {name} 是 bundled 组件，没有独立版本线",
+                layer.source_file.display()
+            );
+        }
+    }
+    let mut default_names: BTreeSet<String> = layer.default_components.clone();
+    for table in &layer.target {
+        default_names.extend(table.default_components.iter().cloned());
+    }
+    for name in &default_names {
+        let is_bundled = bundled.contains(name);
+        if is_bundled {
+            let has_recipe = packages
+                .product_by_id(package_name)
+                .and_then(|package| package.components.get(name))
+                .is_some_and(|component| component.recipe.is_some());
+            if !has_recipe {
                 bail!(
-                    "{} {} 的 [dep_features] 里 {key} 不是依赖槽",
-                    file.display(),
-                    table.table
+                    "{}: [default_components] 里的 {name} 没有 component recipe",
+                    layer.source_file.display()
                 );
             }
+            continue;
+        }
+        if !external_component_supports_series(metas, product, series, name) {
+            bail!(
+                "{}: [default_components] 里的 {name} 不是该产品在系列 {series} 的 bundled 或受支持的外部组件",
+                layer.source_file.display()
+            );
+        }
+    }
+    let mut blocks: Vec<&ScopedComponentBlock> = layer.component_options.iter().collect();
+    for table in &layer.target {
+        blocks.extend(table.component_options.iter());
+    }
+    for block in blocks {
+        if bundled.contains(&block.key.component) {
+            if block.key.scope != series {
+                bail!(
+                    "{}: bundled 组件 {} 的作用域必须是当前产品系列 {series}，实际为 {}",
+                    block.origin.label(),
+                    block.key.component,
+                    block.key.scope
+                );
+            }
+            continue;
+        }
+        if external_component_supports_series(metas, product, series, &block.key.component) {
+            continue;
+        }
+        bail!(
+            "{} 的组件 {} 不存在（不是该产品在系列 {series} 的 bundled 或受支持的外部组件）",
+            block.origin.label(),
+            block.key.component
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 离选校验：遍历所有 Bundle 的 Options 块，不依赖当前 Plan 闭包
+// ---------------------------------------------------------------------------
+
+fn validate_dep_options_block_full(
+    block: &ScopedDepBlock,
+    package_root: &Path,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    declarations: &crate::recipe::DeclarationCache,
+    metas: &[RecipeMeta],
+    ctx: &PlatformContext,
+) -> Result<()> {
+    validate_dep_option_block(block, metas)?;
+    let origin = block.origin.label();
+    let key = &block.key;
+    let Some(package) = packages
+        .packages
+        .iter()
+        .find(|package| package.kind == Kind::Dep && package.name == key.package)
+    else {
+        bail!("{origin} 的依赖包 {} 不存在", key.package);
+    };
+    let available_lines: Vec<String> = catalog
+        .lines(&package.catalog)
+        .or_else(|| catalog.lines(&package.name))
+        .map(|lines| lines.keys().cloned().collect())
+        .unwrap_or_default();
+    let Some(artifact) = catalog
+        .get(&package.catalog, &key.line)
+        .or_else(|| catalog.get(&package.name, &key.line))
+        .cloned()
+    else {
+        let available = if available_lines.is_empty() {
+            "无".to_owned()
+        } else {
+            available_lines.join(", ")
+        };
+        bail!(
+            "{origin} 的依赖包 {} 没有版本线 {}（可用：{available}）",
+            key.package,
+            key.line
+        );
+    };
+    let slot_line = if package.name == key.slot {
+        key.line.clone()
+    } else {
+        package
+            .provides
+            .get(&key.line)
+            .and_then(|slots| slots.get(&key.slot))
+            .and_then(|lines| lines.first())
+            .cloned()
+            .unwrap_or_else(|| key.line.clone())
+    };
+    let target = crate::recipe::load_package_dep_target(
+        package_root,
+        packages,
+        catalog,
+        declarations,
+        package,
+        &key.slot,
+        &key.line,
+        &slot_line,
+        &artifact,
+        metas,
+        ctx,
+    )?;
+    let check_feature = |name: &str, origin: &str| -> Result<()> {
+        if target.features.contains_key(name) {
+            return Ok(());
+        }
+        let available: Vec<&str> = target.features.keys().map(String::as_str).collect();
+        let hint = if available.is_empty() {
+            "无".to_owned()
+        } else {
+            available.join(", ")
+        };
+        bail!(
+            "{origin} 里 dep:{}（{}@{}）没有 feature {name}（可用：{hint}）",
+            key.slot,
+            key.package,
+            key.line
+        );
+    };
+    if let Some(expr) = &block.options.features {
+        for name in expr.on.iter().chain(expr.off.iter()) {
+            check_feature(name, &origin)?;
+        }
+    }
+    if let Some(variant) = &block.options.variant {
+        let declared = crate::variant::declared(&target);
+        if declared.is_empty() {
+            bail!(
+                "{origin} 指定了 dep:{} variant={variant}，但 {}@{} 不区分变体",
+                key.slot,
+                key.package,
+                key.line
+            );
+        }
+        let Some(wanted) = crate::variant::Variant::parse(variant) else {
+            bail!("{origin} 的 variant={variant} 不合法");
+        };
+        if !declared.contains(&wanted) {
+            let available: Vec<&str> = declared.iter().map(|v| v.as_str()).collect();
+            bail!(
+                "{origin} 指定了 dep:{} variant={variant}，但 {}@{} 只声明 {}",
+                key.slot,
+                key.package,
+                key.line,
+                available.join(" / ")
+            );
+        }
+    }
+    Ok(())
+}
+
+fn load_dep_slot_targets(
+    package_root: &Path,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    declarations: &crate::recipe::DeclarationCache,
+    metas: &[RecipeMeta],
+    slot: &str,
+    ctx: &PlatformContext,
+) -> Result<Vec<crate::recipe::Target>> {
+    let mut out = Vec::new();
+    for package in packages.packages.iter().filter(|package| {
+        package.kind == Kind::Dep
+            && (package.name == slot
+                || package
+                    .provides
+                    .values()
+                    .any(|slots| slots.contains_key(slot)))
+    }) {
+        let lines = catalog
+            .lines(&package.catalog)
+            .or_else(|| catalog.lines(&package.name));
+        let Some((line, _)) = lines.and_then(|lines| lines.iter().next()) else {
+            continue;
+        };
+        let Some(artifact) = catalog
+            .get(&package.catalog, line)
+            .or_else(|| catalog.get(&package.name, line))
+            .cloned()
+        else {
+            continue;
+        };
+        let slot_line = if package.name == slot {
+            line.clone()
+        } else {
+            package
+                .provides
+                .get(line)
+                .and_then(|slots| slots.get(slot))
+                .and_then(|lines| lines.first())
+                .cloned()
+                .unwrap_or_else(|| line.clone())
+        };
+        let target = crate::recipe::load_package_dep_target(
+            package_root,
+            packages,
+            catalog,
+            declarations,
+            package,
+            slot,
+            line,
+            &slot_line,
+            &artifact,
+            metas,
+            ctx,
+        )?;
+        out.push(target);
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_component_options_block_full(
+    block: &ScopedComponentBlock,
+    package_root: &Path,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    declarations: &crate::recipe::DeclarationCache,
+    metas: &[RecipeMeta],
+    package_id: &str,
+    product: &str,
+    series: &str,
+    product_version: &str,
+    product_target: &crate::recipe::Target,
+    ctx: &PlatformContext,
+) -> Result<()> {
+    validate_component_option_block(block, metas)?;
+    let origin = block.origin.label();
+    let name = &block.key.component;
+    let bundled = product_target.bundled.iter().any(|item| item == name);
+    let target = if bundled {
+        if block.key.scope != series {
+            bail!(
+                "{origin}: bundled 组件 {name} 的作用域必须是当前产品系列 {series}，实际为 {}",
+                block.key.scope
+            );
+        }
+        crate::recipe::load_package_component_target(
+            package_root,
+            packages,
+            catalog,
+            declarations,
+            product_target,
+            package_id,
+            product,
+            series,
+            product_version,
+            name,
+            &crate::bind::Bindings::default(),
+            metas,
+            ctx,
+        )?
+        .ok_or_else(|| anyhow!("{origin} 的组件 {name} 没有 component recipe"))?
+    } else {
+        let Some(meta) = external_component_meta(metas, product, series, name) else {
+            bail!("{origin} 的组件 {name} 不是该产品在系列 {series} 的 bundled 或受支持的外部组件");
+        };
+        let package = packages
+            .packages
+            .iter()
+            .find(|package| {
+                package.kind == Kind::Component
+                    && package.product.as_deref() == Some(product)
+                    && package.name == *name
+            })
+            .ok_or_else(|| anyhow!("{origin} 的组件 {name} 不在 Package Index 中"))?;
+        let lines = catalog
+            .lines(&package.name)
+            .or_else(|| catalog.lines(&package.catalog));
+        let line_ok = lines.is_some_and(|lines| lines.contains_key(&block.key.scope));
+        if !line_ok {
+            let available: Vec<String> = lines
+                .map(|lines| lines.keys().cloned().collect())
+                .unwrap_or_default();
+            bail!(
+                "{origin} 的组件 {name} 没有版本线 {}（可用：{}）",
+                block.key.scope,
+                if available.is_empty() {
+                    "无".to_owned()
+                } else {
+                    available.join(", ")
+                }
+            );
+        }
+        if !package.compat.is_empty() && !meta.lines.contains_key(&block.key.scope) {
+            let available: Vec<&str> = meta.lines.keys().map(String::as_str).collect();
+            bail!(
+                "{origin} 的组件 {name} 版本线 {} 不支持产品系列 {series}（可用：{}）",
+                block.key.scope,
+                available.join(", ")
+            );
+        }
+        crate::recipe::load_package_component_target_for_remove(
+            package_root,
+            packages,
+            catalog,
+            declarations,
+            product_target,
+            package_id,
+            product,
+            series,
+            product_version,
+            name,
+            &block.key.scope,
+            "",
+            metas,
+            ctx,
+        )?
+        .ok_or_else(|| anyhow!("{origin} 的组件 {name} 没有 component recipe"))?
+    };
+    if let Some(mode) = &block.options.mode
+        && !target.modes.iter().any(|item| item == mode)
+    {
+        let available: Vec<&str> = target.modes.iter().map(String::as_str).collect();
+        let hint = if available.is_empty() {
+            "无".to_owned()
+        } else {
+            available.join(", ")
+        };
+        bail!("{origin} 里 component:{name} 不支持 mode={mode}（支持：{hint}）");
+    }
+    if let Some(expr) = &block.options.features {
+        for feature in expr.on.iter().chain(expr.off.iter()) {
+            if target.features.contains_key(feature) {
+                continue;
+            }
+            let available: Vec<&str> = target.features.keys().map(String::as_str).collect();
+            let hint = if available.is_empty() {
+                "无".to_owned()
+            } else {
+                available.join(", ")
+            };
+            bail!("{origin} 里 component:{name} 没有 feature {feature}（可用：{hint}）");
+        }
+    }
+    if let Some(deps) = &block.options.deps {
+        for (slot, features) in deps {
+            if !component_meta(metas, name)
+                .is_some_and(|meta| meta.dep_configure.iter().any(|item| item == slot))
+                && !target.dep_configure.contains_key(slot)
+            {
+                let available: Vec<&str> =
+                    target.dep_configure.keys().map(String::as_str).collect();
+                let hint = if available.is_empty() {
+                    "无".to_owned()
+                } else {
+                    available.join(", ")
+                };
+                bail!("{origin} 里 component:{name} 没有依赖集成 dep:{slot}（可写：{hint}）");
+            }
+            if !crate::bind::slot_exists(metas, slot) {
+                bail!("{origin} 的 deps.{slot} 不是依赖槽");
+            }
+            let slot_targets = load_dep_slot_targets(
+                package_root,
+                packages,
+                catalog,
+                declarations,
+                metas,
+                slot,
+                ctx,
+            )?;
+            if slot_targets.is_empty() {
+                bail!("{origin} 的 deps.{slot} 没有可加载的依赖 recipe");
+            }
+            for feature in features {
+                if slot_targets
+                    .iter()
+                    .any(|target| target.features.contains_key(feature))
+                {
+                    continue;
+                }
+                let mut available: BTreeSet<&str> = BTreeSet::new();
+                for target in &slot_targets {
+                    available.extend(target.features.keys().map(String::as_str));
+                }
+                let hint = if available.is_empty() {
+                    "无".to_owned()
+                } else {
+                    available.into_iter().collect::<Vec<_>>().join(", ")
+                };
+                bail!(
+                    "{origin} 的 deps.{slot} 转发的 feature {feature} 在目标依赖中不存在（可用：{hint}）"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 离选校验：遍历当前平台与全部 Product Bundle 中所有声明的 Options 块，
+/// 包括未选中的组件线、未选中的 Provider 线、以及 `[target...]` 未命中的块。
+#[allow(clippy::too_many_arguments)]
+pub fn validate_all_bundle_options(
+    resources_root: &Path,
+    selected_platform: &PlatformBundleEntry,
+    packages: &crate::package::PackageIndex,
+    declarations: &crate::recipe::DeclarationCache,
+    metas: &[RecipeMeta],
+    catalog: &Catalog,
+    ctx: &PlatformContext,
+) -> Result<()> {
+    let package_root = resources_root.join("packages");
+    let platform_index = PlatformBundleIndex::load(resources_root)?;
+    for platform_bundle in &platform_index.entries {
+        let path = &platform_bundle.source_file;
+        let mut raw = read_toml_table(path)?;
+        let header = platform_header(&raw, path)?;
+        if header.name != platform_bundle.name || header.default != platform_bundle.default {
+            bail!(
+                "{}: Platform Bundle Header 与索引条目不一致",
+                path.display()
+            );
+        }
+        raw.remove("name");
+        raw.remove("default");
+        let global =
+            parse_layer(path, raw, BundleLayer::Global, ctx, None, None)?.into_global(path);
+        validate_global_keys(&global, metas)?;
+        let mut blocks = global.dep_options.clone();
+        for table in &global.target {
+            blocks.extend(table.dep_options.iter().cloned());
+        }
+        for block in &blocks {
+            validate_dep_options_block_full(
+                block,
+                &package_root,
+                packages,
+                catalog,
+                declarations,
+                metas,
+                ctx,
+            )?;
+        }
+    }
+
+    let product_index = ProductBundleIndex::load(resources_root, packages)?;
+    for entry in &product_index.entries {
+        let layers =
+            BundleLayers::load_package_selected(entry, selected_platform, packages, metas, ctx)?;
+        let product_meta = metas
+            .iter()
+            .find(|meta| {
+                meta.kind == Kind::Product
+                    && meta.name == entry.product
+                    && meta.series.as_deref() == Some(entry.series.as_str())
+                    && meta.package_id == entry.package_name
+            })
+            .ok_or_else(|| {
+                anyhow!(
+                    "没有找到产品 {}@{} 的 recipe 元数据",
+                    entry.product,
+                    entry.series
+                )
+            })?;
+        let product_version = catalog
+            .get(&entry.product, &entry.series)
+            .map(|artifact| artifact.version.clone())
+            .unwrap_or_else(|| {
+                if product_meta.version.is_empty() {
+                    entry.series.clone()
+                } else {
+                    product_meta.version.clone()
+                }
+            });
+        let (product_target, _) = crate::recipe::load_package_product_target(
+            &package_root,
+            packages,
+            catalog,
+            declarations,
+            &entry.package_name,
+            &entry.product,
+            &entry.series,
+            &product_version,
+            metas,
+            ctx,
+        )?;
+        let layer = &layers.series;
+        for feature in &layer.features {
+            if !product_meta.features.contains_key(feature) {
+                let available: Vec<&str> =
+                    product_meta.features.keys().map(String::as_str).collect();
+                let hint = if available.is_empty() {
+                    "无".to_owned()
+                } else {
+                    available.join(", ")
+                };
+                bail!(
+                    "{}: [product].features 里 {feature} 不是产品 {} 的 feature（可用：{hint}）",
+                    layer.source_file.display(),
+                    entry.product
+                );
+            }
+        }
+        let mut domain_sections: BTreeSet<String> = layer.domain.keys().cloned().collect();
+        for table in &layer.target {
+            domain_sections.extend(table.domain.keys().cloned());
+        }
+        for section in domain_sections {
+            if !product_meta
+                .domain_sections
+                .iter()
+                .any(|item| item == &section)
+            {
+                bail!(
+                    "{} 的 [{section}] 不是产品 {} 声明的 domain 段",
+                    layer.source_file.display(),
+                    entry.product
+                );
+            }
+        }
+        let mut default_names: BTreeSet<String> = layer.default_components.clone();
+        for table in &layer.target {
+            default_names.extend(table.default_components.iter().cloned());
+        }
+        for name in &default_names {
+            let is_bundled = product_target.bundled.iter().any(|item| item == name);
+            if is_bundled {
+                let has_recipe = packages
+                    .product_by_id(&entry.package_name)
+                    .and_then(|package| package.components.get(name))
+                    .is_some_and(|component| component.recipe.is_some());
+                if !has_recipe {
+                    bail!(
+                        "{} 的 [default_components] 里 {name} 没有 component recipe",
+                        layer.source_file.display()
+                    );
+                }
+                continue;
+            }
+            if !external_component_supports_series(metas, &entry.product, &entry.series, name) {
+                bail!(
+                    "{} 的 [default_components] 里 {name} 不是该产品在系列 {} 的 bundled 组件或受支持的外部组件",
+                    layer.source_file.display(),
+                    entry.series
+                );
+            }
+        }
+        let mut component_blocks = layer.component_options.clone();
+        let mut dep_blocks = layer.dep_options.clone();
+        for table in &layer.target {
+            component_blocks.extend(table.component_options.iter().cloned());
+            dep_blocks.extend(table.dep_options.iter().cloned());
+        }
+        for block in &component_blocks {
+            validate_component_options_block_full(
+                block,
+                &package_root,
+                packages,
+                catalog,
+                declarations,
+                metas,
+                &entry.package_name,
+                &entry.product,
+                &entry.series,
+                &product_version,
+                &product_target,
+                ctx,
+            )?;
+        }
+        for block in &dep_blocks {
+            validate_dep_options_block_full(
+                block,
+                &package_root,
+                packages,
+                catalog,
+                declarations,
+                metas,
+                ctx,
+            )?;
         }
     }
     Ok(())
@@ -2340,9 +3212,15 @@ pub fn validate_product_defaults(
     let Some(raw) = read_optional(&product_path)? else {
         return Ok(());
     };
-    let product_layer = parse_layer(&product_path, raw, BundleLayer::Product, ctx, Some(product))?
-        .into_product(&product_path);
-    product_layer.validate_refs()?;
+    let product_layer = parse_layer(
+        &product_path,
+        raw,
+        BundleLayer::Product,
+        ctx,
+        Some(product),
+        None,
+    )?
+    .into_product(&product_path);
     validate_declared_keys(&product_layer, metas)?;
 
     let global = load_global(root, ctx)?;
@@ -2350,7 +3228,6 @@ pub fn validate_product_defaults(
 
     for series in crate::recipe::all_product_series(metas, product)? {
         let series_layer = load_series_layer(root, product, &series, ctx)?;
-        series_layer.validate_refs()?;
         validate_declared_keys(&series_layer, metas)?;
 
         let layers = BundleLayers {
@@ -2471,7 +3348,7 @@ fn check_series_defaults(
 
     // 1. 默认组件必须是该系列的 bundled 组件，或支持该系列的外部组件；
     //    两种都必须有 component recipe。
-    let default_names: Vec<String> = bundle.default_components.keys().cloned().collect();
+    let default_names: Vec<String> = bundle.default_components.iter().cloned().collect();
     for name in &default_names {
         let is_bundled = product_meta.bundled.iter().any(|item| item == name);
         if is_bundled {
@@ -2524,44 +3401,48 @@ fn check_series_defaults(
         }
     }
 
-    // 4. 组件预设：组件存在，Feature 和依赖集成都在组件声明里。
-    //    新 Package 路径的组件声明在加载 Registry 时按 BuildDefinition 校验，
-    //    这里不依赖旧的 RecipeMeta 声明索引。
+    // 4. Options 块里的 feature / 依赖集成在旧路径按 RecipeMeta 做静态校验；
+    //    Package 路径由加载后的 Registry 在组件默认配置解析时校验。
     if package.is_none() {
-        for (name, def) in &bundle.component_presets {
-            let key = format!("component_presets.{name}");
-            let source = origin(&bundle.sources, &key);
-            let meta = component_meta(metas, name)
-                .ok_or_else(|| anyhow!("{source} 里 {name} 没有 component recipe"))?;
-            for feature in &def.features {
+        for (key, options) in &bundle.component_options {
+            let label = format!("[component_options.{}.\"{}\"]", key.component, key.scope);
+            let meta = component_meta(metas, &key.component)
+                .ok_or_else(|| anyhow!("{label} 里 {} 没有 component recipe", key.component))?;
+            for (feature, origin) in &options.declared_features {
                 if !meta.features.contains_key(feature) {
-                    bail!("{source} 的 {name} 没有 feature {feature}");
+                    bail!(
+                        "{} 的 {} 没有 feature {feature}",
+                        origin.label(),
+                        key.component
+                    );
                 }
             }
-            for dep in def.deps.keys() {
+            for (dep, (_, origin)) in &options.deps {
                 if !meta.dep_configure.iter().any(|item| item == dep) {
-                    bail!("{source} 的 {name} 没有依赖集成 dep:{dep}");
+                    bail!(
+                        "{} 的 {} 没有依赖集成 dep:{dep}",
+                        origin.label(),
+                        key.component
+                    );
                 }
             }
         }
-
-        // 5. 默认组件的 inline Feature / 依赖集成（走 ref 的已在预设里覆盖）。
-        for (name, def) in &bundle.default_components {
-            if !def.reference.is_empty() {
-                continue;
-            }
-            let key = format!("default_components.{name}");
-            let source = origin(&bundle.sources, &key);
-            let meta = component_meta(metas, name)
-                .ok_or_else(|| anyhow!("{source} 里 {name} 没有 component recipe"))?;
-            for feature in &def.features {
+        for (key, options) in &bundle.dep_options {
+            let label = format!(
+                "[dep_options.{}.\"{}@{}\"]",
+                key.slot, key.package, key.line
+            );
+            let meta = metas
+                .iter()
+                .find(|meta| meta.kind == Kind::Dep && meta.name == key.package)
+                .ok_or_else(|| anyhow!("{label} 里 {} 没有 dep recipe", key.package))?;
+            for (feature, origin) in &options.declared_features {
                 if !meta.features.contains_key(feature) {
-                    bail!("{source} 的 {name} 没有 feature {feature}");
-                }
-            }
-            for dep in def.deps.keys() {
-                if !meta.dep_configure.iter().any(|item| item == dep) {
-                    bail!("{source} 的 {name} 没有依赖集成 dep:{dep}");
+                    bail!(
+                        "{} 的 dep:{} 没有 feature {feature}",
+                        origin.label(),
+                        key.package
+                    );
                 }
             }
         }
@@ -2774,94 +3655,134 @@ fn layer_label(layer: BundleLayer) -> &'static str {
     }
 }
 
+/// 校验当前最终绑定真正命中的 dep_options 块里声明的 feature 名。
+///
+/// 正向 feature 的条件可用性由 `plan::eval_dep_features` 按来源策略处理；
+/// 这里补上被上层 `-feature` 抵消的声明名，确保未知名字始终报错。
+pub fn validate_active_dep_options(
+    bundle: &Bundle,
+    bindings: &crate::bind::Bindings,
+    reg: &Registry,
+) -> Result<()> {
+    for (key, options) in &bundle.dep_options {
+        if options.declared_features.is_empty() && options.variant.is_none() {
+            continue;
+        }
+        let Some(bound) = bindings.lines.get(&key.slot) else {
+            continue;
+        };
+        if bound.package != key.package || bound.line != key.line {
+            continue;
+        }
+        if reg.dep_source(&key.slot) != DepSource::Managed {
+            continue;
+        }
+        let Some(target) = reg.get(&format!("dep:{}", key.slot)) else {
+            continue;
+        };
+        if let Some((variant, origin)) = &options.variant {
+            let declared = crate::variant::declared(target);
+            let Some(wanted) = crate::variant::Variant::parse(variant) else {
+                bail!("{} 的 variant={variant} 不合法", origin.label());
+            };
+            if declared.is_empty() {
+                bail!(
+                    "{} 指定了 dep:{}（{}@{}）variant={variant}，但该依赖不区分变体",
+                    origin.label(),
+                    key.slot,
+                    key.package,
+                    key.line
+                );
+            }
+            if !declared.contains(&wanted) {
+                let available: Vec<&str> = declared.iter().map(|v| v.as_str()).collect();
+                bail!(
+                    "{} 指定了 dep:{}（{}@{}）variant={variant}，但只声明 {}",
+                    origin.label(),
+                    key.slot,
+                    key.package,
+                    key.line,
+                    available.join(" / ")
+                );
+            }
+        }
+        for (feature, origin) in &options.declared_features {
+            if target.features.contains_key(feature) {
+                continue;
+            }
+            let available: Vec<&str> = target.features.keys().map(String::as_str).collect();
+            let hint = if available.is_empty() {
+                "无".to_owned()
+            } else {
+                available.join(", ")
+            };
+            bail!(
+                "{} 里 dep:{}（{}@{}）没有 feature {feature}（可用：{hint}）",
+                origin.label(),
+                key.slot,
+                key.package,
+                key.line
+            );
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
-// default_components / component_presets -> Selection
+// component_options -> Selection 默认值
 // ---------------------------------------------------------------------------
 
-/// 把 bundle 的 `[default_components]` 转成与 `--component` 一致的 Selection。
+/// 当前组件 Options 的作用域：外部组件用版本线，bundled 组件用产品系列。
+pub fn component_scope(component: &crate::recipe::Target, series: &str) -> String {
+    if component.source == "bundled" {
+        series.to_owned()
+    } else {
+        component.line.clone()
+    }
+}
+
+/// 把匹配当前组件选择作用域的 `[component_options]` 转成 Selection 默认值。
 ///
-/// 只给当前方案里的组件构建 spec：未选中的默认组件不要求依赖已经绑定。
+/// 只给当前方案里的组件构建 spec：未选中组件不要求依赖已经绑定。
 /// 当前产品 / 依赖线不满足的 feature 只提示并丢弃；写错依赖或 feature 名直接报错。
-pub fn selection(
+pub fn component_defaults(
     reg: &Registry,
     bundle: &Bundle,
     series: &str,
     selected: &[String],
 ) -> Result<Selection> {
     let mut sel = Selection::default();
-    for name in bundle.default_components.keys() {
-        // 名字本身必须存在；被 --disable-default-component 关掉的组件只是不构建 spec。
-        reg.component(name)?;
-        if !selected.iter().any(|item| item == name) {
+    for name in selected {
+        let component = reg.component(name)?;
+        let scope = component_scope(component, series);
+        let key = ComponentOptionKey {
+            component: name.clone(),
+            scope,
+        };
+        let Some(options) = bundle.component_options.get(&key) else {
             continue;
-        }
-        let def = bundle.resolve_default(name)?;
-        let spec = build_spec(reg, name, &def, series, "[default_components]")?;
+        };
+        let spec = build_spec(reg, component, bundle, options, series)?;
         sel.per_component.insert(name.clone(), spec);
     }
     Ok(sel)
-}
-
-/// 把 bundle 的 `[component_presets]` 转成与 `--component` 一致的 Selection。
-///
-/// 只提供预设，不会把组件加入默认方案；未选中组件的 preset 只保留声明，
-/// 不要求它的依赖在本次求解里已经绑定。
-pub fn presets(
-    reg: &Registry,
-    bundle: &Bundle,
-    series: &str,
-    selected: &[String],
-) -> Result<Selection> {
-    let mut sel = Selection::default();
-    for (name, def) in &bundle.component_presets {
-        if !selected.iter().any(|item| item == name) {
-            continue;
-        }
-        reg.component(name)?;
-        let spec = build_spec(reg, name, def, series, "[component_presets]")?;
-        sel.per_component.insert(name.clone(), spec);
-    }
-    Ok(sel)
-}
-
-impl Bundle {
-    fn resolve_default(&self, name: &str) -> Result<ComponentDefault> {
-        let def = self
-            .default_components
-            .get(name)
-            .ok_or_else(|| anyhow!("[default_components] 里没有 {name}"))?;
-        if def.reference.is_empty() {
-            return Ok(def.clone());
-        }
-
-        let preset_name = preset_name(&def.reference)?;
-        let preset = self
-            .component_presets
-            .get(preset_name)
-            .ok_or_else(|| anyhow!("default_components.{name} 的 ref 指向不存在的 preset"))?;
-        let mut merged = preset.clone();
-        if let Some(mode) = &def.mode {
-            merged.mode = Some(mode.clone());
-        }
-        Ok(merged)
-    }
 }
 
 fn build_spec(
     reg: &Registry,
-    name: &str,
-    def: &ComponentDefault,
+    component: &crate::recipe::Target,
+    bundle: &Bundle,
+    options: &ResolvedComponentOptions,
     series: &str,
-    table: &str,
 ) -> Result<ComponentSpec> {
-    let component = reg.component(name)?;
+    let name = &component.name;
     let mut spec = ComponentSpec::default();
 
-    if let Some(mode) = &def.mode {
+    if let Some((mode, origin)) = &options.mode {
         if !component.modes.iter().any(|m| m == mode) {
             bail!(
-                "bundle {series}.toml 的 {table} 里 component:{name} 不支持 mode={mode}\
-                 （支持：{}）",
+                "{} 里 component:{name} 不支持 mode={mode}（支持：{}）",
+                origin.label(),
                 component.modes.join(",")
             );
         }
@@ -2869,15 +3790,26 @@ fn build_spec(
         spec.mode = Some(mode.clone());
     }
 
-    let mut features = BTreeSet::new();
-    for f in &def.features {
+    for (f, origin) in &options.declared_features {
         if !component.features.contains_key(f) {
-            bail!("bundle {series}.toml 的 {table} 里 component:{name} 没有 feature {f}");
+            let available: Vec<&str> = component.features.keys().map(String::as_str).collect();
+            let hint = if available.is_empty() {
+                "无".to_owned()
+            } else {
+                available.join(", ")
+            };
+            bail!(
+                "{} 里 component:{name} 没有 feature {f}（可用：{hint}）",
+                origin.label()
+            );
         }
+    }
+    let mut features = BTreeSet::new();
+    for (f, origin) in &options.features {
         match crate::recipe::feature_available(reg, component, f)? {
             crate::recipe::FeatureAvailability::Available => {}
             crate::recipe::FeatureAvailability::Unavailable { reason } => {
-                eprintln!("注意: bundle {series}.toml 的 {table} 丢弃 {reason}");
+                eprintln!("注意: {} 丢弃 {reason}", origin.label());
                 continue;
             }
         }
@@ -2885,9 +3817,18 @@ fn build_spec(
     }
     spec.features = Some(features);
 
-    for (dep, feats) in &def.deps {
+    for (dep, (feats, origin)) in &options.deps {
         if !component.dep_configure.contains_key(dep) {
-            bail!("bundle {series}.toml 的 {table} 里 component:{name} 没有依赖集成 dep:{dep}");
+            let available: Vec<&str> = component.dep_configure.keys().map(String::as_str).collect();
+            let hint = if available.is_empty() {
+                "无".to_owned()
+            } else {
+                available.join(", ")
+            };
+            bail!(
+                "{} 里 component:{name} 没有依赖集成 dep:{dep}（可写：{hint}）",
+                origin.label()
+            );
         }
         let target =
             reg.get(&format!("dep:{dep}"))
@@ -2900,12 +3841,23 @@ fn build_spec(
         let mut available = Vec::new();
         for f in feats {
             if !target.features.contains_key(f) {
-                bail!("bundle {series}.toml 的 {table} 里 dep:{dep} 没有 feature {f}");
+                let hint: Vec<&str> = target.features.keys().map(String::as_str).collect();
+                let hint = if hint.is_empty() {
+                    "无".to_owned()
+                } else {
+                    hint.join(", ")
+                };
+                bail!(
+                    "{} 里 dep:{dep}（{}@{}）没有 feature {f}（可用：{hint}）",
+                    origin.label(),
+                    target.package,
+                    target.line
+                );
             }
             match crate::recipe::feature_available(reg, target, f)? {
                 crate::recipe::FeatureAvailability::Available => {}
                 crate::recipe::FeatureAvailability::Unavailable { reason } => {
-                    eprintln!("注意: bundle {series}.toml 的 {table} 丢弃 {reason}");
+                    eprintln!("注意: {} 丢弃 {reason}", origin.label());
                     continue;
                 }
             }
@@ -2915,7 +3867,7 @@ fn build_spec(
             spec.deps.insert(dep.clone(), available);
         }
     }
-
+    let _ = (bundle, series);
     Ok(spec)
 }
 
@@ -2988,6 +3940,10 @@ mod tests {
         load_text(name, body).unwrap_err().to_string()
     }
 
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("phprt-bundle-{name}-{}", std::process::id()))
+    }
+
     #[test]
     fn lua_nginx_module_matches_its_lua_resty_core_pin() {
         // resty.core 用相等判断校验 ngx_lua 版本（不是 >=）：lua-resty-core
@@ -3005,41 +3961,44 @@ mod tests {
         );
     }
 
-    #[test]
-    fn default_components_is_a_table_of_features_and_deps() {
-        let bundle = load_package_bundle("php", "8.5");
-        let openssl = &bundle.default_components["openssl"];
-        assert_eq!(openssl.reference, "component_presets.openssl");
-        assert!(openssl.features.is_empty());
-        assert!(openssl.deps.is_empty());
-        assert_eq!(openssl.mode, None);
+    fn header(product: &str, series: &str) -> String {
+        format!(
+            "[product]\nproduct = \"{product}\"\nseries = \"{series}\"\npackage_name = \"{product}-{series}\"\ntag = \"default\"\n"
+        )
+    }
 
-        let curl = &bundle.default_components["curl"];
-        assert!(curl.reference.is_empty());
-        assert!(curl.features.is_empty());
-        assert!(curl.deps.is_empty());
+    #[test]
+    fn default_components_and_component_options_are_scoped() {
+        let bundle = load_package_bundle("php", "8.5");
+        assert!(bundle.default_components.contains("openssl"));
+        assert!(bundle.default_components.contains("curl"));
+        assert!(!bundle.default_components.contains("gd"));
         assert_eq!(bundle.component_lines["swoole"], "6.2");
         assert_eq!(bundle.dep_lines["openssl"], "3.5");
         assert!(!bundle.component_lines.contains_key("openssl"));
 
+        let openssl = bundle
+            .component_options_for("openssl", "8.5")
+            .expect("openssl 默认配置");
+        assert!(openssl.features.contains_key("argon2"));
+
+        let gd = bundle
+            .component_options_for("gd", "8.5")
+            .expect("gd 默认配置");
         assert_eq!(
-            bundle.component_presets["openssl"].features,
-            vec!["argon2".to_owned()]
+            gd.features.keys().cloned().collect::<Vec<_>>(),
+            vec!["freetype", "jpeg", "webp"]
         );
-        // curl 的默认 dep feature 在全局 defaults.toml 的 [dep_features]，不再有
-        // component_presets.curl。
-        assert!(!bundle.component_presets.contains_key("curl"));
-        let gd = &bundle.component_presets["gd"];
-        assert_eq!(
-            gd.features,
-            vec!["jpeg".to_owned(), "webp".to_owned(), "freetype".to_owned()]
-        );
-        assert!(gd.reference.is_empty());
-        assert!(!bundle.default_components.contains_key("gd"));
-        // 来源保留：每条依赖默认线都记下它来自哪一层。
         assert_eq!(
             bundle.dep_line_origin("openssl").unwrap().source,
             BundleLayer::Series
+        );
+        // Platform Bundle 的 dep_options 合并进有效配置。
+        assert!(
+            bundle
+                .dep_options
+                .keys()
+                .any(|key| key.slot == "libzip" && key.line == "1.12")
         );
     }
 
@@ -3077,216 +4036,186 @@ mod tests {
 
     #[test]
     fn features_are_names_without_duplicates() {
+        let ok = format!("{}features = [\"xcrypt\"]\n", header("nginx", "1.29"));
         assert_eq!(
-            load_text("features", "product = \"nginx\"\nfeatures = [\"xcrypt\"]\n")
-                .unwrap()
-                .features,
+            load_text("features", &ok).unwrap().features,
             vec!["xcrypt".to_owned()]
         );
-        assert!(
-            load_err(
-                "features-dup",
-                "product = \"nginx\"\nfeatures = [\"xcrypt\", \"xcrypt\"]\n"
-            )
-            .contains("重复")
+        let dup = format!(
+            "{}features = [\"xcrypt\", \"xcrypt\"]\n",
+            header("nginx", "1.29")
         );
-        assert!(
-            load_err("features-empty", "product = \"nginx\"\nfeatures = [\"\"]\n")
-                .contains("空名字")
-        );
-        assert!(
-            load_err(
-                "features-type",
-                "product = \"nginx\"\nfeatures = \"xcrypt\"\n"
-            )
-            .contains("必须是数组")
-        );
+        assert!(load_err("features-dup", &dup).contains("重复"));
+        let empty = format!("{}features = [\"\"]\n", header("nginx", "1.29"));
+        assert!(load_err("features-empty", &empty).contains("空名字"));
+        let bad = format!("{}features = \"xcrypt\"\n", header("nginx", "1.29"));
+        assert!(load_err("features-type", &bad).contains("必须是数组"));
     }
 
     #[test]
-    fn dep_variants_are_parsed_and_validated() {
-        let bundle = load_text(
-            "dep-variants",
-            "product = \"nginx\"\n[dep_variants]\nlibxcrypt = \"static\"\n",
-        )
-        .unwrap();
-        assert_eq!(bundle.dep_variants["libxcrypt"], "static");
-
-        let err = load_err(
-            "dep-variants-bad",
-            "product = \"nginx\"\n[dep_variants]\nlibxcrypt = \"dynamic\"\n",
+    fn dep_options_are_parsed_and_validated() {
+        let body = format!(
+            "{}\n[deps]\nlibxcrypt = \"4.5\"\n[dep_options.libxcrypt.\"4.5\"]\nvariant = \"static\"\nfeatures = [\"...\", \"x\"]\n",
+            header("nginx", "1.29")
         );
-        assert!(err.contains("只能是 shared / static"), "{err}");
+        let bundle = load_text("dep-options", &body).unwrap();
+        let key = crate::options::DepOptionKey {
+            slot: "libxcrypt".into(),
+            package: "libxcrypt".into(),
+            line: "4.5".into(),
+        };
+        let options = &bundle.dep_options[&key];
+        assert_eq!(options.variant.as_ref().unwrap().0, "static");
+        assert!(options.features.contains_key("x"));
 
-        let err = load_err(
-            "dep-variants-type",
-            "product = \"nginx\"\n[dep_variants]\nlibxcrypt = 1\n",
-        );
-        assert!(err.contains("必须是字符串"), "{err}");
+        for (name, body, needle) in [
+            (
+                "dep-variants-bad",
+                format!(
+                    "{}\n[dep_options.libxcrypt.\"4.5\"]\nvariant = \"dynamic\"\n",
+                    header("nginx", "1.29")
+                ),
+                "只能是 shared / static",
+            ),
+            (
+                "dep-variants-type",
+                format!(
+                    "{}\n[dep_options.libxcrypt.\"4.5\"]\nvariant = 1\n",
+                    header("nginx", "1.29")
+                ),
+                "必须是字符串",
+            ),
+            (
+                "dep-scope-bad",
+                format!(
+                    "{}\n[dep_options.libxcrypt.\"@4.5\"]\nvariant = \"static\"\n",
+                    header("nginx", "1.29")
+                ),
+                "作用域",
+            ),
+        ] {
+            let err = load_err(name, &body);
+            assert!(err.contains(needle), "{name}: {err}");
+        }
     }
 
     #[test]
-    fn global_bundle_rejects_dep_variants() {
-        let ctx = PlatformContext::current().unwrap();
-        let path = temp_path("global-dep-variants");
-        fs::write(&path, "\n[dep_variants]\nlibxcrypt = \"static\"\n").unwrap();
-        let raw = read_required(&path).unwrap();
-        let err = parse_layer(&path, raw, BundleLayer::Global, &ctx, None)
-            .unwrap_err()
-            .to_string();
-        let _ = fs::remove_file(&path);
-        assert!(err.contains("dep_variants"), "{err}");
-        assert!(err.contains("不是全局 Bundle 允许的字段"), "{err}");
+    fn old_dsl_is_rejected_with_migration_hints() {
+        for (name, extra, needle) in [
+            (
+                "old-dep-features",
+                "[dep_features]\nlibcurl = [\"ssl\"]\n",
+                "dep_options",
+            ),
+            (
+                "old-dep-variants",
+                "[dep_variants]\nlibxcrypt = \"static\"\n",
+                "dep_options",
+            ),
+            (
+                "old-component-presets",
+                "[component_presets]\ngd = { features = [\"jpeg\"] }\n",
+                "component_options",
+            ),
+            (
+                "old-default-inline",
+                "[default_components]\nffi = { mode = \"shared\" }\n",
+                "component_options",
+            ),
+        ] {
+            let body = format!("{}\n{extra}", header("php", "8.5"));
+            let err = load_err(name, &body);
+            assert!(err.contains(needle), "{name}: {err}");
+        }
+        let top_components = format!("swoole = \"6.3\"\n{}", header("php", "8.5"));
+        let err = load_err("old-top-component", &top_components);
+        assert!(err.contains("[components]"), "{err}");
+        let top_features = "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\nfeatures = [\"x\"]\n";
+        let err = load_err("old-top-header", top_features);
+        assert!(err.contains("[product]"), "{err}");
+    }
+
+    #[test]
+    fn component_options_parse_fields_and_reject_bad_values() {
+        let body = format!(
+            "{}\n[components]\nswoole = \"6.3\"\n[component_options.swoole.\"6.3\"]\nmode = \"shared\"\nfeatures = [\"...\", \"cares\", \"-pgsql\"]\ndeps = {{ liburing = [\"a\", \"b\"] }}\n",
+            header("php", "8.6")
+        );
+        let bundle = load_text("component-options", &body).unwrap();
+        let key = crate::options::ComponentOptionKey {
+            component: "swoole".into(),
+            scope: "6.3".into(),
+        };
+        let options = &bundle.component_options[&key];
+        assert_eq!(options.mode.as_ref().unwrap().0, "shared");
+        assert!(options.features.contains_key("cares"));
+        assert!(!options.features.contains_key("pgsql"));
+        assert_eq!(
+            options.deps["liburing"].0,
+            vec!["a".to_owned(), "b".to_owned()]
+        );
+
+        for (extra, needle) in [
+            ("bogus = 1", "未知字段 bogus"),
+            ("features = [\"a\", \"-a\"]", "不能同时开关"),
+            ("deps = { liburing = [\"...\"] }", "只接受 feature 名"),
+            ("mode = \"\"", "不能为空"),
+        ] {
+            let body = format!(
+                "{}\n[component_options.gd.\"8.6\"]\n{extra}\n",
+                header("php", "8.6")
+            );
+            let err = load_err("component-options-bad", &body);
+            assert!(err.contains(needle), "{extra}: {err}");
+        }
     }
 
     #[test]
     fn old_targets_section_names_the_new_one() {
-        let err = load_err(
-            "targets",
-            r#"
-product = "php"
-[targets]
-default = ["cli"]
-"#,
-        );
+        let body = format!("{}[targets]\ndefault = [\"cli\"]\n", header("php", "8.5"));
+        let err = load_err("targets", &body);
         assert!(err.contains("[sapi]"), "{err}");
     }
 
     #[test]
     fn domain_sections_are_kept_as_tables() {
-        let bundle = load_text(
-            "domain",
-            r#"
-product = "php"
-[sapi]
-default = ["cli"]
-[thread_safety]
-default = "nts"
-"#,
-        )
-        .unwrap();
+        let body = format!(
+            "{}[sapi]\ndefault = [\"cli\"]\n[thread_safety]\ndefault = \"nts\"\n",
+            header("php", "8.5")
+        );
+        let bundle = load_text("domain", &body).unwrap();
         assert!(bundle.domain.contains_key("sapi"));
         assert!(bundle.domain.contains_key("thread_safety"));
     }
 
     #[test]
-    fn ref_uses_preset_and_allows_mode_override() {
-        let bundle = load_text(
-            "ref",
-            r#"
-product = "php"
-[component_presets]
-gd = { features = ["jpeg"] }
-[default_components]
-gd = { ref = "component_presets.gd", mode = "shared" }
-"#,
-        )
-        .unwrap();
-        let default = bundle.resolve_default("gd").unwrap();
-        assert_eq!(default.features, vec!["jpeg".to_owned()]);
-        assert_eq!(default.mode.as_deref(), Some("shared"));
-    }
-
-    #[test]
-    fn default_without_ref_ignores_same_named_preset() {
-        let bundle = load_text(
-            "local",
-            r#"
-product = "php"
-[component_presets]
-gd = { features = ["jpeg"] }
-[default_components]
-gd = { features = ["webp"] }
-"#,
-        )
-        .unwrap();
-        let default = bundle.resolve_default("gd").unwrap();
-        assert_eq!(default.features, vec!["webp".to_owned()]);
-    }
-
-    #[test]
-    fn ref_must_match_name_and_not_mix_local_features() {
-        for (name, body, expected) in [
-            (
-                "mismatch",
-                r#"product = "php"
-[component_presets]
-gd = { features = ["jpeg"] }
-[default_components]
-curl = { ref = "component_presets.gd" }
-"#,
-                "ref 必须指向 component_presets.curl",
-            ),
-            (
-                "mixed",
-                r#"product = "php"
-[component_presets]
-gd = { features = ["jpeg"] }
-[default_components]
-gd = { ref = "component_presets.gd", features = ["webp"] }
-"#,
-                "使用 ref 时不能再写 features/deps",
-            ),
-            (
-                "missing",
-                r#"product = "php"
-[default_components]
-gd = { ref = "component_presets.gd" }
-"#,
-                "指向不存在的 component_presets.gd",
-            ),
-            (
-                "badpath",
-                r#"product = "php"
-[default_components]
-gd = { ref = "gd" }
-"#,
-                "ref 必须是 \"component_presets.<名字>\"",
-            ),
-        ] {
-            let err = load_err(name, body);
-            assert!(err.contains(expected), "{name}: {err}");
-        }
-    }
-
-    fn temp_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("phprt-bundle-{name}-{}", std::process::id()))
-    }
-
-    #[test]
     fn line_values_must_be_strings() {
-        let err = load_err("line", "product = \"php\"\nopenssl = 1\n");
+        let body = format!("{}[components]\nopenssl = 1\n", header("php", "8.5"));
+        let err = load_err("line", &body);
         assert!(err.contains("必须是版本线字符串"), "{err}");
     }
 
     #[test]
     fn deps_values_must_be_lines() {
-        let err = load_err(
-            "deps",
-            "product = \"php\"\n[deps]\nopenssl = { line = \"3.5\" }\n",
+        let body = format!(
+            "{}[deps]\nopenssl = {{ line = \"3.5\" }}\n",
+            header("php", "8.5")
         );
+        let err = load_err("deps", &body);
         assert!(err.contains("[deps]"), "{err}");
     }
 
     #[test]
     fn bundle_pin_is_parsed_for_deps_and_components() {
-        let bundle = load_text(
-            "pin-ok",
-            r#"
-product = "php"
-swoole = { version = "6.2", pin = "6.2.5" }
-
-[deps.luajit]
-version = "2.1"
-pin = "2.1-20261107"
-"#,
-        )
-        .unwrap();
+        let body = format!(
+            "{}[components]\nswoole = {{ version = \"6.2\", pin = \"6.2.5\" }}\n\n[deps.luajit]\nversion = \"2.1\"\npin = \"2.1-20261107\"\n",
+            header("php", "8.5")
+        );
+        let bundle = load_text("pin-ok", &body).unwrap();
         assert_eq!(bundle.component_lines["swoole"], "6.2");
         assert_eq!(bundle.component_pins["swoole"], "6.2.5");
         assert_eq!(bundle.dep_lines["luajit"], "2.1");
         assert_eq!(bundle.dep_pins["luajit"], "2.1-20261107");
-        // 没有 pin 的旧写法保持原样。
         assert!(!bundle.component_pins.contains_key("openssl"));
     }
 
@@ -3295,31 +4224,46 @@ pin = "2.1-20261107"
         for (name, body, expected) in [
             (
                 "pin-type",
-                "product = \"php\"\n[deps]\nluajit = { version = \"2.1\", pin = 1 }\n",
+                format!(
+                    "{}[deps]\nluajit = {{ version = \"2.1\", pin = 1 }}\n",
+                    header("php", "8.5")
+                ),
                 "pin 必须是版本字符串",
             ),
             (
                 "pin-no-version",
-                "product = \"php\"\n[deps]\nluajit = { pin = \"2.1-20261107\" }\n",
+                format!(
+                    "{}[deps]\nluajit = {{ pin = \"2.1-20261107\" }}\n",
+                    header("php", "8.5")
+                ),
                 "缺少 version",
             ),
             (
                 "pin-empty",
-                "product = \"php\"\n[deps]\nluajit = { version = \"2.1\", pin = \"\" }\n",
+                format!(
+                    "{}[deps]\nluajit = {{ version = \"2.1\", pin = \"\" }}\n",
+                    header("php", "8.5")
+                ),
                 "pin 不能为空",
             ),
             (
                 "pin-unknown",
-                "product = \"php\"\n[deps]\nluajit = { version = \"2.1\", line = \"x\" }\n",
+                format!(
+                    "{}[deps]\nluajit = {{ version = \"2.1\", line = \"x\" }}\n",
+                    header("php", "8.5")
+                ),
                 "只支持 version、pin",
             ),
             (
                 "component-pin-unknown",
-                "product = \"php\"\nswoole = { version = \"6.2\", pin = \"6.2.5\", extra = 1 }\n",
+                format!(
+                    "{}[components]\nswoole = {{ version = \"6.2\", pin = \"6.2.5\", extra = 1 }}\n",
+                    header("php", "8.5")
+                ),
                 "只支持 version、pin",
             ),
         ] {
-            let err = load_err(name, body);
+            let err = load_err(name, &body);
             assert!(err.contains(expected), "{name}: {err}");
         }
     }
@@ -3337,7 +4281,10 @@ pin = "2.1-20261107"
         .unwrap();
         std::fs::write(
             root.join("bundles/php/8.5.toml"),
-            "product = \"php\"\n[deps.luajit]\nversion = \"2.1\"\npin = \"2.1-20261107\"\n",
+            format!(
+                "{}[deps.luajit]\nversion = \"2.1\"\npin = \"2.1-20261107\"\n",
+                header("php", "8.5")
+            ),
         )
         .unwrap();
         let ctx = ctx();
@@ -3346,10 +4293,9 @@ pin = "2.1-20261107"
         let bundle = layers.effective(&ctx).unwrap();
         assert_eq!(bundle.dep_pins["luajit"], "2.1-20261107");
 
-        // 系列层重写同一依赖但没写 pin：旧层的 pin 必须被清掉，不能残留。
         std::fs::write(
             root.join("bundles/php/8.5.toml"),
-            "product = \"php\"\n[deps]\nluajit = \"2.1\"\n",
+            format!("{}[deps]\nluajit = \"2.1\"\n", header("php", "8.5")),
         )
         .unwrap();
         let layers = BundleLayers::load(&root, "php", "8.5", &metas, &ctx).unwrap();
@@ -3361,162 +4307,116 @@ pin = "2.1-20261107"
 
     #[test]
     fn unknown_default_component_field_is_an_error() {
-        let err = load_err(
-            "unknown",
-            "product = \"php\"\n[default_components]\ncurl = { dep = { libcurl = [\"ssl\"] } }\n",
+        let body = format!(
+            "{}[default_components]\ncurl = {{ dep = {{ libcurl = [\"ssl\"] }} }}\n",
+            header("php", "8.5")
         );
+        let err = load_err("unknown", &body);
         assert!(err.contains("[default_components]"), "{err}");
+        assert!(err.contains("component_options"), "{err}");
     }
-
-    // --- 第 14.7 节：target 是保留字段，不进 domain ---
 
     #[test]
     fn target_table_is_parsed_and_stays_out_of_domain() {
-        let bundle = load_text(
-            "target-ok",
-            r#"
-product = "php"
-[sapi]
-default = ["cli"]
-[target.'cfg(target_os = "linux")'.deps]
-openssl = "3.5"
-[target."x86_64-unknown-linux-gnu".default_components]
-gd = { mode = "shared" }
-"#,
-        )
-        .unwrap();
-        assert!(
-            !bundle.domain.contains_key("target"),
-            "target 不能进 domain"
+        let body = format!(
+            "{}[sapi]\ndefault = [\"cli\"]\n[target.'cfg(target_os = \"linux\")'.deps]\nopenssl = \"3.5\"\n[target.\"x86_64-unknown-linux-gnu\".default_components]\ngd = {{}}\n[target.\"x86_64-unknown-linux-gnu\".component_options.gd.\"8.5\"]\nmode = \"shared\"\n",
+            header("php", "8.5")
         );
+        let bundle = load_text("target-ok", &body).unwrap();
+        assert!(!bundle.domain.contains_key("target"));
         assert!(bundle.domain.contains_key("sapi"));
         assert_eq!(bundle.dep_lines["openssl"], "3.5");
         assert_eq!(
             bundle.dep_line_origin("openssl").unwrap().source,
             BundleLayer::Series
         );
-        // 同一层内平台值覆盖基础值。
-        assert_eq!(
-            bundle.default_components["gd"].mode.as_deref(),
-            Some("shared")
-        );
+        if cfg!(target_arch = "x86_64") && cfg!(target_os = "linux") {
+            assert!(bundle.default_components.contains("gd"));
+            let key = crate::options::ComponentOptionKey {
+                component: "gd".into(),
+                scope: "8.5".into(),
+            };
+            assert_eq!(
+                bundle.component_options[&key].mode.as_ref().unwrap().0,
+                "shared"
+            );
+        }
     }
 
     #[test]
     fn target_table_of_another_platform_still_validates() {
-        // 非当前平台的表不参与合并，但语法 / 字段 / cfg 白名单照样报错。
-        let err = load_err(
-            "target-unknown-field",
-            r#"
-product = "php"
-[target.'cfg(target_os = "macos")'.bogus]
-x = 1
-"#,
-        );
-        assert!(err.contains("target"), "{err}");
-        assert!(err.contains("未知字段 bogus"), "{err}");
-
-        let err = load_err(
-            "target-bad-cfg",
-            r#"
-product = "php"
-[target.'cfg(target_env = "gnu")'.deps]
-openssl = "3.5"
-"#,
-        );
+        let header = header("php", "8.5");
+        for (name, extra, needle) in [
+            (
+                "target-unknown-field",
+                "[target.'cfg(target_os = \"macos\")'.bogus]\nx = 1\n",
+                "未知字段 bogus",
+            ),
+            (
+                "target-bad-syntax",
+                "[target.'cfg(target_os = \"linux\"'.deps]\nopenssl = \"3.5\"\n",
+                "平台表达式不合法",
+            ),
+            (
+                "target-section-key",
+                "[target.'cfg(target_os = \"linux\")'.sapi]\nlist = [\"cli\"]\n",
+                "只支持 default",
+            ),
+            (
+                "target-unknown-section",
+                "[target.'cfg(target_os = \"linux\")'.modules]\ndefault = [\"http_ssl\"]\n",
+                "未知字段 modules",
+            ),
+        ] {
+            let body = format!("{header}\n{extra}");
+            let err = load_err(name, &body);
+            assert!(err.contains(needle), "{name}: {err}");
+        }
+        let body =
+            format!("{header}\n[target.'cfg(target_env = \"gnu\")'.deps]\nopenssl = \"3.5\"\n");
+        let err = load_err("target-bad-cfg", &body);
         assert!(err.contains("未知 cfg key `target_env`"), "{err}");
         assert!(
             err.contains("[target.'cfg(target_env = \"gnu\")']"),
             "{err}"
         );
-
-        let err = load_err(
-            "target-bad-syntax",
-            r#"
-product = "php"
-[target.'cfg(target_os = "linux"'.deps]
-openssl = "3.5"
-"#,
-        );
-        assert!(err.contains("平台表达式不合法"), "{err}");
-
-        // domain 段覆盖只开放 `<段>.default`。
-        let err = load_err(
-            "target-section-key",
-            r#"
-product = "php"
-[target.'cfg(target_os = "linux")'.sapi]
-list = ["cli"]
-"#,
-        );
-        assert!(err.contains("只支持 default"), "{err}");
-
-        // 产品层不允许的 domain 段直接按未知字段报。
-        let err = load_err(
-            "target-unknown-section",
-            r#"
-product = "php"
-[target.'cfg(target_os = "linux")'.modules]
-default = ["http_ssl"]
-"#,
-        );
-        assert!(err.contains("未知字段 modules"), "{err}");
     }
 
     #[test]
     fn global_bundle_rejects_product_fields() {
         let path = temp_path("global-product");
-        std::fs::write(&path, "product = \"php\"\n").unwrap();
         let ctx = ctx();
-        let err = parse_layer(
-            &path,
-            read_required(&path).unwrap(),
-            BundleLayer::Global,
-            &ctx,
-            None,
-        )
-        .unwrap_err()
-        .to_string();
+        for body in [
+            "product = \"php\"\n",
+            "swoole = \"6.2\"\n",
+            "[default_components]\ngd = {}\n",
+        ] {
+            std::fs::write(&path, body).unwrap();
+            let err = parse_layer(
+                &path,
+                read_required(&path).unwrap(),
+                BundleLayer::Global,
+                &ctx,
+                None,
+                None,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("不是全局 Bundle 允许的字段"), "{err}");
+        }
         let _ = std::fs::remove_file(&path);
-        assert!(err.contains("不是全局 Bundle 允许的字段"), "{err}");
-
-        let path = temp_path("global-component-line");
-        std::fs::write(&path, "swoole = \"6.2\"\n").unwrap();
-        let err = parse_layer(
-            &path,
-            read_required(&path).unwrap(),
-            BundleLayer::Global,
-            &ctx,
-            None,
-        )
-        .unwrap_err()
-        .to_string();
-        let _ = std::fs::remove_file(&path);
-        assert!(err.contains("不是全局 Bundle 允许的字段"), "{err}");
-
-        let path = temp_path("global-default-components");
-        std::fs::write(&path, "[default_components]\ngd = {}\n").unwrap();
-        let err = parse_layer(
-            &path,
-            read_required(&path).unwrap(),
-            BundleLayer::Global,
-            &ctx,
-            None,
-        )
-        .unwrap_err()
-        .to_string();
-        let _ = std::fs::remove_file(&path);
-        assert!(err.contains("不是全局 Bundle 允许的字段"), "{err}");
     }
 
     #[test]
-    fn global_target_only_allows_deps_and_dep_features() {
+    fn global_target_only_allows_deps_and_dep_options() {
         let path = temp_path("global-target");
         std::fs::write(
             &path,
             r#"
 [deps]
 openssl = "3.5"
+[dep_options.zlib."1.3"]
+features = ["x"]
 [target.'cfg(target_os = "linux")'.deps]
 zlib = "1.3"
 "#,
@@ -3524,10 +4424,11 @@ zlib = "1.3"
         .unwrap();
         let ctx = ctx();
         let raw = read_required(&path).unwrap();
-        let parsed = parse_layer(&path, raw, BundleLayer::Global, &ctx, None).unwrap();
+        let parsed = parse_layer(&path, raw, BundleLayer::Global, &ctx, None, None).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(parsed.deps["openssl"], "3.5");
         assert_eq!(parsed.target.len(), 1);
+        assert_eq!(parsed.dep_options.len(), 1);
 
         let path = temp_path("global-target-component");
         std::fs::write(
@@ -3544,6 +4445,7 @@ gd = {}
             BundleLayer::Global,
             &ctx,
             None,
+            None,
         )
         .unwrap_err()
         .to_string();
@@ -3554,13 +4456,13 @@ gd = {}
     #[test]
     fn missing_product_is_reported() {
         let err = load_err("no-product", "features = []\n");
-        assert!(err.contains("缺少 product"), "{err}");
+        assert!(err.contains("[product]"), "{err}");
     }
 
     #[test]
     fn product_layer_must_match_its_directory() {
         let path = temp_path("product-mismatch");
-        std::fs::write(&path, "product = \"nginx\"\n").unwrap();
+        std::fs::write(&path, header("nginx", "8.5")).unwrap();
         let ctx = ctx();
         let err = parse_layer(
             &path,
@@ -3568,6 +4470,7 @@ gd = {}
             BundleLayer::Product,
             &ctx,
             Some("php"),
+            None,
         )
         .unwrap_err()
         .to_string();
@@ -3587,12 +4490,12 @@ gd = {}
         .unwrap();
         std::fs::write(
             root.join("bundles/php/defaults.toml"),
-            "product = \"php\"\n[deps]\nopenssl = \"3.5\"\n",
+            format!("{}[deps]\nopenssl = \"3.5\"\n", header("php", "8.5")),
         )
         .unwrap();
         std::fs::write(
             root.join("bundles/php/8.5.toml"),
-            "product = \"php\"\n[deps]\nopenssl = \"4.0\"\n",
+            format!("{}[deps]\nopenssl = \"4.0\"\n", header("php", "8.5")),
         )
         .unwrap();
 
@@ -3600,27 +4503,21 @@ gd = {}
         let metas = metas();
         let layers = BundleLayers::load(&root, "php", "8.5", &metas, &ctx).unwrap();
         let bundle = layers.effective(&ctx).unwrap();
-        // 合并结果必须保留 product，check_product 才能通过。
         assert_eq!(bundle.product, "php");
-        // 系列 > 产品 > 全局。
         assert_eq!(bundle.dep_lines["openssl"], "4.0");
         assert_eq!(
             bundle.dep_line_origin("openssl").unwrap().source,
             BundleLayer::Series
         );
-        // 全局独有、产品 / 系列没覆盖的槽保留。
         assert_eq!(bundle.dep_lines["zlib"], "1.3");
         assert_eq!(
             bundle.dep_line_origin("zlib").unwrap().source,
             BundleLayer::Global
         );
-
-        // 系列缺文件必须报错，不能当成可选层。
         let err = BundleLayers::load(&root, "php", "9.9", &metas, &ctx)
             .unwrap_err()
             .to_string();
         assert!(err.contains("读不到"), "{err}");
-
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3632,69 +4529,49 @@ gd = {}
         std::fs::create_dir_all(root.join("bundles/php")).unwrap();
         std::fs::write(
             root.join("bundles/php/8.5.toml"),
-            "product = \"php\"\n[deps]\nopenssl = \"3.5\"\n",
+            format!("{}[deps]\nopenssl = \"3.5\"\n", header("php", "8.5")),
         )
         .unwrap();
-
         let ctx = ctx();
-        let layers = BundleLayers::load(&root, "php", "8.5", &[], &ctx).unwrap();
+        let metas = metas();
+        let layers = BundleLayers::load(&root, "php", "8.5", &metas, &ctx).unwrap();
         assert!(layers.product.is_none());
         let bundle = layers.effective(&ctx).unwrap();
         assert_eq!(bundle.dep_lines["openssl"], "3.5");
-
-        // 产品默认文件缺失时跨系列 pass 直接跳过，不报错。
-        validate_product_defaults(&root, "php", &[], &catalog(), &ctx).unwrap();
-
+        validate_product_defaults(&root, "php", &metas, &catalog(), &ctx).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn target_conflicts_inside_one_layer_are_reported() {
-        let err = load_err(
-            "target-conflict",
-            r#"
-product = "php"
-[target.'cfg(target_os = "linux")'.deps]
-openssl = "3.5"
-[target.'cfg(unix)'.deps]
-openssl = "4.0"
-"#,
+        let body = format!(
+            "{}\n[target.'cfg(target_os = \"linux\")'.deps]\nopenssl = \"3.5\"\n[target.'cfg(unix)'.deps]\nopenssl = \"4.0\"\n",
+            header("php", "8.5")
         );
+        let err = load_err("target-conflict", &body);
         assert!(err.contains("多个 [target...] 冲突"), "{err}");
         assert!(err.contains("deps.openssl"), "{err}");
         assert!(err.contains("3.5"), "{err}");
         assert!(err.contains("4.0"), "{err}");
-        assert!(err.contains("cfg(target_os"), "{err}");
-        assert!(err.contains("cfg(unix)"), "{err}");
     }
 
     #[test]
     fn target_lists_and_scalars_conflict_only_within_a_layer() {
-        let err = load_err(
-            "target-domain-conflict",
-            r#"
-product = "php"
-[target.'cfg(target_os = "linux")'.sapi]
-default = ["cli"]
-[target.'cfg(unix)'.sapi]
-default = ["fpm"]
-"#,
+        let body = format!(
+            "{}\n[target.'cfg(target_os = \"linux\")'.sapi]\ndefault = [\"cli\"]\n[target.'cfg(unix)'.sapi]\ndefault = [\"fpm\"]\n",
+            header("php", "8.5")
         );
+        let err = load_err("target-domain-conflict", &body);
         assert!(err.contains("sapi.default"), "{err}");
 
-        let err = load_err(
-            "target-mode-conflict",
-            r#"
-product = "php"
-[component_presets]
-gd = {}
-[target.'cfg(target_os = "linux")'.default_components]
-gd = { mode = "shared" }
-[target.'cfg(unix)'.default_components]
-gd = { mode = "static" }
-"#,
+        let body = format!(
+            "{}\n[target.'cfg(target_os = \"linux\")'.dep_options.libxcrypt.\"4.5\"]\nvariant = \"shared\"\n[target.'cfg(unix)'.dep_options.libxcrypt.\"4.5\"]\nvariant = \"static\"\n",
+            header("nginx", "1.29")
         );
-        assert!(err.contains("default_components.gd.mode"), "{err}");
+        let err = load_err("target-variant-conflict", &body);
+        assert!(err.contains("variant"), "{err}");
+        assert!(err.contains("shared"), "{err}");
+        assert!(err.contains("static"), "{err}");
     }
 
     #[test]
@@ -3708,98 +4585,70 @@ gd = { mode = "static" }
         )
         .unwrap();
         std::fs::write(
-            root.join("bundles/php/defaults.toml"),
-            "product = \"php\"\n[target.'cfg(target_os = \"linux\")'.deps]\nopenssl = \"3.5\"\n",
-        )
-        .unwrap();
-        std::fs::write(
             root.join("bundles/php/8.5.toml"),
-            "product = \"php\"\n[target.'cfg(target_os = \"linux\")'.deps]\nopenssl = \"4.0\"\n",
+            format!(
+                "{}\n[target.'cfg(target_os = \"linux\")'.deps]\nopenssl = \"4.0\"\n",
+                header("php", "8.5")
+            ),
         )
         .unwrap();
-
         let ctx = ctx();
         let metas = metas();
         let bundle = BundleLayers::load(&root, "php", "8.5", &metas, &ctx)
             .unwrap()
             .effective(&ctx)
             .unwrap();
-        // 跨层不报冲突，严格按层级覆盖。
         assert_eq!(bundle.dep_lines["openssl"], "4.0");
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn product_layer_preset_is_visible_to_series_ref() {
-        let root = std::env::temp_dir().join(format!("phprt-bundle-refs-{}", std::process::id()));
+    fn cross_layer_component_and_dep_options_merge() {
+        let root =
+            std::env::temp_dir().join(format!("phprt-bundle-options-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("bundles/php")).unwrap();
         std::fs::write(
             root.join("bundles/php/defaults.toml"),
-            r#"product = "php"
-[component_presets]
-gd = { features = ["jpeg", "webp"] }
-[default_components]
-gd = { ref = "component_presets.gd", mode = "shared" }
-"#,
+            format!(
+                "{}[component_options.gd.\"8.5\"]\nfeatures = [\"jpeg\"]\nmode = \"shared\"\ndeps = {{ libzip = [\"encryption\"], zlib = [\"a\"] }}\n[dep_options.zlib.\"1.3\"]\nfeatures = [\"ssl\", \"zlib\"]\nvariant = \"shared\"\n",
+                header("php", "8.5")
+            ),
         )
         .unwrap();
         std::fs::write(
             root.join("bundles/php/8.5.toml"),
-            "product = \"php\"\n[default_components]\ngd = { mode = \"static\" }\n",
+            format!(
+                "{}[component_options.gd.\"8.5\"]\nfeatures = [\"...\", \"webp\", \"-jpeg\"]\nmode = \"static\"\ndeps = {{ libzip = [\"x\"], zlib = [] }}\n[dep_options.zlib.\"1.3\"]\nfeatures = [\"...\", \"nghttp2\"]\nvariant = \"static\"\n",
+                header("php", "8.5")
+            ),
         )
         .unwrap();
-
         let ctx = ctx();
-        let bundle = BundleLayers::load(&root, "php", "8.5", &[], &ctx)
+        let metas = metas();
+        let bundle = BundleLayers::load(&root, "php", "8.5", &metas, &ctx)
             .unwrap()
             .effective(&ctx)
             .unwrap();
-        // 系列覆盖 mode，继承产品层的 ref；preset 的 Feature 来自产品层。
+        let gd = bundle.component_options_for("gd", "8.5").unwrap();
+        assert_eq!(gd.mode.as_ref().unwrap().0, "static");
         assert_eq!(
-            bundle.default_components["gd"].reference,
-            "component_presets.gd"
+            gd.features.keys().cloned().collect::<Vec<_>>(),
+            vec!["webp"]
         );
+        assert_eq!(gd.deps["libzip"].0, vec!["x".to_owned()]);
+        assert!(!gd.deps.contains_key("zlib"));
+        let dep_key = crate::options::DepOptionKey {
+            slot: "zlib".into(),
+            package: "zlib".into(),
+            line: "1.3".into(),
+        };
+        let options = &bundle.dep_options[&dep_key];
+        assert_eq!(options.variant.as_ref().unwrap().0, "static");
         assert_eq!(
-            bundle.default_components["gd"].mode.as_deref(),
-            Some("static")
+            options.features.keys().cloned().collect::<Vec<_>>(),
+            vec!["nghttp2", "ssl", "zlib"]
         );
-        assert_eq!(
-            bundle.component_presets["gd"].features,
-            vec!["jpeg".to_owned(), "webp".to_owned()]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn cross_layer_ref_with_inline_features_is_an_error() {
-        let root = std::env::temp_dir().join(format!("phprt-bundle-refmix-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("bundles/php")).unwrap();
-        std::fs::write(
-            root.join("bundles/php/defaults.toml"),
-            r#"product = "php"
-[component_presets]
-gd = { features = ["jpeg"] }
-[default_components]
-gd = { ref = "component_presets.gd" }
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("bundles/php/8.5.toml"),
-            "product = \"php\"\n[default_components]\ngd = { features = [\"webp\"] }\n",
-        )
-        .unwrap();
-
-        let ctx = ctx();
-        let err = BundleLayers::load(&root, "php", "8.5", &[], &ctx)
-            .unwrap()
-            .effective(&ctx)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("使用 ref 时不能再写 features/deps"), "{err}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3810,14 +4659,13 @@ gd = { ref = "component_presets.gd" }
         let mut sorted = php.clone();
         sorted.sort();
         assert_eq!(php, sorted, "结果按 series 排序");
-        // 不扫 Bundle 目录：目录里没有的系列不会凭空出现。
         assert!(!php.iter().any(|s| s == "9.9"));
-
         let err = crate::recipe::all_product_series(&metas, "nope")
             .unwrap_err()
             .to_string();
         assert!(err.contains("没有找到产品 nope 的 recipe"), "{err}");
     }
+
     #[test]
     fn global_toolchain_linker_and_fallback_are_parsed() {
         let path = dir().join("bundles/defaults.toml");
@@ -3827,13 +4675,13 @@ gd = { ref = "component_presets.gd" }
             "[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"bfd\", \"system\"]\n",
         )
         .unwrap();
-        let layer = parse_layer(&path, raw, BundleLayer::Global, &ctx, None).unwrap();
+        let layer = parse_layer(&path, raw, BundleLayer::Global, &ctx, None, None).unwrap();
         let global = layer.into_global(&path);
         assert_eq!(global.linker.as_deref(), Some("mold"));
         assert_eq!(global.linker_fallback, ["bfd", "system"]);
 
         let raw: toml::Table = toml::from_str("[toolchain]\nlinker = \"system\"\n").unwrap();
-        let layer = parse_layer(&path, raw, BundleLayer::Global, &ctx, None).unwrap();
+        let layer = parse_layer(&path, raw, BundleLayer::Global, &ctx, None, None).unwrap();
         let global = layer.into_global(&path);
         assert_eq!(global.linker.as_deref(), Some("system"));
         assert!(global.linker_fallback.is_empty());
@@ -3845,11 +4693,10 @@ gd = { ref = "component_presets.gd" }
         let ctx = ctx();
         let err = |body: &str| {
             let raw: toml::Table = toml::from_str(body).unwrap();
-            parse_layer(&path, raw, BundleLayer::Global, &ctx, None)
+            parse_layer(&path, raw, BundleLayer::Global, &ctx, None, None)
                 .unwrap_err()
                 .to_string()
         };
-
         assert!(err("[toolchain]\nlinker = \"\"\n").contains("不能为空"));
         assert!(
             err("[toolchain]\nlinker_fallback = [\"bfd\"]\n").contains("没有 toolchain.linker")
@@ -3871,12 +4718,18 @@ gd = { ref = "component_presets.gd" }
                 .contains("最后一项")
         );
 
-        // 产品层不允许：Linker 是构建环境属性，不是产品属性。
-        let raw: toml::Table =
-            toml::from_str("product = \"php\"\n[toolchain]\nlinker = \"mold\"\n").unwrap();
-        let err = parse_layer(&path, raw, BundleLayer::Series, &ctx, Some("php"))
-            .unwrap_err()
-            .to_string();
+        let body = format!("{}[toolchain]\nlinker = \"mold\"\n", header("php", "8.5"));
+        let raw: toml::Table = toml::from_str(&body).unwrap();
+        let err = parse_layer(
+            &path,
+            raw,
+            BundleLayer::Series,
+            &ctx,
+            Some("php"),
+            Some("8.5"),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("[toolchain]"), "{err}");
     }
 
@@ -3890,8 +4743,7 @@ gd = { ref = "component_presets.gd" }
             "[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"bfd\"]\n",
         )
         .unwrap();
-        std::fs::write(root.join("bundles/php/8.5.toml"), "product = \"php\"\n").unwrap();
-
+        std::fs::write(root.join("bundles/php/8.5.toml"), header("php", "8.5")).unwrap();
         let ctx = ctx();
         let bundle = BundleLayers::load(&root, "php", "8.5", &[], &ctx)
             .unwrap()
@@ -3924,7 +4776,7 @@ recipe = "php.star"
         std::fs::create_dir_all(root.join("bundles/product/php")).unwrap();
         std::fs::write(
             root.join("bundles/product/php/php@8.5.toml"),
-            "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
+            header("php", "8.5"),
         )
         .unwrap();
         root
@@ -3974,31 +4826,31 @@ recipe = "php.star"
         let bundle = root.join("bundles/product/php/php@8.5.toml");
         for (body, needle) in [
             (
-                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\ndefault = true\n",
+                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\ndefault = true\n",
                 "旧字段 default",
             ),
             (
-                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\nname = \"x\"\n",
-                "旧字段 name",
+                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
+                "[product]",
             ),
             (
-                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\npackage = \"php-8.5\"\n",
-                "旧字段 package",
+                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\nextra = 1\n",
+                "未知字段 extra",
             ),
             (
-                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\n",
+                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\n",
                 "缺少 tag",
             ),
             (
-                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"Bad\"\n",
+                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"Bad\"\n",
                 "tag",
             ),
             (
-                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"a--b\"\n",
+                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"a--b\"\n",
                 "tag",
             ),
             (
-                "product = \"php/bad\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
+                "[product]\nproduct = \"php/bad\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
                 "product",
             ),
         ] {
@@ -4009,7 +4861,7 @@ recipe = "php.star"
         // 固定 Header 之外的内容键不影响索引。
         std::fs::write(
             &bundle,
-            "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\nfeatures = [\"x\"]\n[deps]\nzlib = \"1.3\"\n",
+            "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\nfeatures = [\"x\"]\n[deps]\nzlib = \"1.3\"\n",
         )
         .unwrap();
         assert_eq!(index_of(&root).unwrap().entries.len(), 1);
@@ -4053,22 +4905,18 @@ recipe = "php.star"
             }
             std::fs::write(
                 &bundle,
-                format!("product = \"php\"\nseries = \"8.5\"\npackage_name = \"{package}\"\ntag = \"default\"\n"),
+                format!("[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"{package}\"\ntag = \"default\"\n"),
             )
             .unwrap();
             let err = index_of(&root).unwrap_err().to_string();
             assert!(err.contains(needle), "{needle}: {err}");
         }
-        std::fs::write(
-            &bundle,
-            "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
-        )
-        .unwrap();
+        std::fs::write(&bundle, header("php", "8.5")).unwrap();
 
         // tag 重复。
         std::fs::write(
             root.join("bundles/product/php/duplicate.toml"),
-            "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
+            header("php", "8.5"),
         )
         .unwrap();
         let err = index_of(&root).unwrap_err().to_string();
@@ -4086,7 +4934,7 @@ recipe = "php.star"
         std::fs::create_dir_all(root.join("bundles/product/demo-minimal")).unwrap();
         std::fs::write(
             root.join("bundles/product/demo-minimal/demo-minimal@8.5.toml"),
-            "product = \"demo-minimal\"\nseries = \"8.5\"\npackage_name = \"demo-minimal\"\ntag = \"default\"\n",
+            "[product]\nproduct = \"demo-minimal\"\nseries = \"8.5\"\npackage_name = \"demo-minimal\"\ntag = \"default\"\n",
         )
         .unwrap();
         std::fs::create_dir_all(root.join("packages/product/demo")).unwrap();
@@ -4099,7 +4947,7 @@ recipe = "php.star"
         std::fs::create_dir_all(root.join("bundles/product/demo")).unwrap();
         std::fs::write(
             root.join("bundles/product/demo/demo-minimal@8.5.toml"),
-            "product = \"demo\"\nseries = \"8.5\"\npackage_name = \"demo\"\ntag = \"minimal\"\n",
+            "[product]\nproduct = \"demo\"\nseries = \"8.5\"\npackage_name = \"demo\"\ntag = \"minimal\"\n",
         )
         .unwrap();
         let err = index_of(&root).unwrap_err().to_string();

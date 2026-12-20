@@ -92,9 +92,9 @@ bundles/
 
 | 任务 | 先读 | 再动手 |
 | --- | --- | --- |
-| 加一个 PHP 扩展 / PECL 组件 | [EXAMPLES.md](EXAMPLES.md) 例 1 | 组件包（`package.toml` + `source.toml` + Recipe） + Bundle preset |
+| 加一个 PHP 扩展 / PECL 组件 | [EXAMPLES.md](EXAMPLES.md) 例 1 | 组件包（`package.toml` + `source.toml` + Recipe） + Bundle `[component_options]` |
 | 把 bundled 扩展改成 shared | [EXAMPLES.md](EXAMPLES.md) 例 2 | `add` 或 Bundle 的 `mode` |
-| 把某个扩展设为默认安装 | [EXAMPLES.md](EXAMPLES.md) 例 7 | `[component_presets]` + `[default_components]` |
+| 把某个扩展设为默认安装 | [EXAMPLES.md](EXAMPLES.md) 例 7 | `[component_options]` + `[default_components]` |
 | 换依赖的默认版本线 | [EXAMPLES.md](EXAMPLES.md) 例 3 | Product Bundle 的 `[deps]` |
 | 新增组件版本线 | [EXAMPLES.md](EXAMPLES.md) 例 4 | `source.toml` + `package.toml` 的 `[compat]` |
 | 给 nginx 加模块 | [EXAMPLES.md](EXAMPLES.md) 例 5 | `packages/components/nginx/` + Bundle |
@@ -108,10 +108,11 @@ bundles/
 
 | 需求 | 改哪里 |
 | --- | --- |
-| 加组件 / 扩展 | `packages/components/<产品>/<名字>/` + Bundle 的 `[component_presets]` |
+| 加组件 / 扩展 | `packages/components/<产品>/<名字>/` + Bundle 的 `[component_options]` |
 | 改默认组件 | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]` |
 | 改默认依赖线 | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[deps]` |
-| 改组件默认 feature | Bundle 的 `[component_presets]`；组件自己的固定参数才改 Recipe |
+| 改组件默认 feature | Bundle 的 `[component_options.<组件>."<作用域>"]`；组件自己的固定参数才改 Recipe |
+| 改依赖默认 feature / variant | Bundle 的 `[dep_options.<槽>."<包@包线>"]` |
 | 加版本线 | 对应包 `source.toml` + 消费方 `package.toml` 的 `[compat]` / `[components.<名>.deps]` |
 | 升补丁 | 只改对应包 `source.toml` 的补丁数组（或 `phprt catalog update`） |
 | 改下载地址 | 只改对应包 `source.toml`，按跳转规则写最终地址 |
@@ -122,9 +123,9 @@ bundles/
 
 - `[default_components]` 只在没有 state 的首次安装时铺进方案。已有项目要加组件，用
   `phprt add <安装目标>@<系列> <组件>`，不要指望改 Bundle 后自动生效。
-- `[component_presets]` 只决定组件被选中时用什么 feature，不会让组件默认安装。
-- 默认项用 `ref = "component_presets.<同名组件>"` 引用预设，写 `ref` 时不要再重复
-  `features` / `deps`。
+- `[component_options]` 只决定组件被选中时用什么 Options，不会让组件默认安装；外部组件
+  作用域是版本线，bundled 组件作用域是产品系列。
+- `[default_components]` 只写默认安装集合（条目 `{}`），且必须是文件最后一个表。
 - 改产品入口、工具版本、安装后写文件，才动 `_profile.star`；不要把默认版本线写进去。
 
 ## 7. 输出要求

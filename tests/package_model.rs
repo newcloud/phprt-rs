@@ -242,7 +242,8 @@ artifacts = [
     write(
         &root,
         "bundles/product/demo/demo@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "1.0"
 package_name = "demo-1-0"
 tag = "default"
@@ -257,7 +258,8 @@ builtin = {}
     write(
         &root,
         "bundles/product/demo/demo@2.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "2.0"
 package_name = "demo-2-0"
 tag = "default"
@@ -322,7 +324,8 @@ fn multiple_product_packages_select_by_series_and_bundle_package() {
     write(
         &root,
         "bundles/product/demo/demo@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "1.0"
 package_name = "demo-1-0-alt"
 tag = "default"
@@ -389,7 +392,8 @@ fn duplicate_default_tag_for_same_series_is_rejected() {
     write(
         &root,
         "bundles/product/demo/demo-alt@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "1.0"
 package_name = "demo-1-0-alt"
 tag = "default"

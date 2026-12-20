@@ -48,7 +48,7 @@ component:openssl
 
 - 扩展 recipe 有「未处理」→ 命令失败（退出码 1）。
 - `默认开` 表示扩展默认安装时就启用；`预设开` 表示只在 `--component 名字` / `add 名字`
-  时由 `[component_presets]` 启用，不会让扩展默认安装。
+  时由 `[component_options.<组件>."<作用域>"]` 启用，不会让扩展默认安装。
 - 依赖库只报数量，不失败：库的绝大多数选项由 recipe 固定，不需要全部做成 feature。
 - `ignored` 里写了上游不存在的选项 → 也算未处理（防止拼写错误）。
 - `PHP_ARG_ENABLE` 的选项在 audit 里按 `--enable-*` 形式显示；`ignored` / `configure`
@@ -119,6 +119,7 @@ TARGET = product(
 ```
 
 ```toml
+[product]
 product = "greatsql"
 series = "8.4"
 package_name = "greatsql"
@@ -167,20 +168,22 @@ Item        := "..." | NAME | "-" NAME
 | 层 | base | state 表达式 | CLI 表达式 |
 | --- | --- | --- | --- |
 | 产品 | bundle `features` | `ProjectState.features` | `--feature` |
-| 组件 | bundle preset `features` | `ComponentState.features` | `component=feature:[...]` |
-| 依赖 | bundle `[dep_features]` | `DepState.features` | `--dep 'x=feature:[...]'` |
+| 组件 | `[component_options]` 匹配作用域的 `features` | `ComponentState.features` | `component=feature:[...]` |
+| 依赖 | 匹配最终 `(槽, 包, 包线)` 的 `[dep_options]` `features` | `DepState.features` | `--dep 'x=feature:[...]'` |
 
 - 组件的 `dep:NAME[...]` 和产品 recipe 的 `deps` 是**请求**，始终按 delta 处理：
   在 base 上加减，不会把依赖的默认值替换掉。要替换依赖的完整集合，用
   `--dep 'NAME=feature:[...]'`。
-- 组件没有 `...` 时仍然是替换 preset / state；组件 state 的空列表表示显式空，
-  preset 只在组件还没有 state 时生效。
-- bundle `[dep_features]` 在产品 / 系列层允许 `-名字` 减掉全局默认；同一名字以后写
-  的层为准。产品 / 系列层的 key 必须是真实依赖槽，写错直接报错。
-- state schema 为 v11：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的
-  隐式追加行为；v9→v10 新增 `target` / `tag` / `package_name` 身份字段；v10→v11
-  新增 `platform_bundle`（旧 state 留空并按默认 Platform Bundle 解析）；组件 state 不动。
-- `scheme` 导出 state 里的表达式（含 `...`、`[]`），不导出 bundle 默认值；
+- 组件没有 `...` 时仍然是替换低层结果；组件 State 的 `features` 空列表表示没有显式
+  feature，`["[]"]` 表示显式空集合，Bundle `[component_options]` 只在选中组件时生效。
+- `[dep_options]` 的 `features` 按最终 Provider / 包线作用域合并，后层允许用 `-名字`
+  减掉低层默认；同名 feature 以后写的层为准。作用域格式、对象、槽 / Provider 写错直接
+  在加载 / 离选校验报错。
+- State schema 为 v12：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的隐式追加
+  行为；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；
+  v11→v12 把旧 State 已解析值按当时组件线 / 包线记为 `migrated` 快照（同作用域生效、
+  换线 / 换 Provider 不继承并在同步后清理，`show` 标明来源）。
+- `scheme` 导出 State 里的显式表达式（含 `...`、`[]`），不导出 Bundle 默认值；
   `--feature=` 只清空产品表达式，`--feature '[]'` 才是显式空集合。
 
 
@@ -228,7 +231,8 @@ key 是选项名，value 是参数值列表；每个值单独写一项，支持 
 
 nginx 的 `xcrypt` 是实际例子：基础值是 OpenSSL / PCRE2 / zlib 的三个 `-L`，
 feature 只追加 libxcrypt 一个值；libxcrypt 的 static 变体由
-`bundles/product/nginx/nginx@1.29.toml`（1.30 / 1.31 同名文件各自声明）的 `[dep_variants]` 指定：
+`bundles/product/nginx/nginx@1.29.toml`（1.30 / 1.31 同名文件各自声明）的
+`[dep_options.libxcrypt."4.5"] variant` 指定：
 
 ```python
 features = {
@@ -295,16 +299,16 @@ features = {
 | gd `--with-uhdr` | UltraHDR，PHP 8.6 起才有 | feature `uhdr` + `needs=["libultrahdr"]`，默认关，requires php 8.6 |
 | gd `--with-external-gd` / `--with-xpm` / `--enable-gd-jis-conv` | 少用 | ignored |
 | libjpeg-turbo `WITH_SIMD` | 常用（性能） | dep feature `simd`；全局默认在 x86_64 开启，`requires.commands=["nasm"]` |
-| libzip `ENABLE_OPENSSL` | 常用（读写 AES 加密的 zip） | dep feature `encryption` + `needs=["openssl"]`，默认开（`[component_presets].zip`） |
-| libzip `ENABLE_BZIP2` / `ENABLE_LZMA` / `ENABLE_ZSTD` | 常用（读写 bzip2 / lzma / zstd 压缩的 zip），Fedora spec / Debian 包全开 | dep feature `bzip2` / `lzma` / `zstd`，分别 `needs=["bzip2"]` / `["xz"]` / `["libzstd"]`，用 `BZip2_ROOT` / `LibLZMA_ROOT` / `zstd_ROOT` 定位；默认开（`[dep_features].libzip = ["bzip2", "lzma", "zstd"]`） |
+| libzip `ENABLE_OPENSSL` | 常用（读写 AES 加密的 zip） | dep feature `encryption` + `needs=["openssl"]`，默认开（`[component_options.zip."8.5"] deps`） |
+| libzip `ENABLE_BZIP2` / `ENABLE_LZMA` / `ENABLE_ZSTD` | 常用（读写 bzip2 / lzma / zstd 压缩的 zip），Fedora spec / Debian 包全开 | dep feature `bzip2` / `lzma` / `zstd`，分别 `needs=["bzip2"]` / `["xz"]` / `["libzstd"]`，用 `BZip2_ROOT` / `LibLZMA_ROOT` / `zstd_ROOT` 定位；默认开（`[dep_options.libzip."libzip@1.12"] features = ["bzip2", "lzma", "zstd"]`） |
 | libtiff `jpeg` / `old-jpeg` / `zlib` / `pixarlog` | TIFF 基线压缩，Fedora 全开 | configure 固定开 |
-| libtiff `webp` / `zstd` / `lzma` / `jbig` / `lerc` | 常用，Fedora 43 spec 全开（LZMA2 自 4.7.2-3 起） | dep feature，默认开（`[dep_features].libtiff`）；每个后端一个 feature，用 `<Name>_ROOT` 定位，见 §2.1 |
+| libtiff `webp` / `zstd` / `lzma` / `jbig` / `lerc` | 常用，Fedora 43 spec 全开（LZMA2 自 4.7.2-3 起） | dep feature，默认开（`[dep_options.libtiff."libtiff@4.7"]`）；每个后端一个 feature，用 `<Name>_ROOT` 定位，见 §2.1 |
 | libtiff `libdeflate` | Deflate 加速后端，Fedora 不开 | dep feature，默认关，显式 `dep:libtiff[libdeflate]` |
 | libtiff 内部算法 / `jpeg12` / tools / docs | 上游默认或按 libjpeg-turbo 自动探测，与用户选择无关 | 内部算法不传参（默认开）；`jpeg12` 自动；`tiff-tools` / `tiff-tests` / `tiff-contrib` / `tiff-docs` / `tiff-cxx` / `tiff-opengl` 固定关 |
-| libcurl 的 TLS / HTTP2 / zlib / IDN / GSSAPI / brotli / PSL / libssh / LDAP | 常用，Fedora common 段和 full 段都打开 | dep feature；默认只开 Fedora common 的 `ssl` / `nghttp2` / `zlib` / `libidn2`（`[dep_features].libcurl`），其余显式选择 |
+| libcurl 的 TLS / HTTP2 / zlib / IDN / GSSAPI / brotli / PSL / libssh / LDAP | 常用，Fedora common 段和 full 段都打开 | dep feature；默认只开 Fedora common 的 `ssl` / `nghttp2` / `zlib` / `libidn2`（`[dep_options.libcurl."libcurl@8.23"]`），其余显式选择 |
 | libcurl `zstd` / `libssh2` / `libgsasl` / HTTP/3 / c-ares / winidn | Fedora 明确关，或依赖栈未排期 | `zstd` / `libssh2` / `libgsasl` / `ngtcp2` / `nghttp3` 在 configure 里固定关闭；`quiche` / `c-ares` / `winidn` 记 `ignored` |
 | libcurl CA 路径 | 固定策略（不暴露开关） | `--without-ca-bundle --without-ca-path --with-ca-fallback`，不把构建机路径烘死进产物 |
-| sqlite `--column-metadata` | 常用（PDO `getColumnMeta()` 要这些 API） | dep feature `column_metadata`，默认开（`[component_presets].sqlite3` / `.pdo_sqlite`） |
+| sqlite `--column-metadata` | 常用（PDO `getColumnMeta()` 要这些 API） | dep feature `column_metadata`，默认开（`[component_options.sqlite3."<系列>"]` / `.pdo_sqlite` 的 `deps`） |
 | redis `--enable-redis-{igbinary,msgpack}` | 少用：要对应序列化扩展 | ignored，序列化用 redis 自带实现 |
 | redis `--enable-redis-{lz4,zstd}` / `--with-lib{lz4,zstd}` | 少用 | ignored，未排期 |
 | redis `--enable-redis-lzf` / `--with-liblzf` | 常用（压缩） | feature `lzf`，默认关（自带 liblzf） |
@@ -344,7 +348,10 @@ feature 可以要求 PATH 里存在某个命令，或限制原生平台：
 - `requires.thread_safety` 要求父产品使用指定线程模型（如 `zts`）；
   与当前 `--thread-safety` 不一致时在选择阶段报错并提示需要的取值。
 - 显式选择不满足时在构建前报错，并提示缺的命令或当前平台。
-- bundle 默认不满足时的处理按来源：全局默认提示并丢弃；产品 / 系列默认直接报错。
+- Bundle 默认（无论来自 `[component_options]` 还是 `[dep_options]`）条件不满足时告警并
+  丢弃该 feature，不引入 `needs`；CLI / State 显式选择不满足时在 Plan 阶段报错。
+- 未知 feature / mode / variant 名无论来自 Bundle 默认还是 CLI / State / `migrated` 快照
+  都始终报错。
 - `needs` 只用于 dep recipe，不能把 `nasm` 写进 `needs`。
 - dep 的 feature 只允许 `requires.commands` 和 `requires.platform`。
 
@@ -352,10 +359,10 @@ feature 可以要求 PATH 里存在某个命令，或限制原生平台：
 
 默认值只写在 Bundle，不写进 recipe：
 
-- `bundles/platform/fedora43.toml`（默认）与 `debian13.toml`（非默认）：跨产品共享的依赖默认（`[deps]` / `[dep_features]`）。
+- `bundles/platform/fedora43.toml`（默认）与 `debian13.toml`（非默认）：跨产品共享的依赖默认（`[deps]` / `[dep_options]`）。
 - `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag）：产品形态默认和覆盖。
-- `[default_components]`：默认安装哪些扩展；
-- `[component_presets]`：扩展被选中时默认开哪些 feature，不决定是否默认安装。
+- `[default_components]`：默认安装哪些扩展（条目只写 `{}`）；
+- `[component_options.<组件>."<作用域>"]`：扩展被选中时默认开哪些 feature，不决定是否默认安装。
 
 当前全局默认：
 
@@ -368,24 +375,25 @@ bzip2 = "bzip2@1.0"
 xz = "xz@5.8"
 libzstd = "libzstd@1.6"
 
-[dep_features]
-libzip = ["bzip2", "lzma", "zstd"]
+[dep_options.libzip."libzip@1.12"]
+features = ["bzip2", "lzma", "zstd"]
 
-[target.'cfg(target_arch = "x86_64")'.dep_features]
-libjpeg-turbo = ["simd"]
+[target.'cfg(target_arch = "x86_64")'.dep_options.jpeg."libjpeg-turbo@3.1"]
+features = ["simd"]
 ```
 
-依赖默认 Feature 的索引方式不同，不能混用：
+依赖默认 Feature 的作用域是槽 + 最终 `(package, package_line)`：
 
-- 全局 `[dep_features]`：key 是具体 dep 包名，例如 `libjpeg-turbo = ["simd"]`。
-- 产品 / 系列 `[dep_features]`：key 是依赖槽，例如 `jpeg = ["simd"]`；实际应用时
-  通过本次绑定映射到具体包（`jpeg` → `libjpeg-turbo`）。
+- 同名包可简写为 `"<包线>"`（例如 `[dep_options.libzip."1.12"]`）；
+- Provider 必须写包名与包线（例如 `[dep_options.zlib."zlib-ng-compat@2.3"]`），逻辑线只
+  用于消费者约束；
+- 作用域不匹配（换线、换 Provider、来源非 managed）不应用也不报错。
 
-同一个 Feature 出现在多层时只应用一次，按 **CLI / State 显式选择 > 系列 > 产品 > 全局**
-决定来源。全局默认不可用只 warning 并跳过；产品 / 系列默认和用户显式选择不可用都报错。
-默认 Feature 只在对应依赖真正进入最终依赖图时检查和应用，不会引入新依赖。
+同一个 Feature 出现在多层时按合并顺序以后层为准，**CLI / State 显式选择 > 系列 > 产品 >
+全局**。Bundle 默认不可用时告警并跳过；CLI / State 显式选择不可用报错；未知名字始终报错。
+默认 Feature 只在对应依赖真正进入最终依赖图时检查和应用。
 
-- 产品 / 系列 `[dep_features]` 允许 `-名字` 减掉全局默认；同一名字以后写的层为准
+- `[dep_options]` 的 `features` 允许 `-名字` 减掉低层默认；同一名字以后写的层为准
   （系列 > 产品 > 全局）。
 - 组件的 `dep:依赖[-名字]` 是 delta，显式关闭优先于其他组件请求和默认值；
   `--dep '依赖=feature:[...,-名字]'` 在默认 / state 上只关掉这一个，
@@ -398,7 +406,7 @@ libjpeg-turbo = ["simd"]
 1. **不增加新依赖、不改变行为，只是多一个可用能力 → 默认开。**
    例：openssl 的 `argon2`，OpenSSL 已经在编，只是多一个 KDF。
 2. **依赖已经在默认集里 → 默认开，并且必须和依赖一起写。**
-   例：`[component_presets] curl = { deps = { libcurl = ["ssl"] } }`，libcurl 本来就要编，
+   例：`[component_options.curl."8.5"] deps = { libcurl = ["ssl"] }`，libcurl 本来就要编，
    ssl 不额外增加组件。
 3. **改变默认行为或安全边界 → 默认关。**
    例：`--with-openssl-legacy-provider`。
@@ -408,8 +416,8 @@ libjpeg-turbo = ["simd"]
 补充规则：
 
 - 默认开启后用户无法直接“只关这一个”时，必须先确认 `feature:[]` 能清空（当前行为）。
-- 条件 feature 用 `requires` 声明；默认集里写了一条在当前产品系列 / 平台不满足的条件，
-  全局默认提示并丢弃，产品 / 系列默认直接报错。
+- 条件 feature 用 `requires` 声明；Bundle 默认里写了一条在当前产品系列 / 平台不满足的
+  条件，告警并丢弃该 feature；显式 CLI / State 选择报错。
 - 一件事只有一种判据：不要因为“可能有人要”就默认开。
 
 ## 5. 常见错误

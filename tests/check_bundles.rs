@@ -59,7 +59,8 @@ recipe = "libdemo.star"
     write(
         &root,
         "bundles/product/demo/demo@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "1.0"
 package_name = "demo-1.0"
 tag = "default"
@@ -138,7 +139,8 @@ fn non_default_tag_requires_suffix_and_header_match() {
     write(
         &root,
         "bundles/product/demo/demo-minimal@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "1.0"
 package_name = "demo-1.0-alt"
 tag = "minimal"
@@ -174,7 +176,8 @@ fn legacy_fields_are_rejected() {
     write(
         &root,
         "bundles/product/demo/demo@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "1.0"
 package = "demo-1.0"
 name = "default"
@@ -191,7 +194,8 @@ fn package_reference_errors_are_rejected() {
     write(
         &root,
         "bundles/product/demo/demo@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "1.0"
 package_name = "missing"
 tag = "default"
@@ -202,7 +206,8 @@ tag = "default"
     write(
         &root,
         "bundles/product/demo/demo@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "1.0"
 package_name = "libdemo"
 tag = "default"
@@ -213,7 +218,8 @@ tag = "default"
     write(
         &root,
         "bundles/product/demo/demo@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "2.0"
 package_name = "demo-1.0"
 tag = "default"
@@ -229,7 +235,8 @@ fn duplicate_tag_and_target_are_rejected() {
     write(
         &root,
         "bundles/product/demo/demo-minimal@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "1.0"
 package_name = "demo-1.0-alt"
 tag = "default"
@@ -240,7 +247,8 @@ tag = "default"
     write(
         &root,
         "bundles/product/demo/demo-minimal@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "1.0"
 package_name = "demo-1.0-alt"
 tag = "minimal"
@@ -262,7 +270,8 @@ recipe = "demo.star"
     write(
         &root,
         "bundles/product/demo-minimal/demo-minimal@1.0.toml",
-        r#"product = "demo-minimal"
+        r#"[product]
+product = "demo-minimal"
 series = "1.0"
 package_name = "demo-minimal-1.0"
 tag = "default"
@@ -278,22 +287,24 @@ fn content_keys_are_not_treated_as_unknown_headers() {
     write(
         &root,
         "bundles/product/demo/demo@1.0.toml",
-        r#"product = "demo"
+        r#"[product]
+product = "demo"
 series = "1.0"
 package_name = "demo-1.0"
 tag = "default"
-
-swoole = "6.2"
 features = ["xcrypt"]
+
+[components]
+swoole = "6.2"
 
 [deps]
 libdemo = "1.0"
 
-[component_presets.curl]
+[component_options.curl."1.0"]
 features = ["ssl"]
 
 [default_components]
-curl = { ref = "component_presets.curl" }
+curl = {}
 "#,
     );
     assert_ok(&root);

@@ -367,17 +367,19 @@ TARGET = product(
   对应的 Product Package（存在、类型为 product、产品或系列匹配）和唯一性；不解析
   Bundle 内容，只有在用户选中后由 `BundleLayers` 完整加载。文件名规范由仓库脚本
   `python3 scripts/check-bundles.py` 检查；运行时 Index 不从文件名推断身份。
-- 产品层可以写顶层组件线、`features`、`[deps]`、`[dep_sources]`、`[dep_features]`、
-  `[component_presets]`、`[default_components]` 和 domain 段；顶层组件线或 `[deps]`
-  可以写成 `{ version = "...", pin = "..." }`，固定当前 Bundle 的依赖 / 外部组件补丁
-  （pin 是 Bundle 内选用的补丁锁定，不是禁用 catalog 更新：pin 必须存在于 catalog 的
-  该线且满足版本约束，不修改 `source.toml`，`catalog update` 仍照常更新该线，不影响
-  其他 Bundle；示例见 `bundles/product/nginx/nginx@1.30.toml` 中注释掉的
-  `# luajit = { version = "2.1", pin = "2.1" }`）。`[target...]` 平台表只能
-  覆盖 `deps` / `dep_features` / `default_components` 和 domain 白名单字段
-  （`sapi.default`、`thread_safety.default`、`modules.default`）；同层多个命中的标量
-  冲突报错，跨层严格按优先级覆盖。`default_components` 使用 `ref` 时跨层必须指向同一个
-  `component_presets.<同名组件>`。
+- 产品层使用固定布局：`[product]`（固定 Header + 产品 `features`）、`[components]`
+  （外部组件默认线）、`[deps]`、`[dep_sources]`、`[dep_options]`、`[component_options]`、
+  domain 段、`[target...]` 和文件最后的 `[default_components]`（只保留默认安装集合，
+  条目 `{}`）。`[components]` 或 `[deps]` 可以写成 `{ version = "...", pin = "..." }`，
+  固定当前 Bundle 的依赖 / 外部组件补丁（pin 是 Bundle 内选用的补丁锁定，不是禁用
+  catalog 更新：pin 必须存在于 catalog 的该线且满足版本约束，不修改 `source.toml`，
+  `catalog update` 仍照常更新该线，不影响其他 Bundle；示例见
+  `bundles/product/nginx/nginx@1.30.toml` 中注释掉的
+  `# luajit = { version = "2.1", pin = "2.1" }`）。`[target...]` 平台表可以
+  覆盖 `deps` / `dep_options` / `component_options` / `default_components` 和 domain
+  白名单字段（`sapi.default`、`thread_safety.default`、`modules.default`）；同层多个
+  命中的标量冲突报错，跨层严格按优先级覆盖。旧 `[component_presets]` /
+  `[dep_features]` / `[dep_variants]` 和顶层裸 Header / 组件线已被拒绝。
 
 所有产品都使用 Package / Bundle 布局：平台共享配置在
 `bundles/platform/fedora43.toml`（默认）和 `debian13.toml`（非默认），每个系列在
@@ -386,13 +388,15 @@ TARGET = product(
 
 ```toml
 # bundles/product/nginx/nginx@1.29.toml
+[product]
 product = "nginx"
 series = "1.29"
 package_name = "nginx"
 tag = "default"
-
-lua-nginx-module = "0.10"
 features = ["xcrypt"]
+
+[components]
+lua-nginx-module = "0.10"
 
 [modules]
 default = ["http_ssl", "http_v2", "http_stub_status"]
@@ -404,8 +408,8 @@ libxcrypt = "4.5"
 luajit = "2.1"
 libbrotli = "1.2"
 
-[dep_variants]
-libxcrypt = "static"
+[dep_options.libxcrypt."4.5"]
+variant = "static"
 ```
 
 zlib 的默认线由 Platform Bundle 提供，Product Bundle 不再重复。非默认形态示例：

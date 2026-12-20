@@ -267,7 +267,7 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   选择优先级为 CLI `--platform-bundle <name>` > `state.platform_bundle` > 唯一
   `default = true`；没有 `default = true`、多个 `default = true`、找不到指定名字或
   `name` 重复都明确报错。Platform Bundle 不引入 Tag、不参与安装目标身份和 state 路径。
-- Platform Bundle 只选择共享默认值（依赖线、dep_features、toolchain），不改变
+- Platform Bundle 只选择共享默认值（依赖线、`[dep_options]`、toolchain），不改变
   `[target...]` 的平台条件；平台条件仍由当前执行环境的 `PlatformContext` 判断。
   安装 / 首次写入方案时把选中的名字写进 `state.platform_bundle`，后续命令沿用；
   已安装实例切换需要 `install --reinstall --platform-bundle <name>` 或
@@ -279,12 +279,21 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - PHP 的 Product Bundle 可在 `[sapi]` 表额外写 `entry`，覆盖选中 sapi 条目的入口名模板
   （例如 `php-zts-embed@8.6.toml` 写 `entry = "myphp-zts-{series}"`，入口仍是条目自带的
   `entry_template`）；只有选中条目本身声明了 `entry` 时覆盖才生效，其他段不允许写 `entry`。
-- 平台层只允许顶层 `[toolchain]`、`[deps]`、`[dep_sources]`、`[dep_features]` 和
-  `[target...]` 下的 `deps` / `dep_features`；出现 `product`、组件线、产品 Feature、
-  `[dep_variants]`、preset、default_components、domain 字段或把 `[toolchain]` 写进
-  产品层都直接报错。
-- `[dep_variants]` 是依赖槽 -> 默认变体（`shared` / `static`），只允许写在产品默认层
-  和系列层，合并顺序同 `[dep_sources]`；只在依赖进入本次 managed 闭包时生效。
+- Platform Bundle 只允许顶层 `[toolchain]`、`[deps]`、`[dep_sources]`、`[dep_options]`
+  和 `[target...]` 下的 `deps` / `dep_options`；出现 `product`、组件线、产品 Feature、
+  `[component_options]`、`[default_components]`、domain 或旧表名都直接报错。
+- Product Bundle 固定布局：Header（`product` / `series` / `package_name` / `tag`）和产品
+  `features` 写在 `[product]` 表；外部组件默认线写在 `[components]` 表；组件 Options 写
+  `[component_options.<组件>."<作用域>"]`；依赖 / Provider Options 写
+  `[dep_options.<槽>."<包@包线>"]`（同名包可简写为 `"<包线>"`）；`[default_components]`
+  只保留默认安装集合且必须是文件最后一个表，条目写成 `name = {}`。旧
+  `[dep_features]` / `[dep_variants]` / `[component_presets]`、顶层裸 Header /
+  component 线 / `features`、以及 `[default_components]` 内联 Options 都被拒绝并给出
+  迁移提示。
+- Options 作用域：外部组件是组件版本线，bundled 组件是当前产品系列；依赖 / Provider
+  按最终 `(slot, package, package_line)` 匹配，逻辑线只参与约束。`[target...]` 命中时
+  覆盖 `deps` / `dep_options` / `component_options` / `default_components` / domain；
+  未命中块不生效也不告警，但结构 / 作用域错误仍在校验与 `audit` 离选校验中报错。
 - `[toolchain]` 只有 `linker` 和 `linker_fallback`，表达安装偏好和有序回退，属于
   Preference；`--linker` 是 Requirement。`system` 是保留值，不注入、不探测，只能
   显式写在回退链最后。空字符串报错。Linker 能力表和注入方式在
@@ -298,8 +307,9 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - 本次 CLI 显式 `mode:shared` 或 recipe 只声明 shared 的组件是独立 link unit，
   恒为 shared；bundle / state 记住的默认 `mode:shared` 会被 `--static` 改成 static。
 - 每个 dep 的实际变体是所有 unit 依赖闭包请求的并集；变体沿依赖边传播。
-- bundle 的 `[dep_variants]` 是默认值：`static` 把自然的 shared 请求改成 static，
-  `shared` 只作为默认值、不把 `--static` 意向降级；CLI/state 的显式 `variant:` 优先。
+- bundle 的 `[dep_options.<槽>."<作用域>"] variant` 是默认值：`static` 把自然的 shared
+  请求改成 static，`shared` 只作为默认值、不把 `--static` 意向降级；CLI/state 的显式
+  `variant:` 优先。作用域必须匹配最终 Provider / 包线。
 - 组件可以声明 `constraints`（`conflicts()`），禁止父产品主 unit 以某个链接方式
   构建点名的 dep（例如 nginx 的 dynamic 模块要从主程序解析 pcre2 符号），或禁止
   父产品使用某个线程模型（例如 `parallel` 禁止 NTS PHP）。这是声明，不是默认行为：
@@ -331,12 +341,13 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - 一个槽只有一个来源。所有激活的消费边取交集；没有 `sources` 的边按 managed-only
   参与交集，冲突直接报错，不自动改写。
 - 只有 managed 消费 `LINES` / `PRODUCT_DEP_LINES` 的线约束；非 managed 跳过选线。
-- `[dep_variants]` 解析链：**CLI 显式 `--dep variant:` > state 显式 variant >
-  `--static` / `default_static` 静态意向 > bundle `[dep_variants]` > link unit 自动推导**。
-  bundle 的 `static` 可以把自然 shared 请求改成 static；bundle 的 `shared` 不把 static
-  意向降级。显式 variant 覆盖该 dep 的所有消费者；bundle 默认值不写入 state。
-- `[dep_variants]` 的槽名必须是真实依赖槽；bundle 指定的变体在 dep recipe 里未声明时，
-  在构建前报错并指出 bundle 来源，不静默 fallback。
+- variant 解析链：**CLI 显式 `--dep variant:` > state 显式 variant（作用域匹配）>
+  `--static` / `default_static` 静态意向 > 匹配的 bundle `dep_options.variant` > link unit
+  自动推导**。bundle 的 `static` 可以把自然 shared 请求改成 static；bundle 的 `shared`
+  不把 static 意向降级。显式 variant 覆盖该 dep 的所有消费者；bundle 默认值不写入 state。
+- `[dep_options]` 的槽名必须是真实依赖槽；Provider 块必须对应包线确实声明提供该槽；
+  变体名不在 Recipe 能力里或块引用不存在的 feature 时，在求解 / 离选校验中报错并指出
+  来源，不静默 fallback。
 
 消费边的写法：
 
@@ -358,18 +369,43 @@ needs = [
 `need()` 必须写 `sources`；`configure` 要覆盖每个来源，参数追加到消费方自己的
 configure 之后。非 managed 的参数不能包含 `{dep:名字}`（没有前缀可展开）。
 dep recipe **不声明来源**；能力属于使用它的产品 / 组件。
-- 全局 `dep_features` 的 key 是**具体 dep 包名**；产品 / 系列层的 key 是**依赖槽名**。
-  后者通过 `Bindings.lines[slot].package` 映射到实际包后再应用。
-- 产品 / 系列层的槽名必须是真实依赖槽（`[deps]` 或组件 `dep_configure` 能指向的槽），
-  写错直接报错；全局层的 key 必须是 `dep/*.star` 的包名。
-- 默认值允许 `-名字`：在产品 / 系列层减掉全局默认。同一 feature 以后写的层为准
-  （系列 > 产品 > 全局），同层后写的表 / target 覆盖先写的。
-- 默认值来源会保留：全局不可用的默认 Feature 只 warning 并跳过；产品 / 系列不可用
-  直接报错，并在信息里指出源文件。
-- 默认 Feature 只对进入最终依赖图的包生效，会参与本次构建的 configure；不会写入
-  `state.deps`，删掉 Bundle 默认后下一次求解就不再启用。
-- 用户 `--dep 'x=feature:[...]'` / state 是依赖自己的集合表达式：没有 `...` 时替换
-  默认值，`[]` 是显式空；组件 `dep:NAME[...]` 和产品 recipe 的 `deps` 始终是 delta。
+## 2.1 Options 与特性开关
+
+Bundle 只声明默认值与能力约束，Recipe 只声明能力和 `requires`，Rust Core 负责合并、求解
+与严格校验。三层的 Options 块：
+
+- `[component_options.<组件>."<作用域>"]`：`mode`、`features`、`deps`（`deps = { 槽 = ["feature"] }`
+  按槽覆盖，`[]` 清除）。
+- `[dep_options.<槽>."<包@包线>"]`：`variant`、`features`；同名包可简写 `"<包线>"`。
+- `[default_components]` 只声明默认安装集合（条目 `name = {}`），不承载 Options。
+- 现有 `[dep_features]` / `[dep_variants]` / `[component_presets]` 和
+  `[default_components]` 内联选项已移除，不保留双语义兼容层。
+
+匹配与优先级：
+
+- Options 不能先合并再选线。最终 Selection 固定后，按当前作用域匹配块，按
+  **Platform -> Product -> State 显式 -> CLI 显式** 合并字段；`component_options` /
+  `dep_options` 的 `features` 用集合表达式在低层结果上求值（`...` 扩展、无 `...` 替换、
+  `[]` 显式空、`-name` 关闭）。容器内层之间 Product 覆盖 Platform；同层多个命中
+  `[target...]` 的标量冲突报错，集合叠加。
+- 旧作用域 / 旧 Provider / 非 `managed` 来源的块不生效也不告警；换线、换 Provider 后
+  上层显式 State Options 不继承，成功同步后清理旧块。
+- 未知 feature / mode / variant 名始终报错。名字存在但 `requires` 不满足时：CLI / State
+  显式选择在 Plan 阶段报错并说明条件；Bundle 默认告警并丢弃该 feature，不引入 `needs`。
+- 组件 `deps` 转发按最终依赖槽、Provider 和包线校验；Bundle 默认转发条件不满足告警
+  丢弃，CLI / State 显式转发报错。
+- Options 解析阶段校验全部块的表结构、作用域格式、对象 / 槽 / Provider 包线是否存在，
+  不依赖当前 Plan 闭包；`phprt audit` 对全部 Bundle（含未选中线和未命中 target 块）执行
+  离选校验，检查 Recipe 能力名、变体、转发可达与 `requires` 声明结构。
+
+依赖的默认 Feature：
+
+- 默认值来自匹配作用域的 `[dep_options.<槽>."<包@包线>"] features`；只有依赖进入最终
+  managed 图时生效，不写入 state。同层后写的块 / `[target...]` 按合并顺序覆盖上一层。
+- 默认值允许 `-名字`：在后层减掉低层默认；同名 feature 以后写的层为准。
+- 默认 Feature 的未知名字始终报错；条件不满足时告警并跳过，不拉入它的 `needs`。
+- 用户 `--dep 'x=feature:[...]'` / state 是依赖自己的集合表达式：没有 `...` 时替换默认值，
+  `[]` 是显式空；组件 `dep:NAME[...]` 和产品 recipe 的 `deps` 始终是 delta。
 
 ```toml
 # bundles/platform/fedora43.toml：跨产品共享
@@ -385,50 +421,59 @@ linker_fallback = ["bfd"]
 zlib = "zlib-ng-compat@2.3"
 jpeg = "libjpeg-turbo@3.1"
 
-# 只在 x86_64 开启 SIMD；缺 nasm 时全局默认提示并跳过。
-[target.'cfg(target_arch = "x86_64")'.dep_features]
-libjpeg-turbo = ["simd"]
+[dep_options.libzip."libzip@1.12"]
+features = ["bzip2", "lzma", "zstd"]
+
+# 只在 x86_64 开启 SIMD；缺 nasm 时默认告警并跳过。
+[target.'cfg(target_arch = "x86_64")'.dep_options.jpeg."libjpeg-turbo@3.1"]
+features = ["simd"]
 ```
 
 产品 / 系列层示例：
 
 ```toml
 # bundles/product/php/php@8.5.toml
+[product]
 product = "php"
 series = "8.5"
 package_name = "php-8.5"
 tag = "default"
+features = []
 
+[components]
 swoole = "6.2"
 xdebug = "3.5"
 
 [deps]
 openssl = "3.5"
 
-# 产品 / 系列层按依赖槽索引。
-[dep_features]
-jpeg = ["simd"]
+[component_options.swoole."6.3"]
+features = ["pgsql"]
 
-# 依赖槽 -> 默认变体；只写 shared / static。
-[dep_variants]
-libxcrypt = "static"
+[component_options.openssl."8.5"]
+features = ["argon2"]
 
-# 组件被选中时的默认 feature；不决定是否默认安装
-[component_presets]
-openssl = { features = ["argon2"] }
-gd = { features = ["jpeg", "webp", "freetype"] }
+[component_options.gd."8.5"]
+features = ["jpeg", "webp", "freetype"]
 
-# 默认启用的组件；必须放在文件最后
+[component_options.zip."8.5"]
+deps = { libzip = ["encryption"] }
+
+[dep_options.libxcrypt."4.5"]
+variant = "static"
+
+# 默认启用的组件；必须放在文件最后，只保留安装集合
 [default_components]
-openssl = { ref = "component_presets.openssl" }
+openssl = {}
 curl = {}
 libxml = {}
 ```
 
 `[target."<triple>".<字段>]` / `[target.'cfg(...)'.<字段>]` 在同一层内按平台命中共存：
 
-- 允许覆盖的字段只有 `deps`、`dep_features`、`default_components`，以及产品 domain
-  明确列入白名单的 `sapi.default` / `thread_safety.default` / `modules.default`。
+- 允许覆盖的字段：`deps`、`dep_options`、`component_options`、`default_components`，
+  以及产品 domain 明确列入白名单的 `sapi.default` / `thread_safety.default` /
+  `modules.default`；Platform 层只允许 `deps` / `dep_options`。
 - 条件里允许 Target 键和 `distro` / `distro_version` / `distro_like`；Recipe 的作用域
   不允许发行版键。
 - 同层多个命中的平台表：集合字段取并集，标量不同则报错并列出各自来源；跨层不冲突，
@@ -436,39 +481,14 @@ libxml = {}
 - 非当前平台的表仍然校验语法、字段和引用；只是不参与合并。
 - `target` 是保留字段，不会进入产品 domain。
 
-`bundles/product/<产品>/<产品>@<系列>.toml` 的系列写法：
-
-```toml
-product = "php"
-series = "8.5"
-package_name = "php-8.5"
-tag = "default"
-
-swoole = "6.2"
-xdebug = "3.5"
-
-[deps]
-openssl = "3.5"
-
-# 组件被选中时的默认 feature；不决定是否默认安装
-[component_presets]
-openssl = { features = ["argon2"] }
-gd = { features = ["jpeg", "webp", "freetype"] }
-
-# 默认启用的组件；必须放在文件最后
-[default_components]
-openssl = { ref = "component_presets.openssl" }
-curl = {}
-libxml = {}
-```
-
-- `product` / `series` / `package_name` / `tag` 必须同时存在且符合 Header / 标识符规则；
-  `package_name` 必须在 Package Index 中存在、类型为 product、逻辑产品与 `product` 一致、
-  且支持该 `series`。
-- 顶层键只写**有独立版本线的组件**（如 `swoole`、`xdebug`）；值只能是 catalog 里存在的线。
-  bundled 组件（如 `openssl`、`curl`、`libxml`）没有自己的版本线，不能写在顶层。
-- `features = ["名字", ...]`：默认启用的**产品 feature**；名字必须是当前产品 recipe
-  `features` 的键。不写就是一个都不开，和组件默认集合无关。CLI 的 `--feature`
+- `[product]` 必须同时存在 `product` / `series` / `package_name` / `tag` 且符合 Header /
+  标识符规则；`package_name` 必须在 Package Index 中存在、类型为 product、逻辑产品与
+  `product` 一致、且支持该 `series`。顶层旧裸键一律拒绝。
+- `[components]` 只写**有独立版本线的组件**（如 `swoole`、`xdebug`）；值只能是 catalog
+  里存在的线或 `{ version, pin }`。bundled 组件（如 `openssl`、`curl`、`libxml`）没有
+  自己的版本线，不能写在这里。
+- `[product].features = ["名字", ...]`：默认启用的**产品 feature**；名字必须是当前产品
+  recipe `features` 的键。不写就是一个都不开，和组件默认集合无关。CLI 的 `--feature`
   和 state 是集合表达式：没有 `...` 时替换这里的默认集合，`...` 表示在默认集合上
   加减，`[]` 是显式空；`--feature=-名字` 可以关掉这里的默认项。
 - `[deps]` 只写依赖槽，key 必须是同名 `dep/*.star` 或 provider 声明能填的槽；值是该槽
@@ -493,39 +513,27 @@ libxml = {}
   Bundle `pin` 只在其声明的线与当前绑定线一致时生效。仓库中
   `bundles/product/nginx/nginx@1.30.toml` 留有注释掉的 luajit pin 示例，可供参考。
 - 同一个名字不能同时出现在顶层和 `[deps]`。
-- `[component_presets]` 和 `[default_components]` 都是表，key 是组件名；
-  `[default_components]` 必须放在文件最后。
-- `[component_presets]` 只在组件被 `--component` / `add` 选中时提供默认
-  `mode` / `features` / `deps`，**不会默认安装组件**。
-- `[component_presets]` / `[default_components]` 只为当前方案里的组件构建配置；
-  被 `--disable-default-component` 关闭或未选中的组件，其 `deps` 引用不要求依赖已经
-  绑定。名字本身仍必须是当前产品系列的 component recipe。
-- `[default_components]` 决定默认安装集合。每个组件支持：
-  - `ref = "component_presets.<名字>"`：引用预设；后缀必须和组件名一致。
-  - `mode = "static" | "shared" | ...`：不写时按 source 推导；使用 ref 时仍可写 mode 覆盖 preset。
-  - `features = ["名字", ...]`：组件自己的编译开关。
-  - `deps = { 依赖名 = ["feature", ...] }`：转给依赖的 feature。
-- 使用 `ref` 时不能再写本地 `features` / `deps`；需要不同配置时另建 preset。
-- 不写 `ref` 时只使用本地配置，不会隐式套同名 preset。
-- 不允许写 `version:`；`[default_components]` / `[component_presets]` 里的名字必须是当前
-  产品系列的 component recipe。`[default_components]` 可以写 bundled 组件，也可以写
-  兼容当前系列的外部组件（如 PHP 8.6 的 `ssh2` / `amqp` / `mongodb`）；外部组件按
-  profile 的 source 默认 mode（通常 `shared`）和顶层默认版本线安装。
+- `[component_options]` 和 `[default_components]` 都是表；`[default_components]` 必须是
+  文件最后一个表，且条目只能是 `{}`（Options 移到 `[component_options]`）。
+- `[component_options.<组件>."<作用域>"]` 只在组件被选中时提供默认 `mode` / `features` /
+  `deps`，**不会默认安装组件**；外部组件作用域是版本线，bundled 组件作用域必须等于
+  当前产品系列。
+- 只为当前方案里的组件构建配置；被 `--disable-default-component` 关闭或未选中的组件，
+  其 `deps` 引用不要求依赖已经绑定。名字本身仍必须是当前产品系列的 component recipe。
+- `[default_components]` 决定默认安装集合，可以写 bundled 组件，也可以写兼容当前系列的
+  外部组件（如 PHP 8.6 的 `ssh2` / `amqp` / `mongodb`）；外部组件按 profile 的 source
+  默认 mode 和 `[components]` 默认版本线安装。
 - 激活组件的 `needs` / `feature.needs` / `dep_configure` 必须指向已加载、已绑定的依赖；
   缺线时报 `--dep <依赖>=<线>`。未选中组件的同类声明不做运行时检查。
-- 有依赖的 bundled 组件必须在 preset 或 `default_components` 里和依赖一起写，要转给依赖的
-  feature 显式列在 `deps` 里（如 `[component_presets] curl = { deps = { libcurl = ["ssl"] } }`）；
-  不做依赖展开或校验，漏写时产品 configure 会报错。
-- 默认 feature 在当前产品 / 依赖线下不可用时：全局默认提示并丢弃；产品 / 系列默认
-  直接报错。CLI / State 显式选择不可用时也报错。
-- `[default_components]` 只在首次初始化方案（`active=false`）时 seed。已有方案的项目
+- 组件 `deps` 转发在最终依赖槽、Provider 和包线确定后校验；漏写目标槽 / feature 报错。
+- 选中组件时的 feature 优先级：CLI 显式 `feature:[...]` > State 显式（作用域匹配）>
+  `[component_options]` > 空。State 保存的是带作用域的显式 Options，Bundle 默认值不写入
+  State；旧 State 迁移为 `migrated` 快照，只在原作用域生效，`show` 会标明来源。
+- `[default_components]` 只在首次初始化方案（`active=false`）时 seed。已有方案的项
   不会因为 bundle 新增默认项而自动安装，需要用 `add <安装目标>@<系列> <组件>` 显式加入；
   bundled 组件还要带 `=mode:shared` / `=mode:static`，和普通 `add` 规则一致。
 - seed 只发生在最终执行环境的 `run_body`：OCI 的 `buildimages use` / 转发准备只写构建
   环境和 rootfs 家族配置，不提前写入默认组件，也不把 State 标记为 active。
-- 选中组件时的 feature 优先级：CLI 显式 `feature:[...]` > state > `[component_presets]`
-  > 空。三层都写集合表达式：`...` 表示在下一层上加减，没有 `...` 是替换，`[]` 是
-  显式空。preset 只在组件还没有 state 时生效；已有 state 的空列表表示显式空。
 
 ## 3.5 Build Flow
 
@@ -566,8 +574,8 @@ build = autoconf(
   每个变体用自己的构建子目录。
 - 上游能区分 `.so` / `.a` 的 dep 都应声明 shared / static；只声明一种表示该 dep
   永远按那种形态使用（如 `jbigkit` 只声明 static）。两种都没声明才报错。libxcrypt
-  同时声明 shared / static，nginx 与 PHP 7.4～8.1 的 bundle 用 `[dep_variants]`
-  选择 static。
+  同时声明 shared / static，nginx 与 PHP 7.4～8.1 的 bundle 用
+  `[dep_options.<槽>."<作用域>"] variant` 选择 static。
 - `Target.artifacts` 只放不随变体变化的产物（头文件、pkg-config、bin）；`.so` / `.a`
   写进对应变体的 `artifacts`，最终产物 = 基础 artifacts ∪ 本变体的 artifacts。
 - 只有 dep 能声明 shared / static；`on` / `off` 不能有空参数，`artifacts` 不能为空。
@@ -1268,9 +1276,9 @@ TARGETS = {
     `PRODUCT_DEP_LINES` 的 key 必须是依赖槽，允许的线必须在该槽的可用线里
     （同名包 catalog 线 ∪ provider 的 `PROVIDES`）。
 17. 既不是当前产品 bundled、也没有 catalog 记录的 component recipe 不加载。
-18. `[component_presets]` 自己不能写 `ref`；`[default_components]` 的 `ref` 必须是
-    `"component_presets.<同名组件>"`，指向存在的 preset，且不能和本地 `features`/`deps`
-    同时写。
+18. `[default_components]` 只能是默认安装集合、条目写成 `{}` 且位于文件最后；
+    旧 `[dep_features]` / `[dep_variants]` / `[component_presets]`、顶层裸 Header /
+    组件线 / `features`、内联默认组件 Options 必须被拒绝并给出迁移提示。
 19. `catalog` / `[provides]` 只用于 dep；`catalog` 指向的段必须存在且不是产品段，默认
     等于包名；每条包线必须在自己的源码段（`catalog`）里，每行只能声明一个依赖槽，
     内层是能填的逻辑线。

@@ -2598,6 +2598,15 @@ pub struct ComponentSpec {
     pub feature_expr: Option<crate::spec::FeatureExpr>,
     /// `version:6.2` 指定的版本线；只在这里记录，绑定在加载 recipe 前完成。
     pub version: Option<String>,
+    /// 用户显式（State / CLI）的 mode，不含 Bundle 默认值；同步 State 用。
+    #[serde(skip)]
+    pub explicit_mode: Option<String>,
+    /// 用户显式（State / CLI）的依赖转发，不含 Bundle 默认值；同步 State 用。
+    #[serde(skip)]
+    pub explicit_deps: BTreeMap<String, Vec<String>>,
+    /// CLI 本次是否显式写了该组件的 Options。
+    #[serde(skip)]
+    pub explicit_dirty: bool,
 }
 
 /// 命令行 `--component` 里与版本线有关的最小信息，用于加载 recipe 之前解析绑定。
@@ -2706,6 +2715,15 @@ pub struct DepIntent {
     /// `[f1,-f2]`：依赖自己的开关。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// CLI 本次是否显式写了该依赖的 Options（用于清除 migrated 快照来源）。
+    #[serde(skip)]
+    pub explicit_dirty: bool,
+}
+
+impl DepIntent {
+    pub fn is_empty(&self) -> bool {
+        self.source.is_none() && self.variant.is_none() && self.features.is_empty()
+    }
 }
 
 /// 命令行 `--component` 的选择结果。
@@ -2906,6 +2924,8 @@ impl Selection {
                 }
             }
             let intent = self.dep_intents.entry(spec.name.clone()).or_default();
+            let dirty =
+                spec.source.is_some() || !spec.features.is_empty() || spec.variant.is_some();
             if spec.source.is_some() {
                 intent.source = spec.source.clone();
             }
@@ -2914,6 +2934,9 @@ impl Selection {
             }
             if spec.variant.is_some() {
                 intent.variant = spec.variant.clone();
+            }
+            if dirty {
+                intent.explicit_dirty = true;
             }
         }
         Ok(())
@@ -3064,6 +3087,38 @@ pub enum FeatureAvailability {
     Unavailable { reason: String },
 }
 
+/// `feature_available` 需要读取的求解环境；正常路径由 `Registry` 提供，
+/// 多阶段求解在尚未组装完整 Registry 时用当前已知目标提供同一视图。
+pub(crate) trait FeatureLookup {
+    fn lookup_product(&self) -> Result<&Target>;
+    fn lookup_platform(&self) -> &PlatformContext;
+    fn lookup_host(&self) -> &crate::host_commands::Env;
+    fn lookup_dep_source(&self, slot: &str) -> DepSource;
+    fn lookup_dep(&self, slot: &str) -> Option<&Target>;
+}
+
+impl FeatureLookup for Registry {
+    fn lookup_product(&self) -> Result<&Target> {
+        self.product_any()
+    }
+
+    fn lookup_platform(&self) -> &PlatformContext {
+        &self.platform
+    }
+
+    fn lookup_host(&self) -> &crate::host_commands::Env {
+        &self.host
+    }
+
+    fn lookup_dep_source(&self, slot: &str) -> DepSource {
+        self.dep_source(slot)
+    }
+
+    fn lookup_dep(&self, slot: &str) -> Option<&Target> {
+        self.get(&format!("dep:{slot}"))
+    }
+}
+
 /// 用户显式选择（CLI / state）时的可用性检查：不可用直接报错。
 pub(crate) fn require_feature_available(reg: &Registry, target: &Target, name: &str) -> Result<()> {
     match feature_available(reg, target, name)? {
@@ -3074,7 +3129,7 @@ pub(crate) fn require_feature_available(reg: &Registry, target: &Target, name: &
 
 /// 检查一个 feature 在当前产品系列和依赖线下是否可用。
 pub(crate) fn feature_available(
-    reg: &Registry,
+    reg: &impl FeatureLookup,
     target: &Target,
     name: &str,
 ) -> Result<FeatureAvailability> {
@@ -3092,7 +3147,7 @@ pub(crate) fn feature_available(
     }
 
     if let Some(required) = req.thread_safety.as_deref() {
-        let product = reg.product_any()?;
+        let product = reg.lookup_product()?;
         let current = product.selected_thread_safety.as_str();
         if current != required {
             let current = if current.is_empty() {
@@ -3112,15 +3167,16 @@ pub(crate) fn feature_available(
 
     if let Some(expr) = req.platform.as_deref() {
         let decl = feature_platform_decl(target, name, expr);
-        if !reg.platform.eval(&decl, Scope::Recipe)? {
+        let platform = reg.lookup_platform();
+        if !platform.eval(&decl, Scope::Recipe)? {
             return Ok(FeatureAvailability::Unavailable {
-                reason: platform_false(&target.id(), &decl, &reg.platform),
+                reason: platform_false(&target.id(), &decl, platform),
             });
         }
     }
 
     if !req.product.is_empty() {
-        let product = reg.product_any()?;
+        let product = reg.lookup_product()?;
         if !req.product.iter().any(|s| s == &product.series) {
             return Ok(FeatureAvailability::Unavailable {
                 reason: format!(
@@ -3133,7 +3189,7 @@ pub(crate) fn feature_available(
         }
     }
     for (dep_name, lines) in &req.dep {
-        let source = reg.dep_source(dep_name);
+        let source = reg.lookup_dep_source(dep_name);
         if source != crate::recipe::DepSource::Managed {
             return Ok(FeatureAvailability::Unavailable {
                 reason: format!(
@@ -3143,7 +3199,7 @@ pub(crate) fn feature_available(
                 ),
             });
         }
-        let dep = reg.get(&format!("dep:{dep_name}")).ok_or_else(|| {
+        let dep = reg.lookup_dep(dep_name).ok_or_else(|| {
             anyhow!(
                 "{} 的 feature {name} 需要不存在的 dep:{dep_name}",
                 target.id()
@@ -3172,7 +3228,12 @@ pub(crate) fn feature_available(
     for command in &req.commands {
         if !crate::tools::on_path(command) {
             return Ok(FeatureAvailability::Unavailable {
-                reason: crate::host_commands::feature_hint(&reg.host, &target.id(), name, command),
+                reason: crate::host_commands::feature_hint(
+                    reg.lookup_host(),
+                    &target.id(),
+                    name,
+                    command,
+                ),
             });
         }
     }
@@ -6026,27 +6087,41 @@ mod build_type_tests {
         assert_eq!(bundle.dep_lines["krb5"], "1.22");
         assert_eq!(bundle.dep_lines["openldap"], "2.6");
         assert!(bundle.dep_lines.contains_key("zlib"));
-        for (package, feature) in [
-            ("libcurl", "ssl"),
-            ("libcurl", "nghttp2"),
-            ("libcurl", "zlib"),
-            ("libcurl", "libidn2"),
-            ("libzip", "bzip2"),
-            ("libzip", "lzma"),
-            ("libzip", "zstd"),
-            ("libtiff", "webp"),
-            ("libtiff", "zstd"),
-            ("libtiff", "lzma"),
-            ("libtiff", "jbig"),
-            ("libtiff", "lerc"),
+        let dep_features = |slot: &str, package: &str, line: &str| -> Vec<String> {
+            bundle
+                .dep_options
+                .get(&crate::options::DepOptionKey {
+                    slot: slot.to_owned(),
+                    package: package.to_owned(),
+                    line: line.to_owned(),
+                })
+                .map(|options| options.features.keys().cloned().collect())
+                .unwrap_or_default()
+        };
+        for (slot, package, line, feature) in [
+            ("libcurl", "libcurl", "8.23", "ssl"),
+            ("libcurl", "libcurl", "8.23", "nghttp2"),
+            ("libcurl", "libcurl", "8.23", "zlib"),
+            ("libcurl", "libcurl", "8.23", "libidn2"),
+            ("libzip", "libzip", "1.12", "bzip2"),
+            ("libzip", "libzip", "1.12", "lzma"),
+            ("libzip", "libzip", "1.12", "zstd"),
+            ("libtiff", "libtiff", "4.7", "webp"),
+            ("libtiff", "libtiff", "4.7", "zstd"),
+            ("libtiff", "libtiff", "4.7", "lzma"),
+            ("libtiff", "libtiff", "4.7", "jbig"),
+            ("libtiff", "libtiff", "4.7", "lerc"),
         ] {
             assert!(
-                bundle.global_dep_features[package].contains_key(feature),
-                "缺少 {package} 的默认 feature {feature}"
+                dep_features(slot, package, line).contains(&feature.to_owned()),
+                "缺少 {slot} {package}@{line} 的默认 feature {feature}"
             );
         }
         #[cfg(target_arch = "x86_64")]
-        assert!(bundle.global_dep_features["libjpeg-turbo"].contains_key("simd"));
+        assert!(
+            dep_features("jpeg", "libjpeg-turbo", "3.1").contains(&"simd".to_owned()),
+            "x86_64 应匹配 jpeg 的 simd 覆盖"
+        );
     }
 
     #[test]

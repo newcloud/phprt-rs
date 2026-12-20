@@ -505,14 +505,14 @@ libcrypt。所以**产物能直接在哪个发行版上跑，取决于构建镜�
 
 nginx 1.29 的默认做法是开 `xcrypt` feature：phprt 自己编译 libxcrypt 4.5.2
 （`packages/dep/libxcrypt/libxcrypt.star` 同时声明 shared / static），bundle 的
-`[dep_variants] libxcrypt = "static"` 选择 static 变体，nginx 的 `-lcrypt` 命中
+`[dep_options.libxcrypt."4.5"] variant = "static"` 选择 static 变体，nginx 的 `-lcrypt` 命中
 `libcrypt.a`，产物里没有 `DT_NEEDED libcrypt.so.1`。默认开启的 feature 写在
 `bundles/product/nginx/nginx@1.29.toml` 的 `features = ["xcrypt"]`，static 默认值写在
-同文件的 `[dep_variants]`（1.30 / 1.31 同名文件各自声明）；删掉 feature 就回到上面的系统 libcrypt 行为，也可以用
+同文件的 `[dep_options.libxcrypt."4.5"]`（1.30 / 1.31 同名文件各自声明）；删掉 feature 就回到上面的系统 libcrypt 行为，也可以用
 `--dep 'libxcrypt=variant:shared'` 测试 shared 变体。
 
 PHP 7.4 / 8.0 / 8.1 也默认打开同名 `xcrypt` feature，并在
-`bundles/product/php/php@<系列>.toml` 的 `[dep_variants]` 里指定 libxcrypt 为 static。PHP 的 configure 和 Makefile 使用 `LDFLAGS`，
+`bundles/product/php/php@<系列>.toml` 的 `[dep_options.libxcrypt."4.5"]` 里指定 libxcrypt 为 static。PHP 的 configure 和 Makefile 使用 `LDFLAGS`，
 依赖的 `-L` 由构建环境自动注入，不需要 nginx 那种单值 `--with-ld-opt`。PHP 8.2
 起默认使用自带的 crypt 实现，不链接系统 libcrypt，因此不启用这个 feature。
 

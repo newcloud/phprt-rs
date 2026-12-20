@@ -98,8 +98,9 @@ configure 参数变了 → PHP 整个重编。`shared` → standalone → 只多
 | --- | --- |
 | Product Bundle Tag | Bundle 的 `tag` 字段，`default` 是保留 Tag；同一逻辑 Product / Series 可用多个 Tag 表示不同产品形态 | `default`、`zts-embed` |
 | 方案（scheme） | 当前要构建的组件集合 + 每个组件的 mode / feature / dep 转授；存在 `state.components`，是权威来源 |
-| 选择（Selection） | 一次解析用的方案视图：CLI 方案列表 / `--component` 与 state、preset 合并后的结果 |
-| preset | bundle 里 `[component_presets]` 的默认 mode / feature / dep 转授 |
+| 选择（Selection） | 一次解析用的方案视图：CLI 方案列表 / `--component` 与 State 显式 Options、Bundle 默认合并后的结果 |
+| Options | bundle 里按作用域声明的默认 mode / feature / dep 转授 / variant：`[component_options]`、`[dep_options]` |
+| migrated 快照 | 旧 State 升级时按原作用域保存的兼容 Options；同作用域生效、换线不继承，`show` 标明来源 |
 | 默认组件 | bundle 里 `[default_components]` 的集合；首次安装时铺进方案 |
 | feature | 组件自己的编译开关（如 openssl 的 `argon2`）；dep 的 feature 通过 `dep:NAME[feature]` 转授，`dep:NAME[-feature]` 显式关闭 |
 | 完整方案列表 | `install` 的第二个位置参数，**替换**整个方案，不与默认集合并 |

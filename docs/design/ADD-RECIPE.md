@@ -587,172 +587,136 @@ PHP 升级时会把扩展移出核心或并入核心。7.4 ~ 8.6 范围内的例
 
 默认集合写在 Bundle：
 
-- `bundles/platform/fedora43.toml`（默认）与 `debian13.toml`（非默认）：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]`；
+- `bundles/platform/fedora43.toml`（默认）与 `debian13.toml`（非默认）：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_options]`；
 - `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag）与 `<产品>-<tag>@<系列>.toml`（非默认 Tag）：产品形态默认和覆盖。
 
-`[default_components]` 只出现在 Product Bundle：
+Product Bundle 使用固定布局：`[product]`（Header + 产品 `features`）、`[components]`
+（外部组件默认线）、`[deps]`、`[dep_sources]`、`[dep_options]`、`[component_options]`、
+domain 段、`[target...]` 和文件最后的 `[default_components]`，例如：
 
 ```toml
-[component_presets]
-openssl = { features = ["argon2"] }
-gd = { features = ["jpeg", "webp", "freetype"] }
+[product]
+product = "php"
+series = "8.5"
+package_name = "php-8.5"
+tag = "default"
+
+[components]
+swoole = "6.2"
+
+[component_options.openssl."8.5"]
+features = ["argon2"]
+
+[component_options.gd."8.5"]
+features = ["jpeg", "webp", "freetype"]
+
+[dep_options.libxcrypt."4.5"]
+variant = "static"
 
 [default_components]
-openssl = { ref = "component_presets.openssl" }
+openssl = {}
 curl = {}
 libxml = {}
 ```
 
 规则：
 
-- `[component_presets]` 提供“组件被选中时”的默认配置，不决定是否默认安装。
-- `[default_components]` 决定默认安装集合，必须放在文件最后。
-- `[default_components]` 可以用 `ref = "component_presets.<同名组件>"` 引用预设；
-  使用 `ref` 时不能再写本地 `features`/`deps`；`mode` 可以本地覆盖。
-- 不写 `ref` 时只使用本地配置，不会隐式套同名 preset。
-- key 是组件名；每个组件可写 `mode` / `features` / `deps`，都不允许 `version:`。
-- `default_components` 可以写产品包 `[components]` 登记且有 component recipe 的 bundled
-  组件，也可以写兼容当前系列的外部组件；外部组件按 profile 的 source 默认 mode 安装。
-- 有依赖的 bundled 组件必须和依赖一起写，要转给依赖的 feature 显式列在 `deps` 里。
-- 不做依赖展开、不做依赖校验；漏写时产品 configure 会报错。
+- `[component_options.<组件>."<作用域>"]` 提供“组件被选中时”的默认 `mode` / `features` /
+  `deps`，不决定是否默认安装；外部组件作用域是版本线，bundled 组件作用域必须是当前
+  产品系列。
+- `[dep_options.<槽>."<包@包线>"]` 提供依赖 / Provider 默认 `features` / `variant`；
+  同名包可写 `"<包线>"`，按最终 `(slot, package, package_line)` 匹配，逻辑线只参与约束。
+- `[default_components]` 决定默认安装集合，条目只能是 `{}`，必须放在文件最后。
+  旧 `[component_presets]` / `[dep_features]` / `[dep_variants]`、顶层裸 Header /
+  组件线 / `features`、内联默认组件 Options 都会被拒绝并给出迁移提示。
+- 默认组件可以写产品包 `[components]` 登记且有 component recipe 的 bundled 组件，也可以
+  写兼容当前系列的外部组件；外部组件按 profile 的 source 默认 mode 安装。
+- 有依赖的 bundled 组件必须和依赖一起进入方案；`component_options.deps` 转发按最终
+  依赖槽 / Provider / 包线校验，漏写或不可达报错。
 - 未适配的产品系列不写 `[default_components]`，等价于空表。
-- 条件 feature 不可用时，全局默认提示并丢弃，产品 / 系列默认直接报错。
-- 全局 `[dep_features]` 用具体包名；产品 / 系列 `[dep_features]` 用依赖槽名。
-- 平台条件表写 `[target."<triple>"...]` 或 `[target.'cfg(...)'...]`；`target` 是保留字段。
+- 未知 feature / mode / variant 名始终报错；已声明但当前条件不满足时，Bundle 默认告警
+  并丢弃该 feature，CLI / State 显式选择报错。
+- State 只保存带作用域的显式 Options，Bundle 默认不写入 State；旧 State 迁移为
+  `migrated` 快照（同作用域生效、换线 / 换 Provider 不继承，`show` 标明来源）。
+- 平台条件表写 `[target."<triple>"...]` 或 `[target.'cfg(...)'...]`，可覆盖 `deps` /
+  `dep_options` / `component_options` / `default_components` 和白名单 domain 默认；
+  `target` 是保留字段。
 
 ### 7.5 PHP 8.5 当前默认
 
 PHP 7.4–8.6 的 zlib / jpeg 依赖线在 `bundles/platform/fedora43.toml`：
-`zlib = "zlib-ng-compat@2.3"`、`jpeg = "libjpeg-turbo@3.1"`。各系列 `[deps]` 不再重复；
+`zlib = "zlib-ng-compat@2.3"`、`jpeg = "libjpeg-turbo@3.1"`。各系列 `[deps]` 不重复；
 消费者 recipe 的 zlib 允许线仍是逻辑线 `1.3`，jpeg 槽同样只写逻辑线 `3.1`。
+`bundles/product/php/php@8.5.toml` 当前形态（节选）：
 
 ```toml
+[product]
 product = "php"
+series = "8.5"
+package_name = "php-8.5"
+tag = "default"
+
+[components]
 swoole = "6.2"
 xdebug = "3.5"
-redis = "6.3"
-apcu = "5.1"
-igbinary = "3.2"
-msgpack = "3.0"
-protobuf = "5.36"
-yaml = "2.3"
-memcached = "3.4"
-imagick = "3.8"
 ssh2 = "1.5"
-amqp = "2.2"
-rdkafka = "6.0"
-
-[deps]
-openssl = "3.5"
-libpng = "1.6"
-webp = "1.6"
-aom = "3.12"
-avif = "1.3"
-freetype = "2.13"
-libyaml = "0.2"
-libmemcached = "1.1"
-imagemagick = "7.1"
-libssh2 = "1.11"
-rabbitmq-c = "0.18"
-librdkafka = "2.16"
-sqlite = "3.54"
-libzip = "1.12"
-libsodium = "1.0"
-oniguruma = "6.9"
-
-[component_presets]
-openssl = { features = ["argon2"] }
-gd = { features = ["jpeg", "webp", "freetype"] }
-zip = { deps = { libzip = ["encryption"] } }
-sqlite3 = { deps = { sqlite = ["column_metadata"] } }
-pdo_sqlite = { deps = { sqlite = ["column_metadata"] } }
-
-[default_components]
-openssl = { ref = "component_presets.openssl" }
-curl = {}
-libxml = {}
-zlib = {}
-sqlite3 = { ref = "component_presets.sqlite3" }
-pdo_sqlite = { ref = "component_presets.pdo_sqlite" }
-mysqli = {}
-pdo_mysql = {}
-mbstring = {}
-zip = { ref = "component_presets.zip" }
-sodium = {}
-gettext = {}
-pcntl = {}
-sockets = {}
-shmop = {}
-sysvmsg = {}
-sysvsem = {}
-sysvshm = {}
-```
-
-顶层是组件默认线，`[deps]` 是依赖库默认线；bundled 组件没有版本线，不能写顶层。
-`swoole` / `xdebug` / `gd` / 11 个 PECL 扩展不在默认集里，需要 `add` 或 `--component`
-显式选择；openssl、curl、gd 选中时自动使用各自的 `[component_presets]`。
-默认集和 preset 都只在第一次写 state 时落盘。
-
-### 7.6 PHP 8.6 当前默认
-
-PHP 8.6.0 已于 2026-11-19 正式发布；catalog 的 8.6 线只有 `8.6.0`。
-
-```toml
-product = "php"
-ssh2 = "1.6"
+# ...其余外部扩展
 
 [deps]
 openssl = "3.5"
 libcurl = "8.23"
-libxml2 = "2.15"
-libpng = "1.6"
-webp = "1.6"
-aom = "3.12"
-avif = "1.3"
-freetype = "2.13"
-sqlite = "3.54"
-libzip = "1.12"
-libsodium = "1.0"
-oniguruma = "6.9"
+# ...其余依赖默认线
 
-[component_presets]
-openssl = { features = ["argon2"] }
-gd = { features = ["jpeg", "webp", "freetype"] }
-zip = { deps = { libzip = ["encryption"] } }
-sqlite3 = { deps = { sqlite = ["column_metadata"] } }
-pdo_sqlite = { deps = { sqlite = ["column_metadata"] } }
+[sapi]
+default = ["cli"]
+
+[thread_safety]
+default = "nts"
+
+[component_options.ffi."8.5"]
+mode = "shared"
+
+[component_options.openssl."8.5"]
+features = ["argon2"]
+
+[component_options.gd."8.5"]
+features = ["jpeg", "webp", "freetype"]
+
+[component_options.zip."8.5"]
+deps = { libzip = ["encryption"] }
+
+[component_options.sqlite3."8.5"]
+deps = { sqlite = ["column_metadata"] }
+
+[component_options.pdo_sqlite."8.5"]
+deps = { sqlite = ["column_metadata"] }
 
 [default_components]
-openssl = { ref = "component_presets.openssl" }
+openssl = {}
 curl = {}
 libxml = {}
 zlib = {}
-sqlite3 = { ref = "component_presets.sqlite3" }
-pdo_sqlite = { ref = "component_presets.pdo_sqlite" }
-mysqli = {}
-pdo_mysql = {}
-mbstring = {}
-zip = { ref = "component_presets.zip" }
-sodium = {}
-gettext = {}
-pcntl = {}
-sockets = {}
-shmop = {}
-sysvmsg = {}
-sysvsem = {}
-sysvshm = {}
+sqlite3 = {}
+pdo_sqlite = {}
+zip = {}
+# ...其余默认扩展
 ```
 
-和 8.5 的差别：
+`[components]` 是外部组件默认线，`[deps]` 是依赖库默认线；bundled 组件没有版本线，
+不能写 `[components]`。`swoole` / `xdebug` / `gd` 等不在默认集里，需要 `add` 或
+`--component` 显式选择；选中时使用匹配作用域的 `[component_options]`。默认集只在
+首次写 State 时 seed，Bundle 默认 Options 不落盘。
 
-- PECL 扩展默认线目前只有 `ssh2 = "1.6"`，1.6.1 在 PHP 8.6.0 上实测可编。redis
-  6.4.0RC1 也能编译，但仍是 beta；xdebug 3.6.0alpha1 仍只是预发布；swoole 6.3.0
-  仍不支持 8.6。其余扩展的现有版本线都编不过，`LINES` 里也不写 `8.6`；等上游发支持
-  8.6 的稳定版再加回。
-- PHP 8.6 删除了 `XtOffsetOf`、`INI_INT`、`zval_dtor` 等 Zend API，旧版本线报错的
-  主要原因仍是这些符号或相关签名。
-- gd 在 8.6 多了 `tiff` / `heif` / `imagequant` / `uhdr` 四个 feature，都不在预设里，
-  需要显式打开。
+### 7.6 PHP 8.6 当前默认
+
+PHP 8.6.0 已正式发布；`bundles/product/php/php@8.6.toml` 与 PHP 8.5 一样使用
+`[product]` / `[components]` / `[component_options]` / `[default_components]` 布局。
+外部组件默认线只有当时支持 8.6 的版本（`ssh2 = "1.6"`、`amqp`、`ast`、`mailparse`、
+`parallel`、`opentelemetry`、`mongodb`、`inotify`、`dio`、`ev`、`excimer`、`deepclone`、
+`xhprof`、`brotli`、`zstd`）；`gd` 在 8.6 新支持 `tiff` / `heif` / `imagequant` /
+`uhdr`，均可通过 `--component gd=feature:[...]` 或 `[component_options.gd."8.6"]`
+显式启用。`php-full-ext@8.6` / `php-zts-embed@8.6` 通过各自 `[product].tag` 与
+`[components]` 隔离，不跨文件混用产品 Options。
 
 ## 8. 新增 recipe 的防错清单
 
@@ -766,7 +730,7 @@ loading 时会直接拒绝下列写法，不会静默忽略：
 | toolchain | 至少声明 `gcc` / `gxx` 之一；档位不能重叠；`gcc` 只写 `cflags`、`gxx` 只写 `cxxflags` |
 | component | `product` / `modes` 必须和产品 profile 对得上；默认 mode 必须在 `modes` 里，不写才按 profile 推导；bundled 必须出现在产品 `bundled` 里 |
 | bundle | 组件默认线必须在 `LINES[线].product` 里包含该系列，且线在 catalog 里；写错直接报错，不会自动改用唯一可用线 |
-| bundle 平台表 | 只允许 `[target...]` 覆盖 `deps` / `dep_features` / `default_components` 和白名单 domain 默认；未知键、越界 cfg key、同层标量冲突都直接报错；`target` 不进入 domain |
+| bundle 平台表 | 只允许 `[target...]` 覆盖 `deps` / `dep_options` / `component_options` / `default_components` 和白名单 domain 默认；未知键、越界 cfg key、同层标量冲突都直接报错；`target` 不进入 domain |
 | recipe 平台声明 | `PLATFORM` / `LINES.<线>.platform` / `requires.platform` 只允许 Target 键；产品平台不满足立即报错，组件 / 依赖只在进入最终依赖图后检查 |
 | dep | 必须有 version / url；不能写产品 / 组件字段、`prepare`、`dep_configure`、`dependency_sources` |
 | 依赖来源 | 能力写在消费边的 `need(name, sources=[...], configure={来源: [...]})`；`sources` 非空、每个来源都要有参数；dep recipe 不声明来源 |

@@ -505,6 +505,7 @@ brotli 复用 nginx 的 `libbrotli` 依赖；Caddy 的 `caddy-cbrotli` 通过 pk
 
 ```toml
 # bundles/product/frankenphp/frankenphp@1.14.toml
+[product]
 product = "frankenphp"
 series = "1.14"
 package_name = "frankenphp"

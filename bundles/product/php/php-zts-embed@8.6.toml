@@ -1,8 +1,12 @@
 # php 8.6 ZTS embed 产品形态 Bundle。
+
+[product]
 product = "php"
 series = "8.6"
 package_name = "php-8.6"
 tag = "zts-embed"
+
+[components]
 
 # 只写默认版本线，不写补丁号；顶层是扩展，[deps] 是依赖库。
 # PHP 8.6 删除了 XtOffsetOf / zval_dtor 等 Zend API。swoole 6.3.0、xdebug 3.5.3
@@ -26,6 +30,9 @@ xhprof = "2.3"
 brotli = "0.21"
 zstd = "0.19"
 
+[component_options.ffi."8.6"]
+mode = "shared"
+
 [deps]
 libzstd = "1.6"
 libbrotli = "1.2"
@@ -48,46 +55,47 @@ libffi = "3.8"
 icu = "79.1"
 
 # 该产品形态默认 SAPI：CLI + Embed；由 --sapi 覆盖。
+
 [sapi]
 default = ["cli", "embed"]
 # 该产品形态独立入口，避免与 php@8.6 的 myphp-8.6 互相覆盖。
 entry = "myphp-zts-{series}"
 
 # 该产品形态默认线程模型：ZTS；由 --thread-safety 覆盖。
+
 [thread_safety]
 default = "zts"
 
 # 扩展被选中时的默认 feature / 依赖功能；不决定是否默认安装。
 # --ext 名字 或 ext add 名字 时使用这里的配置。
-[component_presets]
-openssl = { features = ["argon2"] }
-gd = { features = ["jpeg", "webp", "freetype"] }
-zip = { deps = { libzip = ["encryption"] } }
-sqlite3 = { deps = { sqlite = ["column_metadata"] } }
-pdo_sqlite = { deps = { sqlite = ["column_metadata"] } }
 
-# 默认启用的扩展。
-#
-# features 是扩展自己的编译开关；deps 按依赖名列出要转给它的 feature。
-# 需要某个依赖的功能时，deps 必须和扩展一起写；示例见上方 [component_presets].zip。
-# 不写代码做依赖推导，漏写时 PHP configure 会报错。
-#
-# 默认项用 ref 引用 [component_presets]；ref 只接受
-# "component_presets.<同名扩展>"，不能和 features/deps 同时写。
-#
-# 这张表必须放在文件最后：TOML 里表头之后的裸键都属于这个表。
+[component_options.openssl."8.6"]
+features = ["argon2"]
+
+[component_options.gd."8.6"]
+features = ["jpeg", "webp", "freetype"]
+
+[component_options.zip."8.6"]
+deps = { libzip = ["encryption"] }
+
+[component_options.sqlite3."8.6"]
+deps = { sqlite = ["column_metadata"] }
+
+[component_options.pdo_sqlite."8.6"]
+deps = { sqlite = ["column_metadata"] }
+
 [default_components]
-openssl = { ref = "component_presets.openssl" }
+openssl = {}
 curl = {}
 libxml = {}
 opcache = {}
 zlib = {}
-sqlite3 = { ref = "component_presets.sqlite3" }
-pdo_sqlite = { ref = "component_presets.pdo_sqlite" }
+sqlite3 = {}
+pdo_sqlite = {}
 mysqli = {}
 pdo_mysql = {}
 mbstring = {}
-zip = { ref = "component_presets.zip" }
+zip = {}
 sodium = {}
 gettext = {}
 pcntl = {}
@@ -98,4 +106,4 @@ sysvsem = {}
 sysvshm = {}
 
 # FFI 默认 shared：独立 ffi.so + 20-ffi.ini，不静态编进 bin/php；--static 意图会改成 static。
-ffi = { mode = "shared" }
+ffi = {}

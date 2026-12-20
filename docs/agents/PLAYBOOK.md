@@ -29,7 +29,7 @@ phprt plan <安装目标>@<系列>
 | 要新增可选版本 | 加线 | 包的 `source.toml` + 消费方 `package.toml` |
 | 只是上游出了新补丁 | 升补丁 | `source.toml` |
 | 下载地址变了 | 换源码 | `source.toml` |
-| 首次安装就要带上某组件 | 改默认集 | `[component_presets]` + `[default_components]` |
+| 首次安装就要带上某组件 | 改默认集 | `[component_options]` + `[default_components]` |
 | 构建后要写文件、建目录 | 安装后动作 | 产品 `_profile.star` 的 `post_install` |
 
 一次只做一类改动。混着改会让失败时无法判断是哪一层的问题。
@@ -91,7 +91,7 @@ NGINX=$(ls -d .phprt/nginx-1.29.* | head -1)
 
 1. `phprt plan php@8.5`，确认组件当前的 mode。
 2. 当前项目改：`phprt add php@8.5 '<组件>=mode:shared'`；要改默认集：在 bundle 的
-   `[default_components]` 写 `mode = "shared"`。
+   `[component_options.<组件>."<作用域>"]` 写 `mode = "shared"`。
 3. `phprt install php@8.5`（如果只改了 bundle，且项目已有 state，需要 `add` 或重新建项目）。
 4. `phprt show php@8.5`，确认 mode。
 5. `./myphp-8.5 -m` 和安装树里的 `.so` 都要检查。
@@ -148,15 +148,15 @@ bundled 组件没有独立版本线；不要在 bundle 顶层写它的版本。
 
 代理配置不改变版本和构建签名；不要为了换下载源去改 recipe 的构建参数。
 
-### 2.7 加默认组件并引用 preset
+### 2.7 加默认组件并配置默认 Options
 
 对应 [EXAMPLES.md](EXAMPLES.md) 例 7。
 
-1. 在 `[component_presets]` 写组件被选中时的默认 feature / deps。
-2. 在 `[default_components]` 用 `ref = "component_presets.<同名组件>"` 引用，不要重复写。
+1. 在 `[component_options.<组件>."<作用域>"]` 写组件被选中时的默认 `mode` / `features` / `deps`。
+2. 在 `[default_components]` 写 `组件 = {}`，不要写内联 Options 或旧 `ref`。
 3. 确认 `[default_components]` 是文件最后一个表。
 4. 新项目：`phprt plan php@8.5`、`phprt install php@8.5`。
 5. 已有项目：`phprt add php@8.5 <组件>`，因为默认集只在首次安装时 seed。
 6. `phprt show php@8.5` 和 `./myphp-8.5 -m` 验证。
 
-`[component_presets]` 本身不会让组件默认安装；只写 preset 不写 default，组件仍然不会出现。
+`[component_options]` 本身不会让组件默认安装；只写 Options 不写 `[default_components]`，组件仍然不会出现。

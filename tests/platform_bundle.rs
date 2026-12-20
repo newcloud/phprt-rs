@@ -125,7 +125,7 @@ TARGET = product(
     write(
         &root,
         "bundles/product/demo/demo@1.0.toml",
-        "product = \"demo\"\nseries = \"1.0\"\npackage_name = \"demo-1.0\"\ntag = \"default\"\n",
+        "[product]\nproduct = \"demo\"\nseries = \"1.0\"\npackage_name = \"demo-1.0\"\ntag = \"default\"\n",
     );
     write(
         &root,

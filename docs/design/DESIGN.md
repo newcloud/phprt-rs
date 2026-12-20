@@ -356,7 +356,8 @@ src/
 ├── recipe.rs     两阶段加载、契约校验（含 PROVIDES）、Registry、Selection（组件语义）
 ├── sections.rs   段选择解析、校验、规范化、scheme/指纹文本
 ├── domain/       产品域：mod.rs 路由，php.rs / nginx.rs / frankenphp.rs 解释各自的声明
-├── bundle.rs     Package Bundle 解析 / 合并 / 平台表 / 跨系列校验
+├── bundle.rs     Package Bundle 解析 / 合并 / 平台表 / Options 作用域校验 / 离选校验
+├── options.rs    Bundle Options 的作用域键、来源记录与集合表达式合并纯函数
 ├── platform.rs   PlatformContext：编译目标、OsRelease、cfg 匹配和统一诊断
 ├── bind.rs       版本线求解、依赖槽与 provider 选择
 ├── plan.rs       依赖边与拓扑

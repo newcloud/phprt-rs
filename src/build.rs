@@ -51,7 +51,7 @@ pub struct Options<'a> {
     pub static_link: bool,
     /// 运行时共享库布局；决定复制还是写 opt rpath。
     pub dependency_layout: DependencyLayout,
-    /// bundle `[dep_variants]` 的依赖槽默认变体。
+    /// bundle `[dep_options]` 的依赖槽默认变体。
     pub dep_variants: &'a BTreeMap<String, String>,
 }
 
@@ -224,7 +224,7 @@ pub fn variant_requests(
             BTreeMap::from([(Some(variant), "显式 --dep variant:".to_owned())]),
         );
     }
-    // bundle 的 [dep_variants] 是默认值：显式 variant 已经覆盖则跳过；
+    // bundle 的 [dep_options] 是默认值：显式 variant 已经覆盖则跳过；
     // static 把自然 shared 请求改成 static，shared 不把 static 意向降级。
     for (name, text) in dep_variants {
         let Some(target) = order
@@ -247,12 +247,12 @@ pub fn variant_requests(
         };
         let available = variant::declared(target);
         if available.is_empty() {
-            bail!("bundle [dep_variants] 指定了 {name}={text}，但 dep:{name} 不区分变体");
+            bail!("bundle [dep_options] 指定了 {name}={text}，但 dep:{name} 不区分变体");
         }
         if !available.contains(&variant) {
             let declared: Vec<&str> = available.iter().map(|item| item.as_str()).collect();
             bail!(
-                "bundle [dep_variants] 指定了 {name}={text}，\
+                "bundle [dep_options] 指定了 {name}={text}，\
                  但 dep:{name} 只声明 {}",
                 declared.join(" / ")
             );
@@ -264,7 +264,7 @@ pub fn variant_requests(
                 .values()
                 .next()
                 .cloned()
-                .unwrap_or_else(|| "bundle [dep_variants]".to_owned());
+                .unwrap_or_else(|| "bundle [dep_options]".to_owned());
             *items = BTreeMap::from([(Some(Variant::Static), unit)]);
         }
     }
@@ -6760,7 +6760,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("bundle [dep_variants]"), "{err}");
+        assert!(err.contains("bundle [dep_options]"), "{err}");
         assert!(err.contains("只声明 static"), "{err}");
     }
 

@@ -92,7 +92,7 @@ bundles/product/<产品>/<产品>@<系列>.toml         产品系列默认方案
 | 内置组件依赖约束、产品依赖线 | `packages/product/<产品>/package.toml` 的 `[components.<名>.deps]`、`[deps."<系列>"]` |
 | 依赖库构建参数 | `packages/dep/<名字>/<名字>.star` 的 `dep(...)` / `target(ctx)` |
 | 依赖来源能力、每个来源的 configure | 消费产品 / 组件 recipe 的 `need(...)`；默认来源在 Bundle `[dep_sources]` |
-| 默认组件、默认依赖线、组件 preset | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]`、`[deps]`、`[component_presets]` |
+| 默认组件、默认依赖线、组件 / 依赖 Options | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]`、`[deps]`、`[components]`、`[component_options]`、`[dep_options]` |
 | 产品共享 profile、工具、安装后动作、入口模板 | `packages/product/<产品>/_profile.star` 的 `PROFILE` 与 `post_install` |
 | 补丁、源码地址 | 只改对应包的 `source.toml` |
 | 构建期工具 | `tools` 声明 + `packages/tools/<名字>/` |

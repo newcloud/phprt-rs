@@ -81,7 +81,7 @@
 - 补丁号只写在 `packages/**/source.toml`；recipe、bundle 不写补丁号。state 只记录实际装过的
   `line` / `version`，不复制 `url` / `sha256`；解析时 `--lock` 从 state 取版本、从
   `source.toml` 取源码，详见 `docs/manual/USER.md`。
-- bundle 顶层只写有独立版本线的组件；依赖库默认线写 `[deps]`。bundled 组件没有版本线，不能写顶层。
+- `[components]` 只写有独立版本线的组件；依赖库默认线写 `[deps]`。bundled 组件没有版本线，不能写 `[components]`。
 - catalog 上的注释不删除。改地址、改版本时同步更新注释内容，保留原意。
 - catalog 的一条线是一个补丁数组：默认取数组中版本最大的补丁，和顺序无关。
   新补丁直接加进数组，旧补丁保留不删除。产品、组件、依赖库的所有线都适用；
@@ -100,8 +100,10 @@
   的扩展准备成 `config.m4` 时，component recipe 用
   `prepare = [...]` 写 shell 命令：standalone 构建之前执行、必须幂等、会进构建签名；
   能用 configure 参数解决的事不要写 prepare；通用构建执行器不按文件名自动处理。
-- 默认启用集合写在 bundle 的 `[default_components]` 表：`mode` / `features` / `deps`，
-  不允许 `version:`；有依赖的 bundled 组件必须一起写，不做依赖展开。
+- 默认安装集合写在 bundle 的 `[default_components]` 表（条目只写 `{}`，必须是文件最后
+  一个表）；组件被选中时的默认 `mode` / `features` / `deps` 写在
+  `[component_options.<组件>."<作用域>"]`（外部组件用版本线，bundled 组件用产品系列），
+  依赖 / Provider 的默认 `features` / `variant` 写在 `[dep_options.<槽>."<包@包线>"]`。
 - 产品域（如 PHP 的 sapi / thread_safety、nginx 的 modules）用
   `product(domain = {...})` 声明，段名就是命令行参数名；默认值写在 bundle 的
   `[段名] default`。段必须逐系列写完整，不放进 `_profile.star`，也不做共享常量；
@@ -111,8 +113,9 @@
 - 段条目的 `config` 类型只支持 `string` / `list`，模板必须含 `{value}`；未知段、
   未知条目、未知配置项、类型不匹配、重复项都必须报错，不静默忽略。
 - `requires` 只看同段内的条目，缺项时报错，不自动补；说明用 `on_fail = error_msg(...)`。
-- 组件被选中时的默认 feature 写在 `[component_presets]`；`[default_components]` 用
-  `ref = "component_presets.<同名组件>"` 引用，写 ref 时不再重复 features/deps。
+- 组件被选中时的默认 feature 写在 `[component_options.<组件>."<作用域>"]`；旧
+  `[component_presets]` / `[dep_features]` / `[dep_variants]` 和内联默认组件 Options
+  已被拒绝，并给出迁移提示。
 - 新增或修改 component / dep recipe 时，必须按 `docs/design/FEATURES.md` 盘点上游选项：
   跑 `phprt audit`，把每个选项处置成 `configure` / `features` / `ignored`（含理由），
   默认值按该文档的四条判据写进 bundle；`audit` 不通过不算做完。

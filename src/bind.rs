@@ -27,10 +27,19 @@ pub struct DepFeatureDefault {
     pub source: BundleLayer,
     /// 声明这条默认的 Bundle 文件，用于错误信息指路。
     pub source_file: PathBuf,
+    /// 声明这条默认的表名（`dep_options.<槽>."<作用域>"`）。
+    pub table: String,
 }
 
-/// 包名或依赖槽 -> 该来源声明的默认 Feature 集合。
-pub type FeatureSet = BTreeMap<String, DepFeatureDefault>;
+impl DepFeatureDefault {
+    pub fn source_label(&self) -> String {
+        if self.table.is_empty() {
+            self.source_file.display().to_string()
+        } else {
+            format!("{} 的 [{}]", self.source_file.display(), self.table)
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -265,46 +274,55 @@ pub(crate) fn slot_lines(catalog: &Catalog, metas: &[RecipeMeta], slot: &str) ->
     out
 }
 
-/// 把三层 Bundle 的 `dep_features` 默认映射成「具体包名 -> Feature -> 来源」。
+/// 把最终绑定命中的 `[dep_options]` 映射成「依赖槽 -> Feature -> 来源」。
 ///
-/// 第一层 key 是**具体 package 名**，第二层 key 是 Feature 名；`Bindings.lines`
-/// 的 key 是依赖槽，`BoundLine.package` 才是实际 Provider 包名，两层 key 语义
-/// 不同，必须在这里显式映射，不能靠 key 偶然相同：
-///
-/// 1. 全局默认按包名直接落；
-/// 2. 产品默认按槽经 `bindings.lines[slot].package` 映射；
-/// 3. 系列默认同样按槽映射；
-/// 4. 后写覆盖先写，同名 Feature 只保留优先级最高的来源
-///    （Series > Product > Global）；
-/// 5. 没有绑定的槽不产生默认。
-///
-/// 只负责 Bundle 默认，不接收 CLI / State；未进入最终依赖闭包的包由
-/// `plan::resolve` 在真正访问 `dep:<package>` 时跳过。
+/// 作用域按最终 `(slot, package, package_line)` 精确匹配；未绑定或换了
+/// Provider / 包线的块不生效。同一槽在多个层里的块已在 `Bundle::effective`
+/// 按层合并，保留每个生效 Feature 的最强来源。
 pub fn resolve_dep_feature_defaults(
     bundle: &EffectiveBundle,
     bindings: &Bindings,
 ) -> BTreeMap<String, BTreeMap<String, DepFeatureDefault>> {
     let mut out: BTreeMap<String, BTreeMap<String, DepFeatureDefault>> = BTreeMap::new();
-
-    // 1. 全局默认：key 本来就是具体包名。
-    for (package, set) in &bundle.global_dep_features {
-        let entry = out.entry(package.clone()).or_default();
-        for (name, def) in set {
-            entry.insert(name.clone(), def.clone());
+    for (key, options) in &bundle.dep_options {
+        let Some(bound) = bindings.lines.get(&key.slot) else {
+            continue;
+        };
+        if bound.package != key.package || bound.line != key.line {
+            continue;
+        }
+        let entry = out.entry(key.slot.clone()).or_default();
+        for (feature, origin) in &options.features {
+            entry.insert(
+                feature.clone(),
+                DepFeatureDefault {
+                    feature: feature.clone(),
+                    negative: false,
+                    source: origin.layer,
+                    source_file: origin.source_file.clone(),
+                    table: origin.table.clone(),
+                },
+            );
         }
     }
+    out
+}
 
-    // 2、3. 产品与系列默认：key 是依赖槽，先映射到绑定的 Provider 包。
-    //       顺序固定 Product 在前、Series 在后，后写覆盖先写。
-    for set_by_slot in [&bundle.product_dep_features, &bundle.series_dep_features] {
-        for (slot, set) in set_by_slot {
-            let Some(bound) = bindings.lines.get(slot) else {
-                continue;
-            };
-            let entry = out.entry(bound.package.clone()).or_default();
-            for (name, def) in set {
-                entry.insert(name.clone(), def.clone());
-            }
+/// 按最终绑定解析命中的依赖默认变体：依赖槽 -> 变体。
+pub fn resolve_dep_variants(
+    bundle: &EffectiveBundle,
+    bindings: &Bindings,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (key, options) in &bundle.dep_options {
+        let Some(bound) = bindings.lines.get(&key.slot) else {
+            continue;
+        };
+        if bound.package != key.package || bound.line != key.line {
+            continue;
+        }
+        if let Some((variant, _)) = &options.variant {
+            out.insert(key.slot.clone(), variant.clone());
         }
     }
     out
@@ -511,25 +529,6 @@ fn resolve_inner(
     for name in bundle.component_lines.keys() {
         if is_active(name) && bundle.dep_lines.contains_key(name) {
             bail!("bundle 里的 {name} 同时写在了顶层和 [deps]");
-        }
-    }
-    // `[dep_features]` 的 key 语义：全局是具体包名，产品 / 系列是依赖槽。
-    for package in bundle.global_dep_features.keys() {
-        if !metas
-            .iter()
-            .any(|meta| meta.kind == Kind::Dep && &meta.name == package)
-        {
-            bail!("bundle 全局 [dep_features] 里的 {package} 不是依赖包名");
-        }
-    }
-    for (namespace, label) in [
-        (&bundle.product_dep_features, "产品层"),
-        (&bundle.series_dep_features, "系列层"),
-    ] {
-        for slot in namespace.keys() {
-            if !slot_exists(metas, slot) {
-                bail!("bundle {label} [dep_features] 里的 {slot} 不是依赖槽");
-            }
         }
     }
     let mut defaults: BTreeMap<String, SlotChoice> = bundle
@@ -1881,53 +1880,66 @@ mod tests {
         );
     }
 
-    /// 三层 `dep_features` 的命名空间映射（§6 / §14.9）：
-    /// 全局按具体包名直接落，产品 / 系列按槽经 `BoundLine.package` 映射。
+    fn dep_option_block(
+        bundle: &mut Bundle,
+        slot: &str,
+        package: &str,
+        line: &str,
+        features: &[(&str, BundleLayer, &str)],
+    ) {
+        use crate::options::{DepOptionKey, OptionOrigin, ResolvedDepOptions};
+        let mut resolved = ResolvedDepOptions::default();
+        for (feature, layer, file) in features {
+            resolved.features.insert(
+                (*feature).to_owned(),
+                OptionOrigin {
+                    layer: *layer,
+                    source_file: PathBuf::from(*file),
+                    table: format!("dep_options.{slot}"),
+                },
+            );
+        }
+        bundle.dep_options.insert(
+            DepOptionKey {
+                slot: slot.to_owned(),
+                package: package.to_owned(),
+                line: line.to_owned(),
+            },
+            resolved,
+        );
+    }
+
     #[test]
-    fn dep_feature_defaults_map_namespaces_and_keep_strongest_source() {
+    fn dep_options_match_bound_slot_package_and_line() {
         let mut bundle = Bundle::default();
-        let def = |feature: &str, source: BundleLayer| DepFeatureDefault {
-            feature: feature.into(),
-            negative: false,
-            source,
-            source_file: PathBuf::from("bundle.toml"),
-        };
-        // 1. 全局按包名直接落，不需要同名槽，也不查 bindings。
-        bundle.global_dep_features.insert(
-            "zlib".into(),
-            BTreeMap::from([("compat".into(), def("compat", BundleLayer::Global))]),
+        dep_option_block(
+            &mut bundle,
+            "libcurl",
+            "libcurl",
+            "8.4",
+            &[("ssl", BundleLayer::Series, "bundle.toml")],
         );
-        bundle.global_dep_features.insert(
-            "libjpeg-turbo".into(),
-            BTreeMap::from([("turbo".into(), def("turbo", BundleLayer::Global))]),
+        dep_option_block(
+            &mut bundle,
+            "jpeg",
+            "libjpeg-turbo",
+            "3.1",
+            &[("turbo", BundleLayer::Product, "bundle.toml")],
         );
-        // 全局与产品/系列同名 Feature：产品覆盖全局，系列覆盖产品。
-        bundle.global_dep_features.insert(
-            "libcurl".into(),
-            BTreeMap::from([("ssl".into(), def("ssl", BundleLayer::Global))]),
+        // 另一条线、以及未绑定的槽都不生效。
+        dep_option_block(
+            &mut bundle,
+            "libcurl",
+            "libcurl",
+            "8.3",
+            &[("nghttp2", BundleLayer::Product, "bundle.toml")],
         );
-        bundle.product_dep_features.insert(
-            "libcurl".into(),
-            BTreeMap::from([("ssl".into(), def("ssl", BundleLayer::Product))]),
-        );
-        bundle.series_dep_features.insert(
-            "libcurl".into(),
-            BTreeMap::from([("ssl".into(), def("ssl", BundleLayer::Series))]),
-        );
-        // 2. 产品 / 系列按槽映射：jpeg 槽绑定到 provider 包 libjpeg-turbo。
-        bundle.product_dep_features.insert(
-            "jpeg".into(),
-            BTreeMap::from([("turbo".into(), def("turbo", BundleLayer::Product))]),
-        );
-        // 4. 多个槽映射到同一 package：合并 Feature 集合。
-        bundle.series_dep_features.insert(
-            "jpeg2".into(),
-            BTreeMap::from([("extra".into(), def("extra", BundleLayer::Series))]),
-        );
-        // 5. 未绑定的槽不产生默认。
-        bundle.product_dep_features.insert(
-            "phantom".into(),
-            BTreeMap::from([("ghost".into(), def("ghost", BundleLayer::Product))]),
+        dep_option_block(
+            &mut bundle,
+            "phantom",
+            "phantom",
+            "1.0",
+            &[("ghost", BundleLayer::Product, "bundle.toml")],
         );
 
         let mut bindings = Bindings::default();
@@ -1947,44 +1959,22 @@ mod tests {
                 virtual_line: "3.1".into(),
             },
         );
-        bindings.lines.insert(
-            "jpeg2".into(),
-            BoundLine {
-                package: "libjpeg-turbo".into(),
-                line: "3.1".into(),
-                virtual_line: "3.1".into(),
-            },
-        );
-
         let out = resolve_dep_feature_defaults(&bundle, &bindings);
-
-        // 全局：包名 key 直接出现，即使该包没有同名绑定槽（zlib 槽未绑定）。
-        assert_eq!(out["zlib"]["compat"].source, BundleLayer::Global);
-        // 产品槽 jpeg -> provider 包 libjpeg-turbo，且同名 Feature 覆盖全局。
-        assert_eq!(out["libjpeg-turbo"]["turbo"].source, BundleLayer::Product);
-        // 同名 Feature 只保留最强来源：Series > Product > Global。
         assert_eq!(out["libcurl"]["ssl"].source, BundleLayer::Series);
-        // 两个槽合并到同一 package。
-        assert_eq!(out["libjpeg-turbo"]["extra"].source, BundleLayer::Series);
-        // 未绑定槽不落任何 package。
+        assert!(!out["libcurl"].contains_key("nghttp2"));
+        assert_eq!(out["jpeg"]["turbo"].source, BundleLayer::Product);
         assert!(out.values().all(|set| !set.contains_key("ghost")));
     }
 
-    /// provider 包：产品层按槽声明，映射后落在 provider 包名下。
     #[test]
-    fn dep_feature_defaults_map_provider_slot_to_package() {
+    fn dep_options_map_provider_slot_by_final_binding() {
         let mut bundle = Bundle::default();
-        bundle.product_dep_features.insert(
-            "jpeg".into(),
-            BTreeMap::from([(
-                "turbo".into(),
-                DepFeatureDefault {
-                    feature: "turbo".into(),
-                    negative: false,
-                    source: BundleLayer::Product,
-                    source_file: PathBuf::from("bundles/php/defaults.toml"),
-                },
-            )]),
+        dep_option_block(
+            &mut bundle,
+            "jpeg",
+            "libjpeg-turbo",
+            "3.1",
+            &[("turbo", BundleLayer::Product, "bundles/php/php@8.5.toml")],
         );
         let mut bindings = Bindings::default();
         bindings.lines.insert(
@@ -1995,15 +1985,14 @@ mod tests {
                 virtual_line: "3.1".into(),
             },
         );
-
         let out = resolve_dep_feature_defaults(&bundle, &bindings);
-        assert!(out.contains_key("libjpeg-turbo"), "{out:?}");
+        assert!(out.contains_key("jpeg"), "{out:?}");
         assert_eq!(
-            out["libjpeg-turbo"]["turbo"].source_file,
-            PathBuf::from("bundles/php/defaults.toml")
+            out["jpeg"]["turbo"].source_file,
+            PathBuf::from("bundles/php/php@8.5.toml")
         );
-        // 槽名本身不是包名 key。
-        assert!(!out.contains_key("jpeg"));
+        // 包名不是 slot key，不会把 provider 当成独立槽。
+        assert!(!out.contains_key("libjpeg-turbo"));
     }
 
     fn platform_meta(line: &str, expr: &str) -> RecipeMeta {

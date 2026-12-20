@@ -320,7 +320,7 @@ fn cli_mode_wins_over_static_intent() {
 
 #[test]
 fn add_before_install_uses_bundle_dep_defaults() {
-    // 未安装树时 add 只记方案；bundle 的 [dep_features] 默认值（libzip 的
+    // 未安装树时 add 只记方案；bundle 的 [dep_options] 默认值（libzip 的
     // bzip2 / lzma / zstd）也会给 order 带进 bzip2 / xz / libzstd，变体计算必须用
     // 合并后的 feature 集合，否则会报“依赖 bzip2 不属于任何 link unit”。
     let fixture = Fixture::new("add-absent");
@@ -370,8 +370,8 @@ fn add_that_changes_dep_features_applies_to_an_existing_component() {
     )
     .unwrap();
     assert_eq!(
-        state["deps"]["jpeg"]["features"],
-        serde_json::json!(["...", "-simd"])
+        state["components"]["gd"]["deps"]["jpeg"],
+        serde_json::json!(["-simd"])
     );
 
     // 同样的输入再来一次：没有变化，按 no-op 返回。
@@ -1241,6 +1241,7 @@ fn php_default_bundles_declare_every_external_compat_line() {
         let bundle_path = repo.join(format!("bundles/product/php/php@{series}.toml"));
         let bundle: toml::Value =
             toml::from_str(&fs::read_to_string(&bundle_path).unwrap()).unwrap();
+        let components_table = bundle.get("components").and_then(|value| value.as_table());
         for (name, package) in &components {
             let lines: Vec<String> = package
                 .get("compat")
@@ -1259,21 +1260,23 @@ fn php_default_bundles_declare_every_external_compat_line() {
                 .unwrap_or_default();
             if lines.is_empty() {
                 assert!(
-                    bundle.get(name).is_none(),
-                    "php@{series} 顶层不应为不兼容的 {name} 写默认线"
+                    components_table.and_then(|table| table.get(name)).is_none(),
+                    "php@{series} [components] 不应为不兼容的 {name} 写默认线"
                 );
                 continue;
             }
-            let line = bundle
-                .get(name)
+            let line = components_table
+                .and_then(|table| table.get(name))
                 .unwrap_or_else(|| {
-                    panic!("php@{series} 顶层缺少 {name} 的默认线（可选：{lines:?}）")
+                    panic!("php@{series} [components] 缺少 {name} 的默认线（可选：{lines:?}）")
                 })
                 .as_str()
-                .unwrap_or_else(|| panic!("php@{series} 的 {name} 默认线必须是字符串"));
+                .unwrap_or_else(|| {
+                    panic!("php@{series} 的 [components].{name} 默认线必须是字符串")
+                });
             assert!(
                 lines.iter().any(|item| item == line),
-                "php@{series} 的 {name}={line} 不在兼容线 {lines:?} 里"
+                "php@{series} 的 [components].{name}={line} 不在兼容线 {lines:?} 里"
             );
         }
     }

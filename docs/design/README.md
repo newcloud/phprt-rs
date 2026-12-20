@@ -54,14 +54,14 @@ Bundle 分为 Platform Bundle 和 Product Bundle：Platform Bundle 在
 目标 `target_name@series` 选择和校验；没有 default Bundle 的系列不会自动选其他 Tag。
 Product Bundle 优先级高于 Platform Bundle。默认版本线只写在这里，不要在 Recipe 里重复；
 当前 Bundle 也可以用声明性 `pin` 固定某个依赖 / 外部组件的补丁版本。
-`[target...]` 平台表可以覆盖 `deps` / `dep_features` / `default_components` 和 domain
-白名单字段。文件名规范由 `python3 scripts/check-bundles.py` 检查。
+`[target...]` 平台表可以覆盖 `deps` / `dep_options` / `component_options` /
+`default_components` 和 domain 白名单字段。文件名规范由 `python3 scripts/check-bundles.py` 检查。
 
-- 默认组件、`[deps]`、`[component_presets]`、`[default_components]`：
+- 默认组件、`[deps]`、`[component_options]`、`[dep_options]`、`[default_components]`：
   [RECIPES.md](RECIPES.md)；字段表见 [CONTRACT.md](CONTRACT.md) 第 3 节
 - 产品默认层、系列覆盖、domain 合并：[PRODUCT.md](PRODUCT.md)
 - 产品共享 profile、工具最低版本、安装后动作、入口模板：[PRODUCT.md](PRODUCT.md)
-- 平台条件、`dep_features` 来源、`PLATFORM` / `requires.platform`：
+- 平台条件、`dep_options` 来源、`PLATFORM` / `requires.platform`：
   [FEATURES.md](FEATURES.md)、[CONTRACT.md](CONTRACT.md) 第 1 节
 
 <a id="domain"></a>

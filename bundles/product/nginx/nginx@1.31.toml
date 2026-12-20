@@ -1,19 +1,23 @@
 # nginx 1.31 系列默认 Product Bundle。
+
+[product]
 product = "nginx"
 series = "1.31"
 package_name = "nginx"
 tag = "default"
 
-lua-nginx-module = "0.10"
-
 # 启用 nginx 的 xcrypt feature；去掉这一项就回退到镜像自带的系统 libcrypt。
 features = ["xcrypt"]
 
-# 默认编译的模块；由 --modules 覆盖。
+[components]
+
+lua-nginx-module = "0.10"
+
 [modules]
 default = ["http_ssl", "http_v2", "http_stub_status"]
 
 # zlib 由 Platform Bundle 提供。
+
 [deps]
 openssl = "3.5"
 pcre2 = "10.49"
@@ -22,11 +26,8 @@ luajit = "2.1"
 libbrotli = "1.2"
 
 # 默认把 libxcrypt 静态链进 nginx。
-[dep_variants]
-libxcrypt = "static"
 
-[component_presets]
-lua-nginx-module = {}
-ngx-brotli = {}
+[dep_options.libxcrypt."4.5"]
+variant = "static"
 
 [default_components]

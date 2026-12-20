@@ -71,7 +71,7 @@ fn bundle(root: &Path, filename: &str, series: &str, package: &str, tag: &str) {
         root,
         &format!("bundles/product/demo/{filename}"),
         &format!(
-            "product = \"demo\"\nseries = \"{series}\"\npackage_name = \"{package}\"\ntag = \"{tag}\"\n"
+            "[product]\nproduct = \"demo\"\nseries = \"{series}\"\npackage_name = \"{package}\"\ntag = \"{tag}\"\n"
         ),
     );
 }

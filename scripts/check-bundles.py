@@ -74,6 +74,7 @@ def load_packages(root: Path) -> tuple[dict[str, dict], list[str]]:
             "kind": table.get("kind"),
             "name": table.get("name"),
             "series": table.get("series") if isinstance(table.get("series"), list) else [],
+            "components": table.get("components") if isinstance(table.get("components"), dict) else {},
             "path": path,
         }
     return packages, errors
@@ -106,11 +107,60 @@ def main() -> int:
                     rel,
                     f"Product Bundle 不能声明旧字段 {forbidden}（固定 Header 为 product / series / package_name / tag）",
                 )
+        for old in ("series", "package_name", "tag", "features"):
+            if old in table:
+                fail(rel, f"Product Bundle 的 {old} 必须写在 [product] 表里，不再使用顶层裸键")
+        for old_table, hint in (
+            ("dep_features", "[dep_options.<槽>.\"<包@线>\"]"),
+            ("dep_variants", "[dep_options.<槽>.\"<包@线>\"] 的 variant"),
+            ("component_presets", "[component_options.<组件>.\"<作用域>\"]"),
+        ):
+            if old_table in table:
+                fail(rel, f"[{old_table}] 已被 {hint} 取代")
+        for key, value in table.items():
+            if key in {
+                "product",
+                "components",
+                "deps",
+                "dep_sources",
+                "dep_options",
+                "component_options",
+                "default_components",
+                "target",
+            }:
+                continue
+            if not isinstance(value, dict):
+                if key not in ("series", "package_name", "tag", "features"):
+                    fail(
+                        rel,
+                        f"顶层键 {key!r} 不能是标量；组件默认线请写在 [components]，Header / 产品 features 写在 [product]",
+                    )
+            elif set(value) <= {"version", "pin"} and ("version" in value or "pin" in value):
+                fail(
+                    rel,
+                    f"顶层键 {key!r} 不能写组件默认线表；请移到 [components].{key}",
+                )
+
+        product_table = table.get("product")
+        if not isinstance(product_table, dict):
+            fail(rel, "Product Bundle 缺少 [product] 表")
+            continue
+        allowed_product = {"product", "series", "package_name", "tag", "features"}
+        for key in product_table:
+            if key not in allowed_product:
+                if key in ("name", "default", "package"):
+                    fail(rel, f"Product Bundle 不能声明旧字段 {key}（固定 Header 为 product / series / package_name / tag）")
+                else:
+                    fail(rel, f"[product] 里未知字段 {key}")
+        if "features" in product_table:
+            features = product_table["features"]
+            if not isinstance(features, list) or any(not isinstance(item, str) or not item for item in features):
+                fail(rel, "[product].features 必须是字符串数组")
 
         header: dict[str, str] = {}
         for field in ("product", "series", "package_name", "tag"):
-            value = table.get(field)
-            if field not in table:
+            value = product_table.get(field)
+            if field not in product_table:
                 fail(rel, f"缺少固定 Header 字段 {field}")
                 continue
             if not isinstance(value, str):
@@ -120,6 +170,43 @@ def main() -> int:
                 fail(rel, f"Header 字段 {field} 不能为空")
                 continue
             header[field] = value
+
+        components = table.get("components")
+        if "components" in table and not isinstance(components, dict):
+            fail(rel, "[components] 必须是表")
+        if isinstance(components, dict):
+            for name, spec in components.items():
+                if not isinstance(spec, str) and not (
+                    isinstance(spec, dict)
+                    and set(spec) <= {"version", "pin"}
+                    and isinstance(spec.get("version"), str)
+                ):
+                    fail(rel, f"[components].{name} 必须是版本线字符串或 {{ version, pin }} 表")
+        default_components = table.get("default_components")
+        if isinstance(default_components, dict):
+            seen_default = False
+            for line in path.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if not stripped.startswith("["):
+                    continue
+                end = stripped.find("]")
+                if end < 0:
+                    continue
+                rest = stripped[end + 1 :].strip()
+                if rest and not rest.startswith("#"):
+                    continue
+                header = stripped[1:end].strip()
+                if seen_default:
+                    fail(rel, f"[default_components] 必须是 Bundle 文件最后一个表（后面不能再跟 [{header}]）")
+                    break
+                if header == "default_components":
+                    seen_default = True
+            for name, spec in default_components.items():
+                if not isinstance(spec, dict) or spec:
+                    fail(
+                        rel,
+                        f"[default_components].{name} 只保留默认安装集合，条目写成 {{}}；Options 移到 [component_options]",
+                    )
 
         if len(header) != 4:
             continue
@@ -163,6 +250,11 @@ def main() -> int:
                 )
             if series not in package["series"]:
                 fail(rel, f"Package {package_name!r} 不支持系列 {series!r}")
+            if isinstance(components, dict):
+                bundled = package.get("components", {})
+                for name in components:
+                    if name in bundled:
+                        fail(rel, f"[components] 里的 {name} 是 bundled 组件，没有独立版本线")
 
         tag_key = (product, series, tag)
         if tag_key in seen_tags:

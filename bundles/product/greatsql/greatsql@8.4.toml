@@ -1,4 +1,6 @@
 # GreatSQL 8.4 系列的默认依赖线。
+
+[product]
 product = "greatsql"
 series = "8.4"
 package_name = "greatsql"
@@ -18,12 +20,10 @@ libprotobuf = "24"
 
 # managed libprotobuf 24 依赖 abseil；默认静态链进 libprotobuf*.so，
 # 不再把 85 个 libabsl_*.so 收进产品树。需要 shared 时用 --dep abseil=variant:shared。
-[dep_variants]
-abseil = "static"
 
-# 依赖来源默认值：只有这里写默认，recipe 不写。
-# bundled = 源码包自带；managed = phprt 构建；system = 宿主提供。
-# 多来源的槽必须在这里给默认，否则 plan 会报错而不是猜。
+[dep_options.abseil."20230802"]
+variant = "static"
+
 [dep_sources]
 openssl = "managed"
 zlib = "managed"

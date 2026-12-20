@@ -363,12 +363,7 @@ fn enabled_features(
     if !expr.extend && !expr.is_unset() {
         return out;
     }
-    let package = if target.package.is_empty() {
-        target.name.as_str()
-    } else {
-        target.package.as_str()
-    };
-    if let Some(defaults) = dep_defaults.get(package) {
+    if let Some(defaults) = dep_defaults.get(&target.name) {
         for def in defaults.values() {
             if def.negative || expr.off.contains(&def.feature) {
                 continue;

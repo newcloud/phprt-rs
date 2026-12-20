@@ -174,21 +174,26 @@ pub fn run(reg: &Registry, opts: &Options<'_>) -> Result<Report> {
         stale.sort();
 
         let mut features = Vec::new();
+        let component_scope = (target.kind == Kind::Component).then(|| {
+            if target.source == "bundled" {
+                opts.series.to_owned()
+            } else {
+                target.line.clone()
+            }
+        });
+        let component_options = component_scope
+            .as_deref()
+            .and_then(|scope| opts.bundle.component_options_for(&target.name, scope));
         for (name, def) in &target.features {
+            let preset_on = component_options
+                .map(|options| options.features.contains_key(name))
+                .unwrap_or(false);
             features.push(FeatureRow {
                 name: name.clone(),
                 flags: def.configure.clone(),
                 requires: describe_requires(def),
-                default_on: opts
-                    .bundle
-                    .default_features(&target.name)
-                    .map(|features| features.contains(name))
-                    .unwrap_or(false),
-                preset_on: opts
-                    .bundle
-                    .preset_features(&target.name)
-                    .map(|features| features.contains(name))
-                    .unwrap_or(false),
+                default_on: preset_on && opts.bundle.default_components.contains(&target.name),
+                preset_on,
                 available: feature_available(reg, target, name)
                     .map(|availability| availability == FeatureAvailability::Available)
                     .unwrap_or(false),

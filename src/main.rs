@@ -19,6 +19,7 @@ mod linker;
 mod lock;
 mod manage;
 mod marker;
+mod options;
 mod package;
 mod patch_check;
 mod plan;
@@ -808,6 +809,33 @@ fn managed_slots_from_edges(
         .collect()
 }
 
+fn prune_bound_package_deps(
+    known: &mut BTreeMap<String, Target>,
+    bindings: &bind::Bindings,
+) -> bool {
+    let before = known.len();
+    known.retain(|_, target| {
+        if target.kind != Kind::Dep {
+            return true;
+        }
+        let slot = &target.name;
+        let Some(bound) = bindings.lines.get(slot) else {
+            return false;
+        };
+        if bound.package != target.package
+            || bound.line != target.line
+            || bound.virtual_line != target.slot_line
+        {
+            return false;
+        }
+        bindings
+            .artifacts
+            .get(slot)
+            .is_none_or(|artifact| artifact.version == target.version)
+    });
+    before != known.len()
+}
+
 fn load_bound_package_deps(
     repo: &PackageRepository,
     catalog: &Catalog,
@@ -816,27 +844,29 @@ fn load_bound_package_deps(
     platform: &PlatformContext,
     known: &mut BTreeMap<String, Target>,
 ) -> Result<bool> {
-    let mut changed = false;
-    for package in repo
-        .packages
-        .packages
-        .iter()
-        .filter(|package| package.kind == Kind::Dep)
-    {
-        let Some((slot, bound)) = bindings
-            .lines
+    let mut changed = prune_bound_package_deps(known, bindings);
+    for (slot, bound) in &bindings.lines {
+        let Some(package) = repo
+            .packages
+            .packages
             .iter()
-            .find(|(_, bound)| bound.package == package.name)
+            .find(|package| package.kind == Kind::Dep && package.name == bound.package)
         else {
             continue;
         };
-        let id = format!("dep:{slot}");
-        if known.contains_key(&id) {
-            continue;
-        }
         let Some(artifact) = bindings.artifacts.get(slot) else {
             continue;
         };
+        let id = format!("dep:{slot}");
+        let same = known.get(&id).is_some_and(|target| {
+            target.package == bound.package
+                && target.line == bound.line
+                && target.slot_line == bound.virtual_line
+                && target.version == artifact.version
+        });
+        if same {
+            continue;
+        }
         let target = recipe::load_package_dep_target(
             &repo.resources.packages_root,
             &repo.packages,
@@ -928,8 +958,11 @@ fn resolve_package_base(
         }
     }
 
-    let mut bindings = bind::Bindings::default();
-    for _ in 0..100 {
+    let mut bindings;
+    let mut previous_key: Option<String> = None;
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    const MAX_ROUNDS: usize = 32;
+    for _ in 0..MAX_ROUNDS {
         let edges = package_base_needs(&known)?;
         resolve_edges_sources(&edges, &mut dep_sources)?;
         let mut active = managed_slots_from_edges(&edges, &dep_sources);
@@ -947,86 +980,316 @@ fn resolve_package_base(
             &active,
             &repo.product_package_id,
         )?;
-        let added = load_bound_package_deps(repo, catalog, &bindings, metas, platform, &mut known)?;
-        if !added {
-            break;
+        load_bound_package_deps(repo, catalog, &bindings, metas, platform, &mut known)?;
+        let summary = format!(
+            "bindings={:?};sources={:?};targets={:?}",
+            solve_bindings_summary(&bindings),
+            dep_sources
+                .iter()
+                .map(|(slot, source)| (slot.clone(), source.as_str().to_owned()))
+                .collect::<Vec<_>>(),
+            solve_targets_summary(&known),
+        );
+        if previous_key.as_deref() == Some(summary.as_str()) {
+            return Ok(PackageBaseResolution {
+                bindings,
+                dep_sources,
+            });
         }
+        if !seen.insert(summary.clone()) {
+            bail!(
+                "基础依赖求解出现循环：bindings / targets 状态重复且未收敛（{} 个槽、{} 个目标）",
+                bindings.lines.len(),
+                known.len()
+            );
+        }
+        previous_key = Some(summary);
     }
-    Ok(PackageBaseResolution {
-        bindings,
-        dep_sources,
-    })
+    bail!("基础依赖求解超过 {MAX_ROUNDS} 轮仍未收敛")
 }
 
-fn dep_features_enabled(
-    target: &Target,
-    raw: &[String],
+struct SolveLookup<'a> {
+    product: &'a Target,
+    platform: &'a PlatformContext,
+    host: &'a crate::host_commands::Env,
+    known: &'a BTreeMap<String, Target>,
+    dep_sources: &'a BTreeMap<String, recipe::DepSource>,
+}
+
+impl recipe::FeatureLookup for SolveLookup<'_> {
+    fn lookup_product(&self) -> Result<&Target> {
+        Ok(self.product)
+    }
+
+    fn lookup_platform(&self) -> &PlatformContext {
+        self.platform
+    }
+
+    fn lookup_host(&self) -> &crate::host_commands::Env {
+        self.host
+    }
+
+    fn lookup_dep_source(&self, slot: &str) -> recipe::DepSource {
+        self.dep_sources
+            .get(slot)
+            .copied()
+            .unwrap_or(recipe::DepSource::Managed)
+    }
+
+    fn lookup_dep(&self, slot: &str) -> Option<&Target> {
+        self.known.get(&format!("dep:{slot}"))
+    }
+}
+
+type SolveClosure = (
+    BTreeMap<String, Vec<dep_source::NeedEdge>>,
+    BTreeMap<String, Vec<String>>,
+);
+
+fn collect_solve_edges(
+    known: &BTreeMap<String, Target>,
+    selected_features: &BTreeMap<String, Vec<String>>,
+    dep_feature_raw: &BTreeMap<String, Vec<String>>,
     defaults: &BTreeMap<String, BTreeMap<String, bind::DepFeatureDefault>>,
-    platform: &PlatformContext,
-) -> Result<Vec<String>> {
-    let expr = spec::FeatureExpr::parse(raw).unwrap_or_default();
-    let mut names: BTreeSet<String> = expr.on.clone();
-    if expr.extend || expr.is_unset() {
-        let package = if target.package.is_empty() {
-            target.name.as_str()
-        } else {
-            target.package.as_str()
+    lookup: &impl recipe::FeatureLookup,
+) -> Result<SolveClosure> {
+    let mut edges: BTreeMap<String, Vec<dep_source::NeedEdge>> = BTreeMap::new();
+    let mut active_by_target: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for target in known.values() {
+        if target.kind == Kind::Tool {
+            active_by_target.insert(target.id(), Vec::new());
+            continue;
+        }
+        let base: &[recipe::Need] = match &target.definition {
+            Some(def) => &def.needs,
+            None => &target.needs,
         };
-        if let Some(set) = defaults.get(package) {
-            for def in set.values() {
-                if def.negative || expr.off.contains(&def.feature) {
-                    continue;
+        for need in base {
+            let edge = dep_source::need_edge(&target.id(), "base", need)?;
+            edges.entry(edge.slot.clone()).or_default().push(edge);
+        }
+        let mut active: Vec<String> = match target.kind {
+            Kind::Product | Kind::Component => selected_features
+                .get(&target.id())
+                .cloned()
+                .unwrap_or_default(),
+            Kind::Dep => {
+                let raw = dep_feature_raw
+                    .get(&target.name)
+                    .cloned()
+                    .unwrap_or_default();
+                crate::plan::eval_dep_features(lookup, target, &raw, defaults)?
+            }
+            Kind::Tool => Vec::new(),
+        };
+        active.sort();
+        active.dedup();
+        active_by_target.insert(target.id(), active.clone());
+        for name in active {
+            if let Some(feature) = target.features.get(&name) {
+                for need in &feature.needs {
+                    let edge =
+                        dep_source::need_edge(&target.id(), &format!("feature.{name}"), need)?;
+                    edges.entry(edge.slot.clone()).or_default().push(edge);
                 }
-                if !target.features.contains_key(&def.feature) {
-                    crate::plan::warn_once(format!(
-                        "{} 没有 feature {}；该默认来自 {}",
-                        target.id(),
-                        def.feature,
-                        def.source_file.display()
-                    ));
-                    continue;
-                }
-                let feature = &target.features[&def.feature];
-                let platform_ok = match feature.requires.platform.as_deref() {
-                    Some(expr) => {
-                        let decl = recipe::feature_platform_decl(target, &def.feature, expr);
-                        platform.eval(&decl, crate::platform::Scope::Recipe)?
-                    }
-                    None => true,
-                };
-                let missing_command = feature
-                    .requires
-                    .commands
-                    .iter()
-                    .find(|command| !tools::on_path(command));
-                if !platform_ok {
-                    crate::plan::warn_once(format!(
-                        "{} 的 feature {} 不满足平台条件；该默认来自 {}",
-                        target.id(),
-                        def.feature,
-                        def.source_file.display()
-                    ));
-                    continue;
-                }
-                if let Some(command) = missing_command {
-                    crate::plan::warn_once(format!(
-                        "{} 的 feature {} 需要命令 {command}；该默认来自 {}",
-                        target.id(),
-                        def.feature,
-                        def.source_file.display()
-                    ));
-                    continue;
-                }
-                names.insert(def.feature.clone());
             }
         }
     }
-    let mut out: Vec<String> = names.into_iter().collect();
-    out.sort();
-    Ok(out)
+    for list in edges.values_mut() {
+        list.sort_by(|a, b| {
+            (
+                &a.consumer,
+                &a.owner,
+                a.sources.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            )
+                .cmp(&(
+                    &b.consumer,
+                    &b.owner,
+                    b.sources.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+                ))
+        });
+    }
+    Ok((edges, active_by_target))
 }
 
-/// Package 路径 Feature 展开：在基础依赖结果上确定激活 Feature，再解析它们新增的 needs。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SolveSnapshot {
+    bindings: Vec<(String, String, String, String)>,
+    dep_sources: Vec<(String, String)>,
+    targets: Vec<(String, String, String, String, String, String)>,
+    active_features: Vec<(String, Vec<String>)>,
+    edges: Vec<(String, Vec<String>)>,
+    options: Vec<String>,
+}
+
+fn solve_bindings_summary(bindings: &bind::Bindings) -> Vec<(String, String, String, String)> {
+    bindings
+        .lines
+        .iter()
+        .map(|(slot, bound)| {
+            (
+                slot.clone(),
+                bound.package.clone(),
+                bound.line.clone(),
+                bound.virtual_line.clone(),
+            )
+        })
+        .collect()
+}
+
+fn solve_targets_summary(
+    known: &BTreeMap<String, Target>,
+) -> Vec<(String, String, String, String, String, String)> {
+    known
+        .values()
+        .map(|target| {
+            (
+                target.id(),
+                target.kind.as_str().to_owned(),
+                target.package.clone(),
+                target.line.clone(),
+                target.slot_line.clone(),
+                target.version.clone(),
+            )
+        })
+        .collect()
+}
+
+fn matched_options_summary(
+    bundle: &Bundle,
+    bindings: &bind::Bindings,
+    known: &BTreeMap<String, Target>,
+) -> Vec<String> {
+    let series = known
+        .values()
+        .find(|target| target.kind == Kind::Product)
+        .map(|target| target.series.clone())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (key, options) in &bundle.dep_options {
+        let Some(bound) = bindings.lines.get(&key.slot) else {
+            continue;
+        };
+        if bound.package != key.package || bound.line != key.line {
+            continue;
+        }
+        out.push(format!(
+            "dep:{} {}@{} variant={:?} features={:?}",
+            key.slot, key.package, key.line, options.variant, options.features
+        ));
+    }
+    for (key, options) in &bundle.component_options {
+        let Some(component) = known.get(&format!("component:{}", key.component)) else {
+            continue;
+        };
+        if bundle::component_scope(component, &series) != key.scope {
+            continue;
+        }
+        out.push(format!(
+            "component:{} scope={} mode={:?} features={:?} deps={:?}",
+            key.component, key.scope, options.mode, options.features, options.deps
+        ));
+    }
+    out.sort();
+    out
+}
+
+impl SolveSnapshot {
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        bindings: &bind::Bindings,
+        dep_sources: &BTreeMap<String, recipe::DepSource>,
+        known: &BTreeMap<String, Target>,
+        active_features: &BTreeMap<String, Vec<String>>,
+        edges: &BTreeMap<String, Vec<dep_source::NeedEdge>>,
+        bundle: &Bundle,
+    ) -> Self {
+        Self {
+            bindings: solve_bindings_summary(bindings),
+            dep_sources: dep_sources
+                .iter()
+                .map(|(slot, source)| (slot.clone(), source.as_str().to_owned()))
+                .collect(),
+            targets: solve_targets_summary(known),
+            active_features: active_features
+                .iter()
+                .map(|(id, features)| (id.clone(), features.clone()))
+                .collect(),
+            edges: edges
+                .iter()
+                .map(|(slot, list)| {
+                    (
+                        slot.clone(),
+                        list.iter()
+                            .map(|edge| {
+                                format!(
+                                    "{}|{}|{}",
+                                    edge.consumer,
+                                    edge.owner,
+                                    edge.sources
+                                        .iter()
+                                        .map(|source| source.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(",")
+                                )
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+            options: matched_options_summary(bundle, bindings, known),
+        }
+    }
+
+    fn key(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+fn solve_cycle_message(
+    snapshot: &SolveSnapshot,
+    edges: &BTreeMap<String, Vec<dep_source::NeedEdge>>,
+    bindings: &bind::Bindings,
+    active_features: &BTreeMap<String, Vec<String>>,
+    defaults: &BTreeMap<String, BTreeMap<String, bind::DepFeatureDefault>>,
+) -> String {
+    let mut triggers = Vec::new();
+    for (slot, list) in edges {
+        let Some(bound) = bindings.lines.get(slot) else {
+            continue;
+        };
+        let Some(edge) = list.first() else {
+            continue;
+        };
+        let features = defaults
+            .get(slot)
+            .map(|set| set.keys().cloned().collect::<Vec<_>>().join(","))
+            .unwrap_or_default();
+        let active = active_features
+            .get(&format!("dep:{slot}"))
+            .cloned()
+            .unwrap_or_default()
+            .join(",");
+        triggers.push(format!(
+            "{} 的 {} needs dep:{} -> dep:{} 绑定 {}@{} -> 匹配 dep_options features=[{}] -> 激活 feature [{}]",
+            edge.consumer, edge.owner, slot, slot, bound.package, bound.line, features, active
+        ));
+    }
+    let detail = if triggers.is_empty() {
+        "无依赖边变化".to_owned()
+    } else {
+        triggers.join("\n    ")
+    };
+    format!(
+        "多阶段求解出现循环：状态重复且未收敛（状态 {} 个槽/{} 个目标/{} 项 Options）\n  触发链：\n    {}",
+        snapshot.bindings.len(),
+        snapshot.targets.len(),
+        snapshot.options.len(),
+        detail
+    )
+}
+
+/// Package 路径 Feature 展开：迭代到 bindings / effective_options / targets / closure 收敛。
 #[allow(clippy::too_many_arguments)]
 fn expand_package_feature_needs(
     repo: &PackageRepository,
@@ -1039,9 +1302,11 @@ fn expand_package_feature_needs(
     prelim_lines: &BTreeMap<String, bind::SlotChoice>,
     version_pins: &BTreeMap<String, String>,
     platform: &PlatformContext,
+    host: &crate::host_commands::Env,
     known: &mut BTreeMap<String, Target>,
     selected_features: &BTreeMap<String, Vec<String>>,
     dep_feature_raw: &BTreeMap<String, Vec<String>>,
+    initial_bindings: &bind::Bindings,
     mut dep_sources: BTreeMap<String, recipe::DepSource>,
 ) -> Result<(bind::Bindings, BTreeMap<String, recipe::DepSource>)> {
     let active_components = selected_external_components(&repo.packages, product_name, selected);
@@ -1049,51 +1314,37 @@ fn expand_package_feature_needs(
         lines: prelim_lines.clone(),
         versions: version_pins.clone(),
     };
-    let mut bindings = bind::Bindings::default();
-    let mut previous_lines: BTreeMap<String, bind::BoundLine> = BTreeMap::new();
-    for _ in 0..100 {
+    let mut bindings = initial_bindings.clone();
+    let mut history: Vec<SolveSnapshot> = Vec::new();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut previous_key: Option<String> = None;
+    const MAX_ROUNDS: usize = 32;
+    for _round in 0..MAX_ROUNDS {
         let defaults = bind::resolve_dep_feature_defaults(bundle, &bindings);
-        let mut edges: BTreeMap<String, Vec<dep_source::NeedEdge>> = BTreeMap::new();
-        for target in known.values() {
-            if target.kind == Kind::Tool {
-                continue;
-            }
-            let base: &[recipe::Need] = match &target.definition {
-                Some(def) => &def.needs,
-                None => &target.needs,
+        let (edges, _active_before) = {
+            let product_target = known
+                .values()
+                .find(|target| target.kind == Kind::Product)
+                .ok_or_else(|| anyhow!("求解前缺少产品目标"))?;
+            let lookup = SolveLookup {
+                product: product_target,
+                platform,
+                host,
+                known,
+                dep_sources: &dep_sources,
             };
-            for need in base {
-                let edge = dep_source::need_edge(&target.id(), "base", need)?;
-                edges.entry(edge.slot.clone()).or_default().push(edge);
-            }
-            let active_features: Vec<String> = match target.kind {
-                Kind::Product | Kind::Component => selected_features
-                    .get(&target.id())
-                    .cloned()
-                    .unwrap_or_default(),
-                Kind::Dep => {
-                    let raw = dep_feature_raw
-                        .get(&target.name)
-                        .cloned()
-                        .unwrap_or_default();
-                    dep_features_enabled(target, &raw, &defaults, platform)?
-                }
-                Kind::Tool => Vec::new(),
-            };
-            for name in active_features {
-                if let Some(feature) = target.features.get(&name) {
-                    for need in &feature.needs {
-                        let edge =
-                            dep_source::need_edge(&target.id(), &format!("feature.{name}"), need)?;
-                        edges.entry(edge.slot.clone()).or_default().push(edge);
-                    }
-                }
-            }
-        }
+            collect_solve_edges(
+                known,
+                selected_features,
+                dep_feature_raw,
+                &defaults,
+                &lookup,
+            )?
+        };
         resolve_edges_sources(&edges, &mut dep_sources)?;
         let mut active = managed_slots_from_edges(&edges, &dep_sources);
         active.extend(active_components.iter().cloned());
-        bindings = bind::resolve_scoped_for_package(
+        let new_bindings = bind::resolve_scoped_for_package(
             catalog,
             bundle,
             metas,
@@ -1106,13 +1357,62 @@ fn expand_package_feature_needs(
             &active,
             &repo.product_package_id,
         )?;
-        let added = load_bound_package_deps(repo, catalog, &bindings, metas, platform, known)?;
-        if !added && bindings.lines == previous_lines {
-            break;
+        let _ = load_bound_package_deps(repo, catalog, &new_bindings, metas, platform, known)?;
+        let next_defaults = bind::resolve_dep_feature_defaults(bundle, &new_bindings);
+        let (next_edges, next_active_features) = {
+            let product_target = known
+                .values()
+                .find(|target| target.kind == Kind::Product)
+                .ok_or_else(|| anyhow!("求解前缺少产品目标"))?;
+            let lookup = SolveLookup {
+                product: product_target,
+                platform,
+                host,
+                known,
+                dep_sources: &dep_sources,
+            };
+            collect_solve_edges(
+                known,
+                selected_features,
+                dep_feature_raw,
+                &next_defaults,
+                &lookup,
+            )?
+        };
+        let snapshot = SolveSnapshot::build(
+            &new_bindings,
+            &dep_sources,
+            known,
+            &next_active_features,
+            &next_edges,
+            bundle,
+        );
+        let key = snapshot.key();
+        bindings = new_bindings;
+        if previous_key.as_deref() == Some(key.as_str()) {
+            return Ok((bindings, dep_sources));
         }
-        previous_lines = bindings.lines.clone();
+        if seen.contains_key(&key) {
+            bail!(
+                "{}",
+                solve_cycle_message(
+                    &snapshot,
+                    &next_edges,
+                    &bindings,
+                    &next_active_features,
+                    &next_defaults,
+                )
+            );
+        }
+        seen.insert(key.clone(), history.len());
+        history.push(snapshot);
+        previous_key = Some(key);
     }
-    Ok((bindings, dep_sources))
+    bail!(
+        "多阶段求解超过 {MAX_ROUNDS} 轮仍未收敛；最后状态：{} 个槽、{} 个目标",
+        bindings.lines.len(),
+        known.len()
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1587,7 +1887,7 @@ fn run_body(
 
     let bundled = product_meta.bundled.clone();
 
-    let default_names: Vec<String> = bundle.default_components.keys().cloned().collect();
+    let default_names: Vec<String> = bundle.default_components.iter().cloned().collect();
     for name in &default_names {
         if bundled.iter().any(|item| item == name) {
             let has_recipe = repo
@@ -1847,27 +2147,7 @@ fn run_body(
     };
     domain::apply_inputs(&mut reg, &resolved_inputs)?;
 
-    let mut preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
-    if seeded_defaults {
-        let default_sel = bundle::selection(&reg, &bundle, &series, &selected)?;
-        for (name, spec) in &default_sel.per_component {
-            let Some(entry) = project.components.get_mut(name) else {
-                continue;
-            };
-            if entry.mode.is_empty()
-                && let Some(mode) = &spec.mode
-            {
-                entry.mode = mode.clone();
-            }
-            entry.deps = spec.deps.clone();
-            entry.features = spec
-                .features
-                .clone()
-                .unwrap_or_default()
-                .into_iter()
-                .collect();
-        }
-    }
+    let mut preset_sel = bundle::component_defaults(&reg, &bundle, &series, &selected)?;
 
     domain::check_bundle(&reg, &bundle)?;
     let no_selection = crate::recipe::TargetSelection::new();
@@ -1961,9 +2241,11 @@ fn run_body(
         &prelim_lines,
         &lock_versions,
         &platform,
+        &reg.host,
         &mut known,
         &active_features,
         &features_base,
+        &bindings,
         dep_sources,
     )?;
     bindings = final_bindings;
@@ -1985,13 +2267,15 @@ fn run_body(
         &platform,
     )?;
     let dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
+    bundle::validate_active_dep_options(&bundle, &bindings, &reg)?;
+    let dep_variants = bind::resolve_dep_variants(&bundle, &bindings);
     domain::apply_inputs(&mut reg, &resolved_inputs)?;
     sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
     sections::apply_section(&mut reg, "modules", &selected_modules)?;
     domain::apply_entry_override(&mut reg, &bundle)?;
     domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
     domain::apply_configure(&mut reg, &selected_configure)?;
-    preset_sel = bundle::presets(&reg, &bundle, &series, &selected)?;
+    preset_sel = bundle::component_defaults(&reg, &bundle, &series, &selected)?;
     cli_sel = match &scheme_list {
         Some(list) => recipe::parse_scheme(&reg, list)?,
         None => Selection::parse(&reg, &components.component)?,
@@ -2179,6 +2463,31 @@ fn run_body(
                 "{}",
                 render::component_list_text(&reg, &project, installed, pending)
             );
+            for (name, entry) in &project.components {
+                if entry.options_source == "migrated" {
+                    println!(
+                        "注意: component:{name} 的显式选项来自旧 State 迁移（migrated，作用域 {}）",
+                        if entry.scope.is_empty() {
+                            "未知"
+                        } else {
+                            entry.scope.as_str()
+                        }
+                    );
+                }
+            }
+            for (name, dep) in &project.deps {
+                if dep.options_source == "migrated" {
+                    println!(
+                        "注意: dep:{name} 的显式选项来自旧 State 迁移（migrated，作用域 {}@{}）",
+                        dep.package_name(name),
+                        if dep.line.is_empty() {
+                            "未知"
+                        } else {
+                            dep.line.as_str()
+                        }
+                    );
+                }
+            }
         }
         Cmd::Graph { .. } => {
             let names = scheme_names(&project, &raw, None);
@@ -2232,7 +2541,7 @@ fn run_body(
                 &plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?,
                 static_intent,
                 dependency_layout,
-                &bundle.dep_variants,
+                &dep_variants,
                 &prepared,
             )?;
             sim.platform_bundle = selected_platform.name.clone();
@@ -2309,7 +2618,7 @@ fn run_body(
                 Some(&resolved),
                 dependency_layout,
                 &layout::opt_dir(&cli.root),
-                &bundle.dep_variants,
+                &dep_variants,
             );
             let prepared = prepare_order(
                 &reg,
@@ -2392,7 +2701,7 @@ fn run_body(
                 &build_features,
                 static_intent,
                 dependency_layout,
-                &bundle.dep_variants,
+                &dep_variants,
                 &prepared,
             )?;
             sim.platform_bundle = selected_platform.name.clone();
@@ -2414,7 +2723,7 @@ fn run_body(
                 goruntime,
                 static_link: static_intent,
                 dependency_layout,
-                dep_variants: &bundle.dep_variants,
+                dep_variants: &dep_variants,
             };
             // 复用判定只在下载前做一次；`--downloads` 不判定，下载后直接返回。
             let dep_plan = if download.downloads {
@@ -2486,7 +2795,7 @@ fn run_body(
             if !project.active {
                 bail!("当前没有构建过 {target_name} {series}");
             }
-            let sel = project.as_selection();
+            let sel = project.as_selection_for(&reg);
             if locked {
                 if project.installed_version.is_empty() {
                     bail!(
@@ -2568,6 +2877,15 @@ fn run_body(
         Cmd::Audit { .. } => {
             let names = scheme_names(&project, &raw, None);
             project.apply_scheme(&mut reg, &names)?;
+            bundle::validate_all_bundle_options(
+                &repo.resources.root,
+                selected_platform,
+                &repo.packages,
+                &repo.declarations,
+                &metas,
+                &catalog,
+                &platform,
+            )?;
             let product = reg.product_any()?.clone();
             let report = audit::run(
                 &reg,
@@ -2678,9 +2996,17 @@ fn run_body(
             if in_scheme && !force {
                 let names = scheme_names(&project, &raw, None);
                 let effective = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
-                let current = project.as_selection();
-                let same = effective.per_component.get(&name) == current.per_component.get(&name)
-                    && effective.dep_intents == current.dep_intents;
+                let baseline = project.effective_selection(
+                    &reg,
+                    &Selection::default(),
+                    &preset_sel,
+                    &names,
+                )?;
+                let same =
+                    component_spec_equivalent(
+                        effective.per_component.get(&name),
+                        baseline.per_component.get(&name),
+                    ) && dep_intents_equivalent(&effective.dep_intents, &baseline.dep_intents);
                 if same {
                     println!("{name} 已在方案里（{mode}），产物齐全");
                     return Ok(RunOutcome::Done);
@@ -2740,7 +3066,7 @@ fn run_body(
             if matches!(site, marker::Site::Absent) {
                 project.bindings.extend(pin_lines(&cli_pins));
                 project.sync_selection(&reg, &sel, &names)?;
-                // 变体要按求解时实际用的 feature 集合算；bundle 的 [dep_features]
+                // 变体要按求解时实际用的 feature 集合算；bundle 的 [dep_options]
                 // 默认值只在求解时应用，原始 features 里没有，直接传会漏依赖。
                 let build_features =
                     plan::with_dep_defaults(&reg, &order, &features, &dep_defaults)?;
@@ -2750,7 +3076,7 @@ fn run_body(
                     &build_features,
                     &order,
                     variant::main_variant(static_intent),
-                    &bundle.dep_variants,
+                    &dep_variants,
                 )?;
                 project.set_deps(&order, &features, &requests, &sel.dep_intents);
                 project.save(&state_file)?;
@@ -2803,7 +3129,7 @@ fn run_body(
                 goruntime,
                 static_link: static_intent,
                 dependency_layout,
-                dep_variants: &bundle.dep_variants,
+                dep_variants: &dep_variants,
             };
             let dep_plan = if download.downloads {
                 None
@@ -3022,7 +3348,7 @@ fn run_body(
                     goruntime,
                     static_link: static_intent,
                     dependency_layout,
-                    dep_variants: &bundle.dep_variants,
+                    dep_variants: &dep_variants,
                 };
                 let dep_plan = if download.downloads {
                     None
@@ -3079,7 +3405,7 @@ fn run_body(
                     &build_features,
                     &order,
                     variant::main_variant(static_intent),
-                    &bundle.dep_variants,
+                    &dep_variants,
                 )?;
                 project.set_deps(&order, &features, &requests, &sel.dep_intents);
             } else {
@@ -3105,7 +3431,7 @@ fn run_body(
                     Some(&resolved),
                     dependency_layout,
                     &layout::opt_dir(&cli.root),
-                    &bundle.dep_variants,
+                    &dep_variants,
                 );
                 record.scheme_cmd = scheme.command.clone();
                 marker::write(&cli.root, &target_name, &tree_version, &record)?;
@@ -4201,6 +4527,40 @@ fn parse_cli_features(raw: &[String]) -> Result<(spec::FeatureExpr, bool)> {
         expr = expr.compose(&next);
     }
     Ok((expr, clear))
+}
+
+/// 判断两次选择对同一个组件是否语义相同（忽略 CLI 脏标记等内部字段）。
+fn component_spec_equivalent(
+    left: Option<&recipe::ComponentSpec>,
+    right: Option<&recipe::ComponentSpec>,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => {
+            left.mode == right.mode
+                && left.features == right.features
+                && left.deps == right.deps
+                && left.version == right.version
+        }
+        _ => false,
+    }
+}
+
+/// 判断依赖意图是否语义相同（忽略 `explicit_dirty`）。
+fn dep_intents_equivalent(
+    left: &BTreeMap<String, recipe::DepIntent>,
+    right: &BTreeMap<String, recipe::DepIntent>,
+) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter().all(|(name, intent)| {
+        right.get(name).is_some_and(|other| {
+            intent.source == other.source
+                && intent.variant == other.variant
+                && intent.features == other.features
+        })
+    })
 }
 
 fn reg_features(reg: &Registry, sel: &Selection) -> BTreeMap<String, Vec<String>> {

@@ -81,8 +81,8 @@ if !self.targets.contains_key(&id) {
 
 而依赖库的 recipe 只有在 `bindings` 里有版本线时才加载
 （`src/recipe.rs` 里「没绑定版本线的多线依赖库不加载」）。除了 `validate_refs`，
-还有第二处同样的耦合：`bundle::presets` / `bundle::selection` 会遍历
-`[component_presets]` 和 `[default_components]` 的**全部**条目，`build_spec` 里的
+还有第二处同样的耦合：`bundle::component_defaults` / `bundle::selection` 会遍历
+`[component_options]` 和 `[default_components]` 的**全部**条目，`build_spec` 里的
 `reg.get("dep:x")` 同样要求依赖已经加载。
 
 两处加起来的结果是：只要「某个未选中组件声明了 dep、而这条多线依赖这次没有绑定」，
@@ -96,7 +96,7 @@ if !self.targets.contains_key(&id) {
 | 已确认 | 文档与实现不一致 | 文档写「只由已选组件」，代码收集全部 bundled |
 | 已确认 | 三类过度约束 | 禁用扩展后，显式换多线依赖的线会被未选中组件否决 |
 | 已确认 | 幽灵自动绑定提示 | 未选中组件的约束会把不在构建图里的 dep 绑上并打印「注意」 |
-| 潜在 | 未激活 preset 也强制绑定 | `[component_presets]` / `[default_components]` 为未选中组件构建 spec，缺默认线时同样阻断 |
+| 潜在 | 未激活组件 Options 也强制绑定 | `[component_options]` / `[default_components]` 为未选中组件构建 spec，缺默认线时同样阻断 |
 | 潜在 | 维护陷阱 | 依赖新增线、bundle 默认前进时，无关安装会失败；`PRODUCT_DEP_LINES` 缺系列会挡住未选中该组件的方案（改造后消失） |
 | 不是问题 | 默认安装、构建闭包、下载、state | 默认安装里 `openssl` / `curl` / `libxml` 都被选中；bindings 不决定构建图，state 按闭包裁剪 |
 
@@ -106,7 +106,7 @@ if !self.targets.contains_key(&id) {
 
 - 依赖线约束只由已选组件和产品本身贡献；
 - 只有进入构建图的 `needs` 才要求对应依赖可解析；
-- 未选中组件的 `[component_presets]` / `[default_components]` 声明不要求依赖已绑定，
+- 未选中组件的 `[component_options]` / `[default_components]` 声明不要求依赖已绑定，
   只有该组件被选中时才构建它的 spec；
 - 选线规则不变：bundle 默认线优先；没有默认线且兼容约束恰好剩一条时自动使用并
   打印提示；多条候选时报错并提示 `--dep`；没有候选时按现有规则报冲突；
@@ -215,7 +215,7 @@ let considered: Vec<String> = selected_components.to_vec();
 error: component:swoole 的 needs 里的 libcurl 没有绑定版本线；用 --dep libcurl=<线> 指定（可用：7.88, 8.23）
 ```
 
-同一类提示也会从 `[component_presets]`、`dep_configure` 或
+同一类提示也会从 `[component_options]`、`dep_configure` 或
 `--component curl=dep:libcurl` 路径出现，文案里的引用位置相应换成 `dep` 或
 `dep_configure`。
 

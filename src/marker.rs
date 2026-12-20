@@ -1698,6 +1698,7 @@ mod tests {
                 source: Some("system".into()),
                 variant: Some("static".into()),
                 features: vec!["-simd".into()],
+                explicit_dirty: false,
             },
         );
         let bindings =

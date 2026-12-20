@@ -46,9 +46,9 @@ old_recipes/                     # 旧布局本机归档，Git 忽略，不参�
 | `packages/**/source.toml` | TOML | 源码段版本线 → 补丁数组；每个补丁写 `version`、`url`、`sha256`；`[upstream]` 写默认查询规则，`[upstreams.<名字>]` + 线内 `upstream` 写按线规则 | 版本号、下载地址、`catalog update` |
 | `packages/toolchain.toml` | TOML | `[linkers.*]` 声明具名 Linker、探测命令和平台；`[flow.*.linker]` 声明注入方式 | Bundle `[toolchain]` / `--linker` |
 | `packages/images.toml` | TOML | 构建镜像家族和 `[package_maps.*]` 命令 → 包名 | 宿主缺命令提示、容器自动装包 |
-| `bundles/platform/fedora43.toml` | TOML | 默认 Platform Bundle（`default = true`）：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]` / `[target...]` / `[toolchain]` | 未指定 `--platform-bundle` 且 state 无记录时使用 |
+| `bundles/platform/fedora43.toml` | TOML | 默认 Platform Bundle（`default = true`）：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_options]` / `[target...]` / `[toolchain]` | 未指定 `--platform-bundle` 且 state 无记录时使用 |
 | `bundles/platform/debian13.toml` | TOML | 非默认 Platform Bundle 示例（`name = "debian13"`，`default = false`） | `--platform-bundle debian13` 显式选择；选中后写入 state 供后续命令沿用 |
-| `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag） | TOML | 固定 Header `product` / `series` / `package_name` / `tag`；组件线、`[deps]`（可带 `pin`）、`[dep_sources]`、`[dep_variants]`、domain 默认值、`[component_presets]`、`[default_components]` | 对应安装目标的默认值；没有 default Tag 时不会自动选其他 Tag |
+| `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag） | TOML | `[product]`（固定 Header `product` / `series` / `package_name` / `tag` + 产品 `features`）、`[components]` 组件线、`[deps]`（可带 `pin`）、`[dep_sources]`、`[component_options]`、`[dep_options]`、domain 默认值、文件最后的 `[default_components]`（条目 `{}`） | 对应安装目标的默认值；没有 default Tag 时不会自动选其他 Tag |
 | `packages/product/<产品>/<产品>.star` | Starlark | 产品怎么构建：`TARGET`、`bundled_disable`、`domain`、`toolchain` | 构建产品本体 |
 | `packages/components/<产品>/<名字>/<名字>.star` | Starlark | 组件怎么构建：`modes`、`needs`、`features`、`prepare`；多版本线可在 `[compat.<线>].recipe` 指向同目录独立 Star（如 `swoole`） | 选中该组件时参与方案和构建 |
 | `packages/dep/<名字>/<名字>.star` | Starlark | 依赖库怎么构建：`build`（autoconf / cmake / script）、依赖、产物 | 被产品 / 组件通过 `needs` 或 feature 引入 |
@@ -57,8 +57,9 @@ old_recipes/                     # 旧布局本机归档，Git 忽略，不参�
 
 - `package.toml` 声明身份与允许的线，`source.toml` 存版本和地址，Recipe 写构建逻辑，
   Bundle 只写默认值。
-- 默认版本线只写在 Bundle：有独立版本线的组件写顶层，依赖线写 `[deps]`。bundled
-  组件没有自己的版本线，不能写顶层；它的默认启用看 `[default_components]`。
+- 默认版本线只写在 Bundle：有独立版本线的组件写 `[components]`，依赖线写 `[deps]`。
+  bundled 组件没有自己的版本线，不能写 `[components]`；它的默认启用看
+  `[default_components]`，默认 Options 看 `[component_options]`。
 - 补丁号默认只写在 `source.toml`。Recipe 不写 `x.y.z` 这样的补丁号；Bundle 可以给
   当前 Bundle 的依赖 / 外部组件声明 `pin` 固定补丁版本，但引用的版本必须已经在
   `source.toml` 里。
@@ -89,12 +90,14 @@ state.json                    记录这次实际选了什么；CLI 可以临时�
 以 `bundles/product/php/php@8.5.toml` 为例：
 
 ```toml
-# 只写默认版本线，不写补丁号；顶层是组件，[deps] 是依赖库。
+# 只写默认版本线，不写补丁号；Header 在 [product]，组件线在 [components]。
+[product]
 product = "php"
 series = "8.5"
 package_name = "php-8.5"
 tag = "default"
 
+[components]
 swoole = "6.2"
 xdebug = "3.5"
 
@@ -105,16 +108,17 @@ libcurl = "8.23"
 
 - **改依赖库的默认线**：改 `[deps]` 里对应的一行。例如把
   `openssl = "3.5"` 改成 `openssl = "4.0"`。
-- **改组件的默认线**：改同文件顶层的组件键。例如 `swoole = "6.2"` 里的值就是
+- **改组件的默认线**：改 `[components]` 里对应的一行。例如 `swoole = "6.2"` 里的值就是
   PHP 8.5 选 swoole 时默认用的线。
-- **改默认组件集合**：改 `[default_components]`。
+- **改默认组件集合**：改 `[default_components]`（条目只写 `{}`；组件被选中时的默认
+  `mode` / `features` / `deps` 写到 `[component_options.<组件>."<作用域>"]`）。
 - **固定某个补丁版本**：把对应依赖改成表，`version` 仍是版本线，`pin` 是固定补丁：
   ```toml
   [deps]
   luajit = { version = "2.1", pin = "2.1-20261107" }
   ```
-  也可以写成 `[deps.luajit] version = "2.1"; pin = "2.1-20261107"`；顶层有独立版本线的
-  组件同样写 `swoole = { version = "6.2", pin = "6.2.5" }`。`pin` 必须属于 `version`
+  也可以写成 `[deps.luajit] version = "2.1"; pin = "2.1-20261107"`；`[components]` 里
+  有独立版本线的组件同样写 `swoole = { version = "6.2", pin = "6.2.5" }`。`pin` 必须属于 `version`
   这条线且在 catalog 里存在，否则报错。**`pin` 只是当前 Bundle 对选用补丁的锁定，
   不代表 catalog 不再更新**：`catalog update` 仍照常更新 `source.toml`，只是
   `install` / `update` / `add` / `remove` 使用 pin 的补丁，不会在使用时把它自动升到
@@ -180,9 +184,10 @@ PHP 8.4。直接写 `swoole = "6.0"` 会在解析时报「不支持产品 8.5」
 [target.'cfg(all(target_os = "linux", distro = "fedora"))'.deps]
 openssl = "3.5"
 
-# 只在 x86_64 上增加一个默认组件。
-[target.'cfg(target_arch = "x86_64")'.default_components]
-openssl = { mode = "static" }
+# 只在 x86_64 上把 openssl 的默认挂载方式改成 static（Options 不写在
+# [default_components] 里）。
+[target.'cfg(target_arch = "x86_64")'.component_options.openssl."8.5"]
+mode = "static"
 ```
 
 ```python
@@ -254,37 +259,61 @@ PHP 的 `static` 会编进 PHP 本体，加删都要重编；`shared` 只多编�
 ### 改成默认组件
 
 默认启用集合在 `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]`。
-组件被选中时的默认 feature / 依赖转授写在 `[component_presets]`；默认项用 `ref`
-引用同名预设，不要再重复写 features / deps：
+组件被选中时的默认 `mode` / `feature` / 依赖转授写在
+`[component_options.<组件>."<作用域>"]`：外部组件用组件版本线作作用域，bundled
+组件用当前产品系列：
 
 ```toml
-[component_presets]
-myext = { features = ["foo"], deps = { libcurl = ["ssl"] } }
+[component_options.myext."1.2"]
+features = ["foo"]
+deps = { libcurl = ["ssl"] }
 
+[component_options.gd."8.6"]
+mode = "shared"
+features = ["jpeg", "webp", "freetype"]
+
+# 必须是文件最后一个表；条目只写 {}
 [default_components]
-myext = { ref = "component_presets.myext" }
+myext = {}
+gd = {}
 ```
 
-- `ref` 只能是 `component_presets.<同名组件>`。
+- 旧 `[component_presets]`、`[default_components]` 里的内联 Options / `ref` 已被移除，
+  遇到会明确报错并提示迁移到 `[component_options]`。
 - `[default_components]` 必须放在 TOML 文件最后；表头之后的裸键都属于它。
 - 默认集合只在**首次安装**（还没有 state）时铺进方案。已有项目不会自动补新默认项，
-  要用 `add` 加进去。
-- `[component_presets]` 只决定组件被选中时用什么 feature，不会让组件默认安装。
+  要用 `add` 加进去；State 只保存显式 Options，Bundle 默认不写入 State。
+- `[component_options]` 只决定组件被选中时用什么 Options，不会让组件默认安装。
 
 ### 依赖库的 feature 默认值
 
-依赖库自己的 feature（如 libcurl 的 TLS / zlib / IDN）默认值写在
-`bundles/platform/fedora43.toml` 的 `[dep_features]`：
+依赖库自己的 feature（如 libcurl 的 TLS / zlib / IDN）默认值写在匹配最终依赖身份
+（槽 + `包@包线`）的 `[dep_options.<槽>."<作用域>"]`：
 
 ```toml
-[dep_features]
-libzip = ["bzip2", "lzma", "zstd"]
-libcurl = ["ssl", "nghttp2", "zlib", "libidn2"]
-libtiff = ["webp", "zstd", "lzma", "jbig", "lerc"]
+# bundles/platform/fedora43.toml；同名包可简写为包线
+[dep_options.libzip."libzip@1.12"]
+features = ["bzip2", "lzma", "zstd"]
+
+[dep_options.libcurl."libcurl@8.23"]
+features = ["ssl", "nghttp2", "zlib", "libidn2"]
+
+[dep_options.libtiff."libtiff@4.7"]
+features = ["webp", "zstd", "lzma", "jbig", "lerc"]
+
+# x86_64 上的条件覆盖；缺 nasm 时默认 feature 告警并丢弃
+[target.'cfg(target_arch = "x86_64")'.dep_options.jpeg."libjpeg-turbo@3.1"]
+features = ["simd"]
 ```
 
-- key 是依赖库的包名；只有这个依赖进入产品依赖图时，默认才生效。
-- 产品系列的 Bundle 也可以写 `[dep_features]`，按依赖槽覆盖或追加。
+- key 是依赖槽，作用域是最终 `(package, package_line)`；逻辑线（如 `zlib 1.3`）只用于
+  消费者约束，不用于 Options 匹配。
+- 只有这个依赖以 managed 来源进入最终依赖图时才应用；换线、换 Provider 或来源为
+  `bundled` / `system` 时块不生效也不报能力错误。
+- 产品系列的 Bundle 也可以写 `[dep_options]`，同作用域按层覆盖；`features` 支持
+  `...` / `-名字` / `[]` 集合表达式。
+- 未知 feature 名始终报错；已声明但 `requires` 不满足时 Bundle 默认告警丢弃，
+  CLI / State 显式选择报错。
 - 命令行用 `--component 'curl=dep:libcurl[brotli,ldap]'` 追加，`[-zlib]` 关闭默认项；
   选择会写进 state，后续命令继续生效。
 
@@ -298,16 +327,19 @@ libtiff 的默认集对应 Fedora 43 的 `libtiff.spec`；`libdeflate` 是 Defla
 
 ### 依赖库的默认变体
 
-产品系列 Bundle 的 `[dep_variants]` 按依赖槽指定默认构建成 `shared` 还是
+`[dep_options.<槽>."<作用域>"] variant` 按最终依赖作用域指定默认构建成 `shared` 还是
 `static`；只在依赖进入本次 managed 依赖闭包时生效，不写入 state：
 
 ```toml
-[dep_variants]
-libxcrypt = "static"
+[dep_options.libxcrypt."4.5"]
+variant = "static"
+
+[dep_options.zlib."zlib-ng-compat@2.3"]
+variant = "static"
 ```
 
-优先级为 CLI `--dep <槽>=variant:...` > state 显式 variant > `--static` 意向 >
-Bundle `[dep_variants]` > link unit 自动推导。`static` 可把自然的 shared 请求改成
+优先级为 CLI `--dep <槽>=variant:...` > State 显式 variant（作用域匹配）> `--static`
+意向 > 匹配的 Bundle `dep_options.variant` > link unit 自动推导。`static` 可把自然的 shared 请求改成
 static；`shared` 不会把 `--static` 意向降级。例如关掉 nginx 的 `xcrypt` feature 后
 libxcrypt 不在闭包里，这条默认值自动忽略；测试 shared 构建用
 `--dep 'libxcrypt=variant:shared'`。
@@ -345,7 +377,7 @@ artifacts = [
 
 不要为了“能配置”加一条没验证过的线；每条线都要有地址、能构建、能跑目标功能。
 新增产品系列还要同时有 `packages/product/<产品>/package.toml`、系列 Recipe、对应
-`bundles/product/<产品>/<产品>@<系列>.toml`（Header 写 `product` / `series` /
+`bundles/product/<产品>/<产品>@<系列>.toml`（`[product]` 表写 `product` / `series` /
 `package_name` / `tag = "default"`）和该产品系列 `source.toml` 的线。非默认形态 Bundle
 使用 `{product}-{tag}@{series}.toml` 文件名并通过安装目标 `{product}-{tag}@{series}` 选择；
 改完 Bundle 跑 `python3 scripts/check-bundles.py` 检查文件名、Header、目录、Package 引用和唯一性。

@@ -52,7 +52,7 @@ phprt install greatsql@8.4 --dep 'libprotobuf=source:managed' --dep 'abseil=vari
 protobuf 的依赖槽叫 `libprotobuf`：`protobuf` 已经是 PHP 扩展的组件名，两个名字
 相同时组件那侧的版本线会盖到依赖槽上。managed 用 24.4，和源码包内置的 protobuf
 同版本；24 起 protobuf 实现依赖 abseil，managed 会连带构建 phprt 的 abseil
-（20230802.1）。8.4 bundle 默认把 abseil 构建成 static（`[dep_variants] abseil =
+（20230802.1）。8.4 bundle 默认把 abseil 构建成 static（`[dep_options.abseil."20230802"] variant =
 "static"`），静态链进 `libprotobuf*.so`，不向安装树复制 85 个 `libabsl_*.so`；
 需要 shared abseil 时用 `--dep 'abseil=variant:shared'` 覆盖。
 

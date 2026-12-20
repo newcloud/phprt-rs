@@ -9,7 +9,8 @@
 
 ```text
 产品 + 系列       命令行目标 php@8.5
-bundle           该系列组件默认线 + [deps] 依赖库默认线 + 可选 pin + component_presets + default_components
+bundle           该系列 [components] 组件默认线 + [deps] 依赖库默认线 + 可选 pin +
+                 [component_options] / [dep_options] + [default_components]
 CLI --component version: / --dep
 state.bindings   之前显式保存的线
 catalog          每条线的最新补丁
@@ -191,16 +192,21 @@ provider 的 `self.line` 是包线（`2.3`）；`deps.<槽>` 的 key 仍然是�
                  + --component
 ```
 
-- `default_components` 是 TOML 表：`mode` / `features` / `deps`，不允许 `version:`。
-- 默认组件必须是当前产品系列的 component recipe：产品 `bundled` 子集，或兼容当前系列的外部组件（如 PHP 8.6 的 15 个外部扩展）。外部默认组件按 profile 的 source 默认 mode 安装。
-- `default_components` 可用 `ref = "component_presets.<同名组件>"` 引用
-  `[component_presets]`；写 ref 时不能再写本地 `features` / `deps`，`mode` 仍可本地覆盖。
-- `[component_presets]` 只给被选中的组件提供默认配置，不加入默认方案。
-- 选中组件时的优先级：CLI 显式 `feature:[...]`（含 `[]`） > state > preset > 空。
-- 首次 install / add / remove 会把默认集和 preset materialize 到 state；
-  已有 state 不随 `default_components` / `component_presets` 变化。
-- 不做依赖展开：有依赖的 bundled 组件要在 `default_components` 里一起写。
-- 条件 feature 在当前产品 / 依赖线下不可用时提示并丢弃；显式 `--component` 选择才报错。
+- `[default_components]` 只是默认安装集合，条目写 `name = {}`，必须是文件最后一个表；
+  Options 写在 `[component_options.<组件>."<作用域>"]`，不决定组件是否默认安装。
+- 默认组件必须是当前产品系列的 component recipe：产品 `bundled` 子集，或兼容当前系列的外部组件（如 PHP 8.6 的兼容外部扩展）。外部默认组件按 profile 的 source 默认 mode 安装。
+- 选中组件时的优先级：CLI 显式 `feature:[...]`（含 `[]`） > State 显式（作用域匹配）>
+  `[component_options]` > 空。组件状态保存的是带作用域的显式 Options，Bundle 默认不写入
+  State；旧 State 迁移为 `migrated` 快照，只在原作用域生效，换线 / 换 Provider 后不继承
+  并在成功同步时清理。
+- 首次 install / add / remove 只在 State 初始化 / 用户显式修改时写入显式 Options；
+  已有 State 不随 `default_components` / `component_options` 变化。
+- 有依赖的 bundled 组件仍要和依赖一起进入方案；依赖闭包由插件 / 组件 `needs` 和 feature
+  `needs` 展开，不做隐式裁剪。
+- 条件 feature 在当前产品 / 依赖线下不可用：Bundle 默认 (来自
+  `[component_options]` / `[dep_options]`) 提示并丢弃，CLI / State 显式选择报错。
+- 多阶段求解按 `bindings -> effective_options -> targets -> closure` 迭代到状态稳定；
+  每次保存规范化状态摘要，重复出现且未收敛时报告循环和触发链。
 
 ### 4.2 产品 configure 参数
 
@@ -273,7 +279,7 @@ standalone 组件不进入产品的子节点，改为在产品之后单独展开
 本次选择算出的集合：
 
 ```text
-current(dep) = ∪ { 每个 component 的被选中 dep 方括号里的正向 feature }
+current(dep) = ∪ { 每个 component 的 [component_options].deps 与 dep:NAME[...] 正向 feature }
              ∪ --dep 'NAME=feature:[...]' 里的正向 feature
              ∪ 产品 deps 里声明的 feature
                - 显式关闭的 `-名字`（组件 dep: 或 --dep feature:）
@@ -282,8 +288,14 @@ current(dep) = ∪ { 每个 component 的被选中 dep 方括号里的正向 fea
 最终构建集合：
 
 ```text
-build(dep) = eval(state / CLI 表达式, bundle [dep_features] 默认)
+build(dep) = eval(State / CLI 表达式,
+                 匹配最终 (slot, package, package_line) 的 [dep_options] 默认)
 ```
+
+- `[dep_options.<槽>."<包@包线>"]` 的作用域按最终 Provider 与包线匹配；逻辑线只用于约束，
+  同名包可省略包名。非 `managed` 来源不应用 dep_options。
+- 未知 feature 名在 Bundle 默认、CLI、State / `migrated` 中始终报错；名字存在但
+  `requires` 不满足时，Bundle 默认告警并丢弃，CLI / State 显式报错。
 
 - 组件 `dep:` / 产品 `deps` 是 delta：多个消费者的请求取并集；同一依赖同时开启和
   关闭时关闭优先。`--dep` / state 是依赖自己的表达式：没有 `...` 时替换默认集合，

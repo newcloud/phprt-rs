@@ -21,14 +21,18 @@ krb5 = "1.22"
 openldap = "2.6"
 
 # libzip 的 bzip2 / lzma / zstd 后端一起开，和 Fedora 的 libzip.spec 一致。
-[dep_features]
-libzip = ["bzip2", "lzma", "zstd"]
+[dep_options.libzip."libzip@1.12"]
+features = ["bzip2", "lzma", "zstd"]
 # libcurl 只默认开 Fedora common 段的开关；其它后端留给组件显式打开。
-libcurl = ["ssl", "nghttp2", "zlib", "libidn2"]
+[dep_options.libcurl."libcurl@7.88"]
+features = ["ssl", "nghttp2", "zlib", "libidn2"]
+[dep_options.libcurl."libcurl@8.23"]
+features = ["ssl", "nghttp2", "zlib", "libidn2"]
 # libtiff 的压缩后端和 Fedora 的 libtiff.spec 一致；libdeflate 只是 Deflate
 # 的加速后端，Fedora 也不开，这里留给显式选择。
-libtiff = ["webp", "zstd", "lzma", "jbig", "lerc"]
+[dep_options.libtiff."libtiff@4.7"]
+features = ["webp", "zstd", "lzma", "jbig", "lerc"]
 
 # libjpeg-turbo 的 SIMD 只在 x86_64 开启：需要 nasm，缺命令时全局默认只提示并跳过。
-[target.'cfg(target_arch = "x86_64")'.dep_features]
-libjpeg-turbo = ["simd"]
+[target.'cfg(target_arch = "x86_64")'.dep_options.jpeg."libjpeg-turbo@3.1"]
+features = ["simd"]

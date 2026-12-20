@@ -117,7 +117,7 @@ PHP 产品包接入前，先把 PHP 8.6 完整闭包所需的依赖、工具和�
 - `packages/dep/` 新增 32 个依赖包：PHP 8.6 默认组件和可选组件/feature 所需依赖，以及旧全局默认线引用的 `libpsl`、`libssh`、`krb5`、`openldap`。Recipe 使用新 `dep()` 声明，身份、版本线、下载地址和 SHA256 在 `package.toml` / `source.toml`；`jbigkit -> jbig`、`libjpeg-turbo -> jpeg` 的 provider 关系写入 `[provides]`。
 - `packages/tools/autoconf/` 迁入 autoconf 工具包，供 PHP 扩展 `phpize` 构建使用。
 - `source.toml` 的 `[upstream]` 从旧 `recipes/upstream/*.star` 迁入；`version` 字段按 Source 约定允许省略（如 `sqlite` 在 `link` 正则里直接命名 `version` 组）。
-- `bundles/platform/fedora43.toml`（默认；`debian13.toml` 为独立非默认配置）迁移旧全局共享配置：`zlib`、`jpeg`、`bzip2`、`xz`、`zstd`、`libunistring`、`libidn2`、`libpsl`、`libssh`、`krb5`、`openldap` 默认线，`libzip` / `libcurl` / `libtiff` 的 `[dep_features]`，以及 x86_64 上 `libjpeg-turbo = ["simd"]` 的平台默认。
+- `bundles/platform/fedora43.toml`（默认；`debian13.toml` 为独立非默认配置）迁移旧全局共享配置：`zlib`、`jpeg`、`bzip2`、`xz`、`zstd`、`libunistring`、`libidn2`、`libpsl`、`libssh`、`krb5`、`openldap` 默认线，`libzip` / `libcurl` / `libtiff` 的 `[dep_options]`，以及 x86_64 上 `libjpeg-turbo = ["simd"]` 的平台默认。
 - PHP 8.6 产品包、内置/外部组件和产品 Bundle 尚未迁入，`php@8.6` 仍走旧 `recipes/` 路径；Nginx 新路径不受影响。
 - 回归测试覆盖全部新增依赖包和 autoconf 的 BuildDefinition 加载，以及新 Platform Bundle 的默认线/feature 合并。
 
@@ -184,7 +184,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - 两条系列都迁入旧 Recipe 的 `xcrypt` Feature（`needs = ["libxcrypt"]`），`package.toml` 增加顶层 `[deps."<系列>"] libxcrypt = ["4.5"]` 约束。
   - 组件依赖线按系列填写：8.1 与 8.2 相同（OpenSSL `1.1.1/3.0/3.5`、libcurl `8.23`、libxml2 `2.15`、ICU `77.1`）；8.0 使用旧依赖线（OpenSSL `1.1.1`、libcurl `7.88`、libxml2 `2.11`、ICU `73.2`），并在 GCC >= 14 档位保留 `-std=gnu17 -Wno-error=incompatible-pointer-types`。
   - `source.toml` 携带 8.1.34 / 8.0.30 单补丁版本线和 php.net upstream。
-- `bundles/product/php/php@8.1.toml`、`php@8.0.toml`：关联对应 `package_name`、`tag = "default"`，默认启用 `features = ["xcrypt"]` 与 `[dep_variants] libxcrypt = "static"`；不包含 `protobuf`（5.36 只支持 8.2+）。8.1 默认 `swoole = "6.0"`、依赖默认线同 8.2；8.0 默认 `swoole = "5.1"`，依赖默认线为 OpenSSL 1.1.1 / libcurl 7.88 / libxml2 2.11 / ICU 73.2。
+- `bundles/product/php/php@8.1.toml`、`php@8.0.toml`：关联对应 `package_name`、`tag = "default"`，默认启用 `features = ["xcrypt"]` 与 `[dep_options.libxcrypt."4.5"] variant = "static"`；不包含 `protobuf`（5.36 只支持 8.2+）。8.1 默认 `swoole = "6.0"`、依赖默认线同 8.2；8.0 默认 `swoole = "5.1"`，依赖默认线为 OpenSSL 1.1.1 / libcurl 7.88 / libxml2 2.11 / ICU 73.2。
 - Package schema 补充 `catalog` 可选字段：包名与源码段不同时用它声明源码段身份，默认等于 `name`。`packages/dep/zlib-ng-compat/package.toml` 声明 `catalog = "zlib-ng"`，让 SourceIndex、RecipeMeta 的 catalog 字段和下载缓存目录继续按源码段 `zlib-ng` 走，与旧 Recipe 的 `CATALOG` 一致。
 - 验证：
   - 8.1 / 8.0 默认计划和选中全部可选组件的计划与旧路径实质一致（新路径仅额外显示 `source` / `sha256`，以及批次 11 对 `libmemcached` / `imagemagick` / `xdebug` 声明修复带来的差异）。
@@ -235,7 +235,7 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
   - `greatsql.star` 从旧产品 Recipe 迁入，去掉 `LINES` 与身份字段；保留 12 条 `need`（含来源与各来源的 configure 参数）、`rocksdb` / `router` 两个 feature、CMake 配置、工具链和 `needs = [..., "editline", "tirpc"]`。
   - `_profile.star` 迁入产品 profile：`runtime.lib_dir = "lib/phprt"`、`self_managed = ["openssl"]`、rpath 规则、工具要求（含 `rpcgen >= 1.4`）、`audit = "none"`。
   - `source.toml` 携带 8.4 线（8.4.4-5）和 Gitee Releases upstream。
-- `bundles/product/greatsql/greatsql@8.4.toml`：关联 `package_name = "greatsql"`、`tag = "default"`，迁入默认依赖线、`[dep_variants] abseil = "static"` 与 `[dep_sources]` 默认来源。
+- `bundles/product/greatsql/greatsql@8.4.toml`：关联 `package_name = "greatsql"`、`tag = "default"`，迁入默认依赖线、`[dep_options.abseil."20230802"] variant = "static"` 与 `[dep_sources]` 默认来源。
 - 闭包内依赖与工具迁入新布局：
   - `packages/dep/` 新增 8 个依赖包：`abseil`（20230802）、`libaio`（0.3）、`libedit`（3.1，`[provides]` 填 `editline` 槽）、`libprotobuf`（24，`needs = ["abseil"]`）、`libtirpc`（1.3，`[provides]` 填 `tirpc` 槽）、`lz4`（1.10）、`ncurses`（6.5）、`rapidjson`（1.1）。`source.toml` 均携带原 catalog 版本线与 upstream 规则；Recipe 保留 shared / static 变体、configure 参数和产物声明。
   - `packages/tools/rpcgen/`：产品 profile 要求 `rpcgen >= 1.4`；`source.toml` 携带 1.4 线（1.4.4）与 upstream，Recipe 用 `autoconf` 构建 `bin/rpcgen`。

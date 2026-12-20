@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, target: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    11
+    12
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -23,7 +23,7 @@ pub struct ComponentState {
     /// 实际解析到的补丁，如 6.2.5；`--lock` 把它当作精确版本。
     #[serde(default)]
     pub version: String,
-    /// 挂载方式，如 static / shared / dynamic。
+    /// 显式挂载方式，如 static / shared / dynamic；空表示没有显式 Options。
     #[serde(default)]
     pub mode: String,
     #[serde(default)]
@@ -31,9 +31,16 @@ pub struct ComponentState {
     /// 依赖名 -> 转给该依赖的 feature 表达式（delta）。
     #[serde(default)]
     pub deps: BTreeMap<String, Vec<String>>,
-    /// 组件自己的 feature 表达式；空列表表示显式空。
+    /// 组件自己的 feature 表达式；空列表表示没有显式 feature，
+    /// `["[]"]` 表示显式空集合。
     #[serde(default)]
     pub features: Vec<String>,
+    /// 显式 Options 的作用域：外部组件线 / bundled 产品系列。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    /// Options 来源：空表示用户显式；`migrated` 表示旧 state 迁移快照。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub options_source: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,6 +64,9 @@ pub struct DepState {
     /// 用户显式指定的库形态：shared / static；None 表示按 link unit 自动推导。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
+    /// Options 来源：空表示用户显式；`migrated` 表示旧 state 迁移快照。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub options_source: String,
 }
 
 impl DepState {
@@ -345,6 +355,74 @@ fn migrate_features_v9(value: &mut serde_json::Value) {
     }
 }
 
+/// v11 -> v12：旧状态没有记录 Options 来源（用户显式 vs Bundle 继承），
+/// 不能假设已有值都是用户显式配置。把当前已解析值按当时线 / 系列附加为
+/// `migrated` 快照；同作用域生效、换线不继承。
+fn migrate_v12_options(value: &mut serde_json::Value) {
+    let series = value
+        .get("series")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    if let Some(components) = value
+        .get_mut("components")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for entry in components.values_mut() {
+            let Some(obj) = entry.as_object_mut() else {
+                continue;
+            };
+            let line = obj
+                .get("line")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let features_nonempty = obj
+                .get("features")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|items| !items.is_empty());
+            let scope = if line.is_empty() { &series } else { &line };
+            obj.insert("scope".to_owned(), serde_json::Value::String(scope.clone()));
+            obj.insert(
+                "options_source".to_owned(),
+                serde_json::Value::String("migrated".to_owned()),
+            );
+            if !features_nonempty {
+                // 旧 schema 里组件空 features 表示显式空集合；保留这个结果，
+                // 避免升级后突然被当前 Bundle 默认 feature 填充。
+                obj.insert(
+                    "features".to_owned(),
+                    serde_json::Value::Array(vec![serde_json::Value::String("[]".to_owned())]),
+                );
+            }
+        }
+    }
+    if let Some(deps) = value
+        .get_mut("deps")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for entry in deps.values_mut() {
+            let Some(obj) = entry.as_object_mut() else {
+                continue;
+            };
+            let features_nonempty = obj
+                .get("features")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|items| !items.is_empty());
+            let variant = obj
+                .get("variant")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|variant| !variant.is_empty());
+            if features_nonempty || variant {
+                obj.insert(
+                    "options_source".to_owned(),
+                    serde_json::Value::String("migrated".to_owned()),
+                );
+            }
+        }
+    }
+}
+
 fn split_legacy_line(slot: &str, line: &str) -> (String, String) {
     match line.split_once('@') {
         Some((package, line)) if !package.is_empty() && !line.is_empty() => {
@@ -398,6 +476,10 @@ impl ProjectState {
             value["version"] = serde_json::Value::from(state_version());
         }
         migrate_jpeg_package(&mut value);
+        if (3..=11).contains(&version) {
+            migrate_v12_options(&mut value);
+            value["version"] = serde_json::Value::from(state_version());
+        }
         let had_active = value.get("active").is_some();
         let mut state: Self = serde_json::from_value(value)
             .with_context(|| format!("{} 不是合法的 state.json", path.display()))?;
@@ -515,14 +597,27 @@ impl ProjectState {
     }
 
     fn validate_inner(&self, reg: &Registry, scoped: bool) -> Result<()> {
+        let series = reg
+            .product_any()
+            .map(|product| product.series.clone())
+            .unwrap_or_default();
         for (name, state) in &self.components {
             let component = reg
                 .component(name)
                 .with_context(|| format!("state.json 里的 component:{name} 不存在"))?;
+            let current_scope = crate::bundle::component_scope(component, &series);
+            if !state.scope.is_empty() && !scope_matches(&state.scope, &current_scope) {
+                continue;
+            }
+            let label = if state.options_source == "migrated" {
+                "state.json（migrated 迁移快照）"
+            } else {
+                "state.json"
+            };
             if !state.mode.is_empty() {
                 if !component.modes.iter().any(|m| m == &state.mode) {
                     bail!(
-                        "state.json 里 component:{name} 的 mode={} 不受契约支持",
+                        "{label} 里 component:{name} 的 mode={} 不受契约支持",
                         state.mode
                     );
                 }
@@ -538,7 +633,7 @@ impl ProjectState {
                         available.join(", ")
                     };
                     bail!(
-                        "state.json 里 component:{name} 的 dep={dep_name} 不存在（可写：{hint}）；\
+                        "{label} 里 component:{name} 的 dep={dep_name} 不存在（可写：{hint}）；\
                          旧状态需要手工迁移或删除 .phprt/{}-{}/state.json",
                         self.product,
                         self.series
@@ -551,27 +646,46 @@ impl ProjectState {
                     if scoped {
                         continue;
                     }
-                    bail!("state.json 里 component:{name} 的 dep:{dep_name} 不存在");
+                    bail!("{label} 里 component:{name} 的 dep:{dep_name} 不存在");
                 };
                 for f in feats {
                     if f == "..." || f == "[]" {
                         continue;
                     }
-                    let name = f.strip_prefix('-').unwrap_or(f);
-                    if !dep.features.contains_key(name) {
-                        bail!("state.json 里 dep:{} 没有 feature {name}", dep.name);
+                    let negative = f.starts_with('-');
+                    let feature = f.strip_prefix('-').unwrap_or(f);
+                    if !dep.features.contains_key(feature) {
+                        let available: Vec<&str> =
+                            dep.features.keys().map(String::as_str).collect();
+                        let hint = if available.is_empty() {
+                            "无".to_owned()
+                        } else {
+                            available.join(", ")
+                        };
+                        bail!(
+                            "{label} 里 component:{name} 转发的 dep:{} 没有 feature {feature}（可用：{hint}）",
+                            dep.name
+                        );
+                    }
+                    if negative {
+                        continue;
+                    }
+                    if let Err(err) = crate::recipe::require_feature_available(reg, dep, feature) {
+                        bail!(
+                            "{label} 里 component:{name} 转发的 {err}；\
+                             修改 state.json 或换依赖线后重试"
+                        );
                     }
                 }
             }
-            crate::spec::FeatureExpr::parse(&state.features).with_context(|| {
-                format!("state.json 里 component:{name} 的 feature 表达式不合法")
-            })?;
+            crate::spec::FeatureExpr::parse(&state.features)
+                .with_context(|| format!("{label} 里 component:{name} 的 feature 表达式不合法"))?;
             for feature in &state.features {
                 if feature == "..." || feature == "[]" {
                     continue;
                 }
-                let name = feature.strip_prefix('-').unwrap_or(feature);
-                if !component.features.contains_key(name) {
+                let name_positive = feature.strip_prefix('-').unwrap_or(feature);
+                if !component.features.contains_key(name_positive) {
                     let available: Vec<&str> =
                         component.features.keys().map(String::as_str).collect();
                     let hint = if available.is_empty() {
@@ -579,14 +693,18 @@ impl ProjectState {
                     } else {
                         available.join(", ")
                     };
-                    bail!("state.json 里 component:{name} 没有 feature {name}（可用：{hint}）");
+                    bail!(
+                        "{label} 里 component:{name} 没有 feature {name_positive}（可用：{hint}）"
+                    );
                 }
                 if feature.starts_with('-') {
                     // 关闭项只抵消默认值，不要求宿主条件。
                     continue;
                 }
-                if let Err(err) = crate::recipe::require_feature_available(reg, component, name) {
-                    bail!("state.json 里 {err}；改 state 或换依赖线后重试");
+                if let Err(err) =
+                    crate::recipe::require_feature_available(reg, component, name_positive)
+                {
+                    bail!("{label} 里 {err}；改 state 或换依赖线后重试");
                 }
             }
         }
@@ -594,6 +712,11 @@ impl ProjectState {
             crate::sections::validate_section(reg, section, selection, "state.json")?;
         }
         for (name, dep) in &self.deps {
+            let label = if dep.options_source == "migrated" {
+                "state.json（migrated 迁移快照）"
+            } else {
+                "state.json"
+            };
             let target = reg.get(&format!("dep:{name}"));
             if target.is_none() {
                 // bundled / system 来源的依赖不进构建图，只保留显式意图；
@@ -604,31 +727,34 @@ impl ProjectState {
                 // 新 Package 路径只加载当前闭包：历史 state 里暂未用到的依赖
                 // 仍校验字段格式，但不要求它的 recipe 已经加载。
                 if !scoped {
-                    bail!("state.json 里的 dep:{name} 不存在");
+                    bail!("{label} 里的 dep:{name} 不存在");
                 }
             }
             for variant in &dep.variants {
                 if !matches!(variant.as_str(), "shared" | "static") {
                     bail!(
-                        "state.json 里 dep:{name} 的 variants 含 {variant}，只能是 shared 或 static"
+                        "{label} 里 dep:{name} 的 variants 含 {variant}，只能是 shared 或 static"
                     );
                 }
             }
             if !dep.source.is_empty() && crate::recipe::DepSource::parse(&dep.source).is_none() {
                 bail!(
-                    "state.json 里 dep:{name} 的 source={} 不合法，只能是 managed / bundled / system",
+                    "{label} 里 dep:{name} 的 source={} 不合法，只能是 managed / bundled / system",
                     dep.source
                 );
             }
             if let Some(variant) = &dep.variant
                 && !matches!(variant.as_str(), "shared" | "static")
             {
-                bail!(
-                    "state.json 里 dep:{name} 的 variant={variant} 不合法，只能是 shared 或 static"
-                );
+                bail!("{label} 里 dep:{name} 的 variant={variant} 不合法，只能是 shared 或 static");
             }
             crate::spec::FeatureExpr::parse(&dep.features)
-                .with_context(|| format!("state.json 里 dep:{name} 的 feature 表达式不合法"))?;
+                .with_context(|| format!("{label} 里 dep:{name} 的 feature 表达式不合法"))?;
+            let scope_matches = dep_scope_matches(dep, name, target);
+            let managed = dep.source.is_empty() || dep.source == "managed";
+            if !scope_matches || !managed {
+                continue;
+            }
             for f in &dep.features {
                 if f == "..." || f == "[]" {
                     continue;
@@ -638,14 +764,20 @@ impl ProjectState {
                 };
                 let feature = f.strip_prefix('-').unwrap_or(f);
                 if !target.features.contains_key(feature) {
-                    bail!("state.json 里 dep:{name} 没有 feature {feature}");
+                    let available: Vec<&str> = target.features.keys().map(String::as_str).collect();
+                    let hint = if available.is_empty() {
+                        "无".to_owned()
+                    } else {
+                        available.join(", ")
+                    };
+                    bail!("{label} 里 dep:{name} 没有 feature {feature}（可用：{hint}）");
                 }
                 if f.starts_with('-') {
                     // 关闭项只抵消默认值，不要求宿主命令。
                     continue;
                 }
                 if let Err(err) = crate::recipe::require_feature_available(reg, target, feature) {
-                    bail!("state.json 里 {err}；装上缺少的命令，或修改 state.json");
+                    bail!("{label} 里 {err}；装上缺少的命令，或修改 state.json");
                 }
             }
         }
@@ -717,7 +849,11 @@ impl ProjectState {
         Ok(())
     }
 
-    /// 把状态里的 mode/deps 和命令行选择合并成一次求解用的选择。
+    /// 把状态里的显式 Options 和命令行选择合并成一次求解用的选择。
+    ///
+    /// 优先级：CLI 显式 > State 显式 > Bundle component_options > Recipe 默认。
+    /// State 的 Options 只在作用域（组件线 / bundled 产品系列）匹配时生效；
+    /// `migrated` 快照同作用域生效，但不算用户新的显式配置。
     pub fn effective_selection(
         &self,
         reg: &Registry,
@@ -725,106 +861,132 @@ impl ProjectState {
         presets: &Selection,
         names: &[String],
     ) -> Result<Selection> {
+        let series = reg
+            .product_any()
+            .map(|product| product.series.clone())
+            .unwrap_or_default();
         let mut out = Selection::default();
         for name in names {
             let component = reg.component(name)?;
-            let mut spec = cli.per_component.get(name).cloned().unwrap_or_default();
-            if let Some(state) = self.components.get(name) {
-                if spec.mode.is_none() && !state.mode.is_empty() {
-                    spec.mode = Some(state.mode.clone());
-                }
-                // 先铺 state，再让 CLI 覆盖：组件 dep 列表是 delta，保存时也按
-                // `...` 表达式写回，避免把 bundle 默认值烘焙成具体集合。
-                let mut deps = state.deps.clone();
-                for (dep, feats) in &spec.deps {
-                    if feats.is_empty() {
-                        continue;
-                    }
-                    let entry = deps.entry(dep.clone()).or_default();
-                    let mut expr = crate::spec::FeatureExpr::parse(entry).with_context(|| {
-                        format!("state.json 里 component:{name} 的 dep:{dep} 表达式不合法")
-                    })?;
-                    if !expr.extend {
-                        expr.extend = true;
-                    }
-                    let cli = crate::spec::FeatureExpr::parse(feats)
-                        .with_context(|| format!("component:{name} 的 dep:{dep} 表达式不合法"))?;
-                    expr.merge_delta(&cli);
-                    *entry = expr.to_tokens();
-                }
-                spec.deps = deps;
-            } else if let Some(preset) = presets.per_component.get(name) {
-                // 首次选择这个组件：CLI 没写的 mode 用 preset 补齐。
-                let explicit_deps: BTreeSet<String> = spec.deps.keys().cloned().collect();
-                if spec.mode.is_none() {
-                    spec.mode = preset.mode.clone();
-                }
-                for (dep, feats) in &preset.deps {
-                    if explicit_deps.contains(dep) {
-                        continue;
-                    }
-                    let entry = spec.deps.entry(dep.clone()).or_default();
-                    for f in feats {
-                        if !entry.contains(f) {
-                            entry.push(f.clone());
-                        }
-                    }
-                }
-            }
-            // 组件 dep 列表统一成 delta 表达式；state / scheme 里都能稳定往返。
-            for feats in spec.deps.values_mut() {
-                let expr = crate::spec::FeatureExpr::parse(feats).unwrap_or_default();
-                if expr.is_unset() || expr.empty {
-                    feats.clear();
-                    continue;
-                }
-                let mut expr = expr;
-                expr.extend = true;
-                *feats = expr.to_tokens();
-            }
-            // 组件 feature：preset 是 base，state 表达式在其上求值，CLI 再合成。
-            // 没有 `...` 的表达式是替换，所以旧 state 的具体集合不受 preset 影响。
-            let preset_features: Vec<String> = presets
-                .per_component
+            let scope = crate::bundle::component_scope(component, &series);
+            let cli_spec = cli.per_component.get(name).cloned().unwrap_or_default();
+            let preset = presets.per_component.get(name).cloned().unwrap_or_default();
+            let state = self
+                .components
                 .get(name)
-                .and_then(|preset| preset.features.as_ref())
-                .map(|set| set.iter().cloned().collect())
-                .unwrap_or_default();
-            let state_expr = match self.components.get(name) {
-                // 已有组件 state 的空列表是“显式空”，preset 只在没有 state 时生效。
-                Some(state) if state.features.is_empty() => crate::spec::FeatureExpr {
-                    empty: true,
-                    ..Default::default()
-                },
-                Some(state) => {
+                .filter(|state| scope_matches(&state.scope, &scope));
+
+            let cli_feature_expr = match (&cli_spec.feature_expr, &cli_spec.features) {
+                (Some(expr), _) => Some(expr.clone()),
+                (None, Some(set)) => Some(if set.is_empty() {
+                    crate::spec::FeatureExpr {
+                        empty: true,
+                        ..Default::default()
+                    }
+                } else {
+                    crate::spec::FeatureExpr {
+                        on: set.clone(),
+                        ..Default::default()
+                    }
+                }),
+                (None, None) => None,
+            };
+            let state_feature_expr = match state {
+                Some(state) if !state.features.is_empty() => Some(
                     crate::spec::FeatureExpr::parse(&state.features).with_context(|| {
                         format!("state.json 里 component:{name} 的 feature 表达式不合法")
-                    })?
-                }
-                None => crate::spec::FeatureExpr::default(),
+                    })?,
+                ),
+                _ => None,
             };
-            let cli_expr = spec.feature_expr.clone().unwrap_or_default();
-            let composed = state_expr.compose(&cli_expr);
-            spec.features = Some(composed.eval(&preset_features).into_iter().collect());
-            spec.feature_expr = Some(composed);
-            // 没写 mode / feature 的组件在这里补上解析后的值：state 保存的是
-            // 解析结果，标记里的方案命令和指纹也必须按同一份结果渲染，否则首装后
-            // 重跑同一条 install 会算出不同的方案，被误判成“已装方案与本次不同”。
-            if spec.mode.is_none() && !component.default_mode.is_empty() {
-                spec.mode = Some(component.default_mode.clone());
+
+            let mut spec = ComponentSpec {
+                version: cli_spec.version.clone(),
+                ..ComponentSpec::default()
+            };
+
+            // mode：CLI > State（同作用域）> Bundle > Recipe 默认。
+            let explicit_mode = cli_spec.mode.clone().or_else(|| {
+                state
+                    .filter(|state| !state.mode.is_empty())
+                    .map(|state| state.mode.clone())
+            });
+            spec.explicit_mode = explicit_mode.clone();
+            spec.mode = explicit_mode.clone().or(preset.mode.clone()).or_else(|| {
+                (!component.default_mode.is_empty()).then(|| component.default_mode.clone())
+            });
+
+            // deps：按槽后层覆盖前层；[] 清除该槽。
+            let mut explicit_deps: BTreeMap<String, Vec<String>> =
+                state.map(|state| state.deps.clone()).unwrap_or_default();
+            for (dep, feats) in &cli_spec.deps {
+                explicit_deps.insert(dep.clone(), feats.clone());
             }
+            spec.explicit_deps = explicit_deps.clone();
+            let mut effective_deps: BTreeMap<String, Vec<String>> = preset
+                .deps
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (dep, feats) in &explicit_deps {
+                if feats.is_empty() {
+                    effective_deps.remove(dep);
+                } else {
+                    effective_deps.insert(dep.clone(), feats.clone());
+                }
+            }
+            spec.deps = effective_deps;
+
+            // features：Bundle 默认是 base；State 表达式在其上求值，CLI 再合成。
+            let mut base: Vec<String> = preset
+                .features
+                .as_ref()
+                .map(|set| set.iter().cloned().collect())
+                .unwrap_or_default();
+            base.sort();
+            base.dedup();
+            let mut resolved = base;
+            if let Some(expr) = &state_feature_expr {
+                resolved = expr.eval(&resolved);
+            }
+            if let Some(expr) = &cli_feature_expr {
+                resolved = expr.eval(&resolved);
+            }
+            resolved.sort();
+            resolved.dedup();
+            spec.features = Some(resolved.into_iter().collect());
+
+            let combined = match (&state_feature_expr, &cli_feature_expr) {
+                (Some(state), Some(cli)) => Some(state.compose(cli)),
+                (Some(state), None) => Some(state.clone()),
+                (None, Some(cli)) => Some(cli.clone()),
+                (None, None) => None,
+            }
+            .filter(|expr| !expr.is_unset());
+            spec.feature_expr = combined;
+
+            spec.explicit_dirty =
+                cli_spec.mode.is_some() || cli_feature_expr.is_some() || !cli_spec.deps.is_empty();
+
             out.per_component.insert(name.clone(), spec);
         }
-        // 依赖级意图：先铺 state 表达式，再让 CLI 表达式合成（没有 `...` 时替换）。
+
+        // 依赖级意图：State 只在最终绑定作用域匹配时生效，CLI 最后合成。
         for (name, dep) in &self.deps {
-            let intent = out.dep_intents.entry(name.clone()).or_default();
+            let current = reg.get(&format!("dep:{name}"));
+            let scope_matches = dep_scope_matches(dep, name, current);
+            let managed = dep.source.is_empty() || dep.source == "managed";
+            let mut intent = crate::recipe::DepIntent::default();
             if !dep.source.is_empty() {
                 intent.source = Some(dep.source.clone());
             }
-            intent.variant = dep.variant.clone();
-            intent.features = crate::spec::FeatureExpr::parse(&dep.features)
-                .with_context(|| format!("state.json 里 dep:{name} 的 feature 表达式不合法"))?
-                .to_tokens();
+            if scope_matches && managed {
+                intent.variant = dep.variant.clone();
+                intent.features = dep.features.clone();
+            }
+            if intent != crate::recipe::DepIntent::default() {
+                out.dep_intents.insert(name.clone(), intent);
+            }
         }
         for (name, cli_intent) in &cli.dep_intents {
             let intent = out.dep_intents.entry(name.clone()).or_default();
@@ -839,42 +1001,25 @@ impl ProjectState {
             let cli_expr = crate::spec::FeatureExpr::parse(&cli_intent.features)
                 .with_context(|| format!("--dep {name} 的 feature 表达式不合法"))?;
             intent.features = state_expr.compose(&cli_expr).to_tokens();
+            if cli_intent.explicit_dirty {
+                intent.explicit_dirty = true;
+            }
         }
-        out.dep_intents
-            .retain(|_, intent| *intent != crate::recipe::DepIntent::default());
+        out.dep_intents.retain(|_, intent| !intent.is_empty());
         Ok(out)
     }
 
     pub fn add_component_with_preset(
         &mut self,
-        reg: &Registry,
+        _reg: &Registry,
         name: &str,
-        preset: Option<&ComponentSpec>,
+        _preset: Option<&ComponentSpec>,
     ) -> Result<bool> {
         if self.components.contains_key(name) {
             return Ok(false);
         }
-        let component = reg.component(name)?;
-        let mode = match preset.and_then(|spec| spec.mode.clone()) {
-            Some(mode) => mode,
-            None => reg.default_mode(component)?,
-        };
-        let deps = preset.map(|spec| spec.deps.clone()).unwrap_or_default();
-        let features = preset
-            .and_then(|spec| spec.features.clone())
-            .map(|features| features.into_iter().collect())
-            .unwrap_or_default();
-        self.components.insert(
-            name.to_owned(),
-            ComponentState {
-                line: String::new(),
-                version: String::new(),
-                mode,
-                installed: false,
-                deps,
-                features,
-            },
-        );
+        self.components
+            .insert(name.to_owned(), ComponentState::default());
         self.active = true;
         Ok(true)
     }
@@ -896,31 +1041,47 @@ impl ProjectState {
         }
     }
 
-    /// 把本次求解使用的 mode/deps 写回状态，保留 installed。
+    /// 把本次求解的显式 Options 写回状态，保留 installed。
+    ///
+    /// Bundle 默认值不写入 State；旧线 / 旧 Provider 的作用域不匹配时清理旧块。
     pub fn sync_selection(
         &mut self,
         reg: &Registry,
         sel: &Selection,
         names: &[String],
     ) -> Result<()> {
+        let series = reg
+            .product_any()
+            .map(|product| product.series.clone())
+            .unwrap_or_default();
         for name in names {
             let component = reg.component(name)?;
             let spec = sel.per_component.get(name).cloned().unwrap_or_default();
+            let scope = crate::bundle::component_scope(component, &series);
+            let old = self.components.get(name).cloned();
+            let old_matches = old
+                .as_ref()
+                .is_some_and(|entry| scope_matches(&entry.scope, &scope));
+            let keep_migrated = old
+                .as_ref()
+                .is_some_and(|entry| entry.options_source == "migrated")
+                && old_matches
+                && !spec.explicit_dirty;
             let entry = self.components.entry(name.clone()).or_default();
-            entry.mode = sel.mode_of(component);
+            entry.mode = spec.explicit_mode.clone().unwrap_or_default();
+            entry.deps = spec.explicit_deps.clone();
+            entry.features = match &spec.feature_expr {
+                Some(expr) => expr.to_tokens(),
+                None => Vec::new(),
+            };
+            entry.scope = scope;
+            entry.options_source = if keep_migrated {
+                "migrated".to_owned()
+            } else {
+                String::new()
+            };
             entry.line = component.line.clone();
             entry.version = component.version.clone();
-            entry.deps = spec.deps;
-            entry.features = match &spec.feature_expr {
-                // 没写表达式时把本次求值结果存成具体集合；preset 只在首次生效。
-                Some(expr) if !expr.is_unset() => expr.to_tokens(),
-                _ => {
-                    let mut tokens: Vec<String> = spec.features.iter().flatten().cloned().collect();
-                    tokens.sort();
-                    tokens.dedup();
-                    tokens
-                }
-            };
         }
         // 方案之外的组件不留在状态里。
         self.components.retain(|name, _| names.contains(name));
@@ -928,23 +1089,34 @@ impl ProjectState {
         Ok(())
     }
 
-    /// 保存的组件方案转成 Selection，供 `scheme` 导出。
+    /// 测试与 marker 用的显式方案转换；生产路径用按作用域过滤的 `as_selection_for`。
+    #[cfg(test)]
     pub fn as_selection(&self) -> Selection {
         Selection {
             per_component: self
                 .components
                 .iter()
                 .map(|(name, entry)| {
-                    let expr = crate::spec::FeatureExpr::parse(&entry.features).unwrap_or_default();
-                    let resolved: BTreeSet<String> = expr.eval(&[]).into_iter().collect();
+                    let feature_expr = if entry.features.is_empty() {
+                        None
+                    } else {
+                        crate::spec::FeatureExpr::parse(&entry.features).ok()
+                    };
+                    let resolved: BTreeSet<String> = feature_expr
+                        .as_ref()
+                        .map(|expr| expr.eval(&[]).into_iter().collect())
+                        .unwrap_or_default();
                     (
                         name.clone(),
                         ComponentSpec {
                             mode: (!entry.mode.is_empty()).then(|| entry.mode.clone()),
-                            features: Some(resolved),
-                            feature_expr: Some(expr),
+                            features: feature_expr.as_ref().map(|_| resolved),
+                            feature_expr,
                             deps: entry.deps.clone(),
                             version: None,
+                            explicit_mode: (!entry.mode.is_empty()).then(|| entry.mode.clone()),
+                            explicit_deps: entry.deps.clone(),
+                            explicit_dirty: false,
                         },
                     )
                 })
@@ -960,65 +1132,162 @@ impl ProjectState {
                                 source: (!dep.source.is_empty()).then(|| dep.source.clone()),
                                 variant: dep.variant.clone(),
                                 features: dep.features.clone(),
+                                explicit_dirty: false,
                             },
                         )
                     })
                     .collect();
                 // 没有任何显式意图的依赖不占位置，和 effective_selection 的形状一致。
-                intents.retain(|_, intent| *intent != crate::recipe::DepIntent::default());
+                intents.retain(|_, intent| !intent.is_empty());
                 intents
             },
         }
     }
 
+    /// `scheme` 导出用的显式选择：只保留当前作用域匹配的 State Options。
+    ///
+    /// 不注入 Bundle 默认值；旧作用域的显式块 / `migrated` 快照按换线规则不导出。
+    pub fn as_selection_for(&self, reg: &Registry) -> Selection {
+        let series = reg
+            .product_any()
+            .map(|product| product.series.clone())
+            .unwrap_or_default();
+        let mut per_component = BTreeMap::new();
+        for (name, entry) in &self.components {
+            let Ok(component) = reg.component(name) else {
+                continue;
+            };
+            let scope = crate::bundle::component_scope(component, &series);
+            if !entry.scope.is_empty() && !scope_matches(&entry.scope, &scope) {
+                continue;
+            }
+            let feature_expr = if entry.features.is_empty() {
+                None
+            } else {
+                crate::spec::FeatureExpr::parse(&entry.features).ok()
+            };
+            let resolved: BTreeSet<String> = feature_expr
+                .as_ref()
+                .map(|expr| expr.eval(&[]).into_iter().collect())
+                .unwrap_or_default();
+            per_component.insert(
+                name.clone(),
+                ComponentSpec {
+                    mode: (!entry.mode.is_empty()).then(|| entry.mode.clone()),
+                    features: feature_expr.as_ref().map(|_| resolved),
+                    feature_expr,
+                    deps: entry.deps.clone(),
+                    version: None,
+                    explicit_mode: (!entry.mode.is_empty()).then(|| entry.mode.clone()),
+                    explicit_deps: entry.deps.clone(),
+                    explicit_dirty: false,
+                },
+            );
+        }
+        let mut dep_intents = BTreeMap::new();
+        for (name, dep) in &self.deps {
+            let target = reg.get(&format!("dep:{name}"));
+            let scope_matches = dep_scope_matches(dep, name, target);
+            let managed = dep.source.is_empty() || dep.source == "managed";
+            let intent = crate::recipe::DepIntent {
+                source: (!dep.source.is_empty()).then(|| dep.source.clone()),
+                variant: (scope_matches && managed)
+                    .then(|| dep.variant.clone())
+                    .flatten(),
+                features: if scope_matches && managed {
+                    dep.features.clone()
+                } else {
+                    Vec::new()
+                },
+                explicit_dirty: false,
+            };
+            if !intent.is_empty() {
+                dep_intents.insert(name.clone(), intent);
+            }
+        }
+        Selection {
+            per_component,
+            dep_intents,
+        }
+    }
+
     /// 用本次闭包重建 deps 状态；重编成功后才能覆盖 line / version。
+    ///
+    /// 显式 Options 只保存用户显式值，作用域按最终 `(package, line)` 记录；
+    /// 换线 / 换 Provider 后旧作用域的快照不继承。
     pub fn set_deps(
         &mut self,
         order: &[&Target],
-        features: &BTreeMap<String, Vec<String>>,
+        _features: &BTreeMap<String, Vec<String>>,
         requests: &crate::variant::Requests,
         intents: &BTreeMap<String, crate::recipe::DepIntent>,
     ) {
-        self.deps = order
-            .iter()
-            .filter(|t| t.kind == Kind::Dep)
-            .map(|t| {
-                let intent = intents.get(&t.name);
-                (
-                    t.name.clone(),
-                    DepState {
-                        package: t.package.clone(),
-                        line: t.line.clone(),
-                        version: t.version.clone(),
-                        features: features.get(&t.name).cloned().unwrap_or_default(),
-                        variants: crate::variant::variants_of(requests, &t.name)
-                            .into_iter()
-                            .flatten()
-                            .map(|v| v.as_str().to_owned())
-                            .collect(),
-                        source: intent
-                            .and_then(|intent| intent.source.clone())
-                            .unwrap_or_default(),
-                        variant: intent.and_then(|intent| intent.variant.clone()),
+        let old = std::mem::take(&mut self.deps);
+        for target in order.iter().filter(|t| t.kind == Kind::Dep) {
+            let intent = intents.get(&target.name);
+            let previous = old.get(&target.name);
+            let current_package = if target.package.is_empty() {
+                target.name.clone()
+            } else {
+                target.package.clone()
+            };
+            let old_scope_matches = previous.is_some_and(|dep| {
+                !dep.line.is_empty()
+                    && dep.package_name(&target.name) == current_package
+                    && dep.line == target.line
+            });
+            let keep_migrated = previous.is_some_and(|dep| dep.options_source == "migrated")
+                && old_scope_matches
+                && intent.is_none_or(|intent| !intent.explicit_dirty);
+            self.deps.insert(
+                target.name.clone(),
+                DepState {
+                    package: target.package.clone(),
+                    line: target.line.clone(),
+                    version: target.version.clone(),
+                    features: intent
+                        .map(|intent| intent.features.clone())
+                        .unwrap_or_default(),
+                    variants: crate::variant::variants_of(requests, &target.name)
+                        .into_iter()
+                        .flatten()
+                        .map(|v| v.as_str().to_owned())
+                        .collect(),
+                    source: intent
+                        .and_then(|intent| intent.source.clone())
+                        .unwrap_or_default(),
+                    variant: intent.and_then(|intent| intent.variant.clone()),
+                    options_source: if keep_migrated {
+                        "migrated".to_owned()
+                    } else {
+                        String::new()
                     },
-                )
-            })
-            .collect();
+                },
+            );
+        }
         // bundled / system 的依赖不进构建图，但显式来源仍要持久化：
         // 只要 recipe 加载过这个 dep 节点，就把它记进 state。
         for (name, intent) in intents {
             if self.deps.contains_key(name) {
                 continue;
             }
-            if intent.source.is_none() && intent.variant.is_none() && intent.features.is_empty() {
+            if intent.is_empty() {
                 continue;
             }
+            let old_migrated = old
+                .get(name)
+                .is_some_and(|dep| dep.options_source == "migrated");
             self.deps.insert(
                 name.clone(),
                 DepState {
                     source: intent.source.clone().unwrap_or_default(),
                     variant: intent.variant.clone(),
                     features: intent.features.clone(),
+                    options_source: if old_migrated && !intent.explicit_dirty {
+                        "migrated".to_owned()
+                    } else {
+                        String::new()
+                    },
                     ..DepState::default()
                 },
             );
@@ -1051,21 +1320,22 @@ impl ProjectState {
         out
     }
 
-    /// 不重编的 remove：保留已记录的 line / version，只收窄 feature、删掉闭包外的 dep。    ///
+    /// 不重编的 remove：保留已记录的 line / version 和显式 Options，删掉闭包外的 dep。
+    ///
     /// 当前 catalog 解析出来的版本没有真正编译过，不能覆盖 state。
-    pub fn prune_deps(&mut self, order: &[&Target], features: &BTreeMap<String, Vec<String>>) {
+    pub fn prune_deps(&mut self, order: &[&Target], _features: &BTreeMap<String, Vec<String>>) {
         let needed: BTreeSet<&str> = order
             .iter()
             .filter(|t| t.kind == Kind::Dep)
             .map(|t| t.name.as_str())
             .collect();
-        // bundled / system 的依赖不在构建图里，但有显式来源 / 变体时保留。
+        // bundled / system 的依赖不在构建图里，但有显式来源 / Options 时保留。
         self.deps.retain(|name, dep| {
-            needed.contains(name.as_str()) || !dep.source.is_empty() || dep.variant.is_some()
+            needed.contains(name.as_str())
+                || !dep.source.is_empty()
+                || dep.variant.is_some()
+                || !dep.features.is_empty()
         });
-        for (name, dep) in self.deps.iter_mut() {
-            dep.features = features.get(name).cloned().unwrap_or_default();
-        }
     }
 
     /// 按最终闭包收窄显式线。
@@ -1083,6 +1353,24 @@ impl ProjectState {
             None => "available",
         }
     }
+}
+
+/// 空作用域（手写 / 旧测试）视为当前作用域；记录过作用域时必须相等。
+fn scope_matches(recorded: &str, current: &str) -> bool {
+    recorded.is_empty() || current.is_empty() || recorded == current
+}
+
+/// 依赖状态里的 `package@line` 是否仍与当前最终绑定一致。
+fn dep_scope_matches(dep: &DepState, slot: &str, target: Option<&Target>) -> bool {
+    let Some(target) = target else {
+        return false;
+    };
+    let current_package = if target.package.is_empty() {
+        target.name.as_str()
+    } else {
+        target.package.as_str()
+    };
+    dep.line.is_empty() || (dep.package_name(slot) == current_package && dep.line == target.line)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -1419,11 +1707,19 @@ mod tests {
         state
             .add_component_with_preset(&reg, "curl", presets.per_component.get("curl"))
             .unwrap();
-        assert_eq!(state.components["curl"].features, vec!["ssl"]);
-        assert_eq!(state.components["curl"].deps["libcurl"], vec!["ssl"]);
+        // State 只记录显式 Options；Bundle 默认值不写入 State。
+        assert!(state.components["curl"].features.is_empty());
+        assert!(state.components["curl"].deps.is_empty());
+        let sel = state
+            .effective_selection(&reg, &Selection::default(), &presets, &names)
+            .unwrap();
+        assert_eq!(
+            sel.features_of(reg.component("curl").unwrap()),
+            Some(&BTreeSet::from(["ssl".to_owned()]))
+        );
 
-        // 已有 state（即使 feature 为空）优先，不再套 preset。
-        state.components.get_mut("curl").unwrap().features.clear();
+        // 已有 State 的显式空集合才清空 Bundle 默认值。
+        state.components.get_mut("curl").unwrap().features = vec!["[]".into()];
         let sel = state
             .effective_selection(&reg, &Selection::default(), &presets, &names)
             .unwrap();
@@ -1521,7 +1817,7 @@ mod tests {
         // 版本是上次真正编译过的，不按当前 catalog 重算。
         assert_eq!(state.deps["libcurl"].line, "8.23");
         assert_eq!(state.deps["libcurl"].version, "8.23.0");
-        assert_eq!(state.deps["libcurl"].features, vec!["ssl"]);
+        assert_eq!(state.deps["libcurl"].features, vec!["ssl", "nghttp2"]);
     }
 
     #[test]

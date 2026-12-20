@@ -17,7 +17,7 @@ State / 构建根 / 文件锁沿用旧路径（`.phprt/nginx-1.29/`、
 时使用 `{product}-{tag}` 作为安装目标和路径前缀。
 
 nginx 默认启用 `xcrypt` feature 引入 libxcrypt，并由 bundle 的
-`[dep_variants] libxcrypt = "static"` 静态链接；其余依赖保持 shared。用
+`[dep_options.libxcrypt."4.5"] variant = "static"` 静态链接；其余依赖保持 shared。用
 `--feature=-xcrypt` 关闭后改用系统 libcrypt，用
 `--dep 'libxcrypt=variant:shared'` 可测试 shared 变体。
 

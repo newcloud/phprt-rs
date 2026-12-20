@@ -4,7 +4,8 @@ use anyhow::{Result, anyhow, bail};
 
 use crate::bind::DepFeatureDefault;
 use crate::recipe::{
-    DepSource, FeatureAvailability, Kind, Registry, Selection, Strategy, Target, feature_available,
+    DepSource, FeatureAvailability, FeatureLookup, Kind, Registry, Selection, Strategy, Target,
+    feature_available,
 };
 use crate::spec::FeatureExpr;
 
@@ -13,28 +14,22 @@ use crate::spec::FeatureExpr;
 /// 和 `features`（依赖槽 -> Feature）的 key 语义不同，不能合并。
 pub type DepFeatureDefaults = BTreeMap<String, BTreeMap<String, DepFeatureDefault>>;
 
-/// 默认 Feature 按来源决定不可用策略：全局只提示并跳过，产品 / 系列直接报错。
-///
-/// 配置错误（recipe 引用不存在的依赖等）始终报错。提示按内容去重：
-/// 同一条命令会多次求解闭包，不能刷屏。
+/// 默认 Feature 的策略：名字不存在始终报错；名字存在但当前条件不满足时
+/// 告警并丢弃（不引入 needs），提示按内容去重，避免同一条命令反复刷屏。
 fn apply_default_feature(
-    reg: &Registry,
+    reg: &impl FeatureLookup,
     target: &Target,
     name: &str,
     def: &DepFeatureDefault,
 ) -> Result<bool> {
-    let file = def.source_file.display();
-    let missing = || format!("{} 没有 feature {name}；该默认来自 {file}", target.id());
-    let unavailable = |reason: String| format!("{reason}；该默认来自 {file}");
-
+    let source = def.source_label();
     if !target.features.contains_key(name) {
-        warn_once(missing());
-        return Ok(false);
+        bail!("{} 没有 feature {name}；该默认来自 {source}", target.id());
     }
     match feature_available(reg, target, name)? {
         FeatureAvailability::Available => Ok(true),
         FeatureAvailability::Unavailable { reason } => {
-            warn_once(unavailable(reason));
+            warn_once(format!("{reason}；该默认来自 {source}"));
             Ok(false)
         }
     }
@@ -58,7 +53,7 @@ pub(crate) fn warn_once(text: String) {
 /// 不区分来源层：不可用时提示并丢弃，不重新计算基础依赖闭包；显式选择在
 /// Selection / state 校验时直接报错。
 pub fn eval_dep_features(
-    reg: &Registry,
+    reg: &impl FeatureLookup,
     target: &Target,
     raw: &[String],
     dep_defaults: &DepFeatureDefaults,
@@ -73,13 +68,8 @@ pub fn eval_dep_features(
         return Ok(out);
     }
 
-    let package = if target.package.is_empty() {
-        target.name.as_str()
-    } else {
-        target.package.as_str()
-    };
     let mut base: Vec<String> = Vec::new();
-    if let Some(defaults) = dep_defaults.get(package) {
+    if let Some(defaults) = dep_defaults.get(&target.name) {
         for def in defaults.values() {
             // 用户显式开关的同名项优先，不再消费这条默认值。
             if expr.on.contains(&def.feature) || expr.off.contains(&def.feature) {
@@ -87,16 +77,14 @@ pub fn eval_dep_features(
             }
             if def.negative {
                 if !target.features.contains_key(&def.feature) {
-                    let text = format!(
+                    bail!(
                         "{} 没有 feature {}；该默认来自 {}",
                         target.id(),
                         def.feature,
-                        def.source_file.display()
+                        def.source_label()
                     );
-                    warn_once(text);
-                } else {
-                    base.push(format!("-{}", def.feature));
                 }
+                base.push(format!("-{}", def.feature));
                 continue;
             }
             if apply_default_feature(reg, target, &def.feature, def)? {
@@ -1169,6 +1157,7 @@ mod tests {
                     negative: false,
                     source,
                     source_file: file.into(),
+                    table: String::new(),
                 },
             )]),
         )])
@@ -1221,29 +1210,28 @@ mod tests {
         }
     }
 
-    /// 同一 Feature 同时来自全局和产品：经 `resolve_dep_feature_defaults` 合并后，
-    /// 按产品层处理（error），而不是按全局层 warning。
+    /// `dep_options` 命中的默认不可用时提示并丢弃，不引入 needs。
     #[test]
     fn stronger_source_decides_the_unavailable_policy() {
         let mut reg = fixture();
         unavailable_quantum(&mut reg);
         let mut bundle = crate::bundle::Bundle::default();
-        let mk = |source: BundleLayer, file: &str| DepFeatureDefault {
-            feature: "quantum".into(),
-            negative: false,
-            source,
-            source_file: file.into(),
-        };
-        bundle.global_dep_features.insert(
-            "openssl".into(),
-            BTreeMap::from([("quantum".into(), mk(BundleLayer::Global, "global.toml"))]),
+        let mut resolved = crate::options::ResolvedDepOptions::default();
+        resolved.features.insert(
+            "quantum".into(),
+            crate::options::OptionOrigin {
+                layer: BundleLayer::Product,
+                source_file: "bundle.toml".into(),
+                table: "dep_options.openssl".into(),
+            },
         );
-        bundle.product_dep_features.insert(
-            "openssl".into(),
-            BTreeMap::from([(
-                "quantum".into(),
-                mk(BundleLayer::Product, "bundles/php/defaults.toml"),
-            )]),
+        bundle.dep_options.insert(
+            crate::options::DepOptionKey {
+                slot: "openssl".into(),
+                package: "openssl".into(),
+                line: "3.5".into(),
+            },
+            resolved,
         );
         let mut bindings = crate::bind::Bindings::default();
         bindings.lines.insert(
@@ -1409,6 +1397,7 @@ mod tests {
             negative,
             source,
             source_file: "bundle.toml".into(),
+            table: String::new(),
         };
         let mut defaults: DepFeatureDefaults = BTreeMap::new();
         let mut set: BTreeMap<String, DepFeatureDefault> = BTreeMap::new();

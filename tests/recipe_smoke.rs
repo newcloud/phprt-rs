@@ -29,13 +29,16 @@ fn product_series() -> Vec<String> {
     for bundle in files {
         let text = fs::read_to_string(&bundle).unwrap();
         let table: toml::Table = toml::from_str(&text).unwrap();
-        let Some(product) = table.get("product").and_then(|v| v.as_str()) else {
+        let Some(header) = table.get("product").and_then(|v| v.as_table()) else {
             continue;
         };
-        let Some(series) = table.get("series").and_then(|v| v.as_str()) else {
+        let Some(product) = header.get("product").and_then(|v| v.as_str()) else {
             continue;
         };
-        if table.get("tag").and_then(|v| v.as_str()) != Some("default") {
+        let Some(series) = header.get("series").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if header.get("tag").and_then(|v| v.as_str()) != Some("default") {
             continue;
         }
         out.push(format!("{product}@{series}"));
