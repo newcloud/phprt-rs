@@ -25,9 +25,13 @@
 
 实现时以当前代码为准，重点事实如下：
 
-- 组件默认线目前写在 Bundle **顶层裸键**（如 `swoole = "6.3"`），没有 `[components]` 表。
+- 当前 Product Bundle 的 Header 字段（`product` / `series` / `package_name` / `tag`）、产品
+  `features` 和组件默认线都写在**顶层裸键**（如 `swoole = "6.3"`），没有 `[product]` /
+  `[components]` 表；新 DSL 将 Product Bundle 组织为 `[product]` 表（Header + 产品
+  `features`）与 `[components]` 表（组件默认线），Platform Bundle Header 保持现状。
 - bundled 组件（如 `gd`、`zip`、`openssl`）没有独立版本线，其能力随产品 Recipe 和产品
-  系列变化；它们不能写在 Bundle 顶层，只能出现在产品 Recipe、`[default_components]` 等位置。
+  系列变化；它们不能写在 `[components]` 默认版本线表中，只能出现在产品 Recipe、
+  `[default_components]` 等位置。
 - `[deps]` 的值支持裸线、`包@线` provider 写法，以及 `{ version, pin }`（`pin` 固定补丁
   版本，不等于版本线）。
 - 还有 `[dep_sources]`（`managed` / `bundled` / `system`）、产品 domain 段（如 `[sapi]`、
@@ -124,13 +128,36 @@ Product 自身的配置包括：
 
 SAPI、thread_safety 等独立配置轴保留其明确语义，不塞进 `features`。
 
-**Product Options 的作用域就是所在 Product Bundle 文件本身**：Product Bundle Header 已经
-固定 `product`、`series`、`package_name`、`tag`，不同系列 / 不同 tag 加载不同文件，切换
-Product 不会在同一文件中残留旧系列选项。因此不新增 `[product_options.<线>]` 表，也不在
-选项中重复写产品版本线；现有顶层 `features` 和 domain 表写法保持不变。
+**Product Options 的作用域就是所在 Product Bundle 文件本身**：`[product]` 表固定
+`product`、`series`、`package_name`、`tag` 并承载产品 `features`，不同系列 / 不同 tag
+加载不同文件，切换 Product 不会在同一文件中残留旧系列选项。因此不新增
+`[product_options.<线>]` 表，也不在选项中重复写产品版本线。
 
-`[target...]` 对产品 domain 的条件覆盖沿用现有写法，并继续只允许覆盖声明白名单中的段
-默认值。
+Product Bundle 的 Product 部分写成：
+
+```toml
+[product]
+product = "php"
+series = "8.6"
+package_name = "php-8.6"
+tag = "default"
+
+# Product Options：产品 feature；沿用现有顶层 features / domain 表语义
+features = ["xdebug"]
+```
+
+说明：
+
+- `[product]` 必须存在，只允许 Header 字段 `product` / `series` / `package_name` / `tag`
+  和 Product Options 字段 `features`；未知字段、缺少 Header 字段或重复表声明报错。
+- `features` 是产品默认 feature 集合，沿用现有 Product Bundle `features` 和 CLI / State
+  `--feature` / `feature:[...]` 的集合语义，不塞进 `component_options`。
+- `[sapi]`、`[thread_safety]` / `[modules]` 等产品 domain 表保持现有顶层表写法，不嵌套进
+  `[product]`，继续由 `[target...]` 按白名单覆盖产品 domain 默认值。
+- 由于 `[product]` 是 TOML 表，组件默认线不能再写在文件顶层裸键中，统一放入
+  `[components]` 表（如 `swoole = "6.3"`）；组件线值仍支持字符串和 `{ version, pin }`。
+- 现有 Product Bundle 顶层 Header / `features` / 组件裸键迁移到 `[product]` 和
+  `[components]`；Platform Bundle 仍使用现有顶层 `name` / `default` Header 和表字段。
 
 ### 3.2 Component Options
 
@@ -143,6 +170,7 @@ Component 的配置包括：
 Component Options 必须绑定到具体版本线，写法：
 
 ```toml
+[components]
 swoole = "6.3"
 
 [component_options.swoole."6.3"]
@@ -228,8 +256,8 @@ Provider Options 不设独立顶层表，统一写在 `[dep_options.<槽>.<包@�
 
 | 对象 | Selection | Options 作用域键 | 说明 |
 | --- | --- | --- | --- |
-| Product | 安装目标（含 tag）+ 系列，由 Product Bundle 文件确定 | 文件级，无额外线块 | 顶层 `features` / domain 表即 Options |
-| 外部 Component | 组件名 + Recipe 版本线（Bundle 顶层裸键） | `[component_options.<组件>."<组件线>"]` | 与现有顶层写法配合 |
+| Product | 安装目标（含 tag）+ 系列，由 Product Bundle `[product]` 表确定 | 文件级，无额外线块 | `[product].features` 与顶层 domain 表即 Options |
+| 外部 Component | 组件名 + Recipe 版本线（`[components]` 表） | `[component_options.<组件>."<组件线>"]` | 选择在 `[components]` 写 `组件 = "线"` |
 | bundled Component | 产品 Recipe 中的 bundled 组件 | `[component_options.<组件>."<产品系列>"]` | 无独立组件线，键必须等于 Bundle `series` |
 | Dependency | 槽 + 解析后的 `package + package_line` | `[dep_options.<槽>."<包@包线>"]`；同名包可简写 `"<包线>"` | 逻辑线只用于约束 |
 | Provider | 槽 + 实际 Provider Package + 包线 | 同 `[dep_options.<槽>."<包@包线>"]` | 与默认包块互不匹配 |
@@ -240,15 +268,17 @@ Provider Options 不设独立顶层表，统一写在 `[dep_options.<槽>.<包@�
 ### 4.1 标准写法
 
 ```toml
+[product]
 product = "php"
 series = "8.6"
 package_name = "php-8.6"
 tag = "default"
 
-# Product Options：沿用现有顶层 features / domain 表
+# Product Options：产品 feature；domain 表 [sapi] / [thread_safety] 仍在顶层
 features = ["xdebug"]
 
-# Selection：组件默认版本线仍用顶层裸键
+# Selection：组件默认版本线放在 [components]
+[components]
 swoole = "6.3"
 
 [deps]
@@ -273,9 +303,38 @@ features = ["..."]
 # Options：Provider 专属配置
 [dep_options.zlib."zlib-ng-compat@2.3"]
 features = ["..."]
+
+# 产品 domain 保持顶层表
+[sapi]
+default = ["cli"]
+
+[thread_safety]
+default = "nts"
+
+# default_components 继续位于文件最后
+[default_components]
+openssl = {}
 ```
 
 ### 4.2 字段与集合语义
+
+**`[product]`**
+
+Product Bundle 的 Header 与产品选项表，必须存在。
+
+允许字段：
+
+- `product`、`series`、`package_name`、`tag`：必需 Header 字段。
+- `features`：产品默认 feature 集合；沿用现有 Product Bundle / CLI / State 的产品 feature
+  语义。
+
+不允许其他未知字段；缺少必需 Header 字段或 `[product]` 表重复声明报错。
+
+**`[components]`**
+
+组件默认版本线，key 是组件名，value 是版本线（如 `swoole = "6.3"`）或包含
+`version` / `pin` 的表。只允许有独立版本线的外部组件；bundled 组件不能写在这里。
+组件默认线只选择版本，不在其中写 mode / features / deps。
 
 **`[component_options.<组件>."<作用域>"]`**
 
@@ -318,18 +377,28 @@ features = ["..."]
 
 ### 4.3 文件布局
 
-- Header、顶层产品 `features`、顶层组件版本线、`[deps]` 等裸键和 Choice 表延续现有顺序：
-  顶层裸键必须在所有表头之前。
+Product Bundle：
+
+- 使用表结构组织：`[product]` 必须存在并位于其他表之前，承载 Header 和产品 `features`。
+- 组件默认线写入 `[components]`，依赖默认线写入 `[deps]`，产品 domain 写入 `[sapi]` /
+  `[thread_safety]` / `[modules]` 等现有顶层表；文件中不再允许产品 Header、`features` 或
+  组件默认线使用顶层裸键。
 - 新增的 `[component_options...]` / `[dep_options...]` / `[target...]` 等表放在
   `[default_components]` 之前。
 - `[default_components]` 继续必须是文件最后一个表。
 - 表内版本号带点时使用引号（TOML 要求），如 `"6.3"`、`"2.15"`、
   `"zlib-ng-compat@2.3"`。
 
+Platform Bundle 保持现有布局：顶层 `name` / `default` Header，后接 `[toolchain]`、
+`[deps]`、`[dep_sources]`、`[dep_options]`、`[target...]` 等表。
+
 ### 4.4 旧表的处置
 
-以下旧表由新 DSL 取代，解析器不再支持并给出迁移错误：
+以下旧写法由新 DSL 取代，解析器不再支持并给出迁移错误：
 
+- Product Bundle 顶层 `product` / `series` / `package_name` / `tag` / `features` →
+  `[product]` 表。
+- Product Bundle 顶层组件默认线（如 `swoole = "6.3"`）→ `[components]` 表。
 - `[dep_features]` → `[dep_options.<槽>."<包@线>"] features = [...]`
 - `[dep_variants]` → `[dep_options.<槽>."<包@线>"] variant = "..."`
 - `[component_presets]` → `[component_options.<组件>."<作用域>"]`
@@ -452,9 +521,9 @@ Bundle 内层之间是 Product 覆盖 Platform；同一作用域块按 §4.2 做
 - Platform Bundle 允许顶层 `[toolchain]`、`[deps]`、`[dep_sources]`、`[dep_options]` 和
   `[target...]` 下的 `deps` / `dep_options`；不允许组件线、产品 `features`、
   `[component_options]`、`[default_components]`、domain。
-- Product Bundle 允许顶层产品 `features`、组件线、`[deps]`、`[dep_sources]`、
-  `[dep_options]`、`[component_options]`、产品 domain、`[target...]` 和文件最后的
-  `[default_components]`。
+- Product Bundle 允许 `[product]`（Header + 产品 `features`）、`[components]`、`[deps]`、
+  `[dep_sources]`、`[dep_options]`、`[component_options]`、产品 domain、`[target...]` 和
+  文件最后的 `[default_components]`。
 - `[target...]` 允许覆盖 Selection 和 Options 的字段与对应层支持的字段一致；同一个命中的
   平台表内部按现有规则合并，平台表覆盖基础表，条件未命中的表不参与合并但仍做结构校验。
 
@@ -501,8 +570,10 @@ Bundle 默认还是 CLI / State，始终报错。
 
 ### 7.2 未匹配的 Options 与校验时机
 
-- Bundle 解析阶段校验所有声明块的结构：表名、字段名、作用域格式、对象名、依赖槽、
-  Provider 包与包线是否存在、bundled 组件作用域是否等于当前系列、TOML 布局。
+- Bundle 解析阶段校验所有声明块的结构：Product Bundle 必须有 `[product]` 表且其
+  Header 字段完整、未知字段报错，组件默认线必须位于 `[components]`；表名、字段名、作用域
+  格式、对象名、依赖槽、Provider 包与包线是否存在、bundled 组件作用域是否等于当前系列、
+  TOML 布局。
 - 这些结构校验不要求为未选中的槽加载未使用 Recipe；非 `managed` 来源的依赖仍按现有规则
   不加载 dep Recipe。
 - Plan 阶段对最终匹配并生效的块做严格 Recipe 能力与兼容性校验。
@@ -638,9 +709,11 @@ Provider 选项统一放在 `[dep_options.<槽>."<包@线>"]`，不需要额外�
 
 ### 案例二：PHP Product Options
 
-验证顶层产品 `features`、SAPI、thread_safety 等配置轴和 `[target...]` 覆盖保持清晰语义。
-验证 `php` / `php-full-ext` / `php-zts-embed` 等共享系列的不同安装目标通过不同 Product
-Bundle 文件隔离，产品选项不会跨文件混用。
+验证 `[product]` 表中的 Header 与产品 `features`、顶层 `[sapi]` / `[thread_safety]` 等
+domain 配置轴和 `[target...]` 覆盖保持清晰语义。验证 `php` / `php-full-ext` /
+`php-zts-embed` 等共享系列的不同安装目标通过不同 Product Bundle 文件隔离，产品选项不会
+跨文件混用。验证 `[components]` 中的组件默认线（含 `{ version, pin }`）按现有优先级
+参与选择，且没有 `[product]`、缺少 Header 字段或把组件线写回顶层裸键时明确报错。
 
 ### 案例三：GD / libzip
 
@@ -697,10 +770,11 @@ Bundle 文件隔离，产品选项不会跨文件混用。
 
 先根据当前仓库确认实际实现；实现重点修改：
 
-- `src/bundle.rs`：Bundle TOML 解析、`ProductBundle` / `TargetTable` / `Merged`、三层合并、
-  `component_options` / `dep_options` / `default_components` 解析、作用域校验、表顺序和
-  旧表拒绝、字段白名单（生产路径 `load_package_selected`；测试入口 `BundleLayers::load`
-  同步或明确处理）。
+- `src/bundle.rs`：Bundle TOML 解析、`ProductBundleHeader` 改为读取 `[product]` 表、
+  `[components]` / `[product].features` 解析、`ProductBundle` / `TargetTable` / `Merged`、
+  三层合并、`component_options` / `dep_options` / `default_components` 解析、作用域校验、
+  Product Bundle 表布局和旧顶层写法拒绝、字段白名单（生产路径 `load_package_selected`；
+  测试入口 `BundleLayers::load` 同步或明确处理）。
 - `src/plan.rs`：依赖 feature 默认、默认 feature 可用性策略、闭包求解与 Options 迭代。
 - `src/recipe.rs`：`Selection` / `ComponentSpec` / `DepIntent`、feature `requires`、`needs`、
   `dep_configure`、provider 逻辑线与包线解析辅助。
@@ -710,9 +784,10 @@ Bundle 文件隔离，产品选项不会跨文件混用。
 - `src/spec.rs`：`FeatureExpr` 解析、`eval`、`compose`（保持现有 `...` / `[]` / `-name`
   语义）。
 - `src/main.rs`：CLI `--component` / `--dep` / `--feature` / `--static` 参数与 state 合并。
-- `bundles/`：Platform Bundle 与所有 Product Bundle 迁移到新 DSL；`packages/` 中需要与
-  Options / target / Provider 验证相关的 recipe 只按实际需求检查，不改变 Recipe 默认配置
-  职责。
+- `bundles/`：Platform Bundle 与所有 Product Bundle 迁移到新 DSL（Product Bundle Header /
+  产品 `features` 移入 `[product]`，组件默认线移入 `[components]`，旧选项表迁移到
+  `component_options` / `dep_options`）；`packages/` 中需要与 Options / target / Provider
+  验证相关的 recipe 只按实际需求检查，不改变 Recipe 默认配置职责。
 - 文档同步：`docs/design/CONTRACT.md`、`docs/design/SOLVER.md`、`docs/design/FEATURES.md`、
   `docs/manual/RECIPES.md`、`docs/manual/USER.md`、`docs/agents/EXAMPLES.md`；同时修正
   CONTRACT 中默认 feature 不可用策略与代码不一致的描述。
@@ -757,10 +832,12 @@ Bundle 文件隔离，产品选项不会跨文件混用。
   - 纯函数合并引擎：`features` 的替换 / `...` / `-name` / `[]` 语义、`mode` / `variant` 标量
     覆盖、`deps` 按槽合并、来源记录。
 - 扩展 `src/bundle.rs` 解析：
+  - Product Bundle 的 `[product]` 表（Header 字段 + `features`）与 `[components]` 组件
+    默认线表；
   - `[component_options]` / `[dep_options]`；
   - `[target...]` 下的 Options 覆盖结构；
   - 新的 `[default_components]`（只保留默认安装集合）；
-  - 表顺序、未知字段、作用域格式、bundled 组件系列键等静态结构校验。
+  - 表布局、未知字段、Header 完整性、作用域格式、bundled 组件系列键等静态结构校验。
 - 阶段 2–4 过渡期保留旧表解析到旧字段，让现有 Bundle 和测试继续走旧流程；新增
   fixture 覆盖新 DSL 的合法 / 非法写法。
 
@@ -817,6 +894,8 @@ Bundle 文件隔离，产品选项不会跨文件混用。
 工作内容：
 
 - 迁移 `bundles/platform/*.toml` 与全部 `bundles/product/**/*.toml`：
+  - Product Bundle 顶层 Header / 产品 `features` → `[product]`；
+  - Product Bundle 顶层组件默认线 → `[components]`；
   - `[dep_features]` → `[dep_options.<槽>."<包@线>"]`（原跨线默认逐线展开）；
   - `[dep_variants]` → `[dep_options.<槽>."<包@线>"] variant`；
   - `[component_presets]` 与 `[default_components]` 内联选项 / `ref` →
@@ -882,13 +961,23 @@ Bundle 文件隔离，产品选项不会跨文件混用。
 | 层级 | 位置 | 覆盖内容 |
 | --- | --- | --- |
 | 选项模型 / 合并纯函数 | `src/options.rs` 单元测试（或实际模块内测试） | 作用域键解析与匹配、Provider 包线、同名包简写、`FeatureExpr` 合并、`deps` 合并、来源与优先级 |
-| 解析 / 结构校验 | `src/bundle.rs` 单元测试 + 新 fixture | 新表字段、表布局、旧表拒绝、target 结构、bundled 组件系列作用域、非法作用域 / 字段 / 重复项 |
+| 解析 / 结构校验 | `src/bundle.rs` 单元测试 + 新 fixture | `[product]` / `[components]`、新表字段、表布局、旧表 / 旧顶层写法拒绝、target 结构、bundled 组件系列作用域、非法作用域 / 字段 / 重复项 |
 | 求解与 Plan 集成 | 新增集成测试（如 `tests/bundle_options.rs`）+ 现有 `tests/static_plan.rs` | 多阶段求解、Options 生效、Provider / 线切换、requires / needs、错误策略、循环诊断、target 覆盖 |
 | State / CLI | `src/state.rs`、`src/main.rs` 测试 + 旧 JSON fixture | 显式 Options 作用域化、`migrated` 快照、改线清理、显式空、CLI 集合表达式、variant / `--static`、默认组件 seed |
 | 离选校验与审计 | 集成测试 + `src/audit.rs` / 校验器测试 | 未选中作用域块、未命中 target 块、失效 Provider / feature / mode / variant / 转发，全部 in-tree Bundle 扫描 |
 | 回归与验收 | 全套 `cargo test`、慢测试、脚本 | 阶段 1 基线对比、文档 / Bundle 布局检查、真实 Bundle 与 Recipe 验证 |
 
 ### 14.2 核心用例矩阵
+
+**Product Bundle 布局**
+
+- 合法 `[product]`：Header 字段完整、`features` 合法时解析成功；`[components]` 中组件线
+  字符串和 `{ version, pin }` 形式都能正确参与选择。
+- 非法布局：缺少 `[product]`、Header 缺字段、`[product]` 出现未知字段、产品 Header /
+  `features` / 组件线仍写顶层裸键、bundled 组件写入 `[components]`、重复表声明等必须
+  报错并给出迁移提示。
+- Product domain 表（`[sapi]` / `[thread_safety]` 等）保持顶层写法，target 覆盖继续生效；
+  `[default_components]` 仍要求位于文件最后。
 
 **作用域与 Provider**
 
@@ -1016,15 +1105,17 @@ Recipe 中的约束自动完成组合与验证。复杂性留在内部解析与�
 
 ## 16. 已定稿的设计决策
 
-1. **作用域键**：Product Options 由 Product Bundle 文件固定作用域；外部组件用
-   `[component_options.<组件>."<组件线>"]`；bundled 组件用产品系列
+1. **作用域键**：Product Options 由 Product Bundle 的 `[product]` 表和文件固定作用域；
+   外部组件用 `[component_options.<组件>."<组件线>"]`；bundled 组件用产品系列
    `[component_options.<组件>."<系列>"]`；依赖 / Provider 用
    `[dep_options.<槽>."<包@包线>"]`，同名包允许省略包名，逻辑线只用于约束。
 2. **Provider 安全**：匹配基于最终解析出的 `(slot, package, package_line)`，默认包与
    不同名 Provider 块互不匹配；`zlib = "zlib-ng-compat@2.3"` 的 Options 只能命中
    `zlib-ng-compat@2.3`。
-3. **Selection 写法**：组件线顶层裸键、`[deps]` 的 `槽 = "线"` / `槽 = "包@线"` /
-   `{ version, pin }` 保持现有直白写法；不引入 `[components]` 或重复的产品线块。
+3. **Selection 写法**：Product Bundle 使用 `[product]` 表承载 Header 与产品 `features`，
+   用 `[components]` 表承载组件默认线（`组件 = "线"` / `{ version, pin }`），用 `[deps]`
+   承载依赖默认线（`槽 = "线"` / `槽 = "包@线"` / `{ version, pin }`）；组件 / 依赖选择
+   保持直白，不再使用产品 Header / features / 组件线顶层裸键，不引入重复的产品线块。
 4. **统一 Options 表**：组件和依赖的所有选项分别集中在 `component_options` /
    `dep_options`；移除 `[dep_features]`、`[dep_variants]`、`[component_presets]`，
    `[default_components]` 只保留默认安装集合且继续位于文件最后。
