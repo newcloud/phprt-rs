@@ -1,0 +1,10 @@
+[versions."2.3"]
+artifacts = [
+  { version = "2.3.10", url = "https://pecl.php.net/get/xhprof-2.3.10.tgz", sha256 = "251aee99c2726ebc6126e1ff0bb2db6e2d5fd22056aa335e84db9f1055d59d95" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/xhprof/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/xhprof-{link}.tgz"

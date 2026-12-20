@@ -1,0 +1,15 @@
+[versions."1.1"]
+artifacts = [
+  { version = "1.1.5", url = "https://pecl.php.net/get/ev-1.1.5.tgz", sha256 = "2590e6b249ba15e7fbc85102643cbbde030a091f69de55fdbf25d10ea28b07db" },
+]
+
+[versions."1.3"]
+artifacts = [
+  { version = "1.3.1", url = "https://pecl.php.net/get/ev-1.3.1.tgz", sha256 = "19447cadd7dc9f180995556c3bbc40000b186f599d5b974bc9a9c36a5df381e9" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/ev/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/ev-{link}.tgz"

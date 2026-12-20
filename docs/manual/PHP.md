@@ -770,6 +770,13 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 | mailparse | 3.2.2 | 编译通过，模块可加载；`mailparse_msg_parse()` 可用 | 已加入 `3.2` 线，并写入 7.4～8.6 bundle |
 | zstd | 0.19.1 | 7.4～8.6 编译、安装、压缩往返通过 | 已加入 `0.19` 线，并写入 7.4～8.6 bundle；使用树内 `libzstd` 1.6 |
 | brotli | 0.21.1 | 7.4～8.6 编译、安装、压缩往返通过 | 已加入 `0.21` 线，并写入 7.4～8.6 bundle；使用树内 `libbrotli` 1.2 |
+| inotify | 3.0.1 | 7.4～8.6 编译安装、`inotify_init()` 通过 | 已加入 `3.0` 线，并写入 7.4～8.6 bundle；仅 Linux（recipe 用 `PLATFORM` 限制） |
+| dio | 0.3.0（8.0+）/ 0.2.2（7.4） | 7.4～8.6 编译安装、`dio_open()` / `dio_write()` 通过 | 已加入 `0.3` 线（8.0～8.6）与 `0.2` 线（7.4），并写入各系列 bundle |
+| ev | 1.3.1（8.0+）/ 1.1.5（7.4） | 7.4～8.6 编译安装、`EvLoop` 可用 | 已加入 `1.3` 线（8.0～8.6）与 `1.1` 线（7.4），并写入各系列 bundle；复用默认 bundle 的 `sockets` |
+| excimer | 1.2.8 | 7.4～8.6 编译安装、`ExcimerTimer` 可用 | 已加入 `1.2` 线，并写入 7.4～8.6 bundle |
+| deepclone | 0.8.14 | 8.2～8.6 编译安装、`deepclone_to_array()` / `deepclone_from_array()` 通过 | 已加入 `0.8` 线，并写入 8.2～8.6 bundle；上游最低 PHP 8.2，7.4～8.1 不声明 |
+| spx | 0.4.22 | 7.4～8.5 编译安装、`spx_profiler_start()` 通过；上游明确 `< 8.6`，不支持 8.6 | 已加入 `0.4` 线，并写入 7.4～8.5 bundle；依赖既有 `zlib` 依赖槽（`--with-zlib-dir={dep:zlib}`），不进 8.6 full-ext |
+| xhprof | 2.3.10 | 7.4～8.6 编译安装、`xhprof_enable()` / `xhprof_disable()` 通过 | 已加入 `2.3` 线，并写入 7.4～8.6 bundle；PECL 包源码在 `extension/`，recipe `prepare` 复制到根目录 |
 | parallel | 1.2.16 | 在 PHP 8.6 ZTS（`php-zts-embed@8.6`）上编译通过，模块可加载；`Parallel\Runtime` / `Future` 可用；NTS 在求解阶段报 `error[parallel-zts]` | 已加入 `1.2` 线，写入 8.0～8.6 与 `php-zts-embed@8.6` bundle；recipe 用 `constraints` 声明只支持 ZTS |
 | pcov | 1.0.12 | 7.4～8.5 编译通过；8.6 因 `INI_STR` 类型变化失败 | 已加入 `1.0` 线，写入 7.4～8.5 bundle |
 | ds | 2.0.0 | 8.2～8.5 编译通过；8.6 因 `XtOffsetOf` 删除失败 | 已加入 `2.0` 线，写入 8.2～8.5 bundle |
@@ -786,15 +793,16 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 | rdkafka | 6.0.5 / 7.0.0alpha1 | 源码仍用 `XtOffsetOf` / `zval_dtor` | 不支持 |
 
 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
-`parallel`、`amqp`、`mongodb`、`opentelemetry`；其余扩展没有写入 `LINES`，显式选择会停在
+`parallel`、`amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
+`deepclone`、`xhprof`；其余扩展没有写入 `LINES`，显式选择会停在
 选线阶段，不会产出必失败的计划。`parallel` 只支持 PHP >= 8.0 且要求 ZTS：在默认
 NTS 的 `php@8.6` 上选择它会在求解阶段报错，需改用 `--thread-safety zts` 或
 `php-zts-embed@8.6`。
 
 内置扩展 `simplexml`、`xml`、`xmlreader`、`xmlwriter`、`gmp`、`tidy`、`pgsql`、
 `pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、`soap`、`snmp`、`xsl`（以及 `xsl` 的
-前置 `dom`）在 PHP 7.4～8.6 都注册为组件，默认不加入 bundle 的 `[default_components]`，
-用 `--component` / `add` 显式选择；未选中时
+前置 `dom`）在 PHP 7.4～8.6 都注册为组件，`php@8.6` 等默认 bundle 不默认启用它们，
+用 `--component` / `add` 显式选择；`php-full-ext@8.6` 默认全部启用。未选中时
 PHP 默认不编它们（`posix` 等仍保持产品基础行为）。依赖库在 catalog 里的版本线：
 
 | 组件 | 依赖槽 | 默认线 | configure |
@@ -835,6 +843,13 @@ phprt add php@8.5 xmlreader
 phprt add php@8.5 xmlwriter
 phprt add php@8.5 zstd                 # 外部扩展，shared；使用树内 libzstd
 phprt add php@8.5 brotli               # 外部扩展，shared；使用树内 libbrotli
+phprt add php@8.5 inotify
+phprt add php@8.5 dio
+phprt add php@8.5 ev
+phprt add php@8.5 excimer
+phprt add php@8.5 deepclone
+phprt add php@8.5 spx
+phprt add php@8.5 xhprof
 ```
 
 `libpq` 只编客户端库和 `pg_config`，把 `libpgcommon_shlib.a` / `libpgport_shlib.a`
@@ -844,24 +859,28 @@ phprt add php@8.5 brotli               # 外部扩展，shared；使用树内 li
 libxml2 >= 2.15.1，而 PHP 7.4 / 8.0 的 libxml2 固定在 2.11；`openldap` 未启用 Cyrus SASL；
 `xsl` 需要 DOM 扩展，选择 `xsl` 时要同时选择 `dom` 组件；`dom` 在 8.5/8.6
 因源码树内 lexbor 头文件未安装，只支持 static（7.4～8.4 支持 static/shared）。
+
 `simplexml` / `xml` / `xmlreader` / `xmlwriter` 复用 libxml2，未选中时由
 `BUILTIN_DISABLE` 的 `--disable-*` 关闭；`zstd` / `brotli` 是外部扩展，显式使用
 `--with-libzstd` / `--with-libbrotli` 链接树内 `libzstd` / `libbrotli` 依赖（不是源码包
-自带拷贝）。
+自带拷贝）。`inotify` 仅 Linux；`dio` 在 PHP 7.4 选 `0.2` 线、8.0～8.6 选 `0.3` 线，
+`ev` 在 PHP 7.4 选 `1.1` 线、8.0～8.6 选 `1.3` 线；`deepclone` 上游最低要求 PHP 8.2，
+只在 8.2～8.6 可用；`spx` 0.4.22 上游明确只支持到 PHP 8.5，7.4～8.5 可用、8.6 选择
+时报未知组件，不进入 `php-full-ext@8.6`；`xhprof` PECL 包源码位于 `extension/`，
+recipe 用幂等 `prepare` 复制到根目录。
 
 ### 4.1.1 全扩展 Bundle `php-full-ext@8.6`
 
-`php-full-ext@8.6` 是新装实例，默认启用当前 PHP 8.6 支持的全部 35 个扩展：
+`php-full-ext@8.6` 是新装实例，默认启用当前 PHP 8.6 支持的全部 53 个扩展：
 
-- 26 个内置扩展组件：默认 bundle 的 20 个，加上 `gd`（打开 `jpeg`、`webp`、
+- 38 个内置扩展组件：默认 bundle 的 20 个，加上 `gd`（打开 `jpeg`、`webp`、
   `freetype`、`avif`、`tiff`、`heif`、`imagequant`、`uhdr` 全部 8 个 feature）、
-  `intl`、`simplexml`、`xml`、`xmlreader`、`xmlwriter`；
-- 9 个已适配 8.6 的外部扩展：`ssh2` 1.6、`amqp` 2.3、`ast` 1.1、`mailparse` 3.2、
-  `zstd` 0.19、`brotli` 0.21、`parallel` 1.2、`opentelemetry` 1.5、`mongodb` 2.6。
-
-`gmp`、`tidy`、`pgsql`、`pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、`soap`、
-`snmp`、`xsl`、`dom` 已注册为 7.4～8.6 的内置组件，但不在 `php-full-ext@8.6` 的默认
-清单里；需要时用 `--component` 追加（`xsl` 同时需要 `dom`）。
+  `intl`、`simplexml`、`xml`、`xmlreader`、`xmlwriter`、`bz2`、`dom`、`ftp`、
+  `gmp`、`ldap`、`pdo_pgsql`、`pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`；
+- 15 个已适配 8.6 的外部扩展：`ssh2` 1.6、`amqp` 2.3、`ast` 1.1、`mailparse` 3.2、
+  `zstd` 0.19、`brotli` 0.21、`parallel` 1.2、`opentelemetry` 1.5、`mongodb` 2.6、
+  `inotify` 3.0、`dio` 0.3、`ev` 1.3、`excimer` 1.2、`deepclone` 0.8、`xhprof` 2.3。
+  `spx` 0.4.22 上游只支持到 PHP 8.5，不在 8.6 支持范围。
 
 ```bash
 phprt plan php-full-ext@8.6

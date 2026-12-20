@@ -1,6 +1,9 @@
 # PHP 扩展第二批（static-php-cli 参考）接入方案
 
-状态：方案，未实现。
+状态：部分实现。C1 已于 2026-12-20 落地，现行支持见
+[../manual/PHP.md](../manual/PHP.md) §4.1 与
+[../design/PHP-8.6-EXTENSIONS.md](../design/PHP-8.6-EXTENSIONS.md) §3.6；
+本页只保留 C2～C4 未实现批次。
 
 本文参考 static-php-cli v3 的扩展与依赖配置，规划 PHP 扩展第二批接入。
 执行方式延续 [PHP-EXTENSIONS-PIE.md](PHP-EXTENSIONS-PIE.md) 的四阶段批量流程：
@@ -41,31 +44,20 @@ static-php-cli 的相关事实：
 
 | 批次 | 扩展 | 依赖与参考 | 优先级 |
 | --- | --- | --- | --- |
-| C1 无新增依赖 | `inotify`、`deepclone`、`dio`、`excimer`、`ev`、`spx`、`xhprof` | 复用现有工具链；`ev` 复用内置 `sockets`，`spx` 复用 `zlib`，`xhprof` 复用内置 `ctype` | P0 |
 | C2 复用现有依赖 | `lz4`、`xz`、`raphf` + `http`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec` | `lz4` / `xz` 需把既有 dep 改名为 `liblz4` / `libxz`；`http` 依赖 `raphf`、`curl`、`zlib`、`brotli` 及可选 `icu` / `idn2`；`fastchart` 复用 `freetype` 及可选图像库；`mysqlnd_*` 复用 `mysqlnd`、`libsodium`、`openssl` | P0 |
 | C3 新增小型依赖 / PIE B5 | `uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac`、`dba` | `uuid` -> `libuuid`；`decimal` -> `libmpdec`；`maxminddb` -> `libmaxminddb`；`snappy` -> `snappy`；`uv` -> `libuv`；`yac` -> `fastlz`；`xlswriter` 复用内置 `zip` / `zlib` 与 `openssl`；`simdjson` 无新库；`dba` 为内置扩展，handler 与可选 `qdbm` 在阶段 1 确认 | P1 |
 | C4 按需重型 | `event`、`gearman`、`wikidiff2`、`luasandbox`、`swow`、`clickhouse`、`fastjson`、`phpser`、`trader`、`memcache`、`pqcrypto`、`grpc` | 新增 `libevent` / `libgearman` / `libthai` / `libdatrie` / `lua51` 等较大依赖，或需要 C++ / Rust（ext-php-rs）/ 大量静态补丁；`grpc` 参考 static-php-cli 的官方 `grpc/grpc-php-ext` + gRPC C++ 库方案 | P2 |
 | 不做 | `sqlsrv`、`pdo_sqlsrv`、`rar`、`imap`（8.4+）、`glfw`、`gmssl` | 专有 ODBC 驱动或许可证/平台限制；`imap` 在 PHP 8.4 已移出 PHP 源码，phprt 7.4～8.3 已有内置 `imap` 组件 | — |
 
-执行顺序：先完成 C1，再完成 C2、C3；C4 只登记候选，按实际需求单独评估，不进入本批批量脚本。
+C1 已于 2026-12-20 完成并落地（7 个扩展、无新增依赖；验证记录见
+`tests/ci/history/20261220-1333-ext-c1/`）。执行顺序：完成 C2、C3；C4 只登记候选，
+按实际需求单独评估，不进入本批批量脚本。
 同一批次内一次下载全部源码、一次写齐 recipe/bundle、每个 PHP 系列只构建一次 PHP。
 
 ### 2.2 各批次的阶段 1 确认点
 
 阶段 1 除了通用的源码 / `config.m4` / 版本边界分析，还要逐项确认：
 
-- `inotify`：仅 Linux；确认目标系列是否需要 `os` 限制，以及无外部依赖时的 configure 参数。
-- `deepclone`：Symfony 扩展，无外部依赖；确认 7.4～8.6 的 Zend API 兼容性。
-- `dio`：POSIX I/O，无外部依赖；static-php-cli 需要把 `src/php_dio.h` 复制到扩展根目录，
-  确认 `prepare` 是否同样必要以及是否幂等。
-- `excimer`：profiling 扩展，无外部依赖；static-php-cli 在 shared 构建时从 `LIBS` 去掉
-  `-lphp`，确认 phprt shared 构建是否需要等价处理。
-- `ev`：依赖内置 `sockets`（默认 bundle 已有）；选项与 `--with-ev` 参考 static-php-cli。
-  与 C4 的 `event` 二选一优先；本批只做 `ev`。
-- `spx`：profiling 扩展，复用 `zlib`；static-php-cli 有静态构建补丁和 `--enable-SPX` /
-  `--with-zlib-dir` 处理；确认 minimal shared 构建需要哪些补丁及是否保持上游源码地址。
-- `xhprof`：复用内置 `ctype`；static-php-cli 使用 `longxinH/xhprof` 并修补 `config.m4`
-  对 `php_pcre.h` 的查找；确认 PHP 7.4～8.6 的源码和头文件布局。
 - `lz4`：源码 `kjdev/php-ext-lz4`；确认 `--enable-lz4` / `--with-lz4-includedir` 与树内
   `liblz4` 的对接；同时把 `packages/dep/lz4` 改名为 `packages/dep/liblz4`。
 - `xz`：源码 `codemasher/php-ext-xz`（git main）；确认 `--with-xz` 的路径参数与树内
@@ -125,7 +117,7 @@ static-php-cli 的相关事实：
 | 来源 | 只用于 static 的场景 | phprt 处理 |
 | --- | --- | --- |
 | Windows / macOS 补丁 | Windows conf、Darwin export/header 补丁 | 不移植到 Linux shared 路径，记录在分析表 |
-| 静态符号/静态链接补丁（如 `decimal` 入口符号、`spx` 静态 config） | 编入 PHP 本体的静态构建 | 先不移植，shared 实测失败再评估 |
+| 静态符号/静态链接补丁（如 `decimal` 入口符号） | 编入 PHP 本体的静态构建 | 先不移植，shared 实测失败再评估 |
 | PHP 8.6 API 兼容补丁（如 `raphf` 的 `ZEND_RESULT_CODE` / `zval_dtor`） | 影响指定 PHP 版本的源码编译 | 只对实际失败的系列应用，不全局替换 |
 | 源码布局/头文件发布补丁（`dio`、`maxminddb`、`xhprof`） | 上游源码结构在 standalone 构建下找不到头文件 | 阶段 1 验证后用最小幂等 `prepare` 实现 |
 
@@ -168,8 +160,8 @@ static-php-cli 的相关事实：
    - 先用 PHP 8.5 干净临时根，一次 install 编入本批全部组件；源码用离线缓存，
      `OFFLINE=1`、`--no-refresh`。
    - 构建后验证 `php -n -m` / `php -m`，shared 的 `.so` 与 `etc/conf.d/*.ini`，并做每个扩展
-     的最小功能烟测（至少覆盖：`inotify_init`、`uuid_create`、`class_exists(...)`/扩展核心类、
-     `EvLoop`、`decimal` 数值运算、`xlswriter` 写文件、`simdjson` 解析、`yac`/`maxminddb`/
+     的最小功能烟测（至少覆盖：`uuid_create`、`class_exists(...)`/扩展核心类、
+     `decimal` 数值运算、`xlswriter` 写文件、`simdjson` 解析、`yac`/`maxminddb`/
      `snappy` 基本 API；其余扩展按实际 API 补充）。
    - 记录失败是 recipe、依赖还是上游 PHP API 问题；不伪造 8.6 兼容。
    - 单版本通过后再进入多版本矩阵，不能用单版本结果代替完整矩阵。
@@ -223,5 +215,5 @@ static-php-cli 的相关事实：
 | 上游源码布局差异 | `dio`、`maxminddb`、`xhprof` 等在 standalone 构建下找不到头文件 | 用幂等 `prepare` 修复，写进分析表和 history note；能用 configure 解决的不写 prepare |
 | 新依赖构建系统 | `libuuid`（fork / util-linux 选择）、`libmpdec`、`libuv`、`fastlz`、`libmaxminddb`、`snappy` 可能要求 CMake/特殊共享构建 | 阶段 1 先确认库的 shared/static 构建能力；recipe 固定工具链和安装布局，未验证不并入 |
 | PHP 源码 API 变化 | `raphf`、`mysqlnd_*`、`xlswriter`、`simdjson` 等跨 7.4～8.6 可能有 Zend API 差异 | 逐系列实编；只对实际失败系列应用最小补丁，不把 static-php-cli 的 8.1+ 假设带入 7.4 |
-| 长尾重型扩展拖慢批次 | `grpc`、`swow`、`gearman`、`wikidiff2` 等依赖链长，不适合和轻量扩展混批 | 列入 C4 按需处理；C1～C3 先完成并验收，不进入当前批量矩阵 |
+| 长尾重型扩展拖慢批次 | `grpc`、`swow`、`gearman`、`wikidiff2` 等依赖链长，不适合和轻量扩展混批 | 列入 C4 按需处理；C2～C3 先完成并验收，不进入当前批量矩阵 |
 | 默认组件与 full-ext 漂移 | 新外部扩展加入 bundle 后默认签名、计数测试和 full-ext plan 可能不一致 | 每批同步更新 bundle、`tests/static_plan.rs`、`tests/php_*_package.rs`、`src/package.rs` 和文档 |

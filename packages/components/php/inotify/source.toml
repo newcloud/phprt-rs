@@ -1,0 +1,10 @@
+[versions."3.0"]
+artifacts = [
+  { version = "3.0.1", url = "https://pecl.php.net/get/inotify-3.0.1.tgz", sha256 = "fbb7240abae502ea8f4b3c68264c6425fb46647402a8f93916482845394ad124" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/inotify/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/inotify-{link}.tgz"

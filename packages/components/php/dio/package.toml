@@ -1,0 +1,15 @@
+schema = 1
+
+kind = "component"
+name = "dio"
+id = "dio"
+product = "php"
+
+recipe = "dio.star"
+
+# 0.2.2 支持 PHP 7.x；0.3.0 要求 PHP >= 8.0 并改为 src/ 布局。
+[compat."0.2"]
+series = ["7.4"]
+
+[compat."0.3"]
+series = ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]

@@ -999,6 +999,45 @@ PIE `Supported` 列表的批量筛选和批量开发流程单独见
   - 测试：tests/ci/history/20261220-1241-pie-batch1/。
 ```
 
+### 8.9 static-php-cli 参考 C1 外部扩展接入记录
+
+```text
+扩展：inotify 3.0.1、dio 0.2.2/0.3.0、ev 1.1.5/1.3.1、excimer 1.2.8、
+      deepclone 0.8.14、spx 0.4.22、xhprof 2.3.10
+现象：
+  - 7 个扩展均为无新增依赖的外部扩展，shared 构建；static-php-cli 的静态构建补丁
+    （dio 头文件、excimer 去掉 -lphp、spx 静态 config 等）在实际 shared 路径不需要；
+  - inotify 源码使用 Linux inotify 接口，recipe 必须限制 PLATFORM = linux；
+  - dio 0.2.2 支持 PHP 7.x（php7/ 布局），0.3.0 要求 PHP >= 8.0（src/ 布局）；
+    ev 1.1.5 支持 PHP 7.x，1.3.1 要求 PHP >= 8.0；两者按 7.4 与 8.0+ 分线；
+  - deepclone 0.8.14 的 package.xml / composer.json 要求 PHP >= 8.2，不能写入
+    7.4～8.1 的 compat 或 bundle；
+  - spx 0.4.22 上游明确支持 PHP 5.4～8.5（< 8.6），8.6 选择必须拒绝，也不写入
+    php-full-ext@8.6；依赖既有 zlib 依赖槽，configure 用 --with-zlib-dir={dep:zlib}；
+  - xhprof PECL 压缩包的 config.m4 和源码在 extension/ 子目录，standalone phpize
+    找不到根目录 config.m4；recipe 用幂等 prepare 把 extension/ 内容复制到根目录；
+  - audit 解析 spx 上游选项时 --enable-spx-dev 因宏名大写 SPX-DEV 被跳过，不写入
+    ignored；--with-spx-assets-dir 记 ignored；ev 的 --enable-ev-debug 记 ignored。
+根因：
+  - 旧版扩展与新版扩展的 PHP 版本边界不同，不能把单一线直接套到全部系列；
+  - PECL/GitHub 源码布局差异需要最小幂等 prepare，而不是修改上游源码或搬运
+    static-php-cli 的静态构建补丁。
+新约束：
+  - 外部扩展 compat 与 bundle 顶层线只写实测通过的系列；不兼容系列选择时报未知组件；
+  - PECL 包源码在子目录时优先用幂等 prepare 复制到根目录；能用 configure 选项解决的
+    不写 prepare；
+  - 复用已有依赖槽（如 spx -> zlib）时在 recipe needs/configure 中显式声明路径，
+    不新增重复依赖包；
+  - 8.6 实测通过的外部扩展同步写入 php-full-ext@8.6 与 php-zts-embed@8.6 顶层线，
+    spx 这类上游拒绝 8.6 的扩展不进入。
+落点：
+  - packages/components/php/{inotify,dio,ev,excimer,deepclone,spx,xhprof}/；
+  - bundles/product/php/php@7.4~8.6.toml、php-full-ext@8.6.toml、php-zts-embed@8.6.toml；
+  - tests/ci/php-ext-matrix.sh、tests/static_plan.rs、tests/php_{74,85,86}_package.rs；
+  - docs/manual/PHP.md、docs/design/PHP-8.6-EXTENSIONS.md、docs/plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md；
+  - 测试：tests/ci/history/20261220-1333-ext-c1/。
+```
+
 ## 9. 待确认
 
 1. 已定：`intl` 声明 PHP 7.4 ~ 8.6 全系列，每系列按 §5.5 的表选 ICU 线；

@@ -1,0 +1,12 @@
+schema = 1
+
+kind = "component"
+name = "deepclone"
+id = "deepclone"
+product = "php"
+
+recipe = "deepclone.star"
+
+# 上游 package.xml 与 composer.json 均声明 PHP >= 8.2；按 8.2～8.6 验证。
+[compat."0.8"]
+series = ["8.2", "8.3", "8.4", "8.5", "8.6"]

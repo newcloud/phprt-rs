@@ -1,0 +1,11 @@
+# Wikimedia excimer 的 GitHub tag 归档；README/打包页使用稳定 tag。
+[versions."1.2"]
+artifacts = [
+  { version = "1.2.8", url = "https://github.com/wikimedia/mediawiki-php-excimer/archive/refs/tags/1.2.8.tar.gz", sha256 = "ccf60f1940faf9ad1977785ffc46d60c25a467eddb3023b97aa3e54c41e72784" },
+]
+
+[upstream]
+url = "https://github.com/wikimedia/mediawiki-php-excimer.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9]+(?:\\.[0-9]+)*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/wikimedia/mediawiki-php-excimer/archive/refs/tags/{link}.tar.gz"

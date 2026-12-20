@@ -1,0 +1,13 @@
+schema = 1
+
+kind = "component"
+name = "inotify"
+id = "inotify"
+product = "php"
+
+recipe = "inotify.star"
+
+# 3.0.1 源码 package.xml 声明 PHP >= 7.0；仅 Linux 提供 inotify 系统接口。
+[compat."3.0"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
+platform = 'cfg(target_os = "linux")'

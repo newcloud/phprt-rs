@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、38 个内置组件和 `ext/` Recipe）、`packages/components/php/ssh2/`、`packages/components/php/{ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、38 个内置组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -44,16 +44,18 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
-  `parallel`、`amqp`、`mongodb`、`opentelemetry`；其余扩展没有写入 `LINES`，显式选择会停在
-  选线阶段，不会产出必失败的计划。
+  `parallel`、`amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
+  `deepclone`、`xhprof`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
+  必失败的计划。
 - `parallel` 1.2.16 只支持 PHP >= 8.0 且要求 ZTS；组件 recipe 用
   `constraints = [conflicts(fact = {"unit": "parent", "thread_safety": "nts"})]`
   声明限制，NTS 在求解阶段报错，ZTS（含 `php-zts-embed@8.6`）编译、加载和
   `Parallel\Runtime` 执行通过。
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
-  `myphp-full-ext-8.6`，在 `[default_components]` 中启用 26 个内置扩展（`gd` 打开全部
-  8 个 feature，含 `intl`）和 9 个兼容 8.6 的外部扩展；默认依赖线补齐
-  `gd` 全功能与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
+  `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 38 个内置扩展（`gd` 打开全部
+  8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 15 个兼容 8.6 的外部扩展；
+  默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
 
@@ -108,7 +110,8 @@ https://wiki.php.net/rfc/make_opcache_required 。
 
 `pdo_pgsql` 8.4+ 的 `pgsql_sql_parser.c` 由 re2c 生成，源码包携带生成文件，但 phpize
 Makefile 没有设 `RE2C`；组件 `prepare = ["touch pgsql_sql_parser.c"]` 防止时间戳顺序
-触发空命令。`php-full-ext@8.6` 的默认清单不变，这五个可按需 `--component` 追加。
+触发空命令。`php-full-ext@8.6` 默认启用这五个内置扩展，并提供 `gmp`、`tidy`、`libpq`、
+`ncurses`、`editline` 默认依赖线。
 
 ### 3.4 内置扩展 bz2 / ldap / ftp / soap / snmp / xsl（7.4～8.6）
 
@@ -136,7 +139,8 @@ Makefile 没有设 `RE2C`；组件 `prepare = ["touch pgsql_sql_parser.c"]` 防�
   把已安装的 DOM 头复制到 `../dom`；`dom` 在 8.5/8.6 只支持 static：DOM 的 HTML5
   代码引用 PHP 源码树内 `ext/lexbor/lexbor` 头文件，phpize 独立构建找不到。
 
-`php-full-ext@8.6` 的默认清单不变，这些组件按需用 `--component` / `add` 追加。
+`php-full-ext@8.6` 默认启用 3.3 与 3.4 的十二个内置扩展，并提供 `libxslt`、`net-snmp`
+默认依赖线（`bzip2` / `openldap` 沿用平台 bundle 的默认线）。
 
 ### 3.5 内置 XML 四件套与 PIE zstd / brotli（7.4～8.6）
 
@@ -161,6 +165,33 @@ Makefile 没有设 `RE2C`；组件 `prepare = ["touch pgsql_sql_parser.c"]` 防�
 - 实测：8 个系列 × 6 个组件 plan 通过；7.4～8.6 每系列一次 PHP 安装完成 6 个组件
   的真实编译/加载/功能烟测（内置 XML static，zstd/brotli shared）；7.4 额外验证
   XML 四件套 shared；验证脚本见 `tests/ci/history/20261220-1241-pie-batch1/`。
+
+### 3.6 static-php-cli 参考 C1 外部扩展（7.4～8.6，按版本边界）
+
+2026-12-20 按 [PHP-EXTENSIONS-STATIC-PHP-CLI.md](../plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md)
+C1 完成 7 个无新增依赖的外部扩展，组件在 `packages/components/php/<名>/`，shared 构建；
+子版本线只写在 `source.toml`，bundle 顶层按系列选择默认线：
+
+| 扩展 | 版本线 / 补丁 | PHP 系列 | 说明 |
+| --- | --- | --- | --- |
+| `inotify` | `3.0` / 3.0.1 | 7.4～8.6 | PECL；`--enable-inotify`；仅 Linux，recipe `PLATFORM` 声明 |
+| `dio` | `0.2` / 0.2.2（7.4）；`0.3` / 0.3.0（8.0+） | 7.4～8.6 | `--enable-dio`；0.2 使用 `php7/`，0.3 使用 `src/` |
+| `ev` | `1.1` / 1.1.5（7.4）；`1.3` / 1.3.1（8.0+） | 7.4～8.6 | `--enable-ev`、`--enable-ev-debug` 记 ignored；自带 libev，复用默认 bundle 的 `sockets` |
+| `excimer` | `1.2` / 1.2.8 | 7.4～8.6 | GitHub 归档 `wikimedia/mediawiki-php-excimer`；`--enable-excimer` |
+| `deepclone` | `0.8` / 0.8.14 | 8.2～8.6 | GitHub 归档 `symfony/php-ext-deepclone`；上游最低 PHP 8.2，7.4～8.1 不声明 |
+| `spx` | `0.4` / 0.4.22 | 7.4～8.5 | GitHub 归档 `NoiseByNorthwest/php-spx`；`--enable-spx` + `--with-zlib-dir={dep:zlib}`，复用 `zlib` 槽（1.3）；`--with-spx-assets-dir` 记 ignored；上游明确 `< 8.6` |
+| `xhprof` | `2.3` / 2.3.10 | 7.4～8.6 | PECL；`--enable-xhprof`；源码在 `extension/`，recipe `prepare = ["test -f config.m4 || cp -R extension/. ."]` |
+
+- static-php-cli 的静态构建补丁（`dio` 根目录头文件、`excimer` 去掉 `-lphp`、
+  `spx` 静态 config 等）在 phprt shared 构建实测中都不需要，没有移植；`ev` 不需要
+  `--with-ev` 之外的外部库选项。
+- `xhprof` 的 `prepare` 命令幂等；`spx` 审计时 `--enable-spx-dev` 被解析成大写宏
+  `SPX-DEV` 而跳过，不写入 ignored。
+- 多版本矩阵实测：7.4～8.6 全部 8 个系列一次 install 编译、加载、功能烟测通过
+  （7.4～8.1 每系列 6 个，8.2～8.5 每系列 7 个，8.6 为 6 个不含 `spx`）；
+  `deepclone` 在 7.4～8.1、`spx` 在 8.6 选择时报未知组件；8.6 full-ext 默认组件
+  加入 6 个 8.6 支持的外部扩展（不含 `spx`）；验证脚本见
+  `tests/ci/history/20261220-1333-ext-c1/`。
 
 ## 4. 本轮变更
 

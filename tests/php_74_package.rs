@@ -99,8 +99,8 @@ fn php_74_commands_work_without_legacy_recipes() {
         list.lines()
             .filter(|line| line.contains("external") && line.contains("available"))
             .count(),
-        16,
-        "7.4 应有 16 个可用外部组件：\n{list}"
+        22,
+        "7.4 应有 22 个可用外部组件：\n{list}"
     );
 
     ok(&root, &["graph", target]);
@@ -131,15 +131,15 @@ fn php_74_commands_work_without_legacy_recipes() {
         "{stderr}"
     );
 
-    // protobuf / ssh2 不兼容 7.4，选择时必须明确报错。
-    for name in ["protobuf", "ssh2"] {
+    // protobuf / ssh2 / deepclone 不兼容 7.4，选择时必须明确报错。
+    for name in ["protobuf", "ssh2", "deepclone"] {
         let out = run(&root, &["plan", target, "--component", name]);
         assert!(!out.status.success(), "7.4 应拒绝 {name}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(name), "7.4 {name}: {stderr}");
     }
 
-    // 全部 16 个可用外部组件与依赖闭包可同时求解。
+    // 全部 22 个可用外部组件与依赖闭包可同时求解。
     let plan = ok(
         &root,
         &[
@@ -177,6 +177,18 @@ fn php_74_commands_work_without_legacy_recipes() {
             "zstd",
             "--component",
             "brotli",
+            "--component",
+            "inotify",
+            "--component",
+            "dio",
+            "--component",
+            "ev",
+            "--component",
+            "excimer",
+            "--component",
+            "spx",
+            "--component",
+            "xhprof",
         ],
     );
     for component in [
@@ -196,6 +208,12 @@ fn php_74_commands_work_without_legacy_recipes() {
         "pcov",
         "zstd",
         "brotli",
+        "inotify",
+        "dio",
+        "ev",
+        "excimer",
+        "spx",
+        "xhprof",
     ] {
         assert!(
             plan.contains(&format!("component:{component}")),
@@ -220,6 +238,14 @@ fn php_74_commands_work_without_legacy_recipes() {
     );
     assert!(
         plan.contains("component:xdebug") && plan.contains("line 3.1"),
+        "{plan}"
+    );
+    assert!(
+        plan.contains("component:dio") && plan.contains("line 0.2"),
+        "{plan}"
+    );
+    assert!(
+        plan.contains("component:ev") && plan.contains("line 1.1"),
         "{plan}"
     );
 

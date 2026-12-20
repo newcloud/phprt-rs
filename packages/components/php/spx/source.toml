@@ -1,0 +1,11 @@
+# SPX 的 GitHub tag 归档。
+[versions."0.4"]
+artifacts = [
+  { version = "0.4.22", url = "https://github.com/NoiseByNorthwest/php-spx/archive/refs/tags/v0.4.22.tar.gz", sha256 = "6f89addd100d3d71168c094612eb8e1c06fd8062da6ee4d9df5b31bdfc4de160" },
+]
+
+[upstream]
+url = "https://github.com/NoiseByNorthwest/php-spx.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>v0\\.[0-9]+\\.[0-9]+)\\n"
+version = "^v(?P<version>0\\.[0-9]+\\.[0-9]+)$"
+join = "https://github.com/NoiseByNorthwest/php-spx/archive/refs/tags/{link}.tar.gz"

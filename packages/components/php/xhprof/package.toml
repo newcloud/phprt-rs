@@ -1,0 +1,12 @@
+schema = 1
+
+kind = "component"
+name = "xhprof"
+id = "xhprof"
+product = "php"
+
+recipe = "xhprof.star"
+
+# 2.3.10 支持 PHP 7.2+，源码带 PHP 8.6 的 Zend API 处理。
+[compat."2.3"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]

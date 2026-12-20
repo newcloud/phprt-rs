@@ -38,7 +38,7 @@
 | [非默认 Platform Bundle CLI 选择](plan/BUNDLE-CLI.md) | Product Bundle 已由索引和安装目标支持；Platform Bundle 仍只按 `default = true` 选择，非默认 Platform Bundle 的 CLI 选择待实现 |
 | [构建期运行时库隔离](plan/构建期运行时库隔离.md) | 去掉构建环境的全局 `LD_LIBRARY_PATH` 污染，改为构建期产物自身 rpath；系统 `cmake` 加载 phprt libcurl 的 warning 保留作验证信号 |
 | [PIE Supported 扩展批量接入](plan/PHP-EXTENSIONS-PIE.md) | 按 PIE Supported 列表分批接入缺失扩展：批量下载/分析源码、批量写 package/bundle、单 PHP 版本集成测试、统一多版本矩阵测试 |
-| [PHP 扩展第二批（static-php-cli 参考）接入](plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md) | 参考 static-php-cli v3 的扩展与依赖配置，按 C1～C4 分批接入低依赖/复用依赖/小型新依赖扩展，沿用批量下载分析、批量 recipe、单版本集成和统一多版本矩阵测试流程 |
+| [PHP 扩展第二批（static-php-cli 参考）接入](plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md) | 参考 static-php-cli v3 的扩展与依赖配置接入剩余扩展；C1 已落地，本页保留 C2～C4 分批方案，沿用批量下载分析、批量 recipe、单版本集成和统一多版本矩阵测试流程 |
 
 ## 目录含义
 

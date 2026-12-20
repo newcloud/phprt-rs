@@ -1069,6 +1069,96 @@ fn builtin_xml_and_pie_zstd_brotli_plan_for_every_series() {
 }
 
 #[test]
+fn ext_c1_plan_for_declared_series() {
+    let fixture = Fixture::new("php-ext-c1");
+    let components = [
+        (
+            "inotify",
+            "--enable-inotify",
+            vec!["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"],
+        ),
+        (
+            "dio",
+            "--enable-dio",
+            vec!["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"],
+        ),
+        (
+            "ev",
+            "--enable-ev",
+            vec!["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"],
+        ),
+        (
+            "excimer",
+            "--enable-excimer",
+            vec!["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"],
+        ),
+        (
+            "deepclone",
+            "--enable-deepclone",
+            vec!["8.2", "8.3", "8.4", "8.5", "8.6"],
+        ),
+        (
+            "spx",
+            "--enable-spx",
+            vec!["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"],
+        ),
+        (
+            "xhprof",
+            "--enable-xhprof",
+            vec!["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"],
+        ),
+    ];
+    for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
+        let product = format!("php@{series}");
+        for (component, flag, supported) in &components {
+            if supported.contains(&series) {
+                let out = plan_product(&product, &fixture.root, &["--component", component]);
+                assert!(
+                    out.status.success(),
+                    "{product} 选择 {component} 失败：\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+                let component_node = node(&plan, &format!("component:{component}"));
+                assert!(
+                    strings(component_node, "configure")
+                        .iter()
+                        .any(|arg| arg == flag || arg.starts_with(flag)),
+                    "{product} {component} 缺少 {flag}：{component_node:?}"
+                );
+                if series == "7.4" && *component == "dio" {
+                    assert_eq!(component_node["line"], "0.2");
+                }
+                if series == "7.4" && *component == "ev" {
+                    assert_eq!(component_node["line"], "1.1");
+                }
+                if *component == "spx" {
+                    let ids: Vec<&str> = plan["order"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|node| node["id"].as_str())
+                        .collect();
+                    assert!(
+                        ids.contains(&"dep:zlib"),
+                        "{product} spx 缺少 zlib：{ids:?}"
+                    );
+                    assert!(
+                        strings(component_node, "configure")
+                            .iter()
+                            .any(|arg| arg.starts_with("--with-zlib-dir=")),
+                        "{product} spx 缺少 --with-zlib-dir：{component_node:?}"
+                    );
+                }
+            } else {
+                let out = plan_product(&product, &fixture.root, &["--component", component]);
+                assert!(!out.status.success(), "{product} 不应接受 {component}");
+            }
+        }
+    }
+}
+
+#[test]
 fn parallel_thread_safety_constraint_is_validated() {
     let fixture = Fixture::new("parallel-validation");
     let path = fixture

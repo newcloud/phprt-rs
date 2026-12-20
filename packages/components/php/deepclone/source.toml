@@ -1,0 +1,11 @@
+# symfony/php-ext-deepclone 的 GitHub tag 归档。
+[versions."0.8"]
+artifacts = [
+  { version = "0.8.14", url = "https://github.com/symfony/php-ext-deepclone/archive/refs/tags/v0.8.14.tar.gz", sha256 = "9329a6b2774fe61d6b7371a84fd271e2ab705d67e6744713cc06b26e9034defc" },
+]
+
+[upstream]
+url = "https://github.com/symfony/php-ext-deepclone.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>v0\\.[0-9]+\\.[0-9]+)\\n"
+version = "^v(?P<version>0\\.[0-9]+\\.[0-9]+)$"
+join = "https://github.com/symfony/php-ext-deepclone/archive/refs/tags/{link}.tar.gz"

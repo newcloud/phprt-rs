@@ -148,6 +148,20 @@ fn php_85_commands_work_without_legacy_recipes() {
             "zstd",
             "--component",
             "brotli",
+            "--component",
+            "inotify",
+            "--component",
+            "dio",
+            "--component",
+            "ev",
+            "--component",
+            "excimer",
+            "--component",
+            "deepclone",
+            "--component",
+            "spx",
+            "--component",
+            "xhprof",
         ],
     );
     for component in [
@@ -166,6 +180,13 @@ fn php_85_commands_work_without_legacy_recipes() {
         "protobuf",
         "zstd",
         "brotli",
+        "inotify",
+        "dio",
+        "ev",
+        "excimer",
+        "deepclone",
+        "spx",
+        "xhprof",
     ] {
         assert!(
             plan.contains(&format!("component:{component}")),
@@ -185,6 +206,17 @@ fn php_85_commands_work_without_legacy_recipes() {
         assert!(plan.contains(dep), "缺少依赖 {dep}：\n{plan}");
     }
     assert!(plan.contains("--enable-swoole"), "{plan}");
+    for flag in [
+        "--enable-inotify",
+        "--enable-dio",
+        "--enable-ev",
+        "--enable-excimer",
+        "--enable-deepclone",
+        "--enable-spx",
+        "--enable-xhprof",
+    ] {
+        assert!(plan.contains(flag), "缺少 {flag}：\n{plan}");
+    }
     assert!(
         plan.contains("component:swoole") && plan.contains("line 6.2"),
         "{plan}"

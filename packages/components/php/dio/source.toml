@@ -1,0 +1,15 @@
+[versions."0.2"]
+artifacts = [
+  { version = "0.2.2", url = "https://pecl.php.net/get/dio-0.2.2.tgz", sha256 = "e3b816c2ad3cacfb45969d3bf23f4df814fcf26b6215305d617ae69cf71681bb" },
+]
+
+[versions."0.3"]
+artifacts = [
+  { version = "0.3.0", url = "https://pecl.php.net/get/dio-0.3.0.tgz", sha256 = "632a8b5a26b8463b7114f361e48a19aaa016e8a453a9d04877a94d96b59dcc87" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/dio/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/dio-{link}.tgz"

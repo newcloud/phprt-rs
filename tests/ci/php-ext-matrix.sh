@@ -244,6 +244,24 @@ $smoke = [
     'uuid' => function () {
         return function_exists('uuid_create') && strlen((string) uuid_create()) === 36;
     },
+    'dio' => function () {
+        return function_exists('dio_open') && function_exists('dio_write');
+    },
+    'ev' => function () {
+        return class_exists('EvLoop');
+    },
+    'excimer' => function () {
+        return class_exists('ExcimerTimer');
+    },
+    'deepclone' => function () {
+        return function_exists('deepclone_to_array') && function_exists('deepclone_from_array');
+    },
+    'spx' => function () {
+        return function_exists('spx_profiler_start');
+    },
+    'xhprof' => function () {
+        return function_exists('xhprof_enable') && function_exists('xhprof_disable');
+    },
     'dom' => function () { return class_exists('DOMDocument'); },
     'xsl' => function () { return class_exists('XSLTProcessor'); },
     'bz2' => function () {

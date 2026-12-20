@@ -1,0 +1,12 @@
+schema = 1
+
+kind = "component"
+name = "excimer"
+id = "excimer"
+product = "php"
+
+recipe = "excimer.star"
+
+# 1.2.8 源码同时覆盖 PHP 7.2+ 和 PHP 8.6 的 Zend API。
+[compat."1.2"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]

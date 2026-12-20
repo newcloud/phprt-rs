@@ -26,7 +26,9 @@ def target(ctx):
                 # GCC 15 默认 C23 时 configure 认为 bool 是内建类型，
                 # 生成的头会在 C++ 里 #define bool NCURSES_BOOL，和 MySQL
                 # 的 bool get_one_option 冲突；用 gnu17 走 stdbool 分支。
-                "CFLAGS=-O2 -std=gnu17",
+                # configure 参数里的 CFLAGS 会覆盖环境注入的 -fPIC，
+                # 静态库随后会被 PHP 的 shared/embed 产物链接，这里显式补上。
+                "CFLAGS=-O2 -std=gnu17 -fPIC",
             ],
             shared = {
                 "on": [],

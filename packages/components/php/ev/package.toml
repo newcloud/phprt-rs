@@ -1,0 +1,15 @@
+schema = 1
+
+kind = "component"
+name = "ev"
+id = "ev"
+product = "php"
+
+recipe = "ev.star"
+
+# 1.1.5 支持 PHP 7.x；1.3.1 要求 PHP >= 8.0，并改为新的源码布局。
+[compat."1.1"]
+series = ["7.4"]
+
+[compat."1.3"]
+series = ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]

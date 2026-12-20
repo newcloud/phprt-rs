@@ -183,7 +183,7 @@ provider 的 `self.line` 是包线（`2.3`）；`deps.<槽>` 的 key 仍然是�
 ```
 
 - `default_components` 是 TOML 表：`mode` / `features` / `deps`，不允许 `version:`。
-- 默认组件必须是当前产品系列的 component recipe：产品 `bundled` 子集，或兼容当前系列的外部组件（如 PHP 8.6 的 9 个外部扩展）。外部默认组件按 profile 的 source 默认 mode 安装。
+- 默认组件必须是当前产品系列的 component recipe：产品 `bundled` 子集，或兼容当前系列的外部组件（如 PHP 8.6 的 15 个外部扩展）。外部默认组件按 profile 的 source 默认 mode 安装。
 - `default_components` 可用 `ref = "component_presets.<同名组件>"` 引用
   `[component_presets]`；写 ref 时不能再写本地 `features` / `deps`，`mode` 仍可本地覆盖。
 - `[component_presets]` 只给被选中的组件提供默认配置，不加入默认方案。

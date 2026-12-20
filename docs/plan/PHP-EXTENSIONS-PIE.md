@@ -38,8 +38,9 @@ B3、B4 可作为下一批；B5 按实际需求选做。
 
 参考 static-php-cli v3 调研后的合并批次方案见
 [PHP-EXTENSIONS-STATIC-PHP-CLI.md](PHP-EXTENSIONS-STATIC-PHP-CLI.md)：
-其中 C1～C3 覆盖本页 B3 / B4 / B5 中 static-php-cli 已有实现或参考的候选，
-并补充 static-php-cli 中复用现有依赖 / 无新增依赖的扩展；与本页重叠的候选以该方案为准。
+其中 C1 已于 2026-12-20 落地（覆盖本页 B3 / B5 的 `inotify`、`ev` 等），
+C2～C3 继续覆盖本页 B3 / B4 / B5 中 static-php-cli 已有实现或参考的候选，
+并补充 static-php-cli 中复用现有依赖的扩展；与本页重叠的候选以该方案为准。
 本页仍保留 static-php-cli 没有的 PIE 候选（`xattr`、`apfd`、`CSV`、`lzf`、`timezonedb`、
 `translit`、`jsonpath`、`memprof`、`enchant` 等）和 B6 的 `bsn4/grpc` 备选评估。
 
@@ -54,7 +55,8 @@ B3、B4 可作为下一批；B5 按实际需求选做。
   `ftp`、`soap`、`snmp`、`xsl`、`dom`、`simplexml`、`xml`、`xmlreader`、`xmlwriter` 等。
 - 已有 catalog 的外部扩展：`amqp`、`apcu`、`ast`、`ds`、`igbinary`、`imagick`、
   `mailparse`、`memcached`、`mongodb`、`msgpack`、`opentelemetry`、`parallel`、`pcov`、
-  `protobuf`、`rdkafka`、`redis`、`ssh2`、`swoole`、`xdebug`、`yaml`、`zstd`、`brotli`。
+  `protobuf`、`rdkafka`、`redis`、`ssh2`、`swoole`、`xdebug`、`yaml`、`zstd`、`brotli`，
+  以及 static-php-cli 参考 C1 已落地的 `inotify`、`deepclone`、`dio`、`ev`、`excimer`、`spx`、`xhprof`。
   其中一部分在 PHP 8.6 被上游 API 变化挡住，属于等待上游新版本，不是新选型。
 
 ### 2.3 明确不做
