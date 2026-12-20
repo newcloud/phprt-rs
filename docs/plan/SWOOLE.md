@@ -1,11 +1,17 @@
 # Swoole 构建开关
 
-状态：方案，未实现。当前 `swoole.star` 只实现 `cares` feature，sockets / sqlite /
-brotli / zstd 和 bundle 里的 `swoole` preset 都还没落地；代码与本文冲突时以代码
-实际行为为准。
+状态：方案，未实现。`packages/components/php/swoole/` 仍是单个组件包，按版本线分
+5 份 Star（`swoole-4.8.star` / `swoole-5.1.star` / `swoole-6.0.star` /
+`swoole-6.2.star` / `swoole-6.3.star`），由 `package.toml` 的 `[compat.<线>].recipe`
+选择；见 [Swoole 按版本线分 Recipe](../history/completed/SWOOLE-PER-LINE-RECIPES.md)。
+4.8 / 5.1 / 6.0 / 6.2 当前只实现 `cares` feature；6.3 Star 已实现 `sockets` / `mysqlnd` /
+`sqlite` / `pgsql` / `ssh2` / `ftp` / `brotli` / `zstd` / `iouring` / `uring-socket` /
+`thread`（要求 `thread_safety=zts`）/ `coro-time`，并新增 `packages/dep/liburing` 供
+iouring 使用。bundle 里的 `swoole` preset 还没落地；下文涉及单文件 `swoole.star` 按
+`line` 分支的写法是旧盘点记录，代码与本文冲突时以代码实际行为为准。
 
 Swoole 有五条版本线（4.8 / 5.1 / 6.0 / 6.2 / 6.3），`config.m4` 的选项差别很大。本文是
-`recipes/components/php/swoole.star` 的盘点记录和改造方案：哪些开关做成 feature、哪些固定在
+`packages/components/php/swoole/swoole-<线>.star` 的盘点记录和改造方案：哪些开关做成 feature、哪些固定在
 `configure`、哪些进 `ignored`，默认值放在哪个 bundle。PHP 8.6 不提供 swoole。
 
 只覆盖 Swoole 自己的编译开关。PHP 扩展、依赖库的开关处置见 [FEATURES.md](../design/FEATURES.md)。
@@ -93,7 +99,7 @@ Swoole 有五条版本线（4.8 / 5.1 / 6.0 / 6.2 / 6.3），`config.m4` 的选�
 
 ## 4. 改动
 
-### 4.1 `recipes/components/php/swoole.star`
+### 4.1 `packages/components/php/swoole/swoole-<线>.star`
 
 ```python
 # 6.3.0 之前不支持 Windows；6.3.0 起上游提供原生 Windows 支持。
@@ -241,7 +247,7 @@ swoole = { features = ["sockets", "sqlite"] }
 swoole = { features = ["sockets"] }
 ```
 
-`recipes/components/php/swoole.star` 的 `LINES["6.2"].product` 改成 `["8.4", "8.5"]`：PHP 8.6 不提供
+`packages/components/php/swoole/swoole-<线>.star` 的 `LINES["6.2"].product` 改成 `["8.4", "8.5"]`：PHP 8.6 不提供
 swoole（原因见 §4.4）。`bundles/php/8.6.toml` 里的 `swoole = "6.2"` 也要一起删掉：bundle 的默认线
 会参与选线校验，留着会让 `list php@8.6` 直接报「swoole 6.2 不支持产品 8.6」。删掉后
 `add php@8.6 swoole` 会停在选线阶段：不写版本线会要求指定，指定 6.2 会报

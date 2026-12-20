@@ -14,6 +14,9 @@ def target(ctx):
             "--with-zstd": "缺依赖（未排期）：zstd",
             "--enable-debug": "调试用途：输出 libmemcached 调试信息",
         },
+        # libmemcached 是 C++ 库，静态链接需要 libstdc++；PHP 的 PHP_ADD_LIBRARY
+        # 会把 -lmemcached 等前置到 LIBS，所以预先把 -lstdc++ 放在 LIBS 末尾。
+        env = {"LIBS": "-lstdc++"},
         configure = [
             "--enable-memcached",
             "--with-libmemcached-dir={dep:libmemcached}",

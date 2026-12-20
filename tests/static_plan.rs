@@ -321,8 +321,8 @@ fn cli_mode_wins_over_static_intent() {
 #[test]
 fn add_before_install_uses_bundle_dep_defaults() {
     // 未安装树时 add 只记方案；bundle 的 [dep_features] 默认值（libzip 的
-    // compression）也会给 order 带进 bzip2 / xz / zstd，变体计算必须用合并后的
-    // feature 集合，否则会报“依赖 bzip2 不属于任何 link unit”。
+    // bzip2 / lzma / zstd）也会给 order 带进 bzip2 / xz / libzstd，变体计算必须用
+    // 合并后的 feature 集合，否则会报“依赖 bzip2 不属于任何 link unit”。
     let fixture = Fixture::new("add-absent");
     let output = Command::new(env!("CARGO_BIN_EXE_phprt"))
         .args(["add", "php@8.5", "swoole=version:6.3"])
@@ -1352,4 +1352,226 @@ fn ext_g0_every_external_component_plans_both_modes() {
         let out = plan_product("php@8.5", &fixture.root, &["--component", &spec]);
         assert!(!out.status.success(), "php@8.5 NTS 应拒绝 {spec}");
     }
+}
+
+#[test]
+fn swoole_recipe_is_selected_by_version_line() {
+    let fixture = Fixture::new("swoole-per-line");
+
+    // 8.5 默认线 6.2 加载 swoole-6.2.star。
+    let plan = fixture.plan(&["--component", "swoole"]);
+    let swoole = node(&plan, "component:swoole");
+    assert_eq!(swoole["name"], "swoole");
+    assert_eq!(swoole["line"], "6.2");
+    assert_eq!(swoole["modules"], serde_json::json!(["swoole"]));
+    assert_eq!(swoole["ini"], "27-swoole.ini");
+    assert_eq!(swoole["source_path"], "");
+    assert_eq!(
+        swoole["artifacts"],
+        serde_json::json!(["lib/php/extensions/*/swoole.so"])
+    );
+    let configure = strings(swoole, "configure");
+    assert!(
+        configure.iter().any(|arg| arg == "--enable-swoole"),
+        "{configure:?}"
+    );
+    assert!(
+        configure
+            .iter()
+            .any(|arg| arg.starts_with("--with-openssl-dir=")),
+        "{configure:?}"
+    );
+    assert!(
+        configure
+            .iter()
+            .any(|arg| arg.starts_with("--with-nghttp2-dir=")),
+        "{configure:?}"
+    );
+    assert!(
+        !configure.iter().any(|arg| arg == "--enable-openssl"),
+        "{configure:?}"
+    );
+
+    // 8.5 显式 6.3 加载 swoole-6.3.star，configure 与 6.2 同属 6.x 分支。
+    let plan = fixture.plan(&["--component", "swoole=version:6.3"]);
+    let swoole = node(&plan, "component:swoole");
+    assert_eq!(swoole["line"], "6.3");
+    let configure = strings(swoole, "configure");
+    assert!(
+        configure.iter().any(|arg| arg == "--enable-swoole"),
+        "{configure:?}"
+    );
+    assert!(
+        configure
+            .iter()
+            .any(|arg| arg.starts_with("--with-openssl-dir=")),
+        "{configure:?}"
+    );
+
+    // 8.2 的 5.1 与 4.8 分别加载各自的 Star：5.1 有外部 nghttp2，4.8 只有 --enable-openssl。
+    let out = plan_product(
+        "php@8.2",
+        &fixture.root,
+        &["--component", "swoole=version:5.1"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let swoole = node(&plan, "component:swoole");
+    assert_eq!(swoole["line"], "5.1");
+    let configure = strings(swoole, "configure");
+    assert!(
+        configure.iter().any(|arg| arg == "--enable-openssl"),
+        "{configure:?}"
+    );
+    assert!(
+        configure
+            .iter()
+            .any(|arg| arg.starts_with("--with-nghttp2-dir=")),
+        "{configure:?}"
+    );
+    assert!(
+        swoole["needs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|need| need == "dep:nghttp2")
+    );
+
+    let out = plan_product(
+        "php@8.2",
+        &fixture.root,
+        &[
+            "--component",
+            "swoole=version:4.8",
+            "--dep",
+            "openssl=1.1.1",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let swoole = node(&plan, "component:swoole");
+    assert_eq!(swoole["line"], "4.8");
+    let configure = strings(swoole, "configure");
+    assert_eq!(configure, ["--enable-openssl"]);
+    assert!(
+        !swoole["needs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|need| need == "dep:nghttp2")
+    );
+
+    // 不兼容的线仍然在求解阶段拒绝；8.6 没有 swoole 组件。
+    let out = plan_product(
+        "php@8.5",
+        &fixture.root,
+        &["--component", "swoole=version:4.8"],
+    );
+    assert!(!out.status.success());
+    let out = plan_product("php@8.6", &fixture.root, &["--component", "swoole"]);
+    assert!(!out.status.success());
+}
+
+#[test]
+fn swoole_63_features_select_dependencies_and_thread_requires_zts() {
+    let fixture = Fixture::new("swoole-63-features");
+
+    // 6.3 的 feature 各自引入对应依赖，configure 带上上游开关。
+    let plan = fixture.plan(&[
+        "--component",
+        "swoole=version:6.3,feature:[nghttp2,sockets,mysqlnd,sqlite,pgsql,ssh2,ftp,brotli,zstd,iouring,uring-socket,coro-time]",
+    ]);
+    let swoole = node(&plan, "component:swoole");
+    let configure = strings(swoole, "configure");
+    for flag in [
+        "--enable-sockets",
+        "--enable-mysqlnd",
+        "--enable-swoole-sqlite",
+        "--enable-swoole-ftp",
+        "--enable-brotli",
+        "--enable-zstd",
+        "--enable-iouring",
+        "--enable-uring-socket",
+        "--enable-swoole-coro-time",
+    ] {
+        assert!(
+            configure.iter().any(|arg| arg == flag),
+            "缺少 {flag}: {configure:?}"
+        );
+    }
+    assert!(
+        configure
+            .iter()
+            .any(|arg| arg.starts_with("--enable-swoole-pgsql=")),
+        "{configure:?}"
+    );
+    assert!(
+        configure
+            .iter()
+            .any(|arg| arg.starts_with("--with-swoole-ssh2=")),
+        "{configure:?}"
+    );
+    assert!(
+        configure
+            .iter()
+            .any(|arg| arg.starts_with("--with-nghttp2-dir=")),
+        "{configure:?}"
+    );
+    for dep in [
+        "dep:nghttp2",
+        "dep:sqlite",
+        "dep:libpq",
+        "dep:libssh2",
+        "dep:libbrotli",
+        "dep:libzstd",
+        "dep:liburing",
+    ] {
+        assert!(!nodes(&plan, dep).is_empty(), "选中 feature 后缺少 {dep}");
+    }
+
+    // 未选 nghttp2 feature 时不传 --with-nghttp2-dir，走 swoole 随包源码。
+    let plan = fixture.plan(&["--component", "swoole=version:6.3"]);
+    let configure = strings(node(&plan, "component:swoole"), "configure");
+    assert!(
+        !configure
+            .iter()
+            .any(|arg| arg.starts_with("--with-nghttp2-dir=")),
+        "{configure:?}"
+    );
+
+    // thread 只允许 ZTS PHP：NTS 报错，zts 通过。
+    let out = plan_product(
+        "php@8.5",
+        &fixture.root,
+        &["--component", "swoole=version:6.3,feature:[thread]"],
+    );
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("thread_safety=zts") && err.contains("nts"),
+        "{err}"
+    );
+
+    let plan = fixture.plan(&[
+        "--thread-safety",
+        "zts",
+        "--component",
+        "swoole=version:6.3,feature:[thread]",
+    ]);
+    let swoole = node(&plan, "component:swoole");
+    assert!(
+        strings(swoole, "configure")
+            .iter()
+            .any(|arg| arg == "--enable-swoole-thread"),
+        "{:?}",
+        strings(swoole, "configure")
+    );
 }

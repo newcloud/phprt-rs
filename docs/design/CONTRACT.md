@@ -751,6 +751,89 @@ TARGET = target
   不按版本字符串比较。
 - 上游 `zlib` 是默认包，不需要 `PROVIDES`；同名包填自己的槽时兼容性就是它自己的线。
 
+## 4.2 package.toml：按版本线选择 Recipe
+
+`package.toml` 的顶层 `recipe` 是默认入口；外部组件可以在每条
+`[compat.<线>]` 里用可选的 `recipe` 覆盖该版本线的 Star 文件。一个逻辑组件只有
+一个包，多版本线共用同一份 `source.toml`、组件名、state key 和 Bundle key；只有
+需要按版本线使用不同构建逻辑时才拆 Recipe 文件。
+
+以 `swoole` 为例：
+
+```toml
+# packages/components/php/swoole/package.toml
+schema = 1
+
+kind = "component"
+name = "swoole"
+id = "swoole"
+product = "php"
+
+[compat."4.8"]
+recipe = "swoole-4.8.star"
+series = ["7.4", "8.0", "8.1", "8.2"]
+platform = 'cfg(not(windows))'
+
+[compat."4.8".deps]
+openssl = ["1.1.1"]
+
+[compat."5.1"]
+recipe = "swoole-5.1.star"
+series = ["8.0", "8.1", "8.2", "8.3"]
+platform = 'cfg(not(windows))'
+
+[compat."5.1".deps]
+openssl = ["1.1.1", "3.0", "3.5"]
+
+[compat."6.0"]
+recipe = "swoole-6.0.star"
+series = ["8.1", "8.2", "8.3", "8.4"]
+platform = 'cfg(not(windows))'
+
+[compat."6.0".deps]
+openssl = ["1.1.1", "3.0", "3.5"]
+
+[compat."6.2"]
+recipe = "swoole-6.2.star"
+series = ["8.4", "8.5"]
+platform = 'cfg(not(windows))'
+
+[compat."6.2".deps]
+openssl = ["1.1.1", "3.0", "3.5", "4.0"]
+
+[compat."6.3"]
+recipe = "swoole-6.3.star"
+series = ["8.2", "8.3", "8.4", "8.5"]
+
+[compat."6.3".deps]
+openssl = ["1.1.1", "3.0", "3.5", "4.0"]
+```
+
+```text
+packages/components/php/swoole/
+├── package.toml
+├── source.toml
+├── swoole-4.8.star
+├── swoole-5.1.star
+├── swoole-6.0.star
+├── swoole-6.2.star
+└── swoole-6.3.star
+```
+
+规则：
+
+- 顶层 `recipe` 仍是默认入口；`[compat.<线>].recipe` 存在时该版本线用逐线文件。
+- 产品 / dep / tool 的顶层 `recipe` 必填。component 可省略顶层 `recipe`，但此时
+  每条 `[compat.<线>]` 都必须写 `recipe`；缺少时在 `package.toml` 解析阶段报错，
+  指出缺失的版本线。
+- 逐线 `recipe` 和顶层 `recipe` 都必须是 Package 目录内的 `.star` 相对路径，文件
+  必须存在；解析后不能越出 Package 根目录。
+- 加载某条版本线时使用该线实际选中的 Recipe；声明缓存 key 带版本线，同包不同线
+  不会互相覆盖。版本兼容矩阵（`series` / `platform` / `deps`）仍只写在
+  `package.toml`，不重复写进 Star。
+- 不需要区分版本构建逻辑的组件继续只写一个顶层 `recipe`；Bundle 始终只写组件名
+  和默认线，不需要知道包内有几份 Star。
+
 ## 5. component
 
 ```python
@@ -782,13 +865,17 @@ TARGET = target
 - `source` 只能是 `bundled` / `external`：
   - `bundled` 的源码在产品源码树里；`source_path` 覆盖产品 profile 的 `bundled_path`
     （PHP 默认是 `ext/{name}`）。
-  - `external` 必须有自己的 `url` + `version`。
+  - `external` 必须有自己的 `url` + `version`；以 `fold` 构建时，`source_path` 同样
+    覆盖复制进产品源码树的位置（未写时仍用 profile 的 `bundled_path`）。
 - `modes` 非空，值由产品 profile 定义。组件支持的所有挂载方式都要列进 `modes`，
   默认方式只是其中之一。
 - `default_mode` 可选：写了必须在该组件的 `modes` 里，不写按 profile 的 `defaults`
   按 source 推导。只有组件的默认方式和产品默认值不一致时才需要写，例如 PHP 7.4~8.4
   的 opcache 只有 `shared`，而 PHP 内置组件默认是 `static`。
 - `modules` 是产品启动后应看到的模块名，由产品 profile 的 `verify_modules` 使用。
+  同一产品选中的组件不能声明相同的 `modules` 项或相同的 `ini` 文件名（例如两个
+  组件都提供 `swoole` 模块 / `27-swoole.ini`）；`plan::resolve` 在形成最终依赖图前
+  报错并指出冲突的两个组件。
 - `ini` / `ini_lines` 是安装后的登记文件，只有 profile 的 `register` 动作为 `php-ini`
   时使用；当前只有 shared 组件会写。静态 Zend 扩展没有 `.so`，必须把 `ini` 留空，
   不能靠默认的 `extension=<name>.so`。
@@ -806,10 +893,11 @@ TARGET = target
   只有 component 和 product 能用，dep / tool 报错；product 的 `prepare` 在产品
   configure 之前、fold 组件链接与 prepare 之后于产品源码目录执行（如 PHP 外部扩展
   fold 后的 `./buildconf --force`）。通用执行器不会按文件名自动处理。
-- 产品 profile 声明了 `bundled_path` 时，外部 fold 组件在 `prepare` 前先清掉上一次
-  standalone 构建留下的 phpize 产物，执行完 prepare 后复制到产品源码树的
-  `bundled_path`（`{name}` 替换成组件名，如 PHP 的 `ext/{name}`），产品 configure
-  才能像内置扩展一样发现它；产品源码树里已有同名真实目录时报错。复制发生在产品节点，
+- 产品 profile 声明了 `bundled_path`（或外部 fold 组件声明了 `source_path`）时，
+  外部 fold 组件在 `prepare` 前先清掉上一次 standalone 构建留下的 phpize 产物，
+  执行完 prepare 后复制到产品源码树的组件 `source_path`（优先）或 `bundled_path`
+  （`{name}` 替换成组件名，如 PHP 的 `ext/{name}`），产品 configure 才能像内置扩展
+  一样发现它；产品源码树里已有同名真实目录时报错。复制发生在产品节点，
   不会把产品构建产物写回组件解压目录。复制成功后在产品源码根写 `.phprt-fold-external`
   标记，供产品 `prepare` 判断是否有外部 fold 组件需要重新生成构建脚本。
 - `needs` 是链接和运行时需要的依赖库；产品运行时只收集它的闭包和已启用 feature 的
@@ -868,7 +956,8 @@ TARGET = target
   - `needs` 是**选中这个 feature 时**才加入构建顺序和链接闭包的依赖
     （例：swoole 的 `cares` 需要 `c-ares`，不选就不编 c-ares）。
   - `requires.product` 是允许的产品系列；`requires.dep` 是允许的依赖线，key 必须在
-    `needs` 里；`requires.commands` 是需要出现在 PATH 里的宿主机命令（如 `nasm`）。
+    `needs` 里；`requires.commands` 是需要出现在 PATH 里的宿主机命令（如 `nasm`）；
+    `requires.thread_safety` 是需要父产品使用的线程模型（如 `zts`）。
   - 显式选择不满足时报错；bundle 默认不满足时提示并丢弃。
 - `ignored` 记录看过但不暴露的上游选项，值为理由（不能为空）；`audit` 会对照上游清单
   检查遗漏和拼写错误。取舍规则见 [FEATURES.md](FEATURES.md)。
@@ -1145,8 +1234,8 @@ TARGETS = {
    里已有同名目标。`packages/tools/` 也不允许编译器名。
 6. `features.*.needs` 指向的 `dep:*` 在 managed 时必须存在。
 7. `dep_configure` 的 key 在 `needs` 或某个 feature 的 `needs` 里；component 的
-   `features.*.requires.dep` 的 key 也在 `needs` 里。`requires.commands` 每项非空；
-   dep 的 feature 只允许 `commands` 条件。`ignored` 只能出现在 dep / component 上，
+   `features.*.requires.dep` 的 key 也在 `needs` 里。`requires.commands` 每项非空，
+   `requires.thread_safety` 非空；dep 的 feature 只允许 `commands` / `platform` 条件。`ignored` 只能出现在 dep / component 上，
    key 是 `--...` 选项，理由非空。`runtime_ignore` 只能出现在 component 上，key 是
    SONAME（非空且不含 `/`），理由非空。
 8. product 的 `toolchain` 至少要声明 `gcc` / `gxx` 之一；每个档位必须有 min 或 max，

@@ -9,6 +9,9 @@
 ## 例 1：给 PHP 8.5 加一个 standalone PECL 扩展
 
 以 `swoole` 为例。它是 external 组件，有独立版本线，bundle 已声明 PHP 8.5 的默认线 `6.2`。
+`swoole` 包内按版本线放了 `swoole-4.8.star` / `swoole-5.1.star` / `swoole-6.0.star` /
+`swoole-6.2.star` / `swoole-6.3.star`，由 `package.toml` 的 `[compat.<线>].recipe`
+指定；组件名、Bundle 键和 `--component swoole` 用法不变。
 
 **改哪些文件**
 
@@ -137,7 +140,10 @@ artifacts = [
 series = ["8.0", "8.1", "8.2", "8.3", "8.4"]
 ```
 
-（原有 `3.1` / `3.5` 的 `[compat.<线>]` 保留。）
+（原有 `3.1` / `3.5` 的 `[compat.<线>]` 保留。）如果 `3.4` 需要和现有线不同的构建
+逻辑，先在同目录新增 `xdebug-3.4.star`（可参考 `packages/components/php/swoole/`），
+再在这条 `[compat."3.4"]` 里加 `recipe = "xdebug-3.4.star"`；顶层 `recipe` 作为其余
+线的默认值不变。
 
 3. 要让它成为默认，再改 `bundles/product/php/php@8.4.toml` 顶层的 `xdebug = "3.4"`；
    只是增加可选线时不要改默认。

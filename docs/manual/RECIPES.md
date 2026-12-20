@@ -18,9 +18,10 @@ packages/
 │   ├── _profile.star            # 产品共享 profile
 │   └── ext/*.star               # 内置组件 recipe
 ├── components/<产品>/<名字>/    # 外部组件包
-│   ├── package.toml             # 身份、compat 矩阵（系列、依赖线）
+│   ├── package.toml             # 身份、compat 矩阵（系列、依赖线、逐线 recipe）
 │   ├── source.toml              # 版本线、下载地址、sha256、upstream
-│   └── <名字>.star              # 组件 recipe
+│   ├── <名字>.star              # 组件 recipe（默认 Star）
+│   └── <名字>-<线>.star         # 可选：某条版本线单独的 recipe
 ├── dep/<名字>/                  # 依赖库包
 │   ├── package.toml             # 身份、[provides]
 │   ├── source.toml              # 版本线、下载地址、sha256、upstream
@@ -49,7 +50,7 @@ old_recipes/                     # 旧布局本机归档，Git 忽略，不参�
 | `bundles/platform/debian13.toml` | TOML | 非默认 Platform Bundle 示例（`name = "debian13"`，`default = false`） | `--platform-bundle debian13` 显式选择；选中后写入 state 供后续命令沿用 |
 | `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag） | TOML | 固定 Header `product` / `series` / `package_name` / `tag`；组件线、`[deps]`（可带 `pin`）、`[dep_sources]`、`[dep_variants]`、domain 默认值、`[component_presets]`、`[default_components]` | 对应安装目标的默认值；没有 default Tag 时不会自动选其他 Tag |
 | `packages/product/<产品>/<产品>.star` | Starlark | 产品怎么构建：`TARGET`、`bundled_disable`、`domain`、`toolchain` | 构建产品本体 |
-| `packages/components/<产品>/<名字>/<名字>.star` | Starlark | 组件怎么构建：`modes`、`needs`、`features`、`prepare` | 选中该组件时参与方案和构建 |
+| `packages/components/<产品>/<名字>/<名字>.star` | Starlark | 组件怎么构建：`modes`、`needs`、`features`、`prepare`；多版本线可在 `[compat.<线>].recipe` 指向同目录独立 Star（如 `swoole`） | 选中该组件时参与方案和构建 |
 | `packages/dep/<名字>/<名字>.star` | Starlark | 依赖库怎么构建：`build`（autoconf / cmake / script）、依赖、产物 | 被产品 / 组件通过 `needs` 或 feature 引入 |
 
 几条容易混的规则：
@@ -225,9 +226,11 @@ phprt install php@8.2 --component swoole=version:6.0
 
 1. 组件包放在 `packages/components/<产品>/<名字>/`，包含 `package.toml`、Recipe，
    有独立源码时还有 `source.toml`。
-2. 在 `package.toml` 的 `[compat.<线>]` 声明支持的 `series` 和依赖线；在
-   `source.toml` 加版本线、地址、sha256 和查询规则（`[upstream]`，或按线引用
-   `[upstreams.<名字>]`；多 upstream 写法见 `packages/dep/libpq/source.toml`）。
+2. 在 `package.toml` 的 `[compat.<线>]` 声明支持的 `series` 和依赖线；如果这条线的
+   构建逻辑和默认 Star 不同，再加 `recipe = "<名字>-<线>.star"` 并在同目录新增该
+   Star（完整示例见 `packages/components/php/swoole/`）。在 `source.toml` 加版本线、
+   地址、sha256 和查询规则（`[upstream]`，或按线引用 `[upstreams.<名字>]`；多
+   upstream 写法见 `packages/dep/libpq/source.toml`）。
 3. 加进当前项目：
 
 ```bash
@@ -275,7 +278,7 @@ myext = { ref = "component_presets.myext" }
 
 ```toml
 [dep_features]
-libzip = ["compression"]
+libzip = ["bzip2", "lzma", "zstd"]
 libcurl = ["ssl", "nghttp2", "zlib", "libidn2"]
 libtiff = ["webp", "zstd", "lzma", "jbig", "lerc"]
 ```
@@ -287,6 +290,8 @@ libtiff = ["webp", "zstd", "lzma", "jbig", "lerc"]
 
 libcurl 的默认集对应 Fedora common 段；`brotli` / `libpsl` / `libssh` / `ldap` /
 `gssapi` 只在显式选择时打开，`zstd` 固定关闭。
+
+libzip 的三个压缩后端各自是独立 feature（`bzip2` / `lzma` / `zstd`），可以单独开合。
 
 libtiff 的默认集对应 Fedora 43 的 `libtiff.spec`；`libdeflate` 是 Deflate 的加速
 后端，Fedora 不开，只在显式 `dep:libtiff[libdeflate]` 时启用。

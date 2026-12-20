@@ -22,7 +22,7 @@ openldap = "2.6"
 
 # libzip 的 bzip2 / lzma / zstd 后端一起开，和 Fedora 的 libzip.spec 一致。
 [dep_features]
-libzip = ["compression"]
+libzip = ["bzip2", "lzma", "zstd"]
 # libcurl 只默认开 Fedora common 段的开关；其它后端留给组件显式打开。
 libcurl = ["ssl", "nghttp2", "zlib", "libidn2"]
 # libtiff 的压缩后端和 Fedora 的 libtiff.spec 一致；libdeflate 只是 Deflate

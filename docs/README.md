@@ -27,6 +27,7 @@
 | 看 Package 布局与加载流程 | [design/PACKAGE-MIGRATION.md](design/PACKAGE-MIGRATION.md) |
 | 复制一个改 recipes 的完整流程 | [agents/EXAMPLES.md](agents/EXAMPLES.md) |
 | Product Bundle 索引与独立实例（已完成设计） | [history/completed/Product Bundle 索引与独立安装实例.md](<history/completed/Product Bundle 索引与独立安装实例.md>) |
+| Swoole 按版本线分 Recipe（已完成设计） | [history/completed/SWOOLE-PER-LINE-RECIPES.md](history/completed/SWOOLE-PER-LINE-RECIPES.md) |
 | Platform Bundle CLI 选择（已完成设计） | [history/completed/BUNDLE-CLI.md](history/completed/BUNDLE-CLI.md) |
 
 ## 未实现方案
@@ -40,7 +41,6 @@
 | [PIE Supported 扩展批量接入](plan/PHP-EXTENSIONS-PIE.md) | 按 PIE Supported 列表分批接入缺失扩展：批量下载/分析源码、批量写 package/bundle、单 PHP 版本集成测试、统一多版本矩阵测试 |
 | [PHP 扩展第二批（static-php-cli 参考）接入](plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md) | 参考 static-php-cli v3 的扩展与依赖配置接入剩余扩展；C1 已落地，本页保留 C2～C4 分批方案，沿用批量下载分析、批量 recipe、单版本集成和统一多版本矩阵测试流程 |
 | [PHP 扩展缺口补齐方案](plan/PHP-EXTENSIONS-GAPS.md) | 对照 PIE 与 static-php-cli 汇总内置/外部扩展与 PHP 系列缺口：声明修正、8.6 补线、旧系列评估、内置扩展补齐和剩余外部批次 |
-| [Swoole 按版本线拆包](plan/SWOOLE-VERSION-PACKAGES.md) | 把单包多线的 `swoole` 拆成 `swoole-4.8` / `5.1` / `6.0` / `6.2` / `6.3` 五个独立组件包；fold 目标覆盖、同模块互斥和 bundle 默认线同步 |
 
 ## 目录含义
 

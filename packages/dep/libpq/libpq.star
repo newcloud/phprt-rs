@@ -33,7 +33,10 @@ def target(ctx):
         + "printf 'CREATE libpq-combined.a\\nADDLIB libpq-upstream.a\\n"
         + "ADDLIB {build}/src/common/libpgcommon_shlib.a\\n"
         + "ADDLIB {build}/src/port/libpgport_shlib.a\\nSAVE\\nEND\\n' | ar -M && "
-        + "mv libpq-combined.a libpq.a && rm -f libpq-upstream.a"
+        + "mv libpq-combined.a libpq.a && rm -f libpq-upstream.a && "
+        # pgcommon / pgport 已合进 libpq.a，pkg-config --static 不能再引用
+        # 这两个独立归档（安装前缀里没有）。
+        + "sed -i 's/ -lpgcommon -lpgport//g' {prefix}/lib/pkgconfig/libpq.pc"
     )
 
     return dep(

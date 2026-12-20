@@ -1,0 +1,10 @@
+[versions."2.15"]
+artifacts = [
+  { version = "2.15", url = "https://github.com/axboe/liburing/archive/refs/tags/liburing-2.15.tar.gz", sha256 = "8d052f2622dcb3678cbaee5ff582a87572672a6c0a56533cdda5b65cb636120a" },
+]
+
+[upstream]
+url = "https://github.com/axboe/liburing.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>liburing-[0-9][0-9.]*)\\n"
+version = "^liburing-(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/axboe/liburing/archive/refs/tags/{link}.tar.gz"

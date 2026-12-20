@@ -266,6 +266,9 @@ pub struct Requires {
     /// 原生平台条件，如 `cfg(target_arch = "x86_64")`；只用 Recipe 作用域的键。
     #[serde(default)]
     pub platform: Option<String>,
+    /// 需要的父产品线程模型（如 `zts`）；只用于 component feature。
+    #[serde(default)]
+    pub thread_safety: Option<String>,
 }
 
 /// 产品的一种组件挂载方式。
@@ -1396,6 +1399,14 @@ impl BuildDefinition {
             {
                 bail!("{at}: {role_name} 的 feature {name} 的 requires.platform 不能为空");
             }
+            if feature
+                .requires
+                .thread_safety
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty())
+            {
+                bail!("{at}: {role_name} 的 feature {name} 的 requires.thread_safety 不能为空");
+            }
             // Feature 字段权限（方案 4 §3.8）。
             match role {
                 RecipeRole::Product => {}
@@ -1426,7 +1437,10 @@ impl BuildDefinition {
                              （只用于 Product feature）"
                         );
                     }
-                    if !feature.requires.product.is_empty() || !feature.requires.dep.is_empty() {
+                    if !feature.requires.product.is_empty()
+                        || !feature.requires.dep.is_empty()
+                        || feature.requires.thread_safety.is_some()
+                    {
                         bail!(
                             "{at}: dep 的 feature {name} 只允许 requires.commands / requires.platform"
                         );
@@ -1772,7 +1786,10 @@ impl ResolvedTarget {
                 }
                 for (name, f) in &self.features {
                     validate_needs(&f.needs, &format!("{at}: dep:{} feature {name}", self.name))?;
-                    if !f.requires.product.is_empty() || !f.requires.dep.is_empty() {
+                    if !f.requires.product.is_empty()
+                        || !f.requires.dep.is_empty()
+                        || f.requires.thread_safety.is_some()
+                    {
                         bail!(
                             "{at}: dep:{} 的 feature {name} 只允许 requires.commands / requires.platform",
                             self.name
@@ -2195,6 +2212,17 @@ impl ResolvedTarget {
                     {
                         bail!(
                             "{at}: product:{} 的 feature {name} 的 requires.platform 不能为空",
+                            self.name
+                        );
+                    }
+                    if feature
+                        .requires
+                        .thread_safety
+                        .as_deref()
+                        .is_some_and(|value| value.trim().is_empty())
+                    {
+                        bail!(
+                            "{at}: product:{} 的 feature {name} 的 requires.thread_safety 不能为空",
                             self.name
                         );
                     }
@@ -3058,8 +3086,28 @@ pub(crate) fn feature_available(
         && req.dep.is_empty()
         && req.commands.is_empty()
         && req.platform.is_none()
+        && req.thread_safety.is_none()
     {
         return Ok(FeatureAvailability::Available);
+    }
+
+    if let Some(required) = req.thread_safety.as_deref() {
+        let product = reg.product_any()?;
+        let current = product.selected_thread_safety.as_str();
+        if current != required {
+            let current = if current.is_empty() {
+                "未选择"
+            } else {
+                current
+            };
+            return Ok(FeatureAvailability::Unavailable {
+                reason: format!(
+                    "{} 的 feature {name} 需要 thread_safety={required}，当前 {} 是 {current}（用 --thread-safety {required}）",
+                    target.id(),
+                    product.id()
+                ),
+            });
+        }
     }
 
     if let Some(expr) = req.platform.as_deref() {
@@ -3767,7 +3815,7 @@ pub fn load_package_metas(
                         &defs,
                         RecipeRole::Product,
                         package,
-                        &package.recipe,
+                        package.recipe_path(),
                         &package.name,
                         Some(&package.name),
                         Some(series),
@@ -3776,7 +3824,11 @@ pub fn load_package_metas(
                         &host_ctx,
                         platform,
                     )?;
-                    validate_package_product_definition(package, &definition, &package.recipe)?;
+                    validate_package_product_definition(
+                        package,
+                        &definition,
+                        package.recipe_path(),
+                    )?;
                     let features = definition
                         .features
                         .iter()
@@ -3818,7 +3870,7 @@ pub fn load_package_metas(
                     metas.push(RecipeMeta {
                         kind: Kind::Product,
                         name: package.name.clone(),
-                        source: package.recipe.clone(),
+                        source: package.recipe_path().to_path_buf(),
                         platform: None,
                         series: Some(series.clone()),
                         version: version.clone(),
@@ -3881,7 +3933,7 @@ pub fn load_package_metas(
                 metas.push(RecipeMeta {
                     kind: Kind::Component,
                     name: package.name.clone(),
-                    source: package.recipe.clone(),
+                    source: package.recipe_path().to_path_buf(),
                     platform: None,
                     series: None,
                     version: String::new(),
@@ -3904,7 +3956,7 @@ pub fn load_package_metas(
                 metas.push(RecipeMeta {
                     kind: Kind::Dep,
                     name: package.name.clone(),
-                    source: package.recipe.clone(),
+                    source: package.recipe_path().to_path_buf(),
                     platform: None,
                     series: None,
                     version: String::new(),
@@ -3927,7 +3979,7 @@ pub fn load_package_metas(
                 metas.push(RecipeMeta {
                     kind: Kind::Tool,
                     name: package.name.clone(),
-                    source: package.recipe.clone(),
+                    source: package.recipe_path().to_path_buf(),
                     platform: None,
                     series: None,
                     version: package.version.clone().unwrap_or_default(),
@@ -4065,7 +4117,7 @@ pub fn load_package_product_target(
         &defs,
         RecipeRole::Product,
         product_package,
-        &product_package.recipe,
+        product_package.recipe_path(),
         product_name,
         Some(product_name),
         Some(series),
@@ -4077,7 +4129,7 @@ pub fn load_package_product_target(
     validate_package_product_definition(
         product_package,
         &product_definition,
-        &product_package.recipe,
+        product_package.recipe_path(),
     )?;
     let mut product_target = resolved_from_definition(
         product_definition,
@@ -4093,17 +4145,24 @@ pub fn load_package_product_target(
             series: series.to_owned(),
             package: String::new(),
             catalog: product_name.to_owned(),
-            platform: declaration_meta_platform(metas, &product_package.recipe),
-            recipe: product_package.recipe.display().to_string(),
+            platform: declaration_meta_platform(metas, product_package.recipe_path()),
+            recipe: product_package.recipe_path().display().to_string(),
         },
     );
     product_target.bundled = product_package.components.keys().cloned().collect();
-    product_target.validate(&product_package.recipe)?;
-    let domain = crate::domain::for_product(&product_target)
-        .with_context(|| format!("{}: TARGET.domain 不合法", product_package.recipe.display()))?;
-    domain
-        .validate()
-        .with_context(|| format!("{}: TARGET.domain 不合法", product_package.recipe.display()))?;
+    product_target.validate(product_package.recipe_path())?;
+    let domain = crate::domain::for_product(&product_target).with_context(|| {
+        format!(
+            "{}: TARGET.domain 不合法",
+            product_package.recipe_path().display()
+        )
+    })?;
+    domain.validate().with_context(|| {
+        format!(
+            "{}: TARGET.domain 不合法",
+            product_package.recipe_path().display()
+        )
+    })?;
     Ok((product_target, product_record))
 }
 
@@ -4132,7 +4191,7 @@ pub fn load_package_dep_target(
         &defs,
         RecipeRole::Dep,
         package,
-        &package.recipe,
+        package.recipe_path(),
         &package.name,
         None,
         None,
@@ -4155,12 +4214,12 @@ pub fn load_package_dep_target(
             series: String::new(),
             package: package.name.clone(),
             catalog: package.catalog.clone(),
-            platform: declaration_meta_platform(metas, &package.recipe),
-            recipe: package.recipe.display().to_string(),
+            platform: declaration_meta_platform(metas, package.recipe_path()),
+            recipe: package.recipe_path().display().to_string(),
         },
     );
     target.slot_line = slot_line.to_owned();
-    target.validate(&package.recipe)?;
+    target.validate(package.recipe_path())?;
     Ok(target)
 }
 
@@ -4294,12 +4353,13 @@ fn load_package_component_target_inner(
             return Ok(None);
         };
         let record = source_record_json(&line, &artifact.version, &artifact.url, &artifact.sha256);
+        let recipe = package.recipe_for_line(&line)?;
         let definition = package_declaration(
             declarations,
             &defs,
             RecipeRole::ExternalComponent,
             package,
-            &package.recipe,
+            recipe,
             &package.name,
             Some(product_name),
             Some(series),
@@ -4322,14 +4382,14 @@ fn load_package_component_target_inner(
                 series: String::new(),
                 package: String::new(),
                 catalog: String::new(),
-                platform: declaration_meta_platform(metas, &package.recipe),
-                recipe: package.recipe.display().to_string(),
+                platform: declaration_meta_platform(metas, recipe),
+                recipe: recipe.display().to_string(),
             },
         );
         if target.default_mode.is_empty() {
-            target.default_mode = default_mode_of(product_target, &target, &package.recipe)?;
+            target.default_mode = default_mode_of(product_target, &target, recipe)?;
         }
-        target.validate(&package.recipe)?;
+        target.validate(recipe)?;
         return Ok(Some(target));
     }
     let Some(entry) = product_package.components.get(component_name) else {
@@ -4438,7 +4498,7 @@ pub fn load_package_targets(
         &defs,
         RecipeRole::Product,
         product_package,
-        &product_package.recipe,
+        product_package.recipe_path(),
         product_name,
         Some(product_name),
         Some(series),
@@ -4450,7 +4510,7 @@ pub fn load_package_targets(
     validate_package_product_definition(
         product_package,
         &product_definition,
-        &product_package.recipe,
+        product_package.recipe_path(),
     )?;
     let mut product_target = resolved_from_definition(
         product_definition,
@@ -4466,17 +4526,24 @@ pub fn load_package_targets(
             series: series.to_owned(),
             package: String::new(),
             catalog: product_name.to_owned(),
-            platform: declaration_meta_platform(metas, &product_package.recipe),
-            recipe: product_package.recipe.display().to_string(),
+            platform: declaration_meta_platform(metas, product_package.recipe_path()),
+            recipe: product_package.recipe_path().display().to_string(),
         },
     );
     product_target.bundled = product_package.components.keys().cloned().collect();
-    product_target.validate(&product_package.recipe)?;
-    let domain = crate::domain::for_product(&product_target)
-        .with_context(|| format!("{}: TARGET.domain 不合法", product_package.recipe.display()))?;
-    domain
-        .validate()
-        .with_context(|| format!("{}: TARGET.domain 不合法", product_package.recipe.display()))?;
+    product_target.validate(product_package.recipe_path())?;
+    let domain = crate::domain::for_product(&product_target).with_context(|| {
+        format!(
+            "{}: TARGET.domain 不合法",
+            product_package.recipe_path().display()
+        )
+    })?;
+    domain.validate().with_context(|| {
+        format!(
+            "{}: TARGET.domain 不合法",
+            product_package.recipe_path().display()
+        )
+    })?;
     let product = product_target.clone();
     targets.push(product_target);
 
@@ -4503,7 +4570,7 @@ pub fn load_package_targets(
             &defs,
             RecipeRole::Dep,
             package,
-            &package.recipe,
+            package.recipe_path(),
             &package.name,
             None,
             None,
@@ -4526,12 +4593,12 @@ pub fn load_package_targets(
                 series: String::new(),
                 package: package.name.clone(),
                 catalog: package.catalog.clone(),
-                platform: declaration_meta_platform(metas, &package.recipe),
-                recipe: package.recipe.display().to_string(),
+                platform: declaration_meta_platform(metas, package.recipe_path()),
+                recipe: package.recipe_path().display().to_string(),
             },
         );
         target.slot_line = bound.virtual_line.clone();
-        target.validate(&package.recipe)?;
+        target.validate(package.recipe_path())?;
         targets.push(target);
     }
 
@@ -4549,7 +4616,7 @@ pub fn load_package_targets(
                     &defs,
                     RecipeRole::Tool,
                     package,
-                    &package.recipe,
+                    package.recipe_path(),
                     &package.name,
                     None,
                     None,
@@ -4558,7 +4625,7 @@ pub fn load_package_targets(
                     &host_ctx,
                     platform,
                 )?;
-                validate_feature_checks(&definition.feature_checks, &package.recipe)?;
+                validate_feature_checks(&definition.feature_checks, package.recipe_path())?;
                 if !definition.feature_checks.is_empty() {
                     host_tools.insert(package.name.clone(), definition.feature_checks.clone());
                 }
@@ -4576,11 +4643,11 @@ pub fn load_package_targets(
                         series: String::new(),
                         package: String::new(),
                         catalog: String::new(),
-                        platform: declaration_meta_platform(metas, &package.recipe),
-                        recipe: package.recipe.display().to_string(),
+                        platform: declaration_meta_platform(metas, package.recipe_path()),
+                        recipe: package.recipe_path().display().to_string(),
                     },
                 );
-                target.validate(&package.recipe)?;
+                target.validate(package.recipe_path())?;
                 targets.push(target);
                 continue;
             }
@@ -4589,7 +4656,7 @@ pub fn load_package_targets(
                 &defs,
                 RecipeRole::Tool,
                 package,
-                &package.recipe,
+                package.recipe_path(),
                 &package.name,
                 None,
                 None,
@@ -4598,7 +4665,7 @@ pub fn load_package_targets(
                 &host_ctx,
                 platform,
             )?;
-            validate_feature_checks(&definition.feature_checks, &package.recipe)?;
+            validate_feature_checks(&definition.feature_checks, package.recipe_path())?;
             if !definition.feature_checks.is_empty() {
                 host_tools.insert(package.name.clone(), definition.feature_checks);
             }
@@ -4613,7 +4680,7 @@ pub fn load_package_targets(
                     &defs,
                     RecipeRole::Tool,
                     package,
-                    &package.recipe,
+                    package.recipe_path(),
                     &package.name,
                     None,
                     None,
@@ -4636,11 +4703,11 @@ pub fn load_package_targets(
                         series: String::new(),
                         package: String::new(),
                         catalog: String::new(),
-                        platform: declaration_meta_platform(metas, &package.recipe),
-                        recipe: package.recipe.display().to_string(),
+                        platform: declaration_meta_platform(metas, package.recipe_path()),
+                        recipe: package.recipe_path().display().to_string(),
                     },
                 );
-                target.validate(&package.recipe)?;
+                target.validate(package.recipe_path())?;
                 if !target.feature_checks.is_empty() {
                     host_tools.insert(target.name.clone(), target.feature_checks.clone());
                 }
@@ -4688,12 +4755,13 @@ pub fn load_package_targets(
             (line.clone(), line, artifact)
         };
         let record = source_record_json(&line, &artifact.version, &artifact.url, &artifact.sha256);
+        let recipe = package.recipe_for_line(&line)?;
         let definition = package_declaration(
             declarations,
             &defs,
             RecipeRole::ExternalComponent,
             package,
-            &package.recipe,
+            recipe,
             &package.name,
             Some(product_name),
             Some(series),
@@ -4716,14 +4784,14 @@ pub fn load_package_targets(
                 series: String::new(),
                 package: String::new(),
                 catalog: String::new(),
-                platform: declaration_meta_platform(metas, &package.recipe),
-                recipe: package.recipe.display().to_string(),
+                platform: declaration_meta_platform(metas, recipe),
+                recipe: recipe.display().to_string(),
             },
         );
         if target.default_mode.is_empty() {
-            target.default_mode = default_mode_of(&product, &target, &package.recipe)?;
+            target.default_mode = default_mode_of(&product, &target, recipe)?;
         }
-        target.validate(&package.recipe)?;
+        target.validate(recipe)?;
         targets.push(target);
     }
 
@@ -5904,7 +5972,7 @@ mod build_type_tests {
             &defs,
             RecipeRole::Tool,
             package,
-            &package.recipe,
+            package.recipe_path(),
             &package.name,
             None,
             None,
@@ -5963,7 +6031,9 @@ mod build_type_tests {
             ("libcurl", "nghttp2"),
             ("libcurl", "zlib"),
             ("libcurl", "libidn2"),
-            ("libzip", "compression"),
+            ("libzip", "bzip2"),
+            ("libzip", "lzma"),
+            ("libzip", "zstd"),
             ("libtiff", "webp"),
             ("libtiff", "zstd"),
             ("libtiff", "lzma"),
@@ -6064,7 +6134,7 @@ mod build_type_tests {
                     &defs,
                     RecipeRole::ExternalComponent,
                     package,
-                    &package.recipe,
+                    package.recipe_path(),
                     name,
                     Some("php"),
                     Some(series),
@@ -6155,7 +6225,7 @@ mod build_type_tests {
             &defs,
             RecipeRole::Tool,
             go_package,
-            &go_package.recipe,
+            go_package.recipe_path(),
             "go",
             None,
             None,
@@ -6179,7 +6249,7 @@ mod build_type_tests {
             &defs,
             RecipeRole::Tool,
             xcaddy_package,
-            &xcaddy_package.recipe,
+            xcaddy_package.recipe_path(),
             "xcaddy",
             None,
             None,
@@ -6205,7 +6275,7 @@ mod build_type_tests {
             &defs,
             RecipeRole::Product,
             product_package,
-            &product_package.recipe,
+            product_package.recipe_path(),
             "frankenphp",
             Some("frankenphp"),
             Some("1.14"),
@@ -6270,7 +6340,7 @@ mod build_type_tests {
             &defs,
             RecipeRole::Product,
             product_package,
-            &product_package.recipe,
+            product_package.recipe_path(),
             "greatsql",
             Some("greatsql"),
             Some("8.4"),
@@ -6397,7 +6467,7 @@ mod build_type_tests {
             &defs,
             RecipeRole::Tool,
             rpcgen_package,
-            &rpcgen_package.recipe,
+            rpcgen_package.recipe_path(),
             "rpcgen",
             None,
             None,

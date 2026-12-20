@@ -1510,12 +1510,19 @@ fn folded_prepare_commands(
         }
         let abs_source = abs_root.join(layout::build_dir_of(requested_target, product, component));
         let source_display = abs_source.display().to_string();
-        let into_tree = !product.profile.bundled_path.is_empty();
+        let into_tree =
+            !product.profile.bundled_path.is_empty() || !component.source_path.is_empty();
         if into_tree {
-            let dest = product
-                .profile
-                .bundled_path
-                .replace("{name}", &component.name);
+            // external fold 组件可用 source_path 覆盖复制到产品源码树的位置；
+            // 没有覆盖时沿用产品 profile 的 bundled_path（如 PHP 的 ext/{name}）。
+            let dest = if component.source_path.is_empty() {
+                product
+                    .profile
+                    .bundled_path
+                    .replace("{name}", &component.name)
+            } else {
+                component.source_path.clone()
+            };
             let parent = Path::new(&dest)
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -6123,6 +6130,42 @@ mod tests {
             lines[2].contains("/root/.phprt/build/build-php@8.5/brotli-module/brotli-module-1.0"),
             "{lines:#?}"
         );
+    }
+
+    #[test]
+    fn folded_external_component_source_path_overrides_product_tree_destination() {
+        let mut comp = external("demo", &[], &[]);
+        comp.modes = vec!["static".into()];
+        comp.default_mode = "static".into();
+        comp.source_path = "ext/custom".into();
+        let mut prod = product(&["demo"]);
+        prod.bundled.clear();
+        prod.profile.bundled_path = "ext/{name}".into();
+        let reg = Registry::from_targets(vec![comp, prod]).unwrap();
+        let tree = "/root/.phprt/php-8.5.12";
+        let commands = folded_prepare_commands(
+            &reg,
+            "php",
+            reg.product_any().unwrap(),
+            &Selection::default(),
+            Path::new("/root"),
+            tree,
+            Path::new(tree),
+            &BTreeMap::new(),
+            Path::new("/opt"),
+        )
+        .unwrap();
+        let lines: Vec<_> = commands
+            .iter()
+            .map(|command| match command {
+                Cmd::Shell(line) => line.clone(),
+                other => panic!("prepare 必须是 shell：{other:?}"),
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert!(lines[1].contains("cp -a"), "{lines:#?}");
+        assert!(lines[1].contains("ext/custom "), "{lines:#?}");
+        assert!(!lines[1].contains("ext/demo"), "{lines:#?}");
     }
 
     #[test]

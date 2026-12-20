@@ -2673,7 +2673,7 @@ fn run_body(
             )?;
 
             // 已在方案里、产物齐全：只有本次 CLI 没有带来任何变化才不重复加。
-            // `add 'zip=dep:libzip[-compression]'` 对这种已在方案里的组件必须生效，
+            // `add 'zip=dep:libzip[-bzip2]'` 对这种已在方案里的组件必须生效，
             // 不能因为组件名已存在就提前返回。
             if in_scheme && !force {
                 let names = scheme_names(&project, &raw, None);

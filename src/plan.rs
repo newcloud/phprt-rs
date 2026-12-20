@@ -249,6 +249,7 @@ pub fn resolve<'a>(
 
     let root_target = reg.get(&id).ok_or_else(|| anyhow!("未知目标 {id}"))?;
     if root_target.kind == Kind::Product {
+        check_component_conflicts(reg, root_target)?;
         for name in &root_target.components {
             let component = reg.component(name)?;
             if strategy(reg, component, sel)? == Strategy::Standalone {
@@ -306,6 +307,32 @@ pub fn resolve<'a>(
         }
     }
     Ok(out)
+}
+
+/// 同一产品下选中的组件不能争用同一个模块名或登记 ini 文件。
+///
+/// 例如两个组件包都声明同一个 PHP 模块和同一个 ini 文件名时，同一个产品只能选
+/// 其中一个。
+fn check_component_conflicts(reg: &Registry, product: &Target) -> Result<()> {
+    let mut modules: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut inis: BTreeMap<&str, &str> = BTreeMap::new();
+    for name in &product.components {
+        let component = reg.component(name)?;
+        for module in &component.modules {
+            if let Some(previous) = modules.insert(module.as_str(), name.as_str()) {
+                bail!("组件 {previous} 和 {name} 都提供模块 {module}，不能在同一个方案里同时选择");
+            }
+        }
+        if !component.ini.is_empty()
+            && let Some(previous) = inis.insert(component.ini.as_str(), name.as_str())
+        {
+            bail!(
+                "组件 {previous} 和 {name} 都使用登记文件 {}，不能在同一个方案里同时选择",
+                component.ini
+            );
+        }
+    }
+    Ok(())
 }
 
 /// 检查选中组件对父产品线程模型的约束。
@@ -662,6 +689,65 @@ mod tests {
         assert!(pos(&order, "component:curl") < pos(&order, "product:php@8.5.12"));
         assert!(pos(&order, "product:php@8.5.12") < pos(&order, "component:swoole"));
         assert!(pos(&order, "product:php@8.5.12") < pos(&order, "component:xdebug"));
+    }
+
+    #[test]
+    fn components_sharing_module_or_ini_are_rejected() {
+        let mut other = external("other");
+        other.modules = vec!["swoole".into()];
+        let reg = Registry::from_targets(vec![
+            dep("openssl", &[]),
+            dep("libcurl", &[]),
+            dep("nghttp2", &[]),
+            bundled("openssl", &["openssl"]),
+            bundled("curl", &["libcurl"]),
+            external("swoole"),
+            other,
+            product(&["openssl", "curl", "swoole", "other"]),
+        ])
+        .unwrap();
+        let sel = selection(&reg, &["other", "swoole"]);
+        let features = sel.features(&reg);
+        let err = resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &features,
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("swoole") && err.contains("other") && err.contains("都提供模块 swoole"),
+            "{err}"
+        );
+
+        let mut clash_ini = external("other");
+        clash_ini.modules = vec!["other".into()];
+        clash_ini.ini = "20-swoole.ini".into();
+        let reg = Registry::from_targets(vec![
+            dep("openssl", &[]),
+            dep("libcurl", &[]),
+            dep("nghttp2", &[]),
+            bundled("openssl", &["openssl"]),
+            bundled("curl", &["libcurl"]),
+            external("swoole"),
+            clash_ini,
+            product(&["openssl", "curl", "swoole", "other"]),
+        ])
+        .unwrap();
+        let sel = selection(&reg, &["other", "swoole"]);
+        let features = sel.features(&reg);
+        let err = resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &features,
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("都使用登记文件 20-swoole.ini"), "{err}");
     }
 
     #[test]

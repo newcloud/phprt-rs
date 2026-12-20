@@ -206,6 +206,27 @@ C1 完成 7 个无新增依赖的外部扩展，组件在 `packages/components/p
 默认探测链接通过组件级 `runtime_ignore` 跳过运行时审计未声明闭包告警（只跳过告警，
 复制 / ldd / RPATH 检查不变）。
 
+### 3.8 Swoole 按版本线分 Recipe（7.4～8.5，不支持 8.6）
+
+2026-12-20 保留单个组件包 `packages/components/php/swoole/` 和一份 `source.toml`，
+把原来在 `swoole.star` 里按 `self["line"]` 分支的构建逻辑拆成 5 份按版本线的 Star：
+`swoole-4.8.star` / `swoole-5.1.star` / `swoole-6.0.star` / `swoole-6.2.star` /
+`swoole-6.3.star`。`package.toml` 在每条 `[compat.<线>]` 里用 `recipe` 指向对应
+Star（顶层 `recipe` 作为默认的既有写法保持不变）；组件名仍是 `swoole`，
+`--component swoole`、state key、下载缓存、`27-swoole.ini`、`swoole.so` 和所有
+`bundles/product/php/php@<系列>.toml` 的 `swoole = "<线>"` 都不变。拆分后
+`swoole` 仍是 external fold 组件，static 默认落到 `ext/swoole`。8.6 仍不提供
+swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-line/`。
+
+2026-12-20 6.3 Star 的 feature 化：`swoole-6.3.star` 新增 `nghttp2` / `sockets` / `mysqlnd` /
+`sqlite` / `pgsql` / `ssh2` / `ftp` / `brotli` / `zstd` / `iouring` / `uring-socket` /
+`thread` / `coro-time`（`thread` 要求 `thread_safety=zts`；`iouring` / `uring-socket`
+要求 Linux）。新增 `packages/dep/liburing/`（2.15）供 iouring 使用；`requires` 新增
+`thread_safety` 条件。shared 模式下 phpize 的 `php-config --version` 返回数字版本号，
+6.3 的 prepare 补丁让 `SW_PHP_VERSION_ID` 同时兼容点分版本与数字版本，pgsql 才找得到
+`thirdparty/php85/pdo_pgsql`。验证记录见
+`tests/ci/history/20261220-1930-swoole-63-features/`。
+
 ## 4. 本轮变更
 
 - `crates/upstream/src/version.rs`：预发布后缀排在正式版之前，补丁字母保持不变；单测覆盖 `8.6.0RC3 < 8.6.0`。

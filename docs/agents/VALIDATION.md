@@ -40,6 +40,7 @@ phprt audit nginx@1.29
 phprt plan php@8.5
 phprt plan php@8.5 --json
 phprt plan php@8.5 --component swoole=version:6.2
+phprt plan php@8.5 --component swoole=version:6.3
 ```
 
 `plan` 不写 state，用来提前暴露：
@@ -49,6 +50,9 @@ phprt plan php@8.5 --component swoole=version:6.2
 - feature 的产品 / 依赖条件不满足；
 - 宿主缺构建命令（`plan` 不失败，在 `host commands` 段列出）；
 - 依赖闭包、拓扑顺序和最终构建参数。
+
+组件按版本线分 Star 时（如 `swoole`），确认 `line` 对应的 `configure` / `needs` 行为
+与 `package.toml` 的 `[compat.<线>].recipe` 指向的 Star 一致；Bundle 顶层写法不变。
 
 确认输出的版本线、补丁、依赖和 domain 默认值都符合预期，再进入构建。
 

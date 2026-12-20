@@ -4,23 +4,33 @@ def target(ctx):
     return dep(
         tools = ["cmake"],
         needs = ["zlib"],
-        # 压缩后端默认只留 zlib；bzip2 / lzma / zstd 合成一个 feature，因为三者
-        # 都靠 CMAKE_PREFIX_PATH 定位，拆成三个会互相覆盖后一条 -D。
+        # 压缩后端默认只留 zlib；bzip2 / lzma / zstd 各自独立成 feature，
+        # 用各自包的 *_ROOT 变量定位，避免多条 CMAKE_PREFIX_PATH 后写覆盖前写。
         # 加密后端默认关，打开时用 PHP 自己编的 openssl。
         features = {
-            "compression": feature(
-                needs = ["bzip2", "xz", "libzstd"],
+            "bzip2": feature(
+                needs = ["bzip2"],
                 configure = [
                     "-DENABLE_BZIP2=ON",
+                    "-DBZip2_ROOT={dep:bzip2}",
+                ],
+                disable = ["-DENABLE_BZIP2=OFF"],
+            ),
+            "lzma": feature(
+                needs = ["xz"],
+                configure = [
                     "-DENABLE_LZMA=ON",
+                    "-DLibLZMA_ROOT={dep:xz}",
+                ],
+                disable = ["-DENABLE_LZMA=OFF"],
+            ),
+            "zstd": feature(
+                needs = ["libzstd"],
+                configure = [
                     "-DENABLE_ZSTD=ON",
-                    "-DCMAKE_PREFIX_PATH={dep:zlib};{dep:bzip2};{dep:xz};{dep:libzstd}",
+                    "-Dzstd_ROOT={dep:libzstd}",
                 ],
-                disable = [
-                    "-DENABLE_BZIP2=OFF",
-                    "-DENABLE_LZMA=OFF",
-                    "-DENABLE_ZSTD=OFF",
-                ],
+                disable = ["-DENABLE_ZSTD=OFF"],
             ),
             "encryption": feature(
                 needs = ["openssl"],

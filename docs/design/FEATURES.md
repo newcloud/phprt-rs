@@ -81,11 +81,12 @@ component:openssl
 依赖库有多个外部后端时，按**定位方式**决定粒度，不要一律合并：
 
 - 后端只能靠同一个 `-DCMAKE_PREFIX_PATH` 定位，而 dep feature 的 `configure` 只是追加、
-  同一条 `-D` 后写覆盖前写 → 合成一个 feature（libzip 的 `compression`：bzip2 / lzma / zstd）。
+  同一条 `-D` 后写覆盖前写 → 合成一个 feature。
 - 上游对每个后端单独 `find_package(<Name>)`，并且顶层开了 CMP0074 → 每个后端一个 feature，
   用 `-D<Name>_ROOT={dep:...}` 指到树内前缀（libtiff 的 `webp` / `zstd` / `lzma` / `jbig` /
-  `lerc` / `libdeflate`）。`<Name>` 按上游包名写，大小写不能猜：libtiff 查询的是小写
-  `liblzma`，变量只能是 `liblzma_ROOT`。
+  `lerc` / `libdeflate`，libzip 的 `bzip2` / `lzma` / `zstd`）。`<Name>` 按上游包名写，
+  大小写不能猜：libtiff 查询的是小写 `liblzma`，变量只能是 `liblzma_ROOT`；libzip 的
+  BZip2 / LibLZMA / zstd 分别用 `BZip2_ROOT` / `LibLZMA_ROOT` / `zstd_ROOT`。
 - 走 `<Name>_ROOT` 时，验收必须查生成的头文件（如 `tif_config.h` / `tiffconf.h`），
   不能只看编译成功：上游改名或去掉 CMP0074 后 `find_package` 会找不到，库会静默少一个后端。
 
@@ -275,12 +276,13 @@ features = {
 | openssl `--with-openssl-argon2` / `--with-openssl-legacy-provider` | 8.4 起才有 | feature，requires php 8.4+ |
 | pdo_mysql `--with-zlib-dir`（仅 8.3） | 少用，mysqlnd 压缩走 PHP 的 zlib | ignored |
 | swoole `--enable-cares` | 常用（异步 DNS） | feature + `needs=["c-ares"]`，默认关 |
-| swoole `--enable-brotli` | 有一定需求 | 缺依赖（未排期）：brotli |
-| swoole `--enable-zstd` | 较新、较少 | 已有依赖 zstd，未排期 |
+| swoole `--enable-brotli` / `--enable-zstd` | 6.3 有一定需求，依赖已有 libbrotli / libzstd | 6.3 feature `brotli` / `zstd`（`needs=["libbrotli"]` / `["libzstd"]`，默认关）；其它线 `ignored` |
 | libxml2 `--with-zlib` / `--with-icu` / `--with-readline` / `--with-python` | PHP 的 libxml 用不到 | 固定关闭，避免探测系统库 |
-| swoole iouring / liburing | 性能向，依赖内核 | 少用 |
-| swoole mysqlnd / sockets / pgsql / sqlite / odbc / oracle / firebird / ssh2 / ftp | 少用，且要先有对应 PHP 扩展 | 少用 |
-| swoole asan / debug / debug-log / trace-log / coverage / dev / coro-time / thread | 调试或开发用 | 调试用途 |
+| swoole iouring / liburing / uring-socket | 6.3 性能向，依赖内核与 liburing | 6.3 feature `iouring` / `uring-socket`（`needs=["liburing"]`，requires Linux，默认关）；`--with-liburing-dir` ignored（走 pkg-config）；其它线 ignored |
+| swoole mysqlnd / sockets / sqlite / pgsql / ssh2 / ftp | 6.3 可独立选择，依赖已有 sqlite / libpq / libssh2 | 6.3 feature `mysqlnd` / `sockets` / `sqlite` / `pgsql` / `ssh2` / `ftp`，默认关；ssh2 / ftp 与同名 PHP 扩展冲突；其它线 ignored |
+| swoole odbc / oracle / firebird | 缺少 unixODBC / Oracle / Firebird 依赖 | `ignored`（缺依赖或专有客户端） |
+| swoole `--enable-swoole-thread` / `--enable-swoole-coro-time` | 6.3 可选能力 | 6.3 feature `thread`（requires `thread_safety=zts`）/ `coro-time`，默认关；其它线 ignored |
+| swoole asan / debug / debug-log / trace-log / coverage / dev / thread-context | 调试或开发用 | `ignored`（调试用途） |
 | xdebug `--with-xdebug-compression` | 少用 | 缺依赖（未排期）：zlib |
 | xdebug `--enable-xdebug-dev` | 开发用 | 调试用途 |
 | gd `--with-jpeg` | 常用 | feature `jpeg`，默认关；需要时显式打开 |
@@ -294,7 +296,7 @@ features = {
 | gd `--with-external-gd` / `--with-xpm` / `--enable-gd-jis-conv` | 少用 | ignored |
 | libjpeg-turbo `WITH_SIMD` | 常用（性能） | dep feature `simd`；全局默认在 x86_64 开启，`requires.commands=["nasm"]` |
 | libzip `ENABLE_OPENSSL` | 常用（读写 AES 加密的 zip） | dep feature `encryption` + `needs=["openssl"]`，默认开（`[component_presets].zip`） |
-| libzip `ENABLE_BZIP2` / `ENABLE_LZMA` / `ENABLE_ZSTD` | 常用（读写 bzip2 / lzma / zstd 压缩的 zip），Fedora spec 全开 | dep feature `compression` + `needs=["bzip2","xz","libzstd"]`，默认开（`[dep_features].libzip`）；三个后端共用一个 feature，避免多条 `CMAKE_PREFIX_PATH` 互相覆盖 |
+| libzip `ENABLE_BZIP2` / `ENABLE_LZMA` / `ENABLE_ZSTD` | 常用（读写 bzip2 / lzma / zstd 压缩的 zip），Fedora spec / Debian 包全开 | dep feature `bzip2` / `lzma` / `zstd`，分别 `needs=["bzip2"]` / `["xz"]` / `["libzstd"]`，用 `BZip2_ROOT` / `LibLZMA_ROOT` / `zstd_ROOT` 定位；默认开（`[dep_features].libzip = ["bzip2", "lzma", "zstd"]`） |
 | libtiff `jpeg` / `old-jpeg` / `zlib` / `pixarlog` | TIFF 基线压缩，Fedora 全开 | configure 固定开 |
 | libtiff `webp` / `zstd` / `lzma` / `jbig` / `lerc` | 常用，Fedora 43 spec 全开（LZMA2 自 4.7.2-3 起） | dep feature，默认开（`[dep_features].libtiff`）；每个后端一个 feature，用 `<Name>_ROOT` 定位，见 §2.1 |
 | libtiff `libdeflate` | Deflate 加速后端，Fedora 不开 | dep feature，默认关，显式 `dep:libtiff[libdeflate]` |
@@ -339,6 +341,8 @@ feature 可以要求 PATH 里存在某个命令，或限制原生平台：
 
 - `requires.platform` 只允许 Target 键（`target_arch` / `target_os` / `target_family` /
   `target_pointer_width` / `target_endian` / `unix` / `windows`）；发行版条件只用于 Bundle。
+- `requires.thread_safety` 要求父产品使用指定线程模型（如 `zts`）；
+  与当前 `--thread-safety` 不一致时在选择阶段报错并提示需要的取值。
 - 显式选择不满足时在构建前报错，并提示缺的命令或当前平台。
 - bundle 默认不满足时的处理按来源：全局默认提示并丢弃；产品 / 系列默认直接报错。
 - `needs` 只用于 dep recipe，不能把 `nasm` 写进 `needs`。
@@ -365,7 +369,7 @@ xz = "xz@5.8"
 libzstd = "libzstd@1.6"
 
 [dep_features]
-libzip = ["compression"]
+libzip = ["bzip2", "lzma", "zstd"]
 
 [target.'cfg(target_arch = "x86_64")'.dep_features]
 libjpeg-turbo = ["simd"]

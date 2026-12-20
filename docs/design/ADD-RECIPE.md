@@ -9,7 +9,7 @@
 | 改什么 | 动哪些文件 |
 | --- | --- |
 | 升补丁号、换下载地址 | 对应包的 `packages/**/source.toml` |
-| 新增版本线 | 对应包的 `packages/**/source.toml` + 消费方 `package.toml` 的 `[compat]` / `[components.<名>.deps]` / `[deps]`，必要时 `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`） |
+| 新增版本线 | 对应包的 `packages/**/source.toml` + 消费方 `package.toml` 的 `[compat]`（构建逻辑不同时加 `[compat.<线>].recipe`）/ `[components.<名>.deps]` / `[deps]`，必要时 `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`） |
 | 换默认线 | `bundles/product/<产品>/<产品>@<系列>.toml` |
 | 新增组件 / 改构建参数 | `packages/components/<产品>/<名字>/`（`package.toml` + Recipe） |
 | 新增可下载组件（dep / 组件 / 工具） | 对应 package 目录的 `package.toml` + `source.toml`（含 `[upstream]` 或 `[upstreams.<名字>]`）+ Recipe（漏了查询规则时 `cargo test -p phprt-upstream` 会失败） |
@@ -177,7 +177,8 @@ sha256sum <下载缓存>/<项名>/<包名>
 除 catalog 外，还要同步：
 
 - 外部组件：`packages/components/<产品>/<名字>/package.toml` 的 `[compat.<线>]`，
-  线集合必须和 `source.toml` 一致
+  线集合必须和 `source.toml` 一致；如果新线需要不同的 Star，在同一条 `[compat.<线>]`
+  里写 `recipe = "<名字>-<线>.star"`，并在同目录新增该 Star（写法见 CONTRACT §4.2）
 - bundled 组件依赖线：产品包 `package.toml` 的 `[components.<名>.deps."<系列>"]`
 - 产品自己对依赖的约束：产品包 `package.toml` 的 `[deps."<系列>"]`
 - 默认线变化：`bundles/product/<产品>/<产品>@<系列>.toml`
@@ -382,7 +383,7 @@ TARGET = product(..., domain = DOMAIN)
 
 ### 7.2 组件 recipe
 
-路径是 `packages/components/<产品>/<名字>/<名字>.star`：
+默认路径是 `packages/components/<产品>/<名字>/<名字>.star`。单 Star 组件示例：
 
 ```python
 def target(ctx):
@@ -407,6 +408,10 @@ TARGET = target
 ```
 
 - `product` 必填；`source` 是 `bundled` / `external`。
+- 同一组件的不同版本线需要不同构建逻辑时，在 `package.toml` 的每条 `[compat.<线>]`
+  里用 `recipe` 指向同目录的独立 Star；完整示例见 `packages/components/php/swoole/`
+  （`swoole` 的 4.8 / 5.1 / 6.0 / 6.2 / 6.3 分别使用 `swoole-<线>.star`，仍是同一个
+  组件包 `swoole`），契约见 CONTRACT §4.2。
 - bundled 组件由产品 recipe 的 `bundled` 列表推导；`source_path` 覆盖产品 profile 的
   `bundled_path`（PHP 默认 `ext/{name}`）。
 - external 组件必须有 catalog 的 url/version。

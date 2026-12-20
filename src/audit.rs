@@ -465,6 +465,9 @@ fn describe_requires(def: &crate::recipe::Feature) -> String {
     if let Some(platform) = &def.requires.platform {
         parts.push(format!("平台 {platform}"));
     }
+    if let Some(thread_safety) = &def.requires.thread_safety {
+        parts.push(format!("thread_safety {thread_safety}"));
+    }
     parts.join("，")
 }
 

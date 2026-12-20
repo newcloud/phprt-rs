@@ -5,9 +5,8 @@ name = "swoole"
 id = "swoole"
 product = "php"
 
-recipe = "swoole.star"
-
 [compat."4.8"]
+recipe = "swoole-4.8.star"
 series = ["7.4", "8.0", "8.1", "8.2"]
 platform = 'cfg(not(windows))'
 
@@ -15,6 +14,7 @@ platform = 'cfg(not(windows))'
 openssl = ["1.1.1"]
 
 [compat."5.1"]
+recipe = "swoole-5.1.star"
 series = ["8.0", "8.1", "8.2", "8.3"]
 platform = 'cfg(not(windows))'
 
@@ -22,6 +22,7 @@ platform = 'cfg(not(windows))'
 openssl = ["1.1.1", "3.0", "3.5"]
 
 [compat."6.0"]
+recipe = "swoole-6.0.star"
 series = ["8.1", "8.2", "8.3", "8.4"]
 platform = 'cfg(not(windows))'
 
@@ -29,6 +30,7 @@ platform = 'cfg(not(windows))'
 openssl = ["1.1.1", "3.0", "3.5"]
 
 [compat."6.2"]
+recipe = "swoole-6.2.star"
 series = ["8.4", "8.5"]
 platform = 'cfg(not(windows))'
 
@@ -36,6 +38,7 @@ platform = 'cfg(not(windows))'
 openssl = ["1.1.1", "3.0", "3.5", "4.0"]
 
 [compat."6.3"]
+recipe = "swoole-6.3.star"
 series = ["8.2", "8.3", "8.4", "8.5"]
 
 [compat."6.3".deps]

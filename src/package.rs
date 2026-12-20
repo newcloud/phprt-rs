@@ -108,6 +108,8 @@ pub struct Compat {
     pub series: Vec<String>,
     pub platform: Option<String>,
     pub deps: BTreeMap<String, Vec<String>>,
+    /// 这条版本线使用的组件 Recipe；为空时回落到 Package 顶层 `recipe`。
+    pub recipe: Option<PathBuf>,
 }
 
 /// 一个 Package 定义（来自 `package.toml`）。
@@ -120,8 +122,9 @@ pub struct Package {
     /// 与包名不同的源码段（如 zlib-ng-compat -> zlib-ng）。
     pub catalog: String,
     pub manifest: PathBuf,
-    /// `recipe` 指向的 Star 文件（已通过路径和存在性校验）。
-    pub recipe: PathBuf,
+    /// 顶层 `recipe` 指向的 Star 文件（已通过路径和存在性校验）；组件包可省略，
+    /// 改由各 `[compat.<线>].recipe` 提供。
+    pub recipe: Option<PathBuf>,
     /// 是否存在 `source.toml` 由文件存在性决定。
     pub source_file: Option<PathBuf>,
     /// 无源码 Product / Tool 的版本；有 `source.toml` 时版本只能来自那里。
@@ -133,6 +136,40 @@ pub struct Package {
     pub compat: BTreeMap<String, Compat>,
     /// Product 专属的最小依赖线约束表：系列 -> 依赖槽 -> 允许版本线。
     pub deps: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+impl Package {
+    /// 顶层 Recipe 路径；组件包没有顶层 Recipe 时取第一条 compat 线的 Recipe。
+    ///
+    /// 非组件包和组件按版本线选 Recipe 的路径应使用 [`Self::recipe_for_line`]。
+    pub fn recipe_path(&self) -> &std::path::Path {
+        self.recipe
+            .as_deref()
+            .or_else(|| {
+                self.compat
+                    .values()
+                    .find_map(|compat| compat.recipe.as_deref())
+            })
+            .expect("package.toml 解析时已保证存在 recipe")
+    }
+
+    /// 组件包某条版本线实际使用的 Recipe：逐线 `recipe` 优先，否则顶层默认。
+    pub fn recipe_for_line(&self, line: &str) -> Result<&std::path::Path> {
+        if let Some(recipe) = self
+            .compat
+            .get(line)
+            .and_then(|compat| compat.recipe.as_deref())
+        {
+            return Ok(recipe);
+        }
+        if let Some(recipe) = self.recipe.as_deref() {
+            return Ok(recipe);
+        }
+        bail!(
+            "{}: compat.{line} 没有 recipe，顶层 recipe 也未提供",
+            self.manifest.display()
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -522,12 +559,18 @@ fn parse_package(path: &Path) -> Result<Package> {
     if id.trim().is_empty() {
         bail!("{at}: id 不能为空");
     }
-    let recipe_text = required_string(&table, "recipe", path)?;
     let root = path
         .parent()
         .ok_or_else(|| anyhow!("{at}: package.toml 没有父目录"))?
         .to_path_buf();
-    let recipe = resolve_package_file(&root, &recipe_text, "recipe", path)?;
+    let recipe = match table.get("recipe") {
+        Some(_) => {
+            let recipe_text = required_string(&table, "recipe", path)?;
+            Some(resolve_package_file(&root, &recipe_text, "recipe", path)?)
+        }
+        None if kind == Kind::Component => None,
+        None => bail!("{at}: 缺少必填字段 recipe"),
+    };
 
     let mut allowed = COMMON_KEYS.to_vec();
     match kind {
@@ -648,12 +691,26 @@ fn parse_package(path: &Path) -> Result<Package> {
                     .as_table()
                     .ok_or_else(|| anyhow!("{at}: compat.{line} 必须是表"))?;
                 for key in entry_table.keys() {
-                    if !matches!(key.as_str(), "series" | "platform" | "deps") {
+                    if !matches!(key.as_str(), "series" | "platform" | "deps" | "recipe") {
                         bail!(
-                            "{at}: compat.{line} 的未知字段 {key}（只允许 series / platform / deps）"
+                            "{at}: compat.{line} 的未知字段 {key}（只允许 series / platform / deps / recipe）"
                         );
                     }
                 }
+                let compat_recipe = match entry_table.get("recipe") {
+                    Some(value) => {
+                        let text = value
+                            .as_str()
+                            .ok_or_else(|| anyhow!("{at}: compat.{line}.recipe 必须是字符串"))?;
+                        Some(resolve_package_file(
+                            &root,
+                            text,
+                            &format!("compat.{line}.recipe"),
+                            path,
+                        )?)
+                    }
+                    None => None,
+                };
                 let series_value = entry_table
                     .get("series")
                     .ok_or_else(|| anyhow!("{at}: compat.{line} 缺少 series"))?;
@@ -683,8 +740,21 @@ fn parse_package(path: &Path) -> Result<Package> {
                         series: compat_series,
                         platform,
                         deps: compat_deps,
+                        recipe: compat_recipe,
                     },
                 );
+            }
+            if recipe.is_none() {
+                if compat.is_empty() {
+                    bail!(
+                        "{at}: component package 缺少 recipe（顶层未写，且没有 [compat.<线>] 可指定）"
+                    );
+                }
+                for line in compat.keys() {
+                    if compat[line].recipe.is_none() {
+                        bail!("{at}: compat.{line} 缺少 recipe（顶层 recipe 未提供）");
+                    }
+                }
             }
         }
         Kind::Dep => {
@@ -1173,6 +1243,149 @@ version = 'demo-(?P<version>[0-9.]+)\\.tar\\.gz'
     }
 
     #[test]
+    fn component_selects_recipe_per_compat_line() {
+        let dir = temp_package(
+            "per-line",
+            r#"
+schema = 1
+kind = "component"
+name = "demo"
+id = "demo"
+product = "php"
+
+[compat."1.0"]
+recipe = "demo-1.0.star"
+series = ["8.0"]
+
+[compat."2.0"]
+recipe = "demo-2.0.star"
+series = ["8.5"]
+"#,
+        );
+        fs::write(dir.join("demo-1.0.star"), "TARGET = {}\n").unwrap();
+        fs::write(dir.join("demo-2.0.star"), "TARGET = {}\n").unwrap();
+        let package = parse_package(&dir.join("package.toml")).unwrap();
+        assert!(package.recipe.is_none());
+        assert_eq!(
+            package.recipe_for_line("1.0").unwrap(),
+            dir.join("demo-1.0.star")
+        );
+        assert_eq!(
+            package.recipe_for_line("2.0").unwrap(),
+            dir.join("demo-2.0.star")
+        );
+        assert_eq!(package.recipe_path(), dir.join("demo-1.0.star"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn component_top_level_recipe_is_fallback_and_line_overrides() {
+        let dir = temp_package(
+            "per-line-fallback",
+            r#"
+schema = 1
+kind = "component"
+name = "demo"
+id = "demo"
+product = "php"
+recipe = "recipe.star"
+
+[compat."1.0"]
+series = ["8.0"]
+
+[compat."2.0"]
+recipe = "demo-2.0.star"
+series = ["8.5"]
+"#,
+        );
+        fs::write(dir.join("demo-2.0.star"), "TARGET = {}\n").unwrap();
+        let package = parse_package(&dir.join("package.toml")).unwrap();
+        assert_eq!(
+            package.recipe_for_line("1.0").unwrap(),
+            dir.join("recipe.star")
+        );
+        assert_eq!(
+            package.recipe_for_line("2.0").unwrap(),
+            dir.join("demo-2.0.star")
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn component_requires_a_recipe_for_every_compat_line() {
+        let dir = temp_package(
+            "per-line-missing",
+            r#"
+schema = 1
+kind = "component"
+name = "demo"
+id = "demo"
+product = "php"
+
+[compat."1.0"]
+recipe = "demo-1.0.star"
+series = ["8.0"]
+
+[compat."2.0"]
+series = ["8.5"]
+"#,
+        );
+        fs::write(dir.join("demo-1.0.star"), "TARGET = {}\n").unwrap();
+        let err = parse_package(&dir.join("package.toml"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("compat.2.0") && err.contains("recipe"),
+            "{err}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn non_component_package_still_requires_top_level_recipe() {
+        let dir = temp_package(
+            "no-recipe",
+            r#"
+schema = 1
+kind = "dep"
+name = "demo"
+id = "demo"
+"#,
+        );
+        let err = parse_package(&dir.join("package.toml"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("缺少必填字段 recipe"), "{err}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn compat_recipe_must_stay_inside_package() {
+        let dir = temp_package(
+            "compat-escape",
+            r#"
+schema = 1
+kind = "component"
+name = "demo"
+id = "demo"
+product = "php"
+
+[compat."1.0"]
+recipe = "../outside.star"
+series = ["8.0"]
+"#,
+        );
+        let err = parse_package(&dir.join("package.toml"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("compat.1.0.recipe") && err.contains("相对路径"),
+            "{err}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn package_schema_rejects_unknown_fields() {
         let dir = temp_package(
             "unknown",
@@ -1457,6 +1670,17 @@ recipe = "recipe.star"
         );
         assert_eq!(swoole.compat["6.3"].series, ["8.2", "8.3", "8.4", "8.5"]);
         assert_eq!(swoole.compat["6.3"].platform, None);
+        assert!(swoole.recipe.is_none());
+        for line in ["4.8", "5.1", "6.0", "6.2", "6.3"] {
+            assert_eq!(
+                swoole.recipe_for_line(line).unwrap(),
+                swoole
+                    .manifest
+                    .parent()
+                    .unwrap()
+                    .join(format!("swoole-{line}.star"))
+            );
+        }
 
         let protobuf = index
             .packages

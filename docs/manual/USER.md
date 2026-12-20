@@ -1506,7 +1506,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | `mode` | 组件挂载方式，如 `static` / `shared` / `dynamic`；其他为空 |
 | `strategy` | 挂载策略 `fold` / `standalone`；其他为空 |
 | `url` | 源码地址；bundled 组件为空 |
-| `source_path` | bundled 组件在产品源码树里的相对路径 |
+| `source_path` | 组件在产品源码树里的相对路径；bundled 源码路径或 external fold 覆盖的复制目标 |
 | `sha256` | catalog 里的校验和 |
 | `unpack` | 解压目录；bundled standalone 组件显示拷贝出来的构建目录；预编译工具显示安装前缀；无源码工具不输出 |
 | `prefix` | 安装前缀 |
@@ -1912,7 +1912,8 @@ component:openssl
   `{option, state, detail?}`，`state` 为 `configure` / `feature` / `ignored` / `missing`。
 - `features[]` 带 `default_on`（当前系列 bundle 是否默认开）、`available`（requires 是否满足）
   和 `unavailable`（不满足原因；平台条件不满足时用统一平台诊断文本）。
-- `requires` 文本会列出产品系列、依赖线、宿主机命令和 `requires.platform` 表达式。
+- `requires` 文本会列出产品系列、依赖线、宿主机命令、`requires.platform` 表达式和
+  `requires.thread_safety`（线程模型要求）。
 - `audited=false` 的组件（产品 profile 的 `audit=none`）不要求处置选项。
 
 <a id="lock"></a>
@@ -2686,6 +2687,7 @@ configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CM
 | `dep()` 注入的依赖基线 | 每个依赖固定带 `make` / `ar` / `ranlib` / `sh`，与产品无关 |
 | feature 的 `requires.commands` | 选中 feature 时检查的宿主机命令（只做选择阶段门禁） |
 | feature 的 `requires.platform` | 选中或默认启用 feature 时检查原生平台；不可用时按来源 warning / error |
+| feature 的 `requires.thread_safety` | 组件 feature 要求父产品线程模型匹配（如 `zts`）；不匹配时选择阶段报错 |
 | `packages/tools/*/` | 可从源码构建的工具；`source.toml` 里每条线都是可选版本 |
 
 解析按节点进行：同名要求取交集（`min` 取大、`max` 取小），宿主优先，其次复用
