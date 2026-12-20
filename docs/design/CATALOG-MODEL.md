@@ -7,9 +7,9 @@
 
 ## 摘要
 
-- 源码版本数据在 `packages/**/source.toml` 的 `[versions]` 和 `[upstream]`；同一个逻辑
-  组件（如 `php`）可以分散在多个 `source.toml`，按版本线合并。`old_recipes/` 是本地
-  归档，不进入 Git，也不参与加载。
+- 源码版本数据在 `packages/**/source.toml` 的 `[versions]`，查询规则在 `[upstream]` 或
+  按版本线引用的 `[upstreams.<名字>]`；同一个逻辑组件（如 `php`）可以分散在多个
+  `source.toml`，按版本线合并。`old_recipes/` 是本地归档，不进入 Git，也不参与加载。
 - 资源根按 `<root>`（必须含 `packages/`）→ 可执行文件所在目录解析；`catalog update`
   和主线补丁检查都写回资源根下的 `packages/**/source.toml`，不引入项目级 overlay。
   没有发布服务器，也没有在线分片。
@@ -39,15 +39,39 @@ version = "php-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz"
 join = "https://www.php.net/distributions/{link}"
 ```
 
+需要按版本线使用不同查询规则时，在 `[upstreams.<名字>]` 定义具名规则，版本线写
+`upstream = "<名字>"` 引用；旧单规则 `[upstream]` 继续作为默认值：
+
+```toml
+[versions."18"]
+upstream = "pg18"
+artifacts = [...]
+[versions."19"]
+upstream = "pg19"
+artifacts = [...]
+
+[upstreams.pg18]
+url = "https://ftp.postgresql.org/pub/source/"
+link = 'href="v(?P<link>18\.[0-9]+)/"'
+version = '^(?P<version>18\.[0-9]+)$'
+join = "https://ftp.postgresql.org/pub/source/v{link}/postgresql-{link}.tar.bz2"
+
+[upstreams.pg19]
+# 同上，正则改为 19.x
+```
+
+完整示例见 `packages/dep/libpq/source.toml`（18 / 19 两条线各用 `pg18` / `pg19`；
+文件内有注释说明）。线内没写 `upstream` 时继承顶层 `[upstream]`；两者都没有时该线
+没有更新规则，全量 sweep 记「跳过」，点名更新和用户补丁检查记失败。
+
 `package.toml` 的 `name`（或 `catalog` 别名）决定源码段名；同逻辑名多个 Product Package
 （如 PHP 7.4～8.6 各自的 `packages/product/php-*/source.toml`）按版本线合并，同一条线
-只能由一个文件提供，多个文件的 `[upstream]` 必须一致。只有 `source.toml` 没有 `[upstream]`
-的组件在全量 sweep 记「跳过」，点名更新记失败。
+只能由一个文件提供；每条线使用自己所在文件的规则，不再要求跨文件的 `[upstream]` 一致。
 
 - 一条线是一个补丁数组；默认选线内版本最大的补丁，和数组顺序无关。
 - 旧补丁保留，不删除。`--lock` 和显式补丁版本按版本精确查。
-- 查询规则只写在 `source.toml` 的 `[upstream]`；版本比较、稳定性过滤、线归属在 Rust
-  侧。
+- 查询规则只写在 `source.toml` 的 `[upstream]` / `[upstreams.<名字>]`；版本比较、
+  稳定性过滤、线归属在 Rust 侧。
 - 没有第二份 catalog，没有本地覆盖层，也没有组件分片。`packages/**/source.toml` 就是
   唯一数据源。
 
@@ -94,15 +118,19 @@ join = "https://www.php.net/distributions/{link}"
 - `--offline`、`--lock`、`--no-refresh`，或 `ask_before_online_update = false`。
 - 标准输入不是终端（CI、管道），且没有 `--refresh`。
 - `add` 的产品还没安装、只记方案时。
+- 当前 Bundle 用 `pin` 固定的依赖：自动检查跳过该依赖，不查询也不写回它的
+  `source.toml`；`install` / `update` / `add` / `remove` 都遵循。`catalog update`
+  是维护者命令，仍照常发现和更新所有已有线。
 
 ### 3.2 范围
 
-- 只查方案里出现的 `(组件, 主线)`；同一组件只查一次。
+- 只查方案里出现的 `(组件, 主线)`；同一组件只查一次。被当前 Bundle `pin` 固定的
+  依赖和外部组件不进入检查清单。
 - 只接受属于该主线的候选版本；上游出现的新线不写入。
 - 产品线取 `安装目标@系列` 的系列，依赖库和组件取本次绑定的线。显式
   `--component swoole=version:6.0` 只检查 `6.0` 线，不会升到 `6.2`。
-- 没有数据条目的节点不检查；没有 upstream 规则（`[upstream]`）的组件会报失败，
-  保留本地数据。
+- 没有数据条目的节点不检查；没有适用 upstream 规则（`[upstream]` /
+  `versions.<线>.upstream` 引用的 `[upstreams.<名字>]`）的组件会报失败，保留本地数据。
 
 ### 3.3 提示
 

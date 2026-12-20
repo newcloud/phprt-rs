@@ -11,7 +11,7 @@
 
 ```text
 packages/**/source.toml
-  源码段 → 版本线 → 补丁数组（version、url、sha256） + [upstream] 查询规则
+  源码段 → 版本线 → 补丁数组（version、url、sha256） + [upstream] / [upstreams.<名字>] 查询规则
         │
         │ 按线取默认补丁（数组里版本最大的一条）
         ▼
@@ -33,15 +33,17 @@ bundles/product/<产品>/<产品>@<系列>.toml         产品系列默认方案
 | 层 | 文件 | 负责 | 不负责 |
 | --- | --- | --- | --- |
 | package | `packages/**/package.toml` | 包身份、入口、角色、组件清单、依赖约束、`[provides]`、`[compat]` | 补丁号、下载地址、默认选择 |
-| source | `packages/**/source.toml` | 每条线有哪些补丁、源码地址、sha256、`[upstream]` | 默认用哪条线、组件关系 |
+| source | `packages/**/source.toml` | 每条线有哪些补丁、源码地址、sha256、`[upstream]` 或按线引用的 `[upstreams.<名字>]` | 默认用哪条线、组件关系 |
 | recipe | `packages/**/*.star` | 构建参数、允许的版本线、依赖槽、feature | 默认装哪些、默认用哪条线、补丁号 |
-| bundle | Platform `bundles/platform/*.toml`；Product `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml` | 默认组件、默认依赖线、domain 默认值、组件 preset；Product Bundle 还决定可选安装目标 | 构建参数、补丁号、下载地址 |
+| bundle | Platform `bundles/platform/*.toml`；Product `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml` | 默认组件、默认依赖线、可选 `pin` 固定当前 Bundle 的补丁版本、domain 默认值、组件 preset；Product Bundle 还决定可选安装目标 | 构建参数、源码数据、下载地址、全局 Pin 策略 |
 | state | `.phprt/<安装目标>-<系列>/state.json` | 实际装过的 `line` / `version`、绑定、构建环境、目标与 Bundle 身份 | 源码地址、sha256、默认方案 |
 
 补充规则：
 
 - `*.star` 是 Starlark；`package.toml`、`source.toml`、`bundles/**/*.toml` 是 TOML。
-- 补丁号只写在 `source.toml`。recipe 和 bundle 只写版本线，不写 `8.5.14` 这类补丁号。
+- 补丁号默认只写在 `source.toml`。recipe 只写版本线，不写 `8.5.14` 这类补丁号；bundle
+  可以写声明性的 `{ version = "...", pin = "..." }`，只固定当前 Bundle 的依赖补丁，
+  引用的仍是 catalog 里已经存在的版本，不修改 `source.toml`，也不是上游更新策略。
 - state 只记录实际装过的 `line` / `version`，不复制 `url` / `sha256`。解析时
   `--lock` 从 state 取版本、从 `source.toml` 取源码。
 - 默认线只在 bundle 里写一处。组件 recipe 只声明“允许 / 不允许哪些线”，不替用户选默认。
@@ -58,7 +60,8 @@ bundles/product/<产品>/<产品>@<系列>.toml         产品系列默认方案
 
 违反下面任一条，加载、求解或 `audit` 会直接失败，不会静默忽略。
 
-1. **补丁号只在 source.toml。** recipe、bundle 出现补丁号就是错误来源；升级补丁只改
+1. **补丁号默认只在 source.toml。** recipe 不写补丁号；bundle 的 `pin` 是声明性固定，
+   只能引用 catalog 该线已有版本，不改 `source.toml`，不能替代上游更新。升级补丁只改
    对应包的 `source.toml`，旧补丁保留。
 2. **默认线只在 bundle。** 不要把同一个默认线在每个产品系列里重复声明，也不要靠约束
    恰好只剩一条来隐式选线。看到“自动使用唯一可用线”时，应在 bundle 写明确默认，或把
@@ -91,7 +94,7 @@ bundles/product/<产品>/<产品>@<系列>.toml         产品系列默认方案
 | 产品共享 profile、工具、安装后动作、入口模板 | `packages/product/<产品>/_profile.star` 的 `PROFILE` 与 `post_install` |
 | 补丁、源码地址 | 只改对应包的 `source.toml` |
 | 构建期工具 | `tools` 声明 + `packages/tools/<名字>/` |
-| 上游查询规则 | 对应包的 `source.toml` `[upstream]` |
+| 上游查询规则 | 对应包的 `source.toml` `[upstream]` 或 `[upstreams.<名字>]`（多 upstream 示例见 `packages/dep/libpq/source.toml`） |
 
 ## 4. 继续阅读
 

@@ -82,21 +82,43 @@ impl Backend {
         Some(out)
     }
 
-    pub fn script(&self, component: &str) -> Result<Script> {
-        let paths = self
-            .components
-            .get(component)
-            .with_context(|| format!("source 索引里没有组件 {component}"))?;
-        for path in paths {
-            let Some(doc) = self.docs.get(path) else {
-                continue;
-            };
-            let Some(table) = upstream_table(doc) else {
-                continue;
-            };
-            return script_from_table(component, table, path);
+    /// 取某条版本线的查询规则：线内 `upstream = "名字"` 引用同文件的
+    /// `[upstreams.<名字>]`；没写时继承同文件顶层的 `[upstream]`。
+    pub fn script(&self, component: &str, line: &str) -> Result<Script> {
+        let path = owning_line_path(&self.docs, &self.components, component, line)?;
+        let doc = self
+            .docs
+            .get(&path)
+            .with_context(|| format!("source 索引里没有组件 {component} 的 {line} 线"))?;
+        let line_table = versions_table(doc)
+            .and_then(|table| table.get(line))
+            .and_then(Item::as_table)
+            .with_context(|| format!("source.toml 里没有 {component} 的 {line} 线"))?;
+        if let Some(item) = line_table.get("upstream") {
+            let name = item.as_str().with_context(|| {
+                format!(
+                    "{}: source.toml 的 versions.{line}.upstream 必须是字符串",
+                    path.display()
+                )
+            })?;
+            if name.trim().is_empty() {
+                bail!(
+                    "{}: source.toml 的 versions.{line}.upstream 不能为空",
+                    path.display()
+                );
+            }
+            let table = named_upstream_table(doc, name).with_context(|| {
+                format!(
+                    "{}: versions.{line}.upstream 引用了不存在的 [upstreams.{name}]",
+                    path.display()
+                )
+            })?;
+            return script_from_table(component, table, &path, &format!("[upstreams.{name}]"));
         }
-        bail!("source.toml 没有 [upstream] 配置")
+        let Some(table) = upstream_table(doc) else {
+            bail!("source.toml 没有 [upstream] 配置")
+        };
+        script_from_table(component, table, &path, "[upstream]")
     }
 
     pub fn max_version(&self, component: &str, line: &str) -> Option<String> {
@@ -232,6 +254,13 @@ fn upstream_table(doc: &DocumentMut) -> Option<&Table> {
     doc.get("upstream").and_then(Item::as_table)
 }
 
+fn named_upstream_table<'a>(doc: &'a DocumentMut, name: &str) -> Option<&'a Table> {
+    doc.get("upstreams")
+        .and_then(Item::as_table)?
+        .get(name)
+        .and_then(Item::as_table)
+}
+
 fn line_array<'a>(doc: &'a DocumentMut, line: &str) -> Option<&'a Array> {
     versions_table(doc)?
         .get(line)?
@@ -274,7 +303,7 @@ fn owning_line_path(
     found.ok_or_else(|| anyhow!("source.toml 里没有 {component} 的 {line} 线"))
 }
 
-fn script_from_table(component: &str, table: &Table, path: &Path) -> Result<Script> {
+fn script_from_table(component: &str, table: &Table, path: &Path, label: &str) -> Result<Script> {
     let required = |key: &str| -> Result<String> {
         table
             .get(key)
@@ -282,7 +311,7 @@ fn script_from_table(component: &str, table: &Table, path: &Path) -> Result<Scri
             .map(str::to_owned)
             .with_context(|| {
                 format!(
-                    "{}: source.toml 的 [upstream] 缺少字符串字段 {key}",
+                    "{}: source.toml 的 {label} 缺少字符串字段 {key}",
                     path.display()
                 )
             })
@@ -295,7 +324,7 @@ fn script_from_table(component: &str, table: &Table, path: &Path) -> Result<Scri
                 .map(|text| Some(text.to_owned()))
                 .with_context(|| {
                     format!(
-                        "{}: source.toml 的 [upstream].{key} 必须是字符串",
+                        "{}: source.toml 的 {label}.{key} 必须是字符串",
                         path.display()
                     )
                 }),
@@ -306,7 +335,7 @@ fn script_from_table(component: &str, table: &Table, path: &Path) -> Result<Scri
     let version = optional("version")?;
     let join = optional("join")?;
     Script::from_upstream(component, &url, &link, version.as_deref(), join)
-        .with_context(|| format!("解析 {} 的 [upstream] 失败", path.display()))
+        .with_context(|| format!("解析 {} 的 {label} 失败", path.display()))
 }
 
 #[cfg(test)]
@@ -377,7 +406,7 @@ artifacts = [
         assert_eq!(backend.lines("php").unwrap(), ["8.5", "8.6"]);
         assert_eq!(backend.max_version("php", "8.5").as_deref(), Some("8.5.13"));
         assert_eq!(backend.max_version("php", "8.6").as_deref(), Some("8.6.0"));
-        assert!(backend.script("php").unwrap().url.contains("{line}"));
+        assert!(backend.script("php", "8.5").unwrap().url.contains("{line}"));
 
         let inserted = backend
             .append_patch(
@@ -457,7 +486,7 @@ artifacts = [
             path,
         }])
         .unwrap();
-        let err = backend.script("go").unwrap_err().to_string();
+        let err = backend.script("go", "1.27").unwrap_err().to_string();
         assert!(err.contains("没有 [upstream]"), "{err}");
         let err = backend
             .append_patch(
@@ -472,6 +501,116 @@ artifacts = [
             .unwrap_err()
             .to_string();
         assert!(err.contains("没有 go 的 1.28 线"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn source_backend_resolves_named_upstreams_per_line_and_preserves_them() {
+        let dir = temp_dir("named-upstreams");
+        let path = write_source(
+            &dir,
+            "libpq",
+            r#"# libpq：多 upstream 示例。
+[versions."18"]
+upstream = "pg18"
+artifacts = [
+  { version = "18.0", url = "https://x/v18.0/postgresql-18.0.tar.bz2", sha256 = "old18" },
+]
+
+[versions."19"]
+upstream = "pg19"
+artifacts = [
+  { version = "19.0", url = "https://x/v19.0/postgresql-19.0.tar.bz2", sha256 = "old19" },
+]
+
+[upstreams.pg18]
+url = "https://x/"
+link = 'href="v(?P<link>18\.[0-9]+)/"'
+version = '^(?P<version>18\.[0-9]+)$'
+join = "https://x/v{link}/postgresql-{link}.tar.bz2"
+
+[upstreams.pg19]
+url = "https://x/"
+link = 'href="v(?P<link>19\.[0-9]+)/"'
+version = '^(?P<version>19\.[0-9]+)$'
+join = "https://x/v{link}/postgresql-{link}.tar.bz2"
+"#,
+        );
+        let mut backend = Backend::load(&[SourceTarget {
+            component: "demo".to_owned(),
+            path: path.clone(),
+        }])
+        .unwrap();
+        let pg18 = backend.script("demo", "18").unwrap();
+        let pg19 = backend.script("demo", "19").unwrap();
+        assert_eq!(pg18.link.as_str(), r#"href="v(?P<link>18\.[0-9]+)/""#);
+        assert_eq!(pg19.link.as_str(), r#"href="v(?P<link>19\.[0-9]+)/""#);
+        assert_eq!(
+            pg18.join.as_deref(),
+            Some("https://x/v{link}/postgresql-{link}.tar.bz2")
+        );
+
+        let inserted = backend
+            .append_patch(
+                "demo",
+                "19",
+                &Patch {
+                    version: "19.1".into(),
+                    url: "https://x/v19.1/postgresql-19.1.tar.bz2".into(),
+                    sha256: "new19".into(),
+                },
+            )
+            .unwrap();
+        assert!(inserted);
+        let validate: Box<crate::Validate> = Box::new(|path| {
+            let text = fs::read_to_string(path)?;
+            text.parse::<DocumentMut>()?;
+            Ok(())
+        });
+        backend
+            .write_back(&dir.join("backups"), &*validate)
+            .unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# libpq：多 upstream 示例。"), "{text}");
+        assert!(text.contains("upstream = \"pg18\""), "{text}");
+        assert!(text.contains("upstream = \"pg19\""), "{text}");
+        assert!(text.contains("[upstreams.pg18]"), "{text}");
+        assert!(text.contains("[upstreams.pg19]"), "{text}");
+        assert!(
+            text.contains(
+                "{ version = \"19.1\", url = \"https://x/v19.1/postgresql-19.1.tar.bz2\", sha256 = \"new19\" }"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("18.1"), "{text}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn source_backend_rejects_unknown_named_upstream() {
+        let dir = temp_dir("unknown-upstream");
+        let path = write_source(
+            &dir,
+            "demo",
+            r#"[versions."1.0"]
+upstream = "missing"
+artifacts = [
+  { version = "1.0.0", url = "https://x/demo-1.0.0.tar.gz", sha256 = "old" },
+]
+
+[upstream]
+url = "https://x/"
+link = 'href="(?P<link>demo-[0-9.]+\\.tar\\.gz)"'
+version = '^demo-(?P<version>[0-9.]+)\\.tar\\.gz$'
+"#,
+        );
+        let backend = Backend::load(&[SourceTarget {
+            component: "demo".to_owned(),
+            path,
+        }])
+        .unwrap();
+        let err = backend.script("demo", "1.0").unwrap_err().to_string();
+        assert!(err.contains("不存在的 [upstreams.missing]"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 

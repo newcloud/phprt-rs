@@ -29,11 +29,15 @@ use crate::recipe::{ComponentSpec, DepSource, Kind, RecipeMeta, Registry, Select
 pub struct Bundle {
     pub product: String,
     pub component_lines: BTreeMap<String, String>,
+    /// 有独立版本线的组件 -> 固定补丁版本（Bundle pin）。
+    pub component_pins: BTreeMap<String, String>,
     /// 默认启用的产品 feature；空表示一个都不开。
     pub features: Vec<String>,
     /// 每个产品 feature 的来源层和声明文件。
     pub feature_source: BTreeMap<String, Sourced>,
     pub dep_lines: BTreeMap<String, String>,
+    /// 依赖槽 -> 固定补丁版本（Bundle pin）。
+    pub dep_pins: BTreeMap<String, String>,
     /// 每条依赖默认线的来源层和声明文件。
     pub dep_line_source: BTreeMap<String, Sourced>,
     /// 依赖槽 -> 默认来源（managed / bundled / system）。
@@ -92,6 +96,8 @@ pub struct GlobalBundle {
     pub source_file: PathBuf,
     /// 依赖槽 -> 默认版本线。
     pub deps: BTreeMap<String, String>,
+    /// 依赖槽 -> 固定补丁版本（Bundle pin）。
+    pub dep_pins: BTreeMap<String, String>,
     /// 依赖槽 -> 默认来源。
     pub dep_sources: BTreeMap<String, String>,
     /// 具体包名（`Kind::Dep` recipe 名）-> 默认 Feature 列表。
@@ -109,9 +115,13 @@ pub struct ProductBundle {
     pub source_file: PathBuf,
     pub product: String,
     pub component_lines: BTreeMap<String, String>,
+    /// 有独立版本线的组件 -> 固定补丁版本（Bundle pin）。
+    pub component_pins: BTreeMap<String, String>,
     pub features: Vec<String>,
     /// 依赖槽 -> 默认版本线。
     pub deps: BTreeMap<String, String>,
+    /// 依赖槽 -> 固定补丁版本（Bundle pin）。
+    pub dep_pins: BTreeMap<String, String>,
     /// 依赖槽 -> 默认来源。
     pub dep_sources: BTreeMap<String, String>,
     /// 依赖槽 -> 默认变体（shared / static）。
@@ -138,6 +148,7 @@ pub struct TargetTable {
     pub decl: PlatformDecl,
     pub platform: Platform,
     pub deps: BTreeMap<String, String>,
+    pub dep_pins: BTreeMap<String, String>,
     pub dep_features: BTreeMap<String, Vec<String>>,
     pub default_components: BTreeMap<String, ComponentDefault>,
     pub domain: BTreeMap<String, toml::Value>,
@@ -640,6 +651,26 @@ impl Bundle {
     pub fn dep_line_origin(&self, slot: &str) -> Option<&Sourced> {
         self.dep_line_source.get(slot)
     }
+
+    /// Bundle 为这个名字声明的固定补丁版本；只有当前选中的线等于声明的
+    /// `version` 约束时才生效。CLI / --lock 的显式补丁优先级更高，由调用方决定。
+    pub fn pinned_version(&self, name: &str, line: &str) -> Option<&str> {
+        if let Some(pin) = self.component_pins.get(name)
+            && self
+                .component_lines
+                .get(name)
+                .is_some_and(|declared| declared == line)
+        {
+            return Some(pin);
+        }
+        if let Some(pin) = self.dep_pins.get(name)
+            && let Some(declared) = self.dep_lines.get(name)
+            && crate::bind::parse_slot_value(declared).is_ok_and(|choice| choice.line == line)
+        {
+            return Some(pin);
+        }
+        None
+    }
 }
 
 /// 加载全局层；文件缺失按空配置处理。
@@ -854,8 +885,10 @@ fn read_optional(path: &Path) -> Result<Option<toml::Table>> {
 struct ParsedLayer {
     product: Option<String>,
     component_lines: BTreeMap<String, String>,
+    component_pins: BTreeMap<String, String>,
     features: Vec<String>,
     deps: BTreeMap<String, String>,
+    dep_pins: BTreeMap<String, String>,
     dep_sources: BTreeMap<String, String>,
     dep_variants: BTreeMap<String, String>,
     dep_features: BTreeMap<String, Vec<String>>,
@@ -872,6 +905,7 @@ impl ParsedLayer {
         GlobalBundle {
             source_file: path.to_path_buf(),
             deps: self.deps,
+            dep_pins: self.dep_pins,
             dep_sources: self.dep_sources,
             dep_features: self.dep_features,
             linker: self.linker,
@@ -885,8 +919,10 @@ impl ParsedLayer {
             source_file: path.to_path_buf(),
             product: self.product.unwrap_or_default(),
             component_lines: self.component_lines,
+            component_pins: self.component_pins,
             features: self.features,
             deps: self.deps,
+            dep_pins: self.dep_pins,
             dep_sources: self.dep_sources,
             dep_variants: self.dep_variants,
             dep_features: self.dep_features,
@@ -933,7 +969,9 @@ fn parse_layer(
     for (key, value) in raw {
         if layer == BundleLayer::Global {
             if key == "deps" {
-                out.deps = parse_dep_lines(value, path, "[deps]")?;
+                let parsed = parse_dep_lines(value, path, "[deps]")?;
+                out.deps = parsed.lines;
+                out.dep_pins = parsed.pins;
             } else if key == "dep_sources" {
                 out.dep_sources = parse_dep_sources(value, path)?;
             } else if key == "dep_features" {
@@ -966,7 +1004,9 @@ fn parse_layer(
         if key == "features" {
             out.features = parse_features(value, path)?;
         } else if key == "deps" {
-            out.deps = parse_dep_lines(value, path, "[deps]")?;
+            let parsed = parse_dep_lines(value, path, "[deps]")?;
+            out.deps = parsed.lines;
+            out.dep_pins = parsed.pins;
         } else if key == "dep_sources" {
             out.dep_sources = parse_dep_sources(value, path)?;
         } else if key == "dep_variants" {
@@ -990,9 +1030,20 @@ fn parse_layer(
             out.target = parse_target(value, path, ctx, layer, declared.as_deref())?;
         } else {
             // 未知表是产品 domain 段；`target` 的独立分支在它之前。
+            // `{ version = "...", pin = "..." }` 是组件版本线声明，和 domain 表区分开。
             match value {
                 toml::Value::String(text) => {
                     out.component_lines.insert(key, text);
+                }
+                toml::Value::Table(table)
+                    if table.contains_key("version") || table.contains_key("pin") =>
+                {
+                    let decl =
+                        parse_line_decl(toml::Value::Table(table), path, &format!("组件 {key}"))?;
+                    out.component_lines.insert(key.clone(), decl.line);
+                    if let Some(pin) = decl.pin {
+                        out.component_pins.insert(key, pin);
+                    }
                 }
                 toml::Value::Table(_) => {
                     out.domain.insert(key, value);
@@ -1031,17 +1082,89 @@ fn parse_features(value: toml::Value, path: &Path) -> Result<Vec<String>> {
     Ok(out)
 }
 
-fn parse_dep_lines(
-    value: toml::Value,
-    path: &Path,
-    label: &str,
-) -> Result<BTreeMap<String, String>> {
-    value.try_into().with_context(|| {
-        format!(
-            "{} 的 {label} 必须是「依赖库名 -> 版本线字符串」",
+/// 一层里所有版本线声明解析结果：原来的字符串形式保持原样，pin 单独存。
+#[derive(Debug, Default)]
+struct ParsedLines {
+    lines: BTreeMap<String, String>,
+    pins: BTreeMap<String, String>,
+}
+
+/// 一条版本线声明：`"2.1"` 或 `{ version = "2.1", pin = "2.1-20261107" }`。
+struct LineDecl {
+    line: String,
+    pin: Option<String>,
+}
+
+fn parse_line_decl(value: toml::Value, path: &Path, label: &str) -> Result<LineDecl> {
+    match value {
+        toml::Value::String(text) => Ok(LineDecl {
+            line: text,
+            pin: None,
+        }),
+        toml::Value::Table(table) => {
+            for key in table.keys() {
+                if key != "version" && key != "pin" {
+                    bail!(
+                        "{} 的 {label} 只支持 version、pin（未知字段 {key}）",
+                        path.display()
+                    );
+                }
+            }
+            let version = table.get("version").ok_or_else(|| {
+                anyhow!(
+                    "{} 的 {label} 缺少 version（pin 必须和 version 一起写）",
+                    path.display()
+                )
+            })?;
+            let version = version.as_str().ok_or_else(|| {
+                anyhow!("{} 的 {label}.version 必须是版本线字符串", path.display())
+            })?;
+            if version.is_empty() {
+                bail!("{} 的 {label}.version 不能为空", path.display());
+            }
+            let pin = match table.get("pin") {
+                None => None,
+                Some(value) => {
+                    let pin = value.as_str().ok_or_else(|| {
+                        anyhow!("{} 的 {label}.pin 必须是版本字符串", path.display())
+                    })?;
+                    if pin.is_empty() {
+                        bail!("{} 的 {label}.pin 不能为空", path.display());
+                    }
+                    Some(pin.to_owned())
+                }
+            };
+            Ok(LineDecl {
+                line: version.to_owned(),
+                pin,
+            })
+        }
+        _ => bail!(
+            "{} 的 {label} 必须是版本线字符串或 {{ version = \"...\", pin = \"...\" }} 表",
+            path.display()
+        ),
+    }
+}
+
+fn parse_dep_lines(value: toml::Value, path: &Path, label: &str) -> Result<ParsedLines> {
+    let table = value.as_table().ok_or_else(|| {
+        anyhow!(
+            "{} 的 {label} 必须是「依赖库名 -> 版本线字符串或 {{ version, pin }}」表",
             path.display()
         )
-    })
+    })?;
+    let mut out = ParsedLines::default();
+    for (slot, value) in table {
+        if slot.is_empty() {
+            bail!("{} 的 {label} 里有空名字", path.display());
+        }
+        let decl = parse_line_decl(value.clone(), path, &format!("{label}.{slot}"))?;
+        out.lines.insert(slot.clone(), decl.line);
+        if let Some(pin) = decl.pin {
+            out.pins.insert(slot.clone(), pin);
+        }
+    }
+    Ok(out)
 }
 
 /// `[dep_sources]`：依赖槽 -> managed / bundled / system。
@@ -1279,6 +1402,7 @@ fn parse_target(
             decl,
             platform,
             deps: BTreeMap::new(),
+            dep_pins: BTreeMap::new(),
             dep_features: BTreeMap::new(),
             default_components: BTreeMap::new(),
             domain: BTreeMap::new(),
@@ -1286,7 +1410,9 @@ fn parse_target(
         for (key, body) in body {
             if key == "deps" {
                 let label = format!("{name} 的 [deps]");
-                parsed.deps = parse_dep_lines(body.clone(), path, &label)?;
+                let parsed_deps = parse_dep_lines(body.clone(), path, &label)?;
+                parsed.deps = parsed_deps.lines;
+                parsed.dep_pins = parsed_deps.pins;
             } else if key == "dep_features" {
                 let label = format!("{name} 的 [dep_features]");
                 parsed.dep_features = parse_dep_features(body.clone(), path, &label)?;
@@ -1428,6 +1554,7 @@ fn preset_name(reference: &str) -> Result<&str> {
 #[derive(Debug, Default)]
 struct TargetValues {
     deps: BTreeMap<String, String>,
+    dep_pins: BTreeMap<String, String>,
     dep_features: BTreeMap<String, FeatureSet>,
     default_components: BTreeMap<String, ComponentDefault>,
     domain: BTreeMap<String, toml::Value>,
@@ -1444,7 +1571,7 @@ fn merge_targets(
     file: &Path,
 ) -> Result<TargetValues> {
     let mut out = TargetValues::default();
-    let mut seen_deps: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut seen_deps: BTreeMap<String, (String, Option<String>, String)> = BTreeMap::new();
     let mut seen_modes: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut seen_refs: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut seen_domain: BTreeMap<String, (toml::Value, String)> = BTreeMap::new();
@@ -1456,20 +1583,41 @@ fn merge_targets(
         let expr = table.expr.as_str();
 
         for (slot, line) in &table.deps {
-            if let Some((prev, prev_expr)) = seen_deps.get(slot)
-                && prev != line
+            let pin = table.dep_pins.get(slot).cloned();
+            if let Some((prev_line, prev_pin, prev_expr)) = seen_deps.get(slot)
+                && (prev_line != line || prev_pin != &pin)
             {
+                if prev_line != line {
+                    bail!(conflict(
+                        file,
+                        &format!("deps.{slot}"),
+                        prev_line,
+                        prev_expr,
+                        line,
+                        expr
+                    ));
+                }
+                let prev_pin = prev_pin.as_deref().unwrap_or("无 pin");
+                let pin_text = pin.as_deref().unwrap_or("无 pin");
                 bail!(conflict(
                     file,
-                    &format!("deps.{slot}"),
-                    prev,
+                    &format!("deps.{slot}.pin"),
+                    prev_pin,
                     prev_expr,
-                    line,
+                    pin_text,
                     expr
                 ));
             }
-            seen_deps.insert(slot.clone(), (line.clone(), expr.to_owned()));
+            seen_deps.insert(slot.clone(), (line.clone(), pin.clone(), expr.to_owned()));
             out.deps.insert(slot.clone(), line.clone());
+            match pin {
+                Some(pin) => {
+                    out.dep_pins.insert(slot.clone(), pin);
+                }
+                None => {
+                    out.dep_pins.remove(slot);
+                }
+            }
         }
 
         for (key, features) in &table.dep_features {
@@ -1583,9 +1731,11 @@ fn push_all(into: &mut Vec<String>, from: &[String]) {
 struct Merged {
     product: String,
     component_lines: BTreeMap<String, String>,
+    component_pins: BTreeMap<String, String>,
     features: Vec<String>,
     feature_source: BTreeMap<String, Sourced>,
     dep_lines: BTreeMap<String, String>,
+    dep_pins: BTreeMap<String, String>,
     dep_line_source: BTreeMap<String, Sourced>,
     dep_sources: BTreeMap<String, String>,
     dep_variants: BTreeMap<String, String>,
@@ -1609,8 +1759,23 @@ impl Merged {
         }
     }
 
-    fn set_dep(&mut self, slot: &str, line: &str, layer: BundleLayer, file: &Path) {
+    fn set_dep(
+        &mut self,
+        slot: &str,
+        line: &str,
+        pin: Option<&str>,
+        layer: BundleLayer,
+        file: &Path,
+    ) {
         self.dep_lines.insert(slot.to_owned(), line.to_owned());
+        match pin {
+            Some(pin) => {
+                self.dep_pins.insert(slot.to_owned(), pin.to_owned());
+            }
+            None => {
+                self.dep_pins.remove(slot);
+            }
+        }
         self.dep_line_source.insert(
             slot.to_owned(),
             Sourced {
@@ -1618,6 +1783,19 @@ impl Merged {
                 source_file: file.to_path_buf(),
             },
         );
+    }
+
+    fn set_component(&mut self, name: &str, line: &str, pin: Option<&str>) {
+        self.component_lines
+            .insert(name.to_owned(), line.to_owned());
+        match pin {
+            Some(pin) => {
+                self.component_pins.insert(name.to_owned(), pin.to_owned());
+            }
+            None => {
+                self.component_pins.remove(name);
+            }
+        }
     }
 
     fn mark(&mut self, key: &str, layer: BundleLayer, file: &Path) {
@@ -1642,7 +1820,13 @@ impl Merged {
             self.mark("toolchain.linker_fallback", BundleLayer::Global, file);
         }
         for (slot, line) in &layer.deps {
-            self.set_dep(slot, line, BundleLayer::Global, file);
+            self.set_dep(
+                slot,
+                line,
+                layer.dep_pins.get(slot).map(String::as_str),
+                BundleLayer::Global,
+                file,
+            );
         }
         for (slot, source) in &layer.dep_sources {
             self.dep_sources.insert(slot.clone(), source.clone());
@@ -1656,7 +1840,13 @@ impl Merged {
 
         let values = merge_targets(&layer.target, ctx, BundleLayer::Global, file)?;
         for (slot, line) in &values.deps {
-            self.set_dep(slot, line, BundleLayer::Global, file);
+            self.set_dep(
+                slot,
+                line,
+                values.dep_pins.get(slot).map(String::as_str),
+                BundleLayer::Global,
+                file,
+            );
         }
         let namespace = self.namespace_mut(BundleLayer::Global);
         for (key, set) in &values.dep_features {
@@ -1676,7 +1866,11 @@ impl Merged {
         self.product = layer.product.clone();
 
         for (name, line) in &layer.component_lines {
-            self.component_lines.insert(name.clone(), line.clone());
+            self.set_component(
+                name,
+                line,
+                layer.component_pins.get(name).map(String::as_str),
+            );
         }
         for feature in &layer.features {
             if !self.features.iter().any(|other| other == feature) {
@@ -1691,7 +1885,13 @@ impl Merged {
             );
         }
         for (slot, line) in &layer.deps {
-            self.set_dep(slot, line, which, file);
+            self.set_dep(
+                slot,
+                line,
+                layer.dep_pins.get(slot).map(String::as_str),
+                which,
+                file,
+            );
         }
         for (slot, source) in &layer.dep_sources {
             self.dep_sources.insert(slot.clone(), source.clone());
@@ -1717,7 +1917,13 @@ impl Merged {
 
         let values = merge_targets(&layer.target, ctx, which, file)?;
         for (slot, line) in &values.deps {
-            self.set_dep(slot, line, which, file);
+            self.set_dep(
+                slot,
+                line,
+                values.dep_pins.get(slot).map(String::as_str),
+                which,
+                file,
+            );
         }
         let namespace = self.namespace_mut(which);
         for (key, set) in &values.dep_features {
@@ -1802,9 +2008,11 @@ impl Merged {
         Ok(Bundle {
             product: self.product,
             component_lines: self.component_lines,
+            component_pins: self.component_pins,
             features: self.features,
             feature_source: self.feature_source,
             dep_lines: self.dep_lines,
+            dep_pins: self.dep_pins,
             dep_line_source: self.dep_line_source,
             dep_sources: self.dep_sources,
             dep_variants: self.dep_variants,
@@ -2925,6 +3133,97 @@ gd = { ref = "gd" }
             "product = \"php\"\n[deps]\nopenssl = { line = \"3.5\" }\n",
         );
         assert!(err.contains("[deps]"), "{err}");
+    }
+
+    #[test]
+    fn bundle_pin_is_parsed_for_deps_and_components() {
+        let bundle = load_text(
+            "pin-ok",
+            r#"
+product = "php"
+swoole = { version = "6.2", pin = "6.2.5" }
+
+[deps.luajit]
+version = "2.1"
+pin = "2.1-20261107"
+"#,
+        )
+        .unwrap();
+        assert_eq!(bundle.component_lines["swoole"], "6.2");
+        assert_eq!(bundle.component_pins["swoole"], "6.2.5");
+        assert_eq!(bundle.dep_lines["luajit"], "2.1");
+        assert_eq!(bundle.dep_pins["luajit"], "2.1-20261107");
+        // 没有 pin 的旧写法保持原样。
+        assert!(!bundle.component_pins.contains_key("openssl"));
+    }
+
+    #[test]
+    fn bundle_pin_rejects_bad_tables() {
+        for (name, body, expected) in [
+            (
+                "pin-type",
+                "product = \"php\"\n[deps]\nluajit = { version = \"2.1\", pin = 1 }\n",
+                "pin 必须是版本字符串",
+            ),
+            (
+                "pin-no-version",
+                "product = \"php\"\n[deps]\nluajit = { pin = \"2.1-20261107\" }\n",
+                "缺少 version",
+            ),
+            (
+                "pin-empty",
+                "product = \"php\"\n[deps]\nluajit = { version = \"2.1\", pin = \"\" }\n",
+                "pin 不能为空",
+            ),
+            (
+                "pin-unknown",
+                "product = \"php\"\n[deps]\nluajit = { version = \"2.1\", line = \"x\" }\n",
+                "只支持 version、pin",
+            ),
+            (
+                "component-pin-unknown",
+                "product = \"php\"\nswoole = { version = \"6.2\", pin = \"6.2.5\", extra = 1 }\n",
+                "只支持 version、pin",
+            ),
+        ] {
+            let err = load_err(name, body);
+            assert!(err.contains(expected), "{name}: {err}");
+        }
+    }
+
+    #[test]
+    fn bundle_pin_follows_layer_priority() {
+        let root =
+            std::env::temp_dir().join(format!("phprt-bundle-pin-layers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("bundles/php")).unwrap();
+        std::fs::write(
+            root.join("bundles/defaults.toml"),
+            "[deps.luajit]\nversion = \"2.1\"\npin = \"2.1-20261101\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("bundles/php/8.5.toml"),
+            "product = \"php\"\n[deps.luajit]\nversion = \"2.1\"\npin = \"2.1-20261107\"\n",
+        )
+        .unwrap();
+        let ctx = ctx();
+        let metas = metas();
+        let layers = BundleLayers::load(&root, "php", "8.5", &metas, &ctx).unwrap();
+        let bundle = layers.effective(&ctx).unwrap();
+        assert_eq!(bundle.dep_pins["luajit"], "2.1-20261107");
+
+        // 系列层重写同一依赖但没写 pin：旧层的 pin 必须被清掉，不能残留。
+        std::fs::write(
+            root.join("bundles/php/8.5.toml"),
+            "product = \"php\"\n[deps]\nluajit = \"2.1\"\n",
+        )
+        .unwrap();
+        let layers = BundleLayers::load(&root, "php", "8.5", &metas, &ctx).unwrap();
+        let bundle = layers.effective(&ctx).unwrap();
+        assert_eq!(bundle.dep_lines["luajit"], "2.1");
+        assert!(!bundle.dep_pins.contains_key("luajit"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

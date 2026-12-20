@@ -116,6 +116,33 @@ fn serve(
     }
 
     let path = target.split('?').next().unwrap_or(&target);
+    if path == "/listing/" {
+        let mut dirs = std::collections::BTreeSet::new();
+        for (name, _) in packages {
+            if let Some((dir, _)) = name.split_once('/') {
+                dirs.insert(dir.to_owned());
+            }
+        }
+        let mut body = String::from("<html><body>\n");
+        for dir in dirs {
+            body.push_str(&format!("<a href=\"{dir}/\">{dir}/</a>\n"));
+        }
+        body.push_str("</body></html>\n");
+        return respond(
+            &mut stream,
+            "200 OK",
+            &[
+                ("Content-Length", body.len().to_string()),
+                ("Content-Type", "text/html".to_owned()),
+            ],
+            body.as_bytes(),
+        );
+    }
+    if let Some(name) = path.strip_prefix("/files/")
+        && let Some((_, payload)) = packages.iter().find(|(pkg, _)| pkg == name)
+    {
+        return serve_file(&mut stream, payload, range.as_deref());
+    }
     if let Some((_, payload)) = packages
         .iter()
         .find(|(name, _)| path == format!("/dist/{name}"))
@@ -457,6 +484,356 @@ fn patch_check_refresh_updates_package_source_and_retries() {
     // 重算方案时默认补丁已经是 1.0.1。
     let plan = ok(&root, &["plan", "demo@1.0"]);
     assert!(plan.contains("product:demo@1.0.1"), "{plan}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn minimal_pinned_fixture(
+    root: &Path,
+    base: &str,
+    product_sha: &str,
+    dep_sha: &str,
+    dep_pin: Option<&str>,
+) {
+    for name in ["defs.star", "toolchain.toml", "images.toml"] {
+        let dir = root.join("packages");
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy(repo().join("packages").join(name), dir.join(name)).unwrap();
+    }
+    write(
+        root,
+        "bundles/platform/default.toml",
+        "name = \"default\"\ndefault = true\n\n[toolchain]\nlinker = \"system\"\n",
+    );
+    write(
+        root,
+        "packages/dep/libdemo/package.toml",
+        "schema = 1\nkind = \"dep\"\nname = \"libdemo\"\nid = \"libdemo\"\nrecipe = \"libdemo.star\"\n",
+    );
+    write(
+        root,
+        "packages/dep/libdemo/libdemo.star",
+        r#"TARGET = dep(
+    build = autoconf(
+        configure = ["--prefix={tree}"],
+        make = ["true", "true"],
+    ),
+    artifacts = ["lib/libdemo.a"],
+    desc = "libdemo",
+)
+"#,
+    );
+    write(
+        root,
+        "packages/dep/libdemo/source.toml",
+        &format!(
+            "[versions.\"1.0\"]\nartifacts = [\n  {{ version = \"1.0.0\", url = \"{base}/dist/libdemo-1.0.0.tar.gz\", sha256 = \"{dep_sha}\" }},\n]\n\n[upstream]\nurl = \"{base}/releases?version=dep-{{line}}\"\nlink = \"\\\"filename\\\":\\\"(?P<link>demo-[0-9.]+\\\\.tar\\\\.gz)\\\"\"\nversion = \"demo-(?P<version>[0-9]+(?:\\\\.[0-9]+)*)\\\\.tar\\\\.gz\"\njoin = \"{base}/dist/{{link}}\"\n",
+        ),
+    );
+    write(
+        root,
+        "packages/product/demo/package.toml",
+        "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = [\"1.0\"]\nrecipe = \"demo.star\"\n",
+    );
+    write(
+        root,
+        "packages/product/demo/demo.star",
+        r#"PROFILE = product_profile(tools = ["sh"], audit = "none")
+TARGET = product(
+    needs = ["libdemo"],
+    build = script(configure = ["true"], make = ["true"]),
+    artifacts = ["bin/demo"],
+    profile = PROFILE,
+    desc = "demo",
+)
+"#,
+    );
+    write(
+        root,
+        "packages/product/demo/source.toml",
+        &format!(
+            "[versions.\"1.0\"]\nartifacts = [\n  {{ version = \"1.0.0\", url = \"{base}/dist/demo-1.0.0.tar.gz\", sha256 = \"{product_sha}\" }},\n]\n{upstream}",
+            upstream = upstream_block(base),
+        ),
+    );
+    let dep_decl = match dep_pin {
+        Some(pin) => format!("libdemo = {{ version = \"1.0\", pin = \"{pin}\" }}"),
+        None => "libdemo = \"1.0\"".to_owned(),
+    };
+    write(
+        root,
+        "bundles/product/demo/demo@1.0.toml",
+        &format!(
+            "product = \"demo\"\nseries = \"1.0\"\npackage_name = \"demo\"\ntag = \"default\"\n\n[deps]\n{dep_decl}\n"
+        ),
+    );
+}
+
+#[test]
+fn patch_check_refresh_skips_bundle_pinned_dependency() {
+    let payload_product = b"demo 1.0.0 tarball payload\n".to_vec();
+    let payload_dep = b"libdemo 1.0.0 tarball payload\n".to_vec();
+    let payload_new = b"demo 1.0.1 tarball payload\n".to_vec();
+    let server = Server::start(
+        vec![
+            ("1.0".to_owned(), vec!["demo-1.0.0.tar.gz".to_owned()]),
+            (
+                "dep-1.0".to_owned(),
+                vec![
+                    "demo-1.0.0.tar.gz".to_owned(),
+                    "demo-1.0.1.tar.gz".to_owned(),
+                ],
+            ),
+        ],
+        vec![
+            ("demo-1.0.0.tar.gz".to_owned(), payload_product.clone()),
+            ("libdemo-1.0.0.tar.gz".to_owned(), payload_dep.clone()),
+            ("demo-1.0.1.tar.gz".to_owned(), payload_new.clone()),
+        ],
+    );
+    let root = temp_root("patch-check-pin");
+    minimal_pinned_fixture(
+        &root,
+        &server.base,
+        &sha_hex(&payload_product),
+        &sha_hex(&payload_dep),
+        Some("1.0.0"),
+    );
+    let dep_source = root.join("packages/dep/libdemo/source.toml");
+    let before = fs::read_to_string(&dep_source).unwrap();
+
+    let out = ok(
+        &root,
+        &[
+            "install",
+            "demo@1.0",
+            "--refresh",
+            "--downloads",
+            "--ui",
+            "plain",
+        ],
+    );
+    assert!(out.contains("[catalog] demo"), "{out}");
+    assert!(
+        !out.contains("[catalog] libdemo"),
+        "pin 应跳过自动更新：\n{out}"
+    );
+    assert_eq!(fs::read_to_string(&dep_source).unwrap(), before);
+    let plan = ok(&root, &["plan", "demo@1.0"]);
+    let line = plan
+        .lines()
+        .find(|line| line.contains("dep:libdemo"))
+        .unwrap_or_else(|| panic!("plan 缺少 dep:libdemo：\n{plan}"));
+    assert!(line.contains("1.0.0"), "{line}");
+    assert!(!line.contains("1.0.1"), "{line}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn patch_check_refresh_without_pin_still_updates_dependency() {
+    let payload_product = b"demo 1.0.0 tarball payload\n".to_vec();
+    let payload_dep = b"libdemo 1.0.0 tarball payload\n".to_vec();
+    let payload_new = b"demo 1.0.1 tarball payload\n".to_vec();
+    let server = Server::start(
+        vec![
+            ("1.0".to_owned(), vec!["demo-1.0.0.tar.gz".to_owned()]),
+            (
+                "dep-1.0".to_owned(),
+                vec![
+                    "demo-1.0.0.tar.gz".to_owned(),
+                    "demo-1.0.1.tar.gz".to_owned(),
+                ],
+            ),
+        ],
+        vec![
+            ("demo-1.0.0.tar.gz".to_owned(), payload_product.clone()),
+            ("libdemo-1.0.0.tar.gz".to_owned(), payload_dep.clone()),
+            ("demo-1.0.1.tar.gz".to_owned(), payload_new.clone()),
+        ],
+    );
+    let root = temp_root("patch-check-no-pin");
+    minimal_pinned_fixture(
+        &root,
+        &server.base,
+        &sha_hex(&payload_product),
+        &sha_hex(&payload_dep),
+        None,
+    );
+    let dep_source = root.join("packages/dep/libdemo/source.toml");
+
+    let out = ok(
+        &root,
+        &[
+            "install",
+            "demo@1.0",
+            "--refresh",
+            "--downloads",
+            "--ui",
+            "plain",
+        ],
+    );
+    assert!(out.contains("[catalog] libdemo"), "{out}");
+    assert!(out.contains("1.0  1.0.0 → 1.0.1"), "{out}");
+    let text = fs::read_to_string(&dep_source).unwrap();
+    assert!(text.contains("version = \"1.0.1\""), "{text}");
+    let plan = ok(&root, &["plan", "demo@1.0"]);
+    let line = plan
+        .lines()
+        .find(|line| line.contains("dep:libdemo"))
+        .unwrap_or_else(|| panic!("plan 缺少 dep:libdemo：\n{plan}"));
+    assert!(line.contains("1.0.1"), "{line}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn catalog_update_supports_multiple_named_upstreams_per_line() {
+    let payload_180 = b"demo 18.0 payload\n".to_vec();
+    let payload_181 = b"demo 18.1 payload\n".to_vec();
+    let payload_190 = b"demo 19.0 payload\n".to_vec();
+    let payload_191 = b"demo 19.1 payload\n".to_vec();
+    let server = Server::start(
+        Vec::new(),
+        vec![
+            ("v18.0/demo-18.0.tar.bz2".to_owned(), payload_180.clone()),
+            ("v18.1/demo-18.1.tar.bz2".to_owned(), payload_181.clone()),
+            ("v19.0/demo-19.0.tar.bz2".to_owned(), payload_190.clone()),
+            ("v19.1/demo-19.1.tar.bz2".to_owned(), payload_191.clone()),
+        ],
+    );
+    let root = temp_root("multi-upstreams");
+    write(
+        &root,
+        "packages/product/demo/package.toml",
+        "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = [\"18\", \"19\"]\nrecipe = \"demo.star\"\n",
+    );
+    write(&root, "packages/product/demo/demo.star", "TARGET = {}\n");
+    let source_path = root.join("packages/product/demo/source.toml");
+    let template = r#"# demo 多 upstream 示例。
+[versions."18"]
+upstream = "pg18"
+artifacts = [
+  { version = "18.0", url = "BASE/files/v18.0/demo-18.0.tar.bz2", sha256 = "old18" },
+]
+
+[versions."19"]
+upstream = "pg19"
+artifacts = [
+  { version = "19.0", url = "BASE/files/v19.0/demo-19.0.tar.bz2", sha256 = "old19" },
+]
+
+# 18 线只匹配 18.x，19 线只匹配 19.x。
+[upstreams.pg18]
+url = "BASE/listing/"
+link = 'href="v(?P<link>18\.[0-9]+)/"'
+version = '^(?P<version>18\.[0-9]+)$'
+join = "BASE/files/v{link}/demo-{link}.tar.bz2"
+
+[upstreams.pg19]
+url = "BASE/listing/"
+link = 'href="v(?P<link>19\.[0-9]+)/"'
+version = '^(?P<version>19\.[0-9]+)$'
+join = "BASE/files/v{link}/demo-{link}.tar.bz2"
+"#;
+    write(
+        &root,
+        "packages/product/demo/source.toml",
+        &template.replace("BASE", &server.base),
+    );
+
+    let out = ok(&root, &["catalog", "update", "--dry-run", "demo"]);
+    assert!(out.contains("18  18.0 → 18.1"), "{out}");
+    assert!(out.contains("19  19.0 → 19.1"), "{out}");
+    assert_eq!(
+        fs::read_to_string(&source_path).unwrap(),
+        template.replace("BASE", &server.base)
+    );
+
+    let out = ok(&root, &["catalog", "update", "demo"]);
+    assert!(out.contains("demo 18: 18.0 → 18.1"), "{out}");
+    assert!(out.contains("demo 19: 19.0 → 19.1"), "{out}");
+    let text = fs::read_to_string(&source_path).unwrap();
+    assert!(text.starts_with("# demo 多 upstream 示例。"), "{text}");
+    assert!(text.contains("upstream = \"pg18\""), "{text}");
+    assert!(text.contains("upstream = \"pg19\""), "{text}");
+    assert!(
+        text.contains("# 18 线只匹配 18.x，19 线只匹配 19.x。"),
+        "{text}"
+    );
+    assert!(text.contains("[upstreams.pg18]"), "{text}");
+    assert!(text.contains("[upstreams.pg19]"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "  {{ version = \"18.1\", url = \"{}/files/v18.1/demo-18.1.tar.bz2\", sha256 = \"{}\" }}",
+            server.base,
+            sha_hex(&payload_181)
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "  {{ version = \"19.1\", url = \"{}/files/v19.1/demo-19.1.tar.bz2\", sha256 = \"{}\" }}",
+            server.base,
+            sha_hex(&payload_191)
+        )),
+        "{text}"
+    );
+    assert!(text.contains("version = \"18.0\""), "{text}");
+    assert!(text.contains("version = \"19.0\""), "{text}");
+    assert_eq!(fs::read_dir(root.join(".phprt/backup")).unwrap().count(), 1);
+
+    let out = ok(&root, &["catalog", "update", "demo"]);
+    assert!(out.contains("无更新 18.1"), "{out}");
+    assert!(out.contains("无更新 19.1"), "{out}");
+    assert_eq!(fs::read_dir(root.join(".phprt/backup")).unwrap().count(), 1);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn catalog_update_still_updates_catalog_when_bundle_pins_dependency() {
+    let payload_product = b"demo 1.0.0 tarball payload\n".to_vec();
+    let payload_dep = b"libdemo 1.0.0 tarball payload\n".to_vec();
+    let payload_new = b"demo 1.0.1 tarball payload\n".to_vec();
+    let server = Server::start(
+        vec![
+            ("1.0".to_owned(), vec!["demo-1.0.0.tar.gz".to_owned()]),
+            (
+                "dep-1.0".to_owned(),
+                vec![
+                    "demo-1.0.0.tar.gz".to_owned(),
+                    "demo-1.0.1.tar.gz".to_owned(),
+                ],
+            ),
+        ],
+        vec![
+            ("demo-1.0.0.tar.gz".to_owned(), payload_product.clone()),
+            ("libdemo-1.0.0.tar.gz".to_owned(), payload_dep.clone()),
+            ("demo-1.0.1.tar.gz".to_owned(), payload_new.clone()),
+        ],
+    );
+    let root = temp_root("catalog-update-pinned");
+    minimal_pinned_fixture(
+        &root,
+        &server.base,
+        &sha_hex(&payload_product),
+        &sha_hex(&payload_dep),
+        Some("1.0.0"),
+    );
+    let dep_source = root.join("packages/dep/libdemo/source.toml");
+
+    // pin 只锁 Bundle 使用时的版本；catalog update 仍照常把上游新补丁写回 source.toml。
+    let out = ok(&root, &["catalog", "update", "libdemo"]);
+    assert!(out.contains("libdemo 1.0: 1.0.0 → 1.0.1"), "{out}");
+    let text = fs::read_to_string(&dep_source).unwrap();
+    assert!(text.contains("version = \"1.0.1\""), "{text}");
+    assert!(text.contains("version = \"1.0.0\""), "{text}");
+
+    // 使用时仍按 Bundle pin 选择 1.0.0，不会因为 catalog 已有 1.0.1 而升上去。
+    let plan = ok(&root, &["plan", "demo@1.0"]);
+    let line = plan
+        .lines()
+        .find(|line| line.contains("dep:libdemo"))
+        .unwrap_or_else(|| panic!("plan 缺少 dep:libdemo：\n{plan}"));
+    assert!(line.contains("1.0.0"), "{line}");
+    assert!(!line.contains("1.0.1"), "{line}");
     let _ = fs::remove_dir_all(&root);
 }
 

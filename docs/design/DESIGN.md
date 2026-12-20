@@ -41,7 +41,7 @@ v3 把它们拆开，同时把“只服务 PHP”推广成“产品 / 组件 / �
 | --- | --- |
 | 新增产品系列不复制依赖 recipe | 加一个系列只新增该系列自己的声明 |
 | 依赖线由约束求交决定 | 兼容关系写在 recipe，默认线写在 bundle，当前选择来自 state / CLI |
-| 补丁号只来自 catalog | recipe、bundle 不写补丁号；state 记录装过的版本，`--lock` 用它精确复用（源码仍取 catalog） |
+| 补丁号只来自 catalog | recipe 不写补丁号；bundle 只用声明性 `pin` 引用 catalog 已有补丁固定当前 Bundle；state 记录装过的版本，`--lock` 用它精确复用（源码仍取 catalog） |
 | 产品之间不互相绑定 | 一个可执行文件 `phprt`，一份下载缓存，安装树按产品隔离 |
 | 组件挂载方式由产品定义 | PHP 的 static/shared 和 nginx 的 static/dynamic 走同一套模型 |
 
@@ -60,7 +60,7 @@ v3 把它们拆开，同时把“只服务 PHP”推广成“产品 / 组件 / �
 | --- | --- | --- |
 | package + source | `packages/**/package.toml`、`packages/**/source.toml` | 包身份与约束；这条线有哪些补丁、从哪下载 |
 | recipe | `packages/product/**`、`components/**`、`dep/**`、`tools/**` 的 `*.star` | 怎么编译、允许哪些线、需要哪些依赖和构建期工具 |
-| bundle | `bundles/platform/*.toml`、`bundles/product/<产品>/<产品>@<系列>.toml`（或 `<产品>-<tag>@<系列>.toml`） | 默认用哪条线、默认装哪些组件、默认选哪些 target；按平台条件覆盖 |
+| bundle | `bundles/platform/*.toml`、`bundles/product/<产品>/<产品>@<系列>.toml`（或 `<产品>-<tag>@<系列>.toml`） | 默认用哪条线、当前 Bundle 可选固定哪个补丁（`pin`）、默认装哪些组件、默认选哪些 target；按平台条件覆盖 |
 | state | `.phprt/<安装目标>-<系列>/state.json`（工具目录在项目根下，默认 `.phprt`，可配置） | 本机这次实际选了什么、装到哪一步 |
 
 优先级从低到高：source/package < recipe < bundle < state < CLI。用户命令里的主线补丁检查
@@ -383,7 +383,7 @@ src/
 crates/
 ├── buildimages/  OCI 镜像拉取 / 解包、用户级缓存、libcontainer 实例与 exec（BUILD-IMAGES.md）
 ├── download/     下载、镜像、分片续传、进度
-├── upstream/     上游版本查询、source.toml [upstream] 解析与写回（CATALOG-UPDATE.md）
+├── upstream/     上游版本查询、source.toml [upstream] / [upstreams.<名字>] 解析与写回（CATALOG-UPDATE.md）
 ├── extract/      解压、原子目录、路径安全
 ├── build/        命令执行、签名、日志、产物检查
 ├── source/       下载清单类型
@@ -456,7 +456,7 @@ bundle、domain、solver、architecture 分节指向详细文档；全局文档�
 | [SOLVER.md](SOLVER.md) | 选线、依赖线交集、依赖边、feature 并集 |
 | [SOLVER-SCOPE.md](SOLVER-SCOPE.md) | 激活集合与四阶段职责：约束只来自已选组件、加载期校验范围、闭包缺绑定报错 |
 | [CATALOG-MODEL.md](CATALOG-MODEL.md) | catalog 文件、两类使用者、用户侧主线补丁检查、交互与写回 |
-| [CATALOG-UPDATE.md](CATALOG-UPDATE.md) | 上游版本查询、每组件 upstream star 脚本、catalog 写回与备份、sha256 获取 |
+| [CATALOG-UPDATE.md](CATALOG-UPDATE.md) | 上游版本查询、source.toml 查询规则（含多 upstream）、catalog 写回与备份、sha256 获取 |
 | [PROVIDER.md](PROVIDER.md) | 依赖提供者：源码段 / 具体包 / 依赖槽、`PROVIDES`、state v5、scheme / lock、补丁检查 |
 | [FEATURES.md](FEATURES.md) | 上游开关盘点、feature 取舍、默认值判据、`audit` |
 | [ADD-RECIPE.md](ADD-RECIPE.md) | 新增产品 / 组件 / 版本线、catalog 地址判定 |

@@ -64,8 +64,9 @@ bundles/
    Product Bundle Header 固定为 `product` / `series` / `package_name` / `tag`，不写旧的
    `package` / `name` / `default`。平台差异写 `[target...]`，不要用 Recipe 平台声明表达
    发行版默认。
-3. **不造未验证的线。** 每条线都要有 `source.toml` 地址和 `[upstream]`，并且通过
-   `audit`、`plan`、`install`。“能写进 source”不等于“已验证”。
+3. **不造未验证的线。** 每条线都要有 `source.toml` 地址和查询规则（`[upstream]`，
+   或按线引用的 `[upstreams.<名字>]`；多 upstream 示例见 `packages/dep/libpq/source.toml`），
+   并且通过 `audit`、`plan`、`install`。“能写进 source”不等于“已验证”。
 4. **不新增没要求的参数。** 用户没说的 CLI 参数、domain 段、配置项不要顺手加。
 5. **`audit` 必须清零。** 新增或修改 component / dep recipe 后，上游选项必须全部处置成
    `configure`、`features` 或带理由的 `ignored`；不许留未处理项。

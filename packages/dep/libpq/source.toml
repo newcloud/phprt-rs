@@ -1,18 +1,32 @@
 # PostgreSQL libpq 版本线；只构建客户端库和 pg_config，不构建服务端。
+#
+# 多 upstream 示例：每条版本线用 `upstream = "<名字>"` 引用本文件里的
+# `[upstreams.<名字>]`；命名规则的字段和旧的 `[upstream]` 相同。正则分别限定
+# 18.x / 19.x，多条线也可以共享同一个命名规则；其它组件照这个格式配置即可。
 
 [versions."18"]
+upstream = "pg18"
 artifacts = [
   { version = "18.7", url = "https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2", sha256 = "441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd" },
 ]
 
 [versions."19"]
+upstream = "pg19"
 artifacts = [
   { version = "19.0", url = "https://ftp.postgresql.org/pub/source/v19.0/postgresql-19.0.tar.bz2", sha256 = "a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d" },
 ]
 
 # 上游 /pub/source/ 只列 vX.Y/ 目录；从目录名取版本，再按 v{版本}/ 拼下载地址。
-[upstream]
+# 18 线只匹配 v18.x/ 目录。
+[upstreams.pg18]
 url = "https://ftp.postgresql.org/pub/source/"
-link = 'href="v(?P<link>[0-9]+\.[0-9]+)/"'
-version = '^(?P<version>[0-9]+\.[0-9]+)$'
+link = 'href="v(?P<link>18\.[0-9]+)/"'
+version = '^(?P<version>18\.[0-9]+)$'
+join = "https://ftp.postgresql.org/pub/source/v{link}/postgresql-{link}.tar.bz2"
+
+# 19 线只匹配 v19.x/ 目录。
+[upstreams.pg19]
+url = "https://ftp.postgresql.org/pub/source/"
+link = 'href="v(?P<link>19\.[0-9]+)/"'
+version = '^(?P<version>19\.[0-9]+)$'
 join = "https://ftp.postgresql.org/pub/source/v{link}/postgresql-{link}.tar.bz2"

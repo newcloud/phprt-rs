@@ -12,16 +12,17 @@
 | 新增版本线 | 对应包的 `packages/**/source.toml` + 消费方 `package.toml` 的 `[compat]` / `[components.<名>.deps]` / `[deps]`，必要时 `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`） |
 | 换默认线 | `bundles/product/<产品>/<产品>@<系列>.toml` |
 | 新增组件 / 改构建参数 | `packages/components/<产品>/<名字>/`（`package.toml` + Recipe） |
-| 新增可下载组件（dep / 组件 / 工具） | 对应 package 目录的 `package.toml` + `source.toml`（含 `[upstream]`）+ Recipe（漏了 `[upstream]` 时 `cargo test -p phprt-upstream` 会失败） |
+| 新增可下载组件（dep / 组件 / 工具） | 对应 package 目录的 `package.toml` + `source.toml`（含 `[upstream]` 或 `[upstreams.<名字>]`）+ Recipe（漏了查询规则时 `cargo test -p phprt-upstream` 会失败） |
 | 新增内置组件（bundled）事实 | 产品包 `package.toml` 的 `[components.<名>]` 与 Recipe 的 `bundled_disable` |
 | 默认启用的组件集合 | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]` |
 | 新产品 | `packages/product/<产品>/`（`package.toml` + Recipe + `_profile.star` + `source.toml`）+ `bundles/product/<产品>/<产品>@<系列>.toml` |
 | 新增 / 升级构建期工具 | `packages/tools/<名字>/` + `source.toml`；无源码工具只在 `package.toml` 写 `version` 与 Recipe |
 | 编译器版本档位 | 产品系列 Recipe 的 `TOOLCHAIN` |
 
-补丁号只写在 `source.toml`。Recipe、Bundle 不写补丁号；state 只记录实际装过的
-`line` / `version`，作为 `--lock` 的版本来源，源码仍从 `source.toml` 取（见
-[LOCK.md](../manual/USER.md)）。例外：没有源码包的工具（如 xcaddy 的 `go install`）
+补丁号默认只写在 `source.toml`。Recipe 不写补丁号；Bundle 只写版本线，除非用声明性
+`pin` 固定当前 Bundle 的补丁（`pin` 引用的版本也必须在 `source.toml` 里存在）。state
+只记录实际装过的 `line` / `version`，作为 `--lock` 的版本来源，源码仍从 `source.toml`
+取（见 [LOCK.md](../manual/USER.md)）。例外：没有源码包的工具（如 xcaddy 的 `go install`）
 版本写在 `packages/tools/<名字>/package.toml` 的 `version`，不建 `source.toml`；一旦有
 `source.toml`，`package.toml` 不能再写 `version`，加载时报错。
 
@@ -211,8 +212,10 @@ def target(ctx):
 TARGET = target
 ```
 
-- `source.toml` 的源码段和 `[upstream]` 按上游项目命名；同一个段可以被多个包共用
-  （native 包和 compat 包），补丁只写一处。
+- `source.toml` 的源码段和查询规则（`[upstream]` 或 `[upstreams.<名字>]`）按上游项目
+  命名；同一个段可以被多个包共用（native 包和 compat 包），补丁只写一处。需要按版本线
+  使用不同查询规则时参考 `packages/dep/libpq/source.toml`（18 / 19 线分别引用
+  `pg18` / `pg19`）。
 - `catalog` 默认等于包名；只有共用源码段时才写。包名和源码段相同、只填别的槽时
   只写 `[provides]`，例如 `libjpeg-turbo` 填 `jpeg`。
 - `[provides]` 的校验见 [CONTRACT.md](CONTRACT.md) §4.1。

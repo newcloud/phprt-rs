@@ -20,7 +20,7 @@ bundles/
 ```
 
 - 每个包目录用 `package.toml` 声明身份、入口和角色；`source.toml` 声明版本线、下载
-  地址、sha256 和 `[upstream]`。
+  地址、sha256 和查询规则（`[upstream]`，或版本线引用的 `[upstreams.<名字>]`）。
 - 产品 Recipe 的 `TARGET` 必须是 `product(...)` dict，不能是函数；补丁、下载地址由
   `source.toml` 注入。
 - 组件 Recipe 的 `TARGET` 可以是 dict 或 `target(ctx)` 函数。
@@ -194,7 +194,8 @@ feature(
 ## 2. source（版本数据）
 
 `packages/**/source.toml` 存“源码段 + 线 → 这条线的全部补丁（version / url / sha256）”
-和 `[upstream]` 查询规则：
+和查询规则（单个 `[upstream]` 默认规则，或 `[upstreams.<名字>]` + 线内
+`upstream = "<名字>"`）：
 
 ```toml
 [versions."8.4"]
@@ -217,6 +218,14 @@ join = "https://www.php.net/distributions/{link}"
 - 默认选择取数组中**最大版本**（数字段逐段比较），和数组顺序无关。
 - `--lock`、显式补丁（`install php@8.4.13`、`--dep openssl=3.5.8`）按版本精确查找。
 - 新的补丁直接加进数组，旧补丁保留不删。
+- 查询规则默认写在顶层 `[upstream]`。需要按版本线使用不同规则时，在
+  `[upstreams.<名字>]` 定义具名规则（字段仍是 `url` / `link` / `version` / `join`），
+  版本线写 `upstream = "<名字>"` 引用；找不到名字直接报错，不静默回退。线内没写时
+  继承同文件顶层 `[upstream]`；两者都没有时该线没有更新规则。多条线可共享同一个
+  具名规则。完整示例见 `packages/dep/libpq/source.toml`（18 / 19 线分别用 `pg18` /
+  `pg19`，正则限定 18.x / 19.x）。
+- 同逻辑名多个 `source.toml` 按版本线合并，每条线使用自己所在文件的规则，不再要求
+  各文件的 `[upstream]` 一致。
 - `url` 写上游最终地址；跳转链路用注释记录，判定规则见 [ADD-RECIPE.md](ADD-RECIPE.md)。
 - 不写产品兼容性、不写构建参数。
 - 补丁更新只改 `source.toml`。
@@ -458,6 +467,20 @@ libxml = {}
   `zlib = "zlib-ng-compat@2.3"`、`jpeg = "libjpeg-turbo@3.1"`。等号左边是依赖槽；
   省略包名时用同名包/唯一候选。provider 包本身不能写在 `[deps]` 的 key 上，也不能
   写在顶层组件表里。
+- 顶层组件默认线和 `[deps]` 的值都可以写成表
+  `{ version = "...", pin = "..." }`（`[deps.<槽>]` 子表或 inline table）：`version` 仍是原来的
+  版本线和版本约束，`pin` 是当前 Bundle 固定使用的精确补丁版本。`pin` 必须属于
+  `version` 声明的线，并且能在 catalog 该线里查到；版本不存在或不满足约束时直接报错，
+  不静默回落到线内最大补丁。没有 `pin` 时完全沿用字符串写法和现有默认行为。
+- `pin` 只影响当前（三层合并后的）Bundle 中声明的依赖 / 外部组件，不影响其他 Bundle；
+  它是 Bundle 内对选用补丁的锁定，不是禁用 catalog 更新：`pin` 本身不写入、不修改
+  `source.toml`，`catalog update` 仍照常更新该线的上游补丁；install / update / add /
+  remove 使用 pin 的补丁，且该依赖不进入本次自动补丁检查，不会在使用时被自动升到线内
+  新补丁。它不修改 catalog artifact 定义、不引入全局 pin 配置。跨层按
+  Series > Product > Platform 覆盖：后层重写同名的版本线声明但没写 `pin` 时清除前层
+  `pin`。解析具体补丁时优先级为 CLI 显式补丁 / `--lock` > Bundle `pin` > 线内最大补丁，
+  Bundle `pin` 只在其声明的线与当前绑定线一致时生效。仓库中
+  `bundles/product/nginx/nginx@1.30.toml` 留有注释掉的 luajit pin 示例，可供参考。
 - 同一个名字不能同时出现在顶层和 `[deps]`。
 - `[component_presets]` 和 `[default_components]` 都是表，key 是组件名；
   `[default_components]` 必须放在文件最后。

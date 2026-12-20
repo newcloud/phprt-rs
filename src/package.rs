@@ -231,9 +231,13 @@ pub struct SourceIndex {
 #[derive(Debug, Clone)]
 pub struct Source {
     pub versions: BTreeMap<String, Vec<Artifact>>,
-    /// 已解析校验；在线更新写入 source.toml 时使用。
+    /// 顶层 `[upstream]` 单规则；旧写法和合并兼容用。
     #[allow(dead_code)]
     pub upstream: Option<Upstream>,
+    /// 每条版本线解析后的查询规则：线内 `upstream = "..."` 引用
+    /// `[upstreams.<名字>]`，没写时继承顶层 `[upstream]`。
+    #[allow(dead_code)]
+    pub line_upstreams: BTreeMap<String, Upstream>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,14 +287,11 @@ impl SourceIndex {
                 std::collections::btree_map::Entry::Occupied(mut entry) => {
                     let existing = entry.get_mut();
                     existing.versions.extend(source.versions);
-                    match (&existing.upstream, source.upstream) {
-                        (Some(previous), Some(next)) if previous != &next => bail!(
-                            "{}: Package {:?} 的 upstream 与其它同逻辑名 Package 不一致；当前无法合并",
-                            path.display(),
-                            package.catalog
-                        ),
-                        (None, Some(next)) => existing.upstream = Some(next),
-                        _ => {}
+                    existing.line_upstreams.extend(source.line_upstreams);
+                    // 多个 source.toml 的规则按各自拥有的版本线解析；顶层
+                    // `[upstream]` 只保留一份给旧消费者看，不再要求跨文件一致。
+                    if existing.upstream.is_none() {
+                        existing.upstream = source.upstream;
                     }
                 }
             }
@@ -884,12 +885,16 @@ struct SourceFile {
     versions: BTreeMap<String, SourceVersion>,
     #[serde(default)]
     upstream: Option<UpstreamFile>,
+    #[serde(default)]
+    upstreams: BTreeMap<String, UpstreamFile>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceVersion {
     artifacts: Vec<SourceArtifact>,
+    #[serde(default)]
+    upstream: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -915,16 +920,51 @@ fn parse_source(path: &Path) -> Result<Source> {
     let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
     let raw: SourceFile = toml::from_str(&text)
         .with_context(|| format!("{} 不是合法的 source.toml", path.display()))?;
-    if raw.versions.is_empty() {
+    let SourceFile {
+        versions: raw_versions,
+        upstream: raw_upstream,
+        upstreams: raw_upstreams,
+    } = raw;
+    if raw_versions.is_empty() {
         bail!("{}: source.toml 的 [versions] 不能为空", path.display());
     }
+    let default_upstream = raw_upstream
+        .map(|upstream| parse_upstream_rule(upstream, "[upstream]", path))
+        .transpose()?;
+    let mut named_upstreams = BTreeMap::new();
+    for (name, upstream) in raw_upstreams {
+        if name.trim().is_empty() {
+            bail!("{}: [upstreams] 里有空规则名", path.display());
+        }
+        let rule = parse_upstream_rule(upstream, &format!("[upstreams.{name}]"), path)?;
+        named_upstreams.insert(name, rule);
+    }
     let mut versions = BTreeMap::new();
-    for (line, value) in raw.versions {
+    let mut line_upstreams = BTreeMap::new();
+    for (line, value) in raw_versions {
         if line.trim().is_empty() {
             bail!("{}: [versions] 里有空版本线", path.display());
         }
         if value.artifacts.is_empty() {
             bail!("{}: versions.{line}.artifacts 不能为空", path.display());
+        }
+        let rule = match value.upstream {
+            Some(name) => {
+                if name.trim().is_empty() {
+                    bail!("{}: versions.{line}.upstream 不能为空", path.display());
+                }
+                let Some(rule) = named_upstreams.get(&name) else {
+                    bail!(
+                        "{}: versions.{line}.upstream 引用了不存在的 [upstreams.{name}]",
+                        path.display()
+                    );
+                };
+                Some(rule.clone())
+            }
+            None => default_upstream.clone(),
+        };
+        if let Some(rule) = rule {
+            line_upstreams.insert(line.clone(), rule);
         }
         let mut seen = BTreeSet::new();
         let mut artifacts = Vec::new();
@@ -964,31 +1004,33 @@ fn parse_source(path: &Path) -> Result<Source> {
         }
         versions.insert(line, artifacts);
     }
-    let upstream = match raw.upstream {
-        Some(upstream) => {
-            if upstream.url.trim().is_empty() || upstream.link.trim().is_empty() {
-                bail!("{}: [upstream] 的 url / link 不能为空", path.display());
-            }
-            if let Some(version) = &upstream.version
-                && version.trim().is_empty()
-            {
-                bail!("{}: [upstream].version 不能为空", path.display());
-            }
-            if let Some(join) = &upstream.join
-                && join.trim().is_empty()
-            {
-                bail!("{}: [upstream].join 不能为空", path.display());
-            }
-            Some(Upstream {
-                url: upstream.url,
-                link: upstream.link,
-                version: upstream.version,
-                join: upstream.join,
-            })
-        }
-        None => None,
-    };
-    Ok(Source { versions, upstream })
+    Ok(Source {
+        versions,
+        upstream: default_upstream,
+        line_upstreams,
+    })
+}
+
+fn parse_upstream_rule(upstream: UpstreamFile, label: &str, path: &Path) -> Result<Upstream> {
+    if upstream.url.trim().is_empty() || upstream.link.trim().is_empty() {
+        bail!("{}: {label} 的 url / link 不能为空", path.display());
+    }
+    if let Some(version) = &upstream.version
+        && version.trim().is_empty()
+    {
+        bail!("{}: {label}.version 不能为空", path.display());
+    }
+    if let Some(join) = &upstream.join
+        && join.trim().is_empty()
+    {
+        bail!("{}: {label}.join 不能为空", path.display());
+    }
+    Ok(Upstream {
+        url: upstream.url,
+        link: upstream.link,
+        version: upstream.version,
+        join: upstream.join,
+    })
 }
 
 #[cfg(test)]
@@ -1059,6 +1101,75 @@ mod tests {
         assert_eq!(catalog.get("zlib-ng", "2.3").unwrap().version, "2.3.3");
         assert!(sources.sources["nginx"].upstream.is_some());
         assert!(!sources.sources.contains_key("perl"));
+    }
+
+    #[test]
+    fn libpq_uses_named_upstreams_per_line_as_demo() {
+        let resources = Resources::discover(&repo_root()).unwrap();
+        let (_index, sources) = resources.load().unwrap();
+        let source = &sources.sources["libpq"];
+        assert!(source.upstream.is_none());
+        assert_eq!(source.line_upstreams.len(), 2);
+        assert_eq!(
+            source.line_upstreams["18"].link,
+            r#"href="v(?P<link>18\.[0-9]+)/""#
+        );
+        assert_eq!(
+            source.line_upstreams["19"].link,
+            r#"href="v(?P<link>19\.[0-9]+)/""#
+        );
+        let catalog = sources.to_catalog();
+        assert_eq!(catalog.get("libpq", "18").unwrap().version, "18.7");
+        assert_eq!(catalog.get("libpq", "19").unwrap().version, "19.0");
+    }
+
+    #[test]
+    fn named_upstream_reference_must_exist_and_line_can_inherit_default() {
+        let dir = temp_package(
+            "upstream-named",
+            "schema = 1\nkind = \"dep\"\nname = \"demo\"\nid = \"demo\"\nrecipe = \"recipe.star\"\n",
+        );
+        let path = dir.join("source.toml");
+        fs::write(
+            &path,
+            r#"[versions."1.0"]
+artifacts = [{ version = "1.0.0", url = "https://x/demo-1.0.0.tar.gz", sha256 = "a" }]
+
+[upstream]
+url = "https://x/"
+link = '(?P<link>demo-[0-9.]+\\.tar\\.gz)'
+version = 'demo-(?P<version>[0-9.]+)\\.tar\\.gz'
+
+[upstreams.one]
+url = "https://y/"
+link = '(?P<link>demo-[0-9.]+\\.tar\\.gz)'
+version = 'demo-(?P<version>[0-9.]+)\\.tar\\.gz'
+"#,
+        )
+        .unwrap();
+        let source = parse_source(&path).unwrap();
+        assert_eq!(source.line_upstreams["1.0"].url, "https://x/");
+        assert!(source.upstream.is_some());
+
+        fs::write(
+            &path,
+            r#"[versions."1.0"]
+upstream = "missing"
+artifacts = [{ version = "1.0.0", url = "https://x/demo-1.0.0.tar.gz", sha256 = "a" }]
+
+[upstreams.one]
+url = "https://y/"
+link = '(?P<link>demo-[0-9.]+\\.tar\\.gz)'
+version = 'demo-(?P<version>[0-9.]+)\\.tar\\.gz'
+"#,
+        )
+        .unwrap();
+        let err = parse_source(&path).unwrap_err().to_string();
+        assert!(
+            err.contains("versions.1.0.upstream") && err.contains("[upstreams.missing]"),
+            "{err}"
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

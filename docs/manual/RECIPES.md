@@ -42,12 +42,12 @@ old_recipes/                     # 旧布局本机归档，Git 忽略，不参�
 | 文件 | 格式 | 放什么 | 谁用它 |
 | --- | --- | --- | --- |
 | `packages/**/package.toml` | TOML | 包身份、入口、角色、组件清单、依赖约束、`[provides]`、`[compat]` | Package 索引与声明加载 |
-| `packages/**/source.toml` | TOML | 源码段版本线 → 补丁数组；每个补丁写 `version`、`url`、`sha256`；`[upstream]` 写查询规则 | 版本号、下载地址、`catalog update` |
+| `packages/**/source.toml` | TOML | 源码段版本线 → 补丁数组；每个补丁写 `version`、`url`、`sha256`；`[upstream]` 写默认查询规则，`[upstreams.<名字>]` + 线内 `upstream` 写按线规则 | 版本号、下载地址、`catalog update` |
 | `packages/toolchain.toml` | TOML | `[linkers.*]` 声明具名 Linker、探测命令和平台；`[flow.*.linker]` 声明注入方式 | Bundle `[toolchain]` / `--linker` |
 | `packages/images.toml` | TOML | 构建镜像家族和 `[package_maps.*]` 命令 → 包名 | 宿主缺命令提示、容器自动装包 |
 | `bundles/platform/fedora43.toml` | TOML | 默认 Platform Bundle（`default = true`）：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_features]` / `[target...]` / `[toolchain]` | 所有产品可继承的默认 |
 | `bundles/platform/debian13.toml` | TOML | 非默认 Platform Bundle，当前独立可解析配置 | `--platform-bundle` 未实现，不参与自动选择 |
-| `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag） | TOML | 固定 Header `product` / `series` / `package_name` / `tag`；组件线、`[deps]`、`[dep_sources]`、`[dep_variants]`、domain 默认值、`[component_presets]`、`[default_components]` | 对应安装目标的默认值；没有 default Tag 时不会自动选其他 Tag |
+| `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag） | TOML | 固定 Header `product` / `series` / `package_name` / `tag`；组件线、`[deps]`（可带 `pin`）、`[dep_sources]`、`[dep_variants]`、domain 默认值、`[component_presets]`、`[default_components]` | 对应安装目标的默认值；没有 default Tag 时不会自动选其他 Tag |
 | `packages/product/<产品>/<产品>.star` | Starlark | 产品怎么构建：`TARGET`、`bundled_disable`、`domain`、`toolchain` | 构建产品本体 |
 | `packages/components/<产品>/<名字>/<名字>.star` | Starlark | 组件怎么构建：`modes`、`needs`、`features`、`prepare` | 选中该组件时参与方案和构建 |
 | `packages/dep/<名字>/<名字>.star` | Starlark | 依赖库怎么构建：`build`（autoconf / cmake / script）、依赖、产物 | 被产品 / 组件通过 `needs` 或 feature 引入 |
@@ -58,7 +58,9 @@ old_recipes/                     # 旧布局本机归档，Git 忽略，不参�
   Bundle 只写默认值。
 - 默认版本线只写在 Bundle：有独立版本线的组件写顶层，依赖线写 `[deps]`。bundled
   组件没有自己的版本线，不能写顶层；它的默认启用看 `[default_components]`。
-- 补丁号只写在 `source.toml`。Recipe 和 Bundle 都不写 `x.y.z` 这样的补丁号。
+- 补丁号默认只写在 `source.toml`。Recipe 不写 `x.y.z` 这样的补丁号；Bundle 可以给
+  当前 Bundle 的依赖 / 外部组件声明 `pin` 固定补丁版本，但引用的版本必须已经在
+  `source.toml` 里。
 - 依赖来源能力写在消费边的 `need("槽", sources = [...], configure = {来源: [...]})`；
   dep recipe 不声明来源。默认来源只写在 Bundle `[dep_sources]`，非 managed 的槽
   不选线、不下载、不构建。
@@ -104,6 +106,60 @@ libcurl = "8.23"
 - **改组件的默认线**：改同文件顶层的组件键。例如 `swoole = "6.2"` 里的值就是
   PHP 8.5 选 swoole 时默认用的线。
 - **改默认组件集合**：改 `[default_components]`。
+- **固定某个补丁版本**：把对应依赖改成表，`version` 仍是版本线，`pin` 是固定补丁：
+  ```toml
+  [deps]
+  luajit = { version = "2.1", pin = "2.1-20261107" }
+  ```
+  也可以写成 `[deps.luajit] version = "2.1"; pin = "2.1-20261107"`；顶层有独立版本线的
+  组件同样写 `swoole = { version = "6.2", pin = "6.2.5" }`。`pin` 必须属于 `version`
+  这条线且在 catalog 里存在，否则报错。**`pin` 只是当前 Bundle 对选用补丁的锁定，
+  不代表 catalog 不再更新**：`catalog update` 仍照常更新 `source.toml`，只是
+  `install` / `update` / `add` / `remove` 使用 pin 的补丁，不会在使用时把它自动升到
+  线内新补丁（自动补丁检查也跳过被 pin 的依赖）。它不影响其他 Bundle；显式 `--dep`
+  补丁或 `--lock` 仍可覆盖为其他版本。
+
+  demo 示例见 `bundles/product/nginx/nginx@1.30.toml`（默认不启用，保留为注释）：
+  ```toml
+  # luajit = { version = "2.1", pin = "2.1" }
+  luajit = "2.1"
+  ```
+  取消注释后，该 Bundle 的 luajit 固定使用 `2.1` 补丁；其他 Bundle 不受影响。
+
+### source.toml 多 upstream 示例
+
+**旧写法**用顶层单个 `[upstream]`，适用于所有版本线共用同一条查询规则，也是现有
+`source.toml` 的默认方式。**多 upstream** 用于同一组件的不同版本线需要不同规则，例如
+18 线和 19 线分别只匹配自己的目录：
+
+```toml
+[versions."18"]
+upstream = "pg18"
+artifacts = [...]
+[versions."19"]
+upstream = "pg19"
+artifacts = [...]
+
+[upstreams.pg18]
+url = "https://ftp.postgresql.org/pub/source/"
+link = 'href="v(?P<link>18\.[0-9]+)/"'
+version = '^(?P<version>18\.[0-9]+)$'
+join = "https://ftp.postgresql.org/pub/source/v{link}/postgresql-{link}.tar.bz2"
+
+[upstreams.pg19]
+url = "https://ftp.postgresql.org/pub/source/"
+link = 'href="v(?P<link>19\.[0-9]+)/"'
+version = '^(?P<version>19\.[0-9]+)$'
+join = "https://ftp.postgresql.org/pub/source/v{link}/postgresql-{link}.tar.bz2"
+```
+
+- 具名规则写在同文件的 `[upstreams.<名字>]`，字段和 `[upstream]` 相同；
+- 版本线写 `upstream = "<名字>"` 引用；找不到名字直接报错；
+- 线内没写 `upstream` 时继承同文件顶层 `[upstream]`，两者都没有时没有更新规则；
+- 多条线可以共享同一个具名规则；写回 `catalog update` 时保留注释和 `[upstreams]`。
+
+完整可复制示例在 `packages/dep/libpq/source.toml`（18 / 19 两条线分别使用 `pg18` /
+`pg19`，文件里有注释）。
 
 改线之前先确认这条线真的可用：
 
@@ -169,7 +225,8 @@ phprt install php@8.2 --component swoole=version:6.0
 1. 组件包放在 `packages/components/<产品>/<名字>/`，包含 `package.toml`、Recipe，
    有独立源码时还有 `source.toml`。
 2. 在 `package.toml` 的 `[compat.<线>]` 声明支持的 `series` 和依赖线；在
-   `source.toml` 加版本线、地址、sha256 和 `[upstream]`。
+   `source.toml` 加版本线、地址、sha256 和查询规则（`[upstream]`，或按线引用
+   `[upstreams.<名字>]`；多 upstream 写法见 `packages/dep/libpq/source.toml`）。
 3. 加进当前项目：
 
 ```bash

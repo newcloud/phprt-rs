@@ -18,6 +18,12 @@ default = ["http_ssl", "http_v2", "http_stub_status"]
 openssl = "3.5"
 pcre2 = "10.49"
 libxcrypt = "4.5"
+# pin 示例（注释掉，默认不启用）：把 luajit 固定到 2.1 线的 2.1 补丁。
+# pin 只锁当前 Bundle 选用的补丁，不修改 source.toml，也不阻止 catalog update
+# 继续更新 catalog；install 等用户命令不会把被 pin 的依赖自动升到线内新补丁。
+# pin 必须属于 version 声明的线且在 catalog 中存在；CLI 显式补丁 / --lock 优先。
+# 顶层外部组件和依赖库都可以写成 { version = "...", pin = "..." }。
+# luajit = { version = "2.1", pin = "2.1" }
 luajit = "2.1"
 libbrotli = "1.2"
 

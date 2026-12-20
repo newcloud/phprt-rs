@@ -2059,7 +2059,7 @@ fn run_body(
                 Cmd::Add { component, .. } => component.split(['=', ',']).next(),
                 _ => None,
             },
-            items: patch_items(&order, &catalog, &project, &product_name, &series),
+            items: patch_items(&order, &catalog, &project, &product_name, &series, &bundle),
             will_build,
             enabled: config.catalog.ask_before_online_update
                 && !download.no_refresh
@@ -3958,6 +3958,7 @@ fn patch_items(
     project: &ProjectState,
     product: &str,
     series: &str,
+    bundle: &Bundle,
 ) -> Vec<patch_check::Item> {
     let mut items = Vec::new();
     let mut seen = BTreeSet::new();
@@ -3992,6 +3993,11 @@ fn patch_items(
         let Some(artifact) = catalog.get(section, &line) else {
             continue;
         };
+        // Bundle pin 固定的依赖在用户命令里跳过主线补丁检查：不查询、不写 source.toml，
+        // 直接使用 pin 的补丁版本。
+        if bundle.pinned_version(&target.name, &line).is_some() {
+            continue;
+        }
         let installed = match target.kind {
             Kind::Product => project.installed_version.clone(),
             Kind::Dep => project
@@ -4651,11 +4657,104 @@ mod tests {
             ..Target::default()
         };
         let order = vec![&dep, &bundled, &product];
-        let items = patch_items(&order, &catalog, &ProjectState::default(), "php", "8.5");
+        let items = patch_items(
+            &order,
+            &catalog,
+            &ProjectState::default(),
+            "php",
+            "8.5",
+            &Bundle::default(),
+        );
         let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
         assert_eq!(names, ["php", "openssl"]);
         assert_eq!(items[0].line, "8.5");
         assert_eq!(items[1].line, "3.5");
+    }
+
+    #[test]
+    fn patch_items_skip_bundle_pinned_dependencies() {
+        let catalog = Catalog {
+            components: BTreeMap::from([
+                (
+                    "php".to_owned(),
+                    BTreeMap::from([(
+                        "8.5".to_owned(),
+                        vec![crate::catalog::Artifact {
+                            version: "8.5.12".into(),
+                            url: "https://example.com/php-8.5.12.tar.xz".into(),
+                            sha256: "aa".into(),
+                        }],
+                    )]),
+                ),
+                (
+                    "openssl".to_owned(),
+                    BTreeMap::from([
+                        (
+                            "3.5".to_owned(),
+                            vec![crate::catalog::Artifact {
+                                version: "3.5.9".into(),
+                                url: "https://example.com/openssl-3.5.9.tar.gz".into(),
+                                sha256: "bb".into(),
+                            }],
+                        ),
+                        (
+                            "4.0".to_owned(),
+                            vec![crate::catalog::Artifact {
+                                version: "4.0.0".into(),
+                                url: "https://example.com/openssl-4.0.0.tar.gz".into(),
+                                sha256: "cc".into(),
+                            }],
+                        ),
+                    ]),
+                ),
+            ]),
+        };
+        let product = Target {
+            kind: crate::recipe::Kind::Product,
+            name: "php".to_owned(),
+            version: "8.5.12".to_owned(),
+            ..Target::default()
+        };
+        let dep = Target {
+            kind: crate::recipe::Kind::Dep,
+            name: "openssl".to_owned(),
+            version: "3.5.9".to_owned(),
+            line: "3.5".to_owned(),
+            ..Target::default()
+        };
+        let order = vec![&dep, &product];
+        let bundle = Bundle {
+            dep_lines: BTreeMap::from([("openssl".to_owned(), "3.5".to_owned())]),
+            dep_pins: BTreeMap::from([("openssl".to_owned(), "3.5.9".to_owned())]),
+            ..Bundle::default()
+        };
+        let items = patch_items(
+            &order,
+            &catalog,
+            &ProjectState::default(),
+            "php",
+            "8.5",
+            &bundle,
+        );
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["php"]);
+
+        // pin 不适用于被 CLI 换到其他线的绑定：该线仍要参与补丁检查。
+        let mut other = dep.clone();
+        other.line = "4.0".to_owned();
+        other.version = "4.0.0".to_owned();
+        let order = vec![&other, &product];
+        let items = patch_items(
+            &order,
+            &catalog,
+            &ProjectState::default(),
+            "php",
+            "8.5",
+            &bundle,
+        );
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["php", "openssl"]);
+        assert_eq!(items[1].line, "4.0");
     }
 
     #[test]
@@ -4705,7 +4804,7 @@ mod tests {
                 ..crate::state::ComponentState::default()
             },
         );
-        let items = patch_items(&order, &catalog, &project, "php", "8.5");
+        let items = patch_items(&order, &catalog, &project, "php", "8.5", &Bundle::default());
         let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
         assert_eq!(names, ["php", "zlib-ng"]);
         assert_eq!(items[1].package, "zlib-ng-compat");

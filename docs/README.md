@@ -9,7 +9,7 @@
 | 用户项目里的 agent | [agents/README.md](agents/README.md) | 改 Package recipes 的硬规则、任务路由、执行步骤、验收和常见错误 |
 | 查历史 | [plan/](plan/) | 未实现方案，只作设计依据，不代表当前行为 |
 | 查历史 | [history/completed/](history/completed/) | 已完成方案，仅作历史；现行行为见 manual / design / agents |
-| 查历史 | [history/notes/](history/notes/) | 一次性验证记录；含 [install 的 --reinstall / --reset](history/notes/INSTALL-FLAGS.md) |
+| 查历史 | [history/notes/](history/notes/) | 一次性验证记录；含 [install 的 --reinstall / --reset](history/notes/INSTALL-FLAGS.md)、[多 upstream 与 Git 源方案](history/notes/GIT-SOURCE-MULTI-UPSTREAM.md) |
 
 名词不确定时先查 [GLOSSARY.md](GLOSSARY.md)。
 
@@ -40,7 +40,6 @@
 | [PIE Supported 扩展批量接入](plan/PHP-EXTENSIONS-PIE.md) | 按 PIE Supported 列表分批接入缺失扩展：批量下载/分析源码、批量写 package/bundle、单 PHP 版本集成测试、统一多版本矩阵测试 |
 | [PHP 扩展第二批（static-php-cli 参考）接入](plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md) | 参考 static-php-cli v3 的扩展与依赖配置接入剩余扩展；C1 已落地，本页保留 C2～C4 分批方案，沿用批量下载分析、批量 recipe、单版本集成和统一多版本矩阵测试流程 |
 | [PHP 扩展缺口补齐方案](plan/PHP-EXTENSIONS-GAPS.md) | 对照 PIE 与 static-php-cli 汇总内置/外部扩展与 PHP 系列缺口：声明修正、8.6 补线、旧系列评估、内置扩展补齐和剩余外部批次 |
-| [多 upstream 与 Git 源方案](plan/GIT-SOURCE-MULTI-UPSTREAM.md) | 同一 `source.toml` 按版本线配置不同 upstream 规则，支持系统 `git` 按固定 commit 获取 Git 源码；以 `luajit` 做混合源和 install/add/remove/update 验收 |
 
 ## 目录含义
 

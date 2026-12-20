@@ -1,7 +1,8 @@
 # catalog 自动更新
 
-状态：已实现。所有 `packages/**/source.toml` 的 `[upstream]` 均已通过自检；
-写回 `packages/**/source.toml`（第 16 节有 php 真实补丁实测）。
+状态：已实现。所有 `packages/**/source.toml` 的查询规则（`[upstream]` 或按线引用的
+`[upstreams.<名字>]`）均已通过自检；写回 `packages/**/source.toml`（第 16 节有 php
+真实补丁实测）。
 
 本文讲维护者的全量命令：怎么查上游、怎么写回。用户命令里的主线补丁检查见
 [CATALOG-MODEL.md](CATALOG-MODEL.md)：两边共用查询规则、版本比较和写回逻辑，但用户
@@ -20,7 +21,8 @@
 约束：
 
 - 只改 `source.toml`，不改 recipe、bundle、state。
-- 查询以组件为单位：同一组件的多条线共享一次请求的结果，不按线重复访问同一地址。
+- 查询以组件为单位，按规则分组：同一条规则下的多条线共享一次请求的结果，不按线重复
+  访问同一地址；不同版本线使用不同规则时各自查询自己的规则。
 - 写每个目标文件前先备份现有内容；Package 布局一个组件可以跨多个 `source.toml`。
 - 查不到、算不出哈希的条目宁可不写，也不写半条。
 - 先验证 openssl 和 zlib 两个源，行为确认后再扩大覆盖面。
@@ -92,16 +94,50 @@ v2 把查询规则写在 recipe 里（`upstream=` / `versions()`），v3 不沿�
 
 ### 4.1 查询规则载体与写回文档
 
-查询规则直接写在每个包的 `source.toml` `[upstream]` 里（槽位：url / link / version /
-join）；构建、声明和在线更新都从同一个文件读版本线、地址、sha256 和规则。多个
-`source.toml` 属于同一逻辑组件时（如 `php` 的 7.4～8.6），`[upstream]` 必须一致，
-线归属仍由 Rust 侧判断；`source.toml` 的 `[versions."<线>"]` 被查询和编辑，写回保持
-注释、缩进和 `[upstream]` 不变。`crates/upstream` 的 `store.rs` 负责写回
-`[versions."<line>"].artifacts = [...]`。
+查询规则直接写在每个包的 `source.toml` 里（槽位：url / link / version / join），支持
+两种写法：
 
-### 4.2 `[upstream]` 槽位
+- 旧写法：顶层单个 `[upstream]`，没有在线内指定规则时作为默认规则；
+- 多 upstream：在 `[upstreams.<名字>]` 定义具名规则，版本线写
+  `upstream = "<名字>"` 显式引用；名字只能在当前 `source.toml` 的 `[upstreams]` 里
+  查找，找不到直接报加载错误，不静默回退。多条线可以共享同一个具名规则。
 
-[upstream] 约定三件事：
+```toml
+[versions."18"]
+upstream = "pg18"
+artifacts = [...]
+
+[versions."19"]
+upstream = "pg19"
+artifacts = [...]
+
+[upstreams.pg18]
+url = "https://ftp.postgresql.org/pub/source/"
+link = 'href="v(?P<link>18\.[0-9]+)/"'
+version = '^(?P<version>18\.[0-9]+)$'
+join = "https://ftp.postgresql.org/pub/source/v{link}/postgresql-{link}.tar.bz2"
+
+[upstreams.pg19]
+url = "https://ftp.postgresql.org/pub/source/"
+link = 'href="v(?P<link>19\.[0-9]+)/"'
+version = '^(?P<version>19\.[0-9]+)$'
+join = "https://ftp.postgresql.org/pub/source/v{link}/postgresql-{link}.tar.bz2"
+```
+
+真实示例见 `packages/dep/libpq/source.toml`（18 线引用 `pg18`，19 线引用 `pg19`，
+正则分别只匹配 `18.x` / `19.x`；文件内带注释说明）。线内没写 `upstream` 时继承同文件
+顶层 `[upstream]`；两者都没有时该线没有更新规则（全量 sweep 记「跳过」，点名更新 /
+用户补丁检查失败）。构建、声明和在线更新都从同一个文件读版本线、地址、sha256 和规则。
+
+多个 `source.toml` 属于同一逻辑组件时（如 `php` 的 7.4～8.6），不再要求各文件的
+`[upstream]` 一致：按“文件拥有哪些版本线”分别解析每条线的规则，线归属仍由 Rust 侧
+判断。`source.toml` 的 `[versions."<线>"]` 被查询和编辑，写回保持注释、缩进、
+`[versions."<线>"].upstream` 引用和 `[upstream]` / `[upstreams.<名字>]` 不变。
+`crates/upstream` 的 `store.rs` 负责写回 `[versions."<line>"].artifacts = [...]`。
+
+### 4.2 `[upstream]` / `[upstreams.<名字>]` 槽位
+
+`[upstream]` 和每个 `[upstreams.<名字>]` 使用同一组字段，约定三件事：
 
 1. 提取的 URL 地址：访问哪个地址能拿到版本和下载连接列表；
 2. 下载连接提取：访问后如何从返回内容里解析出下载连接；
@@ -110,9 +146,10 @@ join）；构建、声明和在线更新都从同一个文件读版本线、地�
 线归属、稳定性过滤、版本比较不在规则里，在 Rust 侧（第 6 节）。
 规则不关心新版本线：只有 source 声明过的主线版本才触发更新（见 5、6.2）。
 
-每个 `source.toml` 都必须有合法的 `[upstream]`；`cargo test -p phprt-upstream` 的
-`script_inventory` 自检会检查槽位、正则命名组并逐个解析。漏规则不影响构建，全量更新会
-跳过这个组件、点名更新会失败，所以必须靠这个自检发现。
+`cargo test -p phprt-upstream` 的 `script_inventory` 自检会检查：每个 `source.toml`
+的 `[upstream]` / `[upstreams.<名字>]` 槽位和正则命名组合法，并且每条版本线都能解析到
+自己的规则（线内引用的名字必须存在，否则继承顶层 `[upstream]`）。漏规则不影响构建，
+全量更新会跳过这个组件、点名更新会失败，所以必须靠这个自检发现。
 
 | 槽位 | 必需 | 内容 |
 | --- | --- | --- |
@@ -132,8 +169,10 @@ tag 后直接换行，`^{}` 剥离行和 rc 后缀不会重复进候选。
 `packages/dep/nghttp2/source.toml`（git info/refs + release 资产模板）、
 `packages/dep/zlib-ng-compat/source.toml`（目录索引 + join）、
 `packages/dep/libxml2/source.toml`（GNOME 按线分目录，url 和 join 都带 `{line}`）、
-`packages/dep/sqlite/source.toml`（版本和连接同一行的写法）和
-`packages/dep/openssl/source.toml`（GitHub Releases API）。
+`packages/dep/sqlite/source.toml`（版本和连接同一行的写法）、
+`packages/dep/openssl/source.toml`（GitHub Releases API）和多 upstream 的
+`packages/dep/libpq/source.toml`（`[upstreams.pg18]` / `[upstreams.pg19]`，正则分别
+限定 18.x / 19.x）。
 
 ### 4.3 上游源的形态（事实记录）
 
@@ -147,17 +186,19 @@ tag 后直接换行，`^{}` 剥离行和 rc 后缀不会重复进候选。
 | GitHub tag（git info/refs） | avif、luajit、c-ares 等 21 个 | `refs/tags/` 行里的 tag | tag 归档模板 / release 资产模板 | 无 |
 | 目录索引 | zlib（fossils）、GNOME、Google Storage | 页面 / S3 XML 里的文件名 | 页面里的 href | GNOME 有 `<名字>.<版本>.sha256sum`，其余无 |
 
-php.net 的 URL 带线，属于源形态决定的按线访问；其余形态一次请求即可覆盖该组件的全部线
-（见 5 的执行原则）。
+php.net 的 URL 带线，属于源形态决定的按线访问；其余形态一条规则的一次请求即可覆盖
+该规则下的全部线（见 5 的执行原则）。一个组件有多条命名规则时，各规则分别查询，
+互不影响；例如 libpq 的 18 线和 19 线分别按 `pg18` / `pg19` 过滤目录。
 
 ## 5. 流程
 
 ```text
 读取并校验数据源（各 source.toml）
   → 对每个组件（点名或全部）：
-      从 source.toml 的 [upstream] 构造规则
-      没有规则：全量 sweep 记「跳过」，点名更新记「失败」
-      → URL 不含 {line}：执行一次脚本查询，得全部 (版本, 下载连接) 候选
+      按版本线解析规则：线内 upstream = "<名字>" 查 [upstreams.<名字>]，
+      否则继承顶层 [upstream]；没有规则：该线全量 sweep 记「跳过」，点名更新记「失败」
+      → 同一条规则下：URL 不含 {line} 执行一次查询，得全部 (版本, 下载连接) 候选；
+        URL 带 {line} 按线查询；不同规则各自查询，单条规则失败只影响使用它的线
   → 对每条已有线（Package：按线找到所属 source.toml 的 artifacts 数组）：
       → 过滤预发布 / 不稳定，只留属于该线的候选，取最大版本
       → 过滤预发布 / 不稳定，只留属于该线的候选，取最大版本
@@ -331,7 +372,7 @@ v == line
 | `version.rs` | 预发布过滤、线归属、多排序方法比较与正则分类 |
 | `artifact.rs` | 文件名版本核对、下载并算 sha256 |
 | `catalog.rs` | `toml_edit` 数组操作（追加、回填哈希）、备份与原子写入 |
-| `store.rs` | 写回后端：Package `source.toml`；解析 `[upstream]`、跨文件定位线、逐个备份/复检/替换 |
+| `store.rs` | 写回后端：Package `source.toml`；按线解析 `[upstream]` / `versions.<线>.upstream` 引用的 `[upstreams.<名字>]`、跨文件定位线、逐个备份/复检/替换 |
 | `report.rs` | 结果结构、文本输出、`partial_failure` 标记（退出码由 main 判） |
 | `lib.rs` | 对外入口：`run(Options) -> Report`；`Options.files` 指定 `source.toml` 写回目标 |
 

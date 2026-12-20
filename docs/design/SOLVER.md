@@ -9,7 +9,7 @@
 
 ```text
 产品 + 系列       命令行目标 php@8.5
-bundle           该系列组件默认线 + [deps] 依赖库默认线 + component_presets + default_components
+bundle           该系列组件默认线 + [deps] 依赖库默认线 + 可选 pin + component_presets + default_components
 CLI --component version: / --dep
 state.bindings   之前显式保存的线
 catalog          每条线的最新补丁
@@ -25,6 +25,15 @@ product recipe        bundled / bundled_disable：该版本的内置组件事实
 ```text
 CLI 显式 > state.bindings > bundle 默认 > 单线组件自动
 ```
+
+Bundle 的顶层组件默认线和 `[deps]` 都可以写成 `{ version = "...", pin = "..." }`：
+`version` 仍是版本线约束，`pin` 固定该线内的精确补丁版本。`pin` 只锁当前 Bundle 选用
+的补丁，不代表 catalog 停止自动更新：`catalog update` 仍照常更新 `source.toml`；用户
+命令的主线补丁检查会跳过被 `pin` 固定的依赖，也不会在使用时把它自动升到线内新补丁。
+`pin` 必须存在于 catalog 的该线且满足版本约束，否则直接报错，不回落其他版本；解析具体
+artifact 时，CLI 显式补丁 / `--lock` > Bundle `pin` > 线内最大补丁。`pin` 仅在其声明线
+与当前绑定线一致时生效。示例见 `bundles/product/nginx/nginx@1.30.toml` 中注释掉的
+luajit pin。
 
 依赖的选择值可以是裸线 `1.3`，也可以是 `包@线`（如 `zlib-ng-compat@2.3`）。后者仍绑定
 在依赖槽 `zlib` 上；包名是构建身份，版本来自它的源码段（`CATALOG`，默认同名）。

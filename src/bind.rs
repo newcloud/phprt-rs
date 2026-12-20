@@ -310,6 +310,38 @@ pub fn resolve_dep_feature_defaults(
     out
 }
 
+/// Bundle 的 pin 必须属于声明的版本线，并且在 catalog 里真实存在。
+fn validate_bundle_pin(
+    catalog: &Catalog,
+    name: &str,
+    pin: &str,
+    line: &str,
+    section: &str,
+) -> Result<()> {
+    if !phprt_upstream::belongs_to_line(pin, line) {
+        bail!("bundle 里 {name} 的 pin {pin} 不满足版本约束 {line}");
+    }
+    if catalog.artifact_for(section, line, pin).is_none() {
+        let available: Vec<&str> = catalog
+            .lines(section)
+            .and_then(|lines| lines.get(line))
+            .map(|artifacts| {
+                artifacts
+                    .iter()
+                    .map(|artifact| artifact.version.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let list = if available.is_empty() {
+            "无".to_owned()
+        } else {
+            available.join(", ")
+        };
+        bail!("bundle 里 {name} 的 pin {pin} 不在 catalog（{section} 线 {line} 可用：{list}）");
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn resolve(
     catalog: &Catalog,
@@ -441,6 +473,9 @@ fn resolve_inner(
                 lines.keys().cloned().collect::<Vec<_>>().join(", ")
             );
         }
+        if let Some(pin) = bundle.component_pins.get(name) {
+            validate_bundle_pin(catalog, name, pin, line, name)?;
+        }
         if !crate::recipe::line_supported(meta, line, platform)? {
             return Err(crate::recipe::line_unsupported(meta, line, platform));
         }
@@ -469,6 +504,9 @@ fn resolve_inner(
             &resolved.line,
             platform,
         )?;
+        if let Some(pin) = bundle.dep_pins.get(name) {
+            validate_bundle_pin(catalog, name, pin, &resolved.line, &resolved.catalog)?;
+        }
     }
     for name in bundle.component_lines.keys() {
         if is_active(name) && bundle.dep_lines.contains_key(name) {
@@ -918,7 +956,7 @@ fn resolve_inner(
             .cloned()
             .or_else(|| resolved.provides.iter().max().cloned())
             .unwrap_or_else(|| resolved.line.clone());
-        // `--lock` 给了精确补丁就用它；找不到直接报错，不回落当前补丁。
+        // 显式补丁（CLI / `--lock`）优先；其次 Bundle pin；都没有才取线内最新补丁。
         let artifact = match pins.versions.get(&name) {
             Some(version) => catalog
                 .artifact_for(&resolved.catalog, &resolved.line, version)
@@ -933,10 +971,36 @@ fn resolve_inner(
                         series,
                     )
                 })?,
-            None => catalog
-                .get(&resolved.catalog, &resolved.line)
-                .expect("第 2 步刚刚校验过")
-                .clone(),
+            None => match bundle.pinned_version(&name, &resolved.line) {
+                Some(pin) => catalog
+                    .artifact_for(&resolved.catalog, &resolved.line, pin)
+                    .ok_or_else(|| {
+                        let available: Vec<&str> = catalog
+                            .lines(&resolved.catalog)
+                            .and_then(|lines| lines.get(&resolved.line))
+                            .map(|artifacts| {
+                                artifacts
+                                    .iter()
+                                    .map(|artifact| artifact.version.as_str())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let list = if available.is_empty() {
+                            "无".to_owned()
+                        } else {
+                            available.join(", ")
+                        };
+                        anyhow::anyhow!(
+                            "bundle 里 {name} 的 pin {pin} 不在 catalog（{} 线 {} 可用：{list}）",
+                            resolved.catalog,
+                            resolved.line
+                        )
+                    })?,
+                None => catalog
+                    .get(&resolved.catalog, &resolved.line)
+                    .expect("第 2 步刚刚校验过")
+                    .clone(),
+            },
         };
         bindings.lines.insert(
             name.clone(),
@@ -1289,6 +1353,157 @@ mod tests {
         assert_eq!(bound.line, "2.3");
         assert_eq!(bound.virtual_line, "1.3");
         assert_eq!(bindings.artifacts["zlib"].version, "2.3.3");
+    }
+
+    #[test]
+    fn bundle_pin_uses_exact_patch_and_skips_latest() {
+        let (catalog, mut bundle, metas) = setup();
+        assert_eq!(catalog.get("openssl", "3.5").unwrap().version, "3.5.10");
+        let unpinned = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &EffectivePins::default(),
+            &PlatformContext::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(unpinned.artifacts["openssl"].version, "3.5.10");
+
+        bundle.dep_pins.insert("openssl".into(), "3.5.9".into());
+        let pinned = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &EffectivePins::default(),
+            &PlatformContext::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(pinned.artifacts["openssl"].version, "3.5.9");
+        assert_eq!(pinned.lines["openssl"].line, "3.5");
+
+        // 显式补丁（CLI / --lock）优先于 Bundle pin。
+        let explicit = EffectivePins {
+            lines: BTreeMap::new(),
+            versions: BTreeMap::from([("openssl".to_owned(), "3.5.8".to_owned())]),
+        };
+        let overridden = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &explicit,
+            &PlatformContext::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(overridden.artifacts["openssl"].version, "3.5.8");
+    }
+
+    #[test]
+    fn bundle_pin_must_match_constraint_and_exist() {
+        let (catalog, mut bundle, metas) = setup();
+        bundle.dep_pins.insert("openssl".into(), "4.0.0".into());
+        let err = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &EffectivePins::default(),
+            &PlatformContext::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("pin 4.0.0"), "{err}");
+        assert!(err.contains("不满足版本约束 3.5"), "{err}");
+
+        bundle.dep_pins.insert("openssl".into(), "3.5.99".into());
+        let err = resolve(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &[],
+            &EffectivePins::default(),
+            &PlatformContext::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("pin 3.5.99"), "{err}");
+        assert!(err.contains("不在 catalog"), "{err}");
+    }
+
+    #[test]
+    fn different_bundles_can_pin_different_patches_and_components() {
+        let (catalog, mut a, metas) = setup();
+        a.dep_pins.insert("openssl".into(), "3.5.9".into());
+        let mut b = a.clone();
+        b.dep_pins.insert("openssl".into(), "3.5.8".into());
+        assert_eq!(
+            resolve(
+                &catalog,
+                &a,
+                &metas,
+                "php",
+                "8.5",
+                &[],
+                &EffectivePins::default(),
+                &PlatformContext::default(),
+                &BTreeMap::new(),
+            )
+            .unwrap()
+            .artifacts["openssl"]
+                .version,
+            "3.5.9"
+        );
+        assert_eq!(
+            resolve(
+                &catalog,
+                &b,
+                &metas,
+                "php",
+                "8.5",
+                &[],
+                &EffectivePins::default(),
+                &PlatformContext::default(),
+                &BTreeMap::new(),
+            )
+            .unwrap()
+            .artifacts["openssl"]
+                .version,
+            "3.5.8"
+        );
+
+        // 顶层有独立版本线的组件同样支持 pin。
+        a.component_lines.insert("swoole".into(), "6.2".into());
+        a.component_pins.insert("swoole".into(), "6.2.5".into());
+        let bindings = resolve(
+            &catalog,
+            &a,
+            &metas,
+            "php",
+            "8.5",
+            &["swoole".to_owned()],
+            &EffectivePins::default(),
+            &PlatformContext::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(bindings.artifacts["swoole"].version, "6.2.5");
     }
 
     #[test]

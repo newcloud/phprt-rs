@@ -639,6 +639,7 @@ phprt install php@8.5 --dep jpeg=3.1                    # 唯一候选可省略�
 - `jpeg` 没有同名包和同名源码段，只由 `libjpeg-turbo` 填充；包和源码段都叫 `libjpeg-turbo`，槽仍是 `jpeg`。
 - PHP 7.4 ~ 8.6、nginx 1.29 ~ 1.31 的 `zlib = "zlib-ng-compat@2.3"` 和 PHP 7.4 ~ 8.6 的 `jpeg = "libjpeg-turbo@3.1"` 都在默认 Platform Bundle `bundles/platform/fedora43.toml`，产品系列 Bundle 不再重复。
 - 选中结果写进 `state.deps`（`package` / `line` / `version`）；命令行显式传入时还会写进 `state.bindings`。`scheme --lock` 导出成 `--dep zlib=zlib-ng-compat@<补丁>`。
+- Bundle 可以用 `{ version = "...", pin = "..." }` 固定当前 Bundle 的依赖或外部组件补丁版本，例如 `[deps.luajit] version = "2.1"; pin = "2.1-20261107"`（或 inline table `luajit = { version = "2.1", pin = "2.1-20261107" }`；顶层组件同理）。`pin` 只是 Bundle 内对选用补丁的锁定，不是禁用 catalog 更新：它本身不写入 `source.toml`，`catalog update` 仍照常更新该线上游补丁；install / update / add / remove 使用 pin 的补丁并跳过该依赖的自动补丁检查，不会在使用时自动升到线内新补丁。`pin` 必须属于 `version` 线且在该线 catalog 里存在，否则直接报错，不回落其他版本；只影响当前 Bundle，不影响其他 Bundle。解析具体补丁时 CLI 显式补丁 / `--lock` > Bundle pin > 线内最大补丁（pin 只在声明线和选中线一致时生效）。仓库中 `bundles/product/nginx/nginx@1.30.toml` 留有注释掉的 luajit pin 示例。
 - `--dep zlib=zlib-ng@2.3` 报错：`zlib-ng` 是源码段名，不是包（包名是 `zlib-ng-compat`）。
 - `--dep zlib-ng-compat=2.3` 报错：provider 包不能直接当依赖槽选择。
 - `--dep zlib=openssl@3.5` 报错：openssl 没有声明能填 zlib。
@@ -1284,13 +1285,19 @@ allowed = catalog 里该依赖的线
         ∩ 每个已选组件允许的线
 ```
 
-- 显式 pin 不在交集里 → 报错。
+- CLI 显式线（或 `--dep` / `version:` 里的精确补丁）不在交集里 → 报错。
 - bundle 默认线不在交集里 → 报错，不自动换线；要换必须用 `--dep` 显式指定。
 - 没有任何声明且交集只有一个 → 自动使用并打印提示；交集有多个或为空 → 报错并列出候选。
 
 `--lock` 在这之后再加一层：当前闭包内、且 state 有记录的节点改用 `state.*.version`。
 CLI 显式选择整体覆盖 line + version，不会留下跨线组合。只有当前闭包里的节点参与，
 已删除组件的残留不参与；详见本手册 §锁定与旧补丁。
+
+Bundle `pin` 在选择线之后决定具体补丁：没有 CLI 显式补丁、也没有 `--lock` 版本时，
+若 Bundle 为这个名字声明了 `pin` 且选中的线与 `pin` 声明的线一致，就使用该精确补丁；
+否则取线内最大补丁。`pin` 版本不存在或不满足声明的版本线时直接报错。`pin` 只锁定
+使用时的选用版本，`catalog update` 仍照常更新 catalog；示例见
+`bundles/product/nginx/nginx@1.30.toml` 中注释掉的 `# luajit = { version = "2.1", pin = "2.1" }`。
 
 ### 5.4 读写时机
 
@@ -1912,7 +1919,7 @@ catalog 当前值。state 是锁的唯一事实来源，没有独立 lock 文件
 3. 已有依赖的 line = `state.deps[].line`。
 4. bundled 组件的 line 不参与锁定；它的源码在产品 tarball 里，版本跟产品补丁。
 5. 没有 state 记录的新组件 / 新依赖，按 bundle 默认线或唯一可用线解析。
-6. 补丁仍按 catalog 当前值取。
+6. 补丁仍按 catalog 当前值取；当前 Bundle 声明了 `pin` 时用 pin 指定的补丁，`--lock` 或 CLI 显式补丁仍优先于 pin。
 
 优先级：
 
@@ -1921,6 +1928,8 @@ CLI 显式产品补丁 / --dep / version:
   > state 记录的 line
   > bundle 默认线
   > 只有一条线时自动使用
+
+具体补丁：CLI 显式补丁 / --lock > Bundle pin > 线内最大补丁
 ```
 
 示例：
@@ -2060,7 +2069,9 @@ phprt update php@8.5
 - 产品补丁取 catalog 当前（8.5 线 8.5.13）；
 - 成功后新版本写进 state，成为下一次 `--lock` 的精确基准；
 - catalog 删掉了 state 记录的线时直接报错，不静默换线；
-- `update` 不受旧 `installed_version` 约束，否则它就升不动了。
+- `update` 不受旧 `installed_version` 约束，否则它就升不动了；
+- 当前 Bundle 用 `pin` 固定的依赖保持 pin 的补丁，不跟随 catalog 最新补丁，也不进入本次
+  自动补丁检查；其他依赖仍正常升级。
 
 ### 7.4 `scheme --lock`
 
@@ -2873,14 +2884,17 @@ host commands
 
 `install` / `update` / `add` / `remove` 在本次会下载或编译时，先询问是否检查上游主线
 补丁；`y` 只更新本次闭包用到的组件主线，写回 `packages/**/source.toml` 后重新算方案。
-`n`、`--offline`、`--lock` 或非交互环境用本地数据。
+`n`、`--offline`、`--lock` 或非交互环境用本地数据。当前 Bundle 用 `pin` 固定的依赖和
+外部组件不进入本次补丁检查清单：不查询、不写回 `source.toml`，安装继续使用 pin 的补丁；
+这只是使用时的锁定，`catalog update` 仍照常发现和更新这些上游版本，不因 pin 停更。
 
 ### 12.2 `catalog update`
 
 维护者命令，查询上游最新补丁，把 url 和 sha256 写进 `packages/**/source.toml`（写前
-备份）；查询规则是各 `source.toml` 的 `[upstream]`。只改源码数据，不改 recipe、bundle、
-state。同一组件的多条线共享一次查询（源按线访问的除外）；sha256 一律下载文件后计算；
-不新增版本线。
+备份）；查询规则是各 `source.toml` 的 `[upstream]`，或版本线 `upstream = "<名字>"`
+引用的 `[upstreams.<名字>]`（多 upstream 示例见 `packages/dep/libpq/source.toml`）。
+只改源码数据，不改 recipe、bundle、state。同一规则下的多条线共享一次查询（源按线访问
+的除外），不同规则各自查询；sha256 一律下载文件后计算；不新增版本线。
 完整方案见 [../design/CATALOG-UPDATE.md](../design/CATALOG-UPDATE.md)。
 
 `install` / `update` / `add` / `remove` 不会调用这个命令，它们只有上面的主线补丁检查。
@@ -2908,8 +2922,8 @@ phprt catalog update --fill-sha256 xdebug         # 回填已有条目缺失的 
   失败过一次后，后续 GitHub 请求直接走镜像。
 - 403 错误的说明里带请求地址和上游返回的 `message`。GitHub 限流时还会写明恢复时间、
   提示 `GITHUB_TOKEN`，本轮后续 GitHub 组件直接跳过。
-- 没有 upstream 规则（`[upstream]` / `upstream/*.star`）的组件：全量 sweep 记「跳过」，
-  点名更新记「失败」。
+- 没有适用 upstream 规则（`[upstream]` 或线内引用的 `[upstreams.<名字>]`）的组件 /
+  版本线：全量 sweep 记「跳过」，点名更新记「失败」。
 - 单个组件失败不中断其它组件；结束后的报告每行一条线，结果文字和进度明细一致
   （`sqlite 3.54: 无更新 3.54.1`、`php 8.2: 8.2.29 → 8.2.36`），失败行下面再带原因。
 - 「无候选」表示上游返回里没有属于这条线的版本，不是失败，但需要人看。

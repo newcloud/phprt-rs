@@ -362,7 +362,12 @@ TARGET = product(
   Bundle 内容，只有在用户选中后由 `BundleLayers` 完整加载。文件名规范由仓库脚本
   `python3 scripts/check-bundles.py` 检查；运行时 Index 不从文件名推断身份。
 - 产品层可以写顶层组件线、`features`、`[deps]`、`[dep_sources]`、`[dep_features]`、
-  `[component_presets]`、`[default_components]` 和 domain 段；`[target...]` 平台表只能
+  `[component_presets]`、`[default_components]` 和 domain 段；顶层组件线或 `[deps]`
+  可以写成 `{ version = "...", pin = "..." }`，固定当前 Bundle 的依赖 / 外部组件补丁
+  （pin 是 Bundle 内选用的补丁锁定，不是禁用 catalog 更新：pin 必须存在于 catalog 的
+  该线且满足版本约束，不修改 `source.toml`，`catalog update` 仍照常更新该线，不影响
+  其他 Bundle；示例见 `bundles/product/nginx/nginx@1.30.toml` 中注释掉的
+  `# luajit = { version = "2.1", pin = "2.1" }`）。`[target...]` 平台表只能
   覆盖 `deps` / `dep_features` / `default_components` 和 domain 白名单字段
   （`sapi.default`、`thread_safety.default`、`modules.default`）；同层多个命中的标量
   冲突报错，跨层严格按优先级覆盖。`default_components` 使用 `ref` 时跨层必须指向同一个

@@ -1,18 +1,24 @@
 # 多 upstream 与 Git 源方案
 
-状态：方案，未实现。
+一次性记录，不作实施依据。多 upstream（HTTP 规则）已实现，现行行为见
+[CATALOG-MODEL.md](../../design/CATALOG-MODEL.md)、
+[CATALOG-UPDATE.md](../../design/CATALOG-UPDATE.md) 和
+[RECIPES.md](../../manual/RECIPES.md)；示例见 `packages/dep/libpq/source.toml`（18 / 19
+线分别引用 `[upstreams.pg18]` / `[upstreams.pg19]`，正则限定 18.x / 19.x）。Git 源部分
+未实现，仅保留设计记录。
 
 目标：让同一个 `source.toml` 可以按版本线配置不同的 `[upstream]` 更新规则，并支持
-用系统 `git` 按固定 commit 获取源码；先以 `luajit` 作为代表性依赖做原型和验收。
+用系统 `git` 按固定 commit 获取源码。下方 luajit 相关内容保留为 Git 源原型设想，尚未
+实现。
 
 落地后需要同步更新：
 
-- [../design/CATALOG-MODEL.md](../design/CATALOG-MODEL.md)
-- [../design/CATALOG-UPDATE.md](../design/CATALOG-UPDATE.md)
-- [../design/ADD-RECIPE.md](../design/ADD-RECIPE.md)
-- [../manual/RECIPES.md](../manual/RECIPES.md)
-- [../manual/USER.md](../manual/USER.md)
-- [../design/DEP-STORE.md](../design/DEP-STORE.md)（如 cache / build 路径有变化）
+- [../design/CATALOG-MODEL.md](../../design/CATALOG-MODEL.md)
+- [../design/CATALOG-UPDATE.md](../../design/CATALOG-UPDATE.md)
+- [../design/ADD-RECIPE.md](../../design/ADD-RECIPE.md)
+- [../manual/RECIPES.md](../../manual/RECIPES.md)
+- [../manual/USER.md](../../manual/USER.md)
+- [../design/DEP-STORE.md](../../design/DEP-STORE.md)（如 cache / build 路径有变化）
 
 ## 1. 目标与非目标
 
@@ -301,14 +307,39 @@ Cargo 依赖。**
    HTTP 操作仍可通过；再验证 PATH 中放一个假的 `git --version` 失败或输出不是
    `git version ...` 时同样判为不可用。
 
+**GitHub 仓库的镜像回退（复用现有 GitHub 镜像配置）**：
+
+Git 源不直接使用镜像地址，而是和 HTTP 下载共用同一套 GitHub 镜像配置，并保持
+“原始 GitHub 地址优先，失败后才按顺序重试镜像”的顺序：
+
+- 复用 `enable_github_proxy_download` 开关、`proxy_urls` 列表（`phprt.toml` /
+  `phprt.local.toml`，含内置 4 个默认镜像）和 `PHPRT_GITHUB_MIRRORS` 覆盖规则
+  （非空覆盖列表，空字符串关闭），语义与 HTTP 下载一致。
+- 只有仓库地址以 `https://github.com/` 开头的 Git 源才追加镜像；其他 Git 主机只有
+  原始 URL。
+- 候选顺序固定为：先 `https://github.com/...` 原始仓库地址；只有直连失败（非零退出、
+  超时、TLS/连接错误等）才按配置顺序尝试 `镜像前缀 + 原始URL`。直连成功时绝不访问
+  任何镜像。
+- `ls_remote`、`read_commit_time`/`fetch_commit` 每次联网操作都独立按这个候选顺序
+  尝试；每个候选使用全新的临时仓库，失败后清理再换下一个，避免上一次失败的 fetch
+  残留影响下一次。
+- 每个候选有有界超时：`ls-remote` 等元数据查询的直连沿用 30 秒预算和
+  `PHPRT_GITHUB_DIRECT_TIMEOUT`；下载/打包的 fetch 沿用现有下载超时 `--timeout`。
+  超时终止 git 子进程并按失败处理，继续下一个候选。
+- 只有 git 命令层面的失败才切换候选；如果直连 `ls-remote` 成功返回但 ref 不存在或
+  返回多个结果，属于确定性错误，直接报错，不再重试镜像。
+- 无论直连还是镜像，fetch 后都必须校验 commit 精确等于 catalog 中的完整 commit；
+  不一致时该候选失败且不写缓存。切换候选时日志打印当前候选地址（不带凭据）和失败
+  原因；全部候选失败时汇总报告，不静默改用其他分支或 commit。
+- `--offline` 下绝不调用 git 访问网络，也不尝试候选；只检查本地缓存是否已有精确
+  commit。`--lock` 只使用已固定 commit，不触发远端查询或镜像重试。
+- 现有 `--proxy` 的本地 HTTP 代理仍通过 `-c http.proxy=...` 传给 git；它和上述仓库
+  镜像列表相互独立，可以同时使用（走本地代理时通常直连候选即可成功）。
+
 其他约束：
 
 - 子进程环境设置 `GIT_TERMINAL_PROMPT=0`，禁止交互卡住；错误输出保留 git 的关键 stderr
   并带上 repo/ref/commit，不打印无界日志。
-- 现有 `--proxy` 作为 git 的 HTTP 代理参数传入（`-c http.proxy=...`）；GitHub 压缩包
-  镜像规则不适用于 Git 协议，v1 不把 `github_proxy` 用于 clone，避免改写 Git smart
-  HTTP 地址；失败时直接报错说明。
-- `--offline` 下绝不调用 git 访问网络；只检查本地缓存是否已有精确 commit。
 
 如果以后明确要求“宿主没有 git 也能运行”，再单独评估 `gix`；本方案不提前引入。
 
@@ -325,7 +356,8 @@ ref = "refs/heads/v2.1-agentzh"
 
 查询步骤（`catalog update` 和用户补丁检查共用）：
 
-1. `git ls-remote <url> <ref>` 得到目标 commit；ref 不存在或返回多个结果时该线失败。
+1. `git ls-remote <url> <ref>` 得到目标 commit（`<url>` 按 §4.3 的候选顺序：直连
+   GitHub 优先，失败后才重试镜像）；ref 不存在或返回多个结果时该线失败。
 2. 当前线已有最大 artifact 且 `commit` 相同：直接报告 `无更新`，不再 fetch。
 3. commit 不同：在临时目录初始化 bare 仓库并浅 fetch 该 commit（只为读取 commit
    元数据和生成版本，不检出工作树，也不保留仓库目录）：
@@ -473,8 +505,9 @@ phprt install nginx@1.30 --component lua-nginx-module --dep 'luajit=version:main
    - `patch_check` 传线过滤和 `Retry` 流程适配 Git 线。
 3. **M3：Git 获取与构建链路**
    - 新增内部 Git 调用模块与 `ensure_git`；`packages/images.toml` 补 `git` 映射；
-   - `Source` 区分归档/Git，下载阶段 fetch 固定 commit 并 `git archive` 打成单个
-     `git-<commit>.tar.gz`，校验、原子落盘、离线复用；
+   - `Source` 区分归档/Git，下载阶段按“直连优先、失败后按配置顺序重试镜像”fetch
+     固定 commit 并 `git archive` 打成单个 `git-<commit>.tar.gz`，校验、原子落盘、
+     离线复用；
    - 解压阶段复用现有压缩包流程；build_id/签名/日志/plan 展示适配。
 4. **M4：`luajit` 原型与用户路径验收**
    - 用临时/可切换的 `luajit` 测试线跑完整用户流程；
@@ -495,6 +528,7 @@ phprt install nginx@1.30 --component lua-nginx-module --dep 'luajit=version:main
 | 关闭网络（`--offline`） | 命中已缓存 commit 成功；无缓存时明确报错且不调用 git 联网 |
 | downloads 缓存形态 | 下载后只新增一个 `git-<commit>.tar.gz`，不残留临时仓库、`.git` 或 checkout 小文件目录 |
 | 缺少 `git` 命令 | 在 clone / git 查询前报清楚缺 `git` 及安装提示，不产生半成品缓存 |
+| GitHub 镜像回退 | 直连成功时不访问镜像；模拟直连失败后按 `proxy_urls` / `PHPRT_GITHUB_MIRRORS` 顺序重试，候选失败清理临时仓库，commit 校验通过才落缓存 |
 
 ### 6.2 `install` / `add` / `remove` / `update` 与自动补丁检查
 
@@ -527,8 +561,10 @@ phprt install nginx@1.30 --component lua-nginx-module --dep 'luajit=version:main
 - **大仓库获取成本**：优先浅 fetch 精确 commit；部分服务器不支持按 commit fetch 时
   需要回退到临时仓库，日志要说明回退原因；临时仓库在打包后删除，不在构建阶段做增量
   工作区，也不在源码树保留 `.git`。
-- **代理与镜像**：现有下载候选/镜像只服务 HTTP 文件，Git 协议不套用；需要用户配置好
-  git 可访问的网络或 `--proxy`。
+- **代理与镜像**：Git 源复用现有 GitHub 镜像配置，但始终直连 GitHub 优先，只有直连
+  失败才按顺序重试镜像；公网镜像对 Git smart HTTP 的支持程度和可用性会变化，失败的
+  候选会被跳过，用户可通过 `enable_github_proxy_download = "disable"` 或
+  `PHPRT_GITHUB_MIRRORS` 调整，也可使用 `--proxy` 或系统 git 的代理/URL 重写配置。
 - **多文件同组件**：同一逻辑组件分散在多个 `source.toml` 时，规则按文件/线归属解析，
   写回仍只能改拥有该线的文件；同一 `(组件, 线)` 重复仍报错。
 - **不自动新增线**：Git upstream 只更新已有线；新增 Git 线仍由开发者手工写入

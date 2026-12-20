@@ -177,8 +177,8 @@ TARGET = tool_target(
 对无源码工具不显示 `unpack`。`--downloads` 只下载预编译包；`go install` 的模块
 依赖走 `GOPROXY`，不经过 phprt 的下载缓存，第一次构建需要网络。
 
-预编译包的 catalog 条目同样要有 `对应 source.toml 的 [upstream]`，否则
-`cargo test -p phprt-upstream` 的自检会报缺口。
+预编译包的 catalog 条目同样要有对应的 `source.toml` 查询规则（`[upstream]` 或
+`[upstreams.<名字>]`），否则 `cargo test -p phprt-upstream` 的自检会报缺口。
 
 `tool_target(env = {...})` 是工具自己的构建环境，只在构建该工具节点时使用；
 支持 `{build_root}`、`{go_cache}` 和 `{tool:NAME}`。`{tool:NAME}` 在宿主提供时整项跳过，

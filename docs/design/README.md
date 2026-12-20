@@ -34,12 +34,13 @@ sha256 在 `source.toml`，允许的依赖、构建参数在 Recipe，默认值�
 ## catalog
 
 源码数据分散在各 Package 的 `source.toml`，保存“源码段 + 线 → 这条线的补丁数组”和
-`[upstream]` 查询规则。`SourceIndex` 把同名源码段按版本线合并成只读的 `Catalog` 供求解器
-使用；默认取数组里版本最大的补丁，和顺序无关；旧补丁保留，不删除。
+查询规则（`[upstream]`，或版本线引用的 `[upstreams.<名字>]`）。`SourceIndex` 把同名
+源码段按版本线合并成只读的 `Catalog` 供求解器使用；默认取数组里版本最大的补丁，和顺序
+无关；旧补丁保留，不删除。多 upstream 示例见 `packages/dep/libpq/source.toml`。
 
 - 数据模型、维护者和用户两类使用路径、主线补丁检查：
   [CATALOG-MODEL.md](CATALOG-MODEL.md)
-- 维护者全量更新、`source.toml` 的 `[upstream]`、写回与备份：
+- 维护者全量更新、`source.toml` 的 `[upstream]` / `[upstreams.<名字>]`、写回与备份：
   [CATALOG-UPDATE.md](CATALOG-UPDATE.md)
 
 <a id="bundle"></a>
@@ -51,7 +52,8 @@ Bundle 分为 Platform Bundle 和 Product Bundle：Platform Bundle 在
 （default Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag），固定 Header 为 `product` /
 `series` / `package_name` / `tag`。`ProductBundleIndex` 扫描全部 Product Bundle，按安装
 目标 `target_name@series` 选择和校验；没有 default Bundle 的系列不会自动选其他 Tag。
-Product Bundle 优先级高于 Platform Bundle。默认版本线只写在这里，不要在 Recipe 里重复。
+Product Bundle 优先级高于 Platform Bundle。默认版本线只写在这里，不要在 Recipe 里重复；
+当前 Bundle 也可以用声明性 `pin` 固定某个依赖 / 外部组件的补丁版本。
 `[target...]` 平台表可以覆盖 `deps` / `dep_features` / `default_components` 和 domain
 白名单字段。文件名规范由 `python3 scripts/check-bundles.py` 检查。
 

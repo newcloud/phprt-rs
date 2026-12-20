@@ -28,6 +28,29 @@ use phprt_download::{
 use phprt_source::Source;
 use phprt_ui::Tracker;
 
+/// 查询规则的缓存键：同一条规则在同一轮里只请求一次上游。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct RuleKey {
+    url: String,
+    link: String,
+    version: Option<String>,
+    join: Option<String>,
+}
+
+impl RuleKey {
+    fn of(script: &script::Script) -> Self {
+        Self {
+            url: script.url.clone(),
+            link: script.link.as_str().to_owned(),
+            version: script
+                .version
+                .as_ref()
+                .map(|regex| regex.as_str().to_owned()),
+            join: script.join.clone(),
+        }
+    }
+}
+
 /// 本次要下载的一条；下载成功后再写进 catalog。
 struct Pending {
     component: String,
@@ -178,90 +201,76 @@ fn check_component(
         ui.finish(index, "-", "本次不用");
         return steps;
     }
-    let script = match backend.script(component) {
-        Ok(script) => script,
-        Err(err) => {
-            // 全量 sweep 记「跳过」；明确点名要更新、又找不到规则才算失败。
-            let status = if options.components.is_empty() {
-                Status::Skipped
-            } else {
-                Status::Failed
-            };
-            let note = format!("没有 upstream 配置：{err:#}");
-            steps.push(done(component, "", status, "", "", "", note.clone()));
-            ui.finish(
-                index,
-                if status == Status::Failed { "✗" } else { "-" },
-                &note,
-            );
-            return steps;
-        }
-    };
-
-    let host = host_bucket(&script.url);
-    // 本轮前面的组件已经撞上限流：GitHub API 恢复前再查也是 403，直接跳过并说明原因。
-    if is_github_api(&script.url)
-        && let Some(reset) = github_rate_limit_reset()
-    {
-        let note = github_rate_limit_note(Some(reset));
-        steps.push(done(
-            component,
-            "",
-            Status::Failed,
-            "",
-            "",
-            "",
-            note.clone(),
-        ));
-        ui.finish(index, "✗", &note);
+    // 每条线按自己的 upstream 规则解析；没有写线内规则时继承顶层 [upstream]。
+    let mut rules: Vec<Result<script::Script, String>> = Vec::with_capacity(lines.len());
+    for line in &lines {
+        rules.push(
+            backend
+                .script(component, line)
+                .map_err(|err| format!("{err:#}")),
+        );
+    }
+    if rules.iter().all(Result::is_err) {
+        // 全量 sweep 记「跳过」；明确点名要更新、又找不到规则才算失败。
+        let status = if options.components.is_empty() {
+            Status::Skipped
+        } else {
+            Status::Failed
+        };
+        let err = rules
+            .iter()
+            .find_map(|rule| rule.as_ref().err())
+            .cloned()
+            .unwrap_or_default();
+        let note = format!("没有 upstream 配置：{err}");
+        steps.push(done(component, "", status, "", "", "", note.clone()));
+        ui.finish(
+            index,
+            if status == Status::Failed { "✗" } else { "-" },
+            &note,
+        );
         return steps;
     }
-    gate.acquire(&host);
-    ui.start(index, "查询中", None);
 
-    // 执行原则：一次查询覆盖全部线；URL 带 {line} 的源按线查（源形态决定）。
-    let per_line = script.url.contains("{line}");
-    let fetched_once = if per_line {
-        None
-    } else {
-        match source::query(&script, None, &options.download) {
-            Ok(list) => Some(list),
+    ui.start(index, "查询中", None);
+    // URL 带 {line} 的源按线查；其余同一规则只查一次，供使用该规则的线共享。
+    let mut cache: BTreeMap<RuleKey, Result<Vec<source::Candidate>, String>> = BTreeMap::new();
+    let before = steps.len();
+    for (line, rule) in lines.iter().zip(rules) {
+        match rule {
             Err(err) => {
-                let note = format!("查询失败: {err:#}");
-                steps.push(done(
-                    component,
-                    "",
-                    Status::Failed,
-                    "",
-                    "",
-                    "",
-                    note.clone(),
+                let status = if options.components.is_empty() {
+                    Status::Skipped
+                } else {
+                    Status::Failed
+                };
+                let note = format!("没有 upstream 配置：{err}");
+                ui.set_status(index, &format!("检查 {line}"));
+                steps.push(done(component, line, status, "", "", "", note));
+            }
+            Ok(script) => {
+                let per_line = script.url.contains("{line}");
+                let verb = if per_line {
+                    format!("查询 {line}")
+                } else {
+                    format!("检查 {line}")
+                };
+                ui.set_status(index, &verb);
+                let candidates = if per_line {
+                    query_remote(&script, Some(line), gate, &options.download)
+                } else {
+                    let key = RuleKey::of(&script);
+                    cache
+                        .entry(key)
+                        .or_insert_with(|| query_remote(&script, None, gate, &options.download))
+                        .clone()
+                };
+                steps.push(plan_line(
+                    options, backend, component, line, &script, candidates,
                 ));
-                gate.release(&host);
-                ui.finish(index, "✗", &note);
-                return steps;
             }
         }
-    };
-
-    let before = steps.len();
-    for line in lines {
-        let verb = if per_line {
-            format!("查询 {line}")
-        } else {
-            format!("检查 {line}")
-        };
-        ui.set_status(index, &verb);
-        steps.push(plan_line(
-            options,
-            backend,
-            component,
-            &line,
-            &script,
-            fetched_once.as_ref(),
-        ));
     }
-    gate.release(&host);
 
     let (mark, details) = summarize(backend, component, &steps[before..]);
     if details.is_empty() {
@@ -270,6 +279,28 @@ fn check_component(
         ui.finish_block(index, mark, &details);
     }
     steps
+}
+
+/// 实际访问上游；限流按主机分桶，GitHub API 的 403 限流在查询前就短路。
+fn query_remote(
+    script: &script::Script,
+    line: Option<&str>,
+    gate: &HostGate,
+    download: &phprt_download::Options,
+) -> Result<Vec<source::Candidate>, String> {
+    let url = script
+        .url_for(line)
+        .map_err(|err| format!("查询失败: {err:#}"))?;
+    if is_github_api(&url)
+        && let Some(reset) = github_rate_limit_reset()
+    {
+        return Err(github_rate_limit_note(Some(reset)));
+    }
+    let host = host_bucket(&url);
+    gate.acquire(&host);
+    let result = source::query(script, line, download).map_err(|err| format!("查询失败: {err:#}"));
+    gate.release(&host);
+    result
 }
 
 /// 按 (组件, 线) 过滤要检查的线；`wanted` 为空时保留全部。
@@ -327,25 +358,14 @@ fn plan_line(
     component: &str,
     line: &str,
     script: &script::Script,
-    once: Option<&Vec<source::Candidate>>,
+    candidates: Result<Vec<source::Candidate>, String>,
 ) -> Step {
     let current = backend.max_version(component, line).unwrap_or_default();
-    let candidates = match once {
-        Some(list) => list.clone(),
-        None => match source::query(script, Some(line), &options.download) {
-            Ok(list) => list,
-            Err(err) => {
-                return done(
-                    component,
-                    line,
-                    Status::Failed,
-                    &current,
-                    "",
-                    "",
-                    format!("查询失败: {err:#}"),
-                );
-            }
-        },
+    let candidates = match candidates {
+        Ok(list) => list,
+        Err(note) => {
+            return done(component, line, Status::Failed, &current, "", "", note);
+        }
     };
     let eligible: Vec<_> = candidates
         .into_iter()
@@ -868,33 +888,73 @@ mod script_inventory {
             let doc: toml_edit::DocumentMut = text
                 .parse()
                 .unwrap_or_else(|err| panic!("{} 不是合法 TOML：{err}", path.display()));
-            let table = doc
-                .get("upstream")
-                .and_then(|item| item.as_table())
-                .unwrap_or_else(|| panic!("{} 缺少 [upstream]", path.display()));
-            let field = |key: &str| {
-                table
-                    .get(key)
-                    .and_then(|item| item.as_str())
-                    .map(str::to_owned)
-            };
             let component = path
                 .parent()
                 .and_then(|dir| dir.file_name())
                 .and_then(|name| name.to_str())
                 .unwrap_or("package");
-            let url =
-                field("url").unwrap_or_else(|| panic!("{} 缺少 upstream.url", path.display()));
-            let link =
-                field("link").unwrap_or_else(|| panic!("{} 缺少 upstream.link", path.display()));
-            if let Err(err) = Script::from_upstream(
-                component,
-                &url,
-                &link,
-                field("version").as_deref(),
-                field("join"),
-            ) {
-                panic!("{} 的 [upstream] 不合法：{err:#}", path.display());
+            let validate = |table: &toml_edit::Table, label: &str| {
+                let field = |key: &str| {
+                    table
+                        .get(key)
+                        .and_then(|item| item.as_str())
+                        .map(str::to_owned)
+                };
+                let url = field("url")
+                    .unwrap_or_else(|| panic!("{} 的 {label} 缺少 url", path.display()));
+                let link = field("link")
+                    .unwrap_or_else(|| panic!("{} 的 {label} 缺少 link", path.display()));
+                if let Err(err) = Script::from_upstream(
+                    component,
+                    &url,
+                    &link,
+                    field("version").as_deref(),
+                    field("join"),
+                ) {
+                    panic!("{} 的 {label} 不合法：{err:#}", path.display());
+                }
+            };
+            let default_upstream = doc.get("upstream").and_then(|item| item.as_table());
+            if let Some(table) = default_upstream {
+                validate(table, "[upstream]");
+            }
+            let mut named = std::collections::BTreeSet::new();
+            if let Some(table) = doc.get("upstreams").and_then(|item| item.as_table()) {
+                for (name, item) in table.iter() {
+                    let upstream = item.as_table().unwrap_or_else(|| {
+                        panic!("{} 的 [upstreams.{name}] 必须是表", path.display())
+                    });
+                    validate(upstream, &format!("[upstreams.{name}]"));
+                    named.insert(name.to_owned());
+                }
+            }
+            let versions = doc
+                .get("versions")
+                .and_then(|item| item.as_table())
+                .unwrap_or_else(|| panic!("{} 缺少 [versions]", path.display()));
+            for (line, item) in versions.iter() {
+                let line_table = item
+                    .as_table()
+                    .unwrap_or_else(|| panic!("{} 的 versions.{line} 必须是表", path.display()));
+                if let Some(upstream) = line_table.get("upstream") {
+                    let name = upstream.as_str().unwrap_or_else(|| {
+                        panic!(
+                            "{} 的 versions.{line}.upstream 必须是字符串",
+                            path.display()
+                        )
+                    });
+                    if !named.contains(name) {
+                        panic!(
+                            "{} 的 versions.{line}.upstream 引用了不存在的 [upstreams.{name}]",
+                            path.display()
+                        );
+                    }
+                } else if default_upstream.is_none() {
+                    panic!(
+                        "{} 的 versions.{line} 没有 upstream，也没有顶层 [upstream]",
+                        path.display()
+                    );
+                }
             }
         }
     }
