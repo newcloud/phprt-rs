@@ -1,7 +1,6 @@
 # Bundle 统一选择范围选项 DSL
 
-状态：方案，未实现。本文是设计讨论稿，文中的 DSL 结构仅为讨论示例，不代表最终确定的
-DSL。
+状态：方案，未实现。本文是已定稿的开发方案，作为设计依据；实现按本文确定的 DSL 和语义落地。
 
 ## 1. 目标
 
@@ -21,6 +20,30 @@ DSL。
 虽然 Recipe 可以在解析时发现不支持的 feature，但 Bundle 本身没有明确表达配置归属。
 
 本 Plan 要解决的是整个 Bundle DSL 的配置归属问题，而不仅仅是 Component 的 features。
+
+### 1.1 当前实现事实
+
+实现时以当前代码为准，重点事实如下：
+
+- 组件默认线目前写在 Bundle **顶层裸键**（如 `swoole = "6.3"`），没有 `[components]` 表。
+- bundled 组件（如 `gd`、`zip`、`openssl`）没有独立版本线，其能力随产品 Recipe 和产品
+  系列变化；它们不能写在 Bundle 顶层，只能出现在产品 Recipe、`[default_components]` 等位置。
+- `[deps]` 的值支持裸线、`包@线` provider 写法，以及 `{ version, pin }`（`pin` 固定补丁
+  版本，不等于版本线）。
+- 还有 `[dep_sources]`（`managed` / `bundled` / `system`）、产品 domain 段（如 `[sapi]`、
+  `[thread_safety]`）以及按平台匹配的 `[target.<表达式>...]` 表。
+- 当前生产路径的 Bundle 层是 Platform Bundle + Product 系列 Bundle，再叠加 CLI 和
+  State；代码中还保留测试用/兼容用的 `bundles/defaults.toml` 和
+  `bundles/<产品>/defaults.toml` 加载入口，设计按生产路径实现。
+- 当前 `[default_components]` 是文件最后一个表：TOML 表头之后的裸键都属于该表；实现新
+  DSL 后继续要求它位于文件最后，Options 表放在它之前。
+- 当前 Bundle 默认 feature 不可用时（`src/bundle.rs` 的 `build_spec`、
+  `src/plan.rs` 的 `apply_default_feature`）是**告警并丢弃**；CLI / State 显式选择不可用
+  才报错。`docs/design/CONTRACT.md` 中“产品 / 系列默认直接报错”的措辞与实际代码和
+  测试不一致，实施时同步修正文档。
+- 当前 `[dep_variants]` 的优先级是：CLI 显式 `variant:` > State 显式 variant >
+  `--static` / `default_static` 静态意向 > Bundle `[dep_variants]` > link unit 自动推导；
+  Bundle 的 `shared` 不会把 static 意向降级。
 
 ## 2. 核心设计原则
 
@@ -59,7 +82,7 @@ Bundle 需要明确区分两个概念：
 - Dependency features、variant。
 - Provider 专属构建选项。
 
-选择与选项应保持结构上的关联，但不能因此增加不必要的 DSL 复杂度。
+选择与选项在结构上关联，但不增加额外引用系统或动态表达式。
 
 ### 2.3 Recipe 与 Bundle 的职责不变
 
@@ -89,128 +112,238 @@ Rust Core：
 
 ## 3. 统一 DSL 的覆盖范围
 
-本次设计需要统一覆盖四类对象。
+本次设计统一覆盖四类对象。
 
 ### 3.1 Product Options
 
-Product 自身的配置，例如：
+Product 自身的配置包括：
 
-- features
-- 构建模式
-- 与产品构建相关的其他选项
+- `features`：产品 feature 集合。
+- 产品 domain 段：如 PHP 的 `[sapi]`、`[thread_safety]`，nginx 的 `[modules]`。
+- 与产品构建相关的其他现有字段。
 
-现有 SAPI、thread_safety 等独立配置轴需要保留其明确语义，不应为了统一而全部塞进 features。
+SAPI、thread_safety 等独立配置轴保留其明确语义，不塞进 `features`。
 
-Product Options 应绑定到 Product 的具体版本线。
+**Product Options 的作用域就是所在 Product Bundle 文件本身**：Product Bundle Header 已经
+固定 `product`、`series`、`package_name`、`tag`，不同系列 / 不同 tag 加载不同文件，切换
+Product 不会在同一文件中残留旧系列选项。因此不新增 `[product_options.<线>]` 表，也不在
+选项中重复写产品版本线；现有顶层 `features` 和 domain 表写法保持不变。
+
+`[target...]` 对产品 domain 的条件覆盖沿用现有写法，并继续只允许覆盖声明白名单中的段
+默认值。
 
 ### 3.2 Component Options
 
-Component 的配置，例如：
+Component 的配置包括：
 
-- features
-- mode
-- 传递给依赖的配置
+- `features`：组件自己的编译开关。
+- `mode`：构建 / 链接形态。
+- `deps`：转给依赖的 feature。
 
-典型案例：Swoole。
-
-当前 Swoole Recipe 分别声明 6.0、6.2、6.3。
-
-6.0 与 6.3 的能力存在明显区别：
-
-- 6.0 只声明 cares 等有限 feature。
-- 6.3 增加 nghttp2、iouring、uring-socket、sqlite、pgsql、ssh2、ftp、brotli、zstd、sockets、mysqlnd、thread 等能力。
-- thread 还要求 PHP 使用 ZTS。
-- iouring 等 feature 有平台约束。
-
-因此，Swoole 6.3 的 features 不能在用户切换到 6.0 后继续作为 6.0 的配置。
-
-Component 的 Options 必须绑定到具体版本线。
-
-### 3.3 Dependency Options
-
-Dependency 的配置，例如：
-
-- features
-- variant
-- static/shared 等构建选项
-
-例如：
+Component Options 必须绑定到具体版本线，写法：
 
 ```toml
-[deps]
-liburing = "2.15"
-```
-
-如果为 liburing 2.15 配置 static variant，这个选项应该明确属于 liburing 2.15，而不是无条件属于 liburing 这个名称。
-
-Dependency Options 也必须绑定到具体版本线。
-
-同时需要保留现有依赖槽与实际 Package 的区别，不能破坏 Dependency Resolver 的 Provider 机制。
-
-### 3.4 Provider Options
-
-当依赖槽选择了不同 Provider 时，Options 必须关联到实际 Provider。
-
-例如：
-
-```toml
-[deps]
-zlib = "zlib-ng-compat@2.3"
-```
-
-此时不能将原本属于 zlib 的版本选项直接应用到 zlib-ng-compat。
-
-Provider Options 应能明确表达：
-
-- 依赖槽。
-- 实际 Package。
-- 实际 Package 的版本线。
-- 对应的构建选项。
-
-需要避免因为 Provider 替换导致原有 Options 被错误继承。
-
-## 4. DSL 设计方向
-
-当前可以考虑以下结构：
-
-```toml
-product = "php"
-series = "8.6"
-
-[product_options."8.6"]
-features = ["..."]
-
-[components]
 swoole = "6.3"
 
 [component_options.swoole."6.3"]
+mode = "shared"
 features = ["cares", "iouring", "pgsql"]
+deps = { liburing = ["..."] }
+```
 
+作用域键规则：
+
+- **有独立版本线的外部组件**：键是 Recipe 版本线（如 `"6.3"`）。
+- **bundled 组件**（gd、zip、openssl 等）：没有独立组件版本线，能力由当前产品系列
+  Recipe 决定；作用域键固定为当前 Bundle 的 `series`（如 `gd` 下的 `"8.6"`）。bundled
+  组件块的作用域与 Bundle 的 `series` 不一致时直接报错。
+- 同一个组件在同一份 Bundle 中可以有多个版本线块，但只有与最终选中的组件线匹配的块生效。
+- 换组件版本线时，旧线块不匹配、不生效，不会把 6.3 的 features 套到 6.0。
+
+典型案例：Swoole 6.0 / 6.3。
+
+- 6.0 只声明 cares 等有限 feature。
+- 6.3 增加 nghttp2、iouring、uring-socket、sqlite、pgsql、ssh2、ftp、brotli、zstd、
+  sockets、mysqlnd、thread 等能力。
+- thread 要求 PHP 使用 ZTS。
+- iouring 等 feature 有平台约束。
+
+6.3 的块在选中 6.0 后不生效；如果 Bundle 显式写了
+`[component_options.swoole."6.0"] features = ["iouring"]`，则在 Plan 阶段报错。
+
+### 3.3 Dependency Options
+
+Dependency 的配置包括：
+
+- `features`：依赖自己的编译开关。
+- `variant`：`shared` / `static` 构建变体。
+
+写法：
+
+```toml
 [deps]
 liburing = "2.15"
 
 [dep_options.liburing."2.15"]
 variant = "static"
+features = ["..."]
 ```
 
-以上仅作为讨论示例，不代表最终确定的 DSL。
+作用域键规则：
 
-设计时需要考虑：
+- 键由**依赖槽**和**最终解析出的 Provider 包线**组成：
+  - 实际包名等于依赖槽名时，允许省略包名，写成 `"2.15"`（等价于
+    `"liburing@2.15"`）；
+  - 实际包名与槽名不同时，必须写成 `"<包名>@<包线>"`，例如
+    `liburing."liburing@2.15"`、`zlib."zlib-ng-compat@2.3"`；
+  - 匹配始终依据求解后的 `(slot, package, package_line)`，不是 `[deps]` 原始字符串。
+- 依赖槽的逻辑线（`PROVIDES` 中用于约束求交的线，如 zlib 的 `1.3`）只参与约束和兼容性
+  校验，不用于 `dep_options` 键；Options 属于实际 Provider Recipe 的包线。
+- 依赖来源 `[dep_sources]` 是 Selection 的一部分，保持现有解析链
+  （CLI > State > Bundle）：来源为 `bundled` / `system` 时该槽不选线、不加载 dep Recipe，
+  对应 `dep_options` 不生效也不报“缺少能力”错误。
+- `pin` 只固定补丁版本，不进入作用域键；修改 `pin` 不使同线 Options 失效。
 
-1. 是否使用统一的 options 命名规则。
-2. Product、Component、Dependency 是否采用相同的结构组织方式。
-3. 是否有必要区分 component_options、dep_options 等表。
-4. Provider 的选项如何表达实际 Package 和版本线。
-5. 如何避免重复书写版本号带来的阅读负担。
-6. 如何保持没有版本相关选项时的 Bundle 简洁性。
+### 3.4 Provider Options
 
-不能为了形式上的统一而引入过多层级。
+当依赖槽选择了不同 Provider 时，Options 属于实际 Provider Package，不按槽名无条件继承：
+
+```toml
+[deps]
+zlib = "zlib-ng-compat@2.3"
+
+[dep_options.zlib."zlib-ng-compat@2.3"]
+features = ["..."]
+```
+
+- 槽名仍是 `zlib`，逻辑约束仍按 `zlib 1.3` 求交。
+- Options 键是 `zlib-ng-compat@2.3`；原本属于默认 zlib 包的块（如
+  `[dep_options.zlib."1.3"]`）不会应用到这个 Provider。
+- Provider 默认包的块和不同名 Provider 的块互不匹配。
+- Provider 包自身可能有多个 `PROVIDES` 逻辑线，但 Options 只匹配它的 Recipe 包线。
+
+Provider Options 不设独立顶层表，统一写在 `[dep_options.<槽>.<包@线>]` 中。
+
+### 3.5 选择身份与作用域键汇总
+
+| 对象 | Selection | Options 作用域键 | 说明 |
+| --- | --- | --- | --- |
+| Product | 安装目标（含 tag）+ 系列，由 Product Bundle 文件确定 | 文件级，无额外线块 | 顶层 `features` / domain 表即 Options |
+| 外部 Component | 组件名 + Recipe 版本线（Bundle 顶层裸键） | `[component_options.<组件>."<组件线>"]` | 与现有顶层写法配合 |
+| bundled Component | 产品 Recipe 中的 bundled 组件 | `[component_options.<组件>."<产品系列>"]` | 无独立组件线，键必须等于 Bundle `series` |
+| Dependency | 槽 + 解析后的 `package + package_line` | `[dep_options.<槽>."<包@包线>"]`；同名包可简写 `"<包线>"` | 逻辑线只用于约束 |
+| Provider | 槽 + 实际 Provider Package + 包线 | 同 `[dep_options.<槽>."<包@包线>"]` | 与默认包块互不匹配 |
+| 依赖来源 / pin | 槽 + `managed/bundled/system`、`version + pin` | 不进入 Options 作用域键 | 来源非 managed 时不应用 Options |
+
+## 4. DSL 设计
+
+### 4.1 标准写法
+
+```toml
+product = "php"
+series = "8.6"
+package_name = "php-8.6"
+tag = "default"
+
+# Product Options：沿用现有顶层 features / domain 表
+features = ["xdebug"]
+
+# Selection：组件默认版本线仍用顶层裸键
+swoole = "6.3"
+
+[deps]
+liburing = "2.15"
+zlib = "zlib-ng-compat@2.3"
+
+# Options：组件按版本线限定
+[component_options.swoole."6.3"]
+mode = "shared"
+features = ["cares", "iouring", "pgsql"]
+deps = { liburing = ["..."] }
+
+# bundled Component 按产品系列限定
+[component_options.gd."8.6"]
+features = ["jpeg", "webp", "freetype"]
+
+# Options：依赖按槽 + 实际包线限定
+[dep_options.liburing."2.15"]
+variant = "static"
+features = ["..."]
+
+# Options：Provider 专属配置
+[dep_options.zlib."zlib-ng-compat@2.3"]
+features = ["..."]
+```
+
+### 4.2 字段与集合语义
+
+**`[component_options.<组件>."<作用域>"]`**
+
+允许字段：
+
+- `features`：组件自己的 feature 集合。
+- `mode`：组件构建模式。
+- `deps`：`{ 依赖槽 = ["依赖 feature", ...] }`，组件向依赖转发的显式配置。
+
+**`[dep_options.<槽>."<作用域>"]`**
+
+允许字段：
+
+- `features`：依赖自己的 feature 集合。
+- `variant`：`shared` 或 `static`。
+
+不允许其他未知字段，写错直接报错。
+
+**`features` 的集合表达式**
+
+`component_options.features` 和 `dep_options.features` 沿用现有集合表达式语义，跨层合并时
+后层以前层结果为 base：
+
+- 不写 `features`：本层不修改，沿用前层。
+- `features = ["a", "b"]`（不含 `...`）：替换前层集合。
+- `features = ["...", "a", "-b"]`：在 base 上增加 `a`、删除 `b`。
+- `features = []`：显式空集合，清空前层默认。
+- `-name` 表示显式关闭；同一表达式同时开关同名 feature 直接报错。
+
+**`mode` 和 `variant`**
+
+标量字段，后层覆盖前层；未写时沿用前层，前层也没有时按现有推导规则确定。
+
+**`deps` 转发**
+
+- 按依赖槽合并：后层只覆盖它写出的依赖槽，未写出的槽继承前层。
+- 同一依赖槽写新列表时替换前层该槽的列表；写空列表 `[]` 表示清掉该槽转发。
+- 列表元素只接受 feature 名，不支持 `...` 表达式。
+- 转发的目标槽必须存在于最终选择；槽不存在、依赖名或 feature 名不在对应 Recipe 中时报错。
+
+### 4.3 文件布局
+
+- Header、顶层产品 `features`、顶层组件版本线、`[deps]` 等裸键和 Choice 表延续现有顺序：
+  顶层裸键必须在所有表头之前。
+- 新增的 `[component_options...]` / `[dep_options...]` / `[target...]` 等表放在
+  `[default_components]` 之前。
+- `[default_components]` 继续必须是文件最后一个表。
+- 表内版本号带点时使用引号（TOML 要求），如 `"6.3"`、`"2.15"`、
+  `"zlib-ng-compat@2.3"`。
+
+### 4.4 旧表的处置
+
+以下旧表由新 DSL 取代，解析器不再支持并给出迁移错误：
+
+- `[dep_features]` → `[dep_options.<槽>."<包@线>"] features = [...]`
+- `[dep_variants]` → `[dep_options.<槽>."<包@线>"] variant = "..."`
+- `[component_presets]` → `[component_options.<组件>."<作用域>"]`
+- `[default_components]` 里的 `mode` / `features` / `deps` / `ref` → 选项移入
+  `[component_options.<组件>."<作用域>"]`；`[default_components]` 只保留默认安装集合，
+  条目写成 `name = {}`。
+
+现有 Bundle 在同一实现变更中迁移，不保留两套语义的兼容层。原本想跨多条线生效的
+`[dep_features]` / `[dep_variants]` / `[component_presets]` 配置，迁移时按实际支持的每条
+`包@线` / 组件线 / 产品系列分别写作用域块，不使用通配符或动态表达式。
 
 ## 5. 选择与选项的解析顺序
 
-必须明确 Bundle Options 的解析时机。
-
-建议采用以下流程：
+Recipe 的 feature 可能通过 `needs` / `dep_configure` 引入新的依赖槽，因此按多阶段求解：
 
 ```text
 Platform Bundle
@@ -222,16 +355,17 @@ CLI
 State
        |
        v
-合并 Selection
+合并 Selection，按优先级确定组件线、依赖槽、Provider 和版本线
+  优先级：CLI 显式 > State 显式 > Product Bundle > Platform Bundle > 自动绑定
        |
        v
-确定最终 Product / Component / Dependency / Provider
+按当前最终选择身份匹配并合并 Options
+  Platform 块 -> Product 块 -> State 显式 -> CLI 显式
        |
        v
-确定各选择对象的版本线
+展开 feature / needs，发现新增依赖槽或依赖线
        |
-       v
-解析与最终选择匹配的 Options
+       +---- 有新的槽、Provider 或线变化 ----> 回到上一步重新解析
        |
        v
 Recipe 能力与兼容性校验
@@ -240,93 +374,107 @@ Recipe 能力与兼容性校验
 Plan
 ```
 
-重点：
+规则：
 
 - 不能先合并所有 Options，再决定最终版本。
 - 不能让旧版本的 Options 因为名称相同而自动作用于新版本。
 - 不能因为更换 Provider 而继续使用不属于该 Provider 的选项。
-- 必须保留配置来源和覆盖关系，以便错误诊断。
+- 先确定初始 Selection 和依赖来源，再匹配 Options；Options 新增的依赖槽必须进入下一轮，
+  直到没有新的绑定或 Options 变化。实现需要检测循环并报错。
+- 依赖来源、pin、Provider、逻辑线拆分等 Selection 信息在 Options 匹配前确定。
+- 所有合并结果保留来源（Platform / Product 文件、State、CLI），用于错误信息和诊断。
 
 ## 6. 跨层覆盖规则
 
-Platform Bundle 与 Product Bundle 仍然遵循现有优先级。
+效果优先级固定为：
 
-但是 Options 的合并必须建立在最终 Selection 上。
-
-例如：
-
-Platform Bundle：
-
-```toml
-[dep_options.liburing."2.15"]
-variant = "shared"
+```text
+CLI 显式 > State 显式 > Product Bundle > Platform Bundle > Recipe 自动推导
 ```
 
-Product Bundle：
+Bundle 内层之间是 Product 覆盖 Platform；同一作用域块按 §4.2 做字段级合并：
 
-```toml
-[deps]
-liburing = "2.15"
+- 标量 `mode` / `variant`：后层覆盖。
+- `features`：以后层表达式在前层结果上求值（`...` 扩展、无 `...` 替换、`[]` 显式空、
+  `-name` 关闭）。
+- `deps`：按依赖槽合并；同一槽后层列表覆盖前层列表，`[]` 清除该槽。
+- 复合集合在多个 tier 中的冲突按现有规则处理，保留各自来源用于报错。
 
-[dep_options.liburing."2.15"]
-variant = "static"
-```
+**换线 / 换 Provider**
 
-最终选择 liburing 2.15 时，Product Bundle 的配置覆盖 Platform Bundle。
+- 最终选择确定后只取作用域匹配的块。上层把版本线从 2.15 改为 2.16，Platform / Product
+  中属于 2.15 的 Options 不生效，不报错、不提示未使用；2.16 有匹配块时应用 2.16 块，
+  没有匹配块时该对象没有额外 Options。
+- 换 Provider 同理：旧 Provider 块不生效，新 Provider 块按自身作用域生效。
+- 未匹配块的语法、作用域格式、对象/线引用错误在 Bundle 加载/校验阶段仍然报错，不因未选中
+  被隐藏。
 
-如果 Product Bundle 将版本改为 2.16，则 Platform Bundle 中属于 2.15 的 Options 不得继续生效。
+**Platform 与 Product 字段边界**
 
-需要明确以下情况：
+- Platform Bundle 允许顶层 `[toolchain]`、`[deps]`、`[dep_sources]`、`[dep_options]` 和
+  `[target...]` 下的 `deps` / `dep_options`；不允许组件线、产品 `features`、
+  `[component_options]`、`[default_components]`、domain。
+- Product Bundle 允许顶层产品 `features`、组件线、`[deps]`、`[dep_sources]`、
+  `[dep_options]`、`[component_options]`、产品 domain、`[target...]` 和文件最后的
+  `[default_components]`。
+- `[target...]` 允许覆盖 Selection 和 Options 的字段与对应层支持的字段一致；同一个命中的
+  平台表内部按现有规则合并，平台表覆盖基础表，条件未命中的表不参与合并但仍做结构校验。
 
-- 上层修改版本线，下层旧版本配置如何处理。
-- 上层修改 Provider，下层 Provider 配置如何处理。
-- CLI 切换版本后，旧 Options 是否仍然有效。
-- State 中用户显式配置与继承的 Bundle 默认配置如何区分。
+**State 与 CLI**
 
-原则是：不能静默将旧版本的显式配置转移到新版本。
+- State 保存显式 Options，并记录所属作用域（组件线 / 依赖 `包@线`）。Bundle 默认 Options
+  不写入 State，每次求解按最终选择重新取匹配块。
+- 组件 / 依赖线变化且 CLI 没有给新 Options 时，旧作用域的 State 显式 Options 不匹配、
+  不生效；新线按新线的 Bundle 默认生效。成功同步后清理旧作用域显式块。
+- CLI 显式 Options 绑定到本次解析出的作用域；没有作用域概念的 CLI 参数在解析出最终线后
+  归入对应作用域。
+- `[dep_sources]` 保持 CLI > State > Bundle；来源非 `managed` 时不应用该槽 `dep_options`。
+- `pin` 不进入作用域；只影响具体补丁解析。
 
 ## 7. 严格校验规则
 
 ### 7.1 不支持的 Options
 
-如果 Options 不属于最终选择对象的能力范围，必须报错。
+**选项名不存在**（feature / mode / variant 未在匹配的 Recipe 中声明）：配置错误，无论来自
+Bundle 默认还是 CLI / State，始终报错。
 
-例如：
+**选项名存在但当前条件不满足**（`requires.product` / `requires.dep` /
+`requires.platform` / `requires.commands` / `requires.thread_safety`）：
 
-```toml
-[components]
-swoole = "6.0"
+- CLI / State 显式 Options：在 Plan 阶段报错，并说明是哪一条 `requires` 不满足。
+- Bundle 默认 Options：延续现有政策，告警并丢弃该 feature，不引入它的 `needs`；不自动
+  生成其他选项，也不静默删除显式配置。
+- 标量 mode / variant 在 Recipe 中声明但当前解析不合法（例如目标链接方式冲突）：按现有
+  约束规则报错，并说明来源。
 
-[component_options.swoole."6.0"]
-features = ["iouring"]
-```
+**作用域不匹配**（选了另一条线、另一个 Provider，或依赖来源非 `managed`）：不应用该块，
+不属于“配置了不支持的能力”。
 
-由于 Swoole 6.0 不支持 iouring，必须在 Plan 阶段明确报错。
-
-错误信息应指出：
+错误信息必须指出：
 
 - 具体对象。
-- 具体版本线。
+- 具体版本线；Provider 场景指出槽、包名、包线。
 - 不支持的选项。
-- 对应 Recipe 声明情况。
+- 对应 Recipe 声明情况或可用选项列表。
+- 配置来源（Bundle 文件与表名 / CLI / State）。
 
-不能自动删除不支持的 feature。
+不能自动删除显式不支持的 feature。
 
-### 7.2 未匹配的 Options
+### 7.2 未匹配的 Options 与校验时机
 
-如果 Bundle 中存在某版本线的 Options，但最终没有选择该版本线，需要明确其处理规则。
-
-需要讨论：
-
-- 未使用的版本线配置是否 warning。
-- 是否在配置加载时校验全部声明。
-- 是否只校验最终选中的版本线。
-
-不能让无效配置长期隐藏。
+- Bundle 解析阶段校验所有声明块的结构：表名、字段名、作用域格式、对象名、依赖槽、
+  Provider 包与包线是否存在、bundled 组件作用域是否等于当前系列、TOML 布局。
+- 这些结构校验不要求为未选中的槽加载未使用 Recipe；非 `managed` 来源的依赖仍按现有规则
+  不加载 dep Recipe。
+- Plan 阶段对最终匹配并生效的块做严格 Recipe 能力与兼容性校验；对已经加载的 Recipe 也可
+  校验其他声明块中的选项名。
+- 未匹配块不生效，也不逐个输出 warning；避免平台层为多个产品系列 / 多个 Provider 写块时
+  产生噪音。`phprt audit` / 验收测试覆盖现有 Bundle 中所有声明块的有效性。
+- `[target...]` 条件未命中的块继续做结构与作用域引用校验，不参与合并。
 
 ### 7.3 兼容约束
 
-除 feature 外，还需要校验：
+除 feature 外，还必须校验：
 
 - mode。
 - variant。
@@ -340,19 +488,20 @@ features = ["iouring"]
 
 ## 8. Component 到 Dependency 的配置转发
 
-需要保留 Component 与 Dependency 的职责边界。
+保留 Component 与 Dependency 的职责边界：
 
-例如 Swoole 6.3 的 pgsql：
-
-- Swoole 的 pgsql 是 Component feature。
-- libpq 是 Dependency。
-- libpq 自身可能有 variant 和其他构建选项。
-
-启用 Swoole pgsql 不应该自动决定 libpq 的 static/shared。
-
-同样，不能将 Component Options 与 Dependency Options 混成一个配置对象。
-
-Recipe 声明依赖和功能关系，Bundle 明确决定具体选择与配置。
+- 组件固有、必需的依赖能力关系写在 Recipe 的 `dep_configure` / feature `needs` 中，例如
+  Swoole 的 pgsql feature 声明需要 libpq。这类关系不需要 Bundle 重复维护。
+- Bundle 的 `[component_options.<组件>."<线>"] deps = { 槽 = ["feature"] }` 只表达显式
+  部署配置，作用域跟随组件线，不决定依赖自己的 variant。
+- 启用 Swoole pgsql 不自动决定 libpq 的 static/shared；libpq 的 variant 来自
+  `[dep_options.libpq."<作用域>"] variant`、CLI / State 或 link unit 推导。
+- 转发的依赖 feature 在最终依赖槽、Provider 和包线确定后校验：
+  - feature 名不在目标 Recipe 中：报错，并指出组件块与目标 Provider / 包线；
+  - feature 名存在但条件不满足：CLI / State 显式转发报错；Bundle 默认转发告警并丢弃
+    （与 §7.1 一致）；
+  - 依赖槽更换 Provider / 包线后，转发列表针对新的最终依赖重新校验，不沿用旧 Provider 的
+    能力结论。
 
 ## 9. 默认配置规则
 
@@ -367,13 +516,32 @@ Recipe 声明依赖和功能关系，Bundle 明确决定具体选择与配置。
 
 支持能力不等于默认配置。
 
-也不要引入 minimal、full 等由 Recipe 隐式提供的默认配置档。
+不引入 minimal、full 等由 Recipe 隐式提供的默认配置档。
 
-## 10. 不希望引入的复杂度
+### 9.1 State 与 CLI 的具体语义
 
-本次重构的一个重要目标是改善 Bundle 的可读性。
+- State 的组件显式 Options 记录作用域（组件线与显式 `mode` / `features` / `deps`）；依赖
+  显式意图记录 `source`、作用域（`package@package_line`）及显式 `variant` / `features`。
+- Bundle 默认 Options 不写入 State；`sync_selection` 不再把 Bundle 解析结果烘焙进 State。
+- 旧 `state.json` 迁移：把现有已保存的组件 / 依赖已解析值附加到其当前线的作用域，作为
+  显式 Options 保存；之后若线发生变化，旧作用域块不匹配且不会作用于新线。
+- CLI / State 的 `feature:[...]` 集合表达式保持现有 `...` 语法：
+  - `...` 以最终作用域下低优先级层（Bundle + 已合并的 State 显式）的集合为 base；
+  - 没有 `...` 替换低优先级集合；
+  - `[]` 显式空；`-name` 关闭。
+- 只改 `version:` 且不写新 Options 时，旧作用域显式 Options 不生效，新线使用新线匹配的
+  Bundle Options；如果用户显式写了与新线不匹配的 Options，则按 §7.1 报错。
+- 既有 `mode` 规则保持：CLI 显式 `mode:` > `--static` 意图推导；Bundle 默认 mode 可被
+  `--static` 意图覆盖；State 显式 mode 的作用域不匹配时不生效。
+- 既有 variant 规则保持：CLI 显式 variant > State 显式 variant（仅匹配当前作用域）>
+  `--static` / `default_static` 静态意向 > 匹配的 Bundle `dep_options.variant` > link unit
+  自动推导；Bundle 默认 `shared` 不把 static 意向降级。
+- `[default_components]` 只在首次初始化方案（`active = false`）时 seed 默认安装集合；
+  `component_options` 作为组件被选中时的默认 Options，不决定组件是否默认安装。
 
-不能为了实现选择范围绑定而引入：
+## 10. 不引入的复杂度
+
+本次重构的重要目标是保持 Bundle 可读性，不引入：
 
 - 复杂的对象引用系统。
 - 多层 Options 继承。
@@ -381,15 +549,17 @@ Recipe 声明依赖和功能关系，Bundle 明确决定具体选择与配置。
 - 复杂的条件配置 DSL。
 - 隐式 feature 裁剪。
 - 需要用户理解内部 Resolver 实现的配置语法。
+- 跨线通配符或隐式默认转移。
 
-避免让 Bundle 演变成一个普通用户难以理解的配置编程语言。
-
-DSL 应该让用户直接看懂：
+DSL 必须让用户直接看懂：
 
 1. 安装什么。
 2. 使用哪个版本。
 3. 启用了什么功能。
 4. 依赖使用什么版本和构建方式。
+
+现有的 `组件 = "线"`、`[deps] 槽 = "线"`、`[deps] 槽 = "包@线"` 写法保持不变；
+Provider 选项统一放在 `[dep_options.<槽>."<包@线>"]`，不需要额外引用或索引表。
 
 ## 11. 验证案例
 
@@ -397,74 +567,100 @@ DSL 应该让用户直接看懂：
 
 ### 案例一：Swoole 6.0 / 6.3
 
-- PHP Bundle 选择 Swoole 6.3。
-- 配置 iouring、pgsql、brotli。
-- 切换到 Swoole 6.0。
-- 确保 6.3 的 Options 不会错误继承。
-- 如果显式配置仍然针对 6.0，则明确报错。
+- PHP Bundle 选择 Swoole 6.3，配置 `[component_options.swoole."6.3"]` 的 iouring、pgsql、
+  brotli。
+- 切换到 Swoole 6.0，确保 6.3 的块不生效、State 中 6.3 显式 Options 不继承。
+- 在 `[component_options.swoole."6.0"]` 显式写 iouring 时明确报错并列出 6.0 可用 feature。
 
 ### 案例二：PHP Product Options
 
-验证 Product 自身的 features、SAPI、thread_safety 等配置轴是否能保持清晰的语义和覆盖关系。
+验证顶层产品 `features`、SAPI、thread_safety 等配置轴和 `[target...]` 覆盖保持清晰语义。
+验证 `php` / `php-full-ext` / `php-zts-embed` 等共享系列的不同安装目标通过不同 Product
+Bundle 文件隔离，产品选项不会跨文件混用。
 
 ### 案例三：GD / libzip
 
-验证 Component Options 与 Dependency Options 的关联是否清楚。
-
-例如 GD 的 jpeg、webp、freetype，以及 zip 对 libzip encryption 的依赖功能。
+- bundled 组件 `gd` / `zip` 使用 `[component_options.<组件>."8.6"]`（作用域等于 Bundle
+  series）。
+- `zip` 的 `deps = { libzip = ["encryption"] }` 按最终 libzip Provider / 包线校验。
+- 切换 libzip 版本线或 Provider 后，验证转发 feature 重新校验且旧线配置不继承。
+- GD 的 jpeg、webp、freetype 组件 feature 与依赖选择分别生效。
 
 ### 案例四：Dependency 版本线
 
-- 选择 liburing 2.15。
-- 配置 static。
-- 切换到 liburing 2.16。
-- 验证旧版本配置不会自动应用。
+- 选择 liburing 2.15，配置 `[dep_options.liburing."2.15"] variant = "static"`。
+- 切换到另一条线（用测试 fixture 增加第二条测试线，或换成仓库中已有多条线的依赖；不依赖
+  当前不存在的 liburing 2.16），验证 2.15 的块不生效、新线按自身块或默认处理。
 
 ### 案例五：Provider 替换
 
-- zlib 槽选择默认 zlib。
-- 切换到 zlib-ng-compat。
-- 验证 Provider 专属 Options 不会混用。
+- zlib 槽选择默认 zlib 并配置作用域块。
+- 切换到 `zlib = "zlib-ng-compat@2.3"`，验证默认包的 `[dep_options.zlib."1.3"]` 不套到
+  provider 上，只有 `[dep_options.zlib."zlib-ng-compat@2.3"]` 生效。
+- 验证消费者逻辑线约束仍按 zlib 1.3 求交，Options 按 `zlib-ng-compat@2.3` 校验。
 
-### 案例六：跨层覆盖
+### 案例六：跨层与 target 覆盖
 
-验证 Platform、Product、CLI、State 在不同选择和 Options 下的覆盖行为。
+- Platform 写 2.15 / 2.16 或不同 Provider 的块，Product 选择其一，验证只匹配最终作用域。
+- 同线 Platform / Product 的 `features` 用 `...` / 替换 / `[]` / `-name` 合并，`mode` /
+  `variant` 覆盖，`deps` 按槽合并。
+- `[target...]` 命中时覆盖 Selection / Options，未命中时不参与但结构错误仍报错。
+- 验证 Platform Bundle 字段边界和新开放 `[dep_options]` / target 字段。
 
-## 12. 可能涉及的代码和文档
+### 案例七：来源、State、CLI、pin、variant
 
-先根据当前仓库确认实际实现，不要直接假定旧代码结构仍然有效。
+- `[dep_sources]` 为 `bundled` / `system` 时不应用 `dep_options`，不因缺少能力报错。
+- State 已有旧线显式 Options，仅执行 `version:6.0` 时旧块不继承，新线默认生效；成功同步后
+  旧作用域块被清理。
+- CLI `feature:[...]` 的 `...` base、替换、`[]` 与 Bundle Options 的衔接正确。
+- 修改 `pin` 不使同线 Options 失效。
+- `--static` 与 Bundle variant、CLI / State 显式 variant 的优先级与现有规则一致。
 
-重点检查：
+### 案例八：旧 DSL 迁移与拒绝
 
-- Bundle TOML 解析。
-- Bundle 合并逻辑。
-- Selection 与 Provider 解析。
-- Component / Dependency Options 解析。
-- Plan 构建过程。
-- Recipe 能力校验。
-- CLI 参数覆盖。
-- State 持久化与恢复。
-- 现有 Bundle 配置和测试。
+- 旧 `[dep_features]` / `[dep_variants]` / `[component_presets]` 或
+  `[default_components]` 内联选项被解析器拒绝，错误指出迁移到哪个新表。
+- 现有 in-tree Bundle 全部迁移后通过 `python3 scripts/check-bundles.py` 与各产品系列
+  plan / audit 测试。
 
-可能涉及 `src/bundle.rs`、`src/plan.rs`、`src/recipe.rs`、`src/package.rs` 及相关 CLI / State 实现，实际以当前代码为准。
+## 12. 涉及的代码和文档
 
-## 13. 实施要求
+先根据当前仓库确认实际实现；实现重点修改：
 
-本 Plan 首先是 DSL 设计与实现方案，不要求一次性完成所有未来能力。
+- `src/bundle.rs`：Bundle TOML 解析、`ProductBundle` / `TargetTable` / `Merged`、三层合并、
+  `component_options` / `dep_options` / `default_components` 解析、作用域校验、表顺序和
+  旧表拒绝、字段白名单（生产路径 `load_package_selected`；测试入口 `BundleLayers::load`
+  同步或明确处理）。
+- `src/plan.rs`：依赖 feature 默认、默认 feature 可用性策略、闭包求解与 Options 迭代。
+- `src/recipe.rs`：`Selection` / `ComponentSpec` / `DepIntent`、feature `requires`、`needs`、
+  `dep_configure`、provider 逻辑线与包线解析辅助。
+- `src/package.rs`：Product / Component / Dependency 线选择、`PROVIDES` 与 Provider 匹配。
+- `src/state.rs`：`ComponentState` / `DepState` 作用域化、`effective_selection`、
+  `sync_selection`、`set_deps`、`as_selection`、旧状态迁移。
+- `src/spec.rs`：`FeatureExpr` 解析、`eval`、`compose`（保持现有 `...` / `[]` / `-name`
+  语义）。
+- `src/main.rs`：CLI `--component` / `--dep` / `--feature` / `--static` 参数与 state 合并。
+- `bundles/`：Platform Bundle 与所有 Product Bundle 迁移到新 DSL；`packages/` 中需要与
+  Options / target / Provider 验证相关的 recipe 只按实际需求检查，不改变 Recipe 默认配置
+  职责。
+- 文档同步：`docs/design/CONTRACT.md`、`docs/design/SOLVER.md`、`docs/design/FEATURES.md`、
+  `docs/manual/RECIPES.md`、`docs/manual/USER.md`、`docs/agents/EXAMPLES.md`；同时修正
+  CONTRACT 中默认 feature 不可用策略与代码不一致的描述。
+- 测试：跨线切换、Provider 切换、bundled 组件作用域、Product 多 tag、跨层合并、target
+  条件表、dep_sources、未使用块校验、不兼容显式选项、CLI / State 改线、旧 State 迁移、
+  `pin` / variant 优先级等。
 
-建议按以下顺序推进：
+## 13. 实施顺序
 
-1. 读取当前 Bundle、Recipe、Resolver、Plan 的实现。
-2. 梳理现有 Selection 与 Options 的所有配置入口。
-3. 确定统一 DSL 的结构和语义。
-4. 使用 Swoole 6.0 / 6.3 验证设计。
-5. 使用 Dependency、Provider、Product 验证设计。
-6. 明确跨层覆盖和 CLI / State 行为。
-7. 再修改 Rust 解析与校验逻辑。
-8. 逐步迁移现有 Bundle，并补充测试。
-9. 更新设计文档与示例。
-
-不要在 DSL 尚未确定之前大规模修改所有 Bundle。
+1. 按本文 DSL 规格先修改 Bundle 解析类型和校验（含旧表拒绝与作用域校验）。
+2. 修改 Selection / Options 匹配和 Plan 多阶段求解（含 `needs` 新增依赖迭代）。
+3. 修改 State 作用域化、CLI 合并与迁移。
+4. 用 Swoole 6.0 / 6.3、bundled GD / libzip、Dependency 多线、Provider、Product / target
+   案例补测试验证。
+5. 一次性迁移 in-tree Bundle 与 Platform Bundle，移除旧表写法并更新脚本检查。
+6. 更新文档与示例，跑完整验收（fmt、clippy、workspace tests、slow tests、docs check、
+   `scripts/check-bundles.py`）。
+7. 不在 DSL 实现未完成前改动无关 Bundle 或 Recipe 行为。
 
 ## 14. 最终设计目标
 
@@ -487,3 +683,33 @@ DSL 的统一性体现在语义、归属和合并规则一致，而不是强迫�
 - CLI / State 行为一致。
 - 普通用户容易阅读和理解。
 - 不引入超过实际需求的 DSL 复杂度。
+
+## 15. 已定稿的设计决策
+
+1. **作用域键**：Product Options 由 Product Bundle 文件固定作用域；外部组件用
+   `[component_options.<组件>."<组件线>"]`；bundled 组件用产品系列
+   `[component_options.<组件>."<系列>"]`；依赖 / Provider 用
+   `[dep_options.<槽>."<包@包线>"]`，同名包允许省略包名，逻辑线只用于约束。
+2. **Provider 安全**：匹配基于最终解析出的 `(slot, package, package_line)`，默认包与
+   不同名 Provider 块互不匹配；`zlib = "zlib-ng-compat@2.3"` 的 Options 只能命中
+   `zlib-ng-compat@2.3`。
+3. **Selection 写法**：组件线顶层裸键、`[deps]` 的 `槽 = "线"` / `槽 = "包@线"` /
+   `{ version, pin }` 保持现有直白写法；不引入 `[components]` 或重复的产品线块。
+4. **统一 Options 表**：组件和依赖的所有选项分别集中在 `component_options` /
+   `dep_options`；移除 `[dep_features]`、`[dep_variants]`、`[component_presets]`，
+   `[default_components]` 只保留默认安装集合且继续位于文件最后。
+5. **跨层合并**：优先级 CLI > State > Product > Platform；同作用域按字段合并，标量覆盖，
+   `features` 使用现有 `...` / `-name` / `[]` 集合表达式，`deps` 按依赖槽合并并以列表覆盖。
+6. **错误策略**：未知 feature / mode / variant 名始终报错；已声明但 requires 不满足时，
+   显式 CLI / State 报错，Bundle 默认告警并丢弃；未匹配作用域块不生效且不告警。所有声明块
+   做结构与作用域校验，匹配块做严格能力校验。
+7. **解析顺序**：先合并 Selection、确定 Provider / 线，再匹配 Options；feature `needs`
+   新增依赖槽时迭代求解直到稳定并检测循环。
+8. **State / CLI**：State 保存带作用域的显式 Options，Bundle 默认不写入；改线后旧作用域
+   显式 Options 不继承并在同步后清理；`...` 以低优先级合并结果为 base；`pin` 不进入作用域。
+9. **来源、variant、转发**：`dep_sources` 保持 Selection 语义，非 managed 不应用 Options；
+   variant 保持现有优先级与 `--static` 规则；组件固定依赖关系属于 Recipe，Bundle 的
+   `component_options.deps` 是显式转发并在最终依赖作用域上严格校验。
+10. **迁移**：现有 Bundle 一次性迁移到新 DSL；旧表直接拒绝并给出迁移提示；验收包含
+    Swoole 6.0 / 6.3、bundled GD / libzip、多线依赖、Provider、跨层 / target、State / CLI、
+    旧表拒绝和完整测试验收。
