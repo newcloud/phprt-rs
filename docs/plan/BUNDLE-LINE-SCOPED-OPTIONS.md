@@ -3,6 +3,19 @@
 状态：方案，未实现，仅作为讨论稿，不代表已经确定的 DSL。本文记录 Bundle 中版本线
 与选项分开描述导致的问题，以及一个候选改法；语法、作用范围和迁移方式都还需要确认。
 
+## 0. 现状为什么一直没改
+
+当前 Bundle DSL 的写法是直白的：顶层 `swoole = "6.3"`、`[deps] liburing = "2.15"`、
+provider 替换 `[deps] zlib = "zlib-ng-compat@2.3"`，再配 `[component_presets]`、
+`[dep_features]`、`[dep_variants]`，用户基本看名字就知道在选什么。也正因为好理解，
+这套 DSL 一直没有必要改。
+
+但多版本 Star 和更细的 feature 拆分落地后，同一个组件 / 依赖槽下可选项的差异变大，
+分开描述的选项开始频繁和最终选择失配：换一条线、换一个 provider 或只改一层覆盖，
+旧选项仍留在稳定名字上。现在的问题已经不是“写法不够优雅”，而是继续不改会在正常
+切版本 / 换 provider 时产生错误或错误套用配置。因此需要改，但**新方案必须保留当前
+DSL 直白、用户容易理解的部分，不能为了结构严格而变得难读或难写**。
+
 ## 1. 当前问题
 
 Bundle 里“选哪条版本线 / 哪个 provider 包”和“给这个组件或依赖槽配什么选项”写在
@@ -28,10 +41,33 @@ build 变体；但 Bundle 的键只使用组件名、依赖槽名或包名，这
   该 feature 或变体的线，或者换 provider 包，选项不会自动失效。
 - 平台层只覆盖依赖线，产品层按槽名写的依赖 feature / 变体在合并后仍被应用。
 
+### 1.1 provider 替换也是同一类问题
+
+`[deps]` 支持 provider 写法，例如：
+
+```toml
+[deps]
+zlib = "zlib-ng-compat@2.3"
+```
+
+这里槽名仍是 `zlib`，实际选中的包却是 `zlib-ng-compat@2.3`。当前按槽名挂的
+`[dep_features] zlib`、`[dep_variants] zlib` 不能区分“原来的 zlib 包”和
+“zlib-ng-compat provider”：
+
+- 同一槽从 `zlib = "1.3"` 换成 `zlib = "zlib-ng-compat@2.3"` 时，槽级 feature /
+  变体继续生效，可能套到不支持它们的 provider 上；
+- 全局 `[dep_features]` 按具体包名索引，`zlib` 的全局配置不会命中
+  `zlib-ng-compat`，新 provider 又少了一份对应配置；
+- 两条 provider 线声明的 feature、变体、产物可能不同，用户切换 provider 时不应该
+  还需要自己记住哪些 feature 属于旧包。
+
+所以方案不能只处理“同名包换版本线”，还必须把**槽 + 实际 provider 包 + 版本线**
+作为完整身份来考虑 `zlib = "zlib-ng-compat@2.3"` 这类配置。
+
 CLI / State 也有同类情况：State 中保留了某条线的 feature 集合，用户只改
 `version:6.0` 时，旧 feature 仍会参与校验。
 
-### 1.1 为什么不能直接忽略不支持的选项
+### 1.2 为什么不能直接忽略不支持的选项
 
 feature 的语义差异很大：有的只是增强，有的带硬依赖或模块冲突，`dep_variants` 和
 组件 `mode` 还直接决定构建形态与链接方式。静默丢弃会让产物能力悄悄变化。
@@ -92,6 +128,11 @@ zlib = "zlib-ng-compat@2.3"
 features = ["..."]
 ```
 
+这里 `[deps] zlib = "zlib-ng-compat@2.3"` 的现有直观写法应尽量保留，不要求用户为了
+换 provider 改写成一堆嵌套表。需要进一步考虑的是：provider 身份在选项块键里怎样写
+才既准确又不啰嗦（例如长 `包@线` 字符串在 `[deps]` 和选项块各写一次是否可接受），
+以及没有额外选项时是否完全不需要写选项块。
+
 ### 2.1 候选语义
 
 - **先合并选择，再取选项**：三层 Bundle 合并后，先确定每个组件 / 依赖槽最终的
@@ -133,7 +174,9 @@ gd = { ref = "component_presets.gd" }
 以下问题没有结论，不能把本文当成最终设计：
 
 1. **语法是否采用 `component_options` / `dep_options`**：块名、是否必须是子表、带点
-   版本号的引号写法、provider 的键是全写 `包@线` 还是允许默认包简写。
+   版本号的引号写法、provider 的键是全写 `包@线` 还是允许默认包简写。特别是
+   `zlib = "zlib-ng-compat@2.3"` 这种现有选择写法已经直白易懂，新配置块不能把它变复杂；
+   要评估键里重复写长 `包@线` 的可读性，以及是否能接受只在需要配置选项时才写块。
 2. **按线选项块 vs 内联绑定对象**：内联写法更短，例如
    `liburing = { line = "2.15", variant = "static", features = [...] }`；但用户只改
    `line` 字段时选项仍在同一对象里，结构上不会自动失效。按线块能保证换线不继承旧选项，
@@ -178,7 +221,11 @@ gd = { ref = "component_presets.gd" }
 - `bundles/`：现有 Bundle 配置迁移；
 - `docs/design/CONTRACT.md`、`docs/design/FEATURES.md`、`docs/manual/RECIPES.md`、
   `docs/manual/USER.md`、`docs/agents/EXAMPLES.md` 等现行文档；
-- 测试：跨线切换、provider 切换、跨层合并、未使用块、不兼容显式选项和 CLI/State
-  改线等场景。
+- 测试：跨线切换、provider 切换（如 `zlib` 与 `zlib-ng-compat@线`）、跨层合并、
+  未使用块、不兼容显式选项和 CLI/State 改线等场景。
+
+新 DSL 的验收还要包含可读性约束：现有 `组件 = "线"`、`[deps] 槽 = "线"`、
+`[deps] 槽 = "包@线"` 这类直白写法应保留，用户不需要理解额外概念就能完成版本线和
+provider 选择。
 
 本方案不改变 recipe 的能力声明方式，也不在 package 中引入默认构建配置。
