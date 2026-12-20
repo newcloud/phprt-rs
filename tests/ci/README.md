@@ -41,6 +41,7 @@ tests/ci/
 ```bash
 tests/ci/php-ext-matrix.sh simplexml xml xmlreader xmlwriter zstd brotli
 PLAN_ONLY=1 tests/ci/php-ext-matrix.sh simplexml zstd
+STATIC=1 tests/ci/php-ext-matrix.sh --series "8.6" simplexml
 tests/ci/php-ext-matrix.sh --series "7.4 8.6" --matrix "7.4:ast;8.6:ast"
 ```
 

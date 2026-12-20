@@ -13,12 +13,14 @@
 #   tests/ci/php-ext-matrix.sh --matrix "7.4:ast,mailparse;8.6:ast"
 #   COMPONENTS="simplexml zstd" tests/ci/php-ext-matrix.sh
 #   MODE=shared tests/ci/php-ext-matrix.sh --series 8.6 simplexml
+#   STATIC=1 tests/ci/php-ext-matrix.sh --series 8.6 simplexml
 #
 # 环境变量：
 #   SERIES        默认 "7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6"
 #   COMPONENTS    没有位置参数时使用的组件列表（空格分隔）
 #   MATRIX        显式矩阵，格式 "系列:组件1,组件2;系列:组件1"，覆盖自动推导
 #   MODE          传给组件 spec 的模式：static 或 shared（可选）
+#   STATIC        设为 1 时给 plan / install 传 --static（非变体 php bundle 静态路径）
 #   PHPRT         现成 phprt 二进制；默认用仓库的 cargo run --release -q
 #   DOWNLOAD_DIR  下载缓存目录；默认取仓库旁边的 downloads（若存在）
 #   OPT_DIR       共享依赖安装目录（可选）
@@ -44,10 +46,11 @@ NO_REFRESH="${NO_REFRESH:-0}"
 ROOT_BASE="${ROOT_BASE:-${TMPDIR:-/tmp}/phprt-php-ext-matrix-$$}"
 MATRIX="${MATRIX:-}"
 MODE="${MODE:-}"
+STATIC="${STATIC:-0}"
 SMOKE_PHP="${SMOKE_PHP:-}"
 
 usage() {
-  sed -n '2,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
 }
 
 ARG_COMPONENTS=()
@@ -56,6 +59,7 @@ while [ $# -gt 0 ]; do
     --series) SERIES="$2"; shift 2 ;;
     --matrix) MATRIX="$2"; shift 2 ;;
     --mode) MODE="$2"; shift 2 ;;
+    --static) STATIC=1; shift ;;
     --plan-only) PLAN_ONLY=1; shift ;;
     --offline) OFFLINE=1; shift ;;
     --keep) KEEP=1; shift ;;
@@ -84,6 +88,10 @@ if [ "${#SERIES_LIST[@]}" -eq 0 ]; then
 fi
 if [ -n "$MODE" ] && [ "$MODE" != "static" ] && [ "$MODE" != "shared" ]; then
   echo "MODE 只能是 static 或 shared：$MODE" >&2
+  exit 2
+fi
+if [ "$STATIC" != "0" ] && [ "$STATIC" != "1" ]; then
+  echo "STATIC 只能是 0 或 1：$STATIC" >&2
   exit 2
 fi
 if [ -n "$SMOKE_PHP" ]; then
@@ -304,6 +312,8 @@ for series in "${SERIES_LIST[@]}"; do
     [ -n "${DOWNLOAD_DIR:-}" ] && GLOBAL_ARGS+=(--download-dir "$DOWNLOAD_DIR")
     [ -n "${OPT_DIR:-}" ] && GLOBAL_ARGS+=(--opt-dir "$OPT_DIR")
     [ -n "${BUILD_DIR:-}" ] && GLOBAL_ARGS+=(--build-dir "$BUILD_DIR")
+    STATIC_ARGS=()
+    [ "$STATIC" = "1" ] && STATIC_ARGS+=(--static)
     DOWNLOAD_ARGS=()
     [ "$NO_REFRESH" = "1" ] || DOWNLOAD_ARGS+=(--no-refresh)
     [ "$OFFLINE" = "1" ] && DOWNLOAD_ARGS+=(--offline)
@@ -314,7 +324,7 @@ for series in "${SERIES_LIST[@]}"; do
     done
 
     step "php@$series：plan ${comp_array[*]}"
-    phprt "${GLOBAL_ARGS[@]}" plan "php@$series" "${PLAN_SPECS[@]}" \
+    phprt "${GLOBAL_ARGS[@]}" plan "php@$series" "${PLAN_SPECS[@]}" "${STATIC_ARGS[@]}" \
       >"$LOG_DIR/plan-$series.log"
     echo "PASS: php@$series plan"
 
@@ -324,7 +334,7 @@ for series in "${SERIES_LIST[@]}"; do
 
     step "php@$series：install ${comp_array[*]}"
     phprt "${GLOBAL_ARGS[@]}" install "php@$series" "${PLAN_SPECS[@]}" \
-      "${DOWNLOAD_ARGS[@]}" >"$LOG_DIR/install-$series.log" 2>&1
+      "${STATIC_ARGS[@]}" "${DOWNLOAD_ARGS[@]}" >"$LOG_DIR/install-$series.log" 2>&1
 
     ENTRY="$ROOT/myphp-$series"
     [ -x "$ENTRY" ] || fail "$series" "入口不存在：$ENTRY"

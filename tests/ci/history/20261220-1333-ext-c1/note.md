@@ -41,6 +41,9 @@
 - 统一多版本矩阵 `OFFLINE=1 tests/ci/history/20261220-1333-ext-c1/test.sh` 通过：
   `ALL PASS: 7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6`（7.4～8.1 每系列 6 个组件，
   8.2～8.5 每系列 7 个，8.6 为 6 个不含 spx）；
+- 非变体 `php@<系列>` bundle 的 `--static` 路径（`STATIC=1`）矩阵同样通过全部 8 个
+  系列：`ALL PASS: 7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6`（产品默认组件与内置组件 fold，
+  依赖库使用 static 变体；C1 外部扩展仍按 shared 链接；不测 `php-full-ext@8.6`）；
 - 兼容边界：`plan php@7.4 --component deepclone`、`plan php@8.1 --component deepclone`、
   `plan php@8.6 --component spx` 均在求解前报未知组件；
 - `audit php@8.5` / `audit php@8.6`：本批新组件上游选项全部处置，仅余预存未解压
@@ -52,6 +55,7 @@
   38 内置 + 15 外部）。
 
 没测：
+- `php-full-ext@8.6` 的 `--static` 安装路径（本批只测非变体 `php@<系列>` bundle）；
 - PHP 8.6 上显式选择 `spx` 被组件可见性拒绝，未尝试绕过 compat 强制编译；
 - 7.4～8.1 上 `deepclone` 上游最低 PHP 8.2，未尝试强制编译；
-- 本批仅完成 shared 构建；未为 static fold 构建这些外部扩展。
+- 本批外部扩展仅完成 shared 构建；未为 static fold 构建这些外部扩展。

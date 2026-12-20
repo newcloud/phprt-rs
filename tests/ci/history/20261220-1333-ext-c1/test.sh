@@ -10,4 +10,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../../../.."
 COMPONENTS=(inotify dio ev excimer deepclone spx xhprof)
 SERIES="${SERIES:-7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6}"
 
+# 默认路径：依赖 shared，外部扩展 shared。
 tests/ci/php-ext-matrix.sh --series "$SERIES" "${COMPONENTS[@]}"
+
+# 非变体 php bundle 的静态路径：产品默认组件与内置组件 fold，依赖库用 static 变体。
+STATIC=1 tests/ci/php-ext-matrix.sh --series "$SERIES" "${COMPONENTS[@]}"
