@@ -101,10 +101,10 @@ https://wiki.php.net/rfc/make_opcache_required 。
 - `tidy`：依赖 `packages/dep/tidy`（tidy-html5 5.8.0，CMake 库，`BUILD_SHARED_LIB`
   控制共享/静态，`CMAKE_POLICY_VERSION_MINIMUM=3.5` 兼容 CMake 4），
   `--with-tidy={dep:tidy}`；
-- `pgsql` / `pdo_pgsql`：共用 `packages/dep/libpq`（PostgreSQL 18.7，只编
-  `src/interfaces/libpq` 和 `pg_config`；安装 `postgres_ext.h` / `pg_config.h` /
-  `libpq/libpq-fs.h`，把 `libpgcommon_shlib.a` / `libpgport_shlib.a` 合并进 `libpq.a`），
-  `--with-pgsql={dep:libpq}` / `--with-pdo-pgsql={dep:libpq}`；
+- `pgsql` / `pdo_pgsql`：共用 `packages/dep/libpq`（支持 18 / 19 两条线，默认 18.7，
+  19 线为 19.0；只编 `src/interfaces/libpq` 和 `pg_config`；安装 `postgres_ext.h` /
+  `pg_config.h` / `libpq/libpq-fs.h`，把 `libpgcommon_shlib.a` / `libpgport_shlib.a`
+  合并进 `libpq.a`），`--with-pgsql={dep:libpq}` / `--with-pdo-pgsql={dep:libpq}`；
 - `readline`：复用已有 `packages/dep/libedit`（提供 `editline` 槽）+ `ncurses`，
   用 `--with-libedit` 而不是 GNU readline，`--with-readline` 记 ignored。
 

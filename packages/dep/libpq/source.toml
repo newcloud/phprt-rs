@@ -5,10 +5,14 @@ artifacts = [
   { version = "18.7", url = "https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2", sha256 = "441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd" },
 ]
 
-# 上游 /pub/source/ 只列 vX.Y/ 目录；这里固定当前补丁目录，升补丁时同步改版本、
-# URL 和版本目录。
+[versions."19"]
+artifacts = [
+  { version = "19.0", url = "https://ftp.postgresql.org/pub/source/v19.0/postgresql-19.0.tar.bz2", sha256 = "a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d" },
+]
+
+# 上游 /pub/source/ 只列 vX.Y/ 目录；从目录名取版本，再按 v{版本}/ 拼下载地址。
 [upstream]
-url = "https://ftp.postgresql.org/pub/source/v18.7/"
-link = 'href="(?P<link>postgresql-[0-9.]+\.tar\.bz2)"'
-version = '^postgresql-(?P<version>[0-9]+(?:\.[0-9]+)*)\.tar\.bz2$'
-join = "https://ftp.postgresql.org/pub/source/v18.7/{link}"
+url = "https://ftp.postgresql.org/pub/source/"
+link = 'href="v(?P<link>[0-9]+\.[0-9]+)/"'
+version = '^(?P<version>[0-9]+\.[0-9]+)$'
+join = "https://ftp.postgresql.org/pub/source/v{link}/postgresql-{link}.tar.bz2"

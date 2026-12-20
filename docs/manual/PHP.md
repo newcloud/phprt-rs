@@ -809,8 +809,8 @@ PHP 默认不编它们（`posix` 等仍保持产品基础行为）。依赖库�
 | --- | --- | --- | --- |
 | `gmp` | `gmp` | 6.3（GNU MP 6.3.0） | `--with-gmp={dep:gmp}` |
 | `tidy` | `tidy` | 5.8（tidy-html5 5.8.0） | `--with-tidy={dep:tidy}` |
-| `pgsql` | `libpq` | 18（PostgreSQL libpq 18.7） | `--with-pgsql={dep:libpq}` |
-| `pdo_pgsql` | `libpq` | 18 | `--with-pdo-pgsql={dep:libpq}` |
+| `pgsql` | `libpq` | 18（默认，18.7）/ 19（19.0） | `--with-pgsql={dep:libpq}` |
+| `pdo_pgsql` | `libpq` | 18（默认，18.7）/ 19（19.0） | `--with-pdo-pgsql={dep:libpq}` |
 | `readline` | `editline` | `libedit@3.1` + `ncurses 6.5` | `--with-libedit`（libedit 提供 readline 接口） |
 | `bz2` | `bzip2` | 1.0（bzip2 1.0.8） | `--with-bz2={dep:bzip2}` |
 | `ldap` | `openldap` | 2.6（OpenLDAP 2.6.16，未启用 SASL） | `--with-ldap={dep:openldap}` |

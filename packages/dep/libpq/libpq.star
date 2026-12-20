@@ -8,6 +8,7 @@
 # PHP 只链 -lpq；把这两个 shlib 归档合并进 libpq.a，避免静态链接缺符号。
 def target(ctx):
     self = ctx["self"]
+    version = self["version"]
 
     pg_config = (
         "cat > {prefix}/bin/pg_config <<'EOF'\n"
@@ -17,7 +18,7 @@ def target(ctx):
         + "  --includedir|--pkgincludedir) echo \"$prefix/include\" ;;\n"
         + "  --libdir|--pkglibdir) echo \"$prefix/lib\" ;;\n"
         + "  --bindir) echo \"$prefix/bin\" ;;\n"
-        + "  --version) echo \"PostgreSQL 18.7\" ;;\n"
+        + "  --version) echo \"PostgreSQL " + version + "\" ;;\n"
         + "  --cppflags) echo \"-I$prefix/include\" ;;\n"
         + "  --libs) echo \"-lpq\" ;;\n"
         + "  *) exit 1 ;;\n"

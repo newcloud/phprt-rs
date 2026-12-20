@@ -154,7 +154,7 @@ recipe = "ext/pdo_mysql.star"
 recipe = "ext/pdo_pgsql.star"
 
 [components.pdo_pgsql.deps."8.3"]
-libpq = ["18"]
+libpq = ["18", "19"]
 
 [components.pdo_sqlite]
 recipe = "ext/pdo_sqlite.star"
@@ -166,7 +166,7 @@ sqlite = ["3.54"]
 recipe = "ext/pgsql.star"
 
 [components.pgsql.deps."8.3"]
-libpq = ["18"]
+libpq = ["18", "19"]
 
 [components.phar]
 

@@ -1225,8 +1225,11 @@ recipe = "recipe.star"
         assert_eq!(php.components["xmlwriter"].deps["8.6"]["libxml2"], ["2.15"]);
         assert_eq!(php.components["gmp"].deps["8.6"]["gmp"], ["6.3"]);
         assert_eq!(php.components["tidy"].deps["8.6"]["tidy"], ["5.8"]);
-        assert_eq!(php.components["pgsql"].deps["8.6"]["libpq"], ["18"]);
-        assert_eq!(php.components["pdo_pgsql"].deps["8.6"]["libpq"], ["18"]);
+        assert_eq!(php.components["pgsql"].deps["8.6"]["libpq"], ["18", "19"]);
+        assert_eq!(
+            php.components["pdo_pgsql"].deps["8.6"]["libpq"],
+            ["18", "19"]
+        );
         assert_eq!(php.components["readline"].deps["8.6"]["editline"], ["3.1"]);
         assert_eq!(php.components["bz2"].deps["8.6"]["bzip2"], ["1.0"]);
         assert_eq!(php.components["ldap"].deps["8.6"]["openldap"], ["2.6"]);
