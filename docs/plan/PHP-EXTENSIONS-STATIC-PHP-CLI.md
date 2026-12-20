@@ -53,7 +53,7 @@ static-php-cli 的相关事实：
 | C2 复用现有依赖 | `lz4`、`xz`、`raphf` + `http`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec` | `lz4` / `xz` 需把既有 dep 改名为 `liblz4` / `libxz`；`http` 依赖 `raphf`、`curl`、`zlib`、`brotli` 及可选 `icu` / `idn2`；`fastchart` 复用 `freetype` 及可选图像库；`mysqlnd_*` 复用 `mysqlnd`、`libsodium`、`openssl` | P0 |
 | C3 新增小型依赖 / PIE B5 | `uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac`、`dba` | `uuid` -> `libuuid`；`decimal` -> `libmpdec`；`maxminddb` -> `libmaxminddb`；`snappy` -> `snappy`；`uv` -> `libuv`；`yac` -> `fastlz`；`xlswriter` 复用内置 `zip` / `zlib` 与 `openssl`；`simdjson` 无新库；`dba` 为内置扩展，handler 与可选 `qdbm` 在阶段 1 确认 | P1 |
 | C4 按需重型 | `event`、`gearman`、`wikidiff2`、`luasandbox`、`swow`、`clickhouse`、`fastjson`、`phpser`、`trader`、`memcache`、`pqcrypto`、`grpc` | 新增 `libevent` / `libgearman` / `libthai` / `libdatrie` / `lua51` 等较大依赖，或需要 C++ / Rust（ext-php-rs）/ 大量静态补丁；`grpc` 参考 static-php-cli 的官方 `grpc/grpc-php-ext` + gRPC C++ 库方案 | P2 |
-| 不做 | `sqlsrv`、`pdo_sqlsrv`、`rar`、`imap`（8.4+）、`glfw`、`gmssl` | 专有 ODBC 驱动或许可证/平台限制；`imap` 在 PHP 8.4 已移出 PHP 源码，phprt 7.4～8.3 已有内置 `imap` 组件 | — |
+| 不做 | `sqlsrv`、`pdo_sqlsrv`、`rar`、`imap`（全系列）、`glfw`、`gmssl` | 专有 ODBC 驱动或许可证/平台限制；`imap` 已被官方放弃并从 PHP 8.4 移出核心，官方推荐 FFI 等替代方式，7.4～8.3 也不补旧 recipe | — |
 
 C1 已于 2026-12-20 完成并落地（7 个扩展、无新增依赖；验证记录见
 `tests/ci/history/20261220-1333-ext-c1/`）。执行顺序：完成 C2、C3；C4 只登记候选，

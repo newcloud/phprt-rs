@@ -64,6 +64,9 @@ C2～C3 继续覆盖本页 B3 / B4 / B5 中 static-php-cli 已有实现或参考
 ### 2.3 明确不做
 
 - 专有依赖：`oci8`（Oracle Instant Client）、`pdo_sqlsrv` / `sqlsrv`（Microsoft ODBC Driver）。
+- 官方已放弃/移出核心并推荐替代方式：`imap`（PHP 8.4 移出核心，官方推荐 FFI 等替代；
+  7.4～8.3 也不补旧 recipe）、`mcrypt` 等；同类的 `xmlrpc`、`pspell` 先确认官方维护
+  状态，确认放弃则不开发。
 - 许可证或平台受限：`rar`、`win32service`、`sync` 等。
 - 场景过窄：`gpio`、`i2c`、`spi`、`uart`、`geospatial`、`selinux`、`rpminfo`、`xpass`、
   `varnish`。

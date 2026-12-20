@@ -30,6 +30,11 @@
   PHP 系列、C++ 标准、ABI/API、pkg-config 最小版本；选择更合适的默认线，跨系列
   不一致时按 `[compat]` / bundle `[deps]` 分线或保留可验证的备选线。分析表必须写
   选择依据；测试覆盖默认线和关键备选/跨系列线，不把“碰巧可用的一条线”当成唯一答案。
+- **官方放弃的扩展不开发**：上游已移出核心、停止维护或官方明确推荐其他替代方式的
+  扩展直接列入不做，不补旧 PHP 系列的 recipe，也不按 PIE/static-php-cli 的候选
+  重新引入。典型例子是 `imap`：PHP 8.4 已移出核心，官方推荐改用 FFI 等方式，因此
+  7.4～8.3 也不补内置 recipe；遇到同类扩展先查官方状态和替代建议再决定，不能只看
+  某个参考清单里还有名字。
 
 ## 2. 缺口清单
 
@@ -43,7 +48,7 @@
 | 7.4～8.6 | `enchant` | PIE B5 候选；需要新增 `libenchant` 依赖并确认多后端差异 |
 | 7.4～8.6 | `odbc`、`pdo_odbc` | 需要 unixODBC；未排期，先确认产品需求 |
 | 7.4～8.6 | `pdo_dblib`、`pdo_firebird` | 分别需要 FreeTDS / Firebird 客户端库；未排期 |
-| 7.4～8.3 | `imap`、`pspell`、`oci8`、`pdo_oci` | PHP 8.4 起移出核心；`oci8`/`pdo_oci` 计划不做；其余未排期 |
+| 7.4～8.3 | `pspell`、`oci8`、`pdo_oci` | PHP 8.4 起移出核心；`oci8`/`pdo_oci` 计划不做；`pspell` 先确认官方维护状态与替代建议 |
 | 7.4 | `xmlrpc` | PHP 8.0 起移出核心；PECL 包可单独评估 |
 
 已默认编入、当前没有独立可选 recipe 的内置扩展不算运行缺口，不单独补组件：
@@ -77,7 +82,9 @@ recipe，不算缺口。
 | B5 剩余 | `event`、`decimal`、`xlswriter`、`simdjson`、`dba`、`translit`、`jsonpath`、`memprof`、`enchant` | `event` / `decimal` / `xlswriter` / `simdjson` / `dba` 与 C3/C4 重叠；`enchant` 同时是内置扩展缺口 |
 | B6 | `gRPC`（`bsn4/grpc` Rust 实现） | 与 C4 的 PECL `grpc` 二选一评估，不进入批量脚本 |
 
-静态 `zip` 已由内置 `zip` 组件覆盖；`mailparse` 已接入；`imap` 8.4+ 明确不做。
+静态 `zip` 已由内置 `zip` 组件覆盖；`mailparse` 已接入。`imap` 全系列明确不做：
+官方已放弃并将其移出核心，推荐使用 FFI 等替代方式；7.4～8.3 的旧内置组件登记也
+不补 recipe。
 
 ### 2.3 外部扩展的 PHP 系列缺口
 
@@ -117,7 +124,8 @@ recipe，不算缺口。
 2. 复核 `opentelemetry` 8.0；同步修正 compat、bundle 顶线和文档说明。
 3. 固化边界：`deepclone` <8.2、`parallel` <8.0、`spx` 8.6、`swoole` 8.6 等不写入
    不支持系列；`full-ext` 只同步默认集合，不作为本计划的独立测试目标。
-4. 核对 `php@7.4`～`php@8.6` 的 bundle 顶层线与各组件 compat 是否一致。
+4. 核对 `php@7.4`～`php@8.6` 的 bundle 顶层线与各组件 compat 是否一致；对 `imap`
+   等官方已放弃的候选明确标注不做，不进入后续补线清单。
 5. 复核存量 29 个外部组件的 `modes` 与上游 static 能力：上游支持 static 折叠且框架
    支持的外部扩展，登记并补齐 `static` / `shared` 两种模式；只在确实不支持时保留
    `shared` 并写明原因。若 phprt 外部组件 static fold 路径缺失，先作为前置能力补齐。
@@ -162,8 +170,9 @@ compat，不用旧版本线掩盖 PHP API 不兼容。
    `enchant`（7.4～8.6，PIE B5；新增 `libenchant` dep，确认后端和 pkg-config）。
 2. **G3b 可选数据库扩展**：`odbc` + `pdo_odbc`（unixODBC）、`pdo_dblib`（FreeTDS）、
    `pdo_firebird`（Firebird client）；先做依赖线和 static/shared 构建分析，再决定是否成批。
-3. **G3c 旧系列补齐**：`imap`、`pspell`（7.4～8.3）和 `xmlrpc`（7.4）；`imap` 8.4+
-   不做，`oci8`/`pdo_oci` 不做。
+3. **G3c 旧系列补齐**：`pspell`（7.4～8.3）和 `xmlrpc`（7.4）先核对官方维护状态与
+   替代建议，确认仍有维护价值再做；`imap` 全系列不做（官方已放弃并推荐 FFI 等替代），
+   `oci8`/`pdo_oci` 不做。
 4. **G3d 标准扩展 feature**：评估把 `--with-password-argon2` 暴露为产品 feature
    （需要新增 `libargon2` dep），再决定是否进入默认或只作为可选 feature。
 
@@ -225,11 +234,14 @@ C3 → C4 顺序执行：
 ## 5. 不做与边界
 
 - 不做：`sqlsrv`、`pdo_sqlsrv`、`rar`、`glfw`、`gmssl`、`oci8`、`pdo_oci`、
-  `imap`（8.4+）、Windows 专用扩展、测试扩展。
+  `imap`（全系列；官方已放弃，推荐 FFI 等替代方式）、官方已放弃/停止维护且推荐替代
+  方案的扩展、Windows 专用扩展、测试扩展。
 - 不把已默认编入的核心扩展（`ctype`、`date`、`hash`、`json`、`pcre`、`reflection`、
   `spl`、`standard`、`tokenizer` 等）重复包装成可选组件。
 - 不为了补齐 8.6 或旧系列而引入预发布扩展版本、绕过上游 PHP 版本检查或伪造
   compat。
+- 不因为参考清单（PIE / static-php-cli）里还列着某个扩展就开发官方已放弃的扩展；
+  先确认官方状态和替代方案（如 `imap` -> FFI 等）再决定。
 - 不因为历史默认 shared 就不开发上游支持的 static 模式；不只凭现有默认线草率确定
   依赖版本，必须做候选线比较和跨系列验证。
 - 不单独测试 `php-full-ext@8.6`；本计划的构建验证以非变体 PHP bundle 为准。
