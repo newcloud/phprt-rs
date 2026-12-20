@@ -10,6 +10,8 @@ B3 起的未实现批次。
 用批量构建和共享缓存减少开发时间。现有单扩展流程和已收经验见
 [PHP-EXTENSIONS.md](PHP-EXTENSIONS.md)，落地时新约束继续回写到该文档 §8。
 
+当前全部缺口的总表和补齐批次见 [PHP-EXTENSIONS-GAPS.md](PHP-EXTENSIONS-GAPS.md)。
+
 ## 1. 目标与依据
 
 - 以 PIE 页面的 `Supported` 列表为候选池；`Supported` 只表示扩展已支持 PIE 分发，

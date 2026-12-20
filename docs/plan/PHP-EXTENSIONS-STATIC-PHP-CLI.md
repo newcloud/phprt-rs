@@ -13,6 +13,8 @@
 没有的候选（`xattr`、`apfd`、`CSV`、`lzf`、`timezonedb`、`translit`、`jsonpath`、`memprof`、`enchant` 等）
 仍留在 [PHP-EXTENSIONS-PIE.md](PHP-EXTENSIONS-PIE.md)，不重复列入本页。
 
+当前全部缺口的总表和补齐批次见 [PHP-EXTENSIONS-GAPS.md](PHP-EXTENSIONS-GAPS.md)。
+
 ## 1. 目标与参考基线
 
 参考仓库：<https://github.com/crazywhalecc/static-php-cli>，`v3` 分支，提交
