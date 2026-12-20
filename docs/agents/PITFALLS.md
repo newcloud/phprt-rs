@@ -183,3 +183,21 @@ external 组件有独立版本线，在 catalog 加线并写 `LINES`，需要时
 `cmake(configure=[...])` 或 `script(configure=[...], make=[...])`。
 cmake 的 `build_dir` 必须位于 `{build}` 下；三个 Flow 都不接受 `clean` 字段。
 字段契约见 [../design/CONTRACT.md](../design/CONTRACT.md) §3.5。
+
+## 13. 为让测试通过滥用 pin
+
+**症状**
+
+`plan` 或 `install` 失败后，不查清不兼容原因就把依赖 `pin` 到同线旧补丁；或者为了
+“先编过”把多个系列都 pin 上、删掉 catalog 里的新版本、放宽约束。`pin` 旁边没有说明，
+review 时无法判断是真实的兼容例外还是为测试通过临时绕过。
+
+**正确做法**
+
+先确认当前线内最新补丁与目标系列确实不兼容（有上游版本要求、configure 检查或实际
+编译错误为证），并确认 catalog 没有其他可用兼容版本线；只有满足这些条件，才允许在
+受影响系列的 Bundle pin 到同线内已存在的兼容补丁。每个 `pin` 旁必须写清：最新补丁
+为什么不兼容、目标系列为什么不能换线、pin 的旧补丁为什么兼容、catalog 仍保留新补丁
+给哪些系列。不得删除 catalog 版本、修改版本数据或放宽约束来规避问题；只做受影响系列
+的局部 pin，并在汇报中单列理由和 `plan` 结果。规则见 [README.md](README.md) 第 3 节
+第 8 条和 [PLAYBOOK.md](PLAYBOOK.md) 2.8。

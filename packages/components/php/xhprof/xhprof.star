@@ -7,6 +7,9 @@ def target(ctx):
         "test -f config.m4 || cp -R extension/. .",
         # 静态 fold 时 phpincludedir 还没安装；同时接受 PHP 源码树里的 pcre 头。
         "sed -i 's#if test -f \$phpincludedir/ext/pcre/php_pcre.h; then#if test -f \$phpincludedir/ext/pcre/php_pcre.h || test -f \$abs_srcdir/ext/pcre/php_pcre.h; then#' config.m4",
+        # 上游 xhprof.c 无条件定义 TSRMLS cache；静态 fold 进 PHP 后与 Zend 自带的
+        # _tsrm_ls_cache 重复，导致链接失败。只在 shared 构建（COMPILE_DL）里定义。
+        "sed -i 's|^#ifdef ZTS$|#if defined(ZTS) \\&\\& defined(COMPILE_DL_XHPROF)|' xhprof.c",
     ]
 
     return component(

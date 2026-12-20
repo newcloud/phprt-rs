@@ -50,7 +50,11 @@ editline = "libedit@3.1"
 libpq = "18"
 tidy = "5.8"
 gmp = "6.3"
-libxslt = "1.1"
+# libxslt 1.1.45 要求 libxml2 >= 2.15.1；PHP 8.0 的源码编不过 libxml2 2.12+
+# （xmlStructuredErrorFunc 改为 const xmlError *，且移除了 ATTRIBUTE_UNUSED），
+# 所以 8.0 系列固定使用 libxml2 2.11，这里 pin 到同线兼容 libxml2 2.11 的
+# libxslt 1.1.43（catalog 仍保留 1.1.45 给 8.1+）。
+libxslt = { version = "1.1", pin = "1.1.43" }
 net-snmp = "5.9"
 openssl = "1.1.1"
 libcurl = "7.88"

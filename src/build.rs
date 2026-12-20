@@ -617,6 +617,17 @@ pub fn run(
                 {
                     let extra = component_env(reg, component, &node_ctx)?;
                     for (key, value) in extra {
+                        // 多个 fold 组件都可能需要往 LIBS 末尾补链接库（如 ldap 的
+                        // -lssl -lcrypto 与 memcached 的 -lstdc++）；按组件顺序拼接。
+                        if key == "LIBS"
+                            && let Some(previous) = env.get_mut(&key)
+                        {
+                            if !previous.is_empty() {
+                                previous.push(' ');
+                            }
+                            previous.push_str(&value);
+                            continue;
+                        }
                         if let Some(previous) = env.get(&key)
                             && previous != &value
                         {

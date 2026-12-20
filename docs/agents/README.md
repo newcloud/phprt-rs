@@ -56,7 +56,9 @@ bundles/
 
 ## 3. 硬规则
 
-1. **补丁号只在 `source.toml`。** Recipe 和 Bundle 只写版本线，不写 `8.5.14` 这类补丁号。
+1. **补丁号默认只在 `source.toml`。** Recipe 和 Bundle 只写版本线，不写 `8.5.14`
+   这类补丁号。唯一例外是 Bundle 用 `{ version = "...", pin = "..." }` 固定兼容补丁，
+   且必须遵守第 8 条。
 2. **默认线只在 Bundle。** 默认值在 Platform Bundle（`bundles/platform/*.toml`，按
    `--platform-bundle` > state > 唯一 `default = true` 选择）与 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，
    非默认 Tag 为 `<产品>-<tag>@<系列>.toml`）中合并，优先级 Product > Platform。组件线写
@@ -73,6 +75,18 @@ bundles/
 6. **`prepare` 必须幂等。** 构建可能重跑，第二次执行不能因为第一次留下的文件失败。
 7. **只改对应层。** 构建参数写 Recipe，默认选择写 Bundle，版本和地址写
    `source.toml`，包身份和允许的线写 `package.toml`；不要把职责混在一起。
+8. **`pin` 只在确有特殊兼容原因时使用，并写全说明。** `pin` 不是让测试通过的工具：
+   - 只有当前线内最新补丁与目标系列确实不兼容（有上游版本要求、configure 检查或实际
+     编译错误为证），且 catalog 没有其他可用兼容版本线时，才允许 pin 到同线内已存在
+     且兼容的旧补丁；`pin` 引用的版本必须在 `source.toml` 中存在。
+   - 禁止为了绕过构建失败、掩盖依赖不兼容、省事或“先让它编过”而 pin；禁止通过删除
+     catalog 版本、修改版本数据或放宽约束来规避问题。
+   - 每个 `pin` 旁必须写注释，说明：①最新补丁为什么不兼容（具体版本要求或错误）；
+     ②目标系列为什么不能换到其他线；③为什么 pin 的旧补丁兼容；④catalog 仍保留新补丁
+     给哪些系列。缺少说明的 `pin` 视为不合规。
+   - `pin` 只写在确实受影响的系列 Bundle，不做全系列 / 全局 pin；同一产品系列默认
+     Bundle 和变体 Bundle 需要固定到同一兼容补丁时保持一致。
+   - 汇报时必须单列 pin 的理由、位置和 `plan` 解析结果，方便 review 核对。
 
 违反这些规则的改动即使这次构建成功，也会在换系列、换线或重装时失败。
 
@@ -96,6 +110,7 @@ bundles/
 | 把 bundled 扩展改成 shared | [EXAMPLES.md](EXAMPLES.md) 例 2 | `add` 或 Bundle 的 `mode` |
 | 把某个扩展设为默认安装 | [EXAMPLES.md](EXAMPLES.md) 例 7 | `[component_options]` + `[default_components]` |
 | 换依赖的默认版本线 | [EXAMPLES.md](EXAMPLES.md) 例 3 | Product Bundle 的 `[deps]` |
+| 某系列不能用线内最新补丁 | [PLAYBOOK.md](PLAYBOOK.md) 2.8 + 本页第 3 节第 8 条 | 同线兼容 `pin` + 说明 |
 | 新增组件版本线 | [EXAMPLES.md](EXAMPLES.md) 例 4 | `source.toml` + `package.toml` 的 `[compat]` |
 | 给 nginx 加模块 | [EXAMPLES.md](EXAMPLES.md) 例 5 | `packages/components/nginx/` + Bundle |
 | 改下载源 / 代理 | [EXAMPLES.md](EXAMPLES.md) 例 6 | `source.toml` 或项目配置 |
@@ -111,6 +126,7 @@ bundles/
 | 加组件 / 扩展 | `packages/components/<产品>/<名字>/` + Bundle 的 `[component_options]` |
 | 改默认组件 | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]` |
 | 改默认依赖线 | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[deps]` |
+| 某系列固定同线兼容补丁（`pin`） | 受影响系列 Bundle 的 `[deps]` / 组件声明写 `{ version = "...", pin = "..." }` 并写全说明；先按第 3 节第 8 条确认确有必要 |
 | 改组件默认 feature | Bundle 的 `[component_options.<组件>."<作用域>"]`；组件自己的固定参数才改 Recipe |
 | 改依赖默认 feature / variant | Bundle 的 `[dep_options.<槽>."<包@包线>"]` |
 | 加版本线 | 对应包 `source.toml` + 消费方 `package.toml` 的 `[compat]` / `[components.<名>.deps]` |

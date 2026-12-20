@@ -880,7 +880,9 @@ libxml2 >= 2.15.1，而 PHP 7.4 / 8.0 的 libxml2 固定在 2.11；`openldap` �
 `ev` 在 PHP 7.4 选 `1.1` 线、8.0～8.6 选 `1.3` 线；`deepclone` 上游最低要求 PHP 8.2，
 只在 8.2～8.6 可用；`spx` 0.4.22 上游明确只支持到 PHP 8.5，7.4～8.5 可用、8.6 选择
 时报未知组件，不进入 `php-full-ext@8.6`；`xhprof` PECL 包源码位于 `extension/`，
-recipe 用幂等 `prepare` 复制到根目录。
+recipe 用幂等 `prepare` 复制到根目录，并把 `ZEND_TSRMLS_CACHE_DEFINE()` 限定在
+`defined(ZTS) && defined(COMPILE_DL_XHPROF)`（shared）才定义，避免 static fold 时
+与 Zend 的 `_tsrm_ls_cache` 重复定义。
 
 ### 4.1.1 全扩展 Bundle `php-full-ext@8.6`
 

@@ -78,9 +78,22 @@
   - 不能为了“可配置”新增未验证的线（每条线都要有 catalog 地址并通过构建）；
   - 不要把同一个默认线在每个系列里重复一遍，也不要靠约束恰好剩一条来隐式选线；
     看到 `自动使用唯一可用线` 时，要么在 bundle 写明确默认，要么把约束收敛成只写例外。
-- 补丁号只写在 `packages/**/source.toml`；recipe、bundle 不写补丁号。state 只记录实际装过的
-  `line` / `version`，不复制 `url` / `sha256`；解析时 `--lock` 从 state 取版本、从
-  `source.toml` 取源码，详见 `docs/manual/USER.md`。
+- 补丁号默认只写在 `packages/**/source.toml`；recipe、bundle 不写补丁号，唯一例外是
+  bundle 的声明性 `pin`。state 只记录实际装过的 `line` / `version`，不复制 `url` /
+  `sha256`；解析时 `--lock` 从 state 取版本、从 `source.toml` 取源码，详见
+  `docs/manual/USER.md`。
+- **Bundle `pin` 只用于确有特殊兼容原因的库，禁止当作测试通过的手段。** 使用前必须先确认：
+  当前线内最新补丁与目标系列确实不兼容（有源码要求、configure 检查或实测错误作为依据），
+  且 catalog 没有现成可用的兼容版本线。不允许为了绕过构建失败、掩盖依赖不兼容或省事而
+  pin；也不允许靠删除 catalog 版本、修改版本数据或放宽约束来规避问题。
+- 使用 `pin` 时必须在同一处紧邻写注释，说明：①最新补丁为什么不兼容（具体版本要求或
+  错误）；②目标系列为什么不能换到其他线；③为什么 pin 的旧补丁兼容；④catalog 仍保留
+  新补丁给哪些系列。没有说明的 `pin` 视为不合规。
+- `pin` 只作用于确实受影响的 Bundle，限定到该系列，不做全系列 / 全局 pin；同一产品
+  系列默认 Bundle 与变体 Bundle 需要固定到同一兼容补丁时保持一致。`pin` 引用的补丁必须已在
+  `source.toml` 中存在，`pin` 不修改 catalog。
+- 涉及 `pin` 的改动要在汇报中单列理由和 `plan` 解析结果，方便 review 确认不是为测试
+  通过临时添加。
 - `[components]` 只写有独立版本线的组件；依赖库默认线写 `[deps]`。bundled 组件没有版本线，不能写 `[components]`。
 - catalog 上的注释不删除。改地址、改版本时同步更新注释内容，保留原意。
 - catalog 的一条线是一个补丁数组：默认取数组中版本最大的补丁，和顺序无关。

@@ -180,7 +180,7 @@ C1 完成 7 个无新增依赖的外部扩展，组件在 `packages/components/p
 | `excimer` | `1.2` / 1.2.8 | 7.4～8.6 | GitHub 归档 `wikimedia/mediawiki-php-excimer`；`--enable-excimer` |
 | `deepclone` | `0.8` / 0.8.14 | 8.2～8.6 | GitHub 归档 `symfony/php-ext-deepclone`；上游最低 PHP 8.2，7.4～8.1 不声明 |
 | `spx` | `0.4` / 0.4.22 | 7.4～8.5 | GitHub 归档 `NoiseByNorthwest/php-spx`；`--enable-spx` + `--with-zlib-dir={dep:zlib}`，复用 `zlib` 槽（1.3）；`--with-spx-assets-dir` 记 ignored；上游明确 `< 8.6` |
-| `xhprof` | `2.3` / 2.3.10 | 7.4～8.6 | PECL；`--enable-xhprof`；源码在 `extension/`，recipe `prepare = ["test -f config.m4 || cp -R extension/. ."]` |
+| `xhprof` | `2.3` / 2.3.10 | 7.4～8.6 | PECL；`--enable-xhprof`；源码在 `extension/`，recipe `prepare` 把 `extension/` 复制到根目录，并把 `xhprof.c` 的 `ZEND_TSRMLS_CACHE_DEFINE()` 限制为 `COMPILE_DL_XHPROF`（shared）才定义 |
 
 - static-php-cli 的静态构建补丁（`dio` 根目录头文件、`excimer` 去掉 `-lphp`、
   `spx` 静态 config 等）在 phprt shared 构建实测中都不需要，没有移植；`ev` 不需要
@@ -202,7 +202,10 @@ C1 完成 7 个无新增依赖的外部扩展，组件在 `packages/components/p
 验证 shared（`parallel.so`）和 static fold（`myphp-8.6 -n -m` 可见）。static fold
 框架新增产品 `prepare`、外部组件源码清理/复制/tools 继承与 PHP `buildconf --force`；
 `dio/xdebug/pcov/xhprof/spx/imagick/rdkafka/swoole` 的版本线补丁与依赖默认线复核见
-`tests/ci/history/20261220-1648-ext-g0/analysis.md`。swoole 4.8 / 5.1 的 libbrotli
+`tests/ci/history/20261220-1648-ext-g0/analysis.md`。xhprof 上游 `xhprof.c` 在 `ZTS`
+下无条件调用 `ZEND_TSRMLS_CACHE_DEFINE()`，static fold 时与 `Zend/zend.c` 重复定义
+`_tsrm_ls_cache`，recipe 的 `prepare` 把该定义收窄为 `defined(ZTS) && defined(COMPILE_DL_XHPROF)`。
+swoole 4.8 / 5.1 的 libbrotli
 默认探测链接通过组件级 `runtime_ignore` 跳过运行时审计未声明闭包告警（只跳过告警，
 复制 / ldd / RPATH 检查不变）。
 
