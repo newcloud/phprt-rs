@@ -250,7 +250,7 @@ default_answer = "y"
 | `shared-opt` | 不复制；入口产物链接时写指向 `opt/<包名>-<版本>-<build_id>/lib` 的绝对 `DT_RPATH`；产品树依赖 opt 存活 |
 
 - 复制按声明图求上界，不按真实 `DT_NEEDED` 精确裁剪；读 ELF 只用于安装后的双源对照诊断。
-- 安装后会跑审计：清空 `LD_LIBRARY_PATH` 用 `ldd` 验证每个入口产物的非系统依赖都解析到预期目录；声明闭包和实际 `DT_NEEDED` 不一致时告警，解析失败或库落到系统目录时报错。
+- 安装后会跑审计：清空 `LD_LIBRARY_PATH` 用 `ldd` 验证每个入口产物的非系统依赖都解析到预期目录；声明闭包和实际 `DT_NEEDED` 不一致时告警，解析失败或库落到系统目录时报错。组件 recipe 可以用 `runtime_ignore`（SONAME -> 理由）按版本线跳过“由宿主进程加载、未在声明闭包里”的告警；复制与解析检查不变。
 - `dependency_layout` 和解析后的 opt 根都进构建身份：切换布局或改 shared-opt 的 opt 根会触发重建。
 - `shared-opt` + `--global` 要求 opt 目录是绝对路径（默认 `~/phprtopt` 满足）。
 - 产品把某个依赖自己装进产品树目录时，用产品 profile 的 `runtime.self_managed` 声明，phprt 不复制、也不写它的 opt rpath；见 [PRODUCT.md](../design/PRODUCT.md)。
@@ -2648,7 +2648,7 @@ configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CM
 3. 安装后审计（默认开启）：读入口产物的真实 `DT_NEEDED`，和声明闭包双向对照；
    清空 `LD_LIBRARY_PATH` 跑 `ldd`，要求非系统依赖都解析到 `lib/phprt`（product-local）
    或 opt 前缀（shared-opt）。解析失败或落到系统目录时报错；声明闭包与 `DT_NEEDED`
-   漂移时告警。
+   漂移时告警（组件可用 `runtime_ignore` 按版本线声明例外）。
 4. 按 profile 的 `post_install` 执行动作：`ensure_dir` / `write_file` /
    `copy_ca_bundle` / `write_component_ini`。PHP 的 `php.ini`、`00-ssl.ini`、CA 和
    shared 组件 ini 都在这里生成；动作内容见 [../design/PRODUCT.md](../design/PRODUCT.md)。

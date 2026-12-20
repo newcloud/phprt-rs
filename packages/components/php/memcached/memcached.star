@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["memcached"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         needs = ["libmemcached", "zlib"],
         tools = [tool("autoconf", min = "2.68")],
         ignored = {

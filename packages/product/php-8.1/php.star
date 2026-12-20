@@ -92,6 +92,7 @@ TOOLCHAIN = toolchain(
 TARGET = product(
     toolchain = TOOLCHAIN,
     profile = PROFILE,
+    prepare = EXT_FOLD_PREPARE,
     features = {
         # 用 phprt 编的 libxcrypt 静态库，产物不再依赖宿主 libcrypt.so.1/.so.2。
         # dep 的 -I/-L 由构建环境自动注入，PHP 的 configure 和 Makefile 都使用 LDFLAGS。

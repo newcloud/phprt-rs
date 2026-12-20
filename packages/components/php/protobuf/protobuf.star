@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["protobuf"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         tools = [tool("autoconf", min = "2.68")],
         # 纯 C 实现，自带精简版 upb，不依赖外部 libprotobuf。
         configure = ["--enable-protobuf"],

@@ -1176,6 +1176,7 @@ mod tests {
             feature_checks: Default::default(),
             features: Default::default(),
             ignored: Default::default(),
+            runtime_ignore: Default::default(),
             configure: vec![],
             configure_options: Default::default(),
             build: None,

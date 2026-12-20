@@ -3,15 +3,45 @@ def target(ctx):
     line = self["line"]
 
     needs = ["libcurl", "openssl"]
+    if line in ("5.1", "6.0", "6.2", "6.3"):
+        # 5.1 起支持外部 nghttp2；static fold 必须用树内 nghttp2，避免和 PHP
+        # 已静态链接的 libcurl nghttp2 重复定义。
+        needs = needs + ["nghttp2"]
+    prepare = []
+    # 4.8 / 5.1 默认 --enable-brotli=yes，configure 找到 libbrotli 就会链接
+    # libbrotlienc/libbrotlidec；但库的加载依托 PHP 进程（brotli 扩展或静态链接），
+    # swoole 本身不加载，recipe 也不声明 libbrotli。只在这两条版本线跳过运行时
+    # 审计的未声明告警；6.x 的 auto 分支已在 prepare 里关闭。
+    runtime_ignore = {}
+    if line in ("4.8", "5.1"):
+        reason = "swoole 默认探测并链接 brotli，由 PHP 进程加载 libbrotli（brotli 扩展或静态链接）"
+        runtime_ignore = {
+            "libbrotlienc.so.1": reason,
+            "libbrotlidec.so.1": reason,
+        }
     if line in ("6.0", "6.2", "6.3"):
         # 6.0 起用 --with-openssl-dir 启用 SSL；6.2 删掉了旧的 --enable-openssl。
+        # 不传 --disable-brotli：它与 PHP ext/brotli 的 --enable-brotli 同名，static
+        # 合并 configure 时会把 brotli 扩展一起关掉；改把 swoole 的 auto 分支关掉，
+        # 这样只有同时选中 PHP brotli 扩展（--enable-brotli）时才让 swoole 也带 brotli。
         configure = [
             "--enable-swoole",
             "--with-openssl-dir={dep:openssl}",
-            "--disable-brotli",
+            "--with-nghttp2-dir={dep:nghttp2}",
         ]
+        prepare = [
+            "grep -q 'elif false; then' config.m4 || sed -i 's/elif test \"\\$PHP_BROTLI\" = \"auto\"; then/elif false; then/' config.m4",
+        ]
+    elif line == "5.1":
+        configure = ["--enable-openssl", "--with-nghttp2-dir={dep:nghttp2}"]
     else:
         configure = ["--enable-openssl"]
+        if line == "4.8":
+            # 4.8 无条件编译 bundled nghttp2；recipe 不打开 --enable-http2，
+            # 把 bundled 源码也放进 http2 条件里，避免和 PHP 静态链入的 nghttp2 重复。
+            prepare = [
+                "grep -q 'phprt: bundle nghttp2 only with http2' config.m4 || perl -0pi -e 's!(    swoole_source_file=\"\\$swoole_source_file \\\\\\n(?:        thirdparty/nghttp2/nghttp2_[^\\n]+ \\\\\\n)*        thirdparty/nghttp2/nghttp2_hd_huffman_data\\.c\")!    # phprt: bundle nghttp2 only with http2\\n    if test \"\\$PHP_HTTP2\" = \"yes\"; then\\n$1\\n    fi!' config.m4",
+            ]
 
     # 上游选项里看过、但暂不暴露的开关。要开放时改成 features / dep_configure。
     # 各线的选项集合不同：这里只放五条线都有的项，其余按线追加，
@@ -39,7 +69,6 @@ def target(ctx):
         ignored["--enable-http2"] = "少用：需要 nghttp2，未排期"
         ignored["--enable-swoole-json"] = "少用：启用自带的 JSON 解码"
     if line == "5.1":
-        ignored["--with-nghttp2-dir"] = "少用：nghttp2 由 libcurl 提供，swoole 不需要单独指定"
         ignored["--enable-swoole-pgsql"] = "少用：需要 pgsql"
         ignored["--enable-swoole-sqlite"] = "少用：需要 sqlite3"
         ignored["--enable-swoole-coro-time"] = "少用：上游统计开关"
@@ -48,7 +77,7 @@ def target(ctx):
     if line in ("6.0", "6.2", "6.3"):
         ignored["--enable-iouring"] = "少用：依赖内核版本和 liburing"
         ignored["--enable-zstd"] = "缺依赖（未排期）：zstd"
-        ignored["--with-nghttp2-dir"] = "少用：nghttp2 由 libcurl 提供，swoole 不需要单独指定"
+        ignored["--enable-brotli"] = "少用：swoole 不单独引入 brotli；与 PHP brotli 扩展共用同名开关，默认 auto 已在 prepare 里关闭"
         ignored["--enable-swoole-pgsql"] = "少用：需要 pgsql"
         ignored["--enable-swoole-sqlite"] = "少用：需要 sqlite3"
         ignored["--enable-swoole-coro-time"] = "少用：上游统计开关"
@@ -68,9 +97,11 @@ def target(ctx):
 
     return component(
         modules = ["swoole"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         needs = needs,
         tools = [tool("autoconf", min = "2.68")],
+        prepare = prepare,
+        runtime_ignore = runtime_ignore,
         dep_configure = {"libcurl": ["--enable-swoole-curl"]},
         # 生产环境常用的异步 DNS；只在选中时引入 c-ares。
         features = {
@@ -82,7 +113,7 @@ def target(ctx):
         ignored = ignored,
         configure = configure,
         ini = "27-swoole.ini",
-        desc = "Swoole 扩展，契约只支持动态编译",
+        desc = "Swoole 扩展",
     )
 
 

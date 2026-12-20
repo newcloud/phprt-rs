@@ -252,6 +252,9 @@ TARGET = product(
   `source.toml`，也不要在 catalog 里加下载条目；`profile.modes` 也可以为空。
 - `bundled` / `bundled_disable` 是“产品源码包里自带哪些组件、没选中时怎么关闭”。
 - `profile` 定义组件怎么挂到产品上，见 [CONTRACT.md](CONTRACT.md) 第 6 节。
+- `prepare` 在产品源码准备（包括 fold 外部组件复制进产品源码树）之后、configure
+  之前执行，和组件 `prepare` 一样写 shell 命令并进构建签名；用于产品级的前置生成，
+  例如 PHP 源码树有外部扩展链接/复制时执行 `./buildconf --force` 重新扫描 `ext/`。
 - `_profile.star` 里的 `tools` 声明构建期工具和版本区间；gcc / g++ 不在 `tools` 里，
   系列 recipe 用 `toolchain = TOOLCHAIN` 声明编译器档位。`post_install` 声明安装后
   写哪些文件、复制 CA、写组件 ini。
@@ -426,6 +429,13 @@ TARGET = target
 - 上游源码需要先改再编时，用 `prepare` 写 shell 命令；命令在构建前于源码目录执行，
   幂等（重复执行无副作用），会进构建签名。standalone 组件在自己的节点执行；fold 的
   external 组件在产品 `./configure` 之前执行，bundled fold 组件不执行。
+  外部扩展同时支持 `static` 和 `shared` 时必须两种模式都声明和验证；static fold
+  会把组件源码复制进产品源码树的 `bundled_path`（如 PHP 的 `ext/{name}`），并解析
+  组件声明的 `tools`（如 buildconf 用的 autoconf）。
+- `runtime_ignore` 是组件级运行时审计白名单（SONAME -> 理由）：只跳过该组件 standalone
+  产物 `DT_NEEDED` 中出现、由某个 dep 提供、但不在本节点声明闭包里的告警。仅在已知
+  上游版本线把库的加载交给宿主进程时按版本线写（如 swoole 4.8 / 5.1 的 libbrotli），
+  不要用它掩盖漏写 `needs`；复制、`ldd` 解析和 RPATH 检查不受影响。
 - 依赖的集成参数写 `dep_configure`，key 是 `needs` 里的依赖名，或某个 feature 的
   `needs` 里的条件依赖。
 

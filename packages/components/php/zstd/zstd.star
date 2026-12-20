@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["zstd"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         needs = ["libzstd"],
         tools = [tool("autoconf", min = "2.68")],
         # zstd 扩展默认会编译源码包里的 zstd 拷贝；显式用树内 libzstd 1.6，

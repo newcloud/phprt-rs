@@ -799,6 +799,18 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 NTS 的 `php@8.6` 上选择它会在求解阶段报错，需改用 `--thread-safety zts` 或
 `php-zts-embed@8.6`。
 
+`opentelemetry` 1.5.0 的 `package.xml` 最低写 PHP 8.1，但源码没有 8.1 专属门禁；
+PHP 8.0 实测编译、加载和 `--ri` 正常，因此保留 compat 8.0～8.6；PHP 7.4 没有
+Zend Observer / attributes，不支持。
+
+全部 29 个外部扩展组件在 upstream `config.m4` 使用 `$ext_shared`，都声明并验证
+`modes = ["static", "shared"]`（实际系列范围仍以各组件 compat 为准，如 `deepclone`
+从 8.2、`spx` 到 8.5、`parallel` 只限 ZTS）。`--static` 会选择 static fold：
+phprt 把组件源码复制进 PHP 源码树 `ext/<name>`、解析其声明的 `autoconf` 工具并执行
+`./buildconf --force` 重新生成 configure；shared 仍走 standalone phpize。
+`opentelemetry` 8.0、xdebug 3.1/3.5、pcov、spx、xhprof、imagick、rdkafka 的 static
+构建补丁和依赖线复核见 `tests/ci/history/20261220-1648-ext-g0/analysis.md`。
+
 内置扩展 `simplexml`、`xml`、`xmlreader`、`xmlwriter`、`gmp`、`tidy`、`pgsql`、
 `pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、`soap`、`snmp`、`xsl`（以及 `xsl` 的
 前置 `dom`）在 PHP 7.4～8.6 都注册为组件，`php@8.6` 等默认 bundle 不默认启用它们，

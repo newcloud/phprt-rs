@@ -15,6 +15,13 @@ openssl.cafile = "${SSL_CERT_FILE}"
 curl.cainfo    = "${SSL_CERT_FILE}"
 """
 
+# 外部扩展 static fold 时，phprt 会把组件源码复制进 ext/<name> 并写 .phprt-fold-external 标记；PHP 发布包的
+# configure 是打包时生成的，必须用 buildconf 重新扫描 ext/ 才会识别新扩展。
+# 没有外部 fold 组件时命令什么都不做，也不需要 autoconf。
+EXT_FOLD_PREPARE = [
+    'if [ -f .phprt-fold-external ]; then ./buildconf --force; fi',
+]
+
 PROFILE = product_profile(
     tools = [
         tool("make", min = "4.0"),

@@ -31,6 +31,7 @@
 #   KEEP=1        保留临时根目录和日志
 #   ROOT_BASE     临时根目录；默认 ${TMPDIR:-/tmp}/phprt-php-ext-matrix-$$
 #   SMOKE_PHP     额外执行的 PHP 检查脚本路径（所有组件加载后运行一次）
+#   THREAD_SAFETY 传给 plan / install 的 --thread-safety 值（nts 或 zts；如 parallel 测试用 zts）
 #
 # 退出码：0 全部通过；1 有系列/组件失败；2 用法或环境错误。
 
@@ -48,6 +49,7 @@ MATRIX="${MATRIX:-}"
 MODE="${MODE:-}"
 STATIC="${STATIC:-0}"
 SMOKE_PHP="${SMOKE_PHP:-}"
+THREAD_SAFETY="${THREAD_SAFETY:-}"
 
 usage() {
   awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
@@ -270,6 +272,34 @@ $smoke = [
     'xhprof' => function () {
         return function_exists('xhprof_enable') && function_exists('xhprof_disable');
     },
+    'amqp' => function () { return class_exists('AMQPConnection'); },
+    'apcu' => function () { return function_exists('apcu_store') && function_exists('apcu_fetch'); },
+    'ast' => function () { return function_exists('ast\\parse_code'); },
+    'ds' => function () { return class_exists('Ds\\Seq') && class_exists('Ds\\Map'); },
+    'igbinary' => function () {
+        return function_exists('igbinary_serialize')
+            && igbinary_unserialize(igbinary_serialize('hello')) === 'hello';
+    },
+    'imagick' => function () { return class_exists('Imagick'); },
+    'mailparse' => function () { return function_exists('mailparse_msg_create'); },
+    'memcached' => function () { return class_exists('Memcached'); },
+    'mongodb' => function () { return class_exists('MongoDB\\Driver\\Manager'); },
+    'msgpack' => function () {
+        return function_exists('msgpack_pack')
+            && msgpack_unpack(msgpack_pack('hello')) === 'hello';
+    },
+    'opentelemetry' => function () { return function_exists('OpenTelemetry\\Instrumentation\\hook'); },
+    'parallel' => function () { return class_exists('parallel\\Runtime'); },
+    'pcov' => function () { return function_exists('pcov\\start'); },
+    'rdkafka' => function () { return class_exists('RdKafka\\Conf'); },
+    'redis' => function () { return class_exists('Redis'); },
+    'ssh2' => function () { return function_exists('ssh2_connect'); },
+    'swoole' => function () { return class_exists('Swoole\\Server'); },
+    'xdebug' => function () { return function_exists('xdebug_info'); },
+    'yaml' => function () {
+        $parsed = function_exists('yaml_parse') ? yaml_parse('a: 1') : false;
+        return is_array($parsed) && ($parsed['a'] ?? null) === 1;
+    },
     'dom' => function () { return class_exists('DOMDocument'); },
     'xsl' => function () { return class_exists('XSLTProcessor'); },
     'bz2' => function () {
@@ -312,6 +342,8 @@ for series in "${SERIES_LIST[@]}"; do
     [ -n "${DOWNLOAD_DIR:-}" ] && GLOBAL_ARGS+=(--download-dir "$DOWNLOAD_DIR")
     [ -n "${OPT_DIR:-}" ] && GLOBAL_ARGS+=(--opt-dir "$OPT_DIR")
     [ -n "${BUILD_DIR:-}" ] && GLOBAL_ARGS+=(--build-dir "$BUILD_DIR")
+    DOMAIN_ARGS=()
+    [ -n "$THREAD_SAFETY" ] && DOMAIN_ARGS+=(--thread-safety "$THREAD_SAFETY")
     STATIC_ARGS=()
     [ "$STATIC" = "1" ] && STATIC_ARGS+=(--static)
     DOWNLOAD_ARGS=()
@@ -325,7 +357,7 @@ for series in "${SERIES_LIST[@]}"; do
 
     step "php@$series：plan ${comp_array[*]}"
     phprt "${GLOBAL_ARGS[@]}" plan "php@$series" "${PLAN_SPECS[@]}" "${STATIC_ARGS[@]}" \
-      >"$LOG_DIR/plan-$series.log"
+      "${DOMAIN_ARGS[@]}" >"$LOG_DIR/plan-$series.log"
     echo "PASS: php@$series plan"
 
     if [ "$PLAN_ONLY" = "1" ]; then
@@ -334,7 +366,8 @@ for series in "${SERIES_LIST[@]}"; do
 
     step "php@$series：install ${comp_array[*]}"
     phprt "${GLOBAL_ARGS[@]}" install "php@$series" "${PLAN_SPECS[@]}" \
-      "${STATIC_ARGS[@]}" "${DOWNLOAD_ARGS[@]}" >"$LOG_DIR/install-$series.log" 2>&1
+      "${STATIC_ARGS[@]}" "${DOWNLOAD_ARGS[@]}" "${DOMAIN_ARGS[@]}" \
+      >"$LOG_DIR/install-$series.log" 2>&1
 
     ENTRY="$ROOT/myphp-$series"
     [ -x "$ENTRY" ] || fail "$series" "入口不存在：$ENTRY"

@@ -11,6 +11,7 @@ def target(ctx):
                 "--disable-gssapi",
                 "--disable-sasl",
                 "--disable-zstd",
+                "--disable-lz4-ext",
                 "--disable-curl",
             ],
             # 上游一次构建固定产 .so 和 .a，没有只产一种的开关；

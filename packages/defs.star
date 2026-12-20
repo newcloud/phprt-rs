@@ -491,6 +491,7 @@ def component(
         env = {},
         artifacts = [],
         constraints = [],
+        runtime_ignore = {},
         desc = ""):
     """声明一个依附于宿主产品的组件的能力、需求和行为模板。
 
@@ -500,6 +501,8 @@ def component(
     modes 是组件可挂载方式的能力声明（非空），默认方式由产品 profile.defaults
     与 Bundle 决定；Recipe 不声明 default_mode。
     needs / dep_configure / prepare / env / constraints 与旧版语义一致。
+    runtime_ignore 是运行时审计白名单（SONAME -> 理由）：只跳过该组件 standalone
+    产物 DT_NEEDED 里由 dep 提供、但不在声明闭包中的告警，不影响复制和 ldd 检查。
     """
     return {
         "modes": modes,
@@ -517,6 +520,7 @@ def component(
         "env": env,
         "artifacts": artifacts,
         "constraints": constraints,
+        "runtime_ignore": runtime_ignore,
         "desc": desc,
     }
 
@@ -549,6 +553,7 @@ def product(
         features = {},
         artifacts = ["bin/php"],
         profile = {},
+        prepare = [],
         domain = None,
         toolchain = None,
         desc = ""):
@@ -557,6 +562,9 @@ def product(
     产品身份、系列和源码记录由 Package/Source Index 与 ctx 提供；Recipe 不返回
     name / series / version / url / sha256。默认 Feature 与默认组件由 Bundle 决定，
     Recipe 只声明能力。
+
+    prepare 是产品源码准备命令列表，在 fold 组件的源码准备/复制之后、产品 configure
+    之前于产品源码目录执行，命令展开和进签名的规则与拼写同组件 prepare。
     """
     return {
         "needs": needs,
@@ -568,6 +576,7 @@ def product(
         "features": features,
         "artifacts": artifacts,
         "profile": profile,
+        "prepare": prepare,
         "domain": domain,
         "toolchain": toolchain,
         "desc": desc,

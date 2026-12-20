@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["apcu"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         tools = [tool("autoconf", min = "2.68")],
         ignored = {
             "--enable-apcu-debug": "调试用途：输出 APCu 内部调试信息",
@@ -23,7 +23,7 @@ def target(ctx):
             "apc.enable_cli=1",
             "apc.shm_size=32M",
         ],
-        desc = "APCu 用户缓存扩展（shared 编译）",
+        desc = "APCu 用户缓存扩展",
     )
 
 

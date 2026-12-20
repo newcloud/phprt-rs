@@ -1222,3 +1222,134 @@ fn copy_dir(from: &Path, to: &Path) {
         }
     }
 }
+
+#[test]
+fn php_default_bundles_declare_every_external_compat_line() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut components: Vec<(String, toml::Value)> = Vec::new();
+    for entry in fs::read_dir(repo.join("packages/components/php")).unwrap() {
+        let path = entry.unwrap().path().join("package.toml");
+        if !path.is_file() {
+            continue;
+        }
+        let table: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let name = table["name"].as_str().unwrap().to_owned();
+        components.push((name, table));
+    }
+    assert!(!components.is_empty());
+    for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
+        let bundle_path = repo.join(format!("bundles/product/php/php@{series}.toml"));
+        let bundle: toml::Value =
+            toml::from_str(&fs::read_to_string(&bundle_path).unwrap()).unwrap();
+        for (name, package) in &components {
+            let lines: Vec<String> = package
+                .get("compat")
+                .and_then(|compat| compat.as_table())
+                .map(|compat| {
+                    compat
+                        .iter()
+                        .filter(|(_, entry)| {
+                            entry["series"].as_array().is_some_and(|items| {
+                                items.iter().any(|s| s.as_str() == Some(series))
+                            })
+                        })
+                        .map(|(line, _)| line.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if lines.is_empty() {
+                assert!(
+                    bundle.get(name).is_none(),
+                    "php@{series} 顶层不应为不兼容的 {name} 写默认线"
+                );
+                continue;
+            }
+            let line = bundle
+                .get(name)
+                .unwrap_or_else(|| {
+                    panic!("php@{series} 顶层缺少 {name} 的默认线（可选：{lines:?}）")
+                })
+                .as_str()
+                .unwrap_or_else(|| panic!("php@{series} 的 {name} 默认线必须是字符串"));
+            assert!(
+                lines.iter().any(|item| item == line),
+                "php@{series} 的 {name}={line} 不在兼容线 {lines:?} 里"
+            );
+        }
+    }
+}
+
+#[test]
+fn opentelemetry_8_0_plan_and_7_4_rejected() {
+    let fixture = Fixture::new("php-opentelemetry-80");
+    let out = plan_product("php@8.0", &fixture.root, &["--component", "opentelemetry"]);
+    assert!(
+        out.status.success(),
+        "php@8.0 应支持 opentelemetry（package.xml 最低 8.1，但 8.0 实测可用）：\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let component = node(&plan, "component:opentelemetry");
+    assert!(
+        strings(component, "configure")
+            .iter()
+            .any(|arg| arg == "--enable-opentelemetry"),
+        "{component:?}"
+    );
+    let out = plan_product("php@7.4", &fixture.root, &["--component", "opentelemetry"]);
+    assert!(!out.status.success(), "php@7.4 不应接受 opentelemetry");
+}
+
+#[test]
+fn ext_g0_every_external_component_plans_both_modes() {
+    let fixture = Fixture::new("php-ext-g0-modes");
+    let component_dir = fixture.root.join("packages/components/php");
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&component_dir).unwrap() {
+        let path = entry.unwrap().path().join("package.toml");
+        if !path.is_file() {
+            continue;
+        }
+        let table: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let name = table["name"].as_str().unwrap().to_owned();
+        let supports_85 = table
+            .get("compat")
+            .and_then(|compat| compat.as_table())
+            .is_some_and(|compat| {
+                compat.values().any(|entry| {
+                    entry["series"]
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|s| s.as_str() == Some("8.5")))
+                })
+            });
+        if supports_85 {
+            names.push(name);
+        }
+    }
+    names.sort();
+    assert!(names.len() >= 29, "{names:?}");
+    for name in &names {
+        for mode in ["shared", "static"] {
+            let mut args = vec!["--component".to_owned(), format!("{name}=mode:{mode}")];
+            if name == "parallel" {
+                args.extend(["--thread-safety".to_owned(), "zts".to_owned()]);
+            }
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let out = plan_product("php@8.5", &fixture.root, &refs);
+            assert!(
+                out.status.success(),
+                "php@8.5 {name}={mode} 应可求解：\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let component = node(&plan, &format!("component:{name}"));
+            assert_eq!(component["mode"], mode, "{name}: {component:?}");
+        }
+    }
+    // parallel 在 NTS 上两种模式都必须被约束拒绝。
+    for mode in ["shared", "static"] {
+        let spec = format!("parallel=mode:{mode}");
+        let out = plan_product("php@8.5", &fixture.root, &["--component", &spec]);
+        assert!(!out.status.success(), "php@8.5 NTS 应拒绝 {spec}");
+    }
+}

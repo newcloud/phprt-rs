@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["brotli"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         needs = ["libbrotli"],
         tools = [tool("autoconf", min = "2.68")],
         # brotli 扩展默认会编译源码包里的 brotli 拷贝；显式用树内 libbrotli，

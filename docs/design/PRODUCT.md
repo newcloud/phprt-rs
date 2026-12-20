@@ -459,7 +459,9 @@ State 缺少 `target` / `tag` / `package_name` 时按默认目标兼容读取，
 - `copy_ca_bundle` 目标已存在时跳过；目标目录不存在时需要先用 `ensure_dir` 建好
   （PHP 的 `post_install` 在复制 CA 之前 `ensure_dir("etc/ssl")`）。
 - `write_component_ini` 使用组件 recipe 的 `ini` / `ini_lines`；没有 `ini` 的组件忽略。
-- 动作没有任意 shell 逃生口；需要改上游源码的命令仍然写在组件的 `prepare` 里。
+- 动作没有任意 shell 逃生口；需要改上游源码的命令写在组件的 `prepare` 里，产品级
+  源码准备（如 PHP 有外部 fold 扩展时重新执行 `./buildconf --force`）写在
+  `product(prepare = [...])`。
 
 CA 证书分两处，互不依赖：
 

@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["excimer"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         tools = [tool("autoconf", min = "2.68")],
         configure = ["--enable-excimer"],
         ini = "20-excimer.ini",

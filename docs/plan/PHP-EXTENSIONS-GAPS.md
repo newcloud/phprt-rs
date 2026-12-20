@@ -1,11 +1,13 @@
 # PHP 扩展缺口补齐方案（PIE / static-php-cli 对照）
 
-状态：方案，未实现。
+状态：G0 已完成，G1～G5 待推进。
 
 2026-12-20 对照现行 recipe、[PHP-EXTENSIONS-PIE.md](PHP-EXTENSIONS-PIE.md) 与
 [PHP-EXTENSIONS-STATIC-PHP-CLI.md](PHP-EXTENSIONS-STATIC-PHP-CLI.md)，汇总当前尚未
 覆盖的扩展、PHP 系列缺口和补齐顺序。C1（`inotify`、`dio`、`ev`、`excimer`、
-`deepclone`、`spx`、`xhprof`）已落地，现行支持见
+`deepclone`、`spx`、`xhprof`）与 G0（声明/默认线收口、`opentelemetry` 8.0 复核、
+29 个外部扩展 static/shared 双模式、依赖默认线复核）已落地，验证记录见
+`tests/ci/history/20261220-1648-ext-g0/`；现行支持见
 [../manual/PHP.md](../manual/PHP.md) §4.1 与
 [../design/PHP-8.6-EXTENSIONS.md](../design/PHP-8.6-EXTENSIONS.md) §3.6。
 
@@ -103,21 +105,26 @@ recipe，不算缺口。
 | `mongodb` | 8.2～8.6 | 7.4～8.1 | 2.6 要求 PHP >= 8.2；旧线未接入 |
 | `deepclone` | 8.2～8.6 | 7.4～8.1 | 上游最低 PHP 8.2，属明确边界 |
 | `ssh2` | 8.0～8.6 | 7.4 | 1.5 / 1.6 的 package.xml 最低 PHP 8.0；如需 7.4 需评估旧线 |
-| `opentelemetry` | 8.0～8.6（compat） | 7.4 | 1.5.0 的 `package.xml` 最低写的是 8.1.0，但 compat 含 8.0，先复核 8.0 的实测记录 |
-| `parallel` | 8.0～8.6 | 7.4 | 上游最低 PHP 8.0，且只支持 ZTS |
+| `opentelemetry` | 8.0～8.6（compat） | 7.4 | 1.5.0 的 `package.xml` 最低写 8.1.0，但源码无 8.1 门禁；G0 实测 PHP 8.0 编译、加载、`--ri` 通过，保留 8.0 compat 与 bundle 顶线 |
+| `parallel` | 8.0～8.6 | 7.4 | 上游最低 PHP 8.0，且只支持 ZTS；G0 已在 `php@8.6 --thread-safety zts` 验证 shared/static 双模式 |
 
-### 2.4 声明与 bundle 不一致
+### 2.4 声明与 bundle 一致性（G0 已收口）
 
-- `apcu`、`igbinary`、`imagick`、`memcached`、`msgpack`、`rdkafka`、`redis`、`yaml`
-  的 compat 含 7.4，但 `bundles/product/php/php@7.4.toml` 顶层没有写默认线；
-  8.0～8.5 bundle 都有写。当前 `plan php@7.4 --component <名>` 会走单一可用线
-  回退，应补齐显式默认线。
-- `opentelemetry` 的 8.0 compat 与上游 package.xml 最低 8.1 不一致，需在 G0 形成
-  结论（实测通过则保留并记录，不能通过则收敛 compat / bundle / 文档）。
+- `php@7.4` bundle 顶层已补齐 `apcu`、`igbinary`、`msgpack`、`yaml`、`memcached`、
+  `imagick`、`redis`、`rdkafka` 8 条默认线；plan 回归遍历 7.4～8.6，要求外部组件
+  compat 含该系列时顶层必须有默认线，不兼容组件不能写顶层线。
+- `opentelemetry` 8.0 实测通过，保留 compat 8.0～8.6 与 8.0 顶层线；7.4 继续拒绝。
+- 29 个外部组件全部声明 `modes = ["static", "shared"]`（实际支持范围仍按 compat），
+  非变体 `php@<系列>` bundle 的默认 shared 与 `STATIC=1` 两条路径 7.4～8.6 全部通过；
+  `parallel` 单独在 ZTS 上验证两种模式。
+- 依赖默认线复核：`libpq` 18 默认 / 19 备选；`openssl` 7.4/8.0=1.1.1、8.1～8.6=3.5
+  （4.0 为 8.5/8.6 备选）；`libxml2` 7.4/8.0=2.11、8.1～8.6=2.15；`icu`
+  7.4/8.0=73.2、8.1～8.5=77.1、8.6=79.1（78.3 备选）；`libcurl` 7.4/8.0=7.88、
+  8.1～8.6=8.23。选择依据与备选线 plan 记录见 G0 `analysis.md` / `note.md`。
 
 ## 3. 补齐批次
 
-### G0 声明修正与基线收口（P0）
+### G0 声明修正与基线收口（P0，已完成 2026-12-20）
 
 1. 给 `php@7.4` bundle 补齐 §2.4 的 8 条外部扩展默认线，并加 plan 回归确保不再
    依赖单线回退。

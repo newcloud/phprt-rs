@@ -710,6 +710,9 @@ pub fn run(
                     &ctx_deps(&dep_builds, requests, Some(main)),
                     &opt_dir,
                 )?;
+                for line in &target.prepare {
+                    commands.push(Cmd::Shell(render::expand(line, &node_ctx, reg)?));
+                }
                 commands.extend(flowed);
                 let mut artifacts =
                     artifacts_expanded(&crate::behavior::product_artifacts(target), target);
@@ -759,6 +762,7 @@ pub fn run(
             entry_specs.push(EntrySpec {
                 patterns: artifacts.clone(),
                 rpath_dirs: runtime_rpath_dirs.clone(),
+                runtime_ignore: target.runtime_ignore.keys().cloned().collect(),
             });
         }
 
@@ -1469,6 +1473,12 @@ fn ctx<'a>(
 /// fold 组件不单独建节点，源码目录就是解压目录；prepare 命令用该目录作为
 /// `{build}`，`{tree}` / `{prefix}` 仍指向产品。bundled 组件和产品共用源码树，
 /// 不在产品构建前改源码。
+///
+/// 产品 profile 声明了 `bundled_path` 时，外部 fold 组件要放进产品源码树的
+/// 对应位置（如 PHP 的 `ext/{name}`），产品的 configure 才能像内置扩展一样发现
+/// 它。共享构建留下的 phpize 产物（Makefile / config.status / .lo / .libs）会让
+/// 产品 make 误以为目标已是最新，所以先 `make distclean`，再跑 prepare，最后
+/// 复制到产品源码树（不在外部组件目录里写产品构建产物）。
 #[allow(clippy::too_many_arguments)]
 fn folded_prepare_commands(
     reg: &Registry,
@@ -1482,35 +1492,95 @@ fn folded_prepare_commands(
     opt: &Path,
 ) -> Result<Vec<Cmd>> {
     let mut commands = Vec::new();
+    let abs_root = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .context("取当前目录失败，无法生成 fold 外部组件的源码链接")?
+            .join(root)
+    };
     for name in &product.components {
         let component = reg.component(name)?;
         let mode = sel.mode_of(component);
         if reg.product_mode(component, &mode)?.strategy_kind()? != Strategy::Fold {
             continue;
         }
-        if component.source == "bundled" || component.prepare.is_empty() {
+        if component.source == "bundled" {
             continue;
         }
-        let source = root.join(layout::build_dir_of(requested_target, product, component));
-        let source_display = source.display().to_string();
-        let prefix_display = prefix.display().to_string();
-        let ctx = Ctx {
-            tree,
-            target: requested_target.to_owned(),
-            build: source_display.clone(),
-            build_root: root.join(layout::build_dir_name()).display().to_string(),
-            prefix: prefix_display,
-            deps: deps.clone(),
-            deps_dir: opt.display().to_string(),
-            inputs: product.inputs.clone(),
-        };
-        for line in &component.prepare {
-            let line = render::expand(line, &ctx, reg)?;
+        let abs_source = abs_root.join(layout::build_dir_of(requested_target, product, component));
+        let source_display = abs_source.display().to_string();
+        let into_tree = !product.profile.bundled_path.is_empty();
+        if into_tree {
+            let dest = product
+                .profile
+                .bundled_path
+                .replace("{name}", &component.name);
+            let parent = Path::new(&dest)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.display().to_string());
+            // 清掉上一次 shared 构建留下的 phpize 产物，避免产品 make 把目标当成已生成。
             commands.push(Cmd::Shell(format!(
-                "cd {} && {}",
-                shell_quote(&source_display),
-                line
+                "cd {} && if [ -f Makefile ] && [ -f config.status ]; then make distclean; fi",
+                shell_quote(&source_display)
             )));
+            // 产品源码树里的目标位置只在准备完成后复制；已有真实目录时拒绝覆盖。
+            let prepare_and_copy = |commands: &mut Vec<Cmd>, prepare: &[String]| -> Result<()> {
+                for line in prepare {
+                    let ctx = Ctx {
+                        tree,
+                        target: requested_target.to_owned(),
+                        build: source_display.clone(),
+                        build_root: root.join(layout::build_dir_name()).display().to_string(),
+                        prefix: prefix.display().to_string(),
+                        deps: deps.clone(),
+                        deps_dir: opt.display().to_string(),
+                        inputs: product.inputs.clone(),
+                    };
+                    let line = render::expand(line, &ctx, reg)?;
+                    commands.push(Cmd::Shell(format!(
+                        "cd {} && {}",
+                        shell_quote(&source_display),
+                        line
+                    )));
+                }
+                let quoted_dest = shell_quote(&dest);
+                let mut cmd = String::new();
+                if let Some(parent) = &parent {
+                    cmd.push_str(&format!("mkdir -p {} && ", shell_quote(parent)));
+                }
+                cmd.push_str(&format!(
+                    "if [ -L {quoted_dest} ]; then rm -f {quoted_dest}; elif [ -f {quoted_dest}/.phprt-fold-external ]; then rm -rf {quoted_dest}; elif [ -e {quoted_dest} ]; then echo {} >&2; exit 1; fi; cp -a {} {quoted_dest} && touch {quoted_dest}/.phprt-fold-external .phprt-fold-external",
+                    shell_quote(&format!(
+                        "phprt: 产品源码里已有 {dest}，无法放入外部组件 {}",
+                        component.name
+                    )),
+                    shell_quote(&source_display)
+                ));
+                commands.push(Cmd::Shell(cmd));
+                Ok(())
+            };
+            prepare_and_copy(&mut commands, &component.prepare)?;
+        } else if !component.prepare.is_empty() {
+            let ctx = Ctx {
+                tree,
+                target: requested_target.to_owned(),
+                build: source_display.clone(),
+                build_root: root.join(layout::build_dir_name()).display().to_string(),
+                prefix: prefix.display().to_string(),
+                deps: deps.clone(),
+                deps_dir: opt.display().to_string(),
+                inputs: product.inputs.clone(),
+            };
+            for line in &component.prepare {
+                let line = render::expand(line, &ctx, reg)?;
+                commands.push(Cmd::Shell(format!(
+                    "cd {} && {}",
+                    shell_quote(&source_display),
+                    line
+                )));
+            }
         }
     }
     Ok(commands)
@@ -3050,6 +3120,9 @@ struct EntrySpec {
     patterns: Vec<String>,
     /// shared-opt 的链接期 rpath 目录；产品自管的依赖已经排除。
     rpath_dirs: Vec<String>,
+    /// 组件 recipe 的 `runtime_ignore`：这些 SONAME 允许出现在产物的 `DT_NEEDED`
+    /// 里但不出现在本节点声明闭包中（宿主进程负责加载），运行时审计跳过告警。
+    runtime_ignore: BTreeSet<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3496,6 +3569,9 @@ fn audit_runtime(
             if declared.contains(&prefix.join("lib")) {
                 continue;
             }
+            if spec_allows_undeclared(entries, tree, path, needed) {
+                continue;
+            }
             eprintln!(
                 "警告: {} 需要 {needed}（由 dep:{slot} 提供），但该节点的声明闭包没有它；\
                  检查 recipe 的 needs",
@@ -3562,6 +3638,17 @@ fn audit_runtime(
     }
     let _ = order;
     Ok(())
+}
+
+fn spec_allows_undeclared(entries: &[EntrySpec], tree: &Path, path: &Path, needed: &str) -> bool {
+    let rel = relative_to(tree, path);
+    entries.iter().any(|spec| {
+        spec.runtime_ignore.contains(needed)
+            && spec
+                .patterns
+                .iter()
+                .any(|pattern| glob_match_path(pattern, &rel))
+    })
 }
 
 fn spec_prefixes(entries: &[EntrySpec], tree: &Path, path: &Path) -> BTreeSet<PathBuf> {
@@ -4241,6 +4328,7 @@ mod tests {
             feature_checks: Default::default(),
             features: Default::default(),
             ignored: Default::default(),
+            runtime_ignore: Default::default(),
             configure: vec![],
             configure_options: Default::default(),
             build: None,
@@ -4976,6 +5064,7 @@ mod tests {
         let entries = vec![EntrySpec {
             patterns: vec!["bin/app".to_owned()],
             rpath_dirs: vec![demo_prefix.join("lib").display().to_string()],
+            runtime_ignore: BTreeSet::new(),
         }];
         let error = audit_runtime(
             &product,
@@ -5007,6 +5096,47 @@ mod tests {
         )
         .unwrap();
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn runtime_ignore_skips_only_matching_entry_and_soname() {
+        let root =
+            std::env::temp_dir().join(format!("phprt-runtime-ignore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let tree = root.join("tree");
+        let ext_dir = tree.join("lib/php/extensions");
+        fs::create_dir_all(&ext_dir).unwrap();
+        let swoole = ext_dir.join("swoole.so");
+        fs::write(&swoole, b"x").unwrap();
+        let other = ext_dir.join("other.so");
+        fs::write(&other, b"x").unwrap();
+        let entries = vec![EntrySpec {
+            patterns: vec!["lib/php/extensions/swoole.so".to_owned()],
+            rpath_dirs: Vec::new(),
+            runtime_ignore: BTreeSet::from([
+                "libbrotlienc.so.1".to_owned(),
+                "libbrotlidec.so.1".to_owned(),
+            ]),
+        }];
+        assert!(spec_allows_undeclared(
+            &entries,
+            &tree,
+            &swoole,
+            "libbrotlienc.so.1"
+        ));
+        assert!(!spec_allows_undeclared(
+            &entries,
+            &tree,
+            &swoole,
+            "libz.so.1"
+        ));
+        assert!(!spec_allows_undeclared(
+            &entries,
+            &tree,
+            &other,
+            "libbrotlienc.so.1"
+        ));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -5947,6 +6077,51 @@ mod tests {
                 "cd /root/.phprt/build/build-php@8.5/brotli-module/brotli-module-1.0 && mkdir -p deps/brotli/c",
                 "cd /root/.phprt/build/build-php@8.5/brotli-module/brotli-module-1.0 && ln -sfn /opt/brotli-1/include deps/brotli/c/include",
             ]
+        );
+    }
+
+    #[test]
+    fn folded_external_component_is_copied_into_product_tree() {
+        let mut comp = external("brotli-module", &["brotli"], &[]);
+        comp.modes = vec!["static".into()];
+        comp.default_mode = "static".into();
+        comp.prepare = vec!["touch patched".to_owned()];
+        let mut prod = product(&["brotli-module"]);
+        prod.bundled.clear();
+        prod.profile.bundled_path = "ext/{name}".into();
+        let reg = Registry::from_targets(vec![dep("brotli", &[]), comp, prod]).unwrap();
+        let tree = "/root/.phprt/php-8.5.12";
+        let commands = folded_prepare_commands(
+            &reg,
+            "php",
+            reg.product_any().unwrap(),
+            &Selection::default(),
+            Path::new("/root"),
+            tree,
+            Path::new(tree),
+            &node_ctx()
+                .deps
+                .iter()
+                .map(|(name, prefix)| (name.clone(), prefix.clone()))
+                .collect(),
+            Path::new("/opt"),
+        )
+        .unwrap();
+        let lines: Vec<_> = commands
+            .iter()
+            .map(|command| match command {
+                Cmd::Shell(line) => line.clone(),
+                other => panic!("prepare 必须是 shell：{other:?}"),
+            })
+            .collect();
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert!(lines[0].contains("make distclean"), "{lines:#?}");
+        assert!(lines[1].contains("touch patched"), "{lines:#?}");
+        assert!(lines[2].contains("cp -a"), "{lines:#?}");
+        assert!(lines[2].contains("ext/brotli-module"), "{lines:#?}");
+        assert!(
+            lines[2].contains("/root/.phprt/build/build-php@8.5/brotli-module/brotli-module-1.0"),
+            "{lines:#?}"
         );
     }
 

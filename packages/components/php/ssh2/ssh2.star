@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["ssh2"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         needs = ["libssh2"],
         tools = [tool("autoconf", min = "2.68")],
         configure = ["--with-ssh2={dep:libssh2}"],

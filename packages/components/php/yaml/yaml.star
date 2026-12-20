@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["yaml"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         needs = ["libyaml"],
         tools = [tool("autoconf", min = "2.68")],
         configure = ["--with-yaml={dep:libyaml}"],

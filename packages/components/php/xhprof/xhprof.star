@@ -3,11 +3,15 @@ def target(ctx):
 
     # PECL xhprof 的 config.m4 和源码在 extension/ 子目录；standalone phpize
     # 要求在源码根目录，先把 extension/ 内容复制到根目录（幂等）。
-    prepare = ["test -f config.m4 || cp -R extension/. ."]
+    prepare = [
+        "test -f config.m4 || cp -R extension/. .",
+        # 静态 fold 时 phpincludedir 还没安装；同时接受 PHP 源码树里的 pcre 头。
+        "sed -i 's#if test -f \$phpincludedir/ext/pcre/php_pcre.h; then#if test -f \$phpincludedir/ext/pcre/php_pcre.h || test -f \$abs_srcdir/ext/pcre/php_pcre.h; then#' config.m4",
+    ]
 
     return component(
         modules = ["xhprof"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         tools = [tool("autoconf", min = "2.68")],
         prepare = prepare,
         configure = ["--enable-xhprof"],

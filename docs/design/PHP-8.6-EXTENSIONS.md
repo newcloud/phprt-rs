@@ -185,13 +185,26 @@ C1 完成 7 个无新增依赖的外部扩展，组件在 `packages/components/p
 - static-php-cli 的静态构建补丁（`dio` 根目录头文件、`excimer` 去掉 `-lphp`、
   `spx` 静态 config 等）在 phprt shared 构建实测中都不需要，没有移植；`ev` 不需要
   `--with-ev` 之外的外部库选项。
-- `xhprof` 的 `prepare` 命令幂等；`spx` 审计时 `--enable-spx-dev` 被解析成大写宏
-  `SPX-DEV` 而跳过，不写入 ignored。
+- `xhprof` 的 `prepare` 命令幂等；C1 时 `spx` 审计因宏名 `SPX-DEV` 跳过
+  `--enable-spx-dev`，G0 把宏改成小写后 audit 能解析，已补入 ignored。
 - 多版本矩阵实测：7.4～8.6 全部 8 个系列一次 install 编译、加载、功能烟测通过
   （7.4～8.1 每系列 6 个，8.2～8.5 每系列 7 个，8.6 为 6 个不含 `spx`）；
   `deepclone` 在 7.4～8.1、`spx` 在 8.6 选择时报未知组件；8.6 full-ext 默认组件
   加入 6 个 8.6 支持的外部扩展（不含 `spx`）；验证脚本见
   `tests/ci/history/20261220-1333-ext-c1/`。
+
+### 3.7 G0 外部扩展 static/shared 双模式（7.4～8.6，按 compat）
+
+2026-12-20 G0 收口：`php@7.4` bundle 补齐 8 条外部扩展默认线；`opentelemetry` 8.0
+实测通过（保留 compat 8.0～8.6）；29 个外部组件全部声明
+`modes = ["static", "shared"]`，非变体 `php@7.4`～`php@8.6` bundle 的默认 shared 与
+`STATIC=1` 两条路径均通过矩阵；`parallel` 在 `php@8.6 --thread-safety zts` 上分别
+验证 shared（`parallel.so`）和 static fold（`myphp-8.6 -n -m` 可见）。static fold
+框架新增产品 `prepare`、外部组件源码清理/复制/tools 继承与 PHP `buildconf --force`；
+`dio/xdebug/pcov/xhprof/spx/imagick/rdkafka/swoole` 的版本线补丁与依赖默认线复核见
+`tests/ci/history/20261220-1648-ext-g0/analysis.md`。swoole 4.8 / 5.1 的 libbrotli
+默认探测链接通过组件级 `runtime_ignore` 跳过运行时审计未声明闭包告警（只跳过告警，
+复制 / ldd / RPATH 检查不变）。
 
 ## 4. 本轮变更
 

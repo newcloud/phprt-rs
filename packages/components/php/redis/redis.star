@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["redis"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         tools = [tool("autoconf", min = "2.68")],
         # 默认沿用 redis 自带的序列化实现；lzf 压缩用扩展自带的 liblzf。
         features = {

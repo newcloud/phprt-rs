@@ -783,17 +783,33 @@ TARGET = target
   不能靠默认的 `extension=<name>.so`。
 - `tools` 是构建期工具要求：宿主满足就用宿主，否则从 `packages/tools/` 构建到
   `.phprt/build/tools/<name>-<version>`；参与构建顺序和 `PATH`，不参与 include/lib，
-  也不进入产品运行时库收集。只有 standalone 组件解析自己的 `tools`。
+  也不进入产品运行时库收集。standalone 组件解析自己的 `tools`；fold 的外部组件也会
+  把 `tools` 解析到产品节点（例如外部扩展 static fold 时 buildconf 需要 autoconf），
+  bundled fold 组件仍不解析自己的 `tools`。
 - `host_tools` 已删除，构建期工具统一写在 `tools`。
 - `prepare` 是在构建之前于源码目录执行的 shell 命令列表，用来给上游源码
   打兼容补丁（如删除已移除头文件的 include），也可以做显式的源码文件准备，例如把只有
   `config0.m4` 的 PHP 扩展准备成 `config.m4`。standalone 组件在自己的构建节点执行；
   fold 的 external 组件在产品 `./configure` 之前执行，`{build}` 指向组件源码目录。
   bundled fold 组件和产品共用源码树，不执行。命令写进构建签名，变化会触发重编。
-  只有 component 能用，dep / product 报错；通用执行器不会按文件名自动处理。
+  只有 component 和 product 能用，dep / tool 报错；product 的 `prepare` 在产品
+  configure 之前、fold 组件链接与 prepare 之后于产品源码目录执行（如 PHP 外部扩展
+  fold 后的 `./buildconf --force`）。通用执行器不会按文件名自动处理。
+- 产品 profile 声明了 `bundled_path` 时，外部 fold 组件在 `prepare` 前先清掉上一次
+  standalone 构建留下的 phpize 产物，执行完 prepare 后复制到产品源码树的
+  `bundled_path`（`{name}` 替换成组件名，如 PHP 的 `ext/{name}`），产品 configure
+  才能像内置扩展一样发现它；产品源码树里已有同名真实目录时报错。复制发生在产品节点，
+  不会把产品构建产物写回组件解压目录。复制成功后在产品源码根写 `.phprt-fold-external`
+  标记，供产品 `prepare` 判断是否有外部 fold 组件需要重新生成构建脚本。
 - `needs` 是链接和运行时需要的依赖库；产品运行时只收集它的闭包和已启用 feature 的
   `needs`，不会收集 `tools` 指向的构建工具。
 - `env` 是组件自己的环境变量；fold 时合并进产品节点，standalone 时用于自己的构建节点。
+- `runtime_ignore` 是组件级运行时审计白名单（SONAME -> 理由），只有 component 能用；
+  只跳过安装后审计里“`DT_NEEDED` 有、但本节点声明闭包没有该 SONAME”的告警。
+  用于上游产物会链接宿主进程已加载的库、但 recipe 不声明该依赖的版本线（例如
+  swoole 4.8 / 5.1 在找到 libbrotli 时默认链接 brotli，由 PHP 进程加载 libbrotli）。
+  不影响按声明闭包复制依赖、`ldd` 解析检查或 RPATH 检查；key 不能为空或含 `/`，
+  理由不能为空。
 - `constraints` 是组件对父产品的约束，元素由 `conflicts()` 构造：
   `when` 是生效条件（目前只有 `{"mode": "<mode>"}`，必须是 `modes` 之一）；
   `fact` 是不允许成立的事实，`unit` 目前只有 `"parent"`，并分两种互斥写法：
@@ -1063,7 +1079,7 @@ TARGETS = {
 | --- | --- | --- | --- | --- | --- |
 | `env`（profile） | `product_profile(env=...)` | 产品专用环境变量，如 PHP 的 `CC` / `CXX` | 构建节点环境的一部分，先于命令执行 | `{tree}` / `{tool:NAME}` / `{go_cache}`；只有节点 `tools` 含该工具且解析到 built 版本时展开，宿主提供时跳过该项 | 展开后的值进签名 |
 | `env`（component） | `component(env=...)` | 组件专用环境变量 | 在 profile env 之后合并 | `{tree}` / `{dep:}` / `{source:}` 等占位符 | 展开后的值进签名 |
-| `prepare` | `component(prepare=[...])` | 源码准备，如把 `config0.m4` 准备成 `config.m4`、打兼容补丁 | standalone 构建之前、源码拷贝之后、profile steps 之前；fold external 组件在产品 configure 之前，cwd 为组件源码 | 同 component env；fold 时 `{build}` 是组件源码目录 | 命令原文进签名 |
+| `prepare` | `component(prepare=[...])` / `product(prepare=[...])` | 源码准备，如把 `config0.m4` 准备成 `config.m4`、打兼容补丁 | 组件的：standalone 构建之前、源码拷贝之后、profile steps 之前；fold external 组件在产品 configure 之前，cwd 为组件源码。产品的：fold 组件链接与 prepare 之后、产品 configure 之前，cwd 为产品源码 | 同 component env；fold 时 `{build}` 是组件源码目录；产品 prepare 用产品节点 ctx | 命令原文进签名 |
 | `configure` | `dep` / `component` / `product` 的 `configure` | 生成构建文件 | prepare 之后、make 之前 | 占位符展开；dep 追加 feature 参数 | 展开后的全部参数进签名 |
 | `configure_options`（product） | `product(configure_options=...)` / 产品 feature 的同名字段 | 单值选项按选项名合并值，每个选项只生成一条参数 | 产品 `configure` 之后、组件和 target 参数之前 | 值里的占位符展开，多个值用空格连成一个参数 | 展开后的参数进签名 |
 | `steps`（profile mode） | `mode(steps=[...])` | standalone 组件的构建步骤模板 | prepare 之后，按声明顺序 | `{name}` / `{product}` / `{flags}` / `{build}` / `{prefix}` 先替换，再展开占位符 | 替换后的命令进签名 |
@@ -1120,7 +1136,8 @@ TARGETS = {
 7. `dep_configure` 的 key 在 `needs` 或某个 feature 的 `needs` 里；component 的
    `features.*.requires.dep` 的 key 也在 `needs` 里。`requires.commands` 每项非空；
    dep 的 feature 只允许 `commands` 条件。`ignored` 只能出现在 dep / component 上，
-   key 是 `--...` 选项，理由非空。
+   key 是 `--...` 选项，理由非空。`runtime_ignore` 只能出现在 component 上，key 是
+   SONAME（非空且不含 `/`），理由非空。
 8. product 的 `toolchain` 至少要声明 `gcc` / `gxx` 之一；每个档位必须有 min 或 max，
    同一项里的档位不能重叠，`gcc` 档位不能写 `cxxflags`、`gxx` 档位不能写 `cflags`。
 8.1 product 的 `features` 名非空，`needs` 每项非空；`need()` 的 `sources` 只能

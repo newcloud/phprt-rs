@@ -219,7 +219,21 @@ fn requirements(
 ) -> Result<Vec<ToolSpec>> {
     let mut out = Vec::new();
     match node.kind {
-        Kind::Product => out.extend(product.profile.tools.iter().cloned()),
+        Kind::Product => {
+            out.extend(product.profile.tools.iter().cloned());
+            // fold 的外部组件不单独建节点，它声明的工具（如 buildconf 用的
+            // autoconf）要在产品节点解析；只对 fold 的外部组件生效，内置组件
+            // 的 autoconf 仍只用于 shared phpize，不给默认 static 构建添加要求。
+            for name in &product.components {
+                let component = reg.component(name)?;
+                let mode = sel.mode_of(component);
+                if component.source == "external"
+                    && reg.product_mode(component, &mode)?.strategy_kind()? == Strategy::Fold
+                {
+                    out.extend(component.tools.iter().cloned());
+                }
+            }
+        }
         Kind::Dep | Kind::Tool => out.extend(node.tools.iter().cloned()),
         Kind::Component => {
             out.extend(product.profile.tools.iter().cloned());

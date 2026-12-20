@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["msgpack"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         tools = [tool("autoconf", min = "2.68")],
         # 源码自带 bundled msgpack-c，不需要外部库。
         configure = ["--with-msgpack"],

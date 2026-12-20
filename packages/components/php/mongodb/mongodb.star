@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["mongodb"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         needs = ["openssl", "zlib"],
         tools = [tool("autoconf", min = "2.68")],
         # 源码包自带 libbson / libmongoc；TLS 用树内 OpenSSL，压缩用树内 zlib。

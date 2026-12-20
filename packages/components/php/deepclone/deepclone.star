@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["deepclone"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         tools = [tool("autoconf", min = "2.68")],
         configure = ["--enable-deepclone"],
         ini = "20-deepclone.ini",

@@ -717,6 +717,24 @@ fn validate_configure_options(
 /// 裸字符串保持 managed-only 语义；`need()` 必须写非空且不重复的 `sources`。
 /// `configure` 可以省略（规范化后每个来源贡献空数组）；显式写出时必须完整且
 /// 只覆盖 `sources`，允许空数组分支。非 managed 分支不能出现 `{dep:...}`。
+fn validate_runtime_ignore(
+    map: &BTreeMap<String, String>,
+    at: &str,
+    role_name: &str,
+) -> Result<()> {
+    for (soname, reason) in map {
+        if soname.trim().is_empty() || soname.contains('/') {
+            bail!(
+                "{at}: {role_name} 的 runtime_ignore key {soname:?} 必须是 SONAME（不能为空或含 /）"
+            );
+        }
+        if reason.trim().is_empty() {
+            bail!("{at}: {role_name} 的 runtime_ignore[{soname}] 需要写理由");
+        }
+    }
+    Ok(())
+}
+
 fn validate_needs(needs: &[Need], at: &str) -> Result<()> {
     let mut seen = BTreeSet::new();
     for need in needs {
@@ -1195,6 +1213,11 @@ pub struct BuildDefinition {
     pub features: BTreeMap<String, Feature>,
     #[serde(default)]
     pub ignored: BTreeMap<String, String>,
+    /// 运行时审计白名单：允许出现在 `DT_NEEDED` 里、但不在本节点声明闭包中的
+    /// SONAME -> 理由；只有 component 使用。只跳过“声明闭包没有它”的告警，
+    /// 复制仍按声明闭包，`ldd` 解析和 RPATH 检查不受影响。
+    #[serde(default)]
+    pub runtime_ignore: BTreeMap<String, String>,
     #[serde(default)]
     pub configure: Vec<String>,
     #[serde(default)]
@@ -1255,8 +1278,8 @@ impl BuildDefinition {
                     ("env", !self.env.is_empty()),
                     ("constraints", !self.constraints.is_empty()),
                     ("dep_configure", !self.dep_configure.is_empty()),
-                    ("prepare", !self.prepare.is_empty()),
                     ("ignored", !self.ignored.is_empty()),
+                    ("runtime_ignore", !self.runtime_ignore.is_empty()),
                     ("feature_checks", !self.feature_checks.is_empty()),
                     ("rebuild", self.rebuild.is_some()),
                     ("prebuilt", self.prebuilt),
@@ -1301,6 +1324,7 @@ impl BuildDefinition {
                     ("constraints", !self.constraints.is_empty()),
                     ("dep_configure", !self.dep_configure.is_empty()),
                     ("prepare", !self.prepare.is_empty()),
+                    ("runtime_ignore", !self.runtime_ignore.is_empty()),
                     ("feature_checks", !self.feature_checks.is_empty()),
                     ("configure", !self.configure.is_empty()),
                     ("configure_options", !self.configure_options.is_empty()),
@@ -1329,6 +1353,7 @@ impl BuildDefinition {
                     ("prepare", !self.prepare.is_empty()),
                     ("features", !self.features.is_empty()),
                     ("ignored", !self.ignored.is_empty()),
+                    ("runtime_ignore", !self.runtime_ignore.is_empty()),
                     ("configure", !self.configure.is_empty()),
                     ("configure_options", !self.configure_options.is_empty()),
                     ("rebuild", self.rebuild.is_some()),
@@ -1341,6 +1366,7 @@ impl BuildDefinition {
         }
 
         validate_needs(&self.needs, &at.to_string())?;
+        validate_runtime_ignore(&self.runtime_ignore, &at.to_string(), role_name)?;
         for (name, feature) in &self.features {
             if name.is_empty() {
                 bail!("{at}: {role_name} 的 features 里有空名字");
@@ -1561,6 +1587,9 @@ pub struct ResolvedTarget {
     /// 看过但决定不暴露的上游选项 -> 理由；只有 dep / component 使用。
     #[serde(default)]
     pub ignored: BTreeMap<String, String>,
+    /// 组件：运行时审计白名单（SONAME -> 理由），只跳过未声明依赖告警。
+    #[serde(default)]
+    pub runtime_ignore: BTreeMap<String, String>,
     #[serde(default)]
     pub configure: Vec<String>,
     /// 可组合的 configure 选项：选项名 -> 参数值列表。产品的基础值在前，启用的
@@ -2044,9 +2073,6 @@ impl ResolvedTarget {
                         self.name
                     );
                 }
-                if !self.prepare.is_empty() {
-                    bail!("{at}: product:{} 不允许 prepare", self.name);
-                }
                 if self.series.is_empty() {
                     bail!("{at}: product:{} 缺少 series", self.name);
                 }
@@ -2267,6 +2293,7 @@ impl ResolvedTarget {
             }
         }
         self.check_ignored(&at)?;
+        validate_runtime_ignore(&self.runtime_ignore, &at.to_string(), self.kind.as_str())?;
         Ok(())
     }
 
@@ -3646,6 +3673,7 @@ fn resolved_from_definition(definition: BuildDefinition, meta: ResolvedMetadata)
     target.feature_checks = definition.feature_checks.clone();
     target.features = definition.features.clone();
     target.ignored = definition.ignored.clone();
+    target.runtime_ignore = definition.runtime_ignore.clone();
     target.configure = definition.configure.clone();
     target.configure_options = definition.configure_options.clone();
     target.build = definition.build.clone();
@@ -6046,7 +6074,7 @@ mod build_type_tests {
                     &platform,
                 )
                 .unwrap_or_else(|error| panic!("{name} {line} 声明失败：{error}"));
-                assert_eq!(definition.modes, ["shared"], "{name} {line}");
+                assert_eq!(definition.modes, ["static", "shared"], "{name} {line}");
                 assert!(!definition.ini.is_empty(), "{name} {line} 缺少 ini");
             }
         }

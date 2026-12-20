@@ -741,7 +741,7 @@ pub fn resolution_digest(product_version: &str, nodes: &[&Target]) -> String {
 /// 构建参数指纹：recipe 的构建参数 + 本次选中项。
 ///
 /// 只序列化 recipe 数据（占位符不展开、不含宿主路径和编译器版本），所以换机器
-/// 不会误判。工具节点是可重建缓存，不参与；`desc` / `ignored` 不影响产物，清掉。
+/// 不会误判。工具节点是可重建缓存，不参与；`desc` / `ignored` / `runtime_ignore` 不影响产物，清掉。
 #[cfg(test)]
 pub fn inputs_digest(
     nodes: &[&Target],
@@ -786,6 +786,7 @@ pub fn inputs_digest_with_linker(
         let mut copy = (*node).clone();
         copy.desc.clear();
         copy.ignored.clear();
+        copy.runtime_ignore.clear();
         let body = serde_json::to_string(&copy).unwrap_or_default();
         canonical.insert(node.id(), body);
     }

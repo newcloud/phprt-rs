@@ -11,7 +11,7 @@ def target(ctx):
 
     return component(
         modules = ["igbinary"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         tools = [tool("autoconf", min = "2.68")],
         prepare = prepare,
         configure = ["--enable-igbinary"],

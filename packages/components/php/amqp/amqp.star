@@ -3,7 +3,7 @@ def target(ctx):
 
     return component(
         modules = ["amqp"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         needs = ["rabbitmq-c"],
         tools = [tool("autoconf", min = "2.68")],
         configure = [

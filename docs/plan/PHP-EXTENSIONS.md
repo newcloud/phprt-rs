@@ -1042,6 +1042,38 @@ PIE `Supported` 列表的批量筛选和批量开发流程单独见
   - 测试：tests/ci/history/20261220-1333-ext-c1/。
 ```
 
+### 8.10 G0 基线收口与外部扩展 static fold 记录
+
+```text
+批次：声明与默认线收口、opentelemetry 8.0 复核、29 个外部扩展 static/shared 双模式、
+      依赖默认线复核
+现象：
+  - php@7.4 的 8 条外部扩展 compat 已含 7.4 但 bundle 顶层没写默认线，plan 靠单线
+    回退；G0 补齐并加全系列一致性回归；
+  - 外部扩展原先只声明 shared；phpize standalone 的产物清理、configure 检测工具
+    （php-config / php_version.h）和头文件路径在 in-tree fold 下行为不同；
+  - 4.8 / 5.1 的 swoole 默认 --enable-brotli=yes，找到 libbrotli 时 swoole.so 的
+    DT_NEEDED 出现 libbrotlienc/dec，但 recipe 不声明 libbrotli（由 PHP 进程加载），
+    运行时审计会报未声明闭包告警；6.x 的 auto 分支已关，不受影响；
+  - spx prepare 把 PHP_ARG_ENABLE(SPX-DEV) 改成小写后，audit 能正确解析
+    --enable-spx-dev，需要补 ignored 处置。
+根因：
+  - fold 外部组件缺产品侧 prepare / 源码复制 / buildconf 路径；
+  - 审计白名单必须按组件版本线声明，不能写死在 ELF 检查里把所有版本一刀切跳过；
+  - 上游 auto/yes 的默认探测会让产物出现未声明的可选库。
+新约束：
+  - 外部扩展支持 static fold 时 recipe 同时声明 static/shared 并由矩阵两条路径验证；
+  - 组件可用 runtime_ignore（SONAME -> 理由）跳过“宿主进程加载、未声明闭包”的审计
+    告警，只影响告警，复制 / ldd / RPATH 检查不变，且只在确有此行为的版本线写；
+  - static fold 补丁必须幂等，prepare 后让 audit 重新核对选项处置。
+落点：
+  - packages/defs.star、src/{recipe,build,tools,marker}.rs、packages/product/php-*/；
+  - packages/components/php/*/*.star、packages/dep/librdkafka/；
+  - bundles/product/php/php@7.4.toml、tests/static_plan.rs、tests/ci/php-ext-matrix.sh；
+  - docs/design/{CONTRACT,ADD-RECIPE,PRODUCT}.md、docs/manual/PHP.md；
+  - 测试：tests/ci/history/20261220-1648-ext-g0/。
+```
+
 ## 9. 待确认
 
 1. 已定：`intl` 声明 PHP 7.4 ~ 8.6 全系列，每系列按 §5.5 的表选 ICU 线；

@@ -3,12 +3,18 @@ def target(ctx):
 
     return component(
         modules = ["parallel"],
-        modes = ["shared"],
+        modes = ["static", "shared"],
         tools = [tool("autoconf", min = "2.68")],
         constraints = [
             conflicts(
                 id = "parallel-zts",
                 when = {"mode": "shared"},
+                fact = {"unit": "parent", "thread_safety": "nts"},
+                reason = "parallel 只支持 ZTS PHP；请用 --thread-safety zts 构建，或改用 php-zts-embed。",
+            ),
+            conflicts(
+                id = "parallel-static-zts",
+                when = {"mode": "static"},
                 fact = {"unit": "parent", "thread_safety": "nts"},
                 reason = "parallel 只支持 ZTS PHP；请用 --thread-safety zts 构建，或改用 php-zts-embed。",
             ),
