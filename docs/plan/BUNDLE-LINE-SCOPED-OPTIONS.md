@@ -720,19 +720,275 @@ Bundle 文件隔离，产品选项不会跨文件混用。
   条件表、dep_sources、未使用块校验、不兼容显式选项、CLI / State 改线、旧 State 迁移、
   `pin` / variant 优先级等。
 
-## 13. 实施顺序
+## 13. 开发阶段
 
-1. 按本文 DSL 规格先修改 Bundle 解析类型和校验（含旧表拒绝与作用域校验）。
-2. 修改 Selection / Options 匹配和 Plan 多阶段求解（含 `needs` 新增依赖迭代）。
-3. 修改 State 作用域化、CLI 合并与迁移。
-4. 用 Swoole 6.0 / 6.3、bundled GD / libzip、Dependency 多线、Provider、Product / target
-   案例补测试验证。
-5. 一次性迁移 in-tree Bundle 与 Platform Bundle，移除旧表写法并更新脚本检查。
-6. 更新文档与示例，跑完整验收（fmt、clippy、workspace tests、slow tests、docs check、
-   `scripts/check-bundles.py`）。
-7. 不在 DSL 实现未完成前改动无关 Bundle 或 Recipe 行为。
+开发按 7 个阶段推进。阶段 2–4 可在分支上逐步提交，但旧 DSL 与新 DSL 双路径只作为开发
+过渡，阶段 5 完成迁移后必须删除旧解析 / 旧语义路径，最终不保留双模型。
 
-## 14. 最终设计目标
+### 阶段 1：行为基线与验收夹具
+
+目标：在改实现前固定当前可观察行为，保证后续迁移能发现意外差异。
+
+工作内容：
+
+- 在现有 `tests/static_plan.rs`、`tests/recipe_smoke.rs`、`src/state.rs` 测试基础上，补一组
+  代表性行为基线（语义断言或稳定字段快照，不绑定无关版本号）：
+  - PHP 默认 Bundle、`php-full-ext` / `php-zts-embed` 等目标；
+  - Swoole 6.0 / 6.3 及其 feature 集合；
+  - bundled GD / zip / libzip 的 preset、`dep_features` 行为；
+  - `[target...]` 条件覆盖（如 jpeg SIMD）；
+  - Provider（`zlib = "zlib-ng-compat@2.3"`）与逻辑线约束；
+  - CLI `--component` / `--dep` / `--feature` / `--static` 和 variant 优先级；
+  - State 保存、恢复、改线时旧选项的现状行为。
+- 不改生产代码。
+
+退出标准：现有测试与新增基线测试全部通过，后续阶段可直接复跑对比。
+
+### 阶段 2：作用域模型、Options 合并引擎与新 DSL 解析
+
+目标：先建立可直接测试的数据模型和解析层，不接入求解器。
+
+工作内容：
+
+- 新增内部选项模块（如 `src/options.rs`）：
+  - `OptionScope` / 作用域键解析与匹配：组件线、bundled 产品系列、依赖槽 +
+    `package@package_line`（同名包简写规则）、逻辑线隔离。
+  - `ComponentOptions` / `DepOptions` / 带来源的 scoped 配置类型。
+  - 纯函数合并引擎：`features` 的替换 / `...` / `-name` / `[]` 语义、`mode` / `variant` 标量
+    覆盖、`deps` 按槽合并、来源记录。
+- 扩展 `src/bundle.rs` 解析：
+  - `[component_options]` / `[dep_options]`；
+  - `[target...]` 下的 Options 覆盖结构；
+  - 新的 `[default_components]`（只保留默认安装集合）；
+  - 表顺序、未知字段、作用域格式、bundled 组件系列键等静态结构校验。
+- 阶段 2–4 过渡期保留旧表解析到旧字段，让现有 Bundle 和测试继续走旧流程；新增
+  fixture 覆盖新 DSL 的合法 / 非法写法。
+
+退出标准：新模型与合并引擎单元测试通过；解析器对合法 / 非法新 DSL、作用域错误、表布局
+错误、旧字段组合的测试通过；现有测试不退化。
+
+### 阶段 3：Plan 多阶段求解与 Options 生效
+
+目标：让新 DSL 的 Options 在真实求解流程中按作用域生效。
+
+工作内容：
+
+- 在 `src/plan.rs` / `src/recipe.rs` / `src/package.rs` / `src/main.rs` 接入：
+  - 固定输入 Selection 的优先级合并（CLI > State > Product > Platform > 自动绑定）；
+  - 按最终绑定匹配 Options，计算 `effective_options`；
+  - 按 §5.1 实现 `bindings` / `effective_options` / `targets` / `closure` 的迭代求解；
+  - 收敛判断、状态摘要循环检测、循环触发链与来源诊断；
+  - feature `needs` / `dep_configure` 新引入依赖槽后重新匹配 Options；
+  - Bundle 默认与显式 Options 的错误策略（未知名称始终报错；requires 不满足时显式报错、
+    Bundle 默认告警丢弃）；
+  - `dep_sources`、`pin`、逻辑线 / Provider 包线、mode / variant 的既有优先级规则；
+  - 组件 `deps` 转发在最终依赖 Provider / 包线上的校验。
+- 用合成新 DSL Bundle fixture 覆盖 Swoole 6.0 / 6.3、bundled GD / libzip、Provider、
+   多线依赖、target 覆盖、多阶段求解与循环用例。
+
+退出标准：新 DSL 集成测试通过，覆盖上述案例和循环报错；旧 Bundle 流程保持可用。
+
+### 阶段 4：State 作用域化、旧状态迁移与 CLI 语义
+
+目标：解决版本切换安全和升级不改变用户意图的问题。
+
+工作内容：
+
+- 调整 `src/state.rs`、`src/spec.rs`、`src/main.rs`：
+  - State 显式 Options 带作用域和来源保存；Bundle 默认不写入 State；
+  - 旧 State 迁移为 `migrated` 快照：同作用域生效、优先级低于新显式 State / CLI、高于
+    Bundle 默认；换线 / 换 Provider 后不继承并清理；`--reset` /
+    `--reinstall --reset` 清除；
+  - State schema 版本升级与旧 JSON fixture 迁移测试；
+  - 保留 `ComponentState` “没有显式 Options”与“显式空集合 `[]`”的区别；
+  - CLI `feature:[...]` 的 base、`...` / 替换 / `[]` 与 Bundle Options 的合成；
+  - 仅改 `version:` 时旧作用域显式 Options / `migrated` 快照不生效，新线使用新线默认；
+  - mode / variant 与 `--static`、显式 variant、link unit 推导的优先级。
+- 测试覆盖：旧状态 fixtures、`show` 标出 `migrated` 来源、改线清理、显式空集合、
+  default_components seed 只初始化未激活方案。
+
+退出标准：State / CLI 测试通过；旧 JSON 能无损升级且同一作用域结果不变，改线后不继承旧
+作用域配置。
+
+### 阶段 5：迁移现有 Bundle 并删除旧 DSL 路径
+
+目标：完成运行时切换，不保留双语义。
+
+工作内容：
+
+- 迁移 `bundles/platform/*.toml` 与全部 `bundles/product/**/*.toml`：
+  - `[dep_features]` → `[dep_options.<槽>."<包@线>"]`（原跨线默认逐线展开）；
+  - `[dep_variants]` → `[dep_options.<槽>."<包@线>"] variant`；
+  - `[component_presets]` 与 `[default_components]` 内联选项 / `ref` →
+    `[component_options.<组件>."<作用域>"]`；`[default_components]` 条目改为 `name = {}`；
+  - target 下的旧表达式迁移到新 options 结构。
+- 删除旧表解析字段和旧运行路径；遇到旧表给出明确迁移错误。
+- 更新 `scripts/check-bundles.py` 适配新 DSL 结构与布局检查。
+- 与阶段 1 基线逐项对比，确认行为变化仅来自本 Plan 中明确修改的语义。
+
+退出标准：仓库中不再有旧表写法；新解析器拒绝旧 DSL 并指出迁移目标；`check-bundles.py`、
+现有工作区测试和基线对比通过。
+
+### 阶段 6：离选校验、audit 与错误诊断
+
+目标：保证未选中的作用域块不会长期隐藏错误。
+
+工作内容：
+
+- 实现 §7.2 的离选校验器：
+  - 遍历 Platform / Product Bundle 的全部 `component_options` / `dep_options` 块；
+  - 按作用域加载对应 Recipe 校验对象、Provider `PROVIDES`、feature / mode / variant 名、
+    `deps` 转发可达性、`requires` 声明结构；
+  - 环境条件只做结构校验，不误判当前平台可用性；
+  - 条件未命中的 `[target...]` 块同样校验。
+- 接入 `phprt audit`（或 audit 的 Bundle 校验路径）与测试套件，不依赖当前安装选择。
+- 完善错误信息：对象、作用域 / Provider 包线、Recipe 可用项、配置来源（文件 / 表 / CLI /
+  State / `migrated`）、循环触发链。
+- 增加负向测试：未选中的块引用不存在的 feature / mode / variant、错误 Provider 槽、
+  失效转发等必须在离选校验中报错。
+
+退出标准：所有 in-tree Bundle 通过离选校验；注入的未使用坏块能被 audit / 测试发现并给出
+可操作错误。
+
+### 阶段 7：文档同步与完整验收
+
+目标：让代码、文档、脚本和验证记录一致。
+
+工作内容：
+
+- 更新 `docs/design/CONTRACT.md`、`docs/design/SOLVER.md`、`docs/design/FEATURES.md`、
+  `docs/manual/RECIPES.md`、`docs/manual/USER.md`、`docs/agents/EXAMPLES.md` 等现行文档；
+  修正 CONTRACT 中默认 feature 不可用策略与实现不一致的描述。
+- 跑完整验收：
+  - `cargo fmt --all -- --check`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo test --workspace`
+  - 需要时跑慢测试及 `cargo test --workspace -- --include-ignored`
+  - `python3 scripts/check-docs.py check`
+  - `python3 scripts/check-bundles.py`
+- 按 `AGENTS.md` 把验证脚本和一句话记录落到
+  `tests/ci/history/<时间戳>-<主题>/`；确认没有无关 Bundle / Recipe 改动。
+
+退出标准：以上检查全部通过，工作区干净，实施记录可追溯。
+
+## 14. 测试方案
+
+测试按“纯函数单元测试 → 解析与静态校验 → 求解与 Plan 集成 → State / CLI → 离选校验与
+全量 Bundle → 回归与完整验收”分层。每条 DSL 规则至少有一个正向用例和一个负向用例；错误
+路径断言错误信息包含对象、作用域 / Provider 包线、配置来源和可用项，而不是只断言“失败”。
+
+### 14.1 测试分层
+
+| 层级 | 位置 | 覆盖内容 |
+| --- | --- | --- |
+| 选项模型 / 合并纯函数 | `src/options.rs` 单元测试（或实际模块内测试） | 作用域键解析与匹配、Provider 包线、同名包简写、`FeatureExpr` 合并、`deps` 合并、来源与优先级 |
+| 解析 / 结构校验 | `src/bundle.rs` 单元测试 + 新 fixture | 新表字段、表布局、旧表拒绝、target 结构、bundled 组件系列作用域、非法作用域 / 字段 / 重复项 |
+| 求解与 Plan 集成 | 新增集成测试（如 `tests/bundle_options.rs`）+ 现有 `tests/static_plan.rs` | 多阶段求解、Options 生效、Provider / 线切换、requires / needs、错误策略、循环诊断、target 覆盖 |
+| State / CLI | `src/state.rs`、`src/main.rs` 测试 + 旧 JSON fixture | 显式 Options 作用域化、`migrated` 快照、改线清理、显式空、CLI 集合表达式、variant / `--static`、默认组件 seed |
+| 离选校验与审计 | 集成测试 + `src/audit.rs` / 校验器测试 | 未选中作用域块、未命中 target 块、失效 Provider / feature / mode / variant / 转发，全部 in-tree Bundle 扫描 |
+| 回归与验收 | 全套 `cargo test`、慢测试、脚本 | 阶段 1 基线对比、文档 / Bundle 布局检查、真实 Bundle 与 Recipe 验证 |
+
+### 14.2 核心用例矩阵
+
+**作用域与 Provider**
+
+- 外部组件：`[component_options.swoole."6.3"]` 匹配 6.3；切换到 6.0 后 6.3 块不生效，
+  6.0 自己的块生效；6.0 块写 `iouring` 报错并列出 6.0 可用 feature。
+- bundled 组件：`[component_options.gd."8.6"]` 匹配产品系列 8.6；作用域写错系列在解析 /
+  结构校验时报错；切换 Product Bundle 文件时使用各自文件内的块。
+- 依赖：`[dep_options.liburing."2.15"]` 与 `"liburing@2.15"` 等价；同名包省略包名规则；
+  选择另一条线后旧块不生效。
+- Provider：`zlib = "zlib-ng-compat@2.3"` 时只匹配
+  `[dep_options.zlib."zlib-ng-compat@2.3"]`；默认包 `[dep_options.zlib."1.3"]` 不生效；
+  消费者逻辑线约束仍按 1.3 求交，Options 按 Provider 包线 2.3 校验。
+- 多线依赖：不依赖仓库中不存在的 liburing 2.16；使用测试 fixture 的第二条线或仓库中已有
+  多条线的依赖，验证旧线块不继承。
+
+**合并与层级**
+
+- Platform / Product 同作用域：`variant` / `mode` 覆盖；`features` 的不含 `...` 替换、
+  `...` 扩展、`-name` 关闭、`[]` 显式空；`deps` 按槽合并、`[]` 清除槽、未写槽继承。
+- 优先级：CLI > State > Product > Platform；同层多个命中的 target 表按现有规则合并，
+  标量冲突报错并带来源。
+- `[target...]`：条件命中时覆盖 `deps` / `dep_options` / `component_options` /
+  `default_components` / domain；未命中时不参与合并，但其结构 / 作用域错误仍在离选校验报错。
+- Platform 字段白名单：允许的 `dep_options` 可写，禁止的组件线 / product features /
+  `component_options` / `default_components` / domain 报错。
+
+**需求、错误与约束**
+
+- 未知 feature / mode / variant 名：来自 Bundle 默认、CLI、State、`migrated` 快照都报错。
+- 已声明但 `requires` 不满足（product / dep / platform / commands / thread_safety）：CLI /
+  State 显式报错并说明哪条条件；Bundle 默认告警并丢弃且不引入 `needs`。
+- 组件 `deps` 转发：目标槽 / feature 不存在报错；依赖换 Provider / 线后按新依赖重新校验；
+  Bundle 默认转发条件不满足告警丢弃，显式转发报错。
+- `[dep_sources]` 为 `bundled` / `system`：不应用 `dep_options`、不因缺少能力报错；不为了
+  校验强行加载 dep Recipe。
+- `pin` 只影响补丁，不改变 Options 作用域匹配；`--static`、State 显式 variant、Bundle
+  variant、link unit 自动推导的优先级与现有契约一致。
+- 多阶段求解：feature `needs` 引入新依赖槽后 Options 重新匹配；构造 A needs B、B options
+  再引入 A 的循环用例，断言报错并输出触发链；冲突的硬绑定直接报错，不自动换线。
+
+**State / CLI**
+
+- 旧 JSON fixture 升级为 `migrated` 快照：同作用域下有效结果与升级前一致；新的显式
+  CLI / State Options 覆盖它；`show` 输出能区分 `migrated` 与用户显式配置。
+- 改组件线 / 依赖 Provider / 包线 / 产品系列后，旧作用域显式 Options 和 `migrated`
+  快照不生效，成功同步后清理；新线使用匹配的 Bundle Options。
+- 已有 State 的显式空集合 `[]` 不被 `component_options` 重新填充；没有 State 时
+  `[default_components]` 只在 `active = false` 首次 seed。
+- CLI `feature:[...]` 的 `...` base、替换、`[]`、`-name` 与 Bundle / State 的合成；
+  仅 `version:` 改线、`--component` 加组件、`--dep` 换 Provider 的完整流程。
+- State 保存 / 恢复后 `scheme` / 方案指纹保持稳定；默认 Bundle Options 不写入 State；
+  `--reset` / `--reinstall --reset` 清除 `migrated` 快照。
+
+### 14.3 离选校验与全量 Bundle
+
+- 自动测试遍历仓库全部 Platform Bundle 与 Product Bundle，对每个
+  `component_options` / `dep_options` 块（包括未选中线、未选中 Provider、未命中 target
+  条件的块）执行离选校验，断言全部通过。
+- 负向测试在临时 Bundle fixture 中注入：不存在的 feature / mode / variant、错误
+  Provider `PROVIDES` 槽、不存在的依赖槽或转发 feature、非法 `requires` 声明；断言
+  `phprt audit` 和测试入口能发现错误，错误指出 Bundle 文件、表、作用域和对应 Recipe
+  可用项。
+- target 条件未命中的坏块同样必须被离选校验发现；环境条件（平台 / 命令 / thread_safety）
+  只校验声明结构，不在离选校验中误报当前环境不可用。
+
+### 14.4 基线与回归
+
+- 阶段 1 的基线用例在阶段 5 迁移前后各跑一次，使用语义断言对比 plan 中的组件 / 依赖 /
+  feature / mode / variant / 来源等稳定字段；只允许本 Plan 明确修改的语义产生差异。
+- 保留现有 `tests/recipe_smoke.rs` 的 `every_product_series_plans` 和
+  `tests/static_plan.rs` 约束校验等慢测试，跑完整验收时使用
+  `cargo test --workspace -- --include-ignored`。
+- 新增 `phprt audit` / 校验器测试，确保真实 Bundle 和 Recipe 的 Options 与当前系列一致。
+
+### 14.5 测试数据、隔离和执行命令
+
+- 新 DSL 解析、求解、Provider、多线、循环、离选校验的测试使用临时 fixture 目录 / 内存
+  Bundle，不污染仓库 Bundle；旧 State 迁移使用固定的旧 JSON fixture 或临时文件。
+- 依赖当前平台的条件测试使用固定 `PlatformContext` / cfg fixture，避免结果依赖开发机
+  平台、是否安装某命令或网络状态；需要真实命令的检查只放在已有慢测试 / 手工验收中。
+- 阶段门禁命令：
+  - 日常开发：`cargo test --workspace`，按新增测试目标定向运行；
+  - 阶段 5 迁移后与最终验收：`cargo test --workspace -- --include-ignored`；
+  - 全部阶段完成后：`cargo fmt --all -- --check`、
+    `cargo clippy --workspace --all-targets -- -D warnings`、
+    `cargo test --workspace`、`python3 scripts/check-docs.py check`、
+    `python3 scripts/check-bundles.py`、`git diff --check`。
+- 按 `AGENTS.md` 将验证脚本和一句话记录保存到
+  `tests/ci/history/<时间戳>-<主题>/`（`test.sh` + `note.md`）。
+
+### 14.6 测试验收标准
+
+- 每条新增 DSL 规则、作用域键、Provider 规则、跨层合并规则、错误策略和迁移规则都有对应
+  正 / 负向测试。
+- 现有测试不因重构被删除或弱化；阶段 5 后旧表拒绝、离选校验和所有 in-tree Bundle 检查
+  通过。
+- 测试失败时能直接指出违反的规则与配置来源；循环、Provider 错配、`migrated` 失效等
+  复杂错误都有断言触发链或来源字段的测试用例。
+
+## 15. 最终设计目标
 
 本次不是单纯给现有 Bundle 增加几个 options 表。
 
@@ -758,7 +1014,7 @@ Recipe 中的约束自动完成组合与验证。复杂性留在内部解析与�
 - 普通用户容易阅读和理解。
 - 不引入超过实际需求的 DSL 复杂度。
 
-## 15. 已定稿的设计决策
+## 16. 已定稿的设计决策
 
 1. **作用域键**：Product Options 由 Product Bundle 文件固定作用域；外部组件用
    `[component_options.<组件>."<组件线>"]`；bundled 组件用产品系列
