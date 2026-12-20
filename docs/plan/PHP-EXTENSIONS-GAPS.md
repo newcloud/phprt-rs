@@ -21,6 +21,15 @@
   规则同步 `php-full-ext@8.6` 默认集合，但 batch 测试以非变体 bundle 为准。
 - 批内测试沿用现有流程：源码分析 → recipe/bundle → PHP 8.5 单版本集成 → 7.4～8.6
   统一矩阵；matrix 同时跑默认 shared 与 `STATIC=1` 的非变体 bundle 静态路径。
+- **构建模式不是默认只做 shared**：每个扩展（包括存量和新增外部扩展）在阶段 1 都要
+  核对上游 `config.m4` / phpize / `PHP_NEW_EXTENSION` / static fold 能力；上游支持
+  static 且 phprt 具备折叠路径时，recipe 必须同时声明并验证 `static` 与 `shared`，
+  不能因为历史习惯或省事只写 `shared`。只有上游或现有构建链确实不支持 static 时才
+  只声明可用模式，并在分析表和 history 里写明原因。
+- **依赖不能只选一条线了事**：新增或复用依赖时，阶段 1 列出候选版本线及其适用
+  PHP 系列、C++ 标准、ABI/API、pkg-config 最小版本；选择更合适的默认线，跨系列
+  不一致时按 `[compat]` / bundle `[deps]` 分线或保留可验证的备选线。分析表必须写
+  选择依据；测试覆盖默认线和关键备选/跨系列线，不把“碰巧可用的一条线”当成唯一答案。
 
 ## 2. 缺口清单
 
@@ -109,6 +118,12 @@ recipe，不算缺口。
 3. 固化边界：`deepclone` <8.2、`parallel` <8.0、`spx` 8.6、`swoole` 8.6 等不写入
    不支持系列；`full-ext` 只同步默认集合，不作为本计划的独立测试目标。
 4. 核对 `php@7.4`～`php@8.6` 的 bundle 顶层线与各组件 compat 是否一致。
+5. 复核存量 29 个外部组件的 `modes` 与上游 static 能力：上游支持 static 折叠且框架
+   支持的外部扩展，登记并补齐 `static` / `shared` 两种模式；只在确实不支持时保留
+   `shared` 并写明原因。若 phprt 外部组件 static fold 路径缺失，先作为前置能力补齐。
+6. 复核现有依赖默认线：有多个候选线或跨 PHP 系列需求不一致的依赖（如 libpq 18/19、
+   OpenSSL 1.1.1/3.5、libxml2 2.11/2.15、ICU 7x/79 等），确认默认线选择依据，避免
+   只写一条默认线却缺少候选比较和跨系列验证记录。
 
 ### G1 PHP 8.6 外部扩展补线（等上游稳定版）
 
@@ -146,7 +161,7 @@ compat，不用旧版本线掩盖 PHP API 不兼容。
 1. **G3a 优先**：`dba`（7.4～8.6，C3 同一项；先定默认 handler / feature 组合）、
    `enchant`（7.4～8.6，PIE B5；新增 `libenchant` dep，确认后端和 pkg-config）。
 2. **G3b 可选数据库扩展**：`odbc` + `pdo_odbc`（unixODBC）、`pdo_dblib`（FreeTDS）、
-   `pdo_firebird`（Firebird client）；先做依赖和 shared 构建分析，再决定是否成批。
+   `pdo_firebird`（Firebird client）；先做依赖线和 static/shared 构建分析，再决定是否成批。
 3. **G3c 旧系列补齐**：`imap`、`pspell`（7.4～8.3）和 `xmlrpc`（7.4）；`imap` 8.4+
    不做，`oci8`/`pdo_oci` 不做。
 4. **G3d 标准扩展 feature**：评估把 `--with-password-argon2` 暴露为产品 feature
@@ -160,8 +175,8 @@ compat，不用旧版本线掩盖 PHP API 不兼容。
 C3 → C4 顺序执行：
 
 - **C2**：`lz4`、`xz`、`raphf`、`http`、`fastchart`、`mysqlnd_ed25519`、
-  `mysqlnd_parsec`；先做 `lz4` / `xz` dep 改名和 `raphf` / `http` 的 PHP 7.4～8.6
-  shared 构建边界。
+  `mysqlnd_parsec`；先做 `lz4` / `xz` dep 改名、依赖线选择，以及 `raphf` / `http`
+  在 PHP 7.4～8.6 的 static/shared 构建边界。
 - **C3**：`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、
   `yac`，以及内置 `dba`（G3a 一起完成）；`uv` 只对实测通过的系列写 compat。
 - **C4**：只在有实际需求时逐项评估，不进当前批量脚本；`grpc` 单独做路线比较。
@@ -180,15 +195,21 @@ C3 → C4 顺序执行：
 每个批次都按以下门槛执行：
 
 1. 源码分析表：来源、版本线、sha256、configure 选项、外部依赖、上游 PHP 版本范围
-   （既有 PECL/GitHub 包解析 `package.xml` / `composer.json`，不只看 PIE 状态）。
-2. 批量写 recipe/bundle：外部扩展 `modes = ["shared"]`，新外部扩展默认线写到每个
-   已支持系列 bundle 顶层；新增 dep 同步默认线和所有消费方；内置扩展写
-   `packages/product/php-<系列>/ext/` 和 package.toml。
-3. PHP 8.5 单版本集成：一次 install 编译本批全部组件，检查 `-m`、shared `.so` /
-   `etc/conf.d/*.ini` 和最小功能烟测。
+   （既有 PECL/GitHub 包解析 `package.xml` / `composer.json`，不只看 PIE 状态）；
+   同时记录上游 static/shared 支持结论（含不支持原因）和依赖候选线比较（默认线、
+   跨系列替代线、ABI/工具链依据）。
+2. 批量写 recipe/bundle：外部扩展按分析结论声明 `modes`（上游支持 static fold 且
+   框架支持时同时声明 `static` / `shared`，不能默认只写 `shared`）；新外部扩展默认线
+   写到每个已支持系列 bundle 顶层；新增或复用 dep 同步选定的默认线和所有消费方，
+   跨系列需分线时写清各系列约束；内置扩展写 `packages/product/php-<系列>/ext/` 和
+   package.toml。
+3. PHP 8.5 单版本集成：一次 install 编译本批全部组件；按各组件声明的模式分别验证：
+   shared 检查 `.so` / `etc/conf.d/*.ini`，static 检查实际折叠进 PHP 本体（`php -n -m`
+   可见）；再做最小功能烟测和依赖默认线检查。
 4. 统一多版本矩阵：`tests/ci/php-ext-matrix.sh` 覆盖 `7.4、8.0、8.1、8.2、8.3、8.4、
-   8.5、8.6` 全部系列，并额外跑 `STATIC=1` 的非变体 `php@<系列>` bundle 静态路径
-   （内置组件 fold、依赖库 static 变体）；不跑 `php-full-ext@8.6` 的专项测试。
+   8.5、8.6` 全部系列；声明 `static` / `shared` 两种模式的组件两条路径都要验证，
+   并额外跑 `STATIC=1` 的非变体 `php@<系列>` bundle 静态路径（内置组件 fold、依赖库
+   static 变体）；不跑 `php-full-ext@8.6` 的专项测试。
 5. `phprt audit php@8.6` / `php@8.5`：新组件上游选项全部处置为 configure /
    features / ignored，不能留“不知道/漏掉”的选项。
 6. 回归：`cargo test` 相关 plan / package 测试、`check-bundles.py`、
@@ -209,6 +230,8 @@ C3 → C4 顺序执行：
   `spl`、`standard`、`tokenizer` 等）重复包装成可选组件。
 - 不为了补齐 8.6 或旧系列而引入预发布扩展版本、绕过上游 PHP 版本检查或伪造
   compat。
+- 不因为历史默认 shared 就不开发上游支持的 static 模式；不只凭现有默认线草率确定
+  依赖版本，必须做候选线比较和跨系列验证。
 - 不单独测试 `php-full-ext@8.6`；本计划的构建验证以非变体 PHP bundle 为准。
 
 ## 6. 每批完成后的回写

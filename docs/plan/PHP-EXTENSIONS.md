@@ -121,7 +121,11 @@ return component(
 
 以 `redis` / `swoole` / `memcached` 为样板：
 
-- 组件 `modes = ["shared"]`，`version/url/sha256` 来自 catalog。
+- 组件 `modes` 按上游能力声明（上游支持 static fold 时必须同时开发和验证 `static` /
+  `shared`，不能默认只写 `shared`；只支持一种模式时记录原因），`version/url/sha256`
+  来自 catalog。
+- 依赖默认线必须比较候选版本及适用 PHP 系列/工具链/ABI 后再确定；跨系列不一致时
+  分线或保留备选线，不能只把随手一条线当默认。
 - `LINES` 同时声明产品范围和依赖线范围，例如：
 
 ```python

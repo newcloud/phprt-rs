@@ -31,8 +31,8 @@ B3 起的未实现批次。
 
 | 批次 | 扩展 | 来源/依赖 | 形态与默认动作 | 优先级 |
 | --- | --- | --- | --- | --- |
-| B3 无外部依赖 | `inotify`、`xattr`、`apfd`、`CSV`、`lzf`、`timezonedb` | PIE 各自包；优先按源码确认无外部依赖 | 外部组件 shared | P1 |
-| B4 小型新依赖 | `uuid` | PIE `pecl/uuid`；新增 `libuuid` dep（可从 util-linux 单独构建） | dep + 外部组件 shared | P1 |
+| B3 无外部依赖 | `inotify`、`xattr`、`apfd`、`CSV`、`lzf`、`timezonedb` | PIE 各自包；优先按源码确认无外部依赖 | 外部组件（按上游能力声明 static/shared） | P1 |
+| B4 小型新依赖 | `uuid` | PIE `pecl/uuid`；新增 `libuuid` dep（可从 util-linux 单独构建） | dep + 外部组件（按上游能力声明 static/shared） | P1 |
 | B5 按需中型扩展 | `ev`、`event`、`decimal`、`xlswriter`、`simdjson`、`dba`、`translit`、`jsonpath`、`memprof`、`enchant` | 需要新增库或特殊设计，见 §5 | 先做源码确认和需求确认，再单独排批次 | P2 |
 | B6 长期重型 | `gRPC`（`bsn4/grpc`） | PIE 列表是 Rust drop-in 替代实现；构建链和 ABI 需单独评估 | 不进入前几批 | P3 |
 
@@ -79,6 +79,9 @@ C2～C3 继续覆盖本页 B3 / B4 / B5 中 static-php-cli 已有实现或参考
 1. 建立本批分析表，放在本轮 `tests/ci/history/<时间>-<主题>/analysis.md`（或 `note.md` 的
    分析段），每项至少记录：扩展名、PIE 包名、候选版本/tag、上游源码 URL、sha256、
    许可证、源码布局、`config.m4` 选项、外部依赖、PHP 版本保护、候选支持系列、初测结果。
+   另外必须记录：**static / shared 两种模式的可行性**（上游是否支持 static fold、需要
+   哪些补丁；不支持时写原因）以及**依赖候选版本线比较**（候选版本、适用 PHP 系列、
+   ABI/工具链/pkg-config 依据、默认线选择理由、是否需要跨系列分线）。
 2. 批量下载本批全部源码包到 `/home/z/testphp/downloads/<name>/`：
    - 按仓库下载偏好优先直连并并发，失败再走代理；不要一个扩展一个扩展地停下来写 recipe。
    - 下载完成后校验 tar 完整性和 sha256；sha256 写入 `source.toml` 前必须来自完整包。
@@ -105,8 +108,10 @@ C2～C3 继续覆盖本页 B3 / B4 / B5 中 static-php-cli 已有实现或参考
 2. 写外部组件：`packages/components/php/<ext>/`，包含 `package.toml`、`source.toml`、
    recipe：
    - `[compat."<line>"]` 的 `series` 只写经分析确认的系列；初测前可先不写入未定系列；
-   - recipe 用 `tools = [tool("autoconf", min = "2.68")]`、`modes = ["shared"]`、
-     `ini = "20-<名>.ini"`，按源码处置 `configure`、`features`、`ignored`；
+   - recipe 用 `tools = [tool("autoconf", min = "2.68")]`、按阶段 1 结论声明 `modes`
+     （上游支持 static fold 时必须同时开发并验证 `static` / `shared`，不能默认只写
+     `shared`；只支持一种模式时在分析表记录原因）、`ini = "20-<名>.ini"`，按源码处置
+     `configure`、`features`、`ignored`；
    - 需要外部库时写 `needs` / `dep_configure`，路径用 `{dep:<名>}`；
    - `package.toml` 的 `recipe` / `compat` 与目录名保持一致。
 3. 写内置组件（B1）：`packages/product/php-<7.4..8.6>/ext/<名>.star`，并在各
@@ -139,11 +144,13 @@ C2～C3 继续覆盖本页 B3 / B4 / B5 中 static-php-cli 已有实现或参考
   1. `plan`：检查选中版本线、依赖闭包、configure 选项、feature 默认值；
   2. 构建后 `audit`：本批扩展上游选项全部有 `configure` / `feature` / `ignored` 处置；
   3. `install`：本批扩展全部编译通过并写入 state；
-  4. 模块与功能：`php -n -m` 看到模块；shared 检查 `.so` 与 `etc/conf.d/*.ini`；
-     每个扩展做一次最小功能调用（例如 `simplexml_load_string`、`XMLReader`/`XMLWriter`、
-     `zstd_compress` / `zstd_uncompress`、`brotli_compress` / `brotli_uncompress`、
-     `inotify_init`、`xattr_set` / `xattr_get`、`uuid_create` 等实际 API）；
-  5. 内置扩展同时验证 selected mode（static/shared 按 recipe）；外部扩展验证 shared 加载；
+  4. 模块与功能：`php -n -m` 看到模块；shared 检查 `.so` 与 `etc/conf.d/*.ini`，声明
+     static 的验证折叠进 PHP 本体；每个扩展做一次最小功能调用（例如
+     `simplexml_load_string`、`XMLReader`/`XMLWriter`、`zstd_compress` / `zstd_uncompress`、
+     `brotli_compress` / `brotli_uncompress`、`inotify_init`、`xattr_set` / `xattr_get`、
+     `uuid_create` 等实际 API）；
+  5. 内置扩展和外部扩展都按 recipe 声明的模式验证（static/shared 两种都声明时两种都测；
+     只支持一种时必须有分析依据）；
   6. 失败时区分 recipe 问题、依赖问题和上游 PHP API 不兼容；后两者只收敛 series，不写绕过。
 
 阶段 3 出口：本批在目标版本上全部通过，或者明确记录哪些扩展不支持该版本并收敛 compat。
@@ -173,9 +180,11 @@ C2～C3 继续覆盖本页 B3 / B4 / B5 中 static-php-cli 已有实现或参考
    - 任何写进正式 `compat` / bundle 的系列都必须有实际编译和功能记录；未测系列不声明；
    - 脚本支持按 `--series` 或环境变量筛选系列，便于开发中先跑子集，最终合并前跑完整声明矩阵。
 3. 统一检查：
-   - 外部扩展 shared 所有已声明系列；内置扩展至少覆盖 8.6 的 static 折叠和 7.4 的 shared
-     （与已有内置扩展验收方式一致，其他系列按 recipe mode 验证）；
-   - 新增依赖的产物和 rpath 在干净根中可解析，不依赖宿主同名库；
+   - 内置和外部扩展都按 recipe 声明的模式覆盖所有已声明系列：shared 检查 `.so` / ini，
+     声明 static 的检查实际 static fold；两种模式都声明时两种都要有实测记录；外部
+     扩展不能只测 shared 而跳过上游支持的 static；
+   - 新增/复用依赖的选定默认线和关键跨系列/备选线都要在对应系列验证；产物和 rpath
+     在干净根中可解析，不依赖宿主同名库，static/shared 两种变体都检查；
    - `cargo test` 相关 plan 回归、`cargo fmt --check`、`check-bundles.py`、`check-docs.py`
      全部通过。
 
@@ -198,8 +207,8 @@ C2～C3 继续覆盖本页 B3 / B4 / B5 中 static-php-cli 已有实现或参考
 | 项 | 风险 | 处理 |
 | --- | --- | --- |
 | PIE `Supported` ≠ PHP 8.6 兼容 | 上游声明的 PHP 范围与实际 Zend API 不一致 | 阶段 1 读源码 + 阶段 3 编译确认；失败系列不写 compat |
-| 外部扩展默认 shared | 写错 ini 或误用 `zend_extension` | 普通扩展统一 `ini = "20-<名>.ini"`，用 `extension=...so`；检查 `-m` 和 `.so` |
-| 依赖库版本线 | 新库可能与旧 PHP 系列工具链或 C++ 标准不兼容 | 复用既有 dep 时先看 `LINES`；新库按 §ADD-RECIPE 原则分线，未测不共用 |
+| 外部扩展模式声明 | 上游明明支持 static 却只写 shared，或写错 ini / 误用 `zend_extension` | 阶段 1 核对上游 static/shared 能力，支持 static 时必须声明并验证两种模式；普通扩展 `ini = "20-<名>.ini"`，检查 `-m` 和 `.so`；只声明一种时写清原因 |
+| 依赖版本线 | 只默认一条线，忽略更合适的版本或跨系列不兼容 | 阶段 1 列候选线比较并按 PHP 系列/工具链/ABI 选择默认线和备选/分线；复用既有 dep 先看 `LINES`；新库按 §ADD-RECIPE 原则分线，未测不共用 |
 | 构建时间 | 逐扩展开根会重复编译 PHP 和依赖 | 每批一次下载、每个测试系列一次 PHP 构建、共享 `--opt-dir` / `--build-dir` 缓存 |
 | 多版本测试膨胀 | 每个扩展单独写脚本 | 统一 `tests/ci/history/<时间>-<主题>/test.sh` 按批次和系列循环，记录通过矩阵 |
 | 扩展与依赖槽同名 | 组件名和已用依赖槽同名会冲突（B2 的 zstd/brotli 已通过改名 `libzstd`/`libbrotli` 解决，同 `libprotobuf` 先例） | 候选扩展先查现有 dep 槽名；同名依赖统一用 `lib<名>` 命名 |
