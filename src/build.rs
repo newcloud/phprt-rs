@@ -78,13 +78,14 @@ impl Paths {
         let root =
             fs::canonicalize(root).with_context(|| format!("读不到项目根 {}", root.display()))?;
         let tree = layout::tree_path(&root, target_name, &product.version);
+        let opt = layout::opt_dir(&root);
         Ok(Self {
             tree_display: tree.display().to_string(),
             tree,
-            opt: layout::opt_dir(&root),
+            opt: opt.clone(),
             tools: layout::tools_dir(&root),
             build_dir: root.join(layout::build_dir_name()),
-            product_build: root.join(layout::build_dir_of(target_name, product, product)),
+            product_build: root.join(layout::build_dir_of(target_name, product, product, &opt)),
             root,
         })
     }
@@ -1153,9 +1154,11 @@ fn plan_dep_variant(
         &target.version,
         BUILD_ID_PLACEHOLDER,
     );
-    let provisional_workspace = paths
-        .root
-        .join(layout::dep_workspace(target, BUILD_ID_PLACEHOLDER));
+    let provisional_workspace = paths.root.join(layout::dep_workspace(
+        target,
+        BUILD_ID_PLACEHOLDER,
+        &paths.opt,
+    ));
     let provisional_work = provisional_workspace.join("src");
     let closure = link_closure(reg, sel, features, target)?;
     let link_prefixes: Vec<PathBuf> = closure
@@ -1237,7 +1240,9 @@ fn plan_dep_variant(
     )?;
     let build_id = sig_hash(&record);
     prefix = layout::opt_prefix(&paths.opt, target.build_key(), &target.version, &build_id);
-    let workspace = paths.root.join(layout::dep_workspace(target, &build_id));
+    let workspace = paths
+        .root
+        .join(layout::dep_workspace(target, &build_id, &paths.opt));
     let work = workspace.join("src");
     let artifacts_abs: Vec<PathBuf> = artifacts.iter().map(|item| prefix.join(item)).collect();
     let entry = DepEntry {
@@ -1537,7 +1542,12 @@ fn folded_prepare_commands(
         if component.source == "bundled" {
             continue;
         }
-        let abs_source = abs_root.join(layout::build_dir_of(requested_target, product, component));
+        let abs_source = abs_root.join(layout::build_dir_of(
+            requested_target,
+            product,
+            component,
+            opt,
+        ));
         let source_display = abs_source.display().to_string();
         let into_tree =
             !product.profile.bundled_path.is_empty() || !component.source_path.is_empty();
@@ -2454,7 +2464,12 @@ impl Handler for DepHandler<'_> {
                                     status == session::SUCCESS || status == session::SKIPPED
                                 })
                             && planned.commands.first().is_some_and(|cmd| {
-                                configure_state_valid(&planned.target, &planned.work, cmd)
+                                configure_state_valid(
+                                    &planned.target,
+                                    &planned.work,
+                                    cmd,
+                                    &planned.entry.prefix,
+                                )
                             });
                         let start = if configure_ok { 1 } else { 0 };
                         session.status = session::BUILDING.to_owned();
@@ -2629,10 +2644,20 @@ fn source_root_ready(work: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// 验证 configure 的生成结果是否还在：autoconf 看 Makefile，CMake 看 CMakeCache.txt。
-fn configure_state_valid(target: &Target, work: &Path, cmd: &Cmd) -> bool {
+/// 验证 configure 的生成结果是否还在且属于当前安装前缀：autoconf 看 Makefile，
+/// CMake 看 CMakeCache.txt。不同项目根共享构建目录时不能复用旧前缀的 configure。
+fn configure_state_valid(target: &Target, work: &Path, cmd: &Cmd, prefix: &Path) -> bool {
+    let prefix = prefix.display().to_string();
+    let mentions_prefix = |path: &Path| {
+        fs::read_to_string(path)
+            .map(|text| text.contains(&prefix))
+            .unwrap_or(false)
+    };
     match target.build.as_ref() {
-        Some(crate::flow::BuildFlow::Autoconf(_)) => work.join("Makefile").is_file(),
+        Some(crate::flow::BuildFlow::Autoconf(_)) => {
+            let makefile = work.join("Makefile");
+            makefile.is_file() && mentions_prefix(&makefile)
+        }
         Some(crate::flow::BuildFlow::Cmake(_)) => {
             let Cmd::Program { program, args } = cmd else {
                 return false;
@@ -2656,7 +2681,10 @@ fn configure_state_valid(target: &Target, work: &Path, cmd: &Cmd) -> bool {
                     break;
                 }
             }
-            dir.is_some_and(|dir| dir.join("CMakeCache.txt").is_file())
+            dir.is_some_and(|dir| {
+                let cache = dir.join("CMakeCache.txt");
+                cache.is_file() && mentions_prefix(&cache)
+            })
         }
         _ => false,
     }
@@ -2693,6 +2721,7 @@ fn work_dir(
     mode: Option<&str>,
 ) -> PathBuf {
     let _ = mode;
+    let opt = layout::opt_dir(root);
     match (target.kind, target.source.as_str(), strategy) {
         (Kind::Component, "bundled", Some(Strategy::Standalone)) => root.join(
             layout::component_build_dir(requested_target, product, &target.name),
@@ -2702,7 +2731,12 @@ fn work_dir(
         (Kind::Tool, _, _) if target.prebuilt || target.url.is_empty() => {
             layout::tool_prefix(&layout::tools_dir(root), &target.name, &target.version)
         }
-        _ => root.join(layout::build_dir_of(requested_target, product, target)),
+        _ => root.join(layout::build_dir_of(
+            requested_target,
+            product,
+            target,
+            &opt,
+        )),
     }
 }
 
@@ -5721,7 +5755,7 @@ mod tests {
     fn write_scripts(work: &Path, make_body: &str) {
         write_test_script(
             &work.join("configure"),
-            "#!/bin/sh\necho configure >> calls.log\nprefix=\"\"\nfor arg in \"$@\"; do\n  case \"$arg\" in --prefix=*) prefix=\"${arg#--prefix=}\";; esac\ndone\necho \"$prefix\" > prefix.txt\ntouch Makefile\n",
+            "#!/bin/sh\necho configure >> calls.log\nprefix=\"\"\nfor arg in \"$@\"; do\n  case \"$arg\" in --prefix=*) prefix=\"${arg#--prefix=}\";; esac\ndone\necho \"$prefix\" > prefix.txt\necho \"prefix = $prefix\" > Makefile\n",
         );
         write_test_script(
             &work.join("make.sh"),
@@ -5731,6 +5765,24 @@ mod tests {
             &work.join("install.sh"),
             "#!/bin/sh\necho install >> calls.log\nprefix=$(cat prefix.txt)\nmkdir -p \"$prefix/lib\"\necho demo > \"$prefix/lib/libdemo.so\"\n",
         );
+    }
+
+    #[test]
+    fn configure_state_must_match_current_prefix() {
+        let root = std::env::temp_dir().join(format!("phprt-config-prefix-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let target = demo_dep();
+        let cmd = Cmd::Shell("./configure --prefix=/new/prefix".into());
+        let current = Path::new("/new/prefix");
+        fs::write(root.join("Makefile"), "prefix = /old/prefix\n").unwrap();
+        assert!(
+            !configure_state_valid(&target, &root, &cmd, current),
+            "旧前缀的 Makefile 不能让 configure 被跳过"
+        );
+        fs::write(root.join("Makefile"), "prefix = /new/prefix\n").unwrap();
+        assert!(configure_state_valid(&target, &root, &cmd, current));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -5760,10 +5812,11 @@ mod tests {
             "源码根必须是工作区下的 src"
         );
         let short = layout::short_build_id(&planned.entry.build_id);
+        let opt_scope = layout::opt_scope(&layout::opt_dir(&root));
         assert!(
             planned
                 .workspace
-                .ends_with(format!("deps/src/demo/demo-{short}")),
+                .ends_with(format!("deps/src/demo/demo-{short}-{opt_scope}")),
             "{}",
             planned.workspace.display()
         );
@@ -5776,7 +5829,11 @@ mod tests {
             planned.entry.prefix.display().to_string(),
         )
         .unwrap();
-        fs::write(planned.work.join("Makefile"), b"").unwrap();
+        fs::write(
+            planned.work.join("Makefile"),
+            format!("prefix = {}\n", planned.entry.prefix.display()),
+        )
+        .unwrap();
         fs::write(planned.work.join("KEEP"), b"x").unwrap();
         let mut session = session::Session::initial(
             &planned.entry.build_id,

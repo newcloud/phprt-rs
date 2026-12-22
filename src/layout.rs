@@ -183,24 +183,32 @@ pub fn deps_src_dir() -> String {
     format!("{}/deps/src", build_dir_name())
 }
 
-/// 依赖工作区：`<build-dir>/deps/src/<包名>/<stem>-<short8>/`。
+/// 安装目录（opt 根）的短标识；不同 opt 目录不共用依赖工作区。
+pub fn opt_scope(opt: &Path) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(opt.as_os_str().to_string_lossy().as_bytes());
+    digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
+/// 依赖工作区：`<build-dir>/deps/src/<包名>/<stem>-<short8>-<opt8>/`。
 ///
 /// 工作区根部放 `build-session`，源码解压到其中的 `src/`；`build_id` 前 8 位
-/// 区分不同构建输入，各工作区互不共享。
-pub fn dep_workspace(target: &Target, build_id: &str) -> String {
+/// 区分不同构建输入，`opt_scope` 区分不同安装目录（opt 根），各工作区互不共享。
+pub fn dep_workspace(target: &Target, build_id: &str, opt: &Path) -> String {
     let base = deps_src_dir();
     let archive = archive_name(&target.url).unwrap_or_else(|| "source".to_owned());
     let stem = archive_stem(&archive);
     format!(
-        "{base}/{}/{stem}-{}",
+        "{base}/{}/{stem}-{}-{}",
         target.build_key(),
-        short_build_id(build_id)
+        short_build_id(build_id),
+        opt_scope(opt)
     )
 }
 
 /// 依赖工作区里的源码根：`<workspace>/src`，`{build}` 和 cwd 指向这里。
-pub fn dep_source_dir(target: &Target, build_id: &str) -> String {
-    format!("{}/src", dep_workspace(target, build_id))
+pub fn dep_source_dir(target: &Target, build_id: &str, opt: &Path) -> String {
+    format!("{}/src", dep_workspace(target, build_id, opt))
 }
 
 /// 预览等拿不到最终 build_id 时使用的占位短 id。
@@ -209,10 +217,15 @@ pub const BUILD_ID_PLACEHOLDER: &str = "build_id";
 /// 解压目录，相对项目根：`<构建目录>/<名字>/<压缩包 stem>`。
 /// 依赖和工具跨产品共享，源码分别在 `deps/src`、`tools/src` 下；产品和外部组件
 /// 在产品构建根下，不同系列各用一份。
-pub fn build_dir_of(requested_target: &str, product: &Target, target: &Target) -> String {
+pub fn build_dir_of(
+    requested_target: &str,
+    product: &Target,
+    target: &Target,
+    opt: &Path,
+) -> String {
     match target.kind {
         Kind::Tool => build_dir_with(&tools_src_dir(), target.build_key(), &target.url),
-        Kind::Dep => dep_source_dir(target, BUILD_ID_PLACEHOLDER),
+        Kind::Dep => dep_source_dir(target, BUILD_ID_PLACEHOLDER, opt),
         _ => build_dir_with(
             &product_build_root(requested_target, &product.series),
             target.build_key(),
@@ -466,7 +479,7 @@ mod tests {
             ".phprt/build/build-php@8.5"
         );
         assert_eq!(
-            build_dir_of(&php.name, &php, &php),
+            build_dir_of(&php.name, &php, &php, Path::new("/proj/.phprt/opt")),
             ".phprt/build/build-php@8.5/php/php-8.5.12"
         );
         // 依赖按包共享，产品系列不进路径。
@@ -474,9 +487,13 @@ mod tests {
             build_dir_of(
                 &php.name,
                 &php,
-                &target(Kind::Dep, "libcurl", "https://curl.se/curl-8.23.0.tar.xz")
+                &target(Kind::Dep, "libcurl", "https://curl.se/curl-8.23.0.tar.xz"),
+                Path::new("/proj/.phprt/opt")
             ),
-            ".phprt/build/deps/src/libcurl/curl-8.23.0-build_id/src"
+            format!(
+                ".phprt/build/deps/src/libcurl/curl-8.23.0-build_id-{}/src",
+                opt_scope(Path::new("/proj/.phprt/opt"))
+            )
         );
         assert_eq!(
             build_dir_of(
@@ -486,7 +503,8 @@ mod tests {
                     Kind::Component,
                     "swoole",
                     "https://pecl.php.net/get/swoole-6.2.5.tgz"
-                )
+                ),
+                Path::new("/proj/.phprt/opt")
             ),
             ".phprt/build/build-php@8.5/swoole/swoole-6.2.5"
         );
@@ -496,7 +514,8 @@ mod tests {
             build_dir_of(
                 &php.name,
                 &php,
-                &target(Kind::Tool, "autoconf", "https://x/autoconf-2.72.tar.gz")
+                &target(Kind::Tool, "autoconf", "https://x/autoconf-2.72.tar.gz"),
+                Path::new("/proj/.phprt/opt")
             ),
             ".phprt/build/tools/src/autoconf/autoconf-2.72"
         );
@@ -512,32 +531,40 @@ mod tests {
         let php86 = product("php", "8.6.0", "8.6");
         let nginx = product("nginx", "1.30.0", "1.30");
         let libcurl = target(Kind::Dep, "libcurl", "https://curl.se/curl-8.23.0.tar.xz");
-        // 工作区按 build_id 隔离；同一个 build_id 跨产品共用，不同 id 分开。
+        let opt = Path::new("/proj/.phprt/opt");
+        let other_opt = Path::new("/other/.phprt/opt");
+        let scope = opt_scope(opt);
+        // 工作区按 build_id + opt 根隔离；同一个 build_id 跨产品共用，不同 id 分开。
         assert_eq!(
-            dep_workspace(&libcurl, "aaaa1111bbbb2222"),
-            ".phprt/build/deps/src/libcurl/curl-8.23.0-aaaa1111"
+            dep_workspace(&libcurl, "aaaa1111bbbb2222", opt),
+            format!(".phprt/build/deps/src/libcurl/curl-8.23.0-aaaa1111-{scope}")
         );
         assert_eq!(
-            dep_source_dir(&libcurl, "aaaa1111bbbb2222"),
-            ".phprt/build/deps/src/libcurl/curl-8.23.0-aaaa1111/src"
+            dep_source_dir(&libcurl, "aaaa1111bbbb2222", opt),
+            format!(".phprt/build/deps/src/libcurl/curl-8.23.0-aaaa1111-{scope}/src")
         );
         assert_eq!(
-            dep_workspace(&libcurl, "aaaa1111bbbb2222"),
-            dep_workspace(&libcurl, "aaaa1111ffff9999"),
+            dep_workspace(&libcurl, "aaaa1111bbbb2222", opt),
+            dep_workspace(&libcurl, "aaaa1111ffff9999", opt),
             "8 位前缀相同的 build_id 用同一路径，完整身份由 session 校验"
         );
         assert_ne!(
-            dep_workspace(&libcurl, "aaaa1111bbbb2222"),
-            dep_workspace(&libcurl, "cccc3333dddd4444")
+            dep_workspace(&libcurl, "aaaa1111bbbb2222", opt),
+            dep_workspace(&libcurl, "cccc3333dddd4444", opt)
         );
-        // 产品系列不影响工作区路径，路径只由包名、源码名和 short8 决定。
+        assert_ne!(
+            dep_workspace(&libcurl, "aaaa1111bbbb2222", opt),
+            dep_workspace(&libcurl, "aaaa1111bbbb2222", other_opt),
+            "opt 目录变化不能共用工作区"
+        );
+        // 产品系列不影响工作区路径，路径只由包名、源码名、short8 和 opt 根决定。
         assert_eq!(
-            build_dir_of(&php85.name, &php85, &libcurl),
-            build_dir_of(&php86.name, &php86, &libcurl)
+            build_dir_of(&php85.name, &php85, &libcurl, opt),
+            build_dir_of(&php86.name, &php86, &libcurl, opt)
         );
         assert_eq!(
-            build_dir_of(&php85.name, &php85, &libcurl),
-            build_dir_of(&nginx.name, &nginx, &libcurl)
+            build_dir_of(&php85.name, &php85, &libcurl, opt),
+            build_dir_of(&nginx.name, &nginx, &libcurl, opt)
         );
 
         // provider 用具体包名当目录，和 opt 条目、构建身份一致。
@@ -548,12 +575,12 @@ mod tests {
         );
         zlib.package = "zlib-ng-compat".into();
         assert_eq!(
-            build_dir_of(&php85.name, &php85, &zlib),
-            ".phprt/build/deps/src/zlib-ng-compat/2.3.3-build_id/src"
+            build_dir_of(&php85.name, &php85, &zlib, opt),
+            format!(".phprt/build/deps/src/zlib-ng-compat/2.3.3-build_id-{scope}/src")
         );
         assert_eq!(
-            dep_workspace(&zlib, "0123456789abcdef"),
-            ".phprt/build/deps/src/zlib-ng-compat/2.3.3-01234567"
+            dep_workspace(&zlib, "0123456789abcdef", opt),
+            format!(".phprt/build/deps/src/zlib-ng-compat/2.3.3-01234567-{scope}")
         );
     }
 

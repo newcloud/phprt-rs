@@ -184,23 +184,26 @@
 
 ## 5. 验收
 
-```bash
-cargo fmt --all
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build --workspace --release
-# CI（`.github/workflows/ci.yml`）只在推送 v* tag 时打包发版，不跑测试；
-# 所以这四条必须在本地跑完再推。
+按改动范围跑最小但能证明行为的测试，不要默认每次改一小处就跑全量
+`cargo test --workspace`：它包含多组逐个启动 `phprt` 的完整 plan 集成测试，
+单组可达 1–2 分钟，很多改动根本碰不到这些路径。
 
-# 完整验收：把标了 #[ignore = "slow: ..."] 的矩阵测试一起跑。
-# 发布前、改 recipes / solver / feature 语义时必须跑这一条。
-cargo test --workspace -- --include-ignored
-```
+- 文档 / Bundle 文本：`python3 scripts/check-docs.py check`、`python3 scripts/check-bundles.py`。
+- 单个 Rust 模块：`cargo test --bin phprt <模块>`，必要时加对应集成测试（如
+  `cargo test --test strip_policy`）。
+- 共享解析 / 求解 / Bundle / State / Marker / 构建逻辑：`cargo test --bin phprt`
+  加直接相关的集成测试（如 `plan_lock`、`platform_bundle`、`dep_source`、`static_plan`
+  中相关用例）。
+- 发布：至少跑 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
+  受影响范围的测试、`cargo build --workspace --release` 和上面两个检查脚本；
+  不要求每次发布重复全量慢集成测试。
+- CI（`.github/workflows/ci.yml`）只在推送 `v*` tag 时打包发版，不跑测试；
+  发版前按上面的发布项确认，不要靠“全量全过”代替判断。
 
 ### 慢测试
 
-日常迭代用默认的 `cargo test --workspace`，它会跳过带
-`#[ignore = "slow: ..."]` 的测试；这些测试覆盖完整产品系列矩阵或逐个坏 recipe
+全量 `cargo test --workspace` 保留作周期 / 大改回归，不作为日常迭代或每次发布的固定步骤。
+默认会跳过带 `#[ignore = "slow: ..."]` 的测试；这些测试覆盖完整产品系列矩阵或逐个坏 recipe
 加载，单条要 10 秒以上，全部跑一遍会占掉大部分测试时间：
 
 | 测试 | 为什么慢 |

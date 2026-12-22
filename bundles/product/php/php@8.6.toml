@@ -6,6 +6,15 @@ series = "8.6"
 package_name = "php-8.6"
 tag = "default"
 
+# Product Strip 显式配置：只作用于 PHP 8.6 产品树，字段与 Platform 默认一致。
+[product_build.strip]
+enabled = true
+
+[product_build.strip.gnu]
+executable_args = "--strip-unneeded"
+shared_library_args = "--strip-unneeded"
+static_library_args = "--strip-debug"
+
 [components]
 
 # 只写默认版本线，不写补丁号；顶层是扩展，[deps] 是依赖库。

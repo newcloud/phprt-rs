@@ -25,6 +25,24 @@ ln -s "$REPO/packages" "$ROOT/packages"
 ln -s "$REPO/bundles" "$ROOT/bundles"
 cp "$REPO/phprt.toml" "$ROOT/phprt.toml"
 cp "$REPO/phprt.local.toml" "$ROOT/phprt.local.toml"
+# 独立构建目录，避免把 /tmp 项目根的 configure 前缀写进共享 build 缓存。
+python3 - "$ROOT/phprt.local.toml" "$ROOT/build" <<'PY_LOCAL'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+lines = path.read_text().splitlines()
+out = []
+replaced = False
+for line in lines:
+    if line.startswith("local_build_dir"):
+        out.append(f'local_build_dir = "{sys.argv[2]}"')
+        replaced = True
+    else:
+        out.append(line)
+if not replaced:
+    out.append(f'local_build_dir = "{sys.argv[2]}"')
+path.write_text("\n".join(out) + "\n")
+PY_LOCAL
 
 SUMMARY="$LOG_DIR/summary.tsv"
 printf 'name\tstatic\tstrip\trc\tseconds\ttree_bytes\tphp_bytes\tlibphp_bytes\topt_bytes\tdep_entries\tmodules\tstatic_modules\tdebug_info\tdep_strip_ok\n' >"$SUMMARY"

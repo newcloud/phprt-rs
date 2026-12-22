@@ -158,8 +158,8 @@ v3 / v4 state 读取时自动迁移：v3 把 `line` 里的 `zlib-ng-compat@2.3` 
 }
 ```
 
-- 工作区、安装前缀、构建身份按包名：`deps/src/<包>/<stem>-<short8>/src`（按
-  `build_id` 隔离）、`opt/<包>-<版本>-<8 位 build_id>`；预览里短 id 显示成
+- 工作区、安装前缀、构建身份按包名：`deps/src/<包>/<stem>-<short8>-<opt8>/src`（按
+  `build_id` 与 opt 根隔离）、`opt/<包>-<版本>-<8 位 build_id>`；预览里短 id 显示成
   `<build_id>` 占位，
   真实值在构建时算；
 - 下载缓存按源码段：`downloads/zlib-ng/2.3.3.tar.gz`，同一份源码只存一份；

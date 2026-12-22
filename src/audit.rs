@@ -242,19 +242,22 @@ fn dep_workspace_source(
 ) -> String {
     let base = layout::deps_src_dir();
     let package = target.build_key();
+    let opt = layout::opt_dir(root);
+    let scope = layout::opt_scope(&opt);
     let dir = root.join(&base).join(package);
     if let Ok(entries) = fs::read_dir(&dir) {
         let mut names: Vec<String> = entries
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.ends_with(&format!("-{scope}")))
             .collect();
         names.sort();
         if let Some(name) = names.first() {
             return format!("{base}/{package}/{name}/src");
         }
     }
-    layout::build_dir_of(requested_target, product, target)
+    layout::build_dir_of(requested_target, product, target, &opt)
 }
 
 /// 找上游源码里的 configure 选项。
@@ -275,14 +278,19 @@ fn upstream_options(
         } else {
             target.source_path.clone()
         };
-        let relative = PathBuf::from(layout::build_dir_of(requested_target, product, product))
-            .join(source_path);
+        let relative = PathBuf::from(layout::build_dir_of(
+            requested_target,
+            product,
+            product,
+            Path::new(""),
+        ))
+        .join(source_path);
         (
             PathBuf::from(root).join(&relative),
             relative.display().to_string(),
         )
     } else {
-        let relative = layout::build_dir_of(requested_target, product, target);
+        let relative = layout::build_dir_of(requested_target, product, target, Path::new(""));
         (PathBuf::from(root).join(&relative), relative)
     };
     if !dir.exists() {

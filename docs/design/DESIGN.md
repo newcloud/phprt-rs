@@ -241,7 +241,7 @@ dep → fold 组件 → product → standalone 组件
 `.phprt/build/build-<安装目标>@<系列>/<名字>/<源码目录名>`；顶层只有一个目录时提升一层。
 bundled 组件不单独下载，源码在产品 tarball 里。依赖不在这里统一解压：每个依赖在
 自己的 dep 锁内按 `build-session` 解压到
-`.phprt/build/deps/src/<包名>/<stem>-<short8>/src`（工作区根放 `build-session`），
+`.phprt/build/deps/src/<包名>/<stem>-<short8>-<opt8>/src`（工作区根放 `build-session`），
 不同 `build_id` 工作区隔离。详见 [DEP-STORE.md](DEP-STORE.md) 2.1 与 8。
 
 ### 5.8 编译与安装

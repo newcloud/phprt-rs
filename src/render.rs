@@ -314,9 +314,10 @@ pub fn build(
     );
     let tools_dir = layout::display_path(root_path, &layout::tools_dir(root_path));
     // 依赖条目的前缀带 build_id；预览拿不到最终哈希，用 `<build_id>` 占位。
-    let opt_dir = layout::display_path(root_path, &layout::opt_dir(root_path));
+    let opt_path = layout::opt_dir(root_path);
+    let opt_dir = layout::display_path(root_path, &opt_path);
     // shared-opt 的 rpath 是绝对路径；预览按真实 opt 根显示，不缩成相对路径。
-    let opt_abs = layout::opt_dir(root_path).display().to_string();
+    let opt_abs = opt_path.display().to_string();
     let runtime_prefixes: BTreeMap<String, String> = order
         .iter()
         .filter(|t| t.kind == Kind::Dep)
@@ -404,7 +405,7 @@ pub fn build(
             Kind::Tool => format!("{tools_dir}/{}-{}", t.name, t.version),
             _ => tree.clone(),
         };
-        let build_dir = layout::build_dir_of(target_name, product, t);
+        let build_dir = layout::build_dir_of(target_name, product, t, &opt_path);
         // 预编译包解压到安装前缀；没有源码包的工具也在前缀里执行安装命令。
         let work = if t.kind == Kind::Tool && (t.prebuilt || t.url.is_empty()) {
             prefix.clone()
@@ -1244,10 +1245,15 @@ fn component_source(
     match component.kind {
         Kind::Component if component.source == "bundled" => Ok(format!(
             "{}/{}",
-            layout::build_dir_of(requested_target, product, product),
+            layout::build_dir_of(requested_target, product, product, std::path::Path::new("")),
             bundled_source_path(product, component)?
         )),
-        _ => Ok(layout::build_dir_of(requested_target, product, component)),
+        _ => Ok(layout::build_dir_of(
+            requested_target,
+            product,
+            component,
+            std::path::Path::new(""),
+        )),
     }
 }
 

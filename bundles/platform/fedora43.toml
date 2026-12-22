@@ -5,6 +5,15 @@ default = true
 [toolchain]
 linker = "system"
 
+# 默认开启 Build Environment Strip；同时作为 Product Strip 的默认值。
+[build_environment.strip]
+enabled = true
+
+[build_environment.strip.gnu]
+executable_args = "--strip-unneeded"
+shared_library_args = "--strip-unneeded"
+static_library_args = "--strip-debug"
+
 # 跨产品共享的依赖默认线；只在该产品依赖图需要这个槽时生效。
 [deps]
 zlib = "zlib-ng-compat@2.3"

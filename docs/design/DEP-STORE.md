@@ -42,7 +42,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   build/
     build-php@8.5/
       php/php-8.5.13/
-    deps/src/zlib-ng-compat/2.3.3-b660c6a1/
+    deps/src/zlib-ng-compat/2.3.3-b660c6a1-<opt8>/
       build-session                   # 依赖工作区会话
       src/                            # 解压后的源码根，构建 cwd 和 {build}
     tools/src/                        # 工具源码（跨产品共享）
@@ -83,7 +83,7 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 
 ```text
 <build-dir>/
-  deps/src/<包名>/<stem>-<short8>/   # 依赖工作区，按 build_id 隔离
+  deps/src/<包名>/<stem>-<short8>-<opt8>/   # 依赖工作区，按 build_id + opt 根隔离
     build-session                     # 构建会话
     src/                              # 源码根，configure / make 在这里
   tools/src/<名字>/<stem>/            # 工具源码，跨产品共享
@@ -92,12 +92,14 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
   logs/  goruntime/
 ```
 
-- 依赖工作区路径由包名、压缩包 stem 和 `build_id` 前 8 位组成；不同 `build_id`
-  使用不同工作区，不再跨编译环境共享旧对象文件。源码解压到工作区里的 `src/`，
-  `build-session` 留在工作区根，位于源码树之外。
+- 依赖工作区路径由包名、压缩包 stem、`build_id` 前 8 位和 opt 目录短标识 `<opt8>`
+  组成；不同 `build_id` 或不同 opt 目录（安装目录）使用不同工作区，不会共用旧源码
+  目录或旧对象文件，opt 目录变化时会重新解压到新的工作区编译。源码解压到工作区里的
+  `src/`，`build-session` 留在工作区根，位于源码树之外。
 - `build.json` 里的 `{build}` 指向工作区的源码根 `<workspace>/src`，所以记录仍然
-  与物理位置无关：同一个依赖在两个产品、两个项目里得到同一个 `build_id`，
-  但不同 `build_id` 不会共用工作区。
+  与物理位置无关：同一个依赖在两个产品、两个项目里得到同一个 `build_id`；但工作区
+  还按 opt 目录区分，不同项目使用不同 opt 目录时不会共用工作区，也不会把产物装到
+  旧前缀。
 - 同一 `build_id` 的 `failed` / `building` 重试保留工作区：不删除源码和构建目录，
   只清理该 `build_id` 尚未提交的 opt 前缀残留，然后按会话恢复执行；Make / CMake /
   Ninja 等构建系统负责自己的增量判断。

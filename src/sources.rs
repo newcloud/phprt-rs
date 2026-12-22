@@ -20,6 +20,7 @@ pub fn collect(
 ) -> Result<Vec<Source>> {
     let mut sources = Vec::new();
     let mut seen: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let opt = layout::opt_dir(root);
 
     for target in order {
         if !layout::downloadable(target) || target.url.is_empty() {
@@ -60,7 +61,7 @@ pub fn collect(
             .display()
             .to_string()
         } else {
-            layout::build_dir_of(requested_target, product, target)
+            layout::build_dir_of(requested_target, product, target, &opt)
         };
         sources.push(Source {
             label: layout::label(target.kind).to_owned(),
@@ -136,13 +137,16 @@ mod tests {
         let sources = collect(&product(), "php", &[&zlib], root, cache, None).unwrap();
         // 缓存和版本按源码段，构建目录按包，且跨产品共享。
         assert_eq!(sources[0].archive, cache.join("zlib-ng/2.3.3.tar.gz"));
+        let scope = layout::opt_scope(&layout::opt_dir(root));
         assert_eq!(
             sources[0].unpack,
-            root.join(".phprt/build/deps/src/zlib-ng-compat/2.3.3-build_id/src")
+            root.join(format!(
+                ".phprt/build/deps/src/zlib-ng-compat/2.3.3-build_id-{scope}/src"
+            ))
         );
         assert_eq!(
             sources[0].unpack_display,
-            ".phprt/build/deps/src/zlib-ng-compat/2.3.3-build_id/src"
+            format!(".phprt/build/deps/src/zlib-ng-compat/2.3.3-build_id-{scope}/src")
         );
     }
 
