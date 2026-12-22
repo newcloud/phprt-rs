@@ -36,7 +36,7 @@
 | 方案 | 说明 |
 | --- | --- |
 | [固定范式基础重构](plan/固定范式基础重构.md) | 当前基础重构的执行方案：固定范式、单一 Plan、执行边界和分阶段验收 |
-| [Bundle 基线复用](plan/BUNDLE-BASELINE-REUSE.md) | Product Bundle 变体通过同产品同系列的单个基线 Bundle 声明差异，加载时合并为完整 Bundle；含 PHP full-ext / zts-embed 迁移和漂移修复 |
+| [Package 与 Bundle 声明模型梳理及渐进式重构](<plan/Package 与 Bundle 声明模型梳理及渐进式重构.md>) | Product Package 依赖声明的局部化与上下文继承：组件依赖回到组件主体附近，单 series 省略重复 series，多 series 采用公共声明 + 显式差异覆盖；不修改 Bundle 和 Component Package |
 | [构建产物契约与运行时依赖解析重构](plan/构建产物契约与运行时依赖解析重构.md) | 把产物声明、产物消费、运行时加载拆成三个层次；产物 type、ELF 读取均已定。运行时部署已由 [DEPENDENCY-LAYOUT](history/completed/DEPENDENCY-LAYOUT.md) 落地，本方案余下产物契约 M1/M2 |
 | [lua-resty 运行时库的落盘与查找](plan/LUA-RESTY-LIBS.md) | `lua-resty-core` / `lua-resty-lrucache` 改为装进自己的 opt 前缀，安装阶段复制到产品树 `share/lua/5.1`，nginx 通过包装脚本或 `lua_package_path` 读取 |
 | [构建期运行时库隔离](plan/构建期运行时库隔离.md) | 去掉构建环境的全局 `LD_LIBRARY_PATH` 污染，改为构建期产物自身 rpath；系统 `cmake` 加载 phprt libcurl 的 warning 保留作验证信号 |
