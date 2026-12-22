@@ -45,7 +45,7 @@
 | [PIE Supported 扩展批量接入](plan/PHP-EXTENSIONS-PIE.md) | 按 PIE Supported 列表分批接入缺失扩展：批量下载/分析源码、批量写 package/bundle、单 PHP 版本集成测试、统一多版本矩阵测试 |
 | [PHP 扩展第二批（static-php-cli 参考）接入](plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md) | 参考 static-php-cli v3 的扩展与依赖配置接入剩余扩展；C1 已落地，本页保留 C2～C4 分批方案，沿用批量下载分析、批量 recipe、单版本集成和统一多版本矩阵测试流程 |
 | [PHP 扩展缺口补齐方案](plan/PHP-EXTENSIONS-GAPS.md) | 对照 PIE 与 static-php-cli 汇总内置/外部扩展与 PHP 系列缺口：声明修正、8.6 补线、旧系列评估、内置扩展补齐和剩余外部批次 |
-| [安装产物 strip 意图](plan/STRIP.md) | CLI / Platform / Product Bundle 传递可选 strip 意图；安装后按文件事实统一处理 ELF 与静态库，recipe 不声明，必要性不足则跳过，策略进入 dep 构建身份与产品签名 |
+| [Strip 安装策略与产物处理](plan/STRIP-POLICY.md) | Build Environment 与 Product 两个独立 Strip 范围；Bundle 给默认参数，CLI 只覆盖 enabled，state 保存安装实例有效策略，Core 按产物类型统一处理并纳入构建身份 |
 
 ## 目录含义
 
