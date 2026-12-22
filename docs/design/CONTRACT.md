@@ -267,7 +267,7 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   选择优先级为 CLI `--platform-bundle <name>` > `state.platform_bundle` > 唯一
   `default = true`；没有 `default = true`、多个 `default = true`、找不到指定名字或
   `name` 重复都明确报错。Platform Bundle 不引入 Tag、不参与安装目标身份和 state 路径。
-- Platform Bundle 只选择共享默认值（依赖线、`[dep_options]`、toolchain），不改变
+- Platform Bundle 只选择共享默认值（依赖线、`[dep_options]`、toolchain、Strip 策略），不改变
   `[target...]` 的平台条件；平台条件仍由当前执行环境的 `PlatformContext` 判断。
   安装 / 首次写入方案时把选中的名字写进 `state.platform_bundle`，后续命令沿用；
   已安装实例切换需要 `install --reinstall --platform-bundle <name>` 或
@@ -279,9 +279,10 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 - PHP 的 Product Bundle 可在 `[sapi]` 表额外写 `entry`，覆盖选中 sapi 条目的入口名模板
   （例如 `php-zts-embed@8.6.toml` 写 `entry = "myphp-zts-{series}"`，入口仍是条目自带的
   `entry_template`）；只有选中条目本身声明了 `entry` 时覆盖才生效，其他段不允许写 `entry`。
-- Platform Bundle 只允许顶层 `[toolchain]`、`[deps]`、`[dep_sources]`、`[dep_options]`
-  和 `[target...]` 下的 `deps` / `dep_options`；出现 `product`、组件线、产品 Feature、
-  `[component_options]`、`[default_components]`、domain 或旧表名都直接报错。
+- Platform Bundle 只允许顶层 `[toolchain]`、`[build_environment]`、`[deps]`、
+  `[dep_sources]`、`[dep_options]` 和 `[target...]` 下的 `deps` / `dep_options`；出现
+  `product`、组件线、产品 Feature、`[component_options]`、`[default_components]`、domain
+  或旧表名都直接报错。`[product_build]` 只允许出现在 Product / Series 层。
 - Product Bundle 固定布局：Header（`product` / `series` / `package_name` / `tag`）和产品
   `features` 写在 `[product]` 表；外部组件默认线写在 `[components]` 表；组件 Options 写
   `[component_options.<组件>."<作用域>"]`；依赖 / Provider Options 写
@@ -298,6 +299,33 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   Preference；`--linker` 是 Requirement。`system` 是保留值，不注入、不探测，只能
   显式写在回退链最后。空字符串报错。Linker 能力表和注入方式在
   `packages/toolchain.toml`，不在 bundle 里。
+### Strip 策略
+
+Strip 由 Rust Core 统一处理，Recipe 不声明 Strip 字段。两个范围相互独立：
+
+- **Build Environment Strip**：Platform Bundle 的 `[build_environment.strip]`，作用于
+  由 phprt 构建和管理的 Dep、Tool 前缀。
+- **Product Strip**：Product / Series Bundle 的 `[product_build.strip]`，作用于
+  Product、Builtin / External Extension 安装树以及复制进来的运行时库和静态库。
+- Product 不写 `[product_build.strip]` 时使用 Platform 的有效配置作为默认；写了的字段
+  按字段覆盖 Platform 默认值。Product 覆盖不反向修改 Build Environment Strip。
+- 两个配置入口字段相同：`enabled`（默认 `false`）和 `gnu` 分组下的
+  `executable_args`（默认 `--strip-unneeded`）、`shared_library_args`（默认
+  `--strip-unneeded`）、`static_library_args`（默认 `--strip-debug`）。
+- 当前只支持 GNU Binutils `strip` 的 `gnu` 分组；未知分组、未知字段、空表、非字符串和
+  空参数都在 Bundle 解析阶段报错。参数按空白拆分，只接受 `--strip-debug` / `--strip-unneeded`
+  / `--strip-all`。
+- CLI `--strip`/`--no-strip` 只覆盖 Product Strip 的 `enabled`，
+  `--strip-build-environment`/`--no-strip-build-environment` 只覆盖 Build Environment
+  Strip 的 `enabled`；`scheme` 导出两组显式开关。
+- state 顶层 `strip` 保存安装实例的两个有效策略（始终包含 `tool` 和 `gnu` 参数）；
+  旧 state 缺失时已安装实例按关闭处理，尚未安装的 state 按当前 Bundle 默认值解析。
+- Build Environment Strip 进入 `tool_signature()` 和 dep `build.json`；Product Strip
+  进入产品 marker 的 `inputs_digest_with_linker()`。Strip 失败不写完成标记 / build.json。
+- 文件按内容分类：ELF `ET_EXEC` 和 PIE 用 `executable_args`，普通 `ET_DYN` 用
+  `shared_library_args`，非 thin ar 归档用 `static_library_args`；符号链接、目录、
+  `ET_REL`、thin archive 和其他文件跳过。硬链接按路径逐个处理，不按 inode 去重。
+
 ### 依赖变体
 
 依赖的共享 / 静态形态不再由全局开关决定，而是按 link unit 推导：
@@ -321,6 +349,9 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   或静态链接视图。
 - dep 只声明一种变体时按声明构建（显式能力）；两种都不声明表示不区分变体：
   只构建一次，`build.json` 的 `variant` 为空，不做库形态清理、不加 `-fPIC`。
+- `build.json` 还记录 Build Environment Strip：未启用写 `"strip": {"enabled": false}`；
+  启用时写 `enabled`、`tool: "gnu"` 和三个参数。该字段参与 `build.json` 的 sha256 /
+  `build_id`，策略变化不复用旧 opt 条目。
 - 不区分变体的 dep（纯数据包，如 Lua 库）没有 `.a` / `.so`；它展开 `{dep:X}` 时
   按主 unit 的变体取依赖前缀。
 - static 变体在 `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`，保证 `.a` 能链进共享库；
@@ -1334,3 +1365,6 @@ TARGETS = {
     内层是能填的逻辑线。
 20. provider recipe 的 `TARGET.name` 必须等于包名（文件名）；槽名由解析绑定，二者可以
     不同。
+21. Strip 配置只接受 Platform 的 `[build_environment]` 和 Product / Series 的
+    `[product_build]`；未知字段 / 工具分组、非法参数和写错层在解析阶段报错；state
+    的 `strip` 只接受 `tool = "gnu"` 和受支持的参数。

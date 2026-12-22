@@ -25,6 +25,9 @@ use crate::options::{
 };
 use crate::platform::{PlatformContext, PlatformDecl, Scope};
 use crate::recipe::{ComponentSpec, DepSource, Kind, RecipeMeta, Registry, Selection};
+use crate::strip::{
+    GnuStripParamsDeclaration, StripConfig, StripDeclaration, apply_strip_declaration,
+};
 
 /// 块级 Options 声明：键、原始内容和来源。
 #[derive(Debug, Clone)]
@@ -74,6 +77,10 @@ pub struct Bundle {
     pub linker_fallback: Vec<String>,
     /// 其余默认值的来源：`default_components.<名>` / `domain.<段>`。
     pub sources: BTreeMap<String, Sourced>,
+    /// Build Environment Strip 的有效策略（Dep / Tool）。
+    pub build_environment_strip: StripConfig,
+    /// Product Strip 的有效策略（Product / Extension）。
+    pub product_strip: StripConfig,
 }
 
 /// 合并后一项默认值的来源层和声明文件。
@@ -101,6 +108,8 @@ pub struct GlobalBundle {
     pub linker: Option<String>,
     /// Linker 回退链；只在全局层允许。
     pub linker_fallback: Vec<String>,
+    /// `[build_environment.strip]` 声明；同时作为 Product Strip 的默认值。
+    pub build_environment_strip: Option<StripDeclaration>,
     pub target: Vec<TargetTable>,
 }
 
@@ -123,6 +132,8 @@ pub struct ProductBundle {
     pub dep_options: Vec<ScopedDepBlock>,
     pub default_components: BTreeSet<String>,
     pub domain: BTreeMap<String, toml::Value>,
+    /// `[product_build.strip]` 声明；只作用于 Product Strip。
+    pub product_build_strip: Option<StripDeclaration>,
     pub target: Vec<TargetTable>,
 }
 
@@ -1111,6 +1122,8 @@ struct ParsedLayer {
     default_components: BTreeSet<String>,
     linker: Option<String>,
     linker_fallback: Vec<String>,
+    build_environment_strip: Option<StripDeclaration>,
+    product_build_strip: Option<StripDeclaration>,
     domain: BTreeMap<String, toml::Value>,
     target: Vec<TargetTable>,
 }
@@ -1125,6 +1138,7 @@ impl ParsedLayer {
             dep_options: self.dep_options,
             linker: self.linker,
             linker_fallback: self.linker_fallback,
+            build_environment_strip: self.build_environment_strip,
             target: self.target,
         }
     }
@@ -1143,6 +1157,7 @@ impl ParsedLayer {
             dep_options: self.dep_options,
             default_components: self.default_components,
             domain: self.domain,
+            product_build_strip: self.product_build_strip,
             target: self.target,
         }
     }
@@ -1182,11 +1197,14 @@ fn parse_layer(
                     out.linker = linker;
                     out.linker_fallback = fallback;
                 }
+                "build_environment" => {
+                    out.build_environment_strip = Some(parse_build_environment_strip(value, path)?);
+                }
                 "target" => {
                     out.target = parse_target(value, path, ctx, layer, None)?;
                 }
                 _ => bail!(
-                    "{} 的 {key} 不是全局 Bundle 允许的字段（允许：[toolchain]、[deps]、[dep_sources]、[dep_options]、[target...]）",
+                    "{} 的 {key} 不是全局 Bundle 允许的字段（允许：[toolchain]、[build_environment]、[deps]、[dep_sources]、[dep_options]、[target...]）",
                     path.display()
                 ),
             }
@@ -1285,6 +1303,14 @@ fn parse_layer(
                 "{} 的 [targets] 已改名为 [sapi]：产品段名就是命令行参数名",
                 path.display()
             ),
+            "product_build" => {
+                out.product_build_strip = Some(parse_product_build_strip(value, path)?);
+            }
+            "build_environment" => bail!(
+                "{} 的 [build_environment] 只写在 Platform Bundle bundles/platform/*.toml，\
+                 不放在产品 / 系列层",
+                path.display()
+            ),
             "target" => {
                 let product = out.product.clone();
                 out.target = parse_target(value, path, ctx, layer, product.as_deref())?;
@@ -1313,6 +1339,129 @@ fn parse_layer(
                 ),
             },
         }
+    }
+    Ok(out)
+}
+
+fn parse_build_environment_strip(value: toml::Value, path: &Path) -> Result<StripDeclaration> {
+    parse_strip_section(value, path, "build_environment", "strip")
+}
+
+fn parse_product_build_strip(value: toml::Value, path: &Path) -> Result<StripDeclaration> {
+    parse_strip_section(value, path, "product_build", "strip")
+}
+
+fn parse_strip_section(
+    value: toml::Value,
+    path: &Path,
+    section: &str,
+    inner: &str,
+) -> Result<StripDeclaration> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{} 的 [{section}] 必须是表", path.display()))?;
+    for key in table.keys() {
+        if key != inner {
+            bail!(
+                "{} 的 [{section}] 里未知字段 {key}（只允许 {inner}）",
+                path.display()
+            );
+        }
+    }
+    let strip = table.get(inner).ok_or_else(|| {
+        anyhow!(
+            "{} 的 [{section}] 缺少 [{section}.{inner}] 表",
+            path.display()
+        )
+    })?;
+    parse_strip_declaration(strip, path, &format!("[{section}.{inner}]"))
+}
+
+fn parse_strip_declaration(
+    value: &toml::Value,
+    path: &Path,
+    field: &str,
+) -> Result<StripDeclaration> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{} 的 {field} 必须是表", path.display()))?;
+    for key in table.keys() {
+        if !matches!(key.as_str(), "enabled" | "gnu") {
+            bail!(
+                "{} 的 {field} 里未知字段 {key}（只允许 enabled / gnu）",
+                path.display()
+            );
+        }
+    }
+    let enabled = match table.get("enabled") {
+        Some(value) => Some(
+            value
+                .as_bool()
+                .ok_or_else(|| anyhow!("{} 的 {field}.enabled 必须是布尔值", path.display()))?,
+        ),
+        None => None,
+    };
+    let gnu = match table.get("gnu") {
+        Some(value) => Some(parse_gnu_strip_declaration(
+            value,
+            path,
+            &format!("{field}.gnu"),
+        )?),
+        None => None,
+    };
+    if enabled.is_none() && gnu.is_none() {
+        bail!(
+            "{} 的 {field} 不能为空（至少声明 enabled 或 gnu）",
+            path.display()
+        );
+    }
+    Ok(StripDeclaration { enabled, gnu })
+}
+
+fn parse_gnu_strip_declaration(
+    value: &toml::Value,
+    path: &Path,
+    field: &str,
+) -> Result<GnuStripParamsDeclaration> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{} 的 {field} 必须是表", path.display()))?;
+    for key in table.keys() {
+        if !matches!(
+            key.as_str(),
+            "executable_args" | "shared_library_args" | "static_library_args"
+        ) {
+            bail!(
+                "{} 的 {field} 里未知字段 {key}（只允许 executable_args / shared_library_args / static_library_args）",
+                path.display()
+            );
+        }
+    }
+    let parse_args = |key: &str, target: &mut Option<String>| -> Result<()> {
+        if let Some(value) = table.get(key) {
+            let text = value
+                .as_str()
+                .ok_or_else(|| anyhow!("{} 的 {field}.{key} 必须是字符串", path.display()))?;
+            let normalized = crate::strip::normalize_gnu_args(
+                text,
+                &format!("{} 的 {field}.{key}", path.display()),
+            )?;
+            *target = Some(normalized);
+        }
+        Ok(())
+    };
+    let mut out = GnuStripParamsDeclaration::default();
+    parse_args("executable_args", &mut out.executable_args)?;
+    parse_args("shared_library_args", &mut out.shared_library_args)?;
+    parse_args("static_library_args", &mut out.static_library_args)?;
+    if out.executable_args.is_none()
+        && out.shared_library_args.is_none()
+        && out.static_library_args.is_none()
+    {
+        bail!(
+            "{} 的 {field} 不能为空（至少声明 executable_args / shared_library_args / static_library_args 之一）",
+            path.display()
+        );
     }
     Ok(out)
 }
@@ -2162,6 +2311,8 @@ struct Merged {
     linker: Option<String>,
     linker_fallback: Vec<String>,
     sources: BTreeMap<String, Sourced>,
+    build_environment_strip: StripConfig,
+    product_strip: StripConfig,
 }
 
 impl Merged {
@@ -2239,6 +2390,12 @@ impl Merged {
     /// 合并顺序第 1、2 步：全局基础配置 + 全局命中的平台覆盖。
     fn apply_global(&mut self, layer: &GlobalBundle, ctx: &PlatformContext) -> Result<()> {
         let file = &layer.source_file;
+        let platform_strip = match &layer.build_environment_strip {
+            Some(decl) => apply_strip_declaration(&StripConfig::default(), decl),
+            None => StripConfig::default(),
+        };
+        self.build_environment_strip = platform_strip.clone();
+        self.product_strip = platform_strip;
         if let Some(linker) = &layer.linker {
             self.linker = Some(linker.clone());
             self.mark("toolchain.linker", BundleLayer::Global, file);
@@ -2287,6 +2444,9 @@ impl Merged {
         which: BundleLayer,
     ) -> Result<()> {
         let file = &layer.source_file;
+        if let Some(decl) = &layer.product_build_strip {
+            self.product_strip = apply_strip_declaration(&self.product_strip, decl);
+        }
         self.product = layer.product.clone();
 
         for (name, line) in &layer.component_lines {
@@ -2377,6 +2537,8 @@ impl Merged {
             linker: self.linker,
             linker_fallback: self.linker_fallback,
             sources: self.sources,
+            build_environment_strip: self.build_environment_strip,
+            product_strip: self.product_strip,
         })
     }
 }
@@ -3965,6 +4127,112 @@ mod tests {
         format!(
             "[product]\nproduct = \"{product}\"\nseries = \"{series}\"\npackage_name = \"{product}-{series}\"\ntag = \"default\"\n"
         )
+    }
+
+    #[test]
+    fn strip_policy_merges_platform_default_and_product_override() {
+        let root = std::env::temp_dir().join(format!("phprt-bundle-strip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("bundles/php")).unwrap();
+        std::fs::write(
+            root.join("bundles/defaults.toml"),
+            r#"
+[build_environment.strip]
+enabled = true
+
+[build_environment.strip.gnu]
+executable_args = "--strip-debug"
+shared_library_args = "--strip-unneeded"
+static_library_args = "--strip-debug"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("bundles/php/8.5.toml"),
+            format!(
+                "{}[product_build.strip]\nenabled = false\n\n[product_build.strip.gnu]\nexecutable_args = \"--strip-debug\"\n",
+                header("php", "8.5")
+            ),
+        )
+        .unwrap();
+        let ctx = ctx();
+        let metas = metas();
+        let layers = BundleLayers::load(&root, "php", "8.5", &metas, &ctx).unwrap();
+        let bundle = layers.effective(&ctx).unwrap();
+        assert!(bundle.build_environment_strip.enabled);
+        assert_eq!(
+            bundle.build_environment_strip.gnu.executable_args,
+            "--strip-debug"
+        );
+        assert_eq!(
+            bundle.build_environment_strip.gnu.shared_library_args,
+            "--strip-unneeded"
+        );
+        assert!(!bundle.product_strip.enabled);
+        assert_eq!(bundle.product_strip.gnu.executable_args, "--strip-debug");
+        assert_eq!(
+            bundle.product_strip.gnu.shared_library_args,
+            "--strip-unneeded"
+        );
+
+        // Product 不声明时使用 Platform 完整默认值。
+        std::fs::write(root.join("bundles/php/8.5.toml"), header("php", "8.5")).unwrap();
+        let layers = BundleLayers::load(&root, "php", "8.5", &metas, &ctx).unwrap();
+        let bundle = layers.effective(&ctx).unwrap();
+        assert_eq!(bundle.product_strip, bundle.build_environment_strip);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strip_policy_rejects_invalid_fields_and_args() {
+        for (name, extra, needle) in [
+            (
+                "bad-tool",
+                "[product_build.strip.gnu]\nllvm = \"x\"\n",
+                "未知字段 llvm",
+            ),
+            (
+                "bad-arg",
+                "[product_build.strip]\n[product_build.strip.gnu]\nexecutable_args = \"--nope\"\n",
+                "不支持的 GNU strip 选项",
+            ),
+            (
+                "empty-arg",
+                "[product_build.strip.gnu]\nexecutable_args = \"  \"\n",
+                "不能为空",
+            ),
+            (
+                "wrong-layer",
+                "[build_environment.strip]\nenabled = true\n",
+                "只写在 Platform Bundle",
+            ),
+            (
+                "bad-enabled",
+                "[product_build.strip]\nenabled = \"yes\"\n",
+                "必须是布尔值",
+            ),
+            ("empty-strip", "[product_build.strip]\n", "不能为空"),
+            ("empty-gnu", "[product_build.strip.gnu]\n", "不能为空"),
+        ] {
+            let body = format!("{}\n{extra}", header("php", "8.5"));
+            let err = load_err(name, &body);
+            assert!(err.contains(needle), "{name}: {err}");
+        }
+
+        let path = temp_path("bad-global-strip");
+        std::fs::write(&path, "[build_environment.strip.llvm]\nenabled = true\n").unwrap();
+        let err = parse_layer(
+            &path,
+            read_required(&path).unwrap(),
+            BundleLayer::Global,
+            &ctx(),
+            None,
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("未知字段 llvm"), "{err}");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

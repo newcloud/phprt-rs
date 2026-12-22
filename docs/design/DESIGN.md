@@ -266,6 +266,11 @@ prefix，状态和完成标记也放在里面。
 `build.json` 并置会话成功，失败保留工作区。不同产品由
 product 锁隔离，可以并行；同一依赖由 dep 锁串行，见 [DEP-STORE.md](DEP-STORE.md) 8。
 
+Strip 由 Core 在所有构建命令之后统一执行：Dep 在 `build.json` 写入前、Tool 在
+`.phprt-installed` 写入前使用 Build Environment Strip；Product / Extension 在
+`deploy_libs` 和 `post_install` 后、`verify` 前使用 Product Strip。策略写入
+`build.json` / `tool_signature` / marker `inputs`；修改产品树前先使旧 marker 失效。
+
 ## 6. 两阶段加载
 
 1. **元数据阶段**：只读 recipe 顶层，拿到产品的系列 / bundled 事实、
@@ -302,6 +307,9 @@ product 锁隔离，可以并行；同一依赖由 dep 锁串行，见 [DEP-STOR
   `state.default_static` 保存上次构建设定的静态意向（`--static`），只影响后续增量
   构建、`add` 的默认挂载方式和主 link unit 的链接方式，不进方案指纹。变体按 link
   unit 需求推导，见 [DEP-STORE.md](DEP-STORE.md) 第 6 节。
+- `state.strip` 保存两个独立的有效 Strip 策略：`product`（Product / Extension）和
+  `build_environment`（Dep / Tool）；每个范围记录 `enabled`、`tool`（当前 `gnu`）和
+  `gnu` 参数。旧 v12 state 迁移后按关闭处理；`--reset` 清空并按当前 Bundle 重新解析。
 - 版本线记录在 state，补丁号记录实际装过的版本。
 - 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](../manual/USER.md)；
   state 是版本来源，不新增 lock 文件。
@@ -365,6 +373,7 @@ src/
 ├── flow/         Build Flow：autoconf / cmake / script 解释成 configure、构建命令
 ├── build.rs      构建步骤、环境、运行时整理、验证、入口
 ├── marker.rs     完成标记、方案指纹、install 判定
+├── strip.rs      Strip 策略类型、GNU strip 识别、文件分类和执行
 ├── manage.rs     add / remove 的现场检查、确认交互、ini 备份、产物删除
 ├── audit.rs      上游选项盘点
 ├── state.rs      state.json

@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, target: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    12
+    13
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -193,6 +193,9 @@ pub struct ProjectState {
     /// 构建环境；没有这个字段表示宿主构建。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<BuildState>,
+    /// 安装实例持续采用的 Strip 策略（Product / Build Environment）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip: Option<crate::strip::StripState>,
 }
 
 impl Default for ProjectState {
@@ -220,6 +223,7 @@ impl Default for ProjectState {
             tools: Vec::new(),
             default_static: false,
             build: None,
+            strip: None,
         }
     }
 }
@@ -480,6 +484,10 @@ impl ProjectState {
             migrate_v12_options(&mut value);
             value["version"] = serde_json::Value::from(state_version());
         }
+        if version == 12 {
+            // v12 -> v13：新增 strip；旧 state 无 strip 时按 None 读取。
+            value["version"] = serde_json::Value::from(state_version());
+        }
         let had_active = value.get("active").is_some();
         let mut state: Self = serde_json::from_value(value)
             .with_context(|| format!("{} 不是合法的 state.json", path.display()))?;
@@ -580,6 +588,7 @@ impl ProjectState {
         self.components.clear();
         self.deps.clear();
         self.default_static = false;
+        self.strip = None;
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -2096,6 +2105,37 @@ mod tests {
             "{saved}"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v12_state_migrates_without_strip() {
+        let path =
+            std::env::temp_dir().join(format!("phprt-state-v12-{}.json", std::process::id()));
+        fs::write(
+            &path,
+            r#"{"version":12,"active":true,"product":"php","series":"8.6","target":"php","tag":"default","package_name":"php-8.6"}"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.version, state_version());
+        assert!(state.strip.is_none());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reset_to_defaults_drops_strip_policy() {
+        let mut state = ProjectState {
+            strip: Some(crate::strip::StripState::from_configs(
+                &crate::strip::StripConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                &crate::strip::StripConfig::default(),
+            )),
+            ..Default::default()
+        };
+        state.reset_to_defaults();
+        assert!(state.strip.is_none());
     }
 
     #[test]

@@ -369,8 +369,8 @@ TARGET = product(
   `python3 scripts/check-bundles.py` 检查；运行时 Index 不从文件名推断身份。
 - 产品层使用固定布局：`[product]`（固定 Header + 产品 `features`）、`[components]`
   （外部组件默认线）、`[deps]`、`[dep_sources]`、`[dep_options]`、`[component_options]`、
-  domain 段、`[target...]` 和文件最后的 `[default_components]`（只保留默认安装集合，
-  条目 `{}`）。`[components]` 或 `[deps]` 可以写成 `{ version = "...", pin = "..." }`，
+  `[product_build]`（可选 Strip 策略）、domain 段、`[target...]` 和文件最后的
+  `[default_components]`（只保留默认安装集合，条目 `{}`）。`[components]` 或 `[deps]` 可以写成 `{ version = "...", pin = "..." }`，
   固定当前 Bundle 的依赖 / 外部组件补丁（pin 是 Bundle 内选用的补丁锁定，不是禁用
   catalog 更新：pin 必须存在于 catalog 的该线且满足版本约束，不修改 `source.toml`，
   `catalog update` 仍照常更新该线，不影响其他 Bundle；示例见
@@ -449,6 +449,20 @@ State 保存 `product`（逻辑产品）、`series`、`target`、`tag`、`packag
 State 缺少 `target` / `tag` / `package_name` 时按默认目标兼容读取，并从当前默认 Bundle
 恢复校验。全局模式下同一个 `--prefix` 只能对应一个 `requested_target@series` 实例，
 用其他目标安装到已有 prefix 会报错。
+
+### Strip 与安装收尾
+
+`[build_environment.strip]` 在 Platform Bundle 配置 Build Environment Strip（Dep / Tool），
+同时作为 Product Strip 的默认配置；Product / Series 可用 `[product_build.strip]` 按字段
+覆盖 Product Strip，不反向影响 Platform。两类策略独立保存到 state：
+
+- Dep 在 `DepHandler::complete()` 中、`build.json` 写入前执行 Build Environment Strip；
+  Tool 在自己的 `.phprt-installed` 写入前执行；两者策略进入 `build_id` / `tool_signature`。
+- Product / Extension 在所有构建、`deploy_libs` 和 `post_install` 完成后、`verify` 前执行
+  Product Strip；策略进入 marker 的 `inputs`。
+- 修改产品树前先删除旧 `.phprt-installed`；Strip / verify 失败不写 marker 或
+  `build.json`。`remove` 直接改树时同样先使旧 marker 失效。
+- Recipe 不声明 Strip；Strip 参数只由 Bundle 和 CLI 提供。
 
 ## 5. 安装后动作
 

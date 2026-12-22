@@ -302,13 +302,17 @@ default_answer = "y"
 | `--feature <SPEC>` | 产品 feature 集合表达式：`名字` 开启，`-名字` 关闭，`...` 表示 bundle 默认集合；逗号分隔或重复。`--feature=` 清空表达式，`--feature '[]'` 是显式空集合；成功后写进 state |
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
 | `--static` | 静态构建意图（PHP / nginx）：能 fold 的组件选 `static` 编入产品本体；主 unit 的依赖建 static 变体；本次 CLI 显式写了 mode（`shared` / `dynamic`）的组件除外；违反组件声明的 `constraints`（`conflicts()`）时直接报错；不触发 embed SAPI |
+| `--strip` / `--no-strip` | 持久启用 / 禁用 Product Strip（Product、Builtin / External Extension 安装树）；构建成功后写入 state |
+| `--strip-build-environment` / `--no-strip-build-environment` | 持久启用 / 禁用 Build Environment Strip（Dep、phprt 管理的 Tool）；构建成功后写入 state |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`、`cli,embed-static`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
 | `--configure=ARG` | 追加给 PHP configure 的参数；每次一个，可重复。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--modules <SPEC>` | nginx 的编译模块；如 `http_ssl,http_v2` |
 | `--php-path <PATH>` | FrankenPHP 的 PHP 树；必须已经装好、带 embed（`libphp.so` 或 `libphp.a`）和 ZTS。见 [PHP.md](PHP.md) |
 
-持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。全局 `--platform-bundle` 在解析 Bundle 的命令上生效，选择规则见 §3.5。
+持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。Strip 的四组开关在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的策略。全局 `--platform-bundle` 在解析 Bundle 的命令上生效，选择规则见 §3.5。
+
+Strip 是安装实例的持久构建策略，不是一次性命令开关：首次安装从 Platform Bundle 的 `[build_environment.strip]` 取默认值，Product Bundle 的 `[product_build.strip]` 按字段覆盖 Product Strip；两个范围分别保存到 `state.strip`，后续命令只覆盖对应的 `enabled`。`--reinstall` 保留 state 中的 Strip 策略（切换 Platform Bundle 也保留旧策略）；需要采用新 Bundle 配置时用 `--reset`。`scheme` / `scheme --lock` 的导出命令末尾带 `--strip`/`--no-strip` 和 `--strip-build-environment`/`--no-strip-build-environment`。
 
 `--feature` 控制产品自己的布尔编译开关（如 nginx 的 `xcrypt`、GreatSQL 的 `rocksdb` / `router`）：
 
@@ -563,6 +567,38 @@ phprt plan php@8.5 --sapi="fpm"
 优先级：CLI `--段名` > `state.sections.段名` > bundle 的 `[段名] default`。语法复用 `--component` 的逗号/`[...]` 切分规则；target 名、配置项名排序后参与构建身份。细节见 [../design/DOMAIN.md](../design/DOMAIN.md)。
 
 <a id="scheme-plan"></a>
+### Strip 配置（Bundle）
+
+Platform Bundle 用 `[build_environment.strip]` 配置 Build Environment Strip（同时作为 Product Strip 的默认值）：
+
+```toml
+[build_environment.strip]
+enabled = true
+
+[build_environment.strip.gnu]
+executable_args = "--strip-unneeded"
+shared_library_args = "--strip-unneeded"
+static_library_args = "--strip-debug"
+```
+
+Product Bundle 可用 `[product_build.strip]` 按字段覆盖 Product Strip（不改变 Dep / Tool）：
+
+```toml
+[product_build.strip]
+enabled = true
+
+[product_build.strip.gnu]
+executable_args = "--strip-unneeded"
+shared_library_args = "--strip-debug"
+static_library_args = "--strip-debug"
+```
+
+未声明时 `enabled = false`、参数用上述默认值；只支持 GNU Binutils `strip` 的 `gnu`
+分组和 `--strip-debug` / `--strip-unneeded` / `--strip-all` 三个选项。Recipe 不声明
+Strip；Strip 在安装收尾按文件事实处理 ELF 可执行文件（含 PIE）、共享库和非 thin
+静态库，跳过普通文件、符号链接、`ET_REL` 和 thin archive。完整规则和失败恢复见
+[../design/CONTRACT.md](../design/CONTRACT.md)。
+
 ### 3.5 构建方案
 
 ```text
@@ -1005,6 +1041,7 @@ phprt install php@8.5 'curl=mode:static,dep:libcurl[ssl],gd=mode:static,feature:
 - 用户用 `--dep` 钉的依赖线，写成命令行上的 `--dep NAME=LINE`；
 - **不含**补丁号、解析出的依赖线交集、feature 并集、recipe 的 configure 参数（只导出选择和用户附加的参数，不展开 recipe flags）；要连补丁一起复制用 `scheme --lock`，见本手册 §锁定与旧补丁。
 - Platform Bundle 选择写成命令末尾的 `--platform-bundle <名字>`，保证默认条目以后变化时也能复现同一组默认值。
+- Strip 策略写成显式的 `--strip` / `--no-strip` 和 `--strip-build-environment` / `--no-strip-build-environment`，保证复制执行沿用 state 中的策略。
 - 构建环境是 OCI 实例时，命令末尾加 `--image <digest>`，并打印准备镜像的注释；实例名不导出。见 [OCI.md](OCI.md)。
 
 导入就是 `install` 的第二个位置参数，并带同样的 `--sapi`：
@@ -1048,8 +1085,10 @@ phprt install nginx@1.31 --reset
 ```
 
 `--reset` 会丢掉通过 `add` 加进来的组件、之前的 `--sapi` / `--modules` / `--configure`
-选择，以及安装时记录的依赖版本线；产品补丁、`--php-path` 输入和构建环境保留。旧安装树
-仍按上面的规则改名备份。
+选择，以及安装时记录的依赖版本线和 Strip 策略，并按当前 Bundle + CLI 重新解析 Strip；
+产品补丁、`--php-path` 输入和构建环境保留。旧安装树仍按上面的规则改名备份。
+`--reinstall` 保留 state 中的 Strip 策略；切换 Platform Bundle 时也不会自动采用新
+Platform 的 Strip 默认值，需要 `--reset` 或显式 Strip 开关。
 
 <a id="flow-maintainer"></a>
 ### 4.8 维护者备注
@@ -1184,7 +1223,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，当前 12；v3–v11 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；v11→v12 把旧 State 已解析值按当时作用域记为 `migrated` 快照），更旧的直接报错 |
+| `version` | schema 版本，当前 13；v3–v12 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；v11→v12 把旧 State 已解析值按当时作用域记为 `migrated` 快照；v12→v13 新增 `strip`，缺失按关闭读取），更旧的直接报错 |
 | `active` | 方案是否已经初始化。false 时下次 `run_body` 按当前 EffectiveBundle seed 默认组件；写过方案（包括空方案）后 `components` 就是权威列表 |
 | `product` | 逻辑 Product（如 `php`），用于 Recipe / Component / Package 归属 |
 | `series` | 产品系列 |
@@ -1214,6 +1253,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `tools` | 上次构建实际解析到的工具：`name` / `version` / `provider`（`host` / `store`）；旧文件没有这个字段 |
 | `default_static` | 上次构建设定的静态意向；`--static` 时为 true。只影响后续增量构建、`add` 的默认挂载方式和主 link unit 的链接方式 |
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
+| `strip` | 两个独立的有效 Strip 策略：`product`（Product / Extension）和 `build_environment`（Dep / Tool）；每个范围包含 `enabled`、`tool`（当前 `gnu`）和 `gnu` 参数；旧 state 缺失时已安装实例按关闭处理 |
 
 旧 State 同时校验 `target == generate_target(product, tag)` 且 `product` / `series` /
 `tag` / `package_name` 与当前解析到的 Bundle 身份一致；不一致或原 Bundle 被删除时明确
@@ -1430,9 +1470,9 @@ artifact=swoole lib/php/extensions/no-debug-non-zts-20250925/swoole.so
 - `resolution=` 是产品补丁和每个构建节点 `line` / `version` / `sha256` 的规范化哈希，
   只用于判断“方案相同、解析出的补丁是否相同”，不参与解析。
 - `inputs=` 是构建参数指纹：recipe 的 `configure` / `make` / `mode` / feature 等、
-  用户附加的 `--configure` 参数，加本次选中项；占位符不展开、不含宿主路径和编译器
-  版本。版本相同而参数变了时，`install` 保留安装树、按签名增量重编，不备份也不拒绝。
-  旧标记没有这一行时只比较 `resolution`。
+  用户附加的 `--configure` 参数、有效 Product Strip 策略，加本次选中项；占位符不展开、
+  不含宿主路径和编译器版本。版本相同而参数变了时，`install` 保留安装树、按签名增量
+  重编，不备份也不拒绝。旧标记没有这一行时只比较 `resolution`。
 - `component` 一行一个组件；`ini` / `ini_hash` / `artifact` 用组件名开头，可重复出现。
 - 产物写的是展开后的实际路径（recipe 里的 `*` 已经展开），删组件时按它删文件。
 - `ini_hash` 是安装时 ini 的内容指纹，`remove` 用它判断文件有没有被手改。

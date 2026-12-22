@@ -53,6 +53,10 @@ pub struct Options<'a> {
     pub dependency_layout: DependencyLayout,
     /// bundle `[dep_options]` 的依赖槽默认变体。
     pub dep_variants: &'a BTreeMap<String, String>,
+    /// Build Environment Strip 有效策略（Dep / Tool）。
+    pub build_environment_strip: crate::strip::StripConfig,
+    /// Product Strip 有效策略（Product / Extension）。
+    pub product_strip: crate::strip::StripConfig,
 }
 
 /// `build::plan` 和 `build::run` 共用的路径口径。
@@ -365,6 +369,16 @@ pub fn run(
     let product = reg.product_any()?;
     let paths = Paths::resolve(opts.root, product, &opts.target.target)?;
     let root = paths.root.clone();
+    // 在可能修改产品树之前先使旧的完成标记失效；中途失败不能让旧 marker 继续有效。
+    let marker_path = crate::marker::marker_path(&root, &opts.target.target, &product.version);
+    match fs::remove_file(&marker_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("删除旧完成标记 {} 失败", marker_path.display()));
+        }
+    }
     let tree_path = paths.tree.clone();
     let tree = paths.tree_display.clone();
     let product_build = paths.product_build.clone();
@@ -883,6 +897,7 @@ pub fn run(
         ui: opts.ui,
         deps: &plan.deps,
         active: RefCell::new(None),
+        strip: &opts.build_environment_strip,
     };
     phprt_build::run_with(
         &steps,
@@ -899,8 +914,7 @@ pub fn run(
             .get(&(target.name.clone(), target.version.clone()))
             .map(String::as_str)
             .unwrap_or("");
-        fs::write(prefix.join(".phprt-installed"), format!("{sig}\n"))
-            .with_context(|| format!("写不到 {}", prefix.join(".phprt-installed").display()))?;
+        finish_tool(&prefix, sig, &opts.build_environment_strip)?;
     }
 
     let tree = PathBuf::from(&tree);
@@ -937,6 +951,7 @@ pub fn run(
             backup: opts.backup,
         },
     )?;
+    crate::strip::run(&tree, &opts.product_strip)?;
     verify(reg, product, &tree)?;
     let target = format!("{}@{}", opts.target.target, opts.target.series);
     write_entry(&root, product, &opts.target.target, &target)?;
@@ -960,6 +975,7 @@ pub fn run(
             opts.dependency_layout,
             &opt_dir,
             opts.dep_variants,
+            &opts.product_strip,
         ),
         scheme_cmd: opts.scheme.command.clone(),
         toolchain: opts
@@ -1066,6 +1082,7 @@ pub fn plan(
                     opts.tools.tools_of(&target.id()),
                     &tool_sigs,
                     opts.build,
+                    &opts.build_environment_strip,
                 );
                 tool_sigs.insert((target.name.clone(), target.version.clone()), sig.clone());
                 tools.insert(
@@ -1216,6 +1233,7 @@ fn plan_dep_variant(
         opts.build,
         dep_compiler,
         &norm,
+        &opts.build_environment_strip,
     )?;
     let build_id = sig_hash(&record);
     prefix = layout::opt_prefix(&paths.opt, target.build_key(), &target.version, &build_id);
@@ -1816,6 +1834,7 @@ fn signature(reg: &Registry, target: &Target, inputs: &SigInputs<'_>) -> Result<
 /// 不进签名：PATH、PKG_CONFIG_PATH、LD_LIBRARY_PATH、MAKEFLAGS、
 /// CMAKE_BUILD_PARALLEL_LEVEL，以及执行时才追加的宿主 CFLAGS / CPPFLAGS / LDFLAGS。
 /// 编译器版本进签名：工具目录跨产品共享，换编译器要重编。
+#[allow(clippy::too_many_arguments)]
 fn tool_signature(
     target: &Target,
     commands: &[Cmd],
@@ -1824,6 +1843,7 @@ fn tool_signature(
     tools: &[crate::tools::ResolvedTool],
     tool_sigs: &BTreeMap<(String, String), String>,
     build: &str,
+    build_environment_strip: &crate::strip::StripConfig,
 ) -> String {
     let mut out = String::new();
     out.push_str(&format!("id={}\n", target.id()));
@@ -1833,6 +1853,8 @@ fn tool_signature(
     if build != "host" {
         out.push_str(&format!("build={build}\n"));
     }
+    out.push_str("build_environment_");
+    out.push_str(&build_environment_strip.identity_text());
     // 预编译包和宿主编译器无关：不看编译器，也没有 configure / make 的环境。
     if !target.prebuilt {
         out.push_str(&format!(
@@ -2144,6 +2166,7 @@ fn dep_record(
     build: &str,
     compiler: Option<&crate::toolchain::Facts>,
     norm: &Normalizer,
+    strip: &crate::strip::StripConfig,
 ) -> Result<String> {
     let commands: Vec<String> = commands
         .iter()
@@ -2204,6 +2227,17 @@ fn dep_record(
         );
     }
 
+    let strip_json = if strip.enabled {
+        serde_json::json!({
+            "enabled": true,
+            "tool": crate::strip::GNU_TOOL,
+            "executable_args": strip.gnu.executable_args.split_whitespace().collect::<Vec<_>>().join(" "),
+            "shared_library_args": strip.gnu.shared_library_args.split_whitespace().collect::<Vec<_>>().join(" "),
+            "static_library_args": strip.gnu.static_library_args.split_whitespace().collect::<Vec<_>>().join(" "),
+        })
+    } else {
+        serde_json::json!({ "enabled": false })
+    };
     let record = serde_json::json!({
         "name": target.name,
         "package": target.build_key(),
@@ -2221,6 +2255,7 @@ fn dep_record(
         "env": env,
         "artifacts": artifacts,
         "deps": dep_items,
+        "strip": strip_json,
     });
     Ok(serde_json::to_string_pretty(&record)?)
 }
@@ -2272,6 +2307,22 @@ fn path_exists(path: &Path) -> bool {
     !found.is_empty()
 }
 
+/// 对一个 Tool 前缀执行 Build Environment Strip；Strip 成功后才写 `.phprt-installed`。
+fn finish_tool(prefix: &Path, sig: &str, strip: &crate::strip::StripConfig) -> Result<()> {
+    let marker_path = prefix.join(".phprt-installed");
+    match fs::remove_file(&marker_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("删除旧工具标记 {} 失败", marker_path.display()));
+        }
+    }
+    crate::strip::run(prefix, strip)?;
+    fs::write(&marker_path, format!("{sig}\n"))
+        .with_context(|| format!("写不到 {}", marker_path.display()))
+}
+
 /// 把一个依赖条目的 build.json 写进它的前缀；内容一致时不重写。
 fn write_dep_record(entry: &DepEntry) -> Result<()> {
     let path = entry.prefix.join("build.json");
@@ -2300,6 +2351,7 @@ struct DepHandler<'a> {
     ui: Mode,
     deps: &'a BTreeMap<DepKey, PlannedDep>,
     active: RefCell<Option<ActiveDep>>,
+    strip: &'a crate::strip::StripConfig,
 }
 
 impl Handler for DepHandler<'_> {
@@ -2535,7 +2587,16 @@ impl Handler for DepHandler<'_> {
                 .deps
                 .get(&active.key)
                 .with_context(|| format!("构建计划里缺少依赖 {}", step.tag))?;
-            write_dep_record(&planned.entry)?;
+            let finish = (|| -> Result<()> {
+                crate::strip::run(&planned.entry.prefix, self.strip)?;
+                write_dep_record(&planned.entry)?;
+                Ok(())
+            })();
+            if let Err(err) = finish {
+                active.session.status = session::FAILED.to_owned();
+                let _ = session::write(&active.session_path, &active.session);
+                return Err(err);
+            }
             active.session.status = session::SUCCESS.to_owned();
             session::write(&active.session_path, &active.session)?;
         }
@@ -4212,6 +4273,18 @@ fn only_series(root: &Path, product: &Target) -> bool {
 mod tests {
     use super::*;
 
+    fn test_strip() -> &'static crate::strip::StripConfig {
+        static STRIP: std::sync::OnceLock<crate::strip::StripConfig> = std::sync::OnceLock::new();
+        STRIP.get_or_init(crate::strip::StripConfig::default)
+    }
+
+    fn enabled_test_strip() -> crate::strip::StripConfig {
+        crate::strip::StripConfig {
+            enabled: true,
+            ..Default::default()
+        }
+    }
+
     fn reset_step(tag: &str, cwd: PathBuf, sig: &str, copy_from: Option<PathBuf>) -> Step {
         Step {
             tag: tag.to_owned(),
@@ -5341,6 +5414,7 @@ mod tests {
                 "host",
                 Some(&facts),
                 &norm,
+                test_strip(),
             )
             .unwrap()
         };
@@ -5383,6 +5457,7 @@ mod tests {
                 "host",
                 Some(&facts),
                 &norm,
+                test_strip(),
             )
             .unwrap()
         };
@@ -5408,6 +5483,7 @@ mod tests {
             "host",
             None,
             &Normalizer::new(Vec::new()),
+            test_strip(),
         )
         .unwrap();
         let value: serde_json::Value = serde_json::from_str(&record).unwrap();
@@ -5456,6 +5532,8 @@ mod tests {
             static_link: false,
             dependency_layout: crate::config::DependencyLayout::ProductLocal,
             dep_variants: &BTreeMap::new(),
+            build_environment_strip: crate::strip::StripConfig::default(),
+            product_strip: crate::strip::StripConfig::default(),
         };
         let sel = Selection::default();
         let features = BTreeMap::new();
@@ -5607,6 +5685,8 @@ mod tests {
                     std::sync::OnceLock::new();
                 EMPTY.get_or_init(BTreeMap::new)
             },
+            build_environment_strip: crate::strip::StripConfig::default(),
+            product_strip: crate::strip::StripConfig::default(),
         }
     }
 
@@ -5717,6 +5797,7 @@ mod tests {
             ui: Mode::Plain,
             deps: &first.deps,
             active: RefCell::new(None),
+            strip: test_strip(),
         };
         let result = phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -5756,6 +5837,7 @@ mod tests {
             ui: Mode::Plain,
             deps: &first.deps,
             active: RefCell::new(None),
+            strip: test_strip(),
         };
         phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -5802,6 +5884,88 @@ mod tests {
     }
 
     #[test]
+    fn dep_strip_failure_keeps_build_json_absent_and_marks_session_failed() {
+        let root =
+            std::env::temp_dir().join(format!("phprt-strip-dep-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let target = demo_dep();
+        let (reg, scheme, tools) = demo_plan(&root, target);
+        let mut opts = demo_options(&root, &scheme, &tools);
+        opts.build_environment_strip = enabled_test_strip();
+        let dep_target = reg.get("dep:demo").unwrap();
+        let order = [dep_target];
+        let sel = Selection::default();
+        let features = BTreeMap::new();
+        let planned_plan = plan(&reg, &order, &sel, &features, &opts).unwrap();
+        let key = ("demo".to_owned(), Some(Variant::Shared));
+        let planned = &planned_plan.deps[&key];
+        // 可读但不可写的 ELF 会被分类为可执行文件，交给 GNU strip 后因不能写回而失败。
+        fs::create_dir_all(planned.entry.prefix.join("lib")).unwrap();
+        let artifact = planned.entry.prefix.join("lib/libdemo.so");
+        fs::copy("/bin/true", &artifact).unwrap();
+        fs::set_permissions(&artifact, fs::Permissions::from_mode(0o444)).unwrap();
+        let step = demo_step(planned);
+        let session_path = planned.workspace.join(session::FILE_NAME);
+        fs::create_dir_all(&planned.workspace).unwrap();
+        let initial = session::Session::initial(
+            &planned.entry.build_id,
+            &planned.log.display().to_string(),
+            &planned.labels,
+            &planned.entry.record,
+        )
+        .unwrap();
+        session::write(&session_path, &initial).unwrap();
+        let lock = fs::File::create(root.join("dep.lock")).unwrap();
+        let handler = DepHandler {
+            root: &root,
+            ui: Mode::Plain,
+            deps: &planned_plan.deps,
+            active: RefCell::new(Some(ActiveDep {
+                key: key.clone(),
+                _lock: lock,
+                session_path: session_path.clone(),
+                session: initial,
+            })),
+            strip: &opts.build_environment_strip,
+        };
+        let err = <DepHandler as Handler>::complete(&handler, &step, false).unwrap_err();
+        assert!(err.to_string().contains("strip"), "{err:#}");
+        assert!(
+            !planned.entry.prefix.join("build.json").exists(),
+            "Strip 失败不能写 build.json"
+        );
+        let failed = session::read(&session_path).unwrap();
+        assert_eq!(failed.status, session::FAILED);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tool_strip_failure_removes_old_marker_and_does_not_write_new_marker() {
+        let root =
+            std::env::temp_dir().join(format!("phprt-strip-tool-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let prefix = root.join("tool");
+        fs::create_dir_all(prefix.join("lib")).unwrap();
+        let artifact = prefix.join("lib/libdemo.so");
+        fs::copy("/bin/true", &artifact).unwrap();
+        fs::set_permissions(&artifact, fs::Permissions::from_mode(0o444)).unwrap();
+        let marker = prefix.join(".phprt-installed");
+        fs::write(&marker, "old-sig\n").unwrap();
+
+        let err = finish_tool(&prefix, "new-sig", &enabled_test_strip()).unwrap_err();
+        assert!(err.to_string().contains("strip"), "{err:#}");
+        assert!(
+            !marker.exists(),
+            "Strip 失败必须删除旧工具标记且不能写新标记"
+        );
+
+        finish_tool(&prefix, "new-sig", test_strip()).unwrap();
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "new-sig\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn damaged_session_recreates_workspace_and_mismatched_id_refuses() {
         // 会话缺失/损坏：删除旧工作区重新创建，不把旧源码当可恢复。
         let root = std::env::temp_dir().join(format!("phprt-session-bad-{}", std::process::id()));
@@ -5827,6 +5991,7 @@ mod tests {
             ui: Mode::Plain,
             deps: &planned_plan.deps,
             active: RefCell::new(None),
+            strip: test_strip(),
         };
         let err = phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -5871,6 +6036,7 @@ mod tests {
             ui: Mode::Plain,
             deps: &planned_plan.deps,
             active: RefCell::new(None),
+            strip: test_strip(),
         };
         let err = phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -5923,6 +6089,7 @@ mod tests {
             ui: Mode::Plain,
             deps: &planned_plan.deps,
             active: RefCell::new(None),
+            strip: test_strip(),
         };
         let _ = phprt_build::run_with(
             std::slice::from_ref(&step),

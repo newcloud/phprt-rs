@@ -31,6 +31,7 @@ mod session;
 mod sources;
 mod spec;
 mod state;
+mod strip;
 mod toolchain;
 mod tools;
 mod variant;
@@ -183,6 +184,8 @@ enum Cmd {
         components: ComponentArgs,
         #[command(flatten)]
         domain: DomainArgs,
+        #[command(flatten)]
+        strip: StripArgs,
         /// FrankenPHP 专用的 PHP 安装树路径（需要 embed + ZTS）
         #[arg(long = "php-path", value_name = "PATH", value_parser = path_value, help_heading = "FrankenPHP 专用")]
         php_path: Option<PathBuf>,
@@ -203,6 +206,8 @@ enum Cmd {
         components: ComponentArgs,
         #[command(flatten)]
         domain: DomainArgs,
+        #[command(flatten)]
+        strip: StripArgs,
         #[command(flatten)]
         download: DownloadArgs,
         /// 按已安装的方案和版本线重装；旧安装树先改名备份
@@ -245,6 +250,8 @@ enum Cmd {
         components: ComponentArgs,
         #[command(flatten)]
         domain: DomainArgs,
+        #[command(flatten)]
+        strip: StripArgs,
         #[command(flatten)]
         download: DownloadArgs,
         /// 本次不备份 PHP 扩展的 ini
@@ -470,6 +477,44 @@ struct DomainArgs {
     /// 可选的编译模块：http_ssl,http_v2；可重复
     #[arg(long = "modules", value_name = "SPEC", help_heading = "nginx 专用")]
     modules: Vec<String>,
+}
+
+#[derive(Args, Clone, Copy, Default)]
+struct StripArgs {
+    /// 对 Product 及其组件启用 Strip（持久策略，写入 state）
+    #[arg(long, conflicts_with = "no_strip")]
+    strip: bool,
+    /// 对 Product 及其组件禁用 Strip（持久策略，写入 state）
+    #[arg(long, conflicts_with = "strip")]
+    no_strip: bool,
+    /// 对 Dep 和 phprt 管理的 Tool 启用 Build Environment Strip（持久策略）
+    #[arg(long, conflicts_with = "no_strip_build_environment")]
+    strip_build_environment: bool,
+    /// 对 Dep 和 phprt 管理的 Tool 禁用 Build Environment Strip（持久策略）
+    #[arg(long, conflicts_with = "strip_build_environment")]
+    no_strip_build_environment: bool,
+}
+
+impl StripArgs {
+    fn product_override(&self) -> Option<bool> {
+        if self.strip {
+            Some(true)
+        } else if self.no_strip {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    fn build_environment_override(&self) -> Option<bool> {
+        if self.strip_build_environment {
+            Some(true)
+        } else if self.no_strip_build_environment {
+            Some(false)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Args, Clone)]
@@ -1839,6 +1884,9 @@ fn run_body(
 
     let bundle = layers.effective(&platform)?;
     bundle.check_product(&product_name)?;
+    let strip_cli = command_strip_args(&cli.cmd);
+    let (product_strip, build_environment_strip) =
+        resolve_strip_policies(&bundle, &project, strip_cli, reset)?;
     // 产品 feature：CLI 表达式合成到 state 表达式上，再以 bundle 默认值为基底求值。
     // state 只保存显式表达式；bundle 默认值不写回，改了 bundle 下次构建会跟着变。
     let (cli_feature_expr, clear_features) = parse_cli_features(&components.feature)?;
@@ -2583,6 +2631,11 @@ fn run_body(
             if let Some(value) = cli_linker.as_deref() {
                 scheme.command.push_str(&format!(" --linker={value}"));
             }
+            append_strip_flags(
+                &mut scheme.command,
+                &product_strip,
+                &build_environment_strip,
+            );
 
             // 现场判定放在下载之前：拒绝或判定无需安装时不碰网络、不写文件。
             // `--downloads` 只取源码，不算安装，所以不判定。
@@ -2619,6 +2672,7 @@ fn run_body(
                 dependency_layout,
                 &layout::opt_dir(&cli.root),
                 &dep_variants,
+                &product_strip,
             );
             let prepared = prepare_order(
                 &reg,
@@ -2673,8 +2727,13 @@ fn run_body(
                 }
             }
 
-            // 版本、方案、解析结果都一样：已经是目标状态，这次没有要装的东西。
-            if plan == marker::Plan::UpToDate {
+            // 显式修改 Build Environment Strip 时，Product marker 的输入可能不变
+            // （例如没有 managed Dep / Tool），不能因此把本次策略修改当作 UpToDate。
+            let next_strip =
+                crate::strip::StripState::from_configs(&product_strip, &build_environment_strip);
+            let strip_changed = project.strip.as_ref() != Some(&next_strip);
+            // 版本、方案、解析结果都一样，且 Strip 策略也没变：已经是目标状态。
+            if plan == marker::Plan::UpToDate && !strip_changed {
                 println!(
                     "{target_name} {version} 已安装（{tree_display}），方案与本次一致，没有改动"
                 );
@@ -2724,6 +2783,8 @@ fn run_body(
                 static_link: static_intent,
                 dependency_layout,
                 dep_variants: &dep_variants,
+                build_environment_strip: build_environment_strip.clone(),
+                product_strip: product_strip.clone(),
             };
             // 复用判定只在下载前做一次；`--downloads` 不判定，下载后直接返回。
             let dep_plan = if download.downloads {
@@ -2787,6 +2848,10 @@ fn run_body(
             project.set_tools(&prepared.tools);
             project.set_installed_all();
             project.default_static = static_intent;
+            project.strip = Some(crate::strip::StripState::from_configs(
+                &product_strip,
+                &build_environment_strip,
+            ));
             project.save(&state_file)?;
             println!();
             println!("已写入 {}", state_file.display());
@@ -2855,6 +2920,7 @@ fn run_body(
                 );
                 let mut command = with_static_intent(command, static_intent);
                 command.push_str(&format!(" --platform-bundle {}", selected_platform.name));
+                append_strip_flags(&mut command, &product_strip, &build_environment_strip);
                 print!("{}", buildenv::scheme_text(&project, command));
             } else {
                 let command = marker::scheme_command(
@@ -2871,6 +2937,7 @@ fn run_body(
                 );
                 let mut command = with_static_intent(command, static_intent);
                 command.push_str(&format!(" --platform-bundle {}", selected_platform.name));
+                append_strip_flags(&mut command, &product_strip, &build_environment_strip);
                 print!("{}", buildenv::scheme_text(&project, command));
             }
         }
@@ -3060,6 +3127,11 @@ fn run_body(
             scheme
                 .command
                 .push_str(&format!(" --platform-bundle {}", selected_platform.name));
+            append_strip_flags(
+                &mut scheme.command,
+                &product_strip,
+                &build_environment_strip,
+            );
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
 
             // 没有安装树时不代跑 install，只记方案。
@@ -3130,6 +3202,8 @@ fn run_body(
                 static_link: static_intent,
                 dependency_layout,
                 dep_variants: &dep_variants,
+                build_environment_strip: build_environment_strip.clone(),
+                product_strip: product_strip.clone(),
             };
             let dep_plan = if download.downloads {
                 None
@@ -3174,6 +3248,10 @@ fn run_body(
             project.set_deps(&prepared.order, &features, requests, &sel.dep_intents);
             project.set_tools(&prepared.tools);
             project.set_installed_all();
+            project.strip = Some(crate::strip::StripState::from_configs(
+                &product_strip,
+                &build_environment_strip,
+            ));
             project.save(&state_file)?;
             println!();
             println!("已加入 {name}（{mode}）并完成编译");
@@ -3241,6 +3319,11 @@ fn run_body(
             scheme
                 .command
                 .push_str(&format!(" --platform-bundle {}", selected_platform.name));
+            append_strip_flags(
+                &mut scheme.command,
+                &product_strip,
+                &build_environment_strip,
+            );
 
             let tree_version = project.installed_version.clone();
             let tree = marker::tree_path(&cli.root, &target_name, &tree_version);
@@ -3249,7 +3332,6 @@ fn run_body(
             } else {
                 marker::site(&cli.root, &target_name, &tree_version)
             };
-
             let mut rebuilt = false;
             let mut stale_artifacts: Vec<String> = Vec::new();
             match &site {
@@ -3276,8 +3358,10 @@ fn run_body(
                                 bail!("已取消；确认重编就再跑一次并回答 y，或用 --force");
                             }
                         }
+                        invalidate_marker(&cli.root, &target_name, &tree_version)?;
                         rebuilt = true;
                     } else {
+                        invalidate_marker(&cli.root, &target_name, &tree_version)?;
                         let deleted = manage::apply(
                             &cli.root,
                             &tree,
@@ -3349,6 +3433,8 @@ fn run_body(
                     static_link: static_intent,
                     dependency_layout,
                     dep_variants: &dep_variants,
+                    build_environment_strip: build_environment_strip.clone(),
+                    product_strip: product_strip.clone(),
                 };
                 let dep_plan = if download.downloads {
                     None
@@ -3412,6 +3498,10 @@ fn run_body(
                 // 不重编时不要按当前 catalog 重写版本：记录的是上次真正编过的补丁。
                 project.prune_deps(&order, &features);
             }
+            project.strip = Some(crate::strip::StripState::from_configs(
+                &product_strip,
+                &build_environment_strip,
+            ));
             project.save(&state_file)?;
 
             // 动态组件删完不用重编，标记里的组件和方案指纹跟着改。
@@ -3432,6 +3522,7 @@ fn run_body(
                     dependency_layout,
                     &layout::opt_dir(&cli.root),
                     &dep_variants,
+                    &product_strip,
                 );
                 record.scheme_cmd = scheme.command.clone();
                 marker::write(&cli.root, &target_name, &tree_version, &record)?;
@@ -4157,6 +4248,84 @@ fn lock_requested(cmd: &Cmd) -> bool {
     }
 }
 
+fn command_strip_args(cmd: &Cmd) -> StripArgs {
+    match cmd {
+        Cmd::Plan { strip, .. } | Cmd::Install { strip, .. } | Cmd::Update { strip, .. } => *strip,
+        _ => StripArgs::default(),
+    }
+}
+
+/// 解析两个有效 Strip 策略：已有 state 优先（旧已安装 state 缺失视为关闭），
+/// 首次安装使用 Bundle 默认值；CLI 只覆盖 enabled。
+fn resolve_strip_policies(
+    bundle: &Bundle,
+    project: &ProjectState,
+    args: StripArgs,
+    reset: bool,
+) -> Result<(crate::strip::StripConfig, crate::strip::StripConfig)> {
+    let state_configs = if reset {
+        None
+    } else if let Some(strip) = &project.strip {
+        Some((
+            strip.product.to_config("state.strip.product")?,
+            strip
+                .build_environment
+                .to_config("state.strip.build_environment")?,
+        ))
+    } else if !project.installed_version.is_empty() {
+        Some((
+            crate::strip::StripConfig::default(),
+            crate::strip::StripConfig::default(),
+        ))
+    } else {
+        None
+    };
+    let (mut product, mut build_environment) = state_configs.unwrap_or_else(|| {
+        (
+            bundle.product_strip.clone(),
+            bundle.build_environment_strip.clone(),
+        )
+    });
+    if let Some(value) = args.product_override() {
+        product.enabled = value;
+    }
+    if let Some(value) = args.build_environment_override() {
+        build_environment.enabled = value;
+    }
+    product.validate("strip.product")?;
+    build_environment.validate("strip.build_environment")?;
+    Ok((product, build_environment))
+}
+
+/// 直接修改已有安装树前使旧完成标记失效。
+fn invalidate_marker(root: &Path, target: &str, version: &str) -> Result<()> {
+    let marker_path = marker::marker_path(root, target, version);
+    match fs::remove_file(&marker_path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => {
+            Err(err).with_context(|| format!("删除旧完成标记 {} 失败", marker_path.display()))
+        }
+    }
+}
+
+fn append_strip_flags(
+    command: &mut String,
+    product: &crate::strip::StripConfig,
+    build_environment: &crate::strip::StripConfig,
+) {
+    command.push_str(if product.enabled {
+        " --strip"
+    } else {
+        " --no-strip"
+    });
+    command.push_str(if build_environment.enabled {
+        " --strip-build-environment"
+    } else {
+        " --no-strip-build-environment"
+    });
+}
+
 /// 本次命令是否显式要求静态构建（`--static`）。
 fn requested_static(cmd: &Cmd) -> bool {
     match cmd {
@@ -4618,6 +4787,80 @@ fn plan_root(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn strip_policy_resolution_uses_state_then_bundle_and_cli_overrides() {
+        let mut bundle = Bundle::default();
+        bundle.product_strip.enabled = true;
+        bundle.product_strip.gnu.executable_args = "--strip-debug".to_owned();
+        bundle.build_environment_strip.enabled = true;
+
+        let project = ProjectState::default();
+        let (product, build) =
+            resolve_strip_policies(&bundle, &project, StripArgs::default(), false).unwrap();
+        assert!(product.enabled && build.enabled);
+        assert_eq!(product.gnu.executable_args, "--strip-debug");
+
+        // 已有 state 优先；旧已安装 state 没有 strip 时按关闭处理。
+        let old = ProjectState {
+            installed_version: "1.0.0".to_owned(),
+            ..Default::default()
+        };
+        let (product, build) =
+            resolve_strip_policies(&bundle, &old, StripArgs::default(), false).unwrap();
+        assert!(!product.enabled && !build.enabled);
+
+        let state = ProjectState {
+            installed_version: "1.0.0".to_owned(),
+            strip: Some(crate::strip::StripState::from_configs(
+                &crate::strip::StripConfig::default(),
+                &crate::strip::StripConfig::default(),
+            )),
+            ..Default::default()
+        };
+        let args = StripArgs {
+            strip: true,
+            ..StripArgs::default()
+        };
+        let (product, build) = resolve_strip_policies(&bundle, &state, args, false).unwrap();
+        assert!(product.enabled);
+        assert!(!build.enabled);
+        // --reset 忽略旧 state，重新读取 Bundle。
+        let reset = resolve_strip_policies(&bundle, &state, args, true).unwrap();
+        assert!(reset.0.enabled && reset.1.enabled);
+
+        let mut cli = Cli::parse_from([
+            "phprt",
+            "plan",
+            "php@8.6",
+            "--strip",
+            "--no-strip-build-environment",
+        ]);
+        let strip = match &mut cli.cmd {
+            Cmd::Plan { strip, .. } => strip,
+            _ => panic!("expected plan"),
+        };
+        assert_eq!(strip.product_override(), Some(true));
+        assert_eq!(strip.build_environment_override(), Some(false));
+        assert!(
+            Cli::try_parse_from(["phprt", "plan", "php@8.6", "--strip", "--no-strip"]).is_err()
+        );
+    }
+
+    #[test]
+    fn scheme_appends_explicit_strip_flags() {
+        let mut command = String::from("phprt install php@8.6");
+        let product = crate::strip::StripConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let build = crate::strip::StripConfig::default();
+        append_strip_flags(&mut command, &product, &build);
+        assert_eq!(
+            command,
+            "phprt install php@8.6 --strip --no-strip-build-environment"
+        );
+    }
 
     #[test]
     fn config_path_prefers_the_flag() {

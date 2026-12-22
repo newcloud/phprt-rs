@@ -32,6 +32,7 @@
 | Bundle 统一选择范围选项 DSL（已完成设计） | [history/completed/BUNDLE-LINE-SCOPED-OPTIONS.md](history/completed/BUNDLE-LINE-SCOPED-OPTIONS.md) |
 | Product Package 声明精简（已完成设计） | [history/completed/Product Package 声明精简方案.md](<history/completed/Product Package 声明精简方案.md>) |
 | PHP 核心组件收敛（已完成设计） | [history/completed/PHP 核心组件收敛方案.md](<history/completed/PHP 核心组件收敛方案.md>) |
+| Strip 安装策略与产物处理（已完成设计） | [history/completed/STRIP-POLICY.md](history/completed/STRIP-POLICY.md) |
 
 ## 未实现方案
 
@@ -45,7 +46,6 @@
 | [PIE Supported 扩展批量接入](plan/PHP-EXTENSIONS-PIE.md) | 按 PIE Supported 列表分批接入缺失扩展：批量下载/分析源码、批量写 package/bundle、单 PHP 版本集成测试、统一多版本矩阵测试 |
 | [PHP 扩展第二批（static-php-cli 参考）接入](plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md) | 参考 static-php-cli v3 的扩展与依赖配置接入剩余扩展；C1 已落地，本页保留 C2～C4 分批方案，沿用批量下载分析、批量 recipe、单版本集成和统一多版本矩阵测试流程 |
 | [PHP 扩展缺口补齐方案](plan/PHP-EXTENSIONS-GAPS.md) | 对照 PIE 与 static-php-cli 汇总内置/外部扩展与 PHP 系列缺口：声明修正、8.6 补线、旧系列评估、内置扩展补齐和剩余外部批次 |
-| [Strip 安装策略与产物处理](plan/STRIP-POLICY.md) | Build Environment 与 Product 两个独立 Strip 范围；Bundle 给默认参数，CLI 只覆盖 enabled，state 保存安装实例有效策略，Core 按产物类型统一处理并纳入构建身份 |
 
 ## 目录含义
 
