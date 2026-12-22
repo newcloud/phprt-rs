@@ -9,11 +9,11 @@
 | 改什么 | 动哪些文件 |
 | --- | --- |
 | 升补丁号、换下载地址 | 对应包的 `packages/**/source.toml` |
-| 新增版本线 | 对应包的 `packages/**/source.toml` + 消费方 `package.toml` 的 `[compat]`（构建逻辑不同时加 `[compat.<线>].recipe`）/ `[components.<名>.deps]` / `[deps]`，必要时 `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`） |
+| 新增版本线 | 对应包的 `packages/**/source.toml` + 消费方 `package.toml` 的 `[compat]`（构建逻辑不同时加 `[compat.<线>].recipe`）/ `[components.<名>.deps]` / `[deps]`（单系列）或 `[components.<名>.deps."<系列>"]` / `[deps."<系列>"]`（多系列），必要时 `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`） |
 | 换默认线 | `bundles/product/<产品>/<产品>@<系列>.toml` |
 | 新增组件 / 改构建参数 | `packages/components/<产品>/<名字>/`（`package.toml` + Recipe） |
 | 新增可下载组件（dep / 组件 / 工具） | 对应 package 目录的 `package.toml` + `source.toml`（含 `[upstream]` 或 `[upstreams.<名字>]`）+ Recipe（漏了查询规则时 `cargo test -p phprt-upstream` 会失败） |
-| 新增内置组件（bundled）事实 | 产品包 `package.toml` 的 `[components.<名>]` 与 Recipe 的 `bundled_disable` |
+| 新增内置组件（bundled）事实 | 产品包 `package.toml` 的 `[component_recipes]`（有独立 Recipe）、`core_components`（仅固定核心）与 Recipe 的 `bundled_disable`；默认可配置扩展还要进默认 Bundle 的 `[default_components]` |
 | 默认启用的组件集合 | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]` |
 | 新产品 | `packages/product/<产品>/`（`package.toml` + Recipe + `_profile.star` + `source.toml`）+ `bundles/product/<产品>/<产品>@<系列>.toml` |
 | 新增 / 升级构建期工具 | `packages/tools/<名字>/` + `source.toml`；无源码工具只在 `package.toml` 写 `version` 与 Recipe |
@@ -179,8 +179,8 @@ sha256sum <下载缓存>/<项名>/<包名>
 - 外部组件：`packages/components/<产品>/<名字>/package.toml` 的 `[compat.<线>]`，
   线集合必须和 `source.toml` 一致；如果新线需要不同的 Star，在同一条 `[compat.<线>]`
   里写 `recipe = "<名字>-<线>.star"`，并在同目录新增该 Star（写法见 CONTRACT §4.2）
-- bundled 组件依赖线：产品包 `package.toml` 的 `[components.<名>.deps."<系列>"]`
-- 产品自己对依赖的约束：产品包 `package.toml` 的 `[deps."<系列>"]`
+- bundled 组件依赖线：产品包 `package.toml` 的单系列 `[components.<名>.deps]` 或多系列 `[components.<名>.deps."<系列>"]`
+- 产品自己对依赖的约束：产品包 `package.toml` 的单系列 `[deps]` 或多系列 `[deps."<系列>"]`
 - 默认线变化：`bundles/product/<产品>/<产品>@<系列>.toml`
 - 新增产品系列：产品包 `packages/product/<产品>/`（`package.toml`、Recipe、`source.toml`）+
   `bundles/product/<产品>/<产品>@<系列>.toml`
@@ -259,7 +259,7 @@ TARGET = product(
 - `_profile.star` 里的 `tools` 声明构建期工具和版本区间；gcc / g++ 不在 `tools` 里，
   系列 recipe 用 `toolchain = TOOLCHAIN` 声明编译器档位。`post_install` 声明安装后
   写哪些文件、复制 CA、写组件 ini。
-- 产品包 `package.toml` 的 `[deps."<系列>"]` 可以约束依赖线。
+- 产品包 `package.toml` 的 `[deps]`（单系列）或 `[deps."<系列>"]`（多系列）可以约束依赖线。
 
 #### 构建期工具 tools
 
@@ -549,15 +549,19 @@ BUNDLED_DISABLE = {
 
 规则：
 
-- 内置组件清单在 `package.toml` 的 `[components]` 登记，从该 PHP 版本的
-  `configure --help` / 源码 `ext/` 查出来。
+- 内置组件清单在 `package.toml` 显式登记：有独立 Recipe 的扩展写到 `[component_recipes]`；
+  `core_components` 只放无法单独拆分的 PHP 核心扩展和内部组件（date/filter/hash/json/
+  pcre/random/reflection/spl/standard、lexbor/uri 等）。上游可 static/shared 或可关闭的
+  默认内置扩展（含 pdo / session）必须有 Recipe，并加入默认 Bundle 的
+  `[default_components]`；`mysqlnd` 不单独登记，随 mysqli / pdo_mysql 隐式构建；清单从
+  该 PHP 版本的 `configure --help` / 源码 `ext/` 查出来。
 - `bundled_disable` 是每个 bundled 组件的关闭参数，一个组件一个参数，允许写成字符串，
   不允许列表或空格。
 - 只有 PHP 会**自动启用**的内置扩展才必须写关闭参数。PHP 默认就关闭的扩展（如 intl）
   不需要加 `--disable-intl`：加了只会改产品签名，让已有安装树在第一次 `add` 时重编
   PHP。
 - 只列 phprt 需要控制的 bundled 组件；`--enable-filter` 这类基础参数不放进表里。
-- 未适配的 PHP 系列先写最小 `[components]` 和 `bundled_disable`，等适配时再补全。
+- 未适配的 PHP 系列先写最小 `[component_recipes]` / `core_components`、`bundled_disable` 和默认 Bundle，等适配时再补全。
 
 #### 7.3.1 同一扩展在不同系列来源不同
 
@@ -565,11 +569,10 @@ PHP 升级时会把扩展移出核心或并入核心。7.4 ~ 8.6 范围内的例
 
 | 扩展 | 内置 | 外部（PECL） |
 | --- | --- | --- |
-| `imap` | 7.4 ~ 8.3 | 8.4 起（`ext/imap` 只剩 tests） |
-| `xmlrpc` | 7.4 | 8.0 起 |
+| `imap` | 7.4 ~ 8.3 源码存在但未构建 | 8.4 起（`ext/imap` 只剩 tests） |
+| `xmlrpc` | 7.4 源码存在但未构建 | 8.0 起 |
 
-目前仓库里还没有这两个扩展的 recipe，下面只记录区分来源的做法；真加 recipe 时按
-这里的步骤写。
+目前这两个扩展在仓库里按未构建名字处理，没有 Recipe；以后真加 recipe 时按这里的步骤写。
 
 这种组件按系列区分来源，做法是：
 
@@ -629,7 +632,7 @@ libxml = {}
 - `[default_components]` 决定默认安装集合，条目只能是 `{}`，必须放在文件最后。
   旧 `[component_presets]` / `[dep_features]` / `[dep_variants]`、顶层裸 Header /
   组件线 / `features`、内联默认组件 Options 都会被拒绝并给出迁移提示。
-- 默认组件可以写产品包 `[components]` 登记且有 component recipe 的 bundled 组件，也可以
+- 默认组件可以写产品包 `[component_recipes]` 登记且有 component recipe 的 bundled 组件，也可以
   写兼容当前系列的外部组件；外部组件按 profile 的 source 默认 mode 安装。
 - 有依赖的 bundled 组件必须和依赖一起进入方案；`component_options.deps` 转发按最终
   依赖槽 / Provider / 包线校验，漏写或不可达报错。

@@ -171,7 +171,7 @@ join = "https://ftp.postgresql.org/pub/source/v{link}/postgresql-{link}.tar.bz2"
 
 1. 对应 `packages/**/source.toml` 里有这条线；
 2. 组件的 `package.toml` `[compat.<线>].series` 包含当前产品系列，且线路的依赖约束满足；
-3. 产品包的 `package.toml` `[deps."<系列>"]` 也允许这条依赖线。
+3. 产品包的 `package.toml` `[deps]`（单系列）或 `[deps."<系列>"]`（多系列）也允许这条依赖线。
 
 按当前包数据，PHP 8.5 的 swoole 声明了 `6.2` / `6.3`，默认线是 `6.2`；`6.0` 只支持到
 PHP 8.4。直接写 `swoole = "6.0"` 会在解析时报「不支持产品 8.5」。要加新线，先按第 5 节
@@ -371,7 +371,8 @@ artifacts = [
 2. 消费方能接受它：
    - 外部组件：组件 `package.toml` 的 `[compat.<线>]` 加上支持系列和依赖约束；
    - bundled 组件和产品自身的依赖线：产品包 `package.toml` 的
-     `[components.<组件>.deps."<系列>"]` 或 `[deps."<系列>"]`；
+     `[components.<组件>.deps]` / `[deps]`（单系列），或
+     `[components.<组件>.deps."<系列>"]` / `[deps."<系列>"]`（多系列）；
 3. 如果它要成为默认，再改对应 `bundles/product/<产品>/<产品>@<系列>.toml`；
 4. 跑 `audit` 和完整构建验收。
 

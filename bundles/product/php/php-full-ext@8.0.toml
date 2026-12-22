@@ -172,3 +172,18 @@ xhprof = {}
 opentelemetry = {}
 brotli = {}
 zstd = {}
+
+# 原 core 内置扩展：默认静态编译，保持默认构建结果不变。
+bcmath = {}
+calendar = {}
+ctype = {}
+exif = {}
+fileinfo = {}
+iconv = {}
+phar = {}
+posix = {}
+tokenizer = {}
+
+# pdo / session 由 Recipe 组件提供，默认仍静态编译。
+pdo = {}
+session = {}

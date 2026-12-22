@@ -105,10 +105,17 @@
 - dep recipe 不写产品关系；产品与库版本的对应写在消费组件或产品里。
 - 外部组件的版本线和支持系列写在 `package.toml` 的 `[compat]`；内置组件的依赖约束和
   产品自身的依赖线写产品包 `package.toml` 的 `[components.<名>.deps]` / `[deps]`。
+  产品包 `series` 为字符串时表示单系列，依赖表直接写依赖槽；为数组（至少两个元素）时
+  表示多系列，依赖表按 `[deps."<系列>"]` / `[components.<名>.deps."<系列>"]` 分表。
 - `target(ctx)` 只写构建参数，不判断兼容性。
-- 内置组件清单写在产品包 `package.toml` 的 `[components]`，关闭参数写在产品 Recipe 的
-  `bundled_disable`；component recipe 不写 `origin`、`static_enable`、
-  `static_disable`，用 `ctx["is_bundled"]`。
+- 内置组件清单写在产品包 `package.toml`：有独立 Recipe 的组件显式登记在
+  `[component_recipes]`（组件名 = 当前 Package 目录内相对 `.star` 路径），默认启用的
+  内置扩展（如 bcmath / calendar / ctype / exif / fileinfo / iconv / phar / posix /
+  tokenizer / pdo / session）必须有 Recipe 并进入默认 Bundle 的 `[default_components]`；
+  `core_components` 只列无法拆分、固定编入的 PHP 核心扩展和内部组件（如 date / filter /
+  hash / json / pcre / random / reflection / spl / standard、lexbor / uri），不作为普通
+  可选组件；`mysqlnd` 不单独登记，启用 mysqli / pdo_mysql 时由 PHP 隐式编入。关闭参数写在产品 Recipe 的 `bundled_disable`；component recipe 不写 `origin`、
+  `static_enable`、`static_disable`，用 `ctx["is_bundled"]`。
 - 上游源码要先改再编时（如删除已移除头文件的 include），或需要把只有 `config0.m4`
   的扩展准备成 `config.m4` 时，component recipe 用
   `prepare = [...]` 写 shell 命令：standalone 构建之前执行、必须幂等、会进构建签名；

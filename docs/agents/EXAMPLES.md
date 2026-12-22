@@ -89,7 +89,7 @@ ls .phprt/php-8.5/lib/php/extensions/*/gd.so
 ## 例 3：换某个依赖的默认版本线
 
 以 PHP 8.5 的 `openssl` 依赖从 `3.5` 换到 `4.0` 为例。`packages/dep/openssl/source.toml`
-已有 `4.0` 线，PHP 8.5 产品包 `package.toml` 的 `[components.openssl.deps."8.5"]` 也允许 `4.0`。
+已有 `4.0` 线，PHP 8.5 产品包 `package.toml` 的 `[components.openssl.deps]` 也允许 `4.0`。
 
 **改哪些文件**
 

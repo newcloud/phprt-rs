@@ -31,7 +31,7 @@ fn fixture(name: &str) -> PathBuf {
 kind = "product"
 name = "demo"
 id = "demo-1.0"
-series = ["1.0"]
+series = "1.0"
 recipe = "demo.star"
 "#,
     );
@@ -42,7 +42,7 @@ recipe = "demo.star"
 kind = "product"
 name = "demo"
 id = "demo-1.0-alt"
-series = ["1.0"]
+series = "1.0"
 recipe = "demo.star"
 "#,
     );
@@ -119,6 +119,45 @@ fn assert_fail(cwd: &Path, needles: &[&str]) {
 #[test]
 fn repository_bundles_pass() {
     assert_ok(&repo());
+}
+
+#[test]
+fn bundled_component_recipes_and_core_components_reject_component_lines() {
+    let root = fixture("bundled-components");
+    write(
+        &root,
+        "packages/product/demo/package.toml",
+        r#"schema = 1
+kind = "product"
+name = "demo"
+id = "demo-1.0"
+series = "1.0"
+recipe = "demo.star"
+core_components = ["core_only"]
+
+[component_recipes]
+gd = "ext/gd.star"
+"#,
+    );
+    for bullet in ["gd", "core_only"] {
+        write(
+            &root,
+            "bundles/product/demo/demo@1.0.toml",
+            &format!(
+                r#"[product]
+product = "demo"
+series = "1.0"
+package_name = "demo-1.0"
+tag = "default"
+
+[components]
+{bullet} = "1.0"
+"#
+            ),
+        );
+        assert_fail(&root, &[&format!("{bullet} 是 bundled 组件")]);
+    }
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -263,7 +302,7 @@ tag = "minimal"
 kind = "product"
 name = "demo-minimal"
 id = "demo-minimal-1.0"
-series = ["1.0"]
+series = "1.0"
 recipe = "demo.star"
 "#,
     );

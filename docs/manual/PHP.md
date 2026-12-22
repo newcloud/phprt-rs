@@ -442,7 +442,7 @@ TARGET = product(..., domain = DOMAIN)
 版本写在产品包 `packages/product/frankenphp/package.toml` 里：
 
 ```toml
-series = ["1.14"]
+series = "1.14"
 version = "1.14.0"
 ```
 
@@ -812,11 +812,18 @@ phprt 把组件源码复制进 PHP 源码树 `ext/<name>`、解析其声明的 `
 `opentelemetry` 8.0、xdebug 3.1/3.5、pcov、spx、xhprof、imagick、rdkafka 的 static
 构建补丁和依赖线复核见 `tests/ci/history/20261220-1648-ext-g0/analysis.md`。
 
+`bcmath`、`calendar`、`ctype`、`exif`、`fileinfo`、`iconv`、`phar`、`posix`、
+`tokenizer`、`pdo`、`session` 也注册为内置 Recipe 组件，并进入默认
+`[default_components]`，默认仍静态编译进 PHP；用 `--disable-default-component` 可关闭，
+或用 `--component <名>=mode:shared` 改为共享模块。不用数据库时需同时关闭 `pdo` 及其
+驱动（`pdo_sqlite` / `pdo_mysql` / `mysqli` 等）；`mysqlnd` 不单独登记，随
+`mysqli` / `pdo_mysql` 隐式构建。
+
 内置扩展 `simplexml`、`xml`、`xmlreader`、`xmlwriter`、`gmp`、`tidy`、`pgsql`、
 `pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、`soap`、`snmp`、`xsl`（以及 `xsl` 的
 前置 `dom`）在 PHP 7.4～8.6 都注册为组件，`php@8.6` 等默认 bundle 不默认启用它们，
 用 `--component` / `add` 显式选择；`php-full-ext@8.6` 默认全部启用。未选中时
-PHP 默认不编它们（`posix` 等仍保持产品基础行为）。依赖库在 catalog 里的版本线：
+PHP 默认不编它们。依赖库在 catalog 里的版本线：
 
 | 组件 | 依赖槽 | 默认线 | configure |
 | --- | --- | --- | --- |
@@ -886,9 +893,9 @@ recipe 用幂等 `prepare` 复制到根目录，并把 `ZEND_TSRMLS_CACHE_DEFINE
 
 ### 4.1.1 全扩展 Bundle `php-full-ext@8.6`
 
-`php-full-ext@8.6` 是新装实例，默认启用当前 PHP 8.6 支持的全部 53 个扩展：
+`php-full-ext@8.6` 是新装实例，默认启用当前 PHP 8.6 支持的全部 64 个扩展：
 
-- 38 个内置扩展组件：默认 bundle 的 20 个，加上 `gd`（打开 `jpeg`、`webp`、
+- 49 个内置组件：默认 bundle 的 31 个（含新增的 11 个常用内置扩展），加上 `gd`（打开 `jpeg`、`webp`、
   `freetype`、`avif`、`tiff`、`heif`、`imagequant`、`uhdr` 全部 8 个 feature）、
   `intl`、`simplexml`、`xml`、`xmlreader`、`xmlwriter`、`bz2`、`dom`、`ftp`、
   `gmp`、`ldap`、`pdo_pgsql`、`pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`；

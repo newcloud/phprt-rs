@@ -242,7 +242,7 @@ fn php_85_commands_work_without_legacy_recipes() {
     ok(&root, &["remove", "php@8.5", "gd"]);
 
     // 只登记、没有独立 Recipe 的内置扩展不能单独选择。
-    let out = run(&root, &["plan", "php@8.5", "--component", "bcmath"]);
+    let out = run(&root, &["plan", "php@8.5", "--component", "date"]);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("没有独立 Component Recipe"), "{stderr}");

@@ -129,7 +129,7 @@ bundles/
 | 某系列固定同线兼容补丁（`pin`） | 受影响系列 Bundle 的 `[deps]` / 组件声明写 `{ version = "...", pin = "..." }` 并写全说明；先按第 3 节第 8 条确认确有必要 |
 | 改组件默认 feature | Bundle 的 `[component_options.<组件>."<作用域>"]`；组件自己的固定参数才改 Recipe |
 | 改依赖默认 feature / variant | Bundle 的 `[dep_options.<槽>."<包@包线>"]` |
-| 加版本线 | 对应包 `source.toml` + 消费方 `package.toml` 的 `[compat]` / `[components.<名>.deps]` |
+| 加版本线 | 对应包 `source.toml` + 消费方 `package.toml` 的 `[compat]` / `[components.<名>.deps]`（单系列扁平，多系列 `."<系列>"`） |
 | 升补丁 | 只改对应包 `source.toml` 的补丁数组（或 `phprt catalog update`） |
 | 改下载地址 | 只改对应包 `source.toml`，按跳转规则写最终地址 |
 | 加产品 | `packages/product/<产品>/` + `bundles/product/<产品>/` + `source.toml` |

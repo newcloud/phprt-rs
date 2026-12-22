@@ -61,7 +61,7 @@ TARGET = target
 - `bindings` 的 key 是依赖槽，值是**包线**（provider 填槽时也是包线，如 `2.3`）；
   `deps.<槽>` 的 `line` 同样是包线。
 - `self` 是当前 recipe 同名包的 `source.toml` 记录；bundled 组件没有记录，为 `None`。
-- `is_bundled` 由产品包 `package.toml` 的 `[components]` 推导；dep / product 恒为
+- `is_bundled` 由产品包 `package.toml` 的 `[component_recipes]` 与 `core_components` 推导；dep / product 恒为
   `False`。
 - `host` 是**构建宿主**的发行版事实：`id` 取 `/etc/os-release` 的 `ID`（小写，
   如 `fedora` / `debian`），`family` 只分 `rpm` / `deb`，认不出时为空。
@@ -841,6 +841,56 @@ packages/components/php/swoole/
   `package.toml`，不重复写进 Star。
 - 不需要区分版本构建逻辑的组件继续只写一个顶层 `recipe`；Bundle 始终只写组件名
   和默认线，不需要知道包内有几份 Star。
+
+
+## 4.3 package.toml：Product Package 声明
+
+Product Package 用 `series` 的值类型区分单系列和多系列：
+
+- `series = "8.6"`：单系列。`[deps]` 和 `[components.<名>.deps]` 直接写 `依赖槽 = ["允许线"]`。
+- `series = ["1.29", "1.30", "1.31"]`：多系列，至少两个元素且不能重复。`[deps."<系列>"]` 和
+  `[components.<名>.deps."<系列>"]` 按系列分表；系列键必须属于声明的 `series`。
+- 单元素数组 `series = ["8.6"]` 报错，单系列必须写字符串。
+
+组件声明分成三个互不混用的分区：
+
+```toml
+# 固定编入 PHP 核心、无法单独拆分的扩展与内部基础组件：显式名单（顶层字段，写在任何表之前）
+core_components = ["date", "filter", "hash", "json", "pcre", "random"]
+
+# 有独立 Recipe 的可选/默认可配置内置组件：组件名 = 当前 Package 目录内相对路径
+[component_recipes]
+bcmath = "ext/bcmath.star"
+gd = "ext/gd.star"
+sysvmsg = "ext/sysvmsg.star"
+x = "xxx.star"
+
+# 组件依赖约束：只对 component_recipes 中登记的组件写
+[components.gd.deps]
+zlib = ["1.3"]
+
+# 产品自身依赖约束
+[deps]
+libxcrypt = ["4.5"]
+```
+
+多系列时组件依赖写 `[components.gd.deps."1.30"]`。规则：
+
+- `[component_recipes]` 和 `core_components` 只允许出现在 Product Package；两者名字不能重叠，
+  `core_components` 不能重复且非空。`core_components` 只放无法单独拆分的 PHP 核心扩展和
+  内部组件（如 date / filter / hash / json / pcre / random / reflection / spl / standard、
+  lexbor / uri）；PHP 源码自带但可 static/shared 或可关闭的默认内置扩展（如 bcmath /
+  calendar / ctype / exif / fileinfo / iconv / phar / posix / tokenizer / pdo / session）必须
+  登记在 `[component_recipes]`，并由默认 Bundle 的 `[default_components]` 选中以保持默认构建。
+  `mysqlnd` 不单独登记：启用 mysqli / pdo_mysql 时上游隐式编入，不用数据库时关闭这些驱动即可。
+- `[component_recipes]` 路径必须是当前 Package 目录内的相对 `.star` 路径，文件必须存在；
+  解析后不能越出 Package 根目录；同一 Recipe 文件不能被两个组件名登记。不扫描目录自动发现组件。
+- 移除旧的 `[components.<名>].recipe`；出现时直接报错并提示改用 `[component_recipes]`。
+- `[components.<名>.deps]` 的 `<名>` 必须在 `[component_recipes]` 中登记；核心组件不能声明依赖，
+  未登记的名字（包括旧空表 `[components.bcmath]`）报错。
+- 解析后 `Package.series` 仍为 `Vec<String>`；`Package.components` 同时包含 `component_recipes`
+  的组件（有 Recipe 路径）与 `core_components` 的组件（无 Recipe），依赖约束合并进对应组件。
+- `schema` 保持 `1`，旧写法不兼容，解析阶段直接报错。
 
 ## 5. component
 

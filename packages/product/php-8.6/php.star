@@ -1,16 +1,14 @@
 # PHP 8.6 的内置扩展事实。
 #
-# bundled：PHP 8.6 源码 ext/ 下的内置扩展。只从这里推导 ext 的 origin，
-#               和当前是否已有 recipe 无关。
-# bundled_disable：phprt 需要显式关闭的内置扩展 -> 对应的 configure 关闭参数。
-#               选中 static 时会跳过对应的关闭参数，改用 ext recipe 的 configure。
-#               不在这里的扩展保持 PHP 默认或 php recipe 里的 --enable-*。
-#
+# 内置组件清单由 package.toml 的 [component_recipes] / core_components 登记；
+# bundled_disable：可由 Recipe 控制的内置组件关闭参数；默认组件未选中时使用。
+# 选中 static 时跳过关闭参数，由 ext Recipe 提供 configure 参数；shared 仍关闭产品内建。
 # 按 php-8.6.0 的 ext/ 核对：ext/imap 只剩 tests，没有 config.m4，不参与构建；
 # 新增的 ext/skeleton 是扩展模板，也不列进来。
 # 关闭参数逐个按 php-8.6.0 的 ext/*/config*.m4 与 configure --help 核对：
 #   openssl / libxml / sqlite3 / zlib 用 config0.m4，选项名不变；
 #   其余扩展的 --enable-*/--with-* 选项名和 8.5 相同。
+
 BUILTIN_DISABLE = {
         "openssl": "--without-openssl",
         "curl": "--without-curl",
@@ -38,6 +36,17 @@ BUILTIN_DISABLE = {
         "sysvmsg": "--disable-sysvmsg",
         "sysvsem": "--disable-sysvsem",
         "sysvshm": "--disable-sysvshm",
+        "bcmath": "--disable-bcmath",
+        "calendar": "--disable-calendar",
+        "ctype": "--disable-ctype",
+        "exif": "--disable-exif",
+        "fileinfo": "--disable-fileinfo",
+        "iconv": "--without-iconv",
+        "phar": "--disable-phar",
+        "posix": "--disable-posix",
+        "tokenizer": "--disable-tokenizer",
+        "pdo": "--disable-pdo",
+        "session": "--disable-session",
 }
 
 # 构建目标：PHP 的 SAPI。每个版本单独声明，版本差异直接写在这里。
@@ -114,11 +123,6 @@ TARGET = product(
             "--with-config-file-scan-dir={tree}/etc/conf.d",
             "--without-pear",
             "--enable-filter",
-            "--enable-phar",
-            "--enable-fileinfo",
-            "--enable-bcmath",
-            "--enable-calendar",
-            "--enable-exif",
         ],
         make = [
             "make",

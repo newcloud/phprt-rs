@@ -28,6 +28,8 @@
 | 文档 | 落地行为 |
 | --- | --- |
 | [DOCS-RESTRUCTURE.md](DOCS-RESTRUCTURE.md) | `docs/` 五类目录、发行包文档白名单、链接检查 |
+| [Product Package 声明精简方案.md](<Product Package 声明精简方案.md>) | Product Package 的 `series` 标量/数组、`[component_recipes]`、`core_components`、单/多系列依赖表 |
+| [PHP 核心组件收敛方案.md](<PHP 核心组件收敛方案.md>) | `core_components` 只保留固定核心/内部基础组件；常用可拆内置扩展转 Recipe 并默认编译；清理未构建名字 |
 | [PACKAGING.md](PACKAGING.md) | Linux x86_64 预编译包、`scripts/package.sh`、recipes 自动定位 |
 | [LIBJPEG-TURBO.md](LIBJPEG-TURBO.md) | jpeg 槽改由 libjpeg-turbo 填充，保持 libjpeg v6b ABI |
 | [PLATFORM-AND-DEFAULT-BUNDLE.md](PLATFORM-AND-DEFAULT-BUNDLE.md) | 三层 Bundle、平台上下文、`target` 条件表、Recipe 平台声明、OCI 默认组件时序 |

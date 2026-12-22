@@ -25,12 +25,32 @@
 ```text
 tests/ci/
   README.md
-  php-ext-matrix.sh # 可选：多 PHP 版本扩展 plan/编译矩阵脚本
+  php-ext-matrix.sh     # 可选：多 PHP 版本扩展 plan/编译矩阵脚本
+  php-reset-install.sh  # 可复用：PHP 7.4～8.6 并发 --reset 安装 + 可选 --static
   history/
     20261129-1238-ffi/
       note.md       # 一句话描述 + 未测项 + 可能问题
       test.sh       # 这次实际跑的脚本，可以硬编码、可以很脏
 ```
+
+## 多版本 PHP --reset / --static 安装脚本
+
+`tests/ci/php-reset-install.sh` 在仓库根（或 `ROOT` 指定的项目根）并发执行
+`install php@<系列> --reset`，并对所有测试系列执行 `--static`。脚本会校验
+入口、`php -v`、默认模块、`php -n -m` 静态模块、扩展函数、state 与 `--static`
+的 `ldd`。
+
+```bash
+tests/ci/php-reset-install.sh                       # 7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6 + 全部 static
+JOBS=4 tests/ci/php-reset-install.sh
+SERIES="8.4 8.5 8.6" STATIC_SERIES="" tests/ci/php-reset-install.sh
+STATIC_SERIES=8.6 tests/ci/php-reset-install.sh
+tests/ci/php-reset-install.sh 8.5 8.6               # 位置参数覆盖 SERIES
+ROOT=/tmp/phprt-reset-test tests/ci/php-reset-install.sh
+```
+
+默认使用仓库根的 `.phprt` 和 `phprt.local.toml`（共享 build/opt 目录）；不同系列由
+产品锁和 dep 锁保护可并发，同系列的 reset 与 static 顺序执行。
 
 ## 多版本扩展矩阵脚本
 

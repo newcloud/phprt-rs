@@ -231,7 +231,7 @@ fn php_84_83_82_commands_work_without_legacy_recipes() {
         );
 
         // 只登记、没有独立 Recipe 的内置扩展不能单独选择。
-        let out = run(&root, &["plan", &target, "--component", "bcmath"]);
+        let out = run(&root, &["plan", &target, "--component", "date"]);
         assert!(!out.status.success(), "{series}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(

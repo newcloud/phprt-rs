@@ -3,64 +3,90 @@ schema = 1
 kind = "product"
 name = "php"
 id = "php-8.5"
-series = ["8.5"]
+series = "8.5"
 extendable = true
 
 recipe = "php.star"
 
-[components.bcmath]
+# 固定编入 PHP 核心的扩展；可由 Recipe 控制的内置组件登记在 [component_recipes]。
+core_components = [
+  "date",
+  "filter",
+  "hash",
+  "json",
+  "lexbor",
+  "pcre",
+  "random",
+  "reflection",
+  "spl",
+  "standard",
+  "uri",
+]
 
-[components.bz2]
-recipe = "ext/bz2.star"
+[component_recipes]
+bcmath = "ext/bcmath.star"
+bz2 = "ext/bz2.star"
+calendar = "ext/calendar.star"
+ctype = "ext/ctype.star"
+curl = "ext/curl.star"
+dom = "ext/dom.star"
+exif = "ext/exif.star"
+ffi = "ext/ffi.star"
+fileinfo = "ext/fileinfo.star"
+ftp = "ext/ftp.star"
+gd = "ext/gd.star"
+gettext = "ext/gettext.star"
+gmp = "ext/gmp.star"
+iconv = "ext/iconv.star"
+intl = "ext/intl.star"
+ldap = "ext/ldap.star"
+libxml = "ext/libxml.star"
+mbstring = "ext/mbstring.star"
+mysqli = "ext/mysqli.star"
+opcache = "ext/opcache.star"
+openssl = "ext/openssl.star"
+pcntl = "ext/pcntl.star"
+pdo = "ext/pdo.star"
+pdo_mysql = "ext/pdo_mysql.star"
+pdo_pgsql = "ext/pdo_pgsql.star"
+pdo_sqlite = "ext/pdo_sqlite.star"
+pgsql = "ext/pgsql.star"
+phar = "ext/phar.star"
+posix = "ext/posix.star"
+readline = "ext/readline.star"
+session = "ext/session.star"
+shmop = "ext/shmop.star"
+simplexml = "ext/simplexml.star"
+snmp = "ext/snmp.star"
+soap = "ext/soap.star"
+sockets = "ext/sockets.star"
+sodium = "ext/sodium.star"
+sqlite3 = "ext/sqlite3.star"
+sysvmsg = "ext/sysvmsg.star"
+sysvsem = "ext/sysvsem.star"
+sysvshm = "ext/sysvshm.star"
+tidy = "ext/tidy.star"
+tokenizer = "ext/tokenizer.star"
+xml = "ext/xml.star"
+xmlreader = "ext/xmlreader.star"
+xmlwriter = "ext/xmlwriter.star"
+xsl = "ext/xsl.star"
+zip = "ext/zip.star"
+zlib = "ext/zlib.star"
 
-[components.bz2.deps."8.5"]
+[components.bz2.deps]
 bzip2 = ["1.0"]
 
-[components.calendar]
-
-[components.com_dotnet]
-
-[components.ctype]
-
-[components.curl]
-recipe = "ext/curl.star"
-
-[components.curl.deps."8.5"]
+[components.curl.deps]
 libcurl = ["8.23"]
 
-[components.date]
-
-[components.dba]
-
-[components.dl_test]
-
-[components.dom]
-recipe = "ext/dom.star"
-
-[components.dom.deps."8.5"]
+[components.dom.deps]
 libxml2 = ["2.15"]
 
-[components.enchant]
-
-[components.exif]
-
-[components.ffi]
-recipe = "ext/ffi.star"
-
-[components.ffi.deps."8.5"]
+[components.ffi.deps]
 libffi = ["3.8"]
 
-[components.fileinfo]
-
-[components.filter]
-
-[components.ftp]
-recipe = "ext/ftp.star"
-
-[components.gd]
-recipe = "ext/gd.star"
-
-[components.gd.deps."8.5"]
+[components.gd.deps]
 zlib = ["1.3"]
 libpng = ["1.6"]
 jpeg = ["3.1"]
@@ -73,206 +99,68 @@ libheif = ["1.23"]
 libimagequant = ["2.18"]
 libultrahdr = ["2.0"]
 
-[components.gettext]
-recipe = "ext/gettext.star"
-
-[components.gmp]
-recipe = "ext/gmp.star"
-
-[components.gmp.deps."8.5"]
+[components.gmp.deps]
 gmp = ["6.3"]
 
-[components.hash]
-
-[components.iconv]
-
-[components.intl]
-recipe = "ext/intl.star"
-
-[components.intl.deps."8.5"]
+[components.intl.deps]
 icu = ["77.1"]
 
-[components.json]
-
-[components.ldap]
-recipe = "ext/ldap.star"
-
-[components.ldap.deps."8.5"]
+[components.ldap.deps]
 openldap = ["2.6"]
 
-[components.lexbor]
-
-[components.libxml]
-recipe = "ext/libxml.star"
-
-[components.libxml.deps."8.5"]
+[components.libxml.deps]
 libxml2 = ["2.15"]
 
-[components.mbstring]
-recipe = "ext/mbstring.star"
-
-[components.mbstring.deps."8.5"]
+[components.mbstring.deps]
 oniguruma = ["6.9"]
 
-[components.mysqli]
-recipe = "ext/mysqli.star"
-
-[components.mysqlnd]
-
-[components.odbc]
-
-[components.opcache]
-recipe = "ext/opcache.star"
-
-[components.openssl]
-recipe = "ext/openssl.star"
-
-[components.openssl.deps."8.5"]
+[components.openssl.deps]
 openssl = ["1.1.1", "3.0", "3.5", "4.0"]
 
-[components.pcntl]
-recipe = "ext/pcntl.star"
-
-[components.pcre]
-
-[components.pdo]
-
-[components.pdo_dblib]
-
-[components.pdo_firebird]
-
-[components.pdo_mysql]
-recipe = "ext/pdo_mysql.star"
-
-[components.pdo_odbc]
-
-[components.pdo_pgsql]
-recipe = "ext/pdo_pgsql.star"
-
-[components.pdo_pgsql.deps."8.5"]
+[components.pdo_pgsql.deps]
 libpq = ["18", "19"]
 
-[components.pdo_sqlite]
-recipe = "ext/pdo_sqlite.star"
-
-[components.pdo_sqlite.deps."8.5"]
+[components.pdo_sqlite.deps]
 sqlite = ["3.54"]
 
-[components.pgsql]
-recipe = "ext/pgsql.star"
-
-[components.pgsql.deps."8.5"]
+[components.pgsql.deps]
 libpq = ["18", "19"]
 
-[components.phar]
-
-[components.posix]
-
-[components.random]
-
-[components.readline]
-recipe = "ext/readline.star"
-
-[components.readline.deps."8.5"]
+[components.readline.deps]
 editline = ["3.1"]
 
-[components.reflection]
-
-[components.session]
-
-[components.shmop]
-recipe = "ext/shmop.star"
-
-[components.simplexml]
-recipe = "ext/simplexml.star"
-
-[components.simplexml.deps."8.5"]
+[components.simplexml.deps]
 libxml2 = ["2.15"]
 
-[components.snmp]
-recipe = "ext/snmp.star"
-
-[components.snmp.deps."8.5"]
+[components.snmp.deps]
 net-snmp = ["5.9"]
 
-[components.soap]
-recipe = "ext/soap.star"
-
-[components.soap.deps."8.5"]
+[components.soap.deps]
 libxml2 = ["2.15"]
 
-[components.sockets]
-recipe = "ext/sockets.star"
-
-[components.sodium]
-recipe = "ext/sodium.star"
-
-[components.sodium.deps."8.5"]
+[components.sodium.deps]
 libsodium = ["1.0"]
 
-[components.spl]
-
-[components.sqlite3]
-recipe = "ext/sqlite3.star"
-
-[components.sqlite3.deps."8.5"]
+[components.sqlite3.deps]
 sqlite = ["3.54"]
 
-[components.standard]
-
-[components.sysvmsg]
-recipe = "ext/sysvmsg.star"
-
-[components.sysvsem]
-recipe = "ext/sysvsem.star"
-
-[components.sysvshm]
-recipe = "ext/sysvshm.star"
-
-[components.tidy]
-recipe = "ext/tidy.star"
-
-[components.tidy.deps."8.5"]
+[components.tidy.deps]
 tidy = ["5.8"]
 
-[components.tokenizer]
-
-[components.uri]
-
-[components.xml]
-recipe = "ext/xml.star"
-
-[components.xml.deps."8.5"]
+[components.xml.deps]
 libxml2 = ["2.15"]
 
-[components.xmlreader]
-recipe = "ext/xmlreader.star"
-
-[components.xmlreader.deps."8.5"]
+[components.xmlreader.deps]
 libxml2 = ["2.15"]
 
-[components.xmlwriter]
-recipe = "ext/xmlwriter.star"
-
-[components.xmlwriter.deps."8.5"]
+[components.xmlwriter.deps]
 libxml2 = ["2.15"]
 
-[components.xsl]
-recipe = "ext/xsl.star"
-
-[components.xsl.deps."8.5"]
+[components.xsl.deps]
 libxslt = ["1.1"]
 
-[components.zend_test]
-
-[components.zip]
-recipe = "ext/zip.star"
-
-[components.zip.deps."8.5"]
+[components.zip.deps]
 libzip = ["1.12"]
 
-[components.zlib]
-recipe = "ext/zlib.star"
-
-[components.zlib.deps."8.5"]
+[components.zlib.deps]
 zlib = ["1.3"]

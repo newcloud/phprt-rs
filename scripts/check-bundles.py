@@ -70,11 +70,21 @@ def load_packages(root: Path) -> tuple[dict[str, dict], list[str]]:
         package_id = table.get("id")
         if not isinstance(package_id, str) or not package_id:
             continue
+        raw_series = table.get("series")
+        if isinstance(raw_series, str):
+            series = [raw_series]
+        elif isinstance(raw_series, list):
+            series = raw_series
+        else:
+            series = []
+        recipes = table.get("component_recipes")
+        core = table.get("core_components")
         packages[package_id] = {
             "kind": table.get("kind"),
             "name": table.get("name"),
-            "series": table.get("series") if isinstance(table.get("series"), list) else [],
-            "components": table.get("components") if isinstance(table.get("components"), dict) else {},
+            "series": series,
+            "component_recipes": recipes if isinstance(recipes, dict) else {},
+            "core_components": core if isinstance(core, list) else [],
             "path": path,
         }
     return packages, errors
@@ -251,7 +261,7 @@ def main() -> int:
             if series not in package["series"]:
                 fail(rel, f"Package {package_name!r} 不支持系列 {series!r}")
             if isinstance(components, dict):
-                bundled = package.get("components", {})
+                bundled = set(package["component_recipes"]) | set(package["core_components"])
                 for name in components:
                     if name in bundled:
                         fail(rel, f"[components] 里的 {name} 是 bundled 组件，没有独立版本线")

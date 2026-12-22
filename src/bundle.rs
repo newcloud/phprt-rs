@@ -4766,7 +4766,7 @@ gd = {}
 kind = "product"
 name = "php"
 id = "php-8.5"
-series = ["8.5"]
+series = "8.5"
 version = "8.5.0"
 recipe = "php.star"
 "#,
@@ -4898,7 +4898,7 @@ recipe = "php.star"
                 std::fs::create_dir_all(root.join("packages/product/other")).unwrap();
                 std::fs::write(
                     root.join("packages/product/other/package.toml"),
-                    "schema = 1\nkind = \"product\"\nname = \"other\"\nid = \"other\"\nseries = [\"8.5\"]\nversion = \"8.5.0\"\nrecipe = \"other.star\"\n",
+                    "schema = 1\nkind = \"product\"\nname = \"other\"\nid = \"other\"\nseries = \"8.5\"\nversion = \"8.5.0\"\nrecipe = \"other.star\"\n",
                 )
                 .unwrap();
                 std::fs::write(root.join("packages/product/other/other.star"), "").unwrap();
@@ -4927,7 +4927,7 @@ recipe = "php.star"
         std::fs::create_dir_all(root.join("packages/product/demo-minimal")).unwrap();
         std::fs::write(
             root.join("packages/product/demo-minimal/package.toml"),
-            "schema = 1\nkind = \"product\"\nname = \"demo-minimal\"\nid = \"demo-minimal\"\nseries = [\"8.5\"]\nversion = \"8.5.0\"\nrecipe = \"demo.star\"\n",
+            "schema = 1\nkind = \"product\"\nname = \"demo-minimal\"\nid = \"demo-minimal\"\nseries = \"8.5\"\nversion = \"8.5.0\"\nrecipe = \"demo.star\"\n",
         )
         .unwrap();
         std::fs::write(root.join("packages/product/demo-minimal/demo.star"), "").unwrap();
@@ -4940,7 +4940,7 @@ recipe = "php.star"
         std::fs::create_dir_all(root.join("packages/product/demo")).unwrap();
         std::fs::write(
             root.join("packages/product/demo/package.toml"),
-            "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = [\"8.5\"]\nversion = \"8.5.0\"\nrecipe = \"demo.star\"\n",
+            "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = \"8.5\"\nversion = \"8.5.0\"\nrecipe = \"demo.star\"\n",
         )
         .unwrap();
         std::fs::write(root.join("packages/product/demo/demo.star"), "").unwrap();

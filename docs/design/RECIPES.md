@@ -89,7 +89,7 @@ bundles/product/<产品>/<产品>@<系列>.toml         产品系列默认方案
 | --- | --- |
 | 产品、SAPI、线程模型、模块等 domain | `packages/product/<产品>/<产品>.star` 的 `product(domain = {...})`；默认值在 Bundle `[段名] default` |
 | 外部组件版本线、依赖约束、feature | `packages/components/<产品>/<名字>/package.toml` 的 `[compat]` + `<名字>.star` 的 `feature(...)` |
-| 内置组件依赖约束、产品依赖线 | `packages/product/<产品>/package.toml` 的 `[components.<名>.deps]`、`[deps."<系列>"]` |
+| 内置组件 Recipe、核心组件、依赖约束 | `packages/product/<产品>/package.toml` 的 `[component_recipes]`、`core_components`、`[components.<名>.deps]`（单系列）或 `[components.<名>.deps."<系列>"]`（多系列）、`[deps]` / `[deps."<系列>"]` |
 | 依赖库构建参数 | `packages/dep/<名字>/<名字>.star` 的 `dep(...)` / `target(ctx)` |
 | 依赖来源能力、每个来源的 configure | 消费产品 / 组件 recipe 的 `need(...)`；默认来源在 Bundle `[dep_sources]` |
 | 默认组件、默认依赖线、组件 / 依赖 Options | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]`、`[deps]`、`[components]`、`[component_options]`、`[dep_options]` |

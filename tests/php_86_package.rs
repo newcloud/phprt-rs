@@ -64,6 +64,25 @@ fn php_86_commands_work_without_legacy_recipes() {
     assert!(plan.contains("sed -i"), "{plan}");
     assert!(plan.contains("$LDFLAGS"), "{plan}");
     assert!(plan.contains("bin/php-config"), "{plan}");
+    for (name, flag) in [
+        ("bcmath", "--enable-bcmath"),
+        ("calendar", "--enable-calendar"),
+        ("ctype", "--enable-ctype"),
+        ("exif", "--enable-exif"),
+        ("fileinfo", "--enable-fileinfo"),
+        ("iconv", "--with-iconv"),
+        ("phar", "--enable-phar"),
+        ("posix", "--enable-posix"),
+        ("tokenizer", "--enable-tokenizer"),
+        ("pdo", "--enable-pdo"),
+        ("session", "--enable-session"),
+    ] {
+        assert!(
+            plan.contains(&format!("component:{name}")),
+            "{name}:\n{plan}"
+        );
+        assert!(plan.contains(flag), "{name} 缺少 {flag}:\n{plan}");
+    }
 
     let list = ok(&root, &["show", "php@8.6"]);
     assert!(list.contains("ssh2"), "{list}");
@@ -126,11 +145,19 @@ fn php_86_commands_work_without_legacy_recipes() {
     );
     ok(&root, &["remove", "php@8.6", "gd"]);
 
-    // 只登记、没有独立 Recipe 的内置扩展不能单独选择。
-    let out = run(&root, &["plan", "php@8.6", "--component", "bcmath"]);
+    // 只登记、没有独立 Recipe 的核心组件不能单独选择。
+    let out = run(&root, &["plan", "php@8.6", "--component", "date"]);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("没有独立 Component Recipe"), "{stderr}");
+
+    // 转换后的默认内置扩展可以单独关闭，由产品 bundled_disable 输出关闭参数。
+    let plan = ok(
+        &root,
+        &["plan", "php@8.6", "--disable-default-component", "bcmath"],
+    );
+    assert!(!plan.contains("component:bcmath"), "{plan}");
+    assert!(plan.contains("--disable-bcmath"), "{plan}");
 
     // 产品 domain（SAPI / 线程模型）继续工作。
     let plan = ok(

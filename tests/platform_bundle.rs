@@ -99,7 +99,7 @@ fn fixture(name: &str) -> PathBuf {
     write(
         &root,
         "packages/product/demo-1-0/package.toml",
-        "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo-1.0\"\nseries = [\"1.0\"]\nversion = \"1.0.0\"\nrecipe = \"demo.star\"\n",
+        "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo-1.0\"\nseries = \"1.0\"\nversion = \"1.0.0\"\nrecipe = \"demo.star\"\n",
     );
     write(
         &root,

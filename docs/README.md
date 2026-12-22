@@ -30,19 +30,22 @@
 | Swoole 按版本线分 Recipe（已完成设计） | [history/completed/SWOOLE-PER-LINE-RECIPES.md](history/completed/SWOOLE-PER-LINE-RECIPES.md) |
 | Platform Bundle CLI 选择（已完成设计） | [history/completed/BUNDLE-CLI.md](history/completed/BUNDLE-CLI.md) |
 | Bundle 统一选择范围选项 DSL（已完成设计） | [history/completed/BUNDLE-LINE-SCOPED-OPTIONS.md](history/completed/BUNDLE-LINE-SCOPED-OPTIONS.md) |
+| Product Package 声明精简（已完成设计） | [history/completed/Product Package 声明精简方案.md](<history/completed/Product Package 声明精简方案.md>) |
+| PHP 核心组件收敛（已完成设计） | [history/completed/PHP 核心组件收敛方案.md](<history/completed/PHP 核心组件收敛方案.md>) |
 
 ## 未实现方案
 
 | 方案 | 说明 |
 | --- | --- |
 | [固定范式基础重构](plan/固定范式基础重构.md) | 当前基础重构的执行方案：固定范式、单一 Plan、执行边界和分阶段验收 |
-| [Package 与 Bundle 声明模型梳理及渐进式重构](<plan/Package 与 Bundle 声明模型梳理及渐进式重构.md>) | Product Package 依赖声明的局部化与上下文继承：组件依赖回到组件主体附近，单 series 省略重复 series，多 series 采用公共声明 + 显式差异覆盖；不修改 Bundle 和 Component Package |
+| [Package 与 Bundle 声明模型梳理及渐进式重构](<plan/Package 与 Bundle 声明模型梳理及渐进式重构.md>) | Product Package 声明形态已被已完成的 Product Package 声明精简方案取代；本页保留其他方向的讨论，不修改 Bundle 和 Component Package |
 | [构建产物契约与运行时依赖解析重构](plan/构建产物契约与运行时依赖解析重构.md) | 把产物声明、产物消费、运行时加载拆成三个层次；产物 type、ELF 读取均已定。运行时部署已由 [DEPENDENCY-LAYOUT](history/completed/DEPENDENCY-LAYOUT.md) 落地，本方案余下产物契约 M1/M2 |
 | [lua-resty 运行时库的落盘与查找](plan/LUA-RESTY-LIBS.md) | `lua-resty-core` / `lua-resty-lrucache` 改为装进自己的 opt 前缀，安装阶段复制到产品树 `share/lua/5.1`，nginx 通过包装脚本或 `lua_package_path` 读取 |
 | [构建期运行时库隔离](plan/构建期运行时库隔离.md) | 去掉构建环境的全局 `LD_LIBRARY_PATH` 污染，改为构建期产物自身 rpath；系统 `cmake` 加载 phprt libcurl 的 warning 保留作验证信号 |
 | [PIE Supported 扩展批量接入](plan/PHP-EXTENSIONS-PIE.md) | 按 PIE Supported 列表分批接入缺失扩展：批量下载/分析源码、批量写 package/bundle、单 PHP 版本集成测试、统一多版本矩阵测试 |
 | [PHP 扩展第二批（static-php-cli 参考）接入](plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md) | 参考 static-php-cli v3 的扩展与依赖配置接入剩余扩展；C1 已落地，本页保留 C2～C4 分批方案，沿用批量下载分析、批量 recipe、单版本集成和统一多版本矩阵测试流程 |
 | [PHP 扩展缺口补齐方案](plan/PHP-EXTENSIONS-GAPS.md) | 对照 PIE 与 static-php-cli 汇总内置/外部扩展与 PHP 系列缺口：声明修正、8.6 补线、旧系列评估、内置扩展补齐和剩余外部批次 |
+| [安装产物 strip 意图](plan/STRIP.md) | CLI / Platform / Product Bundle 传递可选 strip 意图；安装后按文件事实统一处理 ELF 与静态库，recipe 不声明，必要性不足则跳过，策略进入 dep 构建身份与产品签名 |
 
 ## 目录含义
 

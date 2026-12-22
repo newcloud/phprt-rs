@@ -274,8 +274,8 @@ fn php_74_commands_work_without_legacy_recipes() {
     assert!(!plan.contains("component:opcache"), "{plan}");
     assert!(!plan.contains("zend_extension=opcache.so"), "{plan}");
 
-    // 只登记、没有独立 Recipe 的内置组件（含 7.4 的 xmlrpc）不能单独选择。
-    for name in ["bcmath", "xmlrpc"] {
+    // 核心组件不能单独选择。
+    for name in ["date", "filter"] {
         let out = run(&root, &["plan", target, "--component", name]);
         assert!(!out.status.success(), "7.4 应拒绝选择 {name}");
         let stderr = String::from_utf8_lossy(&out.stderr);

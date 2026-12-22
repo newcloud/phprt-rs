@@ -51,13 +51,13 @@ fn php_full_ext_bundles_plan_all_series() {
     let root = isolated_root();
     // (系列, 默认组件数, ZTS 参数, openssl argon2, gd avif)
     let cases = [
-        ("7.4", 60, "--enable-maintainer-zts", false, false),
-        ("8.0", 63, "--enable-zts", false, false),
-        ("8.1", 63, "--enable-zts", false, true),
-        ("8.2", 67, "--enable-zts", false, true),
-        ("8.3", 67, "--enable-zts", false, true),
-        ("8.4", 67, "--enable-zts", false, true),
-        ("8.5", 67, "--enable-zts", true, true),
+        ("7.4", 71, "--enable-maintainer-zts", false, false),
+        ("8.0", 74, "--enable-zts", false, false),
+        ("8.1", 74, "--enable-zts", false, true),
+        ("8.2", 78, "--enable-zts", false, true),
+        ("8.3", 78, "--enable-zts", false, true),
+        ("8.4", 78, "--enable-zts", false, true),
+        ("8.5", 78, "--enable-zts", true, true),
     ];
 
     for (series, expected_components, zts_flag, has_argon2, has_avif) in cases {
@@ -82,10 +82,7 @@ fn php_full_ext_bundles_plan_all_series() {
         );
         let components = plan
             .lines()
-            .filter(|line| {
-                line.starts_with('[')
-                    && line.contains("] component:")
-            })
+            .filter(|line| line.starts_with('[') && line.contains("] component:"))
             .count();
         assert_eq!(
             components, expected_components,

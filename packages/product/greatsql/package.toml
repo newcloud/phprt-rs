@@ -3,12 +3,12 @@ schema = 1
 kind = "product"
 name = "greatsql"
 id = "greatsql"
-series = ["8.4"]
+series = "8.4"
 
 recipe = "greatsql.star"
 
 # 产品本体对依赖槽的允许版本线（来自原 recipe 的 LINES）。
-[deps."8.4"]
+[deps]
 openssl = ["3.5"]
 libaio = ["0.3"]
 ncurses = ["6.5"]

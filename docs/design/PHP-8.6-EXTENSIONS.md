@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、38 个内置组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -25,7 +25,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 - `BUILTIN_EXTS` 正确：`ext/imap` 只剩 `tests`，没有 `config.m4`；`ext/skeleton` 是扩展模板，不参与构建。
 - `BUILTIN_DISABLE` 的 `--without-*` / `--disable-*` 开关全部仍然有效。
 - `TARGETS` 的 CLI / CGI / FPM 开关全部仍然有效；`--disable-fpm` 仍然不存在。
-- 产品 `configure` 的 `--without-pear`、`--enable-filter`、`--enable-phar`、`--enable-fileinfo`、`--enable-bcmath`、`--enable-calendar`、`--enable-exif` 均有效。
+- 产品 `configure` 的 `--without-pear`、`--enable-filter` 固定保留；`--enable-phar`、`--enable-fileinfo`、`--enable-bcmath`、`--enable-calendar`、`--enable-exif`、`--enable-pdo`、`--enable-session` 由默认选中的 ext Recipe 提供。
 - gd 的 `tiff` / `heif` / `imagequant` / `uhdr` 四个 8.6 feature 与正式版 `ext/gd/config.m4` 一致。
 
 recipe 的功能内容不需要按正式版调整，注释与文档中的版本号已同步为 `php-8.6.0`。
@@ -52,7 +52,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
   声明限制，NTS 在求解阶段报错，ZTS（含 `php-zts-embed@8.6`）编译、加载和
   `Parallel\Runtime` 执行通过。
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
-  `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 38 个内置扩展（`gd` 打开全部
+  `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
   `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 15 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
@@ -116,8 +116,7 @@ Makefile 没有设 `RE2C`；组件 `prepare = ["touch pgsql_sql_parser.c"]` 防�
 ### 3.4 内置扩展 bz2 / ldap / ftp / soap / snmp / xsl（7.4～8.6）
 
 这六个扩展在 PHP 7.4～8.6 也由源码自带、默认关闭，同样不写 `BUILTIN_DISABLE`，
-默认不加入 `[default_components]`；各系列 `ext/` 新增 recipe，`package.toml` 登记
-依赖线，bundle 的 `[deps]` 提供 `libxslt = "1.1"`、`net-snmp = "5.9"` 默认线
+默认不加入 `[default_components]`；各系列 `ext/` 新增 recipe，`package.toml` 的 `[component_recipes]` 登记 Recipe 并写依赖线，bundle 的 `[deps]` 提供 `libxslt = "1.1"`、`net-snmp = "5.9"` 默认线
 （`bzip2` / `openldap` 沿用 platform bundle 的默认线）：
 
 - `bz2`：复用已有 `packages/dep/bzip2`（1.0.8），`--with-bz2={dep:bzip2}`；

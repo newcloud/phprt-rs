@@ -56,7 +56,7 @@ fn product_package(root: &Path, dir: &str, id: &str, series: &str, version: &str
         root,
         &format!("packages/product/{dir}/package.toml"),
         &format!(
-            "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"{id}\"\nseries = [\"{series}\"]\nversion = \"{version}\"\nrecipe = \"demo.star\"\n"
+            "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"{id}\"\nseries = \"{series}\"\nversion = \"{version}\"\nrecipe = \"demo.star\"\n"
         ),
     );
     write(

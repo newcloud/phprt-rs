@@ -314,7 +314,7 @@ fn catalog_update_writes_each_package_source_file() {
             &root,
             &format!("packages/product/{dir}/package.toml"),
             &format!(
-                "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"{id}\"\nseries = [\"{series}\"]\nrecipe = \"demo.star\"\n"
+                "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"{id}\"\nseries = \"{series}\"\nrecipe = \"demo.star\"\n"
             ),
         );
         write(
@@ -405,7 +405,7 @@ fn minimal_product_fixture(root: &Path, base: &str, old_sha: &str) {
     write(
         root,
         "packages/product/demo/package.toml",
-        "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = [\"1.0\"]\nrecipe = \"demo.star\"\n",
+        "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = \"1.0\"\nrecipe = \"demo.star\"\n",
     );
     write(
         root,
@@ -532,7 +532,7 @@ fn minimal_pinned_fixture(
     write(
         root,
         "packages/product/demo/package.toml",
-        "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = [\"1.0\"]\nrecipe = \"demo.star\"\n",
+        "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = \"1.0\"\nrecipe = \"demo.star\"\n",
     );
     write(
         root,
@@ -848,7 +848,7 @@ fn catalog_update_fill_sha256_repairs_package_source() {
     write(
         &root,
         "packages/product/demo/package.toml",
-        "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = [\"1.0\"]\nrecipe = \"demo.star\"\n",
+        "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = \"1.0\"\nrecipe = \"demo.star\"\n",
     );
     write(&root, "packages/product/demo/demo.star", "TARGET = {}\n");
     let source_path = root.join("packages/product/demo/source.toml");

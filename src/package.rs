@@ -574,7 +574,15 @@ fn parse_package(path: &Path) -> Result<Package> {
 
     let mut allowed = COMMON_KEYS.to_vec();
     match kind {
-        Kind::Product => allowed.extend(["series", "extendable", "components", "deps", "version"]),
+        Kind::Product => allowed.extend([
+            "series",
+            "extendable",
+            "components",
+            "component_recipes",
+            "core_components",
+            "deps",
+            "version",
+        ]),
         Kind::Component => allowed.extend(["product", "compat"]),
         Kind::Dep => allowed.push("provides"),
         Kind::Tool => allowed.push("version"),
@@ -603,7 +611,7 @@ fn parse_package(path: &Path) -> Result<Package> {
             let value = table
                 .get("series")
                 .ok_or_else(|| anyhow!("{at}: product package 缺少 series"))?;
-            series = parse_string_list(value, path, "series", true)?;
+            series = parse_product_series(value, path)?;
             if let Some(value) = table.get("version") {
                 version = Some(parse_version_field(value, path)?);
             }
@@ -611,6 +619,52 @@ fn parse_package(path: &Path) -> Result<Package> {
                 extendable = value
                     .as_bool()
                     .ok_or_else(|| anyhow!("{at}: extendable 必须是布尔值"))?;
+            }
+            let mut recipe_components = BTreeSet::new();
+            let mut recipe_files: BTreeMap<PathBuf, String> = BTreeMap::new();
+            if let Some(value) = table.get("component_recipes") {
+                let body = value
+                    .as_table()
+                    .ok_or_else(|| anyhow!("{at}: [component_recipes] 必须是表"))?;
+                for (component, path_value) in body {
+                    if component.trim().is_empty() {
+                        bail!("{at}: [component_recipes] 里有空组件名");
+                    }
+                    let recipe_text = path_value.as_str().ok_or_else(|| {
+                        anyhow!("{at}: component_recipes.{component} 必须是字符串")
+                    })?;
+                    let (recipe_path, real) = resolve_package_file_with_real(
+                        &root,
+                        recipe_text,
+                        &format!("component_recipes.{component}"),
+                        path,
+                    )?;
+                    if let Some(previous) = recipe_files.insert(real, component.clone()) {
+                        bail!(
+                            "{at}: component_recipes.{component} 与 component_recipes.{previous} 指向同一个 Recipe 文件 {recipe_text}"
+                        );
+                    }
+                    recipe_components.insert(component.clone());
+                    components.insert(
+                        component.clone(),
+                        ComponentEntry {
+                            recipe: Some(recipe_path),
+                            deps: BTreeMap::new(),
+                        },
+                    );
+                }
+            }
+            let mut core_components = BTreeSet::new();
+            if let Some(value) = table.get("core_components") {
+                for component in parse_string_list(value, path, "core_components", true)? {
+                    if recipe_components.contains(&component) {
+                        bail!(
+                            "{at}: core_components 里的 {component} 同时出现在 [component_recipes] 中"
+                        );
+                    }
+                    core_components.insert(component.clone());
+                    components.insert(component, ComponentEntry::default());
+                }
             }
             if let Some(value) = table.get("components") {
                 let body = value
@@ -623,29 +677,26 @@ fn parse_package(path: &Path) -> Result<Package> {
                     let entry_table = entry
                         .as_table()
                         .ok_or_else(|| anyhow!("{at}: components.{component} 必须是表"))?;
+                    if entry_table.contains_key("recipe") {
+                        bail!(
+                            "{at}: components.{component}.recipe 已移除；请在 [component_recipes] 里登记 {component} 的 Recipe"
+                        );
+                    }
                     for key in entry_table.keys() {
-                        if !matches!(key.as_str(), "recipe" | "deps") {
-                            bail!(
-                                "{at}: components.{component} 的未知字段 {key}（只允许 recipe / deps）"
-                            );
+                        if key != "deps" {
+                            bail!("{at}: components.{component} 的未知字段 {key}（只允许 deps）");
                         }
                     }
-                    let component_recipe = match entry_table.get("recipe") {
-                        Some(value) => {
-                            let text = value.as_str().ok_or_else(|| {
-                                anyhow!("{at}: components.{component}.recipe 必须是字符串")
-                            })?;
-                            Some(resolve_package_file(
-                                &root,
-                                text,
-                                &format!("components.{component}.recipe"),
-                                path,
-                            )?)
-                        }
-                        None => None,
-                    };
+                    if core_components.contains(component.as_str()) {
+                        bail!("{at}: components.{component} 是核心组件，不能声明 deps");
+                    }
+                    if !recipe_components.contains(component.as_str()) {
+                        bail!(
+                            "{at}: components.{component} 未在 [component_recipes] 登记；核心组件请写到 core_components"
+                        );
+                    }
                     let component_deps = match entry_table.get("deps") {
-                        Some(value) => parse_component_deps(
+                        Some(value) => parse_product_deps(
                             value,
                             path,
                             &series,
@@ -653,17 +704,14 @@ fn parse_package(path: &Path) -> Result<Package> {
                         )?,
                         None => BTreeMap::new(),
                     };
-                    components.insert(
-                        component.clone(),
-                        ComponentEntry {
-                            recipe: component_recipe,
-                            deps: component_deps,
-                        },
-                    );
+                    let entry = components
+                        .get_mut(component.as_str())
+                        .expect("component_recipes 已插入组件");
+                    entry.deps = component_deps;
                 }
             }
             if let Some(value) = table.get("deps") {
-                deps = parse_component_deps(value, path, &series, "deps")?;
+                deps = parse_product_deps(value, path, &series, "deps")?;
             }
         }
         Kind::Component => {
@@ -842,6 +890,52 @@ fn required_string(table: &toml::Table, key: &str, path: &Path) -> Result<String
     Ok(text.to_owned())
 }
 
+fn parse_product_series(value: &toml::Value, path: &Path) -> Result<Vec<String>> {
+    if let Some(text) = value.as_str() {
+        if text.trim().is_empty() {
+            bail!("{}: series 不能为空", path.display());
+        }
+        return Ok(vec![text.to_owned()]);
+    }
+    if value.is_array() {
+        let list = parse_string_list(value, path, "series", true)?;
+        if list.len() < 2 {
+            bail!(
+                "{}: 多系列 series 至少需要两个元素；单系列请写成字符串 series = \"...\"",
+                path.display()
+            );
+        }
+        return Ok(list);
+    }
+    bail!("{}: series 必须是字符串或字符串数组", path.display())
+}
+
+fn parse_product_deps(
+    value: &toml::Value,
+    path: &Path,
+    package_series: &[String],
+    field: &str,
+) -> Result<BTreeMap<String, BTreeMap<String, Vec<String>>>> {
+    if package_series.len() != 1 {
+        return parse_component_deps(value, path, package_series, field);
+    }
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{}: {field} 必须是表", path.display()))?;
+    for (slot, lines) in table {
+        if lines.is_table() {
+            bail!(
+                "{}: {field}.{slot} 是系列键；单系列 Package 的 {field} 直接写依赖槽，不写系列层",
+                path.display()
+            );
+        }
+    }
+    let parsed = parse_dep_line_table(value, path, field)?;
+    let mut out = BTreeMap::new();
+    out.insert(package_series[0].clone(), parsed);
+    Ok(out)
+}
+
 fn parse_string_list(
     value: &toml::Value,
     path: &Path,
@@ -916,6 +1010,15 @@ fn parse_component_deps(
 }
 
 fn resolve_package_file(root: &Path, rel: &str, field: &str, manifest: &Path) -> Result<PathBuf> {
+    Ok(resolve_package_file_with_real(root, rel, field, manifest)?.0)
+}
+
+fn resolve_package_file_with_real(
+    root: &Path,
+    rel: &str,
+    field: &str,
+    manifest: &Path,
+) -> Result<(PathBuf, PathBuf)> {
     let at = manifest.display();
     if rel.trim().is_empty() {
         bail!("{at}: {field} 不能为空");
@@ -942,7 +1045,7 @@ fn resolve_package_file(root: &Path, rel: &str, field: &str, manifest: &Path) ->
     if !real.is_file() {
         bail!("{at}: {field}={rel} 不是文件");
     }
-    Ok(candidate)
+    Ok((candidate, real))
 }
 
 // ---------------------------------------------------------------------------
@@ -1459,7 +1562,7 @@ recipe = "recipe.star"
             fs::write(
                 package.join("package.toml"),
                 format!(
-                    "schema = 1\nkind = \"product\"\nname = \"php\"\nid = \"{id}\"\nseries = [\"{line}\"]\nrecipe = \"recipe.star\"\n"
+                    "schema = 1\nkind = \"product\"\nname = \"php\"\nid = \"{id}\"\nseries = \"{line}\"\nrecipe = \"recipe.star\"\n"
                 ),
             )
             .unwrap();
@@ -1487,7 +1590,7 @@ recipe = "recipe.star"
         fs::write(dup.join("recipe.star"), "TARGET = {}\n").unwrap();
         fs::write(
             dup.join("package.toml"),
-            "schema = 1\nkind = \"product\"\nname = \"php\"\nid = \"php-8.5-dup\"\nseries = [\"8.5\"]\nrecipe = \"recipe.star\"\n",
+            "schema = 1\nkind = \"product\"\nname = \"php\"\nid = \"php-8.5-dup\"\nseries = \"8.5\"\nrecipe = \"recipe.star\"\n",
         )
         .unwrap();
         fs::write(
@@ -1507,16 +1610,17 @@ recipe = "recipe.star"
         let php = index.product_by_id("php-8.6").unwrap();
         assert_eq!(php.name, "php");
         assert_eq!(php.series, ["8.6"]);
-        assert_eq!(php.components.len(), 70);
+        assert_eq!(php.components.len(), 60);
         assert_eq!(
             php.components
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            38
+            49
         );
         assert!(php.components["openssl"].recipe.is_some());
-        assert!(php.components["bcmath"].recipe.is_none());
+        assert!(php.components["bcmath"].recipe.is_some());
+        assert!(php.components["date"].recipe.is_none());
         assert_eq!(
             php.components["openssl"].deps["8.6"]["openssl"],
             ["1.1.1", "3.0", "3.5", "4.0"]
@@ -1708,16 +1812,17 @@ recipe = "recipe.star"
         let php = index.product_by_id("php-8.5").unwrap();
         assert_eq!(php.name, "php");
         assert_eq!(php.series, ["8.5"]);
-        assert_eq!(php.components.len(), 70);
+        assert_eq!(php.components.len(), 60);
         assert_eq!(
             php.components
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            38
+            49
         );
         assert!(php.components["openssl"].recipe.is_some());
-        assert!(php.components["bcmath"].recipe.is_none());
+        assert!(php.components["bcmath"].recipe.is_some());
+        assert!(php.components["date"].recipe.is_none());
         assert_eq!(
             php.components["openssl"].deps["8.5"]["openssl"],
             ["1.1.1", "3.0", "3.5", "4.0"]
@@ -1739,13 +1844,13 @@ recipe = "recipe.star"
         for (series, components, version, patches, openssl) in [
             (
                 "8.4",
-                68usize,
+                58usize,
                 "8.4.29",
                 6usize,
                 vec!["1.1.1", "3.0", "3.5"],
             ),
-            ("8.3", 72, "8.3.38", 3, vec!["1.1.1", "3.0", "3.5"]),
-            ("8.2", 72, "8.2.37", 3, vec!["1.1.1", "3.0", "3.5"]),
+            ("8.3", 58, "8.3.38", 3, vec!["1.1.1", "3.0", "3.5"]),
+            ("8.2", 58, "8.2.37", 3, vec!["1.1.1", "3.0", "3.5"]),
         ] {
             let php = index.product_by_id(&format!("php-{series}")).unwrap();
             assert_eq!(php.name, "php", "{series}");
@@ -1756,12 +1861,13 @@ recipe = "recipe.star"
                     .values()
                     .filter(|entry| entry.recipe.is_some())
                     .count(),
-                38,
+                49,
                 "{series}"
             );
             assert!(php.components["openssl"].recipe.is_some(), "{series}");
-            assert!(php.components["bcmath"].recipe.is_none(), "{series}");
+            assert!(php.components["bcmath"].recipe.is_some(), "{series}");
             assert!(php.components["opcache"].recipe.is_some(), "{series}");
+            assert!(php.components["date"].recipe.is_none(), "{series}");
             let openssl_key = format!("openssl.deps.{series}");
             let openssl_entry = php.components["openssl"].deps[series].clone();
             assert_eq!(openssl_entry["openssl"], openssl, "{series}");
@@ -1786,10 +1892,9 @@ recipe = "recipe.star"
                 patches,
                 "{series}"
             );
-            match series {
-                "8.4" => assert!(!php.components.contains_key("imap"), "{series}"),
-                _ => assert!(php.components.contains_key("imap"), "{series}"),
-            }
+            assert!(!php.components.contains_key("imap"), "{series}");
+            assert!(!php.components.contains_key("dba"), "{series}");
+            assert!(php.components.contains_key("date"), "{series}");
             if series == "8.2" {
                 assert!(php.components.contains_key("random"), "{series}");
             }
@@ -1802,27 +1907,25 @@ recipe = "recipe.star"
         let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
         let catalog = sources.to_catalog();
-        for (series, components, version, openssl, libcurl, libxml2, icu, dl_test, random) in [
+        for (series, components, version, openssl, libcurl, libxml2, icu, random) in [
             (
                 "8.1",
-                71usize,
+                57usize,
                 "8.1.34",
                 vec!["1.1.1", "3.0", "3.5"],
                 vec!["8.23"],
                 vec!["2.15"],
                 vec!["77.1"],
-                true,
                 false,
             ),
             (
                 "8.0",
-                70usize,
+                57usize,
                 "8.0.30",
                 vec!["1.1.1"],
                 vec!["7.88"],
                 vec!["2.11"],
                 vec!["73.2"],
-                false,
                 false,
             ),
         ] {
@@ -1835,11 +1938,12 @@ recipe = "recipe.star"
                     .values()
                     .filter(|entry| entry.recipe.is_some())
                     .count(),
-                38,
+                49,
                 "{series}"
             );
             assert!(php.components["openssl"].recipe.is_some(), "{series}");
-            assert!(php.components["bcmath"].recipe.is_none(), "{series}");
+            assert!(php.components["bcmath"].recipe.is_some(), "{series}");
+            assert!(php.components["date"].recipe.is_none(), "{series}");
             assert_eq!(
                 php.components["openssl"].deps[series]["openssl"], openssl,
                 "{series}"
@@ -1854,7 +1958,8 @@ recipe = "recipe.star"
             );
             assert_eq!(php.components["intl"].deps[series]["icu"], icu, "{series}");
             assert_eq!(php.deps[series]["libxcrypt"], ["4.5"], "{series}");
-            assert_eq!(php.components.contains_key("dl_test"), dl_test, "{series}");
+            assert!(!php.components.contains_key("dl_test"), "{series}");
+            assert!(!php.components.contains_key("imap"), "{series}");
             assert_eq!(php.components.contains_key("random"), random, "{series}");
             assert_eq!(
                 catalog.get("php", series).unwrap().version,
@@ -1873,18 +1978,18 @@ recipe = "recipe.star"
         let php = index.product_by_id("php-7.4").unwrap();
         assert_eq!(php.name, "php");
         assert_eq!(php.series, ["7.4"]);
-        assert_eq!(php.components.len(), 71);
+        assert_eq!(php.components.len(), 57);
         assert_eq!(
             php.components
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            38
+            49
         );
         assert!(php.components["openssl"].recipe.is_some());
-        assert!(php.components["bcmath"].recipe.is_none());
-        assert!(php.components.contains_key("xmlrpc"));
-        assert!(php.components["xmlrpc"].recipe.is_none());
+        assert!(php.components["bcmath"].recipe.is_some());
+        assert!(php.components["date"].recipe.is_none());
+        assert!(!php.components.contains_key("xmlrpc"));
         assert!(!php.components.contains_key("dl_test"));
         assert!(!php.components.contains_key("random"));
         assert_eq!(php.deps["7.4"]["libxcrypt"], ["4.5"]);
@@ -1950,7 +2055,7 @@ schema = 1
 kind = "product"
 name = "demo"
 id = "demo"
-series = ["1.0"]
+series = "1.0"
 recipe = "recipe.star"
 "#,
         );
@@ -1995,6 +2100,243 @@ artifacts = [
         let err = resources.load().unwrap_err().to_string();
         assert!(err.contains("同时声明了 version 和 source.toml"), "{err}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn product_declaration_parses_series_and_component_zones() {
+        let dir = temp_package(
+            "product-zones",
+            r#"
+schema = 1
+kind = "product"
+name = "demo"
+id = "demo"
+series = "1.0"
+recipe = "recipe.star"
+
+core_components = ["core_only"]
+
+[component_recipes]
+x = "xxx.star"
+
+[components.x.deps]
+libfoo = ["1.0"]
+
+[deps]
+libbar = ["2.0"]
+"#,
+        );
+        fs::write(dir.join("xxx.star"), "TARGET = {}\n").unwrap();
+        let package = parse_package(&dir.join("package.toml")).unwrap();
+        assert_eq!(package.series, ["1.0"]);
+        assert_eq!(package.components.len(), 2);
+        assert_eq!(
+            package.components["x"].recipe.as_deref(),
+            Some(dir.join("xxx.star").as_path())
+        );
+        assert_eq!(package.components["x"].deps["1.0"]["libfoo"], ["1.0"]);
+        assert!(package.components["core_only"].recipe.is_none());
+        assert!(package.components["core_only"].deps.is_empty());
+        assert_eq!(package.deps["1.0"]["libbar"], ["2.0"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn product_series_rejects_invalid_shapes() {
+        for (name, series, needle) in [
+            ("single-array", r#"["1.0"]"#, "至少需要两个元素"),
+            ("empty-array", "[]", "不能为空"),
+            ("dup-array", r#"["1.0", "1.0"]"#, "重复"),
+            ("empty-string", r#""""#, "不能为空"),
+            ("number", "1.0", "字符串或字符串数组"),
+        ] {
+            let dir = temp_package(
+                name,
+                &format!(
+                    "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = {series}\nrecipe = \"recipe.star\"\n"
+                ),
+            );
+            let err = parse_package(&dir.join("package.toml"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(needle), "{name}: {err}");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn product_deps_shape_requires_declared_series() {
+        let dir = temp_package(
+            "single-series-old-deps",
+            r#"
+schema = 1
+kind = "product"
+name = "demo"
+id = "demo"
+series = "1.0"
+recipe = "recipe.star"
+
+[deps."1.0"]
+libbar = ["1.0"]
+"#,
+        );
+        let err = parse_package(&dir.join("package.toml"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("单系列") && err.contains("不写系列层"),
+            "{err}"
+        );
+        let _ = fs::remove_dir_all(dir);
+
+        let dir = temp_package(
+            "multi-series-flat-deps",
+            r#"
+schema = 1
+kind = "product"
+name = "demo"
+id = "demo"
+series = ["1.0", "2.0"]
+recipe = "recipe.star"
+
+[deps]
+libbar = ["1.0"]
+"#,
+        );
+        let err = parse_package(&dir.join("package.toml"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("不在") && err.contains("series"), "{err}");
+        let _ = fs::remove_dir_all(dir);
+
+        let dir = temp_package(
+            "multi-series-deps",
+            r#"
+schema = 1
+kind = "product"
+name = "demo"
+id = "demo"
+series = ["1.0", "2.0"]
+recipe = "recipe.star"
+
+[deps."1.0"]
+libbar = ["1.0"]
+
+[deps."2.0"]
+libbar = ["2.0"]
+"#,
+        );
+        let package = parse_package(&dir.join("package.toml")).unwrap();
+        assert_eq!(package.series, ["1.0", "2.0"]);
+        assert_eq!(package.deps["1.0"]["libbar"], ["1.0"]);
+        assert_eq!(package.deps["2.0"]["libbar"], ["2.0"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn component_recipe_paths_must_stay_inside_package_and_be_unique() {
+        for (name, body, needle) in [
+            (
+                "recipe-escape",
+                "[component_recipes]\nx = \"../outside.star\"\n",
+                "相对路径",
+            ),
+            (
+                "recipe-absolute",
+                "[component_recipes]\nx = \"/tmp/outside.star\"\n",
+                "相对路径",
+            ),
+            (
+                "recipe-missing",
+                "[component_recipes]\nx = \"missing.star\"\n",
+                "不存在",
+            ),
+            (
+                "recipe-ext",
+                "[component_recipes]\nx = \"recipe.txt\"\n",
+                ".star",
+            ),
+        ] {
+            let dir = temp_package(
+                name,
+                &format!(
+                    "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = \"1.0\"\nrecipe = \"recipe.star\"\n\n{body}"
+                ),
+            );
+            let err = parse_package(&dir.join("package.toml"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(needle), "{name}: {err}");
+            let _ = fs::remove_dir_all(dir);
+        }
+
+        let dir = temp_package(
+            "recipe-duplicate",
+            r#"
+schema = 1
+kind = "product"
+name = "demo"
+id = "demo"
+series = "1.0"
+recipe = "recipe.star"
+
+[component_recipes]
+a = "a.star"
+b = "b.star"
+"#,
+        );
+        fs::write(dir.join("a.star"), "TARGET = {}\n").unwrap();
+        std::os::unix::fs::symlink("a.star", dir.join("b.star")).unwrap();
+        let err = parse_package(&dir.join("package.toml"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("同一个 Recipe 文件"), "{err}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn component_declarations_reject_old_syntax_and_unregistered_names() {
+        for (name, body, needle) in [
+            (
+                "old-recipe",
+                "[components.x]\nrecipe = \"recipe.star\"\n",
+                "已移除",
+            ),
+            (
+                "old-core",
+                "[components.core_only]\n",
+                "未在 [component_recipes] 登记",
+            ),
+            (
+                "unknown-deps",
+                "[components.missing.deps]\nlibfoo = [\"1.0\"]\n",
+                "未在 [component_recipes] 登记",
+            ),
+            (
+                "core-deps",
+                "core_components = [\"core_only\"]\n\n[components.core_only.deps]\nlibfoo = [\"1.0\"]\n",
+                "核心组件",
+            ),
+            (
+                "overlap",
+                "core_components = [\"x\"]\n\n[component_recipes]\nx = \"recipe.star\"\n",
+                "同时出现",
+            ),
+            ("core-dup", "core_components = [\"a\", \"a\"]\n", "重复"),
+            ("core-empty", "core_components = []\n", "不能为空"),
+        ] {
+            let dir = temp_package(
+                name,
+                &format!(
+                    "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = \"1.0\"\nrecipe = \"recipe.star\"\n\n{body}"
+                ),
+            );
+            let err = parse_package(&dir.join("package.toml"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(needle), "{name}: {err}");
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

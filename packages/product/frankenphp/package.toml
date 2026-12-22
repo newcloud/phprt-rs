@@ -3,7 +3,7 @@ schema = 1
 kind = "product"
 name = "frankenphp"
 id = "frankenphp"
-series = ["1.14"]
+series = "1.14"
 version = "1.14.0"
 
 recipe = "frankenphp.star"

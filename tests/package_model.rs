@@ -135,17 +135,17 @@ TARGET = target
 kind = "product"
 name = "demo"
 id = "demo-1-0"
-series = ["1.0"]
+series = "1.0"
 extendable = true
 recipe = "demo.star"
 
-[components.builtin]
-recipe = "ext/builtin.star"
+core_components = ["index_only"]
 
-[components.builtin.deps."1.0"]
+[component_recipes]
+builtin = "ext/builtin.star"
+
+[components.builtin.deps]
 libdemo = ["1.0"]
-
-[components.index_only]
 "#,
     );
     write(
@@ -177,14 +177,14 @@ artifacts = [
 kind = "product"
 name = "demo"
 id = "demo-1-0-alt"
-series = ["1.0"]
+series = "1.0"
 extendable = true
 recipe = "demo.star"
 
-[components.builtin]
-recipe = "ext/builtin.star"
+[component_recipes]
+builtin = "ext/builtin.star"
 
-[components.builtin.deps."1.0"]
+[components.builtin.deps]
 libdemo = ["1.0"]
 "#,
     );
@@ -207,14 +207,14 @@ libdemo = ["1.0"]
 kind = "product"
 name = "demo"
 id = "demo-2-0"
-series = ["2.0"]
+series = "2.0"
 extendable = true
 recipe = "demo.star"
 
-[components.builtin]
-recipe = "ext/builtin.star"
+[component_recipes]
+builtin = "ext/builtin.star"
 
-[components.builtin.deps."2.0"]
+[components.builtin.deps]
 libdemo = ["1.0"]
 "#,
     );
@@ -368,14 +368,14 @@ fn builtin_component_dep_constraints_apply_from_package_toml() {
 kind = "product"
 name = "demo"
 id = "demo-2-0"
-series = ["2.0"]
+series = "2.0"
 extendable = true
 recipe = "demo.star"
 
-[components.builtin]
-recipe = "ext/builtin.star"
+[component_recipes]
+builtin = "ext/builtin.star"
 
-[components.builtin.deps."2.0"]
+[components.builtin.deps]
 libdemo = ["2.0"]
 "#,
     );
