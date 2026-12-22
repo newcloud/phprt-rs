@@ -1,6 +1,6 @@
 # Strip 安装策略与产物处理
 
-状态：已完成（2026-12-22，本次提交）。仅作历史；现行行为见
+状态：已完成（2026-12-22，commit 1e1c526）。仅作历史；现行行为见
 [manual/USER.md](../../manual/USER.md)、[design/CONTRACT.md](../../design/CONTRACT.md)、
 [design/PRODUCT.md](../../design/PRODUCT.md) 和 [design/DESIGN.md](../../design/DESIGN.md)。
 
