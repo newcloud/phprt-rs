@@ -20,7 +20,8 @@
   - `[deps] libcurl = "8.24"`；7.4 / 8.0 保持 7.88。
 - 更新 `src/package.rs` 的 `php_81_80_product_packages_match_index_contract`：8.1 的
   curl 组件 libcurl 允许线断言改为 `["8.23", "8.24"]`，8.0 保持 `["7.88"]`。
-- 新增 `tests/php-ext/curl.php`：扩展加载、libcurl 版本 >= 8.24.0、
+- 新增 `tests/php-ext/curl.php`：扩展加载、libcurl 版本检查（后为兼容 7.4/8.0 保持
+  7.88 线，组件测试最低版本改为 7.88.0；8.24 由步骤 plan/state 断言验证）、
   SSL/HTTP2/zlib features 与 http/https protocols、`curl_init` / `curl_setopt` /
   `curl_multi_*` 基础 API（无外部网络请求）。
 

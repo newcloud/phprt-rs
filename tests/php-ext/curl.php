@@ -15,8 +15,8 @@ phprt_check(extension_loaded('curl'), 'curl extension not loaded');
 $version = curl_version();
 phprt_check(is_array($version) && isset($version['version']), 'curl_version() failed');
 phprt_check(
-    version_compare($version['version'], '8.24.0', '>='),
-    'libcurl version is not 8.24+'
+    version_compare($version['version'], '7.88.0', '>='),
+    'libcurl version is too old'
 );
 foreach (['CURL_VERSION_SSL', 'CURL_VERSION_HTTP2', 'CURL_VERSION_LIBZ'] as $constant) {
     phprt_check(defined($constant), "{$constant} missing");
