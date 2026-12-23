@@ -77,6 +77,10 @@ pub struct Bundle {
     pub linker_fallback: Vec<String>,
     /// 其余默认值的来源：`default_components.<名>` / `domain.<段>`。
     pub sources: BTreeMap<String, Sourced>,
+    /// LTO 默认启用值（平台默认 + 产品覆盖后）；None 表示没声明按关闭。
+    pub lto: Option<bool>,
+    /// `lto` 来自哪一层：`platform_bundle` / `product_bundle`。
+    pub lto_origin: Option<String>,
     /// Build Environment Strip 的有效策略（Dep / Tool）。
     pub build_environment_strip: StripConfig,
     /// Product Strip 的有效策略（Product / Extension）。
@@ -108,6 +112,8 @@ pub struct GlobalBundle {
     pub linker: Option<String>,
     /// Linker 回退链；只在全局层允许。
     pub linker_fallback: Vec<String>,
+    /// Platform Bundle `[toolchain.lto].enabled`。
+    pub lto: Option<bool>,
     /// `[build_environment.strip]` 声明；同时作为 Product Strip 的默认值。
     pub build_environment_strip: Option<StripDeclaration>,
     pub target: Vec<TargetTable>,
@@ -134,6 +140,8 @@ pub struct ProductBundle {
     pub domain: BTreeMap<String, toml::Value>,
     /// `[product_build.strip]` 声明；只作用于 Product Strip。
     pub product_build_strip: Option<StripDeclaration>,
+    /// `[product_build.lto].enabled`；按产品覆盖平台 LTO 默认。
+    pub product_build_lto: Option<bool>,
     pub target: Vec<TargetTable>,
 }
 
@@ -1134,8 +1142,10 @@ struct ParsedLayer {
     default_components: BTreeSet<String>,
     linker: Option<String>,
     linker_fallback: Vec<String>,
+    lto: Option<bool>,
     build_environment_strip: Option<StripDeclaration>,
     product_build_strip: Option<StripDeclaration>,
+    product_build_lto: Option<bool>,
     domain: BTreeMap<String, toml::Value>,
     target: Vec<TargetTable>,
 }
@@ -1150,6 +1160,7 @@ impl ParsedLayer {
             dep_options: self.dep_options,
             linker: self.linker,
             linker_fallback: self.linker_fallback,
+            lto: self.lto,
             build_environment_strip: self.build_environment_strip,
             target: self.target,
         }
@@ -1170,6 +1181,7 @@ impl ParsedLayer {
             default_components: self.default_components,
             domain: self.domain,
             product_build_strip: self.product_build_strip,
+            product_build_lto: self.product_build_lto,
             target: self.target,
         }
     }
@@ -1205,9 +1217,10 @@ fn parse_layer(
                     path.display()
                 ),
                 "toolchain" => {
-                    let (linker, fallback) = parse_toolchain(value, path)?;
+                    let (linker, fallback, lto) = parse_toolchain(value, path)?;
                     out.linker = linker;
                     out.linker_fallback = fallback;
+                    out.lto = lto;
                 }
                 "build_environment" => {
                     out.build_environment_strip = Some(parse_build_environment_strip(value, path)?);
@@ -1316,7 +1329,9 @@ fn parse_layer(
                 path.display()
             ),
             "product_build" => {
-                out.product_build_strip = Some(parse_product_build_strip(value, path)?);
+                let (strip, lto) = parse_product_build(value, path)?;
+                out.product_build_strip = strip;
+                out.product_build_lto = lto;
             }
             "build_environment" => bail!(
                 "{} 的 [build_environment] 只写在 Platform Bundle bundles/platform/*.toml，\
@@ -1359,8 +1374,59 @@ fn parse_build_environment_strip(value: toml::Value, path: &Path) -> Result<Stri
     parse_strip_section(value, path, "build_environment", "strip")
 }
 
-fn parse_product_build_strip(value: toml::Value, path: &Path) -> Result<StripDeclaration> {
-    parse_strip_section(value, path, "product_build", "strip")
+/// `[product_build]` 目前允许 `strip` 与 `lto` 两张子表；两者都必须非空。
+fn parse_product_build(
+    value: toml::Value,
+    path: &Path,
+) -> Result<(Option<StripDeclaration>, Option<bool>)> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{} 的 [product_build] 必须是表", path.display()))?;
+    for key in table.keys() {
+        if !matches!(key.as_str(), "strip" | "lto") {
+            bail!(
+                "{} 的 [product_build] 里未知字段 {key}（只允许 strip、lto）",
+                path.display()
+            );
+        }
+    }
+    if table.is_empty() {
+        bail!("{} 的 [product_build] 不能为空", path.display());
+    }
+    let strip = match table.get("strip") {
+        Some(value) => Some(parse_strip_declaration(
+            value,
+            path,
+            "[product_build.strip]",
+        )?),
+        None => None,
+    };
+    let lto = match table.get("lto") {
+        Some(value) => Some(parse_lto_declaration(value, path, "[product_build.lto]")?),
+        None => None,
+    };
+    Ok((strip, lto))
+}
+
+/// `[toolchain.lto]` 与 `[product_build.lto]` 共用：只允许 enabled 布尔值。
+fn parse_lto_declaration(value: &toml::Value, path: &Path, field: &str) -> Result<bool> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| anyhow!("{} 的 {field} 必须是表", path.display()))?;
+    for key in table.keys() {
+        if !crate::lto::ALLOWED_FIELDS.contains(&key.as_str()) {
+            bail!(
+                "{} 的 {field} 里未知字段 {key}（只允许 enabled）",
+                path.display()
+            );
+        }
+    }
+    let enabled = table
+        .get("enabled")
+        .ok_or_else(|| anyhow!("{} 的 {field} 缺少 enabled", path.display()))?;
+    enabled
+        .as_bool()
+        .ok_or_else(|| anyhow!("{} 的 {field}.enabled 必须是布尔值", path.display()))
 }
 
 fn parse_strip_section(
@@ -1934,12 +2000,16 @@ fn parse_default_components(
 }
 
 /// 全局层的 `[toolchain]`：Linker 偏好和有序回退。
-fn parse_toolchain(value: toml::Value, path: &Path) -> Result<(Option<String>, Vec<String>)> {
+fn parse_toolchain(
+    value: toml::Value,
+    path: &Path,
+) -> Result<(Option<String>, Vec<String>, Option<bool>)> {
     let table = value
         .as_table()
         .ok_or_else(|| anyhow!("{} 的 [toolchain] 必须是表", path.display()))?;
     let mut linker: Option<String> = None;
     let mut fallback: Vec<String> = Vec::new();
+    let mut lto: Option<bool> = None;
     for (key, value) in table {
         match key.as_str() {
             "linker" => {
@@ -1977,15 +2047,18 @@ fn parse_toolchain(value: toml::Value, path: &Path) -> Result<(Option<String>, V
                     fallback.push(text.to_owned());
                 }
             }
+            "lto" => {
+                lto = Some(parse_lto_declaration(value, path, "[toolchain.lto]")?);
+            }
             other => bail!(
-                "{} 的 toolchain.{other} 不是允许的字段（允许：linker、linker_fallback）",
+                "{} 的 toolchain.{other} 不是允许的字段（允许：linker、linker_fallback、lto）",
                 path.display()
             ),
         }
     }
 
     if fallback.is_empty() {
-        return Ok((linker, fallback));
+        return Ok((linker, fallback, lto));
     }
     let Some(first) = &linker else {
         bail!(
@@ -2013,7 +2086,7 @@ fn parse_toolchain(value: toml::Value, path: &Path) -> Result<(Option<String>, V
             );
         }
     }
-    Ok((linker, fallback))
+    Ok((linker, fallback, lto))
 }
 
 /// 诊断用的 target 表名：cfg 表达式用单引号，triple 用双引号。
@@ -2370,6 +2443,8 @@ struct Merged {
     domain: BTreeMap<String, toml::Value>,
     linker: Option<String>,
     linker_fallback: Vec<String>,
+    lto: Option<bool>,
+    lto_origin: Option<String>,
     sources: BTreeMap<String, Sourced>,
     build_environment_strip: StripConfig,
     product_strip: StripConfig,
@@ -2464,6 +2539,11 @@ impl Merged {
             self.linker_fallback = layer.linker_fallback.clone();
             self.mark("toolchain.linker_fallback", BundleLayer::Global, file);
         }
+        if let Some(enabled) = layer.lto {
+            self.lto = Some(enabled);
+            self.lto_origin = Some("platform_bundle".to_owned());
+            self.mark("toolchain.lto.enabled", BundleLayer::Global, file);
+        }
         for (slot, line) in &layer.deps {
             self.set_dep(
                 slot,
@@ -2506,6 +2586,11 @@ impl Merged {
         let file = &layer.source_file;
         if let Some(decl) = &layer.product_build_strip {
             self.product_strip = apply_strip_declaration(&self.product_strip, decl);
+        }
+        if let Some(enabled) = layer.product_build_lto {
+            self.lto = Some(enabled);
+            self.lto_origin = Some("product_bundle".to_owned());
+            self.mark("product_build.lto.enabled", which, file);
         }
         self.product = layer.product.clone();
 
@@ -2597,6 +2682,8 @@ impl Merged {
             linker: self.linker,
             linker_fallback: self.linker_fallback,
             sources: self.sources,
+            lto: self.lto,
+            lto_origin: self.lto_origin,
             build_environment_strip: self.build_environment_strip,
             product_strip: self.product_strip,
         })
@@ -3302,7 +3389,10 @@ fn load_component_validation_targets(
     metas: &[RecipeMeta],
     ctx: &PlatformContext,
 ) -> Result<Vec<crate::recipe::Target>> {
-    let bundled = product_target.bundled.iter().any(|item| item == component_name);
+    let bundled = product_target
+        .bundled
+        .iter()
+        .any(|item| item == component_name);
     if bundled {
         let target = crate::recipe::load_package_component_target_for_remove(
             package_root,
@@ -3351,7 +3441,8 @@ fn load_component_validation_targets(
             "",
             metas,
             ctx,
-        )? else {
+        )?
+        else {
             continue;
         };
         out.push(target);
@@ -4278,8 +4369,7 @@ fn build_spec(
             }
             available.push(f.clone());
         }
-        spec.component_deps
-            .insert(target_name.clone(), available);
+        spec.component_deps.insert(target_name.clone(), available);
     }
     let _ = (bundle, series);
     Ok(spec)
@@ -4680,10 +4770,7 @@ static_library_args = "--strip-debug"
             ("bogus = 1", "未知字段 bogus"),
             ("features = [\"a\", \"-a\"]", "不能同时开关"),
             ("deps = { liburing = [\"...\"] }", "只接受 feature 名"),
-            (
-                "component_deps = { gd = [\"...\"] }",
-                "只接受 feature 名",
-            ),
+            ("component_deps = { gd = [\"...\"] }", "只接受 feature 名"),
             ("mode = \"\"", "不能为空"),
         ] {
             let body = format!(

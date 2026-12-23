@@ -210,6 +210,11 @@ enum FileKind {
 
 /// 对安装前缀执行 Strip；未启用时直接返回。
 pub fn run(prefix: &Path, policy: &StripConfig) -> Result<()> {
+    run_with(prefix, policy, false)
+}
+
+/// `skip_static` 为 true 时保留 `.a` 归档（LTO fat 对象里的 bitcode 段不能被普通 strip 处理）。
+pub fn run_with(prefix: &Path, policy: &StripConfig, skip_static: bool) -> Result<()> {
     if !policy.enabled {
         return Ok(());
     }
@@ -221,7 +226,7 @@ pub fn run(prefix: &Path, policy: &StripConfig) -> Result<()> {
         bail!("Strip 前缀不是普通目录：{}", prefix.display());
     }
     let strip = find_gnu_strip()?;
-    scan_dir(prefix, &strip, policy)
+    scan_dir(prefix, &strip, policy, skip_static)
 }
 
 fn validate_prefix(prefix: &Path) -> Result<()> {
@@ -325,7 +330,7 @@ fn parse_gnu_version(text: &str) -> Option<(u32, u32)> {
     None
 }
 
-fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig) -> Result<()> {
+fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig, skip_static: bool) -> Result<()> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .with_context(|| format!("读不到目录 {}", dir.display()))?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -338,7 +343,7 @@ fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig) -> Result<()> {
             continue;
         }
         if meta.is_dir() {
-            scan_dir(&path, strip, policy)?;
+            scan_dir(&path, strip, policy, skip_static)?;
             continue;
         }
         if !meta.is_file() {
@@ -347,6 +352,9 @@ fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig) -> Result<()> {
         let Some(kind) = classify(&path)? else {
             continue;
         };
+        if skip_static && kind == FileKind::StaticArchive {
+            continue;
+        }
         let args = match kind {
             FileKind::Executable => &policy.gnu.executable_args,
             FileKind::SharedLibrary => &policy.gnu.shared_library_args,

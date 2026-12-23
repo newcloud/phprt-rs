@@ -305,6 +305,7 @@ default_answer = "y"
 | `--static` | 静态构建意图（PHP / nginx）：能 fold 的组件选 `static` 编入产品本体；主 unit 的依赖建 static 变体；本次 CLI 显式写了 mode（`shared` / `dynamic`）的组件除外；违反组件声明的 `constraints`（`conflicts()`）时直接报错；不触发 embed SAPI |
 | `--strip` / `--no-strip` | 持久启用 / 禁用 Product Strip（Product、Builtin / External Extension 安装树）；构建成功后写入 state |
 | `--strip-build-environment` / `--no-strip-build-environment` | 持久启用 / 禁用 Build Environment Strip（Dep、phprt 管理的 Tool）；构建成功后写入 state |
+| `--lto` / `--no-lto` | 持久启用 / 禁用 LTO；只覆盖 `enabled`，具体配方取 `packages/toolchain.toml` 的 `[compilers.<族>.lto]`；构建成功后写入 state |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`、`cli,embed-static`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
 | `--configure=ARG` | 追加给 PHP configure 的参数；每次一个，可重复。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
@@ -314,6 +315,13 @@ default_answer = "y"
 持久化组件方案用 `add` / `remove`；`install` / `update` 把最终方案（包括 `--component` 和 `--disable-default-component` 的结果）写进 state，只预览用 `plan`。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。Strip 的四组开关在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的策略。全局 `--platform-bundle` 在解析 Bundle 的命令上生效，选择规则见 §3.5。
 
 Strip 是安装实例的持久构建策略，不是一次性命令开关：首次安装从 Platform Bundle 的 `[build_environment.strip]` 取默认值，Product Bundle 的 `[product_build.strip]` 按字段覆盖 Product Strip；两个范围分别保存到 `state.strip`，后续命令只覆盖对应的 `enabled`。`--reinstall` 保留 state 中的 Strip 策略（切换 Platform Bundle 也保留旧策略）；需要采用新 Bundle 配置时用 `--reset`。`scheme` / `scheme --lock` 的导出命令末尾带 `--strip`/`--no-strip` 和 `--strip-build-environment`/`--no-strip-build-environment`。
+
+LTO 也是安装实例的持久策略，和 Strip 同一套传递方式：Platform Bundle 的 `[toolchain.lto] enabled` 给平台默认值，Product Bundle 的 `[product_build.lto] enabled` 按产品覆盖；优先级为 CLI `--lto`/`--no-lto` > `state.lto.enabled` > Product Bundle > Platform Bundle > 关闭。`--lto`/`--no-lto` 在 `install` / `update` / `plan` 上接收，互斥；`add` / `remove` 沿用 state。`--reinstall` 保留 state 策略，`--reset` 重新采用 Bundle 默认；旧 state 缺失 `lto` 的已安装实例按关闭。`scheme` / `scheme --lock` 末尾始终带显式 `--lto` 或 `--no-lto`。
+
+- 当前 `fedora43` 默认启用（GCC 配方 `-flto=auto -ffat-lto-objects`，以 `packages/toolchain.toml` 的 `[compilers.gcc.lto]` 为准），`debian13` 默认关闭。
+- PHP 的 Product Bundle 默认关闭，PHP recipe 声明不支持全局 LTO；`php@...` 加 `--lto` 在解析期报错。
+- LTO 开启时目标节点（产品、依赖、组件、扩展）按当前编译器族配方注入 CFLAGS/CXXFLAGS 和链接参数；构建工具不注入。未实现的编译器族或 Linker 组合在解析期报错，提示改 `--linker` 或 `--no-lto`。
+- LTO 开启时跳过 `.a` 静态库的普通 Strip（避免破坏 fat 对象中的 LTO 段），可执行文件和共享库仍按有效 Strip 策略处理。
 
 `--feature` 控制产品自己的布尔编译开关（如 nginx 的 `xcrypt`、GreatSQL 的 `rocksdb` / `router`）：
 
@@ -610,7 +618,35 @@ static_library_args = "--strip-debug"
 分组和 `--strip-debug` / `--strip-unneeded` / `--strip-all` 三个选项。Recipe 不声明
 Strip；Strip 在安装收尾按文件事实处理 ELF 可执行文件（含 PIE）、共享库和非 thin
 静态库，跳过普通文件、符号链接、`ET_REL` 和 thin archive。完整规则和失败恢复见
-[../design/CONTRACT.md](../design/CONTRACT.md)。
+[../design/CONTRACT.md](../design/CONTRACT.md)。LTO 开启时静态库归档跳过普通 Strip。
+
+### LTO 配置（Bundle）
+
+Platform Bundle 的 `[toolchain.lto]` 给默认开关，Product Bundle 的 `[product_build.lto]` 按产品覆盖（只允许 `enabled` 布尔值）：
+
+```toml
+# bundles/platform/fedora43.toml
+[toolchain.lto]
+enabled = true
+
+# bundles/product/php/php@8.5.toml（示例：PHP 默认关闭）
+[product_build.lto]
+enabled = false
+```
+
+具体参数不写在 Bundle，由 `packages/toolchain.toml` 的 `[compilers.<族>.lto]` 提供：
+
+```toml
+[compilers.gcc.lto]
+compile = ["-flto=auto", "-ffat-lto-objects"]
+link = []
+archive_tool = "gcc-ar"
+ranlib_tool = "gcc-ranlib"
+allowed_linkers = ["system", "bfd", "mold"]
+excluded_arches = ["riscv64"]
+```
+
+优先级 CLI `--lto`/`--no-lto` > `state.lto.enabled` > Product Bundle > Platform Bundle > 关闭；LTO 是否启用写入 state，`scheme` 始终导出显式开关。平台默认在 `excluded_arches` 上自动关闭并在 `plan` 输出 `reason`，显式 `--lto` 报错；GCC 启用时探测 `liblto_plugin.so` 并把内容摘要记入身份。产品 recipe 可声明 `toolchain(..., lto = False)` 拒绝全局 LTO。完整规则见 [../design/CONTRACT.md](../design/CONTRACT.md) 的 LTO 策略。
 
 ### 3.5 构建方案
 
@@ -1164,13 +1200,13 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 ### 5.2 格式
 
-当前 schema 版本是 14；`target` / `tag` / `package_name` / `platform_bundle` 记录安装目标与 Bundle 身份，`component_bindings` 单独保存组件显式线，
+当前 schema 版本是 15；`target` / `tag` / `package_name` / `platform_bundle` / `lto` 记录安装目标、Bundle 身份和 LTO 启用策略，`component_bindings` 单独保存组件显式线，
 `sections` / `thread_safety` / `features` / `tools` / `build` / `default_static` 等是
 可选字段，旧文件没有它们时按兼容规则读取：
 
 ```json
 {
-  "version": 14,
+  "version": 15,
   "active": true,
   "product": "php",
   "series": "8.5",
@@ -1178,6 +1214,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
   "tag": "default",
   "package_name": "php",
   "platform_bundle": "fedora43",
+  "lto": { "enabled": false },
   "installed_version": "8.5.12",
   "bindings": {
     "zlib": { "package": "zlib-ng-compat", "line": "2.3" }
@@ -1242,7 +1279,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，当前 14；v3–v12 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；v11→v12 把旧 State 已解析值按当时作用域记为 `migrated` 快照；v12→v13 新增 `strip`，缺失按关闭读取；v13→v14 拆出 `component_bindings` 并把旧 `php-<系列>` `package_name` 归一为自然名），更旧的直接报错 |
+| `version` | schema 版本，当前 15；v3–v12 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；v11→v12 把旧 State 已解析值按当时作用域记为 `migrated` 快照；v12→v13 新增 `strip`，缺失按关闭读取；v13→v14 拆出 `component_bindings`、把旧 `php-<系列>` `package_name` 归一为自然名；v14→v15 新增 `lto`，缺失按关闭读取），更旧的直接报错 |
 | `active` | 方案是否已经初始化。false 时下次 `run_body` 按当前 EffectiveBundle seed 默认组件；写过方案（包括空方案）后 `components` 就是权威列表 |
 | `product` | 逻辑 Product（如 `php`），用于 Recipe / Component / Package 归属 |
 | `series` | 产品系列 |
@@ -1275,6 +1312,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `default_static` | 上次构建设定的静态意向；`--static` 时为 true。只影响后续增量构建、`add` 的默认挂载方式和主 link unit 的链接方式 |
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
 | `strip` | 两个独立的有效 Strip 策略：`product`（Product / Extension）和 `build_environment`（Dep / Tool）；每个范围包含 `enabled`、`tool`（当前 `gnu`）和 `gnu` 参数；旧 state 缺失时已安装实例按关闭处理 |
+| `lto` | 安装实例的 LTO 启用策略：`{ "enabled": bool }`；旧 state 缺失时已安装实例按关闭处理 |
 
 旧 State 同时校验 `target == generate_target(product, tag)` 且 `product` / `series` /
 `tag` / `package_name` 与当前解析到的 Bundle 身份一致；不一致或原 Bundle 被删除时明确
@@ -1544,6 +1582,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | `sapi` / `modules`（按段名展开） | 本次段选择：条目名 → 配置名 → 值；没有这个段的产品不出现该字段 |
 | `toolchain` | 实际编译器档位；产品没有 `toolchain` 声明时为 `null` |
 | `linker` | 本次 Linker 的偏好链和解析结果，字段见下 |
+| `lto` | 本次 LTO 是否启用、来源、编译器族和配方（`enabled` / `source` / `family` / `compiler` / `compile` / `link` / `archive_tool` / `allowed_linkers`）；文本形式在 `linker` 段后打印 `lto` 段 |
 | `tools` | 本次用到的构建工具（host + built）以及解析失败项 |
 | `host_commands` | 宿主缺少的构建命令、安装命令，以及工具 recipe 写的一句话说明（`reasons`）；没有缺失项时为 `null` |
 | `order` | 拓扑序节点数组；需要构建的工具节点排在最前面 |
@@ -1624,7 +1663,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 
 ### 6.3 文本格式
 
-先打印头部、toolchain 段、linker 段、tools 段、host commands 段和构建顺序，再逐节点输出：
+先打印头部、toolchain 段、linker 段、lto 段、tools 段、host commands 段和构建顺序，再逐节点输出：
 
 ```text
 phprt plan
@@ -1736,7 +1775,7 @@ built 工具后面加 `for 消费者`；消费者覆盖全部非工具节点时�
 
 ### 6.4 JSON
 
-`plan --json` 输出 `Sim` 的序列化，字段与上表一致。示例：
+`plan --json` 输出 `Sim` 的序列化，字段与上表一致。`Sim` 顶层始终带 `lto`（`enabled`、`source`；启用时还有族、编译器、配方参数、归档工具和允许的 Linker），文本形式在 `linker` 段后打印 `lto` 段。示例：
 
 ```json
 {

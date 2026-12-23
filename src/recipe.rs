@@ -534,6 +534,9 @@ pub struct Toolchain {
     pub gcc: Vec<ToolchainRange>,
     #[serde(default)]
     pub gxx: Vec<ToolchainRange>,
+    /// `false` 表示产品声明不支持全局/Fedora 式 LTO；None 表示继承能力表基线。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lto: Option<bool>,
 }
 
 /// 一个编译器档位：版本区间 + 该档追加的编译参数。
@@ -1498,7 +1501,9 @@ impl BuildDefinition {
                 &feature.component_needs,
                 &format!("{at}: {role_name} feature {name}"),
             )?;
-            if !feature.component_needs.is_empty() && !role.is_component() && role != RecipeRole::Product
+            if !feature.component_needs.is_empty()
+                && !role.is_component()
+                && role != RecipeRole::Product
             {
                 bail!(
                     "{at}: {role_name} 的 feature {name} 不允许 component_needs\
@@ -3055,7 +3060,10 @@ impl Selection {
                         features,
                     } = &attr.value
                     else {
-                        bail!("component:{name} 的 component: 写法不完整：{}", attr.render());
+                        bail!(
+                            "component:{name} 的 component: 写法不完整：{}",
+                            attr.render()
+                        );
                     };
                     let (dep, features) = if lenient {
                         parse_component_dep_spec(component, dep_name, features)?
@@ -3279,9 +3287,7 @@ pub fn apply_component_forwarding(
                 continue;
             }
             let delta = crate::spec::FeatureExpr::parse(feats).map_err(|err| {
-                anyhow!(
-                    "component:{name} 的 component:{target} 的 feature 表达式不合法：{err}"
-                )
+                anyhow!("component:{name} 的 component:{target} 的 feature 表达式不合法：{err}")
             })?;
             requests
                 .entry(target.clone())
@@ -5887,8 +5893,7 @@ mod tests {
             "needs": [{"component": "curl"}],
             "component_configure": {"other": ["--x"]},
         });
-        let bad_def =
-            parse_build_definition(path, RecipeRole::ExternalComponent, bad).unwrap();
+        let bad_def = parse_build_definition(path, RecipeRole::ExternalComponent, bad).unwrap();
         let mut bad_target = resolved_from_definition(
             bad_def,
             ResolvedMetadata {

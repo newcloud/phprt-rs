@@ -297,10 +297,11 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   按最终 `(slot, package, package_line)` 匹配，逻辑线只参与约束。`[target...]` 命中时
   覆盖 `deps` / `dep_options` / `component_options` / `default_components` / domain；
   未命中块不生效也不告警，但结构 / 作用域错误仍在校验与 `audit` 离选校验中报错。
-- `[toolchain]` 只有 `linker` 和 `linker_fallback`，表达安装偏好和有序回退，属于
-  Preference；`--linker` 是 Requirement。`system` 是保留值，不注入、不探测，只能
-  显式写在回退链最后。空字符串报错。Linker 能力表和注入方式在
-  `packages/toolchain.toml`，不在 bundle 里。
+- `[toolchain]` 有 `linker` / `linker_fallback` 和子表 `lto`。`linker` / `linker_fallback`
+  表达 Linker 偏好和有序回退，属于 Preference；`--linker` 是 Requirement。`system`
+  是保留值，不注入、不探测，只能显式写在回退链最后。空字符串报错。Linker 能力表和
+  注入方式在 `packages/toolchain.toml`，不在 bundle 里。`[toolchain.lto]` 只允许
+  `enabled` 布尔值，是 LTO 的 Platform 默认开关。
 ### Strip 策略
 
 Strip 由 Rust Core 统一处理，Recipe 不声明 Strip 字段。两个范围相互独立：
@@ -327,6 +328,38 @@ Strip 由 Rust Core 统一处理，Recipe 不声明 Strip 字段。两个范围�
 - 文件按内容分类：ELF `ET_EXEC` 和 PIE 用 `executable_args`，普通 `ET_DYN` 用
   `shared_library_args`，非 thin ar 归档用 `static_library_args`；符号链接、目录、
   `ET_REL`、thin archive 和其他文件跳过。硬链接按路径逐个处理，不按 inode 去重。
+
+### LTO 策略
+
+LTO 是否启用是安装实例的持久策略，具体参数按编译器族写在 `packages/toolchain.toml`
+的 `[compilers.<族>.lto]`：
+
+- Platform Bundle `[toolchain.lto].enabled` 给默认值；Product / Series Bundle 可用
+  `[product_build.lto].enabled` 按产品覆盖默认值。两者都只允许 `enabled` 布尔值，
+  未知字段、空表或非布尔值在解析阶段报错。
+- 优先级 CLI `--lto` / `--no-lto` > `state.lto.enabled` > Product Bundle > Platform
+  Bundle > 关闭。CLI 在 `install` / `update` / `plan` 接收，`add` / `remove` 沿用
+  state；`--reinstall` 保留 state 策略，`--reset` 重新采用 Bundle 默认。旧 state 缺失
+  `lto` 的已安装实例按关闭处理。`scheme` / `scheme --lock` 导出显式 `--lto` 或
+  `--no-lto`。
+- 当前只有 `[compilers.gcc.lto]`：`compile`、`link`、`archive_tool`、`ranlib_tool`（可选）、
+  `allowed_linkers`、`excluded_arches`（可选）；`compile` 非空，字段缺失、空值或未知字段
+  报错。首期配方为 `compile = ["-flto=auto", "-ffat-lto-objects"]`、`link = []`、
+  `archive_tool = "gcc-ar"`、`ranlib_tool = "gcc-ranlib"`、
+  `allowed_linkers = ["system", "bfd", "mold"]`、`excluded_arches = ["riscv64"]`。平台默认
+  在排除架构上自动关闭，`plan` 输出 `reason`；显式 `--lto` 在该架构上报错。GCC 启用时
+  探测 `liblto_plugin.so` 并以文件名 + 内容摘要进入身份，找不到则报错。
+- 启用时按当前默认编译器族查找配方；当前编译器不是 GCC、没有该族配方、Linker 不在
+  `allowed_linkers`，或产品 recipe 的 `toolchain(..., lto = False)` 命中时，解析阶段
+  报错并提示 `--no-lto`。
+- 启用的配方注入产品、依赖、组件、扩展的 `CFLAGS` / `CXXFLAGS` 与 `LDFLAGS`，并按
+  配方数据设置 `AR=<archive_tool>`，`ranlib_tool` 非空时设置 `RANLIB=<ranlib_tool>`；
+  工具节点不注入。LTO 开启时静态库归档跳过普通 Strip，避免破坏 fat 对象中的 LTO 段；
+  可执行文件和共享库仍正常 Strip。
+- LTO 身份（开关、配方参数、编译器版本、插件内容摘要）进入依赖 `build.json`、
+  `build_id`、产品 marker 的 `inputs_digest_with_linker()` 和缓存键；`plan` / `plan --json`
+  输出 `lto` 段（`enabled` / `source` / `family` / `compiler` / `compile` / `link` /
+  `archive_tool` / `allowed_linkers` / `plugin` / `note`）。
 
 ### 依赖变体
 
@@ -1268,9 +1301,10 @@ TARGETS = {
   只生成一条 `选项名=值 值 ...`；同一个选项不能同时写进 `configure`。
 - `bundled`：该产品源码包内自带的组件名，和是否有 recipe 无关；不要求非空。
 - `bundled_disable`：bundled 组件名 → 单个关闭参数；key 必须在 `bundled` 里。
-- `toolchain` 是 `toolchain(gcc=[...], gxx=[...])`，声明编译器版本档位和每档的
-  兼容参数；不写就不检查、不加参数。只有 `gcc` / `gxx` 两项，档位不能重叠，
-  `gcc` 档位只写 `cflags`，`gxx` 档位只写 `cxxflags`。详见 [TOOLS.md](TOOLS.md) §4。
+- `toolchain` 是 `toolchain(gcc=[...], gxx=[...], lto=None)`，声明编译器版本档位和每档的
+  兼容参数；不写就不检查、不加参数。`gcc` / `gxx` 档位不能重叠，`gcc` 档位只写
+  `cflags`，`gxx` 档位只写 `cxxflags`；`lto = False` 声明产品不支持全局 LTO（不写
+  继承能力表基线）。详见 [TOOLS.md](TOOLS.md) §4。
 - `profile` 是 `product_profile(...)`，同产品的系列共用
   `products/<产品>/_profile.star` 里的 `PROFILE`：
 
@@ -1440,4 +1474,6 @@ TARGETS = {
     不同。
 21. Strip 配置只接受 Platform 的 `[build_environment]` 和 Product / Series 的
     `[product_build]`；未知字段 / 工具分组、非法参数和写错层在解析阶段报错；state
-    的 `strip` 只接受 `tool = "gnu"` 和受支持的参数。
+    的 `strip` 只接受 `tool = "gnu"` 和受支持的参数。LTO 配置只接受 Platform 的
+    `[toolchain.lto]` 和 Product / Series 的 `[product_build.lto]` 的 `enabled` 布尔值；
+    recipe 的 `toolchain.lto` 只能是布尔值；state 的 `lto` 只包含 `enabled`。

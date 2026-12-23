@@ -57,6 +57,8 @@ pub struct Options<'a> {
     pub build_environment_strip: crate::strip::StripConfig,
     /// Product Strip 有效策略（Product / Extension）。
     pub product_strip: crate::strip::StripConfig,
+    /// 本次生效的 LTO 配方；关闭时 enabled=false。
+    pub lto: crate::lto::Effective,
 }
 
 /// `build::plan` 和 `build::run` 共用的路径口径。
@@ -676,6 +678,9 @@ pub fn run(
             append_env(&mut env, "CFLAGS", &selected.cflags);
             append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
         }
+        if target.kind != Kind::Tool {
+            append_lto_env(&mut env, &opts.lto);
+        }
         let linker_usage = match opts.linker {
             Some(resolved) => crate::linker::target_usage(
                 resolved,
@@ -901,6 +906,7 @@ pub fn run(
         deps: &plan.deps,
         active: RefCell::new(None),
         strip: &opts.build_environment_strip,
+        lto: opts.lto.enabled,
     };
     phprt_build::run_with(
         &steps,
@@ -954,7 +960,7 @@ pub fn run(
             backup: opts.backup,
         },
     )?;
-    crate::strip::run(&tree, &opts.product_strip)?;
+    crate::strip::run_with(&tree, &opts.product_strip, opts.lto.enabled)?;
     verify(reg, product, &tree)?;
     let target = format!("{}@{}", opts.target.target, opts.target.series);
     write_entry(&root, product, &opts.target.target, &target)?;
@@ -979,6 +985,7 @@ pub fn run(
             &opt_dir,
             opts.dep_variants,
             &opts.product_strip,
+            &opts.lto.identity_text(),
         ),
         scheme_cmd: opts.scheme.command.clone(),
         toolchain: opts
@@ -1194,6 +1201,7 @@ fn plan_dep_variant(
         append_env(&mut env, "CFLAGS", &selected.cflags);
         append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
     }
+    append_lto_env(&mut env, &opts.lto);
     // 静态库可能被链进共享库或 PIE，统一按 PIC 编译。
     if let Some(variant) = variant {
         add_static_pic(&mut env, variant);
@@ -1239,6 +1247,7 @@ fn plan_dep_variant(
         dep_compiler,
         &norm,
         &opts.build_environment_strip,
+        &opts.lto,
     )?;
     let build_id = sig_hash(&record);
     prefix = layout::opt_prefix(&paths.opt, target.build_key(), &target.version, &build_id);
@@ -1942,6 +1951,28 @@ fn append_env(env: &mut BTreeMap<String, String>, key: &str, extra: &str) {
     env.insert(key.to_owned(), value);
 }
 
+/// 把 LTO 配方注入目标节点的环境：编译参数、链接参数和归档工具。
+fn append_lto_env(env: &mut BTreeMap<String, String>, lto: &crate::lto::Effective) {
+    if !lto.enabled {
+        return;
+    }
+    let compile = lto.compile_flags().join(" ");
+    if !compile.is_empty() {
+        append_env(env, "CFLAGS", &compile);
+        append_env(env, "CXXFLAGS", &compile);
+    }
+    let link = lto.link_flags().join(" ");
+    if !link.is_empty() {
+        append_env(env, "LDFLAGS", &link);
+    }
+    if let Some(recipe) = &lto.recipe {
+        env.insert("AR".to_owned(), recipe.archive_tool.clone());
+        if !recipe.ranlib_tool.is_empty() {
+            env.insert("RANLIB".to_owned(), recipe.ranlib_tool.clone());
+        }
+    }
+}
+
 /// 静态库要能链进共享库，编译时必须带 `-fPIC`。
 ///
 /// `static` / `static+shared` 的 dep 统一加上，纯静态可执行文件也能正常使用
@@ -2194,6 +2225,7 @@ fn dep_record(
     compiler: Option<&crate::toolchain::Facts>,
     norm: &Normalizer,
     strip: &crate::strip::StripConfig,
+    lto: &crate::lto::Effective,
 ) -> Result<String> {
     let commands: Vec<String> = commands
         .iter()
@@ -2283,6 +2315,7 @@ fn dep_record(
         "artifacts": artifacts,
         "deps": dep_items,
         "strip": strip_json,
+        "lto": lto.identity_text(),
     });
     Ok(serde_json::to_string_pretty(&record)?)
 }
@@ -2379,6 +2412,7 @@ struct DepHandler<'a> {
     deps: &'a BTreeMap<DepKey, PlannedDep>,
     active: RefCell<Option<ActiveDep>>,
     strip: &'a crate::strip::StripConfig,
+    lto: bool,
 }
 
 impl Handler for DepHandler<'_> {
@@ -2620,7 +2654,7 @@ impl Handler for DepHandler<'_> {
                 .get(&active.key)
                 .with_context(|| format!("构建计划里缺少依赖 {}", step.tag))?;
             let finish = (|| -> Result<()> {
-                crate::strip::run(&planned.entry.prefix, self.strip)?;
+                crate::strip::run_with(&planned.entry.prefix, self.strip, self.lto)?;
                 write_dep_record(&planned.entry)?;
                 Ok(())
             })();
@@ -5534,6 +5568,7 @@ mod tests {
                 Some(&facts),
                 &norm,
                 test_strip(),
+                &crate::lto::Effective::default(),
             )
             .unwrap()
         };
@@ -5577,6 +5612,7 @@ mod tests {
                 Some(&facts),
                 &norm,
                 test_strip(),
+                &crate::lto::Effective::default(),
             )
             .unwrap()
         };
@@ -5620,6 +5656,7 @@ mod tests {
                 None,
                 &Normalizer::new(Vec::new()),
                 test_strip(),
+                &crate::lto::Effective::default(),
             )
             .unwrap();
             (lines, labels, record)
@@ -5674,6 +5711,7 @@ mod tests {
             None,
             &Normalizer::new(Vec::new()),
             test_strip(),
+            &crate::lto::Effective::default(),
         )
         .unwrap();
         let value: serde_json::Value = serde_json::from_str(&record).unwrap();
@@ -5724,6 +5762,7 @@ mod tests {
             dep_variants: &BTreeMap::new(),
             build_environment_strip: crate::strip::StripConfig::default(),
             product_strip: crate::strip::StripConfig::default(),
+            lto: crate::lto::Effective::default(),
         };
         let sel = Selection::default();
         let features = BTreeMap::new();
@@ -5877,6 +5916,7 @@ mod tests {
             },
             build_environment_strip: crate::strip::StripConfig::default(),
             product_strip: crate::strip::StripConfig::default(),
+            lto: crate::lto::Effective::default(),
         }
     }
 
@@ -6011,6 +6051,7 @@ mod tests {
             deps: &first.deps,
             active: RefCell::new(None),
             strip: test_strip(),
+            lto: false,
         };
         let result = phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -6051,6 +6092,7 @@ mod tests {
             deps: &first.deps,
             active: RefCell::new(None),
             strip: test_strip(),
+            lto: false,
         };
         phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -6141,6 +6183,7 @@ mod tests {
                 session: initial,
             })),
             strip: &opts.build_environment_strip,
+            lto: false,
         };
         let err = <DepHandler as Handler>::complete(&handler, &step, false).unwrap_err();
         assert!(err.to_string().contains("strip"), "{err:#}");
@@ -6205,6 +6248,7 @@ mod tests {
             deps: &planned_plan.deps,
             active: RefCell::new(None),
             strip: test_strip(),
+            lto: false,
         };
         let err = phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -6250,6 +6294,7 @@ mod tests {
             deps: &planned_plan.deps,
             active: RefCell::new(None),
             strip: test_strip(),
+            lto: false,
         };
         let err = phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -6303,6 +6348,7 @@ mod tests {
             deps: &planned_plan.deps,
             active: RefCell::new(None),
             strip: test_strip(),
+            lto: false,
         };
         let _ = phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -6839,11 +6885,7 @@ mod tests {
             product(&["swoole", "curl"]),
         ])
         .unwrap();
-        let sig_c = sig_with(
-            &reg2,
-            reg2.component("swoole").unwrap(),
-            &dep_sigs,
-        );
+        let sig_c = sig_with(&reg2, reg2.component("swoole").unwrap(), &dep_sigs);
         assert_ne!(sig_b, sig_c);
         assert!(sig_c.contains("component=curl 8.5.13"), "{sig_c}");
     }

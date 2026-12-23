@@ -5,6 +5,9 @@ default = true
 [toolchain]
 linker = "system"
 
+[toolchain.lto]
+enabled = true
+
 # 默认开启 Build Environment Strip；同时作为 Product Strip 的默认值。
 [build_environment.strip]
 enabled = true

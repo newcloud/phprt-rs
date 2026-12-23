@@ -350,7 +350,7 @@ impl Table {
         let table = value
             .as_table()
             .ok_or_else(|| anyhow!("{} 的顶层必须是表", path.display()))?;
-        only_keys(table, &["linkers", "flow"], path, "顶层")?;
+        only_keys(table, &["linkers", "flow", "compilers"], path, "顶层")?;
 
         let mut linkers = BTreeMap::new();
         if let Some(value) = table.get("linkers") {

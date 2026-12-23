@@ -29,6 +29,8 @@ pub struct Sim {
     pub toolchain: Option<ToolchainReport>,
     /// 本次 Linker 的偏好链、解析结果和注入状态；始终存在。
     pub linker: LinkerReport,
+    /// 本次 LTO 是否启用、来源和实际配方。
+    pub lto: LtoReport,
     /// 本次用到的构建工具（host + built）。
     pub tools: Vec<ToolReport>,
     /// 宿主缺少的构建命令和安装命令；没有缺失项时为 null。
@@ -130,6 +132,56 @@ impl LinkerReport {
             executable: probe.map(|p| p.executable.clone()).unwrap_or_default(),
             version: probe.map(|p| p.version.clone()).unwrap_or_default(),
             platforms,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct LtoReport {
+    pub enabled: bool,
+    /// `cli` / `state` / `product_bundle` / `platform_bundle` / `default`。
+    pub source: String,
+    /// 启用的编译器族；关闭时为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub family: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub compiler: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compile: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub archive_tool: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_linkers: Vec<String>,
+}
+
+impl LtoReport {
+    fn from_effective(lto: &crate::lto::Effective) -> Self {
+        let recipe = lto.recipe.as_ref();
+        Self {
+            enabled: lto.enabled,
+            source: lto.source.as_str().to_owned(),
+            family: lto.family.clone(),
+            compiler: lto
+                .compiler
+                .as_ref()
+                .map(|facts| format!("{} {} triple={}", facts.cc, facts.gcc, facts.triple))
+                .unwrap_or_default(),
+            compile: recipe.map(|item| item.compile.clone()).unwrap_or_default(),
+            link: recipe.map(|item| item.link.clone()).unwrap_or_default(),
+            archive_tool: recipe
+                .map(|item| item.archive_tool.clone())
+                .unwrap_or_default(),
+            allowed_linkers: recipe
+                .map(|item| item.allowed_linkers.clone())
+                .unwrap_or_default(),
+            plugin: lto.plugin.clone(),
+            note: lto.note.clone(),
         }
     }
 }
@@ -891,6 +943,7 @@ pub fn build(
         features: product.selected_features.clone(),
         toolchain,
         linker: LinkerReport::from_resolved(&prepared.linker, prepared.probe.as_ref()),
+        lto: LtoReport::from_effective(&prepared.lto),
         tools: reports,
         host_commands: prepared.host.clone(),
         order: nodes,
@@ -1414,6 +1467,37 @@ pub fn to_text(sim: &Sim) -> String {
     }
     if !report.platforms.is_empty() {
         out.push_str(&format!("  platforms {}\n", report.platforms.join(", ")));
+    }
+
+    out.push_str("\nlto\n");
+    let lto = &sim.lto;
+    out.push_str(&format!("  enabled   {}\n", lto.enabled));
+    out.push_str(&format!("  source    {}\n", lto.source));
+    if !lto.note.is_empty() {
+        out.push_str(&format!("  reason    {}\n", lto.note));
+    }
+    if lto.enabled {
+        if !lto.compiler.is_empty() {
+            out.push_str(&format!("  compiler  {}\n", lto.compiler));
+        }
+        if !lto.family.is_empty() {
+            out.push_str(&format!("  family    {}\n", lto.family));
+        }
+        if !lto.compile.is_empty() {
+            out.push_str(&format!("  compile   {}\n", lto.compile.join(" ")));
+        }
+        if !lto.link.is_empty() {
+            out.push_str(&format!("  link      {}\n", lto.link.join(" ")));
+        }
+        if !lto.archive_tool.is_empty() {
+            out.push_str(&format!("  archive   {}\n", lto.archive_tool));
+        }
+        if !lto.plugin.is_empty() {
+            out.push_str(&format!("  plugin    {}\n", lto.plugin));
+        }
+        if !lto.allowed_linkers.is_empty() {
+            out.push_str(&format!("  linkers   {}\n", lto.allowed_linkers.join(", ")));
+        }
     }
 
     out.push_str("\nruntime\n");
@@ -2182,7 +2266,10 @@ mod tests {
             "{args:?}"
         );
         let sel = Selection::parse(&reg, &["parent=component:child".into()]).unwrap();
-        assert_eq!(sel.per_component["parent"].component_deps["child"], Vec::<String>::new());
+        assert_eq!(
+            sel.per_component["parent"].component_deps["child"],
+            Vec::<String>::new()
+        );
         let args = component_configure(&reg, target, &sel, &ctx).unwrap();
         assert!(
             args.iter().any(|arg| arg == "--enable-parent-child"),

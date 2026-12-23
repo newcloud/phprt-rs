@@ -37,3 +37,13 @@ values   = { bfd = "BFD", mold = "MOLD" }
 version  = "*"
 method   = "cmake_flags"
 template = "-fuse-ld={linker}"
+
+# 编译器族的 LTO 配方。Bundle / state / CLI 只决定是否启用；
+# 具体怎么做 LTO 只在这里声明，按选中的编译器族取。
+[compilers.gcc.lto]
+compile        = ["-flto=auto", "-ffat-lto-objects"]
+link           = []
+archive_tool   = "gcc-ar"
+ranlib_tool    = "gcc-ranlib"
+allowed_linkers = ["system", "bfd", "mold"]
+excluded_arches = ["riscv64"]

@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, target: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    14
+    15
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -202,6 +202,9 @@ pub struct ProjectState {
     /// 安装实例持续采用的 Strip 策略（Product / Build Environment）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strip: Option<crate::strip::StripState>,
+    /// 安装实例持续的 LTO 是否启用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lto: Option<crate::lto::LtoState>,
 }
 
 impl Default for ProjectState {
@@ -231,6 +234,7 @@ impl Default for ProjectState {
             default_static: false,
             build: None,
             strip: None,
+            lto: None,
         }
     }
 }
@@ -541,6 +545,9 @@ impl ProjectState {
         if (3..=13).contains(&version) {
             // v13 -> v14：组件显式线与依赖显式线拆开。
             migrate_component_bindings(&mut value);
+        }
+        if (3..=14).contains(&version) {
+            // v14 -> v15：新增 lto；旧 state 无 lto 时按 None 读取（已安装实例按关闭）。
             value["version"] = serde_json::Value::from(state_version());
         }
         let had_active = value.get("active").is_some();
@@ -653,6 +660,7 @@ impl ProjectState {
         self.deps.clear();
         self.default_static = false;
         self.strip = None;
+        self.lto = None;
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -800,8 +808,7 @@ impl ProjectState {
                     if negative {
                         continue;
                     }
-                    if let Err(err) =
-                        crate::recipe::require_feature_available(reg, target, feature)
+                    if let Err(err) = crate::recipe::require_feature_available(reg, target, feature)
                     {
                         bail!(
                             "{label} 里 component:{name} 转发的 {err}；\
@@ -1764,7 +1771,10 @@ mod tests {
         let sel2 = back
             .effective_selection(&reg, &Selection::default(), &Selection::default(), &names)
             .unwrap();
-        assert_eq!(sel2.per_component["curl"].component_deps, sel.per_component["curl"].component_deps);
+        assert_eq!(
+            sel2.per_component["curl"].component_deps,
+            sel.per_component["curl"].component_deps
+        );
     }
 
     #[test]

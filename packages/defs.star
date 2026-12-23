@@ -292,15 +292,19 @@ def toolchain_range(min = "", max = "", cflags = "", cxxflags = ""):
     }
 
 
-def toolchain(gcc = [], gxx = []):
+def toolchain(gcc = [], gxx = [], lto = None):
     """产品的编译器档位表；只支持 gcc / gxx。
 
     每项的档位不能重叠；gcc 档位只写 cflags，gxx 档位只写 cxxflags。
+    lto = False 声明产品不支持全局 LTO；不写继承能力表基线。
     """
-    return {
+    out = {
         "gcc": gcc,
         "gxx": gxx,
     }
+    if lto != None:
+        out["lto"] = lto
+    return out
 
 
 def ensure_dir(path):

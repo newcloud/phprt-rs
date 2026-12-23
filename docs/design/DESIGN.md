@@ -52,7 +52,7 @@ v3 把它们拆开，同时把“只服务 PHP”推广成“产品 / 组件 / �
   选择（catalog 交互开关见 [CATALOG-MODEL.md](CATALOG-MODEL.md)）。
 - 不做一条命令安装多个产品。
 - 不生成独立 lock 文件；补丁复用与 `--lock` 见 [LOCK.md](../manual/USER.md)。
-- 不做交叉编译、LTO、`--static-all`。
+- 不做交叉编译、`--static-all`。
 
 ## 3. 四层数据
 
@@ -83,9 +83,7 @@ Recipe 的 `PLATFORM` / `LINES.<线>.platform` / `requires.platform` 都通过�
 
 Tool / Toolchain 不新增层：Tool 的 recipe 在 `packages/tools/`、源码版本走各自包的
 `source.toml`，构建产物放在 `.phprt/build/tools/`（可重建缓存，不进 state 的产品身份）。
-Toolchain 的编译器档位是产品 recipe 的字段，只探测和合并参数；Linker 的能力表和
-三种 Flow 的接入方式在 `packages/toolchain.toml`，选择走 bundle `[toolchain]`
-和 `--linker`。构建环境（`phprt buildimages`）
+Toolchain 的编译器档位是产品 recipe 的字段，只探测和合并参数；Linker 与编译器族的 LTO 配方在 `packages/toolchain.toml`，Linker 选择走 bundle `[toolchain]` / `--linker`，LTO 开关由 bundle `[toolchain.lto]` / `[product_build.lto]`、state 与 `--lto` 决定。构建环境（`phprt buildimages`）
 是执行层，不进这四层，见 [BUILD-IMAGES.md](../manual/OCI.md)；`packages/images.toml`
 只放镜像家族 `[families.*]` 和包名映射 `[package_maps.*]`，后者同时服务宿主模式的
 安装提示，见 [HOST-COMMANDS.md](../manual/USER.md)。把安装树产出为运行镜像仍是方案，
@@ -310,6 +308,8 @@ Strip 由 Core 在所有构建命令之后统一执行：Dep 在 `build.json` �
 - `state.strip` 保存两个独立的有效 Strip 策略：`product`（Product / Extension）和
   `build_environment`（Dep / Tool）；每个范围记录 `enabled`、`tool`（当前 `gnu`）和
   `gnu` 参数。旧 v12 state 迁移后按关闭处理；`--reset` 清空并按当前 Bundle 重新解析。
+- `state.lto` 保存 LTO 启用策略 `{ enabled }`；旧 state 缺失时已安装实例按关闭处理；
+  `--reinstall` 保留、`--reset` 重新采用 Bundle 默认。
 - 版本线记录在 state，补丁号记录实际装过的版本。
 - 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](../manual/USER.md)；
   state 是版本来源，不新增 lock 文件。
@@ -374,6 +374,7 @@ src/
 ├── build.rs      构建步骤、环境、运行时整理、验证、入口
 ├── marker.rs     完成标记、方案指纹、install 判定
 ├── strip.rs      Strip 策略类型、GNU strip 识别、文件分类和执行
+├── lto.rs        LTO 开关策略、配方读取、编译器族/架构/Linker 校验、插件身份
 ├── manage.rs     add / remove 的现场检查、确认交互、ini 备份、产物删除
 ├── audit.rs      上游选项盘点
 ├── state.rs      state.json
@@ -428,7 +429,7 @@ bundles/
 - 一条命令构建多个产品；
 - 跨产品共享安装树；
 - 独立 lock 文件（精确版本复用见 [LOCK.md](../manual/USER.md)）；
-- 交叉编译、LTO、`--static-all`。
+- 交叉编译、`--static-all`。
 
 ## 13. 走查：`install php@8.5 --component openssl` 为什么是 3.5.9
 

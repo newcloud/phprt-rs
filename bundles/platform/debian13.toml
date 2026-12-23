@@ -6,6 +6,9 @@ default = false
 linker = "mold"
 linker_fallback = ["system"]
 
+[toolchain.lto]
+enabled = false
+
 # 跨产品共享的依赖默认线；只在该产品依赖图需要这个槽时生效。
 [deps]
 zlib = "1.3"

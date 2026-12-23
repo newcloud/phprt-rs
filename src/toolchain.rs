@@ -159,6 +159,30 @@ pub fn missing_commands(product: &Target) -> Vec<String> {
     out
 }
 
+/// 探测当前默认编译器族（首期只识别 GCC / Clang 名称）并返回探测事实。
+pub fn family(product: &Target) -> Result<(String, Facts)> {
+    let facts = probe(product, false)?;
+    let output = tools::run_program(&facts.cc, &["--version"])
+        .with_context(|| format!("读取编译器 {} 的版本输出失败", facts.cc))?;
+    let lower = output.to_ascii_lowercase();
+    let family = if lower.contains("clang") {
+        "clang"
+    } else if lower.contains("gcc")
+        || lower.contains("gnu compiler collection")
+        || lower.contains("free software foundation")
+    {
+        "gcc"
+    } else {
+        let first = output.lines().next().unwrap_or("").trim();
+        anyhow::bail!(
+            "无法识别编译器 {} 的族（--version 输出：{}）；没有该族 LTO 配方，请加 --no-lto",
+            facts.cc,
+            first
+        );
+    };
+    Ok((family.to_owned(), facts))
+}
+
 /// 记录用的架构：`uname -m` 优先，取不到时用编译期常量。
 pub fn arch() -> String {
     tools::run_program("uname", &["-m"])

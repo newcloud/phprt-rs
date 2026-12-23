@@ -109,6 +109,7 @@ TOOLCHAIN = toolchain(
         toolchain_range(min = "9", max = "13"),
         toolchain_range(min = "14"),
     ],
+    lto = False,
 )
 
 TARGET = product(

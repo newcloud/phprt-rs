@@ -109,6 +109,7 @@ TARGETS = {
 TOOLCHAIN = toolchain(
     gcc = [toolchain_range(min = "9")],
     gxx = [toolchain_range(min = "9")],
+    lto = False,
 )
 
 TARGET = product(

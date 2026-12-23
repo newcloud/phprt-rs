@@ -1022,6 +1022,7 @@ pub fn inputs_digest(
         std::path::Path::new(""),
         &BTreeMap::new(),
         &crate::strip::StripConfig::default(),
+        "lto=off\n",
     )
 }
 
@@ -1040,6 +1041,7 @@ pub fn inputs_digest_with_linker(
     opt_root: &std::path::Path,
     dep_variants: &BTreeMap<String, String>,
     product_strip: &crate::strip::StripConfig,
+    lto_identity: &str,
 ) -> String {
     let mut canonical: BTreeMap<String, String> = BTreeMap::new();
     for node in nodes {
@@ -1077,6 +1079,7 @@ pub fn inputs_digest_with_linker(
         text.push_str(&format!("dep_variant={slot}={variant}\n"));
     }
     text.push_str(&product_strip.identity_text());
+    text.push_str(lto_identity);
     text.push_str(&format!(
         "sections={}\n",
         serde_json::to_string(&sections).unwrap_or_default()
@@ -1727,6 +1730,7 @@ mod tests {
                 std::path::Path::new(""),
                 &BTreeMap::new(),
                 &crate::strip::StripConfig::default(),
+                "lto=off\n",
             )
         };
         let base = digest(None);

@@ -102,6 +102,9 @@ deps = { sqlite = ["column_metadata"] }
 [component_options.pdo_sqlite."8.6"]
 deps = { sqlite = ["column_metadata"] }
 
+[product_build.lto]
+enabled = false
+
 [default_components]
 openssl = {}
 curl = {}

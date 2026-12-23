@@ -121,6 +121,9 @@ features = ["session"]
 [component_options.memcached."3.4"]
 features = ["session"]
 
+[product_build.lto]
+enabled = false
+
 [default_components]
 openssl = {}
 curl = {}

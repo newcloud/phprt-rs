@@ -1,0 +1,317 @@
+//! LTO 开关端到端回归：Bundle 默认、CLI 覆盖、state/scheme、PHP 拒绝声明与来源。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn write(root: &Path, rel: &str, content: &str) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn fixture(
+    name: &str,
+    platform_lto: bool,
+    product_bundle: &str,
+    product_lto_false: bool,
+) -> Fixture {
+    let root = std::env::temp_dir().join(format!("phprt-lto-policy-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("packages")).unwrap();
+    for file in ["defs.star", "toolchain.toml", "images.toml"] {
+        fs::copy(
+            repo().join("packages").join(file),
+            root.join("packages").join(file),
+        )
+        .unwrap();
+    }
+    write(
+        &root,
+        "bundles/platform/fedora43.toml",
+        &format!(
+            "name = \"fedora43\"\ndefault = true\n\n[toolchain]\nlinker = \"system\"\n\n[toolchain.lto]\nenabled = {platform_lto}\n"
+        ),
+    );
+    write(
+        &root,
+        "packages/product/demo-1-0/package.toml",
+        "schema = 1\nkind = \"product\"\nname = \"demo\"\nseries = \"1.0\"\nversion = \"1.0.0\"\nrecipe = \"demo.star\"\n",
+    );
+    write(&root, "main.c", "int main(void){return 0;}\n");
+    let source = root.join("main.c");
+    let toolchain = if product_lto_false {
+        "    toolchain = toolchain(gcc = [toolchain_range(min = \"1\")], gxx = [toolchain_range(min = \"1\")], lto = False),\n"
+    } else {
+        ""
+    };
+    write(
+        &root,
+        "packages/product/demo-1-0/demo.star",
+        &format!(
+            r#"PROFILE = product_profile(
+    tools = ["sh"],
+    audit = "none",
+    modes = {{
+        "shared": mode(strategy = "standalone", steps = ["true"], artifacts = ["lib/{{name}}.so"]),
+    }},
+    defaults = {{"bundled": "shared", "external": "shared"}},
+)
+TARGET = product(
+{toolchain}    build = script(
+        make = [
+            "cp '{}' main.c",
+            "mkdir -p {{prefix}}/bin",
+            "printf '%s' \"$CFLAGS\" > {{prefix}}/lto_flags",
+            "gcc $CFLAGS -o {{prefix}}/bin/demo main.c",
+        ],
+    ),
+    artifacts = ["bin/demo"],
+    profile = PROFILE,
+    desc = "demo lto fixture",
+)
+"#,
+            source.display()
+        ),
+    );
+    write(
+        &root,
+        "bundles/product/demo/demo@1.0.toml",
+        &format!(
+            "[product]\nproduct = \"demo\"\nseries = \"1.0\"\npackage_name = \"demo\"\ntag = \"default\"\n\n{product_bundle}"
+        ),
+    );
+    Fixture { root }
+}
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Fixture {
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        self.run_env(args, &[])
+    }
+
+    fn run_env(&self, args: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_phprt"));
+        command.arg("--root").arg(&self.root).args(args);
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        command.output().expect("启动 phprt")
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(
+            out.status.success(),
+            "phprt {} 失败：\n{}\n{}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    }
+
+    fn fail(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(
+            !out.status.success(),
+            "phprt {} 应该失败：\n{}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stdout)
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+
+    fn install(&self, extra: &[&str]) -> String {
+        let mut args = vec!["install", "demo@1.0", "--offline", "--ui", "plain"];
+        args.extend_from_slice(extra);
+        self.ok(&args)
+    }
+
+    fn state(&self) -> Value {
+        let text = fs::read_to_string(self.root.join(".phprt/demo-1.0/state.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn write_state(&self, state: &Value) {
+        write(
+            &self.root,
+            ".phprt/demo-1.0/state.json",
+            &serde_json::to_string_pretty(state).unwrap(),
+        );
+    }
+
+    fn flags(&self) -> String {
+        fs::read_to_string(self.root.join(".phprt/demo-1.0.0/lto_flags")).unwrap()
+    }
+}
+
+#[test]
+fn lto_toggle_is_persisted_exported_and_rebuilds() {
+    let f = fixture("toggle", true, "", false);
+    let plan = f.ok(&["plan", "demo@1.0"]);
+    assert!(plan.contains("enabled   true"), "{plan}");
+    assert!(plan.contains("source    platform_bundle"), "{plan}");
+    assert!(plan.contains("plugin    liblto_plugin.so#"), "{plan}");
+
+    f.install(&[]);
+    let state = f.state();
+    assert_eq!(state["lto"]["enabled"], true);
+    assert!(f.flags().contains("-flto=auto"), "{}", f.flags());
+    assert!(f.flags().contains("-ffat-lto-objects"), "{}", f.flags());
+
+    let scheme = f.ok(&["scheme", "demo@1.0"]);
+    assert!(scheme.contains("--lto"), "{scheme}");
+    assert!(!scheme.contains("--no-lto"), "{scheme}");
+    let locked = f.ok(&["scheme", "demo@1.0", "--lock"]);
+    assert!(locked.contains("--lto"), "{locked}");
+
+    f.install(&["--no-lto"]);
+    let state = f.state();
+    assert_eq!(state["lto"]["enabled"], false);
+    assert!(!f.flags().contains("-flto"), "{}", f.flags());
+    let scheme = f.ok(&["scheme", "demo@1.0"]);
+    assert!(scheme.contains("--no-lto"), "{scheme}");
+
+    // --reinstall 保留关闭策略；--reset 重新采用 Bundle 默认开启。
+    f.install(&["--reinstall"]);
+    assert_eq!(f.state()["lto"]["enabled"], false);
+    f.install(&["--reset"]);
+    assert_eq!(f.state()["lto"]["enabled"], true);
+    assert!(f.flags().contains("-flto=auto"), "{}", f.flags());
+}
+
+#[test]
+fn product_bundle_override_and_php_like_declaration() {
+    let f = fixture(
+        "override",
+        true,
+        "[product_build.lto]\nenabled = false\n",
+        false,
+    );
+    let plan = f.ok(&["plan", "demo@1.0"]);
+    assert!(plan.contains("enabled   false"), "{plan}");
+    assert!(plan.contains("source    product_bundle"), "{plan}");
+    f.install(&[]);
+    assert_eq!(f.state()["lto"]["enabled"], false);
+    assert!(!f.flags().contains("-flto"), "{}", f.flags());
+
+    let f = fixture("php-like", true, "", true);
+    let err = f.fail(&["plan", "demo@1.0", "--lto"]);
+    assert!(err.contains("不支持全局 LTO"), "{err}");
+}
+
+#[test]
+fn non_gcc_default_compiler_has_no_lto_recipe() {
+    let f = fixture("clang-default", true, "", false);
+    let wrapper = f.root.join("clang-wrapper");
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'clang version 21.1.8'; exit 0; fi\nif [ \"$1\" = \"-dumpmachine\" ]; then echo 'x86_64-unknown-linux-gnu'; exit 0; fi\nexit 1\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = wrapper.display().to_string();
+    let out = f.run_env(&["plan", "demo@1.0"], &[("CC", path.as_str())]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("没有 LTO 配方"), "{err}");
+    assert!(err.contains("--no-lto"), "{err}");
+    let out = f.run_env(&["plan", "demo@1.0", "--no-lto"], &[("CC", path.as_str())]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn lto_bundle_and_capability_validation() {
+    let f = fixture("bad-bundle", true, "", false);
+    write(
+        &f.root,
+        "bundles/platform/fedora43.toml",
+        "name = \"fedora43\"\ndefault = true\n\n[toolchain]\nlinker = \"system\"\n\n[toolchain.lto]\nenabled = \"yes\"\n",
+    );
+    let err = f.fail(&["plan", "demo@1.0"]);
+    assert!(err.contains("必须是布尔值"), "{err}");
+
+    let f = fixture("bad-linker", true, "", false);
+    let toolchain = f.root.join("packages/toolchain.toml");
+    let text = fs::read_to_string(&toolchain).unwrap();
+    fs::write(
+        &toolchain,
+        text.replace(
+            "allowed_linkers = [\"system\", \"bfd\", \"mold\"]",
+            "allowed_linkers = [\"lld\"]",
+        ),
+    )
+    .unwrap();
+    let err = f.fail(&["plan", "demo@1.0"]);
+    assert!(err.contains("只允许 Linker"), "{err}");
+
+    let f = fixture("excluded-arch", true, "", false);
+    let toolchain = f.root.join("packages/toolchain.toml");
+    let text = fs::read_to_string(&toolchain).unwrap();
+    let arch = std::process::Command::new("uname")
+        .arg("-m")
+        .output()
+        .unwrap();
+    let arch = String::from_utf8_lossy(&arch.stdout).trim().to_owned();
+    fs::write(
+        &toolchain,
+        text.replace(
+            "excluded_arches = [\"riscv64\"]",
+            &format!("excluded_arches = [\"{arch}\"]"),
+        ),
+    )
+    .unwrap();
+    let plan = f.ok(&["plan", "demo@1.0"]);
+    assert!(plan.contains("enabled   false"), "{plan}");
+    assert!(plan.contains("没有适用的 LTO 配方"), "{plan}");
+    let err = f.fail(&["plan", "demo@1.0", "--lto"]);
+    assert!(err.contains("不支持当前架构"), "{err}");
+}
+
+#[test]
+fn old_state_without_lto_is_off_and_plain_flag_errors() {
+    let f = fixture("old", true, "", false);
+    f.install(&[]);
+    let mut old = f.state();
+    old.as_object_mut().unwrap().remove("lto");
+    old["version"] = Value::from(14);
+    f.write_state(&old);
+    let scheme = f.ok(&["scheme", "demo@1.0"]);
+    assert!(scheme.contains("--no-lto"), "{scheme}");
+
+    let err = f.fail(&["install", "demo@1.0", "--lto", "--no-lto"]);
+    assert!(
+        err.contains("cannot be used with") || err.contains("不能同时"),
+        "{err}"
+    );
+    let err = f.fail(&["add", "demo@1.0", "plugin", "--lto"]);
+    assert!(
+        err.contains("unexpected argument") || err.contains("--lto") || err.contains("未知"),
+        "{err}"
+    );
+}
