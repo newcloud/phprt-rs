@@ -1,10 +1,9 @@
-# libprotobuf：MySQL 的 cmake/protobuf.cmake 在 system 模式下走
-# FIND_PACKAGE(Protobuf)，要头文件、libprotobuf / libprotobuf-lite / libprotoc
+# protobuf：MySQL 的 cmake/protobuf.cmake 在 system 模式下走
+# FIND_PACKAGE(Protobuf)，要头文件、protobuf / libprotobuf-lite / libprotoc
 # 和 protoc 可执行文件，最低版本 3.5.0。
 #
-# 包名和依赖槽都叫 libprotobuf，不叫 protobuf：protobuf 已经是 PHP 扩展的组件名
-# （catalog 的 [protobuf] 段是 PECL 包），两个名字撞在一起时组件那侧的版本线会
-# 盖到依赖槽上。和 libcurl 一样，槽名带 lib 前缀。
+# 依赖包和依赖槽叫 protobuf；PHP protobuf 扩展组件按产品作用域使用独立的
+# 组件身份与源码段 php-protobuf，两者不再因同名互相覆盖。
 #
 # 24 线（GreatSQL 内置的版本）起实现依赖 abseil，所以 needs 里带 abseil，构建用
 # protobuf_ABSL_PROVIDER=package 从 phprt 前缀里取 absl target（shared 时

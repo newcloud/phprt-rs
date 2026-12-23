@@ -12,13 +12,13 @@ libaio = "0.3"
 ncurses = "6.5"
 icu = "73.2"
 libcurl = "8.23"
-liblz4 = "1.10"
+lz4 = "1.10"
 rapidjson = "1.1"
 editline = "libedit@3.1"
 tirpc = "libtirpc@1.3"
-libprotobuf = "24"
+protobuf = "24"
 
-# managed libprotobuf 24 依赖 abseil；默认静态链进 libprotobuf*.so，
+# managed protobuf 24 依赖 abseil；默认静态链进 libprotobuf*.so，
 # 不再把 85 个 libabsl_*.so 收进产品树。需要 shared 时用 --dep abseil=variant:shared。
 
 [dep_options.abseil."20230802"]
@@ -27,11 +27,11 @@ variant = "static"
 [dep_sources]
 openssl = "managed"
 zlib = "managed"
-libzstd = "managed"
+zstd = "managed"
 icu = "managed"
 libcurl = "managed"
-liblz4 = "bundled"
-libprotobuf = "bundled"
+lz4 = "bundled"
+protobuf = "bundled"
 rapidjson = "bundled"
 editline = "bundled"
 tirpc = "bundled"

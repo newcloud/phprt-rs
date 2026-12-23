@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "amqp"
-id = "amqp"
 product = "php"
 
 recipe = "amqp.star"

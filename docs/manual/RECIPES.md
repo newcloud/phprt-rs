@@ -94,7 +94,7 @@ state.json                    记录这次实际选了什么；CLI 可以临时�
 [product]
 product = "php"
 series = "8.5"
-package_name = "php-8.5"
+package_name = "php"
 tag = "default"
 
 [components]

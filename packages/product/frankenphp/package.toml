@@ -2,7 +2,6 @@ schema = 1
 
 kind = "product"
 name = "frankenphp"
-id = "frankenphp"
 series = "1.14"
 version = "1.14.0"
 

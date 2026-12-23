@@ -11,7 +11,8 @@
 | 具体包 | `zlib-ng-compat` | recipe 文件名、构建目录、安装前缀、构建签名 |
 | 依赖槽（虚拟名） | `zlib` | `needs`、`dep:`、state `deps` 的 key、命令行 `--dep` 左边 |
 
-- 包名 = recipe 文件名；源码段默认等于包名，写了 `CATALOG` 才指向别的段。
+- 包名 = recipe 文件名；Dep / Tool 源码段默认等于包名，Component 默认
+  `{product}-{name}`；显式 `catalog` 用于共享别的源码段。
 - 普通依赖的包名、源码段、槽名三者相同（`openssl`）。
 - provider 是包名和槽名不同的 dep recipe，用 `PROVIDES` 声明自己能填哪个槽。
 - 槽可以没有同名包和同名 catalog 段，只由 provider 填充（`jpeg` -> `libjpeg-turbo`）；

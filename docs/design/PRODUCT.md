@@ -359,12 +359,14 @@ TARGET = product(
   `--platform-bundle <name>`；`--lock` 仍锁精确补丁。
 - **Product Bundle**：`bundles/product/<产品>/<产品>@<系列>.toml`（`tag = "default"`）
   或 `<产品>-<tag>@<系列>.toml`（非默认 Tag）。固定 Header 是
-  `product` / `series` / `package_name` / `tag`；禁止旧字段 `name` / `default` /
-  `package`。`tag` 只允许小写 ASCII 字母、数字和单个连字符，不能为空或首尾/连续连字符。
+  `product` / `series` / `package_name` / `tag`；`product` 是逻辑产品，`package_name`
+  是 Product Package 的自然定义名（不是手写 id，按 `(package_name, series)` 定位）；
+  禁止旧字段 `name` / `default` / `package`。`tag` 只允许小写 ASCII 字母、数字和单个
+  连字符，不能为空或首尾/连续连字符。
 - 同一逻辑 Product、Series 下可以没有 default Tag，也可以有多个非默认 Tag；不存在
   “没有 default 就自动选别的 Bundle”的规则。`default` 只是目标生成时的保留 Tag。
-- `ProductBundleIndex` 扫描全部 Product Bundle 的 Header，校验目录、`package_name`
-  对应的 Product Package（存在、类型为 product、产品或系列匹配）和唯一性；不解析
+- `ProductBundleIndex` 扫描全部 Product Bundle 的 Header，校验目录、`package_name` +
+  `series` 对应的 Product Package（存在、类型为 product、逻辑产品匹配）和唯一性；不解析
   Bundle 内容，只有在用户选中后由 `BundleLayers` 完整加载。文件名规范由仓库脚本
   `python3 scripts/check-bundles.py` 检查；运行时 Index 不从文件名推断身份。
 - 产品层使用固定布局：`[product]`（固定 Header + 产品 `features`）、`[components]`
@@ -406,7 +408,7 @@ openssl = "3.5"
 pcre2 = "10.49"
 libxcrypt = "4.5"
 luajit = "2.1"
-libbrotli = "1.2"
+brotli = "1.2"
 
 [dep_options.libxcrypt."4.5"]
 variant = "static"
@@ -414,9 +416,9 @@ variant = "static"
 
 zlib 的默认线由 Platform Bundle 提供，Product Bundle 不再重复。非默认形态示例：
 `bundles/product/php/php-zts-embed@8.6.toml`（`tag = "zts-embed"`、
-`package_name = "php-8.6"`），安装目标是 `php-zts-embed@8.6`；
+`package_name = "php"`），安装目标是 `php-zts-embed@8.6`；
 `bundles/product/php/php-full-ext@8.6.toml`（`tag = "full-ext"`、
-`package_name = "php-8.6"`），安装目标是 `php-full-ext@8.6`，入口
+`package_name = "php"`），安装目标是 `php-full-ext@8.6`，入口
 `myphp-full-ext-8.6`，默认 ZTS 并启用 PHP 8.6 支持的全部扩展。
 
 #### 安装目标与路径身份
@@ -425,14 +427,14 @@ zlib 的默认线由 Platform Bundle 提供，Product Bundle 不再重复。非�
 `tag == "default"` 时为 `product`，否则为 `{product}-{tag}`；完整目标是
 `target_name@series`，例如 `php@8.6`、`php-zts-embed@8.6`、`nginx@1.29`。用户也可以写
 显式补丁版本（如 `php-zts-embed@8.6.1`）：先按 `target_name` 跨 series 枚举候选
-Bundle，再用候选 `package_name` 对应 Product Package 的 series / catalog 判断补丁
-归属，必须唯一命中；不允许按逻辑 Product 猜测 Package。
+Bundle，再用候选 `package_name` + `series` 对应的 Product Package 逻辑产品 / catalog
+判断补丁归属，必须唯一命中；不允许按逻辑 Product 猜测 Package。
 
 用户目标 `requested_target` 与逻辑 Product 分离：
 
 - Recipe / Component / Package 归属使用逻辑 Product（如 `php`）。
 - Product Bundle 解析使用 `requested_target + series`；Product Package 选择使用
-  `package_name`。
+  `(package_name, series)`，`package_name` 是自然定义名。
 - State、Product 运行时文件锁使用 `requested_target + series`；安装树、marker、备份
   使用 `requested_target + patch_version`；构建根、日志、构建锁使用
   `requested_target + series`；依赖 opt 继续按包共享。
@@ -442,7 +444,7 @@ Bundle，再用候选 `package_name` 对应 Product Package 的 series / catalog
 `php-zts-embed@8.6` 使用 `.phprt/php-zts-embed-8.6/state.json`、
 `.phprt/php-zts-embed-8.6.1/`、`.phprt/build/build-php-zts-embed@8.6/`，互不覆盖。
 
-State 保存 `product`（逻辑产品）、`series`、`target`、`tag`、`package_name` 和实际
+State 保存 `product`（逻辑产品）、`series`、`target`、`tag`、`package_name`（自然定义名）和实际
 `installed_version`；marker 同时记录目标与 Bundle 身份。恢复或校验时要求
 `target == generate_target(product, tag)`，且当前 `ProductBundleIndex` 中仍存在同一
 身份（同 tag 指向不同 `package_name` 或 Bundle 被删除时明确报错，不静默切换）。旧

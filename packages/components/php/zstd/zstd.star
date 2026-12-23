@@ -4,7 +4,7 @@ def target(ctx):
     return component(
         modules = ["zstd"],
         modes = ["static", "shared"],
-        needs = ["libzstd"],
+        needs = ["zstd"],
         tools = [tool("autoconf", min = "2.68")],
         # zstd 扩展默认会编译源码包里的 zstd 拷贝；显式用树内 libzstd 1.6，
         # 依赖版本和运行库由 phprt 的 pkg-config 包装脚本定位。

@@ -58,8 +58,8 @@ def collect_files(root: Path, name: str | None = None, suffix: str | None = None
     return sorted(out)
 
 
-def load_packages(root: Path) -> tuple[dict[str, dict], list[str]]:
-    packages: dict[str, dict] = {}
+def load_packages(root: Path) -> tuple[list[dict], list[str]]:
+    packages: list[dict] = []
     errors: list[str] = []
     for path in collect_files(root / "packages", name="package.toml"):
         try:
@@ -67,9 +67,12 @@ def load_packages(root: Path) -> tuple[dict[str, dict], list[str]]:
         except Exception as err:  # noqa: BLE001
             errors.append(f"{path}: 不是合法的 TOML：{err}")
             continue
-        package_id = table.get("id")
-        if not isinstance(package_id, str) or not package_id:
+        name = table.get("name")
+        kind = table.get("kind")
+        if not isinstance(name, str) or not name:
             continue
+        if "id" in table:
+            errors.append(f"{path}: Package 不再声明手写 id（按作用域自然键定位）")
         raw_series = table.get("series")
         if isinstance(raw_series, str):
             series = [raw_series]
@@ -79,14 +82,20 @@ def load_packages(root: Path) -> tuple[dict[str, dict], list[str]]:
             series = []
         recipes = table.get("component_recipes")
         core = table.get("core_components")
-        packages[package_id] = {
-            "kind": table.get("kind"),
-            "name": table.get("name"),
-            "series": series,
-            "component_recipes": recipes if isinstance(recipes, dict) else {},
-            "core_components": core if isinstance(core, list) else [],
-            "path": path,
-        }
+        logical_product = table.get("product")
+        if not isinstance(logical_product, str) or not logical_product:
+            logical_product = name
+        packages.append(
+            {
+                "kind": kind,
+                "name": name,
+                "product": logical_product,
+                "series": series,
+                "component_recipes": recipes if isinstance(recipes, dict) else {},
+                "core_components": core if isinstance(core, list) else [],
+                "path": path,
+            }
+        )
     return packages, errors
 
 
@@ -247,19 +256,20 @@ def main() -> int:
         if parent != product:
             fail(rel, f"所在目录 {parent!r} 与 Header 的 product={product!r} 不一致")
 
-        package = packages.get(package_name)
-        if package is None:
+        matches = [package for package in packages if package["name"] == package_name]
+        package = next((item for item in matches if series in item["series"]), None)
+        if not matches:
             fail(rel, f"Product Package {package_name!r} 不存在")
+        elif package is None:
+            fail(rel, f"Package {package_name!r} 不支持系列 {series!r}")
         else:
             if package["kind"] != "product":
                 fail(rel, f"Package {package_name!r} 的类型不是 product（实际 {package['kind']!r}）")
-            if package["name"] != product:
+            if package["product"] != product:
                 fail(
                     rel,
-                    f"Package {package_name!r} 的逻辑产品 {package['name']!r} 与 Bundle 的 product={product!r} 不一致",
+                    f"Package {package_name!r} 的逻辑产品 {package['product']!r} 与 Bundle 的 product={product!r} 不一致",
                 )
-            if series not in package["series"]:
-                fail(rel, f"Package {package_name!r} 不支持系列 {series!r}")
             if isinstance(components, dict):
                 bundled = set(package["component_recipes"]) | set(package["core_components"])
                 for name in components:

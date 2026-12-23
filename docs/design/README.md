@@ -50,7 +50,8 @@ Bundle 分为 Platform Bundle 和 Product Bundle：Platform Bundle 在
 `bundles/platform/*.toml`（按 `--platform-bundle` > `state.platform_bundle` > 唯一
 `default = true` 选择，当前 `fedora43.toml` 默认、`debian13.toml` 可选非默认）；Product Bundle 在 `bundles/product/<产品>/<产品>@<系列>.toml`
 （default Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag），固定 Header 为 `product` /
-`series` / `package_name` / `tag`。`ProductBundleIndex` 扫描全部 Product Bundle，按安装
+`series` / `package_name` / `tag`；`package_name` 是 Product Package 的自然定义名，`product`
+是逻辑产品。`ProductBundleIndex` 扫描全部 Product Bundle，按安装
 目标 `target_name@series` 选择和校验；没有 default Bundle 的系列不会自动选其他 Tag。
 Product Bundle 优先级高于 Platform Bundle。默认版本线只写在这里，不要在 Recipe 里重复；
 当前 Bundle 也可以用声明性 `pin` 固定某个依赖 / 外部组件的补丁版本。

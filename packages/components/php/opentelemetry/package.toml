@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "opentelemetry"
-id = "opentelemetry"
 product = "php"
 
 recipe = "opentelemetry.star"

@@ -4,7 +4,7 @@ def target(ctx):
     return component(
         modules = ["brotli"],
         modes = ["static", "shared"],
-        needs = ["libbrotli"],
+        needs = ["brotli"],
         tools = [tool("autoconf", min = "2.68")],
         # brotli 扩展默认会编译源码包里的 brotli 拷贝；显式用树内 libbrotli，
         # 依赖版本和运行库由 phprt 的 pkg-config 包装脚本定位。

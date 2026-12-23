@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "swoole"
-id = "swoole"
 product = "php"
 
 [compat."4.8"]

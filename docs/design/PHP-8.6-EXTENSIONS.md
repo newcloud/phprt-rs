@@ -154,13 +154,16 @@ Makefile 没有设 `RE2C`；组件 `prepare = ["touch pgsql_sql_parser.c"]` 防�
   DOM 头。
 - 外部扩展：新增 `packages/components/php/zstd/`（0.19.1，`kjdev/zstd`）与
   `packages/components/php/brotli/`（0.21.1，`kjdev/brotli`），shared；显式
-  `--with-libzstd` / `--with-libbrotli` 使用树内 `packages/dep/libzstd`（1.6.0）与
-  `packages/dep/libbrotli`（1.2.1），不编译源码包自带拷贝；`--enable-apcu`、
-  zstd 的 `--enable-coverage` 记 ignored。
-- 同名冲突处理：扩展名 `zstd` / `brotli` 与旧依赖包同名会导致 Package id、catalog
-  源码段和 bundle 顶层/`[deps]` 冲突；按 `libprotobuf` 先例把依赖包改名为
-  `libzstd` / `libbrotli`，同步更新 libcurl / libzip / libtiff / GreatSQL / nginx /
-  FrankenPHP / PHP 产品依赖和平台 bundle。
+  `--with-libzstd` / `--with-libbrotli` 使用树内依赖 `packages/dep/zstd`
+  （1.6.0）与 `packages/dep/brotli`（1.2.1），不编译源码包自带拷贝；
+  `--enable-apcu`、zstd 的 `--enable-coverage` 记 ignored。组件不手写 `id` / `catalog`，
+  内部键与源码段按 `(product, name)` 自动生成 `php-zstd` / `php-brotli`；依赖槽保持
+  `zstd` / `brotli`。
+- 同名冲突处理：4fa4a25 曾把依赖包改名为 `libzstd` / `libbrotli`；按“组件
+  作用域 `(product, name)` 与依赖槽分离”修正后恢复为 `zstd` / `brotli`，
+  同步 libcurl / libzip / libtiff / GreatSQL / nginx / FrankenPHP / PHP 产品
+  依赖和平台 bundle；组件不手写 `id` / `catalog`，由 `(product, name)` 自动生成内部键
+  与源码段 `php-zstd` / `php-brotli`。
 - 实测：8 个系列 × 6 个组件 plan 通过；7.4～8.6 每系列一次 PHP 安装完成 6 个组件
   的真实编译/加载/功能烟测（内置 XML static，zstd/brotli shared）；7.4 额外验证
   XML 四件套 shared；验证脚本见 `tests/ci/history/20261220-1241-pie-batch1/`。
@@ -205,7 +208,7 @@ Makefile 没有设 `RE2C`；组件 `prepare = ["touch pgsql_sql_parser.c"]` 防�
 `tests/ci/history/20261220-1648-ext-g0/analysis.md`。xhprof 上游 `xhprof.c` 在 `ZTS`
 下无条件调用 `ZEND_TSRMLS_CACHE_DEFINE()`，static fold 时与 `Zend/zend.c` 重复定义
 `_tsrm_ls_cache`，recipe 的 `prepare` 把该定义收窄为 `defined(ZTS) && defined(COMPILE_DL_XHPROF)`。
-swoole 4.8 / 5.1 的 libbrotli
+swoole 4.8 / 5.1 的 `libbrotli`
 默认探测链接通过组件级 `runtime_ignore` 跳过运行时审计未声明闭包告警（只跳过告警，
 复制 / ldd / RPATH 检查不变）。
 
@@ -239,7 +242,7 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   最低 PHP 8.0 拒绝（3.x 另需 `propro`，不纳入本批）。
 - `http` 的 `needs` 写 `component("raphf")`，选中 `http` 时自动带入 `raphf`，
   构建顺序与 shared ini（`20-raphf.ini` / `21-http.ini`）按组件依赖拓扑序；
-  `needs` 还包含 `libcurl`、`zlib`、`libbrotli` dep 槽。
+  `needs` 还包含 `libcurl`、`zlib`、`brotli` dep 槽。
 - `raphf` 的 `prepare` 对 PHP 8.6 在 `php_raphf_api.h` 插入 `ZEND_RESULT_CODE ->
   zend_result`、`zval_dtor -> zval_ptr_dtor_nogc`、`XtOffsetOf -> offsetof` 兼容宏，
   发布 `php_raphf_api.h`，移除 `Makefile.frag` clean 钩子，并展平 `config0.m4`
@@ -265,23 +268,26 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
 
 2026-12-23 接入 PECL 外部扩展 `lz4` 0.8.2（`kjdev/php-ext-lz4`）：
 
-- 依赖包 `packages/dep/lz4` 改名为 `packages/dep/liblz4`（`name/id = "liblz4"`，
-  `source.toml` 1.10 线不变），避免扩展名 `lz4` 与 dep 槽同名后 Package id /
-  catalog / bundle 顶层冲突，沿用 `libzstd` / `libbrotli` / `libprotobuf` 先例；
-  GreatSQL `need("liblz4")`、`{dep:liblz4}`、`package.toml` / bundle 的槽名和
-  相关测试、手册同步更新。
+- 依赖包保持 `packages/dep/lz4`（`name = "lz4"`，`source.toml` 1.10 线），
+  GreatSQL 保持 `need("lz4")`、`{dep:lz4}`、`--dep 'lz4=source:...'`；
+  同名 PHP `lz4` 组件不手写 `id` / `catalog`，加载时按 `(php, lz4)` 生成内部键与独立
+  源码段 `php-lz4`，不再为绕开同名冲突改依赖包名。
+- 组件与依赖逻辑名按作用域隔离：Bundle `[components]` 与 `[deps]` 可同时
+  出现 `lz4`；Resolver 的组件选择/依赖选择、`Bindings`、`state.bindings` /
+  `component_bindings`、`scheme` 导出和 lock 精确版本表分开保存。
 - 组件 `packages/components/php/lz4/`：`modes = ["static", "shared"]`，
-  `needs = ["liblz4"]`，`tools = [tool("autoconf", min = "2.68")]`，configure
-  `--enable-lz4 --with-lz4-includedir={dep:liblz4}`；源码包自带 lz4 拷贝不编译；
+  `needs = ["lz4"]`，`tools = [tool("autoconf", min = "2.68")]`，configure
+  `--enable-lz4 --with-lz4-includedir={dep:lz4}`；源码包自带 lz4 拷贝不编译；
   `--enable-apcu`、`--enable-coverage` 记为 `ignored`；shared ini 为 `20-lz4.ini`。
 - 7.4～8.6 全部 `php@<系列>`、`php-full-ext@<系列>` 顶层写入 `lz4 = "0.8"`、
-  `[deps] liblz4 = "1.10"`；`php-full-ext@<系列>` 默认组件加入 `lz4`；
+  `[deps] lz4 = "1.10"`；`php-full-ext@<系列>` 默认组件加入 `lz4`；
   `php-zts-embed@8.6` 同步顶层线和依赖。
 - 最小安装矩阵（`--disable-default-component all --component lz4`，shared 与
   `--static`）覆盖 7.4～8.6 全部通过；PHP 烟测覆盖 block / raw / frame 往返；
   shared `lz4.so` 解析到树内 `lib/phprt/liblz4.so.1`，static `bin/php` 不动态链接
   `liblz4`；`audit php@8.5` / `php@8.6` 的本组件选项全部处置。记录见
-  `tests/ci/history/20261223-1801-ext-lz4/`。
+  `tests/ci/history/20261223-1801-ext-lz4/` 与命名作用域修正的验证记录
+  `tests/ci/history/20261223-2130-dep-scope/`。
 
 ## 4. 本轮变更
 

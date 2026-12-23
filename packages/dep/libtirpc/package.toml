@@ -2,7 +2,6 @@ schema = 1
 
 kind = "dep"
 name = "libtirpc"
-id = "libtirpc"
 
 recipe = "libtirpc.star"
 

@@ -29,15 +29,15 @@ LDAP / Kerberos / WebAuthn / PAM 认证插件和 NUMA / systemd 支持关闭，�
 ```bash
 phprt install greatsql@8.4 --dep 'icu=source:managed'    # 链接 .phprt/opt 里构建的 ICU
 phprt install greatsql@8.4 --dep 'icu=source:system'     # 交给 CMake 找宿主 ICU
-phprt install greatsql@8.4 --dep 'libzstd=source:managed'   # 用 phprt 构建的 zstd
-phprt install greatsql@8.4 --dep 'liblz4=source:managed'    # 用 phprt 构建的 lz4
-phprt install greatsql@8.4 --dep 'liblz4=source:system'     # 用宿主 lz4
+phprt install greatsql@8.4 --dep 'zstd=source:managed'   # 用 phprt 构建的 zstd
+phprt install greatsql@8.4 --dep 'lz4=source:managed'    # 用 phprt 构建的 lz4
+phprt install greatsql@8.4 --dep 'lz4=source:system'     # 用宿主 lz4
 phprt install greatsql@8.4 --dep 'rapidjson=source:managed'  # 用 phprt 装的 rapidjson 头文件
 phprt install greatsql@8.4 --dep 'editline=source:managed'   # 用 phprt 构建的 libedit
 phprt install greatsql@8.4 --dep 'editline=source:system'    # 用宿主 libedit
 phprt install greatsql@8.4 --dep 'tirpc=source:managed'      # 用 phprt 构建的 libtirpc
-phprt install greatsql@8.4 --dep 'libprotobuf=source:managed' # 用 phprt 构建的 protobuf（abseil 默认 static）
-phprt install greatsql@8.4 --dep 'libprotobuf=source:managed' --dep 'abseil=variant:shared' # 用 shared abseil
+phprt install greatsql@8.4 --dep 'protobuf=source:managed' # 用 phprt 构建的 protobuf（abseil 默认 static）
+phprt install greatsql@8.4 --dep 'protobuf=source:managed' --dep 'abseil=variant:shared' # 用 shared abseil
 ```
 
 各槽允许的来源：
@@ -45,12 +45,13 @@ phprt install greatsql@8.4 --dep 'libprotobuf=source:managed' --dep 'abseil=vari
 | 槽 | 允许的来源 |
 | --- | --- |
 | openssl | managed / system |
-| zlib、libzstd、icu、libcurl | bundled / managed / system |
-| liblz4、rapidjson、editline、tirpc、libprotobuf | bundled / managed / system |
+| zlib、zstd、icu、libcurl | bundled / managed / system |
+| lz4、rapidjson、editline、tirpc、protobuf | bundled / managed / system |
 | libaio、ncurses | managed（参数编在 CFLAGS / LDFLAGS 里） |
 
-protobuf 的依赖槽叫 `libprotobuf`：`protobuf` 已经是 PHP 扩展的组件名；lz4 的依赖槽
-也从 `lz4` 改名为 `liblz4`，避免与 PHP `lz4` 扩展同名。managed 用 24.4，和源码包内置的 protobuf
+protobuf、lz4 等依赖槽保持与依赖库同名的逻辑名（`protobuf`、`lz4`）；同名 PHP 扩展组件
+使用带产品限定的组件身份和独立源码段（`php-protobuf`、`php-lz4`），与依赖槽互不覆盖。
+managed 用 24.4，和源码包内置的 protobuf
 同版本；24 起 protobuf 实现依赖 abseil，managed 会连带构建 phprt 的 abseil
 （20230802.1）。8.4 bundle 默认把 abseil 构建成 static（`[dep_options.abseil."20230802"] variant =
 "static"`），静态链进 `libprotobuf*.so`，不向安装树复制 85 个 `libabsl_*.so`；
@@ -70,8 +71,8 @@ libcurl 的默认 feature（`ssl` / `nghttp2` / `zlib` / `libidn2`）是 managed
 
 MySQL 的 `INSTALL_LAYOUT=STANDALONE` 会把 OpenSSL 的 `.so` 装进安装树的
 `lib/private/`；这些库由产品自管（`runtime.self_managed = ["openssl"]`），phprt
-不再复制一份到 `lib/phprt/`。libaio / ncurses / zlib / libzstd / ICU / libcurl，
-以及切到 managed 的 liblz4、editline、tirpc、libprotobuf，由 phprt 构建，收进
+不再复制一份到 `lib/phprt/`。libaio / ncurses / zlib / zstd / ICU / libcurl，
+以及切到 managed 的 lz4、editline、tirpc、protobuf，由 phprt 构建，收进
 `lib/phprt/`；managed protobuf 的 abseil 默认 static，内联在 `libprotobuf*.so`
 里，只有显式 `--dep 'abseil=variant:shared'` 时其 `libabsl_*.so` 才会单独收进
 `lib/phprt/`。二进制用 `$ORIGIN` rpath 查找，不需要设置 `LD_LIBRARY_PATH`。
@@ -108,7 +109,7 @@ managed 给 `-DCMAKE_{EXE,SHARED,MODULE}_LINKER_FLAGS_RELWITHDEBINFO` 补
 `-L<protobuf 前缀>/lib -L<abseil 前缀>/lib`：shared abseil 下不补会先撞上宿主的
 旧 protobuf。static abseil 时 `libprotobuf*.so` 不再 `DT_NEEDED` 任何
 `libabsl_*`，而 protobuf 头文件里的 inline 代码仍在消费方（如
-`xprotocol_plugin` 的 `CallOnce`）引用 absl 符号；因此 libprotobuf 的 shared
+`xprotocol_plugin` 的 `CallOnce`）引用 absl 符号；因此 protobuf 的 shared
 变体关闭 protobuf 的 linker version script（`protobuf_HAVE_LD_VERSION_SCRIPT=OFF`），
 让静态链入的 absl 符号从 `libprotobuf*.so` 导出，消费方照常通过 ldd 收集到的
 `-lprotobuf` 就能解析。
@@ -224,8 +225,8 @@ phprt install greatsql@8.4 --feature '...,rocksdb,router'   # 和 RocksDB 一起
 ```
 
 源码包内置的 boost、libfido2 默认仍然启用，没有 managed 方案，不需要宿主提供；
-liblz4、rapidjson、editline、tirpc 和 libprotobuf 也默认用源码包内置版本，可以用
-`--dep '<槽>=source:managed'` 改成 phprt 构建。zlib / libzstd / ICU / libcurl 默认用
+lz4、rapidjson、editline、tirpc 和 protobuf 也默认用源码包内置版本，可以用
+`--dep '<槽>=source:managed'` 改成 phprt 构建。zlib / zstd / ICU / libcurl 默认用
 phprt 构建，可以用 `--dep '<槽>=source:...'` 切到 bundled 或 system；OpenSSL
 默认也是 phprt 构建，只支持 managed / system。
 

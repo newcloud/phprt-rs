@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "http"
-id = "http"
 product = "php"
 
 recipe = "http.star"

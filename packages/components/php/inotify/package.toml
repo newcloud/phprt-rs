@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "inotify"
-id = "inotify"
 product = "php"
 
 recipe = "inotify.star"

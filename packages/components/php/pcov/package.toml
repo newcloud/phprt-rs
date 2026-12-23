@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "pcov"
-id = "pcov"
 product = "php"
 
 recipe = "pcov.star"

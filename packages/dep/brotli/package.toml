@@ -1,0 +1,6 @@
+schema = 1
+
+kind = "dep"
+name = "brotli"
+
+recipe = "brotli.star"

@@ -23,7 +23,7 @@ openssl = "3.5"
 pcre2 = "10.49"
 libxcrypt = "4.5"
 luajit = "2.1"
-libbrotli = "1.2"
+brotli = "1.2"
 
 # 默认把 libxcrypt 静态链进 nginx。
 

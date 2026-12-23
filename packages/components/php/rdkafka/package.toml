@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "rdkafka"
-id = "rdkafka"
 product = "php"
 
 recipe = "rdkafka.star"

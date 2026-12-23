@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "ev"
-id = "ev"
 product = "php"
 
 recipe = "ev.star"

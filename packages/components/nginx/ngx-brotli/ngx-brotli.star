@@ -4,7 +4,7 @@ def target(ctx):
     # 链接参数仍是 config 里的 -lbrotlienc，LIBRARY_PATH 指向同一个前缀。
     prepare = [
         "mkdir -p deps/brotli/c",
-        "ln -sfn {dep:libbrotli}/include deps/brotli/c/include",
+        "ln -sfn {dep:brotli}/include deps/brotli/c/include",
     ]
 
     return component(
@@ -13,10 +13,10 @@ def target(ctx):
             "modules/ngx_http_brotli_filter_module.so",
             "modules/ngx_http_brotli_static_module.so",
         ],
-        needs = ["libbrotli"],
+        needs = ["brotli"],
         prepare = prepare,
         env = {
-            "LIBRARY_PATH": "{dep:libbrotli}/lib",
+            "LIBRARY_PATH": "{dep:brotli}/lib",
         },
         desc = "ngx_brotli：ngx_http_brotli_filter_module 与 ngx_http_brotli_static_module",
     )

@@ -16,8 +16,8 @@ def target(ctx):
                 disable = ["-Dwebp=OFF"],
             ),
             "zstd": feature(
-                needs = ["libzstd"],
-                configure = ["-Dzstd=ON", "-DZSTD_ROOT={dep:libzstd}"],
+                needs = ["zstd"],
+                configure = ["-Dzstd=ON", "-DZSTD_ROOT={dep:zstd}"],
                 disable = ["-Dzstd=OFF"],
             ),
             "lzma": feature(

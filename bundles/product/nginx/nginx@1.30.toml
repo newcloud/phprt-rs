@@ -29,7 +29,7 @@ libxcrypt = "4.5"
 # 顶层外部组件和依赖库都可以写成 { version = "...", pin = "..." }。
 # luajit = { version = "2.1", pin = "2.1" }
 luajit = "2.1"
-libbrotli = "1.2"
+brotli = "1.2"
 
 # 默认把 libxcrypt 静态链进 nginx。
 

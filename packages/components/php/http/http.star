@@ -2,7 +2,7 @@ def target(ctx):
     return component(
         modules = ["http"],
         modes = ["static", "shared"],
-        needs = ["libcurl", "zlib", "libbrotli", component("raphf")],
+        needs = ["libcurl", "zlib", "brotli", component("raphf")],
         tools = [tool("autoconf", min = "2.68")],
         # phprt 在所有组件编完后才统一写 shared 组件的 ini；configure 的
         # `php -m` 看不到尚未登记 raphf。依赖已由 needs 的 component("raphf")
@@ -27,7 +27,7 @@ def target(ctx):
             # PHP 8.6 只保留 php_stream_write；旧宏展开名 _php_stream_write 不再可用。
             "grep -q 'phprt: php 8.6 stream_write' src/php_http_message.c || perl -0pi -e 's|_php_stream_write|php_http_stream_write_fn|g; s|(#include \"php_http_api.h\"\\n)|$1\\n/* phprt: php 8.6 stream_write */\\n#if PHP_VERSION_ID >= 80600\\n#define php_http_stream_write_fn php_stream_write\\n#else\\n#define php_http_stream_write_fn _php_stream_write\\n#endif\\n|' src/php_http_message.c",
         ],
-        # 必须依赖：raphf（PHP 组件，自动带入并按拓扑序先构建/加载）、libcurl、zlib、libbrotli。
+        # 必须依赖：raphf（PHP 组件，自动带入并按拓扑序先构建/加载）、libcurl、zlib、brotli。
         # 可选库（libevent / libidn2 / libicu / libidn / libidnkit / libidnkit2）暂不暴露，
         # 显式关闭以免按 libcurl 目录探测到宿主或树内库；PECL HTTP 的 iconv/hash 集成由
         # PHP 自身是否启用这些扩展决定，不写成硬组件依赖。
@@ -37,7 +37,7 @@ def target(ctx):
         configure = [
             "--with-http",
             "--with-http-zlib-dir={dep:zlib}",
-            "--with-http-libbrotli-dir={dep:libbrotli}",
+            "--with-http-libbrotli-dir={dep:brotli}",
             "--with-http-libcurl-dir={dep:libcurl}",
             "--without-http-libevent-dir",
             "--without-http-libidn2-dir",

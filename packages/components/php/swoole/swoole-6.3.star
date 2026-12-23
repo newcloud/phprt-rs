@@ -63,12 +63,12 @@ def target(ctx):
                 desc = "协程 FTP（与 PHP ftp 扩展冲突，不能同时加载）",
             ),
             "brotli": feature(
-                needs = ["libbrotli"],
+                needs = ["brotli"],
                 configure = ["--enable-brotli"],
                 desc = "HTTP 压缩（brotli）",
             ),
             "zstd": feature(
-                needs = ["libzstd"],
+                needs = ["zstd"],
                 configure = ["--enable-zstd"],
                 desc = "HTTP 压缩（zstd）",
             ),
@@ -102,7 +102,7 @@ def target(ctx):
             "--enable-swoole-dev": "调试用途：开发者模式，不用于发布",
             "--enable-thread-context": "调试用途：替代汇编协程上下文，配合线程模式使用",
             "--enable-trace-log": "调试用途：日志开销大",
-            "--with-brotli-dir": "少用：--enable-brotli 走 libbrotli 的 pkg-config 就够，不单独指定目录",
+            "--with-brotli-dir": "少用：--enable-brotli 走 brotli 的 pkg-config 就够，不单独指定目录",
             "--with-liburing-dir": "少用：--enable-iouring 走 liburing 的 pkg-config 就够，不单独指定目录",
             "--with-swoole-odbc": "缺依赖（未排期）：unixODBC",
             "--with-swoole-oracle": "少用：需要 Oracle 客户端",

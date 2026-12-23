@@ -2,6 +2,5 @@ schema = 1
 
 kind = "dep"
 name = "krb5"
-id = "krb5"
 
 recipe = "krb5.star"

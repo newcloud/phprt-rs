@@ -2,6 +2,5 @@ schema = 1
 
 kind = "dep"
 name = "lua-resty-core"
-id = "lua-resty-core"
 
 recipe = "lua-resty-core.star"

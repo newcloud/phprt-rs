@@ -2,6 +2,5 @@ schema = 1
 
 kind = "dep"
 name = "libxml2"
-id = "libxml2"
 
 recipe = "libxml2.star"

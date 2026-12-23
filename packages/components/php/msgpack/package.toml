@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "msgpack"
-id = "msgpack"
 product = "php"
 
 recipe = "msgpack.star"

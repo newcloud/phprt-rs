@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "memcached"
-id = "memcached"
 product = "php"
 
 recipe = "memcached.star"

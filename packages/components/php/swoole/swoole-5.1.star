@@ -2,7 +2,7 @@
 
 
 def target(ctx):
-    reason = "swoole 默认探测并链接 brotli，由 PHP 进程加载 libbrotli（brotli 扩展或静态链接）"
+    reason = "swoole 默认探测并链接 brotli，由 PHP 进程加载 brotli（brotli 扩展或静态链接）"
 
     return component(
         modules = ["swoole"],
@@ -11,7 +11,7 @@ def target(ctx):
         # 已静态链接的 libcurl nghttp2 重复定义。
         needs = ["libcurl", "openssl", "nghttp2", component("curl")],
         tools = [tool("autoconf", min = "2.68")],
-        # 5.1 默认 --enable-brotli=yes，configure 找到 libbrotli 就会链接；
+        # 5.1 默认 --enable-brotli=yes，configure 找到 brotli 就会链接；
         # 只跳过运行时审计的未声明告警。
         runtime_ignore = {
             "libbrotlienc.so.1": reason,

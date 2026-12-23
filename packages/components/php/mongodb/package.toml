@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "mongodb"
-id = "mongodb"
 product = "php"
 
 recipe = "mongodb.star"

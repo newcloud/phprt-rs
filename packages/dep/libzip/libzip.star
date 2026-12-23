@@ -25,10 +25,10 @@ def target(ctx):
                 disable = ["-DENABLE_LZMA=OFF"],
             ),
             "zstd": feature(
-                needs = ["libzstd"],
+                needs = ["zstd"],
                 configure = [
                     "-DENABLE_ZSTD=ON",
-                    "-Dzstd_ROOT={dep:libzstd}",
+                    "-Dzstd_ROOT={dep:zstd}",
                 ],
                 disable = ["-DENABLE_ZSTD=OFF"],
             ),

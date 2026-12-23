@@ -1,7 +1,0 @@
-schema = 1
-
-kind = "dep"
-name = "liblz4"
-id = "liblz4"
-
-recipe = "liblz4.star"

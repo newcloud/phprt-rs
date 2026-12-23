@@ -211,7 +211,8 @@ version = "php-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz"
 join = "https://www.php.net/distributions/{link}"
 ```
 
-- 源码段名由 `package.toml` 的 `name` 或 `catalog` 别名决定；同名产品的多个 Package
+- 源码段名由 `package.toml` 的 `catalog` 或按类型默认生成：Product 默认逻辑产品名，
+  Component 默认 `{product}-{name}`，Dep / Tool 默认 `name`；同名产品的多个 Package
   按版本线合并成只读 `Catalog`。
 - 每条线是一个非空数组，数组里每个元素必须有 `version` 和 `url`；
   版本号在同一条线里不能重复。
@@ -244,7 +245,8 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
 | Product | `bundles/product/<产品>/<产品>@<系列>.toml`（default Tag）或 `<产品>-<tag>@<系列>.toml`（非 default Tag） | `ProductBundleIndex` 按安装目标的 `target_name + series` 选择 | 该产品形态的默认值和覆盖项 |
 
 - Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`；
-  `package_name` 精确引用 Product Package id，`tag` 是产品形态标识。
+  `product` 是逻辑产品，`package_name` 引用 Product Package 的自然定义名（不是手写 id），
+  按 `(package_name, series)` 定位并由逻辑 `product` 校验；`tag` 是产品形态标识。
 - Product Bundle 禁止旧字段 `name` / `default` / `package`；`tag` 不允许为空，只允许
   小写 ASCII 字母、数字和单个连字符（不能首尾或连续连字符），`default` 是保留 Tag。
 - 文件名必须与 Header 一致：`tag == "default"` 用 `{product}@{series}.toml`，非 default
@@ -252,15 +254,15 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   `scripts/check-bundles.py` 负责；运行时 `ProductBundleIndex` 从 Header 读取身份，
   不从文件名推断，只校验目录。
 - `ProductBundleIndex` 扫描 `bundles/product/**/*.toml` 的全部文件的 Header，不做内容
-  解析；校验 Header、标识符、目录、按 `package_name` 调用 `PackageIndex::product_by_id()`
-  的 Package 引用（存在、类型 product、逻辑产品一致、支持该 series），以及
+  解析；校验 Header、标识符、目录、按 `(package_name, series)` 查 Product Package
+  引用（存在、类型 product、逻辑产品一致、支持该 series），以及
   `product+series+tag` 和 `target_name+series` 唯一性，提供 `filter(product, series)`、
   `entries_by_target(target_name)`、`resolve(target_name, series)`。没有 default Bundle
   的系列不会阻断命令；选中的非 default Bundle 进入 `BundleLayers` 后做完整系列校验。
 - 安装目标由统一函数生成：`generate_target(product, tag)` 在 default 时为 `product`，
   否则为 `{product}-{tag}`；完整安装目标是 `target_name@series`。用户写显式补丁版本时，
-  先按 `target_name` 枚举候选 Bundle，再用候选 `package_name` 对应 Product Package 的
-  series / catalog 判断补丁归属，必须唯一命中；不按逻辑 Product 猜测。`default` 只是
+  先按 `target_name` 枚举候选 Bundle，再用候选 `(package_name, series)` 对应 Product Package
+  的逻辑产品 / catalog 判断补丁归属，必须唯一命中；不按逻辑 Product 猜测。`default` 只是
   目标生成规则，不再自动选择默认 Bundle。
 - Platform Bundle 使用 `name` / `default` 字段；`PlatformBundleIndex` 扫描
   `bundles/platform/*.toml`，只读取 Header 并校验 `name` 唯一、名字是合法标识符。
@@ -471,7 +473,7 @@ features = ["simd"]
 [product]
 product = "php"
 series = "8.5"
-package_name = "php-8.5"
+package_name = "php"
 tag = "default"
 features = []
 
@@ -517,7 +519,7 @@ libxml = {}
 - `target` 是保留字段，不会进入产品 domain。
 
 - `[product]` 必须同时存在 `product` / `series` / `package_name` / `tag` 且符合 Header /
-  标识符规则；`package_name` 必须在 Package Index 中存在、类型为 product、逻辑产品与
+  标识符规则；`package_name` 必须对应 Package Index 中的一个 Product Package，其逻辑产品与
   `product` 一致、且支持该 `series`。顶层旧裸键一律拒绝。
 - `[components]` 只写**有独立版本线的组件**（如 `swoole`、`xdebug`）；值只能是 catalog
   里存在的线或 `{ version, pin }`。bundled 组件（如 `openssl`、`curl`、`libxml`）没有
@@ -753,7 +755,6 @@ provider 包在 `package.toml` 声明 `catalog = "zlib-ng"` 与 `[provides]`，r
 ```toml
 # packages/dep/zlib-ng-compat/package.toml
 name = "zlib-ng-compat"
-id = "zlib-ng-compat"
 catalog = "zlib-ng"
 
 [provides."2.3"]
@@ -781,7 +782,8 @@ TARGET = target
 ```
 
 - 包名 = `package.toml` 的 `name`；槽名在解析时绑定。
-- `catalog` 写源码段名，默认等于包名；该段必须存在，且不能是产品段。一个源码段可以
+- `catalog` 用于显式共享源码段，默认按类型生成（Component 为 `{product}-{name}`，
+  Product 为逻辑产品名，Dep / Tool 为 `name`）；该段必须存在，且不能是产品段。一个源码段可以
   被多个包共用（native 包和 compat 包共享 `zlib-ng`），补丁只写一处。
 - 包名和源码段相同、只填别的槽时不用写 `catalog`：
 
@@ -815,6 +817,15 @@ TARGET = target
 `[compat.<线>]` 里用可选的 `recipe` 覆盖该版本线的 Star 文件。一个逻辑组件只有
 一个包，多版本线共用同一份 `source.toml`、组件名、state key 和 Bundle key；只有
 需要按版本线使用不同构建逻辑时才拆 Recipe 文件。
+组件与依赖的逻辑名分属不同作用域：组件身份是 `(product, name)`，依赖身份是 `(dep, name)`。
+Package 定义不写 `id`：加载时按作用域生成内部键（`component:{product}:{name}`、
+`dep:{name}`、`tool:{name}`、`product:{name}:{series}`），Package 自然名按类型校验唯一性
+（Product 为 `(name, series)`，Component 为 `(product, name)`，Dep / Tool 为 `name`）。
+Component 默认源码段为 `{product}-{name}`（如 `php-lz4`），Dep / Tool 默认为自身 `name`，
+Product 默认为逻辑产品名；显式 `catalog` 只用于共享源码段。Bundle 的 `[components]` 与
+`[deps]` 允许同名；Resolver、Bindings、State、Lock 和 Scheme 中组件线与依赖线分开保存，
+不能合并为按裸名字索引的 map。
+
 
 以 `swoole` 为例：
 
@@ -824,7 +835,6 @@ schema = 1
 
 kind = "component"
 name = "swoole"
-id = "swoole"
 product = "php"
 
 [compat."4.8"]
@@ -895,7 +905,10 @@ packages/components/php/swoole/
 
 ## 4.3 package.toml：Product Package 声明
 
-Product Package 用 `series` 的值类型区分单系列和多系列：
+Product Package 的 `name` 是包定义自然名，`(name, series)` 唯一；可选的 `product`
+表示逻辑产品，省略时等于 `name`。不同定义名可共用逻辑产品和系列（例如 `name = "php-small"`、
+`product = "php"`、`series = "8.6"` 与 `name = "php"`、`series = "8.6"`），Bundle 用
+`package_name` 选择包定义。Product Package 用 `series` 的值类型区分单系列和多系列：
 
 - `series = "8.6"`：单系列。`[deps]` 和 `[components.<名>.deps]` 直接写 `依赖槽 = ["允许线"]`。
 - `series = ["1.29", "1.30", "1.31"]`：多系列，至少两个元素且不能重复。`[deps."<系列>"]` 和
@@ -1032,7 +1045,7 @@ TARGET = target
 - `runtime_ignore` 是组件级运行时审计白名单（SONAME -> 理由），只有 component 能用；
   只跳过安装后审计里“`DT_NEEDED` 有、但本节点声明闭包没有该 SONAME”的告警。
   用于上游产物会链接宿主进程已加载的库、但 recipe 不声明该依赖的版本线（例如
-  swoole 4.8 / 5.1 在找到 libbrotli 时默认链接 brotli，由 PHP 进程加载 libbrotli）。
+  swoole 4.8 / 5.1 在找到 `brotli` 依赖时默认链接 `libbrotli`，由 PHP 进程加载 `libbrotli`）。
   不影响按声明闭包复制依赖、`ldd` 解析检查或 RPATH 检查；key 不能为空或含 `/`，
   理由不能为空。
 - `constraints` 是组件对父产品的约束，元素由 `conflicts()` 构造：

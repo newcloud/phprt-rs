@@ -2,7 +2,6 @@ schema = 1
 
 kind = "product"
 name = "php"
-id = "php-8.1"
 series = "8.1"
 extendable = true
 

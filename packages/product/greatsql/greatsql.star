@@ -45,15 +45,15 @@ def target(ctx):
                 },
             ),
             need(
-                "libzstd",
+                "zstd",
                 sources = ["bundled", "managed", "system"],
                 # cmake/zstd.cmake 同样只认 bundled / system；用 CMAKE_PREFIX_PATH
-                # 让 FIND_PATH / FIND_LIBRARY 在 phprt 前缀里找 zstd.h / libzstd。
+                # 让 FIND_PATH / FIND_LIBRARY 在 phprt 前缀里找 zstd.h / zstd。
                 configure = {
                     "bundled": ["-DWITH_ZSTD=bundled"],
                     "managed": [
                         "-DWITH_ZSTD=system",
-                        "-DCMAKE_PREFIX_PATH={dep:libzstd}",
+                        "-DCMAKE_PREFIX_PATH={dep:zstd}",
                     ],
                     "system": ["-DWITH_ZSTD=system"],
                 },
@@ -77,7 +77,7 @@ def target(ctx):
                 },
             ),
             need(
-                "liblz4",
+                "lz4",
                 sources = ["bundled", "managed", "system"],
                 # cmake/lz4.cmake 只认 bundled / system；managed 用 system +
                 # 缓存变量指到 phprt 前缀。不要用 CMAKE_PREFIX_PATH：zstd 的
@@ -86,14 +86,14 @@ def target(ctx):
                     "bundled": ["-DWITH_LZ4=bundled"],
                     "managed": [
                         "-DWITH_LZ4=system",
-                        "-DLZ4_INCLUDE_DIR={dep:liblz4}/include",
-                        "-DLZ4_SYSTEM_LIBRARY={dep:liblz4}/lib/liblz4.so",
+                        "-DLZ4_INCLUDE_DIR={dep:lz4}/include",
+                        "-DLZ4_SYSTEM_LIBRARY={dep:lz4}/lib/liblz4.so",
                     ],
                     "system": ["-DWITH_LZ4=system"],
                 },
             ),
             need(
-                "libprotobuf",
+                "protobuf",
                 sources = ["bundled", "managed", "system"],
                 # cmake/protobuf.cmake 只认 bundled / system；system 走
                 # FIND_PACKAGE(Protobuf)，managed 用缓存变量把每一份都指到
@@ -103,25 +103,25 @@ def target(ctx):
                     "bundled": ["-DWITH_PROTOBUF=bundled"],
                     "managed": [
                         "-DWITH_PROTOBUF=system",
-                        "-DProtobuf_INCLUDE_DIR={dep:libprotobuf}/include",
-                        "-DProtobuf_LIBRARY={dep:libprotobuf}/lib/libprotobuf.so",
-                        "-DProtobuf_LITE_LIBRARY={dep:libprotobuf}/lib/libprotobuf-lite.so",
-                        "-DProtobuf_PROTOC_LIBRARY={dep:libprotobuf}/lib/libprotoc.so",
-                        "-DProtobuf_PROTOC_EXECUTABLE={dep:libprotobuf}/bin/protoc",
+                        "-DProtobuf_INCLUDE_DIR={dep:protobuf}/include",
+                        "-DProtobuf_LIBRARY={dep:protobuf}/lib/libprotobuf.so",
+                        "-DProtobuf_LITE_LIBRARY={dep:protobuf}/lib/libprotobuf-lite.so",
+                        "-DProtobuf_PROTOC_LIBRARY={dep:protobuf}/lib/libprotoc.so",
+                        "-DProtobuf_PROTOC_EXECUTABLE={dep:protobuf}/bin/protoc",
                         # MySQL 用 FIND_LIBRARY_DEPENDENCIES（ldd）把 protobuf 的
                         # 传递依赖写成不带路径的 -lprotobuf / -labsl_*（shared
                         # abseil 时有 -labsl_*）；这些前缀不在链接器默认目录里，
                         # 不补 -L 会撞上宿主的旧 protobuf。static abseil 时
-                        # libprotobuf*.so 不导出 NEEDED，但 libprotobuf recipe
+                        # libprotobuf*.so 不导出 NEEDED，但 protobuf recipe
                         # 关了 version script，absl 符号直接从 libprotobuf*.so
                         # 导出，消费方照常链 -lprotobuf 即可。
                         # 这里用 config 专用的 linker flags：通用的
                         # CMAKE_*_LINKER_FLAGS 已经被 libaio 的 -L / rpath 占用，
                         # 同一个 -D 写两次只有最后一条生效。BUILD_CONFIG 固定是
                         # mysql_release，对应的 CMAKE_BUILD_TYPE 就是 RelWithDebInfo。
-                        "-DCMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO=-L{dep:libprotobuf}/lib -L{dep:abseil}/lib",
-                        "-DCMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO=-L{dep:libprotobuf}/lib -L{dep:abseil}/lib",
-                        "-DCMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO=-L{dep:libprotobuf}/lib -L{dep:abseil}/lib",
+                        "-DCMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO=-L{dep:protobuf}/lib -L{dep:abseil}/lib",
+                        "-DCMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO=-L{dep:protobuf}/lib -L{dep:abseil}/lib",
+                        "-DCMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO=-L{dep:protobuf}/lib -L{dep:abseil}/lib",
                     ],
                     "system": ["-DWITH_PROTOBUF=system"],
                 },

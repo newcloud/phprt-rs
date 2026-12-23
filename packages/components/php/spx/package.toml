@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "spx"
-id = "spx"
 product = "php"
 
 recipe = "spx.star"

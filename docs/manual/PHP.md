@@ -275,7 +275,7 @@ phprt 不编译 PHP；xcaddy 和 Go 由 phprt 准备，`xcaddy build` 自己生�
 - 构建统一走 xcaddy，不用源码里的 `caddy/frankenphp` 直接 `go build`。
 - 每个 `--with` 都写死版本；FrankenPHP 本身和三个 Caddy 模块的版本写在产品
   `packages/product/frankenphp/frankenphp.star` 与 `package.toml` 里，不经过 catalog。
-- phprt 额外处理的只有依赖：准备 `watcher-c` 和 `libbrotli` 的 include / lib /
+- phprt 额外处理的只有依赖：准备 `watcher-c` 和 `brotli` 的 include / lib /
   pkg-config，让 xcaddy 的 cgo 编译能链接到它们，保留文件监听和 Brotli 压缩。
 - `--php-path` 只指向已经装好的 PHP；PHP 的编译、升级、重装都由用户自己执行。
 
@@ -471,7 +471,7 @@ version = "1.14.0"
 产物是 `bin/frankenphp`。
 
 - `CGO_CFLAGS` / `CGO_LDFLAGS` 从 `php-config --includes` / `--ldflags` / `--libs`
-  和 `{input:php_path}` 取；watcher、libbrotli 的 `-I`、`-L` 由依赖补上。
+  和 `{input:php_path}` 取；watcher、brotli 的 `-I`、`-L` 由依赖补上。
 - 构建标签是 `nobadger,nomysql,nopgx,deprecated_topic,deprecated_claim`，不额外加
   `nowatcher` / `nobrotli`。
 - 链接时写绝对 rpath：xcaddy 编完会立刻执行 `frankenphp version` 验证，这时
@@ -500,7 +500,7 @@ FrankenPHP 1.14 依赖 `github.com/e-dant/watcher` 的 C 库。
 `release/0.14.5` 归档）；`packages/dep/watcher/watcher.star` 不走上游 cmake，
 直接编 C 接口，产物是 `lib/libwatcher-c.so` 和 `include/wtr/watcher-c.h`。
 
-brotli 复用 nginx 的 `libbrotli` 依赖；Caddy 的 `caddy-cbrotli` 通过 pkg-config
+brotli 复用 nginx 的 `brotli` 依赖；Caddy 的 `caddy-cbrotli` 通过 pkg-config
 找它。bundle 默认依赖：
 
 ```toml
@@ -513,7 +513,7 @@ tag = "default"
 
 [deps]
 watcher = "0.14"
-libbrotli = "1.2"
+brotli = "1.2"
 ```
 
 ### 3.7 运行时
@@ -531,7 +531,7 @@ runtime = runtime(
 )
 ```
 
-- watcher / libbrotli 从各自 dep 收进 `lib/phprt`；`bin/frankenphp` 指向 `lib/phprt`
+- watcher / brotli 从各自 dep 收进 `lib/phprt`；`bin/frankenphp` 指向 `lib/phprt`
   的 `$ORIGIN` rpath 由布局自动生成，不写在 recipe 里。
 - `{input:php_path}/lib` 用来找 `libphp.so`；static embed 时用同一目录下的
   `libphp.a`，依赖库路径由 `php-config --ldflags` 带出。PHP 产品构建时会把完整
@@ -539,7 +539,7 @@ runtime = runtime(
   `php-config --ldflags`。
 - `{input:php_path}/lib/phprt` 用来找 shared embed 时 `php-config --libs` 带出的依赖。
 - PHP 用 `--static --sapi cli,embed-static --thread-safety zts` 构建、FrankenPHP
-  再带 `--static` 安装时，PHP 依赖和 watcher / libbrotli 都静态链入 `bin/frankenphp`；
+  再带 `--static` 安装时，PHP 依赖和 watcher / brotli 都静态链入 `bin/frankenphp`；
   `ldd` 只剩系统运行库（实测 `libm` / `libstdc++` / `libresolv` / `libgcc_s` / `libc`）。
 - PHP 树被删、搬家或重编到新版本后，FrankenPHP 需要重新链接；
   重新执行 `install frankenphp@1.14 --php-path=<新路径> --reinstall`。
@@ -609,7 +609,7 @@ PHP 后要显式 `--reinstall`。
   vulcain / cbrotli）需要联网；之后用同一份 module cache，`--offline` 在缓存齐全
   时可以重编。`--offline` 只约束 phprt 自己的下载器，不阻止 `go` / `xcaddy`
   访问网络。
-- `--downloads` 只下载 watcher、libbrotli 和 Go 预编译包；xcaddy 与 Go 模块在第一次
+- `--downloads` 只下载 watcher、brotli 和 Go 预编译包；xcaddy 与 Go 模块在第一次
   `install` 时拉取。缓存为空时 `--offline` 报错，提示先联网装一次。
 
 ### 3.10 验收
@@ -682,7 +682,7 @@ phprt install frankenphp@1.14 --php-path=./.phprt/php-8.5.13 --offline
 ```
 
 同时确认安装 FrankenPHP 时没有编译 PHP：构建日志里不出现 `product:php@...`，
-只出现 `dep:watcher` / `dep:libbrotli` / `product:frankenphp`；
+只出现 `dep:watcher` / `dep:brotli` / `product:frankenphp`；
 go 和 xcaddy 都是宿主工具，只出现在 tools 报告里，不产生构建节点。
 
 再确认没有走 catalog 下载 FrankenPHP 源码：
@@ -770,9 +770,9 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 | mongodb | 2.6.0 | 编译通过，模块可加载；`MongoDB\Driver\Manager` 可用 | 已加入 `2.6` 线，并写入 8.2～8.6 bundle；使用源码包自带 libbson / libmongoc |
 | opentelemetry | 1.5.0 | 编译通过，模块可加载；`opentelemetry` 扩展可用 | 已加入 `1.5` 线，并写入 8.0～8.6 bundle |
 | mailparse | 3.2.2 | 编译通过，模块可加载；`mailparse_msg_parse()` 可用 | 已加入 `3.2` 线，并写入 7.4～8.6 bundle |
-| zstd | 0.19.1 | 7.4～8.6 编译、安装、压缩往返通过 | 已加入 `0.19` 线，并写入 7.4～8.6 bundle；使用树内 `libzstd` 1.6 |
-| brotli | 0.21.1 | 7.4～8.6 编译、安装、压缩往返通过 | 已加入 `0.21` 线，并写入 7.4～8.6 bundle；使用树内 `libbrotli` 1.2 |
-| lz4 | 0.8.2 | 7.4～8.6 编译安装、最小安装 shared / `--static` 通过；`lz4_compress` / `lz4_uncompress`（block / raw / frame）往返通过 | 已加入 `0.8` 线，并写入 7.4～8.6 及各 full-ext bundle；使用树内 `liblz4` 1.10（原 dep `lz4` 改名 `liblz4`），不编源码包自带 lz4 拷贝；进入 `php-full-ext@8.6` 默认组件 |
+| zstd | 0.19.1 | 7.4～8.6 编译、安装、压缩往返通过 | 已加入 `0.19` 线，并写入 7.4～8.6 bundle；使用树内 `zstd` 依赖 1.6，组件身份与源码段为 `php-zstd` |
+| brotli | 0.21.1 | 7.4～8.6 编译、安装、压缩往返通过 | 已加入 `0.21` 线，并写入 7.4～8.6 bundle；使用树内 `brotli` 依赖 1.2，组件身份与源码段为 `php-brotli` |
+| lz4 | 0.8.2 | 7.4～8.6 编译安装、最小安装 shared / `--static` 通过；`lz4_compress` / `lz4_uncompress`（block / raw / frame）往返通过 | 已加入 `0.8` 线，并写入 7.4～8.6 及各 full-ext bundle；使用树内 `lz4` 依赖 1.10，组件内部键与源码段按 `(php, lz4)` 自动生成为 `php-lz4`，与 dep `lz4` 分属组件 / 依赖作用域；不编源码包自带 lz4 拷贝；进入 `php-full-ext@8.6` 默认组件 |
 | inotify | 3.0.1 | 7.4～8.6 编译安装、`inotify_init()` 通过 | 已加入 `3.0` 线，并写入 7.4～8.6 bundle；仅 Linux（recipe 用 `PLATFORM` 限制） |
 | dio | 0.3.0（8.0+）/ 0.2.2（7.4） | 7.4～8.6 编译安装、`dio_open()` / `dio_write()` 通过 | 已加入 `0.3` 线（8.0～8.6）与 `0.2` 线（7.4），并写入各系列 bundle |
 | ev | 1.3.1（8.0+）/ 1.1.5（7.4） | 7.4～8.6 编译安装、`EvLoop` 可用 | 已加入 `1.3` 线（8.0～8.6）与 `1.1` 线（7.4），并写入各系列 bundle；复用默认 bundle 的 `sockets` |
@@ -781,7 +781,7 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 | spx | 0.4.22 | 7.4～8.5 编译安装、`spx_profiler_start()` 通过；上游明确 `< 8.6`，不支持 8.6 | 已加入 `0.4` 线，并写入 7.4～8.5 bundle；依赖既有 `zlib` 依赖槽（`--with-zlib-dir={dep:zlib}`），不进 8.6 full-ext |
 | xhprof | 2.3.10 | 7.4～8.6 编译安装、`xhprof_enable()` / `xhprof_disable()` 通过 | 已加入 `2.3` 线，并写入 7.4～8.6 bundle；PECL 包源码在 `extension/`，recipe `prepare` 复制到根目录 |
 | raphf | 2.0.2 | 7.4～8.6 编译安装、最小安装 shared / `--static` 通过；`extension_loaded('raphf')` 通过 | 已加入 `2.0` 线，并写入 7.4～8.6 bundle；PHP 8.6 用 recipe `prepare` 补 `ZEND_RESULT_CODE` / `zval_dtor` 兼容宏 |
-| http | 4.3.1 | 8.0～8.6 编译安装、最小安装 shared / `--static` 通过；`http\Client` / `http\Url` 可用；7.4 由上游 4.x 不支持且 3.x 依赖 `propro` | 已加入 `4.3` 线，并写入 8.0～8.6 bundle；`needs` 用 `component("raphf")` 自动带入 `raphf`，依赖 `libcurl` / `zlib` / `libbrotli`，ini 为 `20-raphf.ini` / `21-http.ini`；进入 `php-full-ext@8.6` 默认组件 |
+| http | 4.3.1 | 8.0～8.6 编译安装、最小安装 shared / `--static` 通过；`http\Client` / `http\Url` 可用；7.4 由上游 4.x 不支持且 3.x 依赖 `propro` | 已加入 `4.3` 线，并写入 8.0～8.6 bundle；`needs` 用 `component("raphf")` 自动带入 `raphf`，依赖 `libcurl` / `zlib` / `brotli`，ini 为 `20-raphf.ini` / `21-http.ini`；进入 `php-full-ext@8.6` 默认组件 |
 | parallel | 1.2.16 | 在 PHP 8.6 ZTS（`php-zts-embed@8.6`）上编译通过，模块可加载；`Parallel\Runtime` / `Future` 可用；NTS 在求解阶段报 `error[parallel-zts]` | 已加入 `1.2` 线，写入 8.0～8.6 与 `php-zts-embed@8.6` bundle；recipe 用 `constraints` 声明只支持 ZTS |
 | pcov | 1.0.12 | 7.4～8.5 编译通过；8.6 因 `INI_STR` 类型变化失败 | 已加入 `1.0` 线，写入 7.4～8.5 bundle |
 | ds | 2.0.0 | 8.2～8.5 编译通过；8.6 因 `XtOffsetOf` 删除失败 | 已加入 `2.0` 线，写入 8.2～8.5 bundle |
@@ -866,9 +866,9 @@ phprt add php@8.5 simplexml
 phprt add php@8.5 xml
 phprt add php@8.5 xmlreader
 phprt add php@8.5 xmlwriter
-phprt add php@8.5 zstd                 # 外部扩展，shared；使用树内 libzstd
-phprt add php@8.5 brotli               # 外部扩展，shared；使用树内 libbrotli
-phprt add php@8.5 lz4                  # 外部扩展，shared；使用树内 liblz4
+phprt add php@8.5 zstd                 # 外部扩展，shared；使用树内 zstd
+phprt add php@8.5 brotli               # 外部扩展，shared；使用树内 brotli
+phprt add php@8.5 lz4                  # 外部扩展，shared；使用树内 lz4
 phprt add php@8.5 inotify
 phprt add php@8.5 dio
 phprt add php@8.5 ev
@@ -891,8 +891,8 @@ libxml2 >= 2.15.1，而 PHP 7.4 / 8.0 的 libxml2 固定在 2.11；`openldap` �
 
 `simplexml` / `xml` / `xmlreader` / `xmlwriter` 复用 libxml2，未选中时由
 `BUILTIN_DISABLE` 的 `--disable-*` 关闭；`zstd` / `brotli` / `lz4` 是外部扩展，显式使用
-`--with-libzstd` / `--with-libbrotli` / `--with-lz4-includedir={dep:liblz4}` 链接树内
-`libzstd` / `libbrotli` / `liblz4` 依赖（不是源码包自带拷贝）。`inotify` 仅 Linux；`dio` 在 PHP 7.4 选 `0.2` 线、8.0～8.6 选 `0.3` 线，
+`--with-libzstd` / `--with-libbrotli` / `--with-lz4-includedir={dep:lz4}` 链接树内
+`zstd` / `brotli` / `lz4` 依赖（不是源码包自带拷贝）。`inotify` 仅 Linux；`dio` 在 PHP 7.4 选 `0.2` 线、8.0～8.6 选 `0.3` 线，
 `ev` 在 PHP 7.4 选 `1.1` 线、8.0～8.6 选 `1.3` 线；`deepclone` 上游最低要求 PHP 8.2，
 只在 8.2～8.6 可用；`spx` 0.4.22 上游明确只支持到 PHP 8.5，7.4～8.5 可用、8.6 选择
 时报未知组件，不进入 `php-full-ext@8.6`；`xhprof` PECL 包源码位于 `extension/`，
@@ -901,7 +901,7 @@ recipe 用幂等 `prepare` 复制到根目录，并把 `ZEND_TSRMLS_CACHE_DEFINE
 与 Zend 的 `_tsrm_ls_cache` 重复定义。
 `raphf` 2.0.2 支持 PHP 7.4～8.6；`http` 4.3.1 的 `package.xml` 要求 PHP >= 8.0，只写入
 8.0～8.6，7.4 选择时在求解阶段报未知组件（7.x 的 `http` 3.x 另需 `propro`，未接入）。
-`http` 的 `needs = ["libcurl", "zlib", "libbrotli", component("raphf")]` 自动带入
+`http` 的 `needs = ["libcurl", "zlib", "brotli", component("raphf")]` 自动带入
 `raphf` 并保证先构建、先加载；`http` 的 configure 用 `curl-config` 探测 libcurl，
 `libcurl` recipe 默认安装 `curl-config` 脚本；可选 libevent / idn2 / icu / idn 等固定传
 `--without-http-*-dir`。`raphf` 在 `prepare` 中发布 `php_raphf_api.h`、去掉

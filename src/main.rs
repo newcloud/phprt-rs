@@ -942,16 +942,21 @@ fn resolve_package_base(
     series: &str,
     product_version: &str,
     selected: &[String],
-    prelim_lines: &BTreeMap<String, bind::SlotChoice>,
+    prelim_component_lines: &BTreeMap<String, bind::SlotChoice>,
+    prelim_dep_lines: &BTreeMap<String, bind::SlotChoice>,
+    component_version_pins: &BTreeMap<String, String>,
     version_pins: &BTreeMap<String, String>,
     platform: &PlatformContext,
     mut dep_sources: BTreeMap<String, recipe::DepSource>,
 ) -> Result<PackageBaseResolution> {
     let active_components = selected_external_components(&repo.packages, product_name, selected);
     let pins = lock::EffectivePins {
-        lines: prelim_lines.clone(),
+        lines: prelim_dep_lines.clone(),
+        component_lines: prelim_component_lines.clone(),
         versions: version_pins.clone(),
+        component_versions: component_version_pins.clone(),
     };
+    let empty_slots = BTreeSet::new();
     let component_bindings = if active_components.is_empty() {
         bind::Bindings::default()
     } else {
@@ -966,6 +971,7 @@ fn resolve_package_base(
             platform,
             &dep_sources,
             &active_components,
+            &empty_slots,
             &repo.product_package_id,
         )?
     };
@@ -1010,8 +1016,7 @@ fn resolve_package_base(
     for _ in 0..MAX_ROUNDS {
         let edges = package_base_needs(&known)?;
         resolve_edges_sources(&edges, &mut dep_sources)?;
-        let mut active = managed_slots_from_edges(&edges, &dep_sources);
-        active.extend(active_components.iter().cloned());
+        let active_slots = managed_slots_from_edges(&edges, &dep_sources);
         bindings = bind::resolve_scoped_for_package(
             catalog,
             bundle,
@@ -1022,7 +1027,8 @@ fn resolve_package_base(
             &pins,
             platform,
             &dep_sources,
-            &active,
+            &active_components,
+            &active_slots,
             &repo.product_package_id,
         )?;
         load_bound_package_deps(repo, catalog, &bindings, metas, platform, &mut known)?;
@@ -1168,18 +1174,27 @@ struct SolveSnapshot {
 }
 
 fn solve_bindings_summary(bindings: &bind::Bindings) -> Vec<(String, String, String, String)> {
-    bindings
+    let mut out: Vec<(String, String, String, String)> = bindings
         .lines
         .iter()
         .map(|(slot, bound)| {
             (
-                slot.clone(),
+                format!("dep:{slot}"),
                 bound.package.clone(),
                 bound.line.clone(),
                 bound.virtual_line.clone(),
             )
         })
-        .collect()
+        .collect();
+    out.extend(bindings.component_lines.iter().map(|(name, bound)| {
+        (
+            format!("component:{name}"),
+            bound.package.clone(),
+            bound.line.clone(),
+            bound.virtual_line.clone(),
+        )
+    }));
+    out
 }
 
 fn solve_targets_summary(
@@ -1344,7 +1359,9 @@ fn expand_package_feature_needs(
     product_name: &str,
     series: &str,
     selected: &[String],
-    prelim_lines: &BTreeMap<String, bind::SlotChoice>,
+    prelim_component_lines: &BTreeMap<String, bind::SlotChoice>,
+    prelim_dep_lines: &BTreeMap<String, bind::SlotChoice>,
+    component_version_pins: &BTreeMap<String, String>,
     version_pins: &BTreeMap<String, String>,
     platform: &PlatformContext,
     host: &crate::host_commands::Env,
@@ -1356,8 +1373,10 @@ fn expand_package_feature_needs(
 ) -> Result<(bind::Bindings, BTreeMap<String, recipe::DepSource>)> {
     let active_components = selected_external_components(&repo.packages, product_name, selected);
     let pins = lock::EffectivePins {
-        lines: prelim_lines.clone(),
+        lines: prelim_dep_lines.clone(),
+        component_lines: prelim_component_lines.clone(),
         versions: version_pins.clone(),
+        component_versions: component_version_pins.clone(),
     };
     let mut bindings = initial_bindings.clone();
     let mut history: Vec<SolveSnapshot> = Vec::new();
@@ -1387,8 +1406,7 @@ fn expand_package_feature_needs(
             )?
         };
         resolve_edges_sources(&edges, &mut dep_sources)?;
-        let mut active = managed_slots_from_edges(&edges, &dep_sources);
-        active.extend(active_components.iter().cloned());
+        let active_slots = managed_slots_from_edges(&edges, &dep_sources);
         let new_bindings = bind::resolve_scoped_for_package(
             catalog,
             bundle,
@@ -1399,7 +1417,8 @@ fn expand_package_feature_needs(
             &pins,
             platform,
             &dep_sources,
-            &active,
+            &active_components,
+            &active_slots,
             &repo.product_package_id,
         )?;
         let _ = load_bound_package_deps(repo, catalog, &new_bindings, metas, platform, known)?;
@@ -2017,7 +2036,8 @@ fn run_body(
         }
     }
 
-    let (cli_pins, dep_specs) = pins_from_cli(&catalog, &raw, &components.dep, &metas)?;
+    let (cli_pins, dep_specs) =
+        pins_from_cli(&catalog, &raw, &components.dep, &metas, &product_name)?;
 
     // 方案列表是完整方案：直接替换，不补 bundle 默认集。
     // 这里只按名字铺开，mode / feature / dep 在 recipe 加载后由 parse_scheme 校验。
@@ -2103,7 +2123,12 @@ fn run_body(
                 .as_ref()
                 .map(|state| state.line.clone())
                 .filter(|line| !line.is_empty())
-                .or_else(|| project.bindings.get(name).map(|choice| choice.line.clone()))
+                .or_else(|| {
+                    project
+                        .component_bindings
+                        .get(name)
+                        .map(|choice| choice.line.clone())
+                })
                 .unwrap_or_default();
             let version = state
                 .as_ref()
@@ -2122,21 +2147,36 @@ fn run_body(
     // bindings 里已删除组件的残留不加进来：它不是当前方案的节点。
     // catalog 里已经没有的 line 也不在这里报错：它可能只是已删除组件留下的
     // stale binding。真正的 pin 在第二遍按当前闭包生成，闭包内的失效线仍会报错。
-    let mut prelim_lines = project.bindings.clone();
-    prelim_lines.retain(|name, choice| {
+    let mut prelim_component_lines = project.component_bindings.clone();
+    prelim_component_lines.retain(|name, choice| {
+        selected.contains(name)
+            && bind::usable_component_choice(
+                &catalog,
+                &metas,
+                &product_name,
+                name,
+                &choice.line,
+            )
+    });
+    for (name, pin) in &cli_pins.components {
+        prelim_component_lines.insert(name.clone(), pin.choice.clone());
+    }
+    let mut prelim_dep_lines = project.bindings.clone();
+    prelim_dep_lines.retain(|name, choice| {
         (selected.contains(name) || metas.iter().any(|m| m.kind == Kind::Dep && &m.name == name))
             && bind::usable_choice(&catalog, &metas, name, choice)
     });
-    for (name, pin) in &cli_pins {
-        prelim_lines.insert(name.clone(), pin.choice.clone());
+    for (name, pin) in &cli_pins.deps {
+        prelim_dep_lines.insert(name.clone(), pin.choice.clone());
     }
     // `--lock`：用 state 记录的实际补丁参与解析；只对本次闭包里真正绑定的
     // 槽生效，闭包外的历史依赖不会被读到。
     let mut lock_versions: BTreeMap<String, String> = BTreeMap::new();
+    let mut component_lock_versions: BTreeMap<String, String> = BTreeMap::new();
     if lock {
         for (name, component) in &project.components {
             if !bundled.contains(name) && !component.version.is_empty() {
-                lock_versions.insert(name.clone(), component.version.clone());
+                component_lock_versions.insert(name.clone(), component.version.clone());
             }
         }
         for (name, dep) in &project.deps {
@@ -2146,13 +2186,23 @@ fn run_body(
         }
     }
     // CLI 精确补丁（如 --dep openssl=3.5.9）始终参与解析；显式换线时丢掉旧补丁。
-    for (name, pin) in &cli_pins {
+    for (name, pin) in &cli_pins.deps {
         match &pin.version {
             Some(version) => {
                 lock_versions.insert(name.clone(), version.clone());
             }
             None => {
                 lock_versions.remove(name);
+            }
+        }
+    }
+    for (name, pin) in &cli_pins.components {
+        match &pin.version {
+            Some(version) => {
+                component_lock_versions.insert(name.clone(), version.clone());
+            }
+            None => {
+                component_lock_versions.remove(name);
             }
         }
     }
@@ -2187,7 +2237,9 @@ fn run_body(
         &series,
         &version,
         &selected,
-        &prelim_lines,
+        &prelim_component_lines,
+        &prelim_dep_lines,
+        &component_lock_versions,
         &lock_versions,
         &platform,
         dep_sources,
@@ -2348,7 +2400,9 @@ fn run_body(
             &product_name,
             &series,
             &selected,
-            &prelim_lines,
+            &prelim_component_lines,
+            &prelim_dep_lines,
+            &component_lock_versions,
             &lock_versions,
             &platform,
             &reg.host,
@@ -2696,18 +2750,20 @@ fn run_body(
             let features = reg_features(&reg, &sel);
 
             let download = download.expect("install/update 一定有下载参数");
+            let mut scheme_component_bindings = project.component_bindings.clone();
+            scheme_component_bindings.extend(pin_component_lines(&cli_pins));
             let mut scheme_bindings = project.bindings.clone();
-            scheme_bindings.extend(pin_lines(&cli_pins));
+            scheme_bindings.extend(pin_dep_lines(&cli_pins));
             let mut scheme = marker::Scheme::new(
                 &target_name,
                 &series,
                 &sel,
+                &scheme_component_bindings,
                 &scheme_bindings,
                 &project.sections,
                 &selected_thread_safety,
                 &selected_configure,
                 &resolved_inputs,
-                &is_dep_kind(&metas),
                 &project.features,
             );
             scheme
@@ -2923,7 +2979,8 @@ fn run_body(
                     .expect("非 --downloads 一定先做过复用判定"),
             )?;
 
-            project.bindings.extend(pin_lines(&cli_pins));
+            project.component_bindings.extend(pin_component_lines(&cli_pins));
+            project.bindings.extend(pin_dep_lines(&cli_pins));
             project.installed_version = version.clone();
             project.inputs = resolved_inputs.clone();
             // install / update 的最终方案（含 --component 和禁用结果）写进 state。
@@ -2970,9 +3027,17 @@ fn run_body(
                     &features,
                     &dep_defaults,
                 )?;
-                let desired: BTreeSet<String> = order.iter().map(|t| t.name.clone()).collect();
+                let desired_components: BTreeSet<String> = order
+                    .iter()
+                    .filter(|t| t.kind == Kind::Component)
+                    .map(|t| t.name.clone())
+                    .collect();
+                let desired_deps: BTreeSet<String> = order
+                    .iter()
+                    .filter(|t| t.kind == Kind::Dep)
+                    .map(|t| t.name.clone())
+                    .collect();
                 let bundled_set: BTreeSet<String> = bundled.iter().cloned().collect();
-                let is_dep = is_dep_kind(&metas);
                 // 版本来源：state 记录优先；state 没记录的闭包节点用本次解析的
                 // artifact 补齐（bindings 已经过两遍解析，反映 state 里的线）。
                 let exact = lock::exact_versions(
@@ -2981,19 +3046,33 @@ fn run_body(
                     &project,
                     &product_name,
                     &bundled_set,
-                    &is_dep,
-                    &desired,
+                    &desired_components,
+                    &desired_deps,
                     &bindings,
                 )?;
                 // 旧 state 或手工写入的闭包外 binding 不导出：命令里只保留当前节点。
+                let mut scheme_component_lines: BTreeMap<String, bind::SlotChoice> = project
+                    .component_bindings
+                    .iter()
+                    .filter(|(name, _)| desired_components.contains(*name))
+                    .map(|(name, choice)| (name.clone(), choice.clone()))
+                    .collect();
                 let mut scheme_lines: BTreeMap<String, bind::SlotChoice> = project
                     .bindings
                     .iter()
-                    .filter(|(name, _)| desired.contains(*name))
+                    .filter(|(name, _)| desired_deps.contains(*name))
                     .map(|(name, choice)| (name.clone(), choice.clone()))
                     .collect();
-                // 闭包里的依赖用解析后的具体包，保证 provider 不丢。
-                for name in exact.keys() {
+                // 闭包里的组件 / 依赖用解析后的具体包，保证 provider 不丢。
+                for name in exact.components.keys() {
+                    if let Some(bound) = bindings.component_lines.get(name) {
+                        scheme_component_lines.insert(
+                            name.clone(),
+                            bind::SlotChoice::named(&bound.package, &bound.line),
+                        );
+                    }
+                }
+                for name in exact.deps.keys() {
                     if let Some(bound) = bindings.lines.get(name) {
                         scheme_lines.insert(
                             name.clone(),
@@ -3001,18 +3080,19 @@ fn run_body(
                         );
                     }
                 }
-                let command = marker::scheme_command_locked(
+                let command = marker::scheme_command_locked_scoped(
                     &target_name,
                     &series,
                     &project.installed_version,
                     &sel,
+                    &scheme_component_lines,
                     &scheme_lines,
                     &project.sections,
                     &selected_thread_safety,
                     &selected_configure,
                     &project.inputs,
-                    &exact,
-                    &is_dep,
+                    &exact.components,
+                    &exact.deps,
                     &project.features,
                 );
                 let mut command = with_static_intent(command, static_intent);
@@ -3020,16 +3100,16 @@ fn run_body(
                 append_strip_flags(&mut command, &product_strip, &build_environment_strip);
                 print!("{}", buildenv::scheme_text(&project, command));
             } else {
-                let command = marker::scheme_command(
+                let command = marker::scheme_command_scoped(
                     &target_name,
                     &series,
                     &sel,
+                    &project.component_bindings,
                     &project.bindings,
                     &project.sections,
                     &selected_thread_safety,
                     &selected_configure,
                     &project.inputs,
-                    &is_dep_kind(&metas),
                     &project.features,
                 );
                 let mut command = with_static_intent(command, static_intent);
@@ -3211,18 +3291,20 @@ fn run_body(
             // 闭包只进入本次方案；state 只保存显式组件。
             let persist: Vec<String> = project.components.keys().cloned().collect();
             let features = reg_features(&reg, &sel);
+            let mut scheme_component_bindings = project.component_bindings.clone();
+            scheme_component_bindings.extend(pin_component_lines(&cli_pins));
             let mut scheme_bindings = project.bindings.clone();
-            scheme_bindings.extend(pin_lines(&cli_pins));
+            scheme_bindings.extend(pin_dep_lines(&cli_pins));
             let mut scheme = marker::Scheme::new(
                 &target_name,
                 &series,
                 &sel,
+                &scheme_component_bindings,
                 &scheme_bindings,
                 &project.sections,
                 &selected_thread_safety,
                 &selected_configure,
                 &resolved_inputs,
-                &is_dep_kind(&metas),
                 &project.features,
             );
             scheme
@@ -3237,7 +3319,10 @@ fn run_body(
 
             // 没有安装树时不代跑 install，只记方案。
             if matches!(site, marker::Site::Absent) {
-                project.bindings.extend(pin_lines(&cli_pins));
+                project
+                    .component_bindings
+                    .extend(pin_component_lines(&cli_pins));
+                project.bindings.extend(pin_dep_lines(&cli_pins));
                 project.sync_selection(&reg, &sel, &persist)?;
                 // 变体要按求解时实际用的 feature 集合算；bundle 的 [dep_options]
                 // 默认值只在求解时应用，原始 features 里没有，直接传会漏依赖。
@@ -3339,7 +3424,8 @@ fn run_body(
                     .expect("非 --downloads 一定先做过复用判定"),
             )?;
 
-            project.bindings.extend(pin_lines(&cli_pins));
+            project.component_bindings.extend(pin_component_lines(&cli_pins));
+            project.bindings.extend(pin_dep_lines(&cli_pins));
             project.installed_version = version.clone();
             project.sync_selection(&reg, &sel, &persist)?;
             let requests = dep_plan
@@ -3410,19 +3496,29 @@ fn run_body(
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
             // remove 已经得到最终闭包：闭包外的显式线不再有语义意义。
             // 必须在生成 Scheme 之前收窄，marker 里的指纹/命令才和 state 一致。
-            project.bindings.extend(pin_lines(&cli_pins));
-            let desired: BTreeSet<String> = order.iter().map(|t| t.name.clone()).collect();
-            project.prune_bindings(&desired);
+            project.component_bindings.extend(pin_component_lines(&cli_pins));
+            project.bindings.extend(pin_dep_lines(&cli_pins));
+            let desired_components: BTreeSet<String> = order
+                .iter()
+                .filter(|t| t.kind == Kind::Component)
+                .map(|t| t.name.clone())
+                .collect();
+            let desired_deps: BTreeSet<String> = order
+                .iter()
+                .filter(|t| t.kind == Kind::Dep)
+                .map(|t| t.name.clone())
+                .collect();
+            project.prune_bindings(&desired_components, &desired_deps);
             let mut scheme = marker::Scheme::new(
                 &target_name,
                 &series,
                 &sel,
+                &project.component_bindings,
                 &project.bindings,
                 &project.sections,
                 &selected_thread_safety,
                 &selected_configure,
                 &resolved_inputs,
-                &is_dep_kind(&metas),
                 &project.features,
             );
             scheme
@@ -3897,11 +3993,6 @@ fn fetch_sources(
     Ok(false)
 }
 
-/// 判断一个绑定名是不是依赖槽：是就走 `--dep`，不是就当组件版本线。
-fn is_dep_kind(metas: &[RecipeMeta]) -> impl Fn(&str) -> bool + '_ {
-    |name: &str| bind::slot_exists(metas, name)
-}
-
 /// `install` 的位置参数：一个产品，后面可以再跟一份完整方案列表。
 fn install_target(target: &[String]) -> Result<(String, Option<String>)> {
     match target {
@@ -4271,8 +4362,9 @@ fn pins_from_cli(
     raw: &[RawComponent],
     deps: &[String],
     metas: &[RecipeMeta],
-) -> Result<(BTreeMap<String, lock::CliPin>, Vec<lock::DepSpec>)> {
-    let mut pins = BTreeMap::new();
+    product: &str,
+) -> Result<(lock::CliPins, Vec<lock::DepSpec>)> {
+    let mut pins = lock::CliPins::default();
     for component in raw {
         if let Some(version) = &component.version {
             let Some(meta) = metas
@@ -4296,16 +4388,22 @@ fn pins_from_cli(
                 }
                 bail!("component:{} 是内置组件，没有自己的版本线", component.name);
             }
-            pins.insert(
+            pins.components.insert(
                 component.name.clone(),
-                lock::cli_pin(catalog, metas, &component.name, version)?,
+                lock::cli_component_pin(
+                    catalog,
+                    metas,
+                    product,
+                    &component.name,
+                    version,
+                )?,
             );
         }
     }
     let dep_specs = lock::parse_dep_specs(deps)?;
     for spec in &dep_specs {
         let name = spec.name.as_str();
-        // 只有来源的 spec 可能指向没有 dep recipe 的槽（例如 GreatSQL 的 liblz4），
+        // 只有来源的 spec 可能指向没有 dep recipe 的槽（例如 GreatSQL 的 lz4），
         // 槽是否被消费边引用留到 recipe 加载后按 sources 校验。
         if !spec.needs_pin() && spec.features.is_empty() {
             continue;
@@ -4332,16 +4430,24 @@ fn pins_from_cli(
         let pin = lock::pin(catalog, metas, spec)?;
         bind::resolve_choice(catalog, metas, name, &pin.choice)
             .map_err(|err| anyhow::anyhow!("--dep {name}={} 不合法：{err}", spec.render_value()))?;
-        if pins.insert(name.to_owned(), pin).is_some() {
+        if pins.deps.insert(name.to_owned(), pin).is_some() {
             bail!("--dep 里重复指定了 {name}");
         }
     }
     Ok((pins, dep_specs))
 }
 
-/// 写回 state.bindings 时只存版本线；精确补丁属于一次解析结果，不进 bindings。
-fn pin_lines(pins: &BTreeMap<String, lock::CliPin>) -> BTreeMap<String, bind::SlotChoice> {
-    pins.iter()
+/// 写回 state 时只存版本线；精确补丁属于一次解析结果，不进 bindings。
+fn pin_component_lines(pins: &lock::CliPins) -> BTreeMap<String, bind::SlotChoice> {
+    pins.components
+        .iter()
+        .map(|(name, pin)| (name.clone(), pin.choice.clone()))
+        .collect()
+}
+
+fn pin_dep_lines(pins: &lock::CliPins) -> BTreeMap<String, bind::SlotChoice> {
+    pins.deps
+        .iter()
         .map(|(name, pin)| (name.clone(), pin.choice.clone()))
         .collect()
 }
@@ -4700,9 +4806,14 @@ fn patch_items(
         let Some(artifact) = catalog.get(section, &line) else {
             continue;
         };
-        // Bundle pin 固定的依赖在用户命令里跳过主线补丁检查：不查询、不写 source.toml，
-        // 直接使用 pin 的补丁版本。
-        if bundle.pinned_version(&target.name, &line).is_some() {
+        // Bundle pin 固定的组件 / 依赖在用户命令里跳过主线补丁检查：不查询、
+        // 不写 source.toml，直接使用 pin 的补丁版本。
+        let pinned = match target.kind {
+            Kind::Component => bundle.component_pinned_version(&target.name, &line),
+            Kind::Dep => bundle.dep_pinned_version(&target.name, &line),
+            _ => None,
+        };
+        if pinned.is_some() {
             continue;
         }
         let installed = match target.kind {
@@ -5302,18 +5413,18 @@ mod tests {
 
     #[test]
     fn component_version_only_applies_to_versioned_components() {
-        let pins = pins_from_cli(&catalog(), &[raw("swoole", "6.0")], &[], &metas())
+        let pins = pins_from_cli(&catalog(), &[raw("swoole", "6.0")], &[], &metas(), "php")
             .unwrap()
             .0;
-        assert_eq!(pins["swoole"].choice, bind::SlotChoice::bare("6.0"));
+        assert_eq!(pins.components["swoole"].choice, bind::SlotChoice::bare("6.0"));
 
-        let err = pins_from_cli(&catalog(), &[raw("openssl", "4.0")], &[], &metas())
+        let err = pins_from_cli(&catalog(), &[raw("openssl", "4.0")], &[], &metas(), "php")
             .unwrap_err()
             .to_string();
         assert!(err.contains("内置组件"), "{err}");
         assert!(err.contains("--dep openssl"), "{err}");
 
-        let err = pins_from_cli(&catalog(), &[raw("curl", "8.0")], &[], &metas())
+        let err = pins_from_cli(&catalog(), &[raw("curl", "8.0")], &[], &metas(), "php")
             .unwrap_err()
             .to_string();
         assert!(err.contains("内置组件"), "{err}");
@@ -5321,12 +5432,12 @@ mod tests {
 
     #[test]
     fn dep_pin_only_accepts_dependency_recipes() {
-        let pins = pins_from_cli(&catalog(), &[], &["openssl=4.0".to_owned()], &metas())
+        let pins = pins_from_cli(&catalog(), &[], &["openssl=4.0".to_owned()], &metas(), "php")
             .unwrap()
             .0;
-        assert_eq!(pins["openssl"].choice, bind::SlotChoice::bare("4.0"));
+        assert_eq!(pins.deps["openssl"].choice, bind::SlotChoice::bare("4.0"));
 
-        let err = pins_from_cli(&catalog(), &[], &["swoole=6.0".to_owned()], &metas())
+        let err = pins_from_cli(&catalog(), &[], &["swoole=6.0".to_owned()], &metas(), "php")
             .unwrap_err()
             .to_string();
         assert!(err.contains("不是依赖库"), "{err}");

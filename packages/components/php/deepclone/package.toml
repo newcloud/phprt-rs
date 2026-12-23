@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "deepclone"
-id = "deepclone"
 product = "php"
 
 recipe = "deepclone.star"

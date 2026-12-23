@@ -85,11 +85,16 @@ impl InstalledTree {
             return Ok(());
         }
         identity.validate()?;
+        // 旧标记的 package_name 是 Product Package 内部 id（如 php-8.6）；现为自然名。
+        let legacy_package_name = format!("{}-{}", identity.product, identity.series);
+        let package_name_matches = self.package_name == identity.package_name
+            || (identity.package_name == identity.product
+                && self.package_name == legacy_package_name);
         if self.target != identity.target
             || self.product != identity.product
             || self.series != identity.series
             || self.tag != identity.tag
-            || self.package_name != identity.package_name
+            || !package_name_matches
         {
             bail!(
                 "安装标记的 Bundle 身份与当前目标不一致：标记是 {}（product={} tag={} package_name={}），当前是 {}（product={} tag={} package_name={}）",
@@ -310,30 +315,102 @@ impl Scheme {
         product: &str,
         series: &str,
         sel: &Selection,
-        bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+        component_bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+        dep_bindings: &BTreeMap<String, crate::bind::SlotChoice>,
         sections: &BTreeMap<String, TargetSelection>,
         thread_safety: &str,
         configure: &[String],
         inputs: &BTreeMap<String, String>,
-        is_dep: &dyn Fn(&str) -> bool,
         product_features: &[String],
     ) -> Self {
         Self {
-            digest: scheme_digest(sel, bindings, sections, thread_safety, product_features),
-            command: scheme_command(
+            digest: scheme_digest_scoped(
+                sel,
+                component_bindings,
+                dep_bindings,
+                sections,
+                thread_safety,
+                product_features,
+            ),
+            command: scheme_command_scoped(
                 product,
                 series,
                 sel,
-                bindings,
+                component_bindings,
+                dep_bindings,
                 sections,
                 thread_safety,
                 configure,
                 inputs,
-                is_dep,
                 product_features,
             ),
         }
     }
+}
+
+/// 把方案渲染成一条可复制执行的 install 命令（组件 / 依赖绑定分开）。
+#[allow(clippy::too_many_arguments)]
+pub fn scheme_command_scoped(
+    product: &str,
+    series: &str,
+    sel: &Selection,
+    component_bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+    dep_bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+    sections: &BTreeMap<String, TargetSelection>,
+    thread_safety: &str,
+    configure: &[String],
+    inputs: &BTreeMap<String, String>,
+    product_features: &[String],
+) -> String {
+    render_scheme_scoped(
+        product,
+        series,
+        None,
+        sel,
+        component_bindings,
+        dep_bindings,
+        sections,
+        thread_safety,
+        configure,
+        inputs,
+        None,
+        None,
+        product_features,
+    )
+}
+
+/// `scheme --lock`：组件和依赖的精确版本表分开传入。
+#[allow(clippy::too_many_arguments)]
+pub fn scheme_command_locked_scoped(
+    product: &str,
+    series: &str,
+    version: &str,
+    sel: &Selection,
+    component_bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+    dep_bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+    sections: &BTreeMap<String, TargetSelection>,
+    thread_safety: &str,
+    configure: &[String],
+    inputs: &BTreeMap<String, String>,
+    exact_components: &BTreeMap<String, String>,
+    exact_deps: &BTreeMap<String, String>,
+    product_features: &[String],
+) -> String {
+    render_scheme_scoped(
+        product,
+        series,
+        Some(version),
+        sel,
+        component_bindings,
+        dep_bindings,
+        sections,
+        thread_safety,
+        configure,
+        inputs,
+        Some(exact_components),
+        Some(exact_deps),
+        product_features,
+    )
 }
 
 /// 把方案渲染成一条可复制执行的 install 命令。
@@ -341,6 +418,7 @@ impl Scheme {
 /// 含：完整组件列表、mode、组件自己的 feature、依赖转授、用户钉的版本线、
 /// 用户附加的 configure 参数；
 /// 不含：补丁号、解析出来的依赖线交集、feature 并集、recipe 的 configure 参数。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn scheme_command(
     product: &str,
@@ -354,23 +432,23 @@ pub fn scheme_command(
     is_dep: &dyn Fn(&str) -> bool,
     product_features: &[String],
 ) -> String {
-    render_scheme(
+    let (components, deps) = split_legacy_bindings(bindings, is_dep);
+    scheme_command_scoped(
         product,
         series,
-        None,
         sel,
-        bindings,
+        &components,
+        &deps,
         sections,
         thread_safety,
         configure,
         inputs,
-        None,
-        is_dep,
         product_features,
     )
 }
 
 /// `scheme --lock`：和普通 `scheme` 共用渲染，只额外写产品补丁和精确版本。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn scheme_command_locked(
     product: &str,
@@ -386,20 +464,51 @@ pub fn scheme_command_locked(
     is_dep: &dyn Fn(&str) -> bool,
     product_features: &[String],
 ) -> String {
-    render_scheme(
+    let (components, deps) = split_legacy_bindings(bindings, is_dep);
+    let mut exact_components = BTreeMap::new();
+    let mut exact_deps = BTreeMap::new();
+    for (name, version) in exact {
+        if is_dep(name) {
+            exact_deps.insert(name.clone(), version.clone());
+        } else {
+            exact_components.insert(name.clone(), version.clone());
+        }
+    }
+    scheme_command_locked_scoped(
         product,
         series,
-        Some(version),
+        version,
         sel,
-        bindings,
+        &components,
+        &deps,
         sections,
         thread_safety,
         configure,
         inputs,
-        Some(exact),
-        is_dep,
+        &exact_components,
+        &exact_deps,
         product_features,
     )
+}
+
+#[cfg(test)]
+fn split_legacy_bindings(
+    bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+    is_dep: &dyn Fn(&str) -> bool,
+) -> (
+    BTreeMap<String, crate::bind::SlotChoice>,
+    BTreeMap<String, crate::bind::SlotChoice>,
+) {
+    let mut components = BTreeMap::new();
+    let mut deps = BTreeMap::new();
+    for (name, choice) in bindings {
+        if is_dep(name) {
+            deps.insert(name.clone(), choice.clone());
+        } else {
+            components.insert(name.clone(), choice.clone());
+        }
+    }
+    (components, deps)
 }
 
 fn choice_text(choice: &crate::bind::SlotChoice, slot: &str) -> String {
@@ -421,18 +530,19 @@ struct DepExport {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_scheme(
+fn render_scheme_scoped(
     product: &str,
     series: &str,
     version: Option<&str>,
     sel: &Selection,
-    bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+    component_bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+    dep_bindings: &BTreeMap<String, crate::bind::SlotChoice>,
     sections: &BTreeMap<String, TargetSelection>,
     thread_safety: &str,
     configure: &[String],
     inputs: &BTreeMap<String, String>,
-    exact: Option<&BTreeMap<String, String>>,
-    is_dep: &dyn Fn(&str) -> bool,
+    exact_components: Option<&BTreeMap<String, String>>,
+    exact_deps: Option<&BTreeMap<String, String>>,
     product_features: &[String],
 ) -> String {
     let mut specs: Vec<Spec> = Vec::new();
@@ -472,14 +582,12 @@ fn render_scheme(
                 },
             });
         }
-        let pinned = exact
+        let pinned = exact_components
             .and_then(|exact| exact.get(name))
-            .filter(|_| !is_dep(name))
             .cloned();
         let line = pinned.or_else(|| spec.version.clone()).or_else(|| {
-            bindings
+            component_bindings
                 .get(name)
-                .filter(|_| !is_dep(name))
                 .map(|choice| choice.line.clone())
         });
         if let Some(line) = line {
@@ -502,14 +610,11 @@ fn render_scheme(
         entry.variant = intent.variant.clone();
         entry.features = intent.features.clone();
     }
-    if let Some(exact) = exact {
+    if let Some(exact) = exact_deps {
         for (name, version) in exact {
-            if !is_dep(name) {
-                continue;
-            }
             let entry = dep_export.entry(name.clone()).or_default();
             entry.version = Some(version.clone());
-            if let Some(choice) = bindings.get(name)
+            if let Some(choice) = dep_bindings.get(name)
                 && !choice.package.is_empty()
                 && choice.package != *name
             {
@@ -517,11 +622,8 @@ fn render_scheme(
             }
         }
     }
-    for (name, choice) in bindings {
-        if !is_dep(name) {
-            continue;
-        }
-        let already_exact = exact.is_some_and(|exact| exact.contains_key(name));
+    for (name, choice) in dep_bindings {
+        let already_exact = exact_deps.is_some_and(|exact| exact.contains_key(name));
         let entry = dep_export.entry(name.clone()).or_default();
         if !already_exact {
             entry.version = Some(choice.line.clone());
@@ -599,6 +701,51 @@ fn render_scheme(
     format!("phprt install {target}{scheme}{sections}{thread}{extra}{features}{inputs}{pins}")
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn render_scheme(
+    product: &str,
+    series: &str,
+    version: Option<&str>,
+    sel: &Selection,
+    bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+    sections: &BTreeMap<String, TargetSelection>,
+    thread_safety: &str,
+    configure: &[String],
+    inputs: &BTreeMap<String, String>,
+    exact: Option<&BTreeMap<String, String>>,
+    is_dep: &dyn Fn(&str) -> bool,
+    product_features: &[String],
+) -> String {
+    let (components, deps) = split_legacy_bindings(bindings, is_dep);
+    let mut exact_components = BTreeMap::new();
+    let mut exact_deps = BTreeMap::new();
+    if let Some(exact) = exact {
+        for (name, version) in exact {
+            if is_dep(name) {
+                exact_deps.insert(name.clone(), version.clone());
+            } else {
+                exact_components.insert(name.clone(), version.clone());
+            }
+        }
+    }
+    render_scheme_scoped(
+        product,
+        series,
+        version,
+        sel,
+        &components,
+        &deps,
+        sections,
+        thread_safety,
+        configure,
+        inputs,
+        exact.map(|_| &exact_components),
+        exact.map(|_| &exact_deps),
+        product_features,
+    )
+}
+
 /// 产品 feature 的规范导出：按名字字典序，`-名字` 保留关闭语义。
 ///
 /// 只有负项时值以 `-` 开头，必须写成 `--feature=-a,-b`，否则会被当成命令行选项。
@@ -642,6 +789,7 @@ fn feature_tokens(spec: &ComponentSpec) -> Option<Vec<String>> {
 
 /// 方案指纹：只含用户输入——组件名、mode、feature、依赖转授、版本线、绑定。
 /// 不含补丁号、解析出的依赖线交集、configure 参数、环境变量。
+#[cfg(test)]
 pub fn scheme_digest(
     sel: &Selection,
     bindings: &BTreeMap<String, crate::bind::SlotChoice>,
@@ -696,6 +844,104 @@ pub fn scheme_digest(
     }
     for (name, choice) in bindings {
         text.push_str(&format!("binding={name}={}\n", choice_text(choice, name)));
+    }
+    // 依赖级意图也是用户输入：source / variant / feature 任一变化都要改变指纹。
+    for (name, intent) in &sel.dep_intents {
+        text.push_str(&format!("dep_intent={name}\n"));
+        if let Some(source) = &intent.source {
+            text.push_str(&format!("source={source}\n"));
+        }
+        if let Some(variant) = &intent.variant {
+            text.push_str(&format!("variant={variant}\n"));
+        }
+        let mut features: Vec<&String> = intent.features.iter().collect();
+        features.sort();
+        for feature in features {
+            text.push_str(&format!("dep_feature={feature}\n"));
+        }
+    }
+    digest(&text)
+}
+
+/// 方案指纹（组件 / 依赖绑定分开）；没有重名时与旧版 `scheme_digest` 等价。
+pub fn scheme_digest_scoped(
+    sel: &Selection,
+    component_bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+    dep_bindings: &BTreeMap<String, crate::bind::SlotChoice>,
+    sections: &BTreeMap<String, TargetSelection>,
+    thread_safety: &str,
+    product_features: &[String],
+) -> String {
+    let mut text = String::new();
+    for (section, selection) in sections {
+        text.push_str(&format!("section={section}\n"));
+        text.push_str(&crate::sections::digest_text(selection));
+    }
+    text.push_str(&format!("thread_safety={thread_safety}\n"));
+    if !product_features.is_empty() {
+        let mut features: Vec<&String> = product_features.iter().collect();
+        features.sort();
+        features.dedup();
+        for feature in features {
+            text.push_str(&format!("product_feature={feature}\n"));
+        }
+    }
+    for (name, spec) in &sel.per_component {
+        text.push_str(&format!("component={name}\n"));
+        text.push_str(&format!("mode={}\n", spec.mode.as_deref().unwrap_or("")));
+        match feature_tokens(spec) {
+            Some(features) => {
+                let features: Vec<String> =
+                    features.into_iter().filter(|item| item != "[]").collect();
+                text.push_str("features=expression\n");
+                for feature in features {
+                    text.push_str(&format!("feature={feature}\n"));
+                }
+            }
+            None => text.push_str("features=default\n"),
+        }
+        for (dep, features) in &spec.deps {
+            let mut features: Vec<&String> = features.iter().collect();
+            features.sort();
+            let joined: Vec<&str> = features.iter().map(|item| item.as_str()).collect();
+            text.push_str(&format!("dep={dep}[{}]\n", joined.join(",")));
+        }
+        for (target, features) in &spec.component_deps {
+            let mut features: Vec<&String> = features.iter().collect();
+            features.sort();
+            let joined: Vec<&str> = features.iter().map(|item| item.as_str()).collect();
+            text.push_str(&format!("component_dep={target}[{}]\n", joined.join(",")));
+        }
+        if let Some(line) = &spec.version {
+            text.push_str(&format!("version={line}\n"));
+        }
+    }
+    // 同名组件和依赖槽同时存在时分别带作用域前缀；没有重名时保持旧格式。
+    let mut names: BTreeSet<&str> = BTreeSet::new();
+    names.extend(component_bindings.keys().map(String::as_str));
+    names.extend(dep_bindings.keys().map(String::as_str));
+    for name in names {
+        let component = component_bindings.get(name);
+        let dep = dep_bindings.get(name);
+        match (component, dep) {
+            (Some(choice), Some(choice_dep)) => {
+                text.push_str(&format!(
+                    "component_binding={name}={}\n",
+                    choice_text(choice, name)
+                ));
+                text.push_str(&format!(
+                    "dep_binding={name}={}\n",
+                    choice_text(choice_dep, name)
+                ));
+            }
+            (Some(choice), None) => {
+                text.push_str(&format!("binding={name}={}\n", choice_text(choice, name)));
+            }
+            (None, Some(choice)) => {
+                text.push_str(&format!("binding={name}={}\n", choice_text(choice, name)));
+            }
+            (None, None) => {}
+        }
     }
     // 依赖级意图也是用户输入：source / variant / feature 任一变化都要改变指纹。
     for (name, intent) in &sel.dep_intents {
@@ -1877,6 +2123,83 @@ mod tests {
             render(&["-router".to_owned(), "xcrypt".to_owned()])
                 .contains("--feature 'xcrypt,-router'")
         );
+    }
+
+    #[test]
+    fn scoped_scheme_keeps_same_named_component_and_dep() {
+        let mut sel = Selection::default();
+        sel.per_component
+            .insert("lz4".into(), spec(None, None, None));
+        let sections = BTreeMap::new();
+        let inputs = BTreeMap::new();
+        let component_bindings = BTreeMap::from([(
+            "lz4".to_owned(),
+            crate::bind::SlotChoice::bare("0.8"),
+        )]);
+        let dep_bindings = BTreeMap::from([(
+            "lz4".to_owned(),
+            crate::bind::SlotChoice::bare("1.10"),
+        )]);
+        let command = scheme_command_scoped(
+            "php",
+            "8.5",
+            &sel,
+            &component_bindings,
+            &dep_bindings,
+            &sections,
+            "",
+            &[],
+            &inputs,
+            &[],
+        );
+        assert!(command.contains("lz4=version:0.8"), "{command}");
+        assert!(command.contains("--dep lz4=1.10"), "{command}");
+
+        let digest = scheme_digest_scoped(
+            &sel,
+            &component_bindings,
+            &dep_bindings,
+            &sections,
+            "",
+            &[],
+        );
+        let changed_component = BTreeMap::from([(
+            "lz4".to_owned(),
+            crate::bind::SlotChoice::bare("0.8.1"),
+        )]);
+        assert_ne!(
+            digest,
+            scheme_digest_scoped(&sel, &changed_component, &dep_bindings, &sections, "", &[])
+        );
+        let changed_dep = BTreeMap::from([(
+            "lz4".to_owned(),
+            crate::bind::SlotChoice::bare("1.10.1"),
+        )]);
+        assert_ne!(
+            digest,
+            scheme_digest_scoped(&sel, &component_bindings, &changed_dep, &sections, "", &[])
+        );
+
+        let exact_components = BTreeMap::from([("lz4".to_owned(), "0.8.2".to_owned())]);
+        let exact_deps = BTreeMap::from([("lz4".to_owned(), "1.10.0".to_owned())]);
+        let locked = scheme_command_locked_scoped(
+            "php",
+            "8.5",
+            "8.5.14",
+            &sel,
+            &component_bindings,
+            &dep_bindings,
+            &sections,
+            "",
+            &[],
+            &inputs,
+            &exact_components,
+            &exact_deps,
+            &[],
+        );
+        assert!(locked.contains("lz4=version:0.8.2"), "{locked}");
+        assert!(locked.contains("--dep lz4=1.10.0"), "{locked}");
+        assert!(locked.contains("php@8.5.14"), "{locked}");
     }
 
     #[test]

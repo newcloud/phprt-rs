@@ -2,6 +2,5 @@ schema = 1
 
 kind = "dep"
 name = "lerc"
-id = "lerc"
 
 recipe = "lerc.star"

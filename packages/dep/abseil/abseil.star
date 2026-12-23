@@ -1,5 +1,5 @@
 # abseil（abseil-cpp）：protobuf 22 起的依赖。abseil 选 shared 时 protobuf 的
-# libprotobuf / libprotoc 会 DT_NEEDED 一堆 libabsl_*.so；static 时静态链入。
+# protobuf / libprotoc 会 DT_NEEDED 一堆 libabsl_*.so；static 时静态链入。
 #
 # 每个 absl 组件单独编一个库，不启用 ABSL_BUILD_MONOLITHIC_SHARED_LIBS 的合并库；
 # shared / static 由依赖变体选择决定。GreatSQL 8.4 bundle 默认 static，把 absl
@@ -30,7 +30,7 @@ def target(ctx):
             },
             static = {
                 "on": ["-DBUILD_SHARED_LIBS=OFF"],
-                # 和 shared 一样有 85 个组件静态库；libprotobuf 按 target 链接任意
+                # 和 shared 一样有 85 个组件静态库；protobuf 按 target 链接任意
                 # 组件，只写 libabsl_base.a 会让 opt 复用检查漏掉其余 .a。
                 "artifacts": ["lib/libabsl_*.a"],
             },

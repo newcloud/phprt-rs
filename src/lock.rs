@@ -165,16 +165,26 @@ pub fn parse_dep_specs(args: &[String]) -> Result<Vec<DepSpec>> {
     Ok(out)
 }
 
-/// resolver 的锁定输入。`lines` 和 `versions` 都只包含当前方案里的名字。
+/// CLI `--component` / `--dep` 显式线的集合；组件与依赖分开保存，允许同名。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CliPins {
+    pub components: BTreeMap<String, CliPin>,
+    pub deps: BTreeMap<String, CliPin>,
+}
+
+/// resolver 的锁定输入。组件与依赖各自保存，`lines` / `versions` 是依赖槽。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EffectivePins {
     pub lines: BTreeMap<String, SlotChoice>,
+    pub component_lines: BTreeMap<String, SlotChoice>,
     pub versions: BTreeMap<String, String>,
+    pub component_versions: BTreeMap<String, String>,
 }
 
 /// 把 CLI 值规范成线或补丁。
 ///
 /// 写法是 `[包@]线` 或 `[包@]补丁`；省略包名时用依赖槽的默认提供者。
+#[cfg(test)]
 pub fn cli_pin(
     catalog: &Catalog,
     metas: &[crate::recipe::RecipeMeta],
@@ -201,6 +211,66 @@ pub fn cli_pin(
             variant: None,
             source: None,
         },
+    )
+}
+
+/// 把 CLI `--component 组件=version:...` 规范成组件版本 pin。
+///
+/// 组件使用产品限定后的 catalog 段；这里不把组件 pin 当成依赖 provider 解析。
+pub fn cli_component_pin(
+    catalog: &Catalog,
+    metas: &[crate::recipe::RecipeMeta],
+    product: &str,
+    name: &str,
+    value: &str,
+) -> Result<CliPin> {
+    let value = value.strip_prefix("version:").unwrap_or(value);
+    if value.is_empty() {
+        bail!("{name} 的版本线不能为空");
+    }
+    let meta = metas
+        .iter()
+        .find(|meta| {
+            meta.kind == crate::recipe::Kind::Component
+                && meta.product.as_deref() == Some(product)
+                && meta.name == name
+        })
+        .ok_or_else(|| anyhow::anyhow!("未知组件 component:{name}"))?;
+    let section = if meta.catalog.is_empty() {
+        name
+    } else {
+        meta.catalog.as_str()
+    };
+    let lines = catalog
+        .lines(section)
+        .ok_or_else(|| anyhow::anyhow!("「{name}」没有可选版本（catalog 里没有这个组件）"))?;
+    if lines.contains_key(value) {
+        return Ok(CliPin {
+            choice: SlotChoice::bare(value),
+            version: None,
+        });
+    }
+    for (line, artifacts) in lines {
+        if artifacts.iter().any(|artifact| artifact.version == value) {
+            return Ok(CliPin {
+                choice: SlotChoice::bare(line),
+                version: Some(value.to_owned()),
+            });
+        }
+    }
+    let labels: Vec<String> = lines
+        .iter()
+        .map(|(line, artifacts)| {
+            let versions: Vec<&str> = artifacts
+                .iter()
+                .map(|artifact| artifact.version.as_str())
+                .collect();
+            format!("{line}（{}）", versions.join("/"))
+        })
+        .collect();
+    bail!(
+        "{name} 的版本 {value} 不在组件 catalog（{section}，可用：{}）",
+        labels.join(", ")
     )
 }
 
@@ -262,9 +332,8 @@ pub fn pin(
 
 /// 生成 resolver 输入。
 ///
-/// `desired` 是当前方案的组件 + 当前依赖闭包；只有这里面的名字才会被 pin。
-/// `bundled` 里的组件没有独立版本，它的源码跟随产品补丁，不参与 pin；
-/// 同名依赖（如 dep openssl）仍按 `state.deps` 参与。
+/// `desired` 是当前方案的组件 + 当前依赖闭包；组件与依赖分别写入
+/// `component_lines` / `lines`，同名时互不覆盖。
 #[cfg(test)]
 pub fn effective_pins(
     state: &ProjectState,
@@ -279,11 +348,11 @@ pub fn effective_pins(
             && !bundled.contains(name)
         {
             if !component.line.is_empty() {
-                pins.lines
+                pins.component_lines
                     .insert(name.clone(), SlotChoice::bare(&component.line));
             }
             if lock && !component.version.is_empty() {
-                pins.versions
+                pins.component_versions
                     .insert(name.clone(), component.version.clone());
             }
         }
@@ -300,6 +369,12 @@ pub fn effective_pins(
         }
     }
     // 用户显式钉过的线仍然有效；它和 state 记录一致时不会改变结果。
+    for (name, choice) in &state.component_bindings {
+        if desired.contains(name) && !choice.line.is_empty() {
+            pins.component_lines
+                .insert(name.clone(), choice.clone());
+        }
+    }
     for (name, choice) in &state.bindings {
         if desired.contains(name) && !choice.line.is_empty() {
             pins.lines.insert(name.clone(), choice.clone());
@@ -320,13 +395,21 @@ pub fn effective_pins(
     pins
 }
 
+/// `scheme --lock` 导出的精确补丁表：组件与依赖分开。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExactVersions {
+    pub components: BTreeMap<String, String>,
+    pub deps: BTreeMap<String, String>,
+}
+
 /// `scheme --lock` 导出用的精确补丁表。
 ///
 /// 版本来源按优先级取：state 记录的实际版本 > 本次解析选中的 artifact。
 ///
 /// - bundled 组件的 `version` 是产品补丁，不是它自己的源码版本，跳过；
 ///   同名的依赖库（如 dep openssl）仍有独立版本，照常导出；
-/// - `desired` 是当前闭包，已删除组件留下的历史依赖不导出；
+/// - `desired_components` / `desired_deps` 是当前闭包，已删除组件或不在闭包
+///   里的历史依赖不导出；
 /// - state 里记录的旧补丁必须仍能在 catalog 里找到，否则直接报错，不静默回落；
 /// - 闭包内没有 state 记录的节点用 `resolved` 补齐，不能整条 pin 都漏掉。
 #[allow(clippy::too_many_arguments)]
@@ -336,73 +419,121 @@ pub fn exact_versions(
     state: &ProjectState,
     product: &str,
     bundled: &BTreeSet<String>,
-    is_dep: &dyn Fn(&str) -> bool,
-    desired: &BTreeSet<String>,
+    desired_components: &BTreeSet<String>,
+    desired_deps: &BTreeSet<String>,
     resolved: &Bindings,
-) -> Result<BTreeMap<String, String>> {
-    // 只有“有独立源码版本”的节点才需要 pin（line, version）。
-    let locked = |name: &str| name != product && (!bundled.contains(name) || is_dep(name));
+) -> Result<ExactVersions> {
+    let mut exact = ExactVersions::default();
 
-    let mut picked: BTreeMap<String, (SlotChoice, String)> = BTreeMap::new();
-    for (name, component) in &state.components {
-        if bundled.contains(name) || component.version.is_empty() || !desired.contains(name) {
+    // 组件：只有外部组件有独立源码版本；bundled 组件的 version 是产品补丁。
+    for name in desired_components {
+        if name == product || bundled.contains(name) {
             continue;
         }
-        picked.insert(
-            name.clone(),
-            (SlotChoice::bare(&component.line), component.version.clone()),
-        );
-    }
-    for (name, dep) in &state.deps {
-        if dep.version.is_empty() || !desired.contains(name) || !locked(name) {
-            continue;
-        }
-        picked.insert(
-            name.clone(),
-            (
-                SlotChoice::named(dep.package_name(name), &dep.line),
-                dep.version.clone(),
-            ),
-        );
-    }
-    for name in desired {
-        if picked.contains_key(name) || !locked(name) {
-            continue;
-        }
-        let Some(artifact) = resolved.artifacts.get(name) else {
-            bail!("闭包里的 {name} 没有解析出 artifact，无法生成可复现的 lock");
+        let version = state
+            .components
+            .get(name)
+            .map(|component| component.version.clone())
+            .filter(|version| !version.is_empty())
+            .or_else(|| {
+                resolved
+                    .component_artifacts
+                    .get(name)
+                    .map(|artifact| artifact.version.clone())
+            });
+        let Some(version) = version else {
+            bail!("闭包里的组件 {name} 没有解析出 artifact，无法生成可复现的 lock");
         };
-        let Some(bound) = resolved.lines.get(name) else {
-            bail!("闭包里的 {name} 没有解析出绑定，无法生成可复现的 lock");
+        let meta = metas.iter().find(|meta| {
+            meta.kind == crate::recipe::Kind::Component
+                && meta.product.as_deref() == Some(product)
+                && meta.name == *name
+        });
+        let Some(meta) = meta else {
+            bail!("闭包里的组件 {name} 没有 recipe 元数据，无法生成 lock");
         };
-        picked.insert(
-            name.clone(),
-            (
-                SlotChoice::named(&bound.package, &bound.line),
-                artifact.version.clone(),
-            ),
-        );
-    }
-
-    let mut exact: BTreeMap<String, String> = BTreeMap::new();
-    for (name, (choice, version)) in picked {
-        let package = if choice.package.is_empty() {
-            name.clone()
+        let line = state
+            .components
+            .get(name)
+            .map(|component| component.line.clone())
+            .filter(|line| !line.is_empty())
+            .or_else(|| {
+                resolved
+                    .component_lines
+                    .get(name)
+                    .map(|bound| bound.line.clone())
+            })
+            .unwrap_or_default();
+        let section = if meta.catalog.is_empty() {
+            name.as_str()
         } else {
-            choice.package.clone()
+            meta.catalog.as_str()
         };
-        if choice.line.is_empty()
-            || catalog
-                .artifact_for(
-                    crate::bind::section_of(metas, &package),
-                    &choice.line,
-                    &version,
-                )
-                .is_none()
-        {
+        if line.is_empty() || catalog.artifact_for(section, &line, &version).is_none() {
             let versions: Vec<&str> = catalog
-                .lines(crate::bind::section_of(metas, &package))
-                .and_then(|lines| lines.get(&choice.line))
+                .lines(section)
+                .and_then(|lines| lines.get(&line))
+                .map(|artifacts| {
+                    artifacts
+                        .iter()
+                        .map(|artifact| artifact.version.as_str())
+                        .collect()
+                })
+                .unwrap_or_default();
+            bail!(
+                "lock 里的组件 {name} {version} 不在 catalog（{section} 线 {} 可用：{}）；\
+                 用 phprt update {}@{} 升级，或在 catalog 里保留旧补丁",
+                line,
+                versions.join(", "),
+                state.product,
+                state.series
+            );
+        }
+        exact.components.insert(name.clone(), version);
+    }
+
+    // 依赖：按依赖槽取 state.deps 或本次解析绑定。
+    for name in desired_deps {
+        if name == product {
+            continue;
+        }
+        let version = state
+            .deps
+            .get(name)
+            .map(|dep| dep.version.clone())
+            .filter(|version| !version.is_empty())
+            .or_else(|| {
+                resolved
+                    .artifacts
+                    .get(name)
+                    .map(|artifact| artifact.version.clone())
+            });
+        let Some(version) = version else {
+            bail!("闭包里的依赖 {name} 没有解析出 artifact，无法生成可复现的 lock");
+        };
+        let package = state
+            .deps
+            .get(name)
+            .map(|dep| dep.package_name(name).to_owned())
+            .or_else(|| {
+                resolved
+                    .lines
+                    .get(name)
+                    .map(|bound| bound.package.clone())
+            })
+            .unwrap_or_else(|| name.clone());
+        let line = state
+            .deps
+            .get(name)
+            .map(|dep| dep.line.clone())
+            .filter(|line| !line.is_empty())
+            .or_else(|| resolved.lines.get(name).map(|bound| bound.line.clone()))
+            .unwrap_or_default();
+        let section = crate::bind::section_of(metas, &package);
+        if line.is_empty() || catalog.artifact_for(section, &line, &version).is_none() {
+            let versions: Vec<&str> = catalog
+                .lines(section)
+                .and_then(|lines| lines.get(&line))
                 .map(|artifacts| {
                     artifacts
                         .iter()
@@ -413,13 +544,13 @@ pub fn exact_versions(
             bail!(
                 "lock 里的 {name} {version} 不在 catalog（{package} 线 {} 可用：{}）；\
                  用 phprt update {}@{} 升级，或在 catalog 里保留旧补丁",
-                choice.line,
+                line,
                 versions.join(", "),
                 state.product,
                 state.series
             );
         }
-        exact.insert(name, version);
+        exact.deps.insert(name.clone(), version);
     }
     Ok(exact)
 }
@@ -521,11 +652,11 @@ mod tests {
             &BTreeMap::new(),
             true,
         );
-        assert_eq!(pins.lines["swoole"].line, "6.2");
-        assert_eq!(pins.versions["swoole"], "6.2.5");
+        assert_eq!(pins.component_lines["swoole"].line, "6.2");
+        assert_eq!(pins.component_versions["swoole"], "6.2.5");
         assert_eq!(pins.versions["openssl"], "3.5.9");
-        assert!(!pins.lines.contains_key("redis"));
-        assert!(!pins.versions.contains_key("redis"));
+        assert!(!pins.component_lines.contains_key("redis"));
+        assert!(!pins.component_versions.contains_key("redis"));
         assert!(!pins.lines.contains_key("hiredis"));
         assert!(!pins.versions.contains_key("hiredis"));
     }
@@ -539,7 +670,7 @@ mod tests {
             &BTreeMap::new(),
             false,
         );
-        assert_eq!(pins.lines["swoole"].line, "6.2");
+        assert_eq!(pins.component_lines["swoole"].line, "6.2");
         assert_eq!(pins.lines["zlib"].line, "1.3");
         assert!(pins.versions.is_empty());
     }
@@ -658,7 +789,6 @@ mod tests {
             },
         );
         let bundled = names(&["openssl"]);
-        let is_dep = |name: &str| name == "openssl" || name == "zlib";
         let resolved = Bindings::default();
         let exact = exact_versions(
             &catalog,
@@ -666,15 +796,15 @@ mod tests {
             &state,
             "php",
             &bundled,
-            &is_dep,
-            &names(&["php", "swoole", "openssl"]),
+            &names(&["swoole"]),
+            &names(&["openssl"]),
             &resolved,
         )
         .unwrap();
-        assert_eq!(exact["swoole"], "6.2.5");
-        assert_eq!(exact["openssl"], "3.5.9");
-        assert!(!exact.contains_key("php"));
-        assert!(!exact.contains_key("libxml2"));
+        assert_eq!(exact.components["swoole"], "6.2.5");
+        assert_eq!(exact.deps["openssl"], "3.5.9");
+        assert!(!exact.components.contains_key("php"));
+        assert!(!exact.deps.contains_key("libxml2"));
 
         // 真把它算进闭包时才报错，而且不改成 catalog 的当前补丁。
         let err = exact_versions(
@@ -683,8 +813,8 @@ mod tests {
             &state,
             "php",
             &bundled,
-            &is_dep,
-            &names(&["php", "swoole", "openssl", "libxml2"]),
+            &names(&["swoole"]),
+            &names(&["openssl", "libxml2"]),
             &resolved,
         )
         .unwrap_err()
@@ -754,14 +884,15 @@ mod tests {
             &state,
             "php",
             &names(&["openssl"]),
-            &|name: &str| name == "openssl" || name == "zlib",
-            &names(&["php", "swoole", "openssl", "zlib"]),
+            &names(&["swoole"]),
+            &names(&["openssl", "zlib"]),
             &resolved,
         )
         .unwrap();
-        assert_eq!(exact["zlib"], artifact.version.as_str());
+        assert_eq!(exact.deps["zlib"], artifact.version.as_str());
         // bundled 组件本身没有源码版本，同名的依赖库才有。
-        assert!(!exact.contains_key("php"));
+        assert!(!exact.components.contains_key("php"));
+        assert!(!exact.deps.contains_key("swoole"));
     }
 
     #[test]

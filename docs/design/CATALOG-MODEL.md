@@ -64,7 +64,8 @@ join = "https://ftp.postgresql.org/pub/source/v{link}/postgresql-{link}.tar.bz2"
 文件内有注释说明）。线内没写 `upstream` 时继承顶层 `[upstream]`；两者都没有时该线
 没有更新规则，全量 sweep 记「跳过」，点名更新和用户补丁检查记失败。
 
-`package.toml` 的 `name`（或 `catalog` 别名）决定源码段名；同逻辑名多个 Product Package
+`package.toml` 的 `catalog`（或按类型生成：Component `{product}-{name}`、Product 逻辑
+产品名、Dep / Tool `name`）决定源码段名；同逻辑名多个 Product Package
 （如 PHP 7.4～8.6 各自的 `packages/product/php-*/source.toml`）按版本线合并，同一条线
 只能由一个文件提供；每条线使用自己所在文件的规则，不再要求跨文件的 `[upstream]` 一致。
 

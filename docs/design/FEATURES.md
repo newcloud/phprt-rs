@@ -183,10 +183,12 @@ Item        := "..." | NAME | "-" NAME
 - `[dep_options]` 的 `features` 按最终 Provider / 包线作用域合并，后层允许用 `-名字`
   减掉低层默认；同名 feature 以后写的层为准。作用域格式、对象、槽 / Provider 写错直接
   在加载 / 离选校验报错。
-- State schema 为 v12：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的隐式追加
+- State schema 为 v14：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的隐式追加
   行为；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；
   v11→v12 把旧 State 已解析值按当时组件线 / 包线记为 `migrated` 快照（同作用域生效、
-  换线 / 换 Provider 不继承并在同步后清理，`show` 标明来源）。
+  换线 / 换 Provider 不继承并在同步后清理，`show` 标明来源）；v12→v13 新增 `strip`；
+  v13→v14 拆出组件显式线 `component_bindings`，旧 `php-<系列>` `package_name` 归一为
+  自然名。
 - `scheme` 导出 State 里的显式表达式（含 `...`、`[]`），不导出 Bundle 默认值；
   `--feature=` 只清空产品表达式，`--feature '[]'` 才是显式空集合。
 
@@ -284,7 +286,7 @@ features = {
 | openssl `--with-openssl-argon2` / `--with-openssl-legacy-provider` | 8.4 起才有 | feature，requires php 8.4+ |
 | pdo_mysql `--with-zlib-dir`（仅 8.3） | 少用，mysqlnd 压缩走 PHP 的 zlib | ignored |
 | swoole `--enable-cares` | 常用（异步 DNS） | feature + `needs=["c-ares"]`，默认关 |
-| swoole `--enable-brotli` / `--enable-zstd` | 6.3 有一定需求，依赖已有 libbrotli / libzstd | 6.3 feature `brotli` / `zstd`（`needs=["libbrotli"]` / `["libzstd"]`，默认关）；其它线 `ignored` |
+| swoole `--enable-brotli` / `--enable-zstd` | 6.3 有一定需求，依赖已有 brotli / zstd | 6.3 feature `brotli` / `zstd`（`needs=["brotli"]` / `["zstd"]`，默认关）；其它线 `ignored` |
 | libxml2 `--with-zlib` / `--with-iconv` | 常用（压缩读取与字符编码转换），Fedora / Debian 的 libxml2 均开启 | dep feature `zlib`（`needs=["zlib"]`） / `iconv`，默认开（`[dep_options.libxml2."libxml2@2.15"]` / `"libxml2@2.11"`） |
 | libxml2 `--with-lzma` | 少用且压缩输入有安全风险（zip bomb / 解压路径历史漏洞，2.11 同样存在）；2.15 已移除 LZMA 支持 | 仅 2.11 线 dep feature `lzma`（`needs=["xz"]`），默认关；2.15 线无此 feature |
 | libxml2 `--with-icu` / `--with-readline` / `--with-python` | PHP 的 libxml 用不到 | 固定关闭，避免探测系统库 |
@@ -306,7 +308,7 @@ features = {
 | gd `--with-external-gd` / `--with-xpm` / `--enable-gd-jis-conv` | 少用 | ignored |
 | libjpeg-turbo `WITH_SIMD` | 常用（性能） | dep feature `simd`；全局默认在 x86_64 开启，`requires.commands=["nasm"]` |
 | libzip `ENABLE_OPENSSL` | 常用（读写 AES 加密的 zip） | dep feature `encryption` + `needs=["openssl"]`，默认开（`[component_options.zip."8.5"] deps`） |
-| libzip `ENABLE_BZIP2` / `ENABLE_LZMA` / `ENABLE_ZSTD` | 常用（读写 bzip2 / lzma / zstd 压缩的 zip），Fedora spec / Debian 包全开 | dep feature `bzip2` / `lzma` / `zstd`，分别 `needs=["bzip2"]` / `["xz"]` / `["libzstd"]`，用 `BZip2_ROOT` / `LibLZMA_ROOT` / `zstd_ROOT` 定位；默认开（`[dep_options.libzip."libzip@1.12"] features = ["bzip2", "lzma", "zstd"]`） |
+| libzip `ENABLE_BZIP2` / `ENABLE_LZMA` / `ENABLE_ZSTD` | 常用（读写 bzip2 / lzma / zstd 压缩的 zip），Fedora spec / Debian 包全开 | dep feature `bzip2` / `lzma` / `zstd`，分别 `needs=["bzip2"]` / `["xz"]` / `["zstd"]`，用 `BZip2_ROOT` / `LibLZMA_ROOT` / `zstd_ROOT` 定位；默认开（`[dep_options.libzip."libzip@1.12"] features = ["bzip2", "lzma", "zstd"]`） |
 | libtiff `jpeg` / `old-jpeg` / `zlib` / `pixarlog` | TIFF 基线压缩，Fedora 全开 | configure 固定开 |
 | libtiff `webp` / `zstd` / `lzma` / `jbig` / `lerc` | 常用，Fedora 43 spec 全开（LZMA2 自 4.7.2-3 起） | dep feature，默认开（`[dep_options.libtiff."libtiff@4.7"]`）；每个后端一个 feature，用 `<Name>_ROOT` 定位，见 §2.1 |
 | libtiff `libdeflate` | Deflate 加速后端，Fedora 不开 | dep feature，默认关，显式 `dep:libtiff[libdeflate]` |
@@ -383,7 +385,7 @@ zlib = "zlib-ng-compat@2.3"
 jpeg = "libjpeg-turbo@3.1"
 bzip2 = "bzip2@1.0"
 xz = "xz@5.8"
-libzstd = "libzstd@1.6"
+zstd = "zstd@1.6"
 
 [dep_options.libzip."libzip@1.12"]
 features = ["bzip2", "lzma", "zstd"]

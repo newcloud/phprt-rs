@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "lua-nginx-module"
-id = "lua-nginx-module"
 product = "nginx"
 
 recipe = "lua-nginx-module.star"

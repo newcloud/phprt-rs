@@ -2,6 +2,5 @@ schema = 1
 
 kind = "dep"
 name = "libffi"
-id = "libffi"
 
 recipe = "libffi.star"

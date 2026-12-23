@@ -72,7 +72,7 @@
 
 | 状态 | 扩展 | 接入要点 |
 | --- | --- | --- |
-| [x] | `lz4` | 0.8.2（`kjdev/php-ext-lz4`）；已把 `packages/dep/lz4` 改名 `liblz4` 并同步 GreatSQL / 测试引用；7.4～8.6 shared / `--static` 通过，记录见 §5 |
+| [x] | `lz4` | 0.8.2（`kjdev/php-ext-lz4`）；依赖槽保持 `lz4`，组件不手写 id，内部键/源码段按 `(php, lz4)` 生成 `php-lz4`；7.4～8.6 shared / `--static` 通过，记录见 §5 |
 | [ ] | `xz` | 源码 `codemasher/php-ext-xz`；现有 `packages/dep/xz` 改名 `libxz`；确认 `--with-xz` 与树内 liblzma |
 | [ ] | `fastchart` | 复用 `freetype`；libpng / jpeg / webp 等可选图像库按需求做 feature，默认不全开 |
 | [ ] | `mysqlnd_ed25519` | 复用 PHP `mysqlnd`、libsodium、openssl；`mysqlnd` 不登记组件；先确认上游是否只支持 shared |
@@ -208,7 +208,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 
 | 日期 | 扩展 / 事项 | 版本线 | 通过系列 / 模式 | 测试记录 | 未测 / 阻塞 |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-23 | `lz4` | 0.8 / 0.8.2；`liblz4` 1.10 / 1.10.0 | 7.4～8.6，最小安装 shared + `--static`；block/raw/frame 往返；`audit` 8.5 / 8.6 | `tests/ci/history/20261223-1801-ext-lz4/` | `php-full-ext@8.6` 只做 plan，未跑完整静态安装；未单独跑 ZTS 变体 |
+| 2026-12-23 | `lz4` | 0.8 / 0.8.2；`lz4` 1.10 / 1.10.0 | 7.4～8.6，最小安装 shared + `--static`；block/raw/frame 往返；`audit` 8.5 / 8.6 | `tests/ci/history/20261223-1801-ext-lz4/` | `php-full-ext@8.6` 只做 plan，未跑完整静态安装；未单独跑 ZTS 变体 |
 
 记录约定：
 

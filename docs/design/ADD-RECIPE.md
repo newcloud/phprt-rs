@@ -192,7 +192,6 @@ sha256sum <下载缓存>/<项名>/<包名>
 ```toml
 # packages/dep/zlib-ng-compat/package.toml
 name = "zlib-ng-compat"
-id = "zlib-ng-compat"
 catalog = "zlib-ng"
 
 [provides."2.3"]
@@ -217,7 +216,8 @@ TARGET = target
   命名；同一个段可以被多个包共用（native 包和 compat 包），补丁只写一处。需要按版本线
   使用不同查询规则时参考 `packages/dep/libpq/source.toml`（18 / 19 线分别引用
   `pg18` / `pg19`）。
-- `catalog` 默认等于包名；只有共用源码段时才写。包名和源码段相同、只填别的槽时
+- `catalog` 默认按类型生成：Component 为 `{product}-{name}`，Dep / Tool 为 `name`；
+  只有共用其他源码段时才显式写。包名和源码段不同、只填别的槽时
   只写 `[provides]`，例如 `libjpeg-turbo` 填 `jpeg`。
 - `[provides]` 的校验见 [CONTRACT.md](CONTRACT.md) §4.1。
 - 新包线必须同时写进 `[provides]`，否则这条线不能被选来填槽。
@@ -439,7 +439,7 @@ TARGET = target
   组件声明的 `tools`（如 buildconf 用的 autoconf）。
 - `runtime_ignore` 是组件级运行时审计白名单（SONAME -> 理由）：只跳过该组件 standalone
   产物 `DT_NEEDED` 中出现、由某个 dep 提供、但不在本节点声明闭包里的告警。仅在已知
-  上游版本线把库的加载交给宿主进程时按版本线写（如 swoole 4.8 / 5.1 的 libbrotli），
+  上游版本线把库的加载交给宿主进程时按版本线写（如 swoole 4.8 / 5.1 的 `libbrotli`），
   不要用它掩盖漏写 `needs`；复制、`ldd` 解析和 RPATH 检查不受影响。
 - 依赖的集成参数写 `dep_configure`，key 是 `needs` 里的依赖名，或某个 feature 的
   `needs` 里的条件依赖。
@@ -601,7 +601,7 @@ domain 段、`[target...]` 和文件最后的 `[default_components]`，例如：
 [product]
 product = "php"
 series = "8.5"
-package_name = "php-8.5"
+package_name = "php"
 tag = "default"
 
 [components]
@@ -656,7 +656,7 @@ PHP 7.4–8.6 的 zlib / jpeg 依赖线在 `bundles/platform/fedora43.toml`：
 [product]
 product = "php"
 series = "8.5"
-package_name = "php-8.5"
+package_name = "php"
 tag = "default"
 
 [components]

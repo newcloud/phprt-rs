@@ -27,10 +27,10 @@ def target(ctx):
             ),
         },
         ignored = {
-            "--enable-redis-lz4": "缺依赖（未排期）：liblz4",
-            "--with-liblz4": "缺依赖（未排期）：liblz4",
+            "--enable-redis-lz4": "可选集成未开放：lz4 压缩后端",
+            "--with-liblz4": "可选集成未开放：lz4 压缩后端",
             "--enable-redis-zstd": "缺依赖（未排期）：zstd",
-            "--with-libzstd": "缺依赖（未排期）：zstd",
+            "--with-libzstd": "可选集成未开放：zstd 压缩后端",
             "--with-liblzf": "少用：扩展自带 liblzf，不需要系统库",
         },
         configure = [

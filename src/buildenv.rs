@@ -1289,7 +1289,7 @@ mod tests {
         assert_eq!(identity.product, "php");
         assert_eq!(identity.target, "php-zts-embed");
         assert_eq!(identity.tag, "zts-embed");
-        assert_eq!(identity.package_name, "php-8.6");
+        assert_eq!(identity.package_name, "php");
     }
 
     #[test]

@@ -1,7 +1,0 @@
-schema = 1
-
-kind = "dep"
-name = "libzstd"
-id = "libzstd"
-
-recipe = "libzstd.star"

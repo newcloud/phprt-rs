@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "xhprof"
-id = "xhprof"
 product = "php"
 
 recipe = "xhprof.star"

@@ -3,7 +3,7 @@
 [product]
 product = "php"
 series = "8.1"
-package_name = "php-8.1"
+package_name = "php"
 tag = "default"
 
 # 默认把 libxcrypt 静态链进 php；去掉这一项就回退到镜像自带的系统 libcrypt。
@@ -47,9 +47,9 @@ mode = "shared"
 
 [deps]
 sqlite = "3.55"
-libzstd = "1.6"
-libbrotli = "1.2"
-liblz4 = "1.10"
+zstd = "1.6"
+brotli = "1.2"
+lz4 = "1.10"
 ncurses = "6.6"
 editline = "libedit@3.1"
 libpq = "18"

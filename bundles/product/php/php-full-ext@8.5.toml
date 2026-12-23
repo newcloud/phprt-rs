@@ -3,7 +3,7 @@
 [product]
 product = "php"
 series = "8.5"
-package_name = "php-8.5"
+package_name = "php"
 tag = "full-ext"
 
 [components]
@@ -46,9 +46,9 @@ http = "4.3"
 mode = "shared"
 
 [deps]
-libzstd = "1.6"
-libbrotli = "1.2"
-liblz4 = "1.10"
+zstd = "1.6"
+brotli = "1.2"
+lz4 = "1.10"
 ncurses = "6.6"
 editline = "libedit@3.1"
 libpq = "18"

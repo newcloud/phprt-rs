@@ -39,7 +39,7 @@ MAKE = [
      "CGO_LDFLAGS=\"$PHP_LDFLAGS $LDFLAGS " +
      "-Wl,-rpath,{input:php_path}/lib/phprt " +
      "-L{dep:watcher}/lib -lwatcher-c -lstdc++ " +
-     "-Wl,-rpath,{dep:watcher}/lib -Wl,-rpath,{dep:libbrotli}/lib\" " +
+     "-Wl,-rpath,{dep:watcher}/lib -Wl,-rpath,{dep:brotli}/lib\" " +
      "XCADDY_GO_BUILD_FLAGS=\"-ldflags='-w -s' " +
      "-tags=nobadger,nomysql,nopgx,deprecated_topic,deprecated_claim\" " +
      "xcaddy build " +
@@ -56,7 +56,7 @@ TOOLCHAIN = toolchain(
 )
 
 TARGET = product(
-    needs = ["watcher", "libbrotli"],
+    needs = ["watcher", "brotli"],
     build = script(
         make = MAKE,
     ),

@@ -2,6 +2,5 @@ schema = 1
 
 kind = "dep"
 name = "libsodium"
-id = "libsodium"
 
 recipe = "libsodium.star"

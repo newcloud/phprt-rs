@@ -2,7 +2,6 @@ schema = 1
 
 kind = "dep"
 name = "jbigkit"
-id = "jbigkit"
 
 recipe = "jbigkit.star"
 

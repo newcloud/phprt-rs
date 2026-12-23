@@ -54,18 +54,10 @@ impl Resources {
         }
         check_identities(&packages)?;
         let sources = SourceIndex::build(&packages)?;
-        let by_name = {
-            let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-            for (index, package) in packages.iter().enumerate() {
-                map.entry(package.name.clone()).or_default().push(index);
-            }
-            map
-        };
         Ok((
             PackageIndex {
                 packages,
                 by_id,
-                by_name,
             },
             sources,
         ))
@@ -116,10 +108,16 @@ pub struct Compat {
 #[derive(Debug, Clone)]
 pub struct Package {
     pub kind: Kind,
+    /// Package 自然名：Product 为定义名（同系列唯一），Component 为扩展名，
+    /// Dep / Tool 为包名。
     pub name: String,
+    /// 内部生成的作用域键；不在 `package.toml` 中手写。
     pub id: String,
-    /// 源码段（catalog）身份；默认等于 name，provider 包可用 `catalog` 指向
-    /// 与包名不同的源码段（如 zlib-ng-compat -> zlib-ng）。
+    /// 逻辑产品 / 宿主产品：Product 可显式声明 `product`，默认等于 name；
+    /// Component 为宿主产品。
+    pub product: Option<String>,
+    /// 源码段（catalog）身份：Product 默认逻辑产品名，Component 默认
+    /// `{product}-{name}`，Dep / Tool 默认 name；显式 `catalog` 用于共享源码段。
     pub catalog: String,
     pub manifest: PathBuf,
     /// 顶层 `recipe` 指向的 Star 文件（已通过路径和存在性校验）；组件包可省略，
@@ -130,7 +128,6 @@ pub struct Package {
     /// 无源码 Product / Tool 的版本；有 `source.toml` 时版本只能来自那里。
     pub version: Option<String>,
     pub series: Vec<String>,
-    pub product: Option<String>,
     pub components: BTreeMap<String, ComponentEntry>,
     pub provides: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     pub compat: BTreeMap<String, Compat>,
@@ -176,8 +173,6 @@ impl Package {
 pub struct PackageIndex {
     pub packages: Vec<Package>,
     by_id: BTreeMap<String, usize>,
-    #[allow(dead_code)]
-    by_name: BTreeMap<String, Vec<usize>>,
 }
 
 impl PackageIndex {
@@ -188,13 +183,19 @@ impl PackageIndex {
             .filter(|package| package.kind == Kind::Product)
     }
 
+    /// 按逻辑产品名和系列查找 Product Package；`(name, series)` 是自然唯一键。
+    pub fn product_named_series(&self, name: &str, series: &str) -> Option<&Package> {
+        self.packages.iter().find(|package| {
+            package.kind == Kind::Product
+                && package.name == name
+                && package.series.iter().any(|item| item == series)
+        })
+    }
+
     #[allow(dead_code)]
     pub fn product(&self, name: &str) -> Option<&Package> {
-        self.by_name.get(name).and_then(|items| {
-            items
-                .iter()
-                .map(|index| &self.packages[*index])
-                .find(|package| package.kind == Kind::Product)
+        self.packages.iter().find(|package| {
+            package.kind == Kind::Product && package.product.as_deref() == Some(name)
         })
     }
 
@@ -209,7 +210,9 @@ impl PackageIndex {
         for package in self
             .packages
             .iter()
-            .filter(|package| package.kind == Kind::Product && package.name == name)
+            .filter(|package| {
+                package.kind == Kind::Product && package.product.as_deref() == Some(name)
+            })
         {
             out.extend(package.series.iter().cloned());
         }
@@ -259,7 +262,7 @@ pub fn validate_source_file(path: &Path) -> Result<()> {
     parse_source(path).map(|_| ())
 }
 
-/// 所有 Source 文件的索引；key 是 Package 的 `name`。
+/// 所有 Source 文件的索引；key 是 Package 的 `catalog` 源码段名。
 #[derive(Debug, Clone, Default)]
 pub struct SourceIndex {
     pub sources: BTreeMap<String, Source>,
@@ -439,12 +442,25 @@ fn fmt_set<T: std::fmt::Display>(set: &BTreeSet<T>) -> String {
 }
 
 fn check_identities(packages: &[Package]) -> Result<()> {
+    let mut product_series: BTreeMap<(String, String), &Path> = BTreeMap::new();
     let mut component_ids: BTreeSet<(String, String)> = BTreeSet::new();
     let mut dep_names: BTreeSet<String> = BTreeSet::new();
     let mut tool_names: BTreeSet<String> = BTreeSet::new();
     for package in packages {
         match package.kind {
-            Kind::Product => {}
+            Kind::Product => {
+                for series in &package.series {
+                    let key = (package.name.clone(), series.clone());
+                    if let Some(previous) = product_series.insert(key, &package.manifest) {
+                        bail!(
+                            "{}: product {:?}@{series} 重复定义（已由 {} 声明）；同一名称与系列只能有一个 Product Package",
+                            package.manifest.display(),
+                            package.name,
+                            previous.display()
+                        );
+                    }
+                }
+            }
             Kind::Component => {
                 let product = package.product.clone().unwrap_or_default();
                 if !component_ids.insert((product.clone(), package.name.clone())) {
@@ -491,7 +507,7 @@ fn check_builtin_conflict(component: &Package, packages: &[Package]) -> Result<(
         .collect();
     for product in packages.iter().filter(|package| {
         package.kind == Kind::Product
-            && &package.name == product_name
+            && package.product.as_deref() == Some(product_name.as_str())
             && package.components.contains_key(&component.name)
     }) {
         let product_series: BTreeSet<&String> = product.series.iter().collect();
@@ -516,7 +532,7 @@ fn check_builtin_conflict(component: &Package, packages: &[Package]) -> Result<(
 // package.toml
 // ---------------------------------------------------------------------------
 
-const COMMON_KEYS: &[&str] = &["schema", "kind", "name", "id", "catalog", "recipe"];
+const COMMON_KEYS: &[&str] = &["schema", "kind", "name", "catalog", "recipe"];
 
 fn parse_package(path: &Path) -> Result<Package> {
     let text = fs::read_to_string(path).with_context(|| format!("读不到 {}", path.display()))?;
@@ -551,14 +567,10 @@ fn parse_package(path: &Path) -> Result<Package> {
             if text.trim().is_empty() {
                 bail!("{at}: catalog 不能为空");
             }
-            text.to_owned()
+            Some(text.to_owned())
         }
-        None => name.clone(),
+        None => None,
     };
-    let id = required_string(&table, "id", path)?;
-    if id.trim().is_empty() {
-        bail!("{at}: id 不能为空");
-    }
     let root = path
         .parent()
         .ok_or_else(|| anyhow!("{at}: package.toml 没有父目录"))?
@@ -576,6 +588,7 @@ fn parse_package(path: &Path) -> Result<Package> {
     match kind {
         Kind::Product => allowed.extend([
             "series",
+            "product",
             "extendable",
             "components",
             "component_recipes",
@@ -612,6 +625,19 @@ fn parse_package(path: &Path) -> Result<Package> {
                 .get("series")
                 .ok_or_else(|| anyhow!("{at}: product package 缺少 series"))?;
             series = parse_product_series(value, path)?;
+            let logical_product = match table.get("product") {
+                Some(value) => {
+                    let text = value
+                        .as_str()
+                        .ok_or_else(|| anyhow!("{at}: product 必须是字符串"))?;
+                    if text.trim().is_empty() {
+                        bail!("{at}: product 不能为空");
+                    }
+                    text.to_owned()
+                }
+                None => name.clone(),
+            };
+            product = Some(logical_product);
             if let Some(value) = table.get("version") {
                 version = Some(parse_version_field(value, path)?);
             }
@@ -841,6 +867,26 @@ fn parse_package(path: &Path) -> Result<Package> {
         }
     }
 
+    let catalog = match catalog {
+        Some(catalog) => catalog,
+        None if kind == Kind::Product => product.as_deref().unwrap_or(&name).to_owned(),
+        None if kind == Kind::Component => format!(
+            "{}-{}",
+            product.as_deref().expect("component 已在解析时要求 product"),
+            name
+        ),
+        None => name.clone(),
+    };
+    // Package 定义没有手写 id；内部键按作用域生成，保证跨类型不冲突且可稳定引用。
+    let id = match kind {
+        Kind::Product => format!("product:{name}:{}", series.join(",")),
+        Kind::Component => format!(
+            "component:{}:{name}",
+            product.as_deref().expect("component 已在解析时要求 product")
+        ),
+        Kind::Dep => format!("dep:{name}"),
+        Kind::Tool => format!("tool:{name}"),
+    };
     let source_file = root.join("source.toml");
     let source_file = if source_file.is_file() {
         Some(source_file)
@@ -1227,7 +1273,7 @@ mod tests {
     fn package_catalog_defaults_to_name_and_can_alias_source_segment() {
         let dir = temp_package(
             "catalog-default",
-            "schema = 1\nkind = \"dep\"\nname = \"zlib\"\nid = \"zlib\"\nrecipe = \"recipe.star\"\n",
+            "schema = 1\nkind = \"dep\"\nname = \"zlib\"\nrecipe = \"recipe.star\"\n",
         );
         let package = parse_package(&dir.join("package.toml")).unwrap();
         assert_eq!(package.name, "zlib");
@@ -1236,7 +1282,7 @@ mod tests {
 
         let dir = temp_package(
             "catalog-alias",
-            "schema = 1\nkind = \"dep\"\nname = \"zlib-ng-compat\"\nid = \"zlib-ng-compat\"\ncatalog = \"zlib-ng\"\nrecipe = \"recipe.star\"\n",
+            "schema = 1\nkind = \"dep\"\nname = \"zlib-ng-compat\"\ncatalog = \"zlib-ng\"\nrecipe = \"recipe.star\"\n",
         );
         let package = parse_package(&dir.join("package.toml")).unwrap();
         assert_eq!(package.name, "zlib-ng-compat");
@@ -1249,7 +1295,7 @@ mod tests {
         let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
         let product = index.product("nginx").unwrap();
-        assert_eq!(product.id, "nginx");
+        assert_eq!(product.id, "product:nginx:1.29,1.30,1.31");
         assert_eq!(product.series, ["1.29", "1.30", "1.31"]);
         assert_eq!(product.deps["1.29"]["openssl"], ["3.0", "3.5", "4.0"]);
 
@@ -1300,7 +1346,7 @@ mod tests {
     fn named_upstream_reference_must_exist_and_line_can_inherit_default() {
         let dir = temp_package(
             "upstream-named",
-            "schema = 1\nkind = \"dep\"\nname = \"demo\"\nid = \"demo\"\nrecipe = \"recipe.star\"\n",
+            "schema = 1\nkind = \"dep\"\nname = \"demo\"\nrecipe = \"recipe.star\"\n",
         );
         let path = dir.join("source.toml");
         fs::write(
@@ -1353,7 +1399,6 @@ version = 'demo-(?P<version>[0-9.]+)\\.tar\\.gz'
 schema = 1
 kind = "component"
 name = "demo"
-id = "demo"
 product = "php"
 
 [compat."1.0"]
@@ -1389,7 +1434,6 @@ series = ["8.5"]
 schema = 1
 kind = "component"
 name = "demo"
-id = "demo"
 product = "php"
 recipe = "recipe.star"
 
@@ -1422,7 +1466,6 @@ series = ["8.5"]
 schema = 1
 kind = "component"
 name = "demo"
-id = "demo"
 product = "php"
 
 [compat."1.0"]
@@ -1452,7 +1495,6 @@ series = ["8.5"]
 schema = 1
 kind = "dep"
 name = "demo"
-id = "demo"
 "#,
         );
         let err = parse_package(&dir.join("package.toml"))
@@ -1470,7 +1512,6 @@ id = "demo"
 schema = 1
 kind = "component"
 name = "demo"
-id = "demo"
 product = "php"
 
 [compat."1.0"]
@@ -1496,7 +1537,6 @@ series = ["8.0"]
 schema = 1
 kind = "tool"
 name = "demo"
-id = "demo"
 recipe = "recipe.star"
 source = "source.toml"
 "#,
@@ -1516,7 +1556,6 @@ source = "source.toml"
 schema = 1
 kind = "tool"
 name = "demo"
-id = "demo"
 recipe = "../outside.star"
 "#,
         );
@@ -1535,7 +1574,6 @@ recipe = "../outside.star"
 schema = 1
 kind = "component"
 name = "demo"
-id = "demo"
 product = "nginx"
 recipe = "recipe.star"
 "#,
@@ -1562,7 +1600,7 @@ recipe = "recipe.star"
             fs::write(
                 package.join("package.toml"),
                 format!(
-                    "schema = 1\nkind = \"product\"\nname = \"php\"\nid = \"{id}\"\nseries = \"{line}\"\nrecipe = \"recipe.star\"\n"
+                    "schema = 1\nkind = \"product\"\nname = \"php\"\nseries = \"{line}\"\nrecipe = \"recipe.star\"\n"
                 ),
             )
             .unwrap();
@@ -1590,7 +1628,7 @@ recipe = "recipe.star"
         fs::write(dup.join("recipe.star"), "TARGET = {}\n").unwrap();
         fs::write(
             dup.join("package.toml"),
-            "schema = 1\nkind = \"product\"\nname = \"php\"\nid = \"php-8.5-dup\"\nseries = \"8.5\"\nrecipe = \"recipe.star\"\n",
+            "schema = 1\nkind = \"product\"\nname = \"php\"\nseries = \"8.5\"\nrecipe = \"recipe.star\"\n",
         )
         .unwrap();
         fs::write(
@@ -1599,7 +1637,7 @@ recipe = "recipe.star"
         )
         .unwrap();
         let err = resources.load().unwrap_err().to_string();
-        assert!(err.contains("版本线 8.5") && err.contains("重复"), "{err}");
+        assert!(err.contains("8.5") && err.contains("重复"), "{err}");
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1607,7 +1645,7 @@ recipe = "recipe.star"
     fn php_86_product_and_ssh2_packages_match_index_contract() {
         let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
-        let php = index.product_by_id("php-8.6").unwrap();
+        let php = index.product_named_series("php", "8.6").unwrap();
         assert_eq!(php.name, "php");
         assert_eq!(php.series, ["8.6"]);
         assert_eq!(php.components.len(), 60);
@@ -1676,7 +1714,7 @@ recipe = "recipe.star"
         assert_eq!(ssh2.compat["1.6"].deps["libssh2"], ["1.11"]);
         let catalog = sources.to_catalog();
         assert_eq!(catalog.get("php", "8.6").unwrap().version, "8.6.1");
-        assert_eq!(catalog.get("ssh2", "1.6").unwrap().version, "1.6.1");
+        assert_eq!(catalog.get("php-ssh2", "1.6").unwrap().version, "1.6.1");
         let php_source = &sources.sources["php"];
         assert_eq!(php_source.versions.len(), 8);
         assert!(php_source.upstream.is_some());
@@ -1830,7 +1868,7 @@ recipe = "recipe.star"
     fn php_85_product_package_matches_index_contract() {
         let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
-        let php = index.product_by_id("php-8.5").unwrap();
+        let php = index.product_named_series("php", "8.5").unwrap();
         assert_eq!(php.name, "php");
         assert_eq!(php.series, ["8.5"]);
         assert_eq!(php.components.len(), 60);
@@ -1873,7 +1911,7 @@ recipe = "recipe.star"
             ("8.3", 58, "8.3.38", 3, vec!["1.1.1", "3.0", "3.5"]),
             ("8.2", 58, "8.2.37", 3, vec!["1.1.1", "3.0", "3.5"]),
         ] {
-            let php = index.product_by_id(&format!("php-{series}")).unwrap();
+            let php = index.product_named_series("php", series).unwrap();
             assert_eq!(php.name, "php", "{series}");
             assert_eq!(php.series, [series], "{series}");
             assert_eq!(php.components.len(), components, "{series}");
@@ -1950,7 +1988,7 @@ recipe = "recipe.star"
                 false,
             ),
         ] {
-            let php = index.product_by_id(&format!("php-{series}")).unwrap();
+            let php = index.product_named_series("php", series).unwrap();
             assert_eq!(php.name, "php", "{series}");
             assert_eq!(php.series, [series], "{series}");
             assert_eq!(php.components.len(), components, "{series}");
@@ -1996,7 +2034,7 @@ recipe = "recipe.star"
     fn php_74_product_package_matches_index_contract() {
         let resources = Resources::discover(&repo_root()).unwrap();
         let (index, sources) = resources.load().unwrap();
-        let php = index.product_by_id("php-7.4").unwrap();
+        let php = index.product_named_series("php", "7.4").unwrap();
         assert_eq!(php.name, "php");
         assert_eq!(php.series, ["7.4"]);
         assert_eq!(php.components.len(), 57);
@@ -2030,7 +2068,7 @@ recipe = "recipe.star"
         let (index, sources) = resources.load().unwrap();
         let catalog = sources.to_catalog();
 
-        let product = index.product_by_id("frankenphp").unwrap();
+        let product = index.product_named_series("frankenphp", "1.14").unwrap();
         assert_eq!(product.name, "frankenphp");
         assert_eq!(product.series, ["1.14"]);
         assert_eq!(product.version.as_deref(), Some("1.14.0"));
@@ -2075,7 +2113,6 @@ recipe = "recipe.star"
 schema = 1
 kind = "product"
 name = "demo"
-id = "demo"
 series = "1.0"
 recipe = "recipe.star"
 "#,
@@ -2100,7 +2137,6 @@ recipe = "recipe.star"
 schema = 1
 kind = "tool"
 name = "demo"
-id = "demo"
 version = "1.0.0"
 recipe = "recipe.star"
 "#,
@@ -2131,7 +2167,6 @@ artifacts = [
 schema = 1
 kind = "product"
 name = "demo"
-id = "demo"
 series = "1.0"
 recipe = "recipe.star"
 
@@ -2174,7 +2209,7 @@ libbar = ["2.0"]
             let dir = temp_package(
                 name,
                 &format!(
-                    "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = {series}\nrecipe = \"recipe.star\"\n"
+                    "schema = 1\nkind = \"product\"\nname = \"demo\"\nseries = {series}\nrecipe = \"recipe.star\"\n"
                 ),
             );
             let err = parse_package(&dir.join("package.toml"))
@@ -2193,7 +2228,6 @@ libbar = ["2.0"]
 schema = 1
 kind = "product"
 name = "demo"
-id = "demo"
 series = "1.0"
 recipe = "recipe.star"
 
@@ -2216,7 +2250,6 @@ libbar = ["1.0"]
 schema = 1
 kind = "product"
 name = "demo"
-id = "demo"
 series = ["1.0", "2.0"]
 recipe = "recipe.star"
 
@@ -2236,7 +2269,6 @@ libbar = ["1.0"]
 schema = 1
 kind = "product"
 name = "demo"
-id = "demo"
 series = ["1.0", "2.0"]
 recipe = "recipe.star"
 
@@ -2281,7 +2313,7 @@ libbar = ["2.0"]
             let dir = temp_package(
                 name,
                 &format!(
-                    "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = \"1.0\"\nrecipe = \"recipe.star\"\n\n{body}"
+                    "schema = 1\nkind = \"product\"\nname = \"demo\"\nseries = \"1.0\"\nrecipe = \"recipe.star\"\n\n{body}"
                 ),
             );
             let err = parse_package(&dir.join("package.toml"))
@@ -2297,7 +2329,6 @@ libbar = ["2.0"]
 schema = 1
 kind = "product"
 name = "demo"
-id = "demo"
 series = "1.0"
 recipe = "recipe.star"
 
@@ -2349,7 +2380,7 @@ b = "b.star"
             let dir = temp_package(
                 name,
                 &format!(
-                    "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = \"1.0\"\nrecipe = \"recipe.star\"\n\n{body}"
+                    "schema = 1\nkind = \"product\"\nname = \"demo\"\nseries = \"1.0\"\nrecipe = \"recipe.star\"\n\n{body}"
                 ),
             );
             let err = parse_package(&dir.join("package.toml"))
@@ -2367,17 +2398,17 @@ b = "b.star"
         let catalog = sources.to_catalog();
 
         let product = index.product("greatsql").unwrap();
-        assert_eq!(product.id, "greatsql");
+        assert_eq!(product.id, "product:greatsql:8.4");
         assert_eq!(product.series, ["8.4"]);
         assert_eq!(product.deps["8.4"]["openssl"], ["3.5"]);
         assert_eq!(product.deps["8.4"]["libaio"], ["0.3"]);
         assert_eq!(product.deps["8.4"]["ncurses"], ["6.5"]);
         assert_eq!(product.deps["8.4"]["icu"], ["73.2"]);
-        assert_eq!(product.deps["8.4"]["liblz4"], ["1.10"]);
+        assert_eq!(product.deps["8.4"]["lz4"], ["1.10"]);
         assert_eq!(product.deps["8.4"]["rapidjson"], ["1.1"]);
         assert_eq!(product.deps["8.4"]["editline"], ["3.1"]);
         assert_eq!(product.deps["8.4"]["tirpc"], ["1.3"]);
-        assert_eq!(product.deps["8.4"]["libprotobuf"], ["24"]);
+        assert_eq!(product.deps["8.4"]["protobuf"], ["24"]);
         assert_eq!(catalog.get("greatsql", "8.4").unwrap().version, "8.4.4-5");
         assert_eq!(sources.sources["greatsql"].versions["8.4"].len(), 1);
         assert!(sources.sources["greatsql"].upstream.is_some());
@@ -2386,9 +2417,9 @@ b = "b.star"
             ("abseil", "20230802", "20230802.3"),
             ("libaio", "0.3", "0.3.113"),
             ("libedit", "3.1", "3.1-20240808"),
-            ("libprotobuf", "24", "24.4"),
+            ("protobuf", "24", "24.4"),
             ("libtirpc", "1.3", "1.3.8"),
-            ("liblz4", "1.10", "1.10.0"),
+            ("lz4", "1.10", "1.10.0"),
             ("ncurses", "6.5", "6.5"),
             ("rapidjson", "1.1", "1.1.0-06d58b9e"),
         ] {

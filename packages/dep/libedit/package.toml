@@ -2,7 +2,6 @@ schema = 1
 
 kind = "dep"
 name = "libedit"
-id = "libedit"
 
 recipe = "libedit.star"
 

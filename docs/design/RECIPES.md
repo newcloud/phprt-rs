@@ -52,7 +52,7 @@ bundles/product/<产品>/<产品>@<系列>.toml         产品系列默认方案
   `default = true` 选择（当前默认 `fedora43.toml`；`debian13.toml` 为可选非默认配置）；
   名字取自文件 `name` 字段，重复 name、多个默认、无默认或未知名字都报错。它只影响
   共享默认值，不改变 `[target...]` 的平台判断。
-- Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`；文件名必须
+- Product Bundle 固定 Header 为 `product` / `series` / `package_name` / `tag`；`product` 是逻辑产品，`package_name` 是 Product Package 自然定义名；文件名必须
   是 `{product}@{series}.toml`（default Tag）或 `{product}-{tag}@{series}.toml`（非默认 Tag）。
   `ProductBundleIndex` 扫描全部 Product Bundle 并按安装目标 `target_name@series` 选择，
   不再按 `default = true` 自动选择；文件名规范由 `python3 scripts/check-bundles.py` 检查。

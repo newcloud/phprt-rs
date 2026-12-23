@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "zstd"
-id = "zstd"
 product = "php"
 
 recipe = "zstd.star"
@@ -12,4 +11,4 @@ recipe = "zstd.star"
 series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
 
 [compat."0.19".deps]
-libzstd = ["1.6"]
+zstd = ["1.6"]

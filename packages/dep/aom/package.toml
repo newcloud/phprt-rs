@@ -2,6 +2,5 @@ schema = 1
 
 kind = "dep"
 name = "aom"
-id = "aom"
 
 recipe = "aom.star"

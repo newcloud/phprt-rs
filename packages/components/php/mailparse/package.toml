@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "mailparse"
-id = "mailparse"
 product = "php"
 
 recipe = "mailparse.star"

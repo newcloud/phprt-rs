@@ -2,7 +2,7 @@
 
 
 def target(ctx):
-    reason = "swoole 默认探测并链接 brotli，由 PHP 进程加载 libbrotli（brotli 扩展或静态链接）"
+    reason = "swoole 默认探测并链接 brotli，由 PHP 进程加载 brotli（brotli 扩展或静态链接）"
 
     return component(
         modules = ["swoole"],
@@ -14,9 +14,9 @@ def target(ctx):
         prepare = [
             "grep -q 'phprt: bundle nghttp2 only with http2' config.m4 || perl -0pi -e 's!(    swoole_source_file=\"\\$swoole_source_file \\\\\\n(?:        thirdparty/nghttp2/nghttp2_[^\\n]+ \\\\\\n)*        thirdparty/nghttp2/nghttp2_hd_huffman_data\\.c\")!    # phprt: bundle nghttp2 only with http2\\n    if test \"\\$PHP_HTTP2\" = \"yes\"; then\\n$1\\n    fi!' config.m4",
         ],
-        # 4.8 默认 --enable-brotli=yes，configure 找到 libbrotli 就会链接
+        # 4.8 默认 --enable-brotli=yes，configure 找到 brotli 就会链接
         # libbrotlienc/libbrotlidec；库的加载依托 PHP 进程，swoole 本身不加载，
-        # recipe 也不声明 libbrotli，只跳过运行时审计的未声明告警。
+        # recipe 也不声明 brotli，只跳过运行时审计的未声明告警。
         runtime_ignore = {
             "libbrotlienc.so.1": reason,
             "libbrotlidec.so.1": reason,

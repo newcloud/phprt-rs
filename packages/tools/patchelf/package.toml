@@ -2,6 +2,5 @@ schema = 1
 
 kind = "tool"
 name = "patchelf"
-id = "patchelf"
 
 recipe = "patchelf.star"

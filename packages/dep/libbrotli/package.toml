@@ -1,7 +1,0 @@
-schema = 1
-
-kind = "dep"
-name = "libbrotli"
-id = "libbrotli"
-
-recipe = "libbrotli.star"

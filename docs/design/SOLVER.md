@@ -24,7 +24,7 @@ product recipe        bundled / bundled_disable：该版本的内置组件事实
 优先级：
 
 ```text
-CLI 显式 > state.bindings > bundle 默认 > 单线组件自动
+CLI 显式 > state.component_bindings / state.bindings > bundle 默认 > 单线组件自动
 ```
 
 Bundle 的顶层组件默认线和 `[deps]` 都可以写成 `{ version = "...", pin = "..." }`：
@@ -37,7 +37,7 @@ artifact 时，CLI 显式补丁 / `--lock` > Bundle `pin` > 线内最大补丁�
 luajit pin。
 
 依赖的选择值可以是裸线 `1.3`，也可以是 `包@线`（如 `zlib-ng-compat@2.3`）。后者仍绑定
-在依赖槽 `zlib` 上；包名是构建身份，版本来自它的源码段（`CATALOG`，默认同名）。
+在依赖槽 `zlib` 上；包名是构建身份，版本来自它的源码段（`catalog`，Dep 默认同名）。
 省略包名时用同名包，没有同名包时要求只有一个候选。槽集合由 catalog 段（排除产品段和
 只有源码的段）和所有 `PROVIDES` 声明的槽组成；`jpeg` 这类没有同名包的 provider-only
 槽也能使用 bundle 默认、`--dep` 和 state 里的选择。

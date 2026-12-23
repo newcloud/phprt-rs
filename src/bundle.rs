@@ -289,30 +289,36 @@ impl ProductBundleIndex {
             let header = product_bundle_header(&raw, &path)?;
             check_product_bundle_dir(&path, &header.product)?;
             let package = match packages
-                .packages
-                .iter()
-                .find(|package| package.id == header.package_name)
+                .product_named_series(&header.package_name, &header.series)
             {
-                Some(package) if package.kind == Kind::Product => package,
-                Some(package) => bail!(
-                    "{}: Product Bundle 的 package_name={:?} 类型是 {}，必须是 product",
-                    path.display(),
-                    header.package_name,
-                    package.kind.as_str()
-                ),
-                None => bail!(
-                    "{}: Product Bundle 的 package_name={:?} 在 Package Index 中找不到匹配的 product package",
-                    path.display(),
-                    header.package_name
-                ),
+                Some(package) => package,
+                None => {
+                    if let Some(other) = packages.packages.iter().find(|package| {
+                        package.kind != Kind::Product && package.name == header.package_name
+                    }) {
+                        bail!(
+                            "{}: Product Bundle 的 package_name={:?} 类型是 {}，必须是 product",
+                            path.display(),
+                            header.package_name,
+                            other.kind.as_str()
+                        );
+                    }
+                    bail!(
+                        "{}: Product Bundle 的 package_name={:?} 与 series={} 在 Package Index 中找不到匹配的 product package",
+                        path.display(),
+                        header.package_name,
+                        header.series
+                    );
+                }
             };
-            if package.name != header.product {
+            let logical_product = package.product.as_deref().unwrap_or(&package.name);
+            if logical_product != header.product {
                 bail!(
-                    "{}: Product Bundle 的 product={} 与 package {:?} 的 name={} 不一致",
+                    "{}: Product Bundle 的 product={} 与 package {:?} 的 product={} 不一致",
                     path.display(),
                     header.product,
                     header.package_name,
-                    package.name
+                    logical_product
                 );
             }
             if !package.series.iter().any(|item| item == &header.series) {
@@ -441,7 +447,7 @@ pub struct InstallTarget {
     pub series: String,
     /// Bundle Tag，如 `default`、`zts-embed`。
     pub tag: String,
-    /// 精确引用的 Product Package ID，如 `php-8.6`。
+    /// Product Package 自然定义名，如 `php`。
     pub package_name: String,
 }
 
@@ -511,8 +517,9 @@ pub fn resolve_bundle_request<'a>(
         .iter()
         .copied()
         .filter_map(|entry| {
-            let package = packages.product_by_id(&entry.package_name)?;
-            let in_catalog = [package.name.as_str(), package.catalog.as_str()]
+            let package = packages.product_named_series(&entry.package_name, &entry.series)?;
+            let logical_product = package.product.as_deref().unwrap_or(&package.name);
+            let in_catalog = [logical_product, package.catalog.as_str()]
                 .into_iter()
                 .any(|section| {
                     catalog
@@ -521,7 +528,7 @@ pub fn resolve_bundle_request<'a>(
                 });
             let in_recipe = metas.iter().any(|meta| {
                 meta.kind == Kind::Product
-                    && meta.name == package.name
+                    && meta.name == logical_product
                     && meta.series.as_deref() == Some(entry.series.as_str())
                     && meta.package_id == package.id
                     && meta.version == requested_version
@@ -579,7 +586,7 @@ pub struct BundleLayers {
     pub global: GlobalBundle,
     pub product: Option<ProductBundle>,
     pub series: SeriesBundle,
-    /// 新布局选中的 Product Bundle 关联的 Product Package id；旧布局为空。
+    /// 新布局选中的 Product Bundle 关联的 Product Package 内部键；旧布局为空。
     pub product_package_id: Option<String>,
 }
 
@@ -637,7 +644,7 @@ impl BundleLayers {
     /// 按显式选中的 Platform Bundle 和 Product Bundle 条目加载。
     ///
     /// 只完整解析选中的 Bundle；未选中的文件只读取身份声明。Product Bundle
-    /// 的 `package_name` 必须引用 Package Index 中匹配的 Product Package `id`。
+    /// 的 `package_name` 按自然名与 `series` 匹配 Package Index 中的 Product Package。
     pub fn load_package_selected(
         entry: &ProductBundleEntry,
         platform_bundle: &PlatformBundleEntry,
@@ -674,12 +681,13 @@ impl BundleLayers {
             );
         }
         let package = packages
-            .product_by_id(&entry.package_name)
+            .product_named_series(&entry.package_name, &entry.series)
             .ok_or_else(|| {
                 anyhow!(
-                    "{}: Product Bundle 的 package_name={:?} 在 Package Index 中找不到匹配的 product package",
+                    "{}: Product Bundle 的 package_name={:?} 与 series={} 在 Package Index 中找不到匹配的 product package",
                     path.display(),
-                    entry.package_name
+                    entry.package_name,
+                    entry.series
                 )
             })?;
         let series_layer = parse_layer(
@@ -698,7 +706,7 @@ impl BundleLayers {
             packages,
             &entry.product,
             &entry.series,
-            &entry.package_name,
+            &package.id,
         )?;
 
         Ok(Self {
@@ -768,24 +776,28 @@ impl Bundle {
         self.dep_line_source.get(slot)
     }
 
-    /// Bundle 为这个名字声明的固定补丁版本；只有当前选中的线等于声明的
-    /// `version` 约束时才生效。CLI / --lock 的显式补丁优先级更高，由调用方决定。
-    pub fn pinned_version(&self, name: &str, line: &str) -> Option<&str> {
-        if let Some(pin) = self.component_pins.get(name)
-            && self
-                .component_lines
-                .get(name)
-                .is_some_and(|declared| declared == line)
-        {
-            return Some(pin);
-        }
-        if let Some(pin) = self.dep_pins.get(name)
-            && let Some(declared) = self.dep_lines.get(name)
-            && crate::bind::parse_slot_value(declared).is_ok_and(|choice| choice.line == line)
-        {
-            return Some(pin);
-        }
-        None
+    /// Bundle 为这个组件声明的固定补丁版本；只匹配组件默认线。
+    pub fn component_pinned_version(&self, name: &str, line: &str) -> Option<&str> {
+        self.component_pins.get(name)
+            .filter(|_| {
+                self.component_lines
+                    .get(name)
+                    .is_some_and(|declared| declared == line)
+            })
+            .map(String::as_str)
+    }
+
+    /// Bundle 为这个依赖槽声明的固定补丁版本；只匹配依赖默认线。
+    pub fn dep_pinned_version(&self, slot: &str, line: &str) -> Option<&str> {
+        self.dep_pins
+            .get(slot)
+            .filter(|_| {
+                self.dep_lines.get(slot).is_some_and(|declared| {
+                    crate::bind::parse_slot_value(declared)
+                        .is_ok_and(|choice| choice.line == line)
+                })
+            })
+            .map(String::as_str)
     }
 }
 
@@ -3093,8 +3105,8 @@ fn validate_component_options_block_full(
             })
             .ok_or_else(|| anyhow!("{origin} 的组件 {name} 不在 Package Index 中"))?;
         let lines = catalog
-            .lines(&package.name)
-            .or_else(|| catalog.lines(&package.catalog));
+            .lines(&package.catalog)
+            .or_else(|| catalog.lines(&package.name));
         let line_ok = lines.is_some_and(|lines| lines.contains_key(&block.key.scope));
         if !line_ok {
             let available: Vec<String> = lines
@@ -3397,13 +3409,22 @@ pub fn validate_all_bundle_options(
     for entry in &product_index.entries {
         let layers =
             BundleLayers::load_package_selected(entry, selected_platform, packages, metas, ctx)?;
+        let product_package = packages
+            .product_named_series(&entry.package_name, &entry.series)
+            .ok_or_else(|| {
+                anyhow!(
+                    "Product Bundle package_name={:?} series={} 找不到 Product Package",
+                    entry.package_name,
+                    entry.series
+                )
+            })?;
         let product_meta = metas
             .iter()
             .find(|meta| {
                 meta.kind == Kind::Product
                     && meta.name == entry.product
                     && meta.series.as_deref() == Some(entry.series.as_str())
-                    && meta.package_id == entry.package_name
+                    && meta.package_id == product_package.id
             })
             .ok_or_else(|| {
                 anyhow!(
@@ -3427,7 +3448,7 @@ pub fn validate_all_bundle_options(
             packages,
             catalog,
             declarations,
-            &entry.package_name,
+            &product_package.id,
             &entry.product,
             &entry.series,
             &product_version,
@@ -3476,7 +3497,7 @@ pub fn validate_all_bundle_options(
             let is_bundled = product_target.bundled.iter().any(|item| item == name);
             if is_bundled {
                 let has_recipe = packages
-                    .product_by_id(&entry.package_name)
+                    .product_by_id(&product_package.id)
                     .and_then(|package| package.components.get(name))
                     .is_some_and(|component| component.recipe.is_some());
                 if !has_recipe {
@@ -3509,7 +3530,7 @@ pub fn validate_all_bundle_options(
                 catalog,
                 declarations,
                 metas,
-                &entry.package_name,
+                &product_package.id,
                 &entry.product,
                 &entry.series,
                 &product_version,
@@ -3889,16 +3910,17 @@ fn check_series_defaults(
             )?;
             sources.insert(slot.clone(), source);
         }
-        let mut active: BTreeSet<String> = edges
+        let active_slots: BTreeSet<String> = edges
             .keys()
             .filter(|slot| {
                 sources.get(*slot).copied().unwrap_or(DepSource::Managed) == DepSource::Managed
             })
             .cloned()
             .collect();
+        let mut active_components: BTreeSet<String> = BTreeSet::new();
         for name in &default_names {
             if external_component_meta(metas, product, series, name).is_some() {
-                active.insert(name.clone());
+                active_components.insert(name.clone());
             }
         }
         crate::bind::resolve_scoped_for_package(
@@ -3911,7 +3933,8 @@ fn check_series_defaults(
             &EffectivePins::default(),
             ctx,
             &sources,
-            &active,
+            &active_components,
+            &active_slots,
             pkg.product_package_id,
         )
         .map_err(|err| anyhow!("{err}\n  依赖默认线来源：{}", line_origins(bundle)))?;
@@ -4347,14 +4370,14 @@ mod tests {
             "0.1.32"
         );
         assert_eq!(
-            catalog.get("lua-nginx-module", "0.10").unwrap().version,
+            catalog.get("nginx-lua-nginx-module", "0.10").unwrap().version,
             "0.10.29"
         );
     }
 
     fn header(product: &str, series: &str) -> String {
         format!(
-            "[product]\nproduct = \"{product}\"\nseries = \"{series}\"\npackage_name = \"{product}-{series}\"\ntag = \"default\"\n"
+            "[product]\nproduct = \"{product}\"\nseries = \"{series}\"\npackage_name = \"{product}\"\ntag = \"default\"\n"
         )
     }
 
@@ -4627,7 +4650,7 @@ static_library_args = "--strip-debug"
         let top_components = format!("swoole = \"6.3\"\n{}", header("php", "8.5"));
         let err = load_err("old-top-component", &top_components);
         assert!(err.contains("[components]"), "{err}");
-        let top_features = "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\nfeatures = [\"x\"]\n";
+        let top_features = "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php\"\ntag = \"default\"\nfeatures = [\"x\"]\n";
         let err = load_err("old-top-header", top_features);
         assert!(err.contains("[product]"), "{err}");
     }
@@ -4805,6 +4828,17 @@ static_library_args = "--strip-debug"
         assert_eq!(bundle.dep_lines["luajit"], "2.1");
         assert!(!bundle.dep_pins.contains_key("luajit"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn default_components_must_be_the_last_table() {
+        let body = format!(
+            "{}[default_components]\ncurl = {{}}\n\n[sapi]\ndefault = [\"cli\"]\n",
+            header("nginx", "1.29")
+        );
+        let err = load_err("default-last", &body);
+        assert!(err.contains("[default_components]"), "{err}");
+        assert!(err.contains("最后一个表"), "{err}");
     }
 
     #[test]
@@ -5267,7 +5301,6 @@ gd = {}
             r#"schema = 1
 kind = "product"
 name = "php"
-id = "php-8.5"
 series = "8.5"
 version = "8.5.0"
 recipe = "php.star"
@@ -5298,7 +5331,7 @@ recipe = "php.star"
         assert_eq!(php86.len(), 3);
         let tags: BTreeSet<&str> = php86.iter().map(|entry| entry.tag.as_str()).collect();
         assert_eq!(tags, BTreeSet::from(["default", "full-ext", "zts-embed"]));
-        assert!(php86.iter().all(|entry| entry.package_name == "php-8.6"));
+        assert!(php86.iter().all(|entry| entry.package_name == "php"));
         let target = index.resolve("php-zts-embed", "8.6").unwrap();
         assert_eq!(target.tag, "zts-embed");
         assert_eq!(target.target_name, generate_target("php", "zts-embed"));
@@ -5328,31 +5361,31 @@ recipe = "php.star"
         let bundle = root.join("bundles/product/php/php@8.5.toml");
         for (body, needle) in [
             (
-                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\ndefault = true\n",
+                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php\"\ntag = \"default\"\ndefault = true\n",
                 "旧字段 default",
             ),
             (
-                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
+                "product = \"php\"\nseries = \"8.5\"\npackage_name = \"php\"\ntag = \"default\"\n",
                 "[product]",
             ),
             (
-                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\nextra = 1\n",
+                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php\"\ntag = \"default\"\nextra = 1\n",
                 "未知字段 extra",
             ),
             (
-                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\n",
+                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php\"\n",
                 "缺少 tag",
             ),
             (
-                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"Bad\"\n",
+                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php\"\ntag = \"Bad\"\n",
                 "tag",
             ),
             (
-                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"a--b\"\n",
+                "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php\"\ntag = \"a--b\"\n",
                 "tag",
             ),
             (
-                "[product]\nproduct = \"php/bad\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\n",
+                "[product]\nproduct = \"php/bad\"\nseries = \"8.5\"\npackage_name = \"php\"\ntag = \"default\"\n",
                 "product",
             ),
         ] {
@@ -5363,7 +5396,7 @@ recipe = "php.star"
         // 固定 Header 之外的内容键不影响索引。
         std::fs::write(
             &bundle,
-            "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php-8.5\"\ntag = \"default\"\nfeatures = [\"x\"]\n[deps]\nzlib = \"1.3\"\n",
+            "[product]\nproduct = \"php\"\nseries = \"8.5\"\npackage_name = \"php\"\ntag = \"default\"\nfeatures = [\"x\"]\n[deps]\nzlib = \"1.3\"\n",
         )
         .unwrap();
         assert_eq!(index_of(&root).unwrap().entries.len(), 1);
@@ -5392,7 +5425,7 @@ recipe = "php.star"
                 std::fs::create_dir_all(root.join("packages/dep/libdemo")).unwrap();
                 std::fs::write(
                     root.join("packages/dep/libdemo/package.toml"),
-                    "schema = 1\nkind = \"dep\"\nname = \"libdemo\"\nid = \"libdemo\"\nrecipe = \"libdemo.star\"\n",
+                    "schema = 1\nkind = \"dep\"\nname = \"libdemo\"\nrecipe = \"libdemo.star\"\n",
                 )
                 .unwrap();
                 std::fs::write(root.join("packages/dep/libdemo/libdemo.star"), "").unwrap();
@@ -5400,7 +5433,7 @@ recipe = "php.star"
                 std::fs::create_dir_all(root.join("packages/product/other")).unwrap();
                 std::fs::write(
                     root.join("packages/product/other/package.toml"),
-                    "schema = 1\nkind = \"product\"\nname = \"other\"\nid = \"other\"\nseries = \"8.5\"\nversion = \"8.5.0\"\nrecipe = \"other.star\"\n",
+                    "schema = 1\nkind = \"product\"\nname = \"other\"\nseries = \"8.5\"\nversion = \"8.5.0\"\nrecipe = \"other.star\"\n",
                 )
                 .unwrap();
                 std::fs::write(root.join("packages/product/other/other.star"), "").unwrap();
@@ -5429,7 +5462,7 @@ recipe = "php.star"
         std::fs::create_dir_all(root.join("packages/product/demo-minimal")).unwrap();
         std::fs::write(
             root.join("packages/product/demo-minimal/package.toml"),
-            "schema = 1\nkind = \"product\"\nname = \"demo-minimal\"\nid = \"demo-minimal\"\nseries = \"8.5\"\nversion = \"8.5.0\"\nrecipe = \"demo.star\"\n",
+            "schema = 1\nkind = \"product\"\nname = \"demo-minimal\"\nseries = \"8.5\"\nversion = \"8.5.0\"\nrecipe = \"demo.star\"\n",
         )
         .unwrap();
         std::fs::write(root.join("packages/product/demo-minimal/demo.star"), "").unwrap();
@@ -5442,7 +5475,7 @@ recipe = "php.star"
         std::fs::create_dir_all(root.join("packages/product/demo")).unwrap();
         std::fs::write(
             root.join("packages/product/demo/package.toml"),
-            "schema = 1\nkind = \"product\"\nname = \"demo\"\nid = \"demo\"\nseries = \"8.5\"\nversion = \"8.5.0\"\nrecipe = \"demo.star\"\n",
+            "schema = 1\nkind = \"product\"\nname = \"demo\"\nseries = \"8.5\"\nversion = \"8.5.0\"\nrecipe = \"demo.star\"\n",
         )
         .unwrap();
         std::fs::write(root.join("packages/product/demo/demo.star"), "").unwrap();

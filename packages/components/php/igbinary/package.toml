@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "igbinary"
-id = "igbinary"
 product = "php"
 
 recipe = "igbinary.star"

@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, target: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    13
+    14
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -149,7 +149,7 @@ pub struct ProjectState {
     /// Bundle Tag。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tag: String,
-    /// Bundle 精确引用的 Product Package ID。
+    /// Bundle 引用的 Product Package 自然定义名（如 `php`）。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub package_name: String,
     /// 当前实例选用的 Platform Bundle 名字；旧 state 为空时按默认 Platform Bundle 处理。
@@ -157,9 +157,12 @@ pub struct ProjectState {
     pub platform_bundle: String,
     #[serde(default)]
     pub installed_version: String,
-    /// 用户显式指定的版本线；bundle 解析出来的默认线不写在这里。
+    /// 用户显式指定的依赖槽版本线；组件显式线保存在 `component_bindings`。
     #[serde(default)]
     pub bindings: BTreeMap<String, crate::bind::SlotChoice>,
+    /// 用户显式指定的外部组件版本线；与 `bindings` 分开以支持同名组件和依赖。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub component_bindings: BTreeMap<String, crate::bind::SlotChoice>,
     /// 产品段选择：段名 -> 条目名 -> 配置名 -> 值。空表示沿用 bundle 默认值。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sections: BTreeMap<String, TargetSelection>,
@@ -214,6 +217,7 @@ impl Default for ProjectState {
             platform_bundle: String::new(),
             installed_version: String::new(),
             bindings: BTreeMap::new(),
+            component_bindings: BTreeMap::new(),
             sections: BTreeMap::new(),
             legacy_targets: TargetSelection::new(),
             legacy_sapi: TargetSelection::new(),
@@ -439,6 +443,49 @@ fn split_legacy_line(slot: &str, line: &str) -> (String, String) {
     }
 }
 
+/// v13 -> v14：打开组件与依赖同名作用域；旧 state 的 `bindings` 里属于组件
+/// 的显式线移到 `component_bindings`，依赖槽保留在 `bindings`。
+fn migrate_component_bindings(value: &mut serde_json::Value) {
+    let components: Vec<String> = value
+        .get("components")
+        .and_then(serde_json::Value::as_object)
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    let deps: BTreeSet<String> = value
+        .get("deps")
+        .and_then(serde_json::Value::as_object)
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    let Some(bindings) = value
+        .get_mut("bindings")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    let moved_keys: Vec<String> = components
+        .into_iter()
+        .filter(|name| !deps.contains(name) && bindings.contains_key(name))
+        .collect();
+    if moved_keys.is_empty() {
+        return;
+    }
+    let mut moved = serde_json::Map::new();
+    for name in moved_keys {
+        if let Some(choice) = bindings.remove(&name) {
+            moved.insert(name, choice);
+        }
+    }
+    let root = value.as_object_mut().expect("state 是对象");
+    let target = root
+        .entry("component_bindings".to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if let Some(target) = target.as_object_mut() {
+        for (name, choice) in moved {
+            target.entry(name).or_insert(choice);
+        }
+    }
+}
+
 impl ProjectState {
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
@@ -489,6 +536,11 @@ impl ProjectState {
         }
         if version == 12 {
             // v12 -> v13：新增 strip；旧 state 无 strip 时按 None 读取。
+            value["version"] = serde_json::Value::from(13);
+        }
+        if (3..=13).contains(&version) {
+            // v13 -> v14：组件显式线与依赖显式线拆开。
+            migrate_component_bindings(&mut value);
             value["version"] = serde_json::Value::from(state_version());
         }
         let had_active = value.get("active").is_some();
@@ -516,6 +568,14 @@ impl ProjectState {
         }
         if !had_active {
             state.active = true;
+        }
+        // 旧状态把 Product Package 的内部 id 写进 package_name（如 php-8.6）；
+        // 现在 package_name 记录自然名（php），按 product+series 兼容归一。
+        if !state.product.is_empty()
+            && state.package_name != state.product
+            && state.package_name == format!("{}-{}", state.product, state.series)
+        {
+            state.package_name = state.product.clone();
         }
         Ok(state)
     }
@@ -582,6 +642,7 @@ impl ProjectState {
     pub fn reset_to_defaults(&mut self) {
         self.active = false;
         self.bindings.clear();
+        self.component_bindings.clear();
         self.sections.clear();
         self.legacy_targets.clear();
         self.legacy_sapi.clear();
@@ -1116,13 +1177,11 @@ impl ProjectState {
     }
 
     pub fn remove_component(&mut self, name: &str) -> bool {
-        let Some(component) = self.components.remove(name) else {
+        let Some(_component) = self.components.remove(name) else {
             return false;
         };
-        // bundled 组件（openssl/curl）没有自己的线，同名 binding 属于依赖库。
-        if !component.line.is_empty() {
-            self.bindings.remove(name);
-        }
+        // 组件显式线只删组件作用域；同名依赖槽的 binding 仍保留在 `bindings`。
+        self.component_bindings.remove(name);
         true
     }
 
@@ -1438,8 +1497,10 @@ impl ProjectState {
     ///
     /// 只在已经算出 `order` 的路径上调用（目前是 `remove`），避免在这里猜
     /// 哪些名字会被当前方案使用；闭包外的 binding 没有语义意义。
-    pub fn prune_bindings(&mut self, desired: &BTreeSet<String>) {
-        self.bindings.retain(|name, _| desired.contains(name));
+    pub fn prune_bindings(&mut self, components: &BTreeSet<String>, deps: &BTreeSet<String>) {
+        self.component_bindings
+            .retain(|name, _| components.contains(name));
+        self.bindings.retain(|name, _| deps.contains(name));
     }
 
     pub fn component_status(&self, name: &str) -> &'static str {
@@ -2010,19 +2071,20 @@ mod tests {
         state
             .bindings
             .insert("libmemcached".into(), crate::bind::SlotChoice::bare("1.1"));
-        state
-            .bindings
-            .insert("swoole".into(), crate::bind::SlotChoice::bare("6.2"));
+        state.component_bindings.insert(
+            "swoole".into(),
+            crate::bind::SlotChoice::bare("6.2"),
+        );
 
-        state.prune_bindings(&BTreeSet::from([
-            "php".to_owned(),
-            "openssl".to_owned(),
-            "swoole".to_owned(),
-        ]));
+        state.prune_bindings(
+            &BTreeSet::from(["php".to_owned(), "swoole".to_owned()]),
+            &BTreeSet::from(["php".to_owned(), "openssl".to_owned()]),
+        );
 
-        assert_eq!(state.bindings.len(), 2);
+        assert_eq!(state.bindings.len(), 1);
+        assert_eq!(state.component_bindings.len(), 1);
         assert_eq!(state.bindings["openssl"].line, "3.5");
-        assert_eq!(state.bindings["swoole"].line, "6.2");
+        assert_eq!(state.component_bindings["swoole"].line, "6.2");
         assert!(!state.bindings.contains_key("libmemcached"));
     }
 
@@ -2394,6 +2456,53 @@ mod tests {
         assert!(state.deps["openssl"].variants.is_empty());
         assert!(!state.default_static);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v13_state_splits_component_and_dep_bindings() {
+        let path = std::env::temp_dir().join(format!(
+            "phprt-state-v13-scope-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 13, "active": true, "product": "php", "series": "8.5",
+              "components": {
+                "swoole": { "line": "6.2", "version": "6.2.5", "installed": true }
+              },
+              "deps": {
+                "openssl": { "package": "openssl", "line": "3.5", "version": "3.5.9" }
+              },
+              "bindings": {
+                "swoole": { "line": "6.2" },
+                "openssl": { "line": "3.5" }
+              }
+            }"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.version, state_version());
+        assert_eq!(state.bindings.len(), 1);
+        assert_eq!(state.bindings["openssl"].line, "3.5");
+        assert_eq!(state.component_bindings.len(), 1);
+        assert_eq!(state.component_bindings["swoole"].line, "6.2");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn component_and_dep_bindings_can_share_a_name() {
+        let mut state = ProjectState::default();
+        state
+            .component_bindings
+            .insert("lz4".into(), crate::bind::SlotChoice::bare("0.8"));
+        state
+            .bindings
+            .insert("lz4".into(), crate::bind::SlotChoice::bare("1.10"));
+        let text = serde_json::to_string(&state).unwrap();
+        let back: ProjectState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.component_bindings["lz4"].line, "0.8");
+        assert_eq!(back.bindings["lz4"].line, "1.10");
     }
 
     #[test]

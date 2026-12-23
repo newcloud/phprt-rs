@@ -1,7 +1,0 @@
-schema = 1
-
-kind = "dep"
-name = "libprotobuf"
-id = "libprotobuf"
-
-recipe = "libprotobuf.star"

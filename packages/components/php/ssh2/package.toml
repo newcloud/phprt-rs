@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "ssh2"
-id = "ssh2"
 product = "php"
 
 recipe = "ssh2.star"

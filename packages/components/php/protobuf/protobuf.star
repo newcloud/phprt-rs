@@ -5,7 +5,7 @@ def target(ctx):
         modules = ["protobuf"],
         modes = ["static", "shared"],
         tools = [tool("autoconf", min = "2.68")],
-        # 纯 C 实现，自带精简版 upb，不依赖外部 libprotobuf。
+        # 纯 C 实现，自带精简版 upb，不依赖外部 protobuf。
         configure = ["--enable-protobuf"],
         ini = "23-protobuf.ini",
         desc = "Protocol Buffers 扩展（自带 upb）",

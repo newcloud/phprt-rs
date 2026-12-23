@@ -5702,7 +5702,7 @@ mod tests {
             product: "php".to_owned(),
             series: "8.5".to_owned(),
             tag: "default".to_owned(),
-            package_name: "php-8.5".to_owned(),
+            package_name: "php".to_owned(),
         };
         let opts = Options {
             root: &root,
@@ -5852,7 +5852,7 @@ mod tests {
             product: "php".to_owned(),
             series: "8.5".to_owned(),
             tag: "default".to_owned(),
-            package_name: "php-8.5".to_owned(),
+            package_name: "php".to_owned(),
         });
         Options {
             root,

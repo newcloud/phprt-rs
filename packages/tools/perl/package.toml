@@ -2,6 +2,5 @@ schema = 1
 
 kind = "tool"
 name = "perl"
-id = "perl"
 
 recipe = "perl.star"

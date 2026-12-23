@@ -4279,8 +4279,12 @@ pub fn load_package_metas(
     for package in &packages.packages {
         match package.kind {
             Kind::Product => {
+                let logical_product = package
+                    .product
+                    .as_deref()
+                    .unwrap_or(package.name.as_str());
                 for series in &package.series {
-                    let artifact = catalog.get(&package.name, series);
+                    let artifact = catalog.get(&package.catalog, series);
                     let (version, url, sha256) = match artifact {
                         Some(artifact) => (
                             artifact.version.clone(),
@@ -4300,8 +4304,8 @@ pub fn load_package_metas(
                         RecipeRole::Product,
                         package,
                         package.recipe_path(),
-                        &package.name,
-                        Some(&package.name),
+                        logical_product,
+                        Some(logical_product),
                         Some(series),
                         Some(&version),
                         Some(&self_record),
@@ -4353,12 +4357,12 @@ pub fn load_package_metas(
                     );
                     metas.push(RecipeMeta {
                         kind: Kind::Product,
-                        name: package.name.clone(),
+                        name: logical_product.to_owned(),
                         source: package.recipe_path().to_path_buf(),
                         platform: None,
                         series: Some(series.clone()),
                         version: version.clone(),
-                        product: Some(package.name.clone()),
+                        product: Some(logical_product.to_owned()),
                         package_id: package.id.clone(),
                         builtin: false,
                         lines,
@@ -4386,7 +4390,7 @@ pub fn load_package_metas(
                         platform: None,
                         series: None,
                         version: String::new(),
-                        product: Some(package.name.clone()),
+                        product: Some(logical_product.to_owned()),
                         package_id: package.id.clone(),
                         builtin: true,
                         lines: BTreeMap::new(),
@@ -4547,17 +4551,22 @@ fn selected_product_package<'a>(
     series: &str,
 ) -> Result<&'a crate::package::Package> {
     let package = packages.product_by_id(package_id).ok_or_else(|| {
-        anyhow!("Package Index 里没有 Product Package id={package_id}（产品 {product_name}）")
+        anyhow!("Package Index 里没有 Product Package 内部键 {package_id}（产品 {product_name}）")
     })?;
-    if package.name != product_name {
+    let logical_product = package
+        .product
+        .as_deref()
+        .unwrap_or(package.name.as_str());
+    if logical_product != product_name {
         bail!(
-            "Product Package id={package_id} 的 name={} 与产品 {product_name} 不一致",
-            package.name
+            "Product Package {:?} 的 product={} 与产品 {product_name} 不一致",
+            package.name,
+            logical_product
         );
     }
     if !package.series.iter().any(|item| item == series) {
         bail!(
-            "Product Package id={package_id} 不包含系列 {series}（{}）",
+            "Product Package {package_id} 不包含系列 {series}（{}）",
             package.series.join(", ")
         );
     }
@@ -4584,13 +4593,14 @@ pub fn load_package_product_target(
     let host = crate::host_commands::Env::load(package_root, &platform.os)?;
     let host_ctx = host.recipe_ctx();
     let product_package = selected_product_package(packages, package_id, product_name, series)?;
-    let (version, url, sha256) = match catalog.artifact_for(product_name, series, product_version) {
+    let product_section = product_package.catalog.as_str();
+    let (version, url, sha256) = match catalog.artifact_for(product_section, series, product_version) {
         Some(artifact) => (
             artifact.version.clone(),
             artifact.url.clone(),
             artifact.sha256.clone(),
         ),
-        None if catalog.lines(product_name).is_none() => {
+        None if catalog.lines(product_section).is_none() => {
             (product_version.to_owned(), String::new(), String::new())
         }
         None => bail!("catalog 里没有 {product_name} {product_version}"),
@@ -4628,7 +4638,7 @@ pub fn load_package_product_target(
             line: series.to_owned(),
             series: series.to_owned(),
             package: String::new(),
-            catalog: product_name.to_owned(),
+            catalog: product_package.catalog.clone(),
             platform: declaration_meta_platform(metas, product_package.recipe_path()),
             recipe: product_package.recipe_path().display().to_string(),
         },
@@ -4807,10 +4817,9 @@ fn load_package_component_target_inner(
             && package.product.as_deref() == Some(product_name)
             && package.name == component_name
     }) {
-        let (line, virtual_line, artifact) = if let (Some(bound), Some(artifact)) = (
-            bindings.lines.get(&package.name),
-            bindings.artifacts.get(&package.name),
-        ) {
+        let (line, virtual_line, artifact) = if let Some((bound, artifact)) =
+            bindings.component_bound(&package.name)
+        {
             (
                 bound.line.clone(),
                 bound.virtual_line.clone(),
@@ -4821,13 +4830,13 @@ fn load_package_component_target_inner(
                 line_hint.to_owned()
             } else {
                 catalog
-                    .lines(&package.name)
+                    .lines(&package.catalog)
                     .and_then(|lines| lines.keys().next().cloned())
                     .unwrap_or_default()
             };
             let artifact = catalog
-                .artifact_for(&package.name, &line, version_hint)
-                .or_else(|| catalog.get(&package.name, &line).cloned())
+                .artifact_for(&package.catalog, &line, version_hint)
+                .or_else(|| catalog.get(&package.catalog, &line).cloned())
                 .unwrap_or_else(|| crate::catalog::Artifact {
                     version: version_hint.to_owned(),
                     ..Default::default()
@@ -4865,7 +4874,7 @@ fn load_package_component_target_inner(
                 line: virtual_line,
                 series: String::new(),
                 package: String::new(),
-                catalog: String::new(),
+                catalog: package.catalog.clone(),
                 platform: declaration_meta_platform(metas, recipe),
                 recipe: recipe.display().to_string(),
             },
@@ -4965,13 +4974,14 @@ pub fn load_package_targets(
     let mut host_tools: BTreeMap<String, BTreeMap<String, FeatureCheck>> = BTreeMap::new();
 
     let product_package = selected_product_package(packages, package_id, product_name, series)?;
-    let (version, url, sha256) = match catalog.artifact_for(product_name, series, product_version) {
+    let product_section = product_package.catalog.as_str();
+    let (version, url, sha256) = match catalog.artifact_for(product_section, series, product_version) {
         Some(artifact) => (
             artifact.version.clone(),
             artifact.url.clone(),
             artifact.sha256.clone(),
         ),
-        None if catalog.lines(product_name).is_none() => {
+        None if catalog.lines(product_section).is_none() => {
             (product_version.to_owned(), String::new(), String::new())
         }
         None => bail!("catalog 里没有 {product_name} {product_version}"),
@@ -5009,7 +5019,7 @@ pub fn load_package_targets(
             line: series.to_owned(),
             series: series.to_owned(),
             package: String::new(),
-            catalog: product_name.to_owned(),
+            catalog: product_package.catalog.clone(),
             platform: declaration_meta_platform(metas, product_package.recipe_path()),
             recipe: product_package.recipe_path().display().to_string(),
         },
@@ -5092,7 +5102,7 @@ pub fn load_package_targets(
         .iter()
         .filter(|package| package.kind == Kind::Tool)
     {
-        let Some(lines) = catalog.lines(&package.name) else {
+        let Some(lines) = catalog.lines(&package.catalog) else {
             if let Some(version) = package.version.clone() {
                 let record = source_record_json("", &version, "", "");
                 let definition = package_declaration(
@@ -5205,17 +5215,16 @@ pub fn load_package_targets(
     for package in packages.packages.iter().filter(|package| {
         package.kind == Kind::Component && package.product.as_deref() == Some(product_name)
     }) {
-        let (line, virtual_line, artifact) = if let (Some(bound), Some(artifact)) = (
-            bindings.lines.get(&package.name),
-            bindings.artifacts.get(&package.name),
-        ) {
+        let (line, virtual_line, artifact) = if let Some((bound, artifact)) =
+            bindings.component_bound(&package.name)
+        {
             (
                 bound.line.clone(),
                 bound.virtual_line.clone(),
                 artifact.clone(),
             )
         } else {
-            let catalog_lines = catalog.lines(&package.name);
+            let catalog_lines = catalog.lines(&package.catalog);
             let usable = |line: &str| {
                 package
                     .compat
@@ -5233,7 +5242,7 @@ pub fn load_package_targets(
             let Some(line) = line else {
                 continue;
             };
-            let Some(artifact) = catalog.get(&package.name, &line).cloned() else {
+            let Some(artifact) = catalog.get(&package.catalog, &line).cloned() else {
                 continue;
             };
             (line.clone(), line, artifact)
@@ -5267,7 +5276,7 @@ pub fn load_package_targets(
                 line: virtual_line,
                 series: String::new(),
                 package: String::new(),
-                catalog: String::new(),
+                catalog: package.catalog.clone(),
                 platform: declaration_meta_platform(metas, recipe),
                 recipe: recipe.display().to_string(),
             },
@@ -6060,7 +6069,7 @@ mod tests {
             &packages,
             &catalog,
             &declarations,
-            "nginx",
+            "product:nginx:1.29,1.30,1.31",
             "nginx",
             "1.29",
             &version,
@@ -6128,7 +6137,7 @@ mod tests {
             &packages,
             &catalog,
             &declarations,
-            "nginx",
+            "product:nginx:1.29,1.30,1.31",
             "nginx",
             "1.29",
             "1.29.8",
@@ -6158,8 +6167,9 @@ mod tests {
             &pins,
             &platform,
             &dep_sources,
+            &BTreeSet::new(),
             &base_slots,
-            "nginx",
+            "product:nginx:1.29,1.30,1.31",
         )
         .unwrap();
         let slots: BTreeSet<&str> = bindings.lines.keys().map(String::as_str).collect();
@@ -6168,7 +6178,7 @@ mod tests {
         // 未选组件的依赖、未激活 Feature 的依赖都不应被预绑定。
         for unused in [
             "libxcrypt",
-            "libbrotli",
+            "brotli",
             "luajit",
             "lua-resty-core",
             "lua-resty-lrucache",
@@ -6191,8 +6201,9 @@ mod tests {
             &pins,
             &platform,
             &dep_sources,
+            &BTreeSet::new(),
             &with_feature,
-            "nginx",
+            "product:nginx:1.29,1.30,1.31",
         )
         .unwrap();
         assert_eq!(bindings.lines["libxcrypt"].line, "4.5");
@@ -6209,7 +6220,8 @@ mod tests {
             &platform,
             &dep_sources,
             &BTreeSet::from(["lua-nginx-module".to_owned()]),
-            "nginx",
+            &BTreeSet::new(),
+            "product:nginx:1.29,1.30,1.31",
         )
         .unwrap();
         let component_target = load_package_component_target(
@@ -6218,7 +6230,7 @@ mod tests {
             &catalog,
             &declarations,
             &product_target,
-            "nginx",
+            "product:nginx:1.29,1.30,1.31",
             "nginx",
             "1.29",
             "1.29.8",
@@ -6230,10 +6242,9 @@ mod tests {
         .unwrap()
         .unwrap();
         let component_definition = component_target.definition.as_ref().unwrap();
-        let mut active = base_slots.clone();
-        active.insert("lua-nginx-module".to_owned());
+        let mut active_slots = base_slots.clone();
         for need in &component_definition.needs {
-            active.insert(need.slot().to_owned());
+            active_slots.insert(need.slot().to_owned());
         }
         let bindings = bind::resolve_scoped_for_package(
             &catalog,
@@ -6245,19 +6256,16 @@ mod tests {
             &pins,
             &platform,
             &dep_sources,
-            &active,
-            "nginx",
+            &BTreeSet::from(["lua-nginx-module".to_owned()]),
+            &active_slots,
+            "product:nginx:1.29,1.30,1.31",
         )
         .unwrap();
-        for expected in [
-            "lua-nginx-module",
-            "luajit",
-            "lua-resty-core",
-            "lua-resty-lrucache",
-        ] {
+        assert!(bindings.component_lines.contains_key("lua-nginx-module"));
+        for expected in ["luajit", "lua-resty-core", "lua-resty-lrucache"] {
             assert!(bindings.lines.contains_key(expected), "缺少 {expected}");
         }
-        assert!(!bindings.lines.contains_key("libbrotli"));
+        assert!(!bindings.lines.contains_key("brotli"));
         assert!(!bindings.lines.contains_key("ngx-brotli"));
     }
 
@@ -6476,7 +6484,7 @@ mod build_type_tests {
             "jbigkit",
             "krb5",
             "lerc",
-            "libbrotli",
+            "brotli",
             "libcurl",
             "libde265",
             "libffi",
@@ -6500,7 +6508,7 @@ mod build_type_tests {
             "sqlite",
             "webp",
             "xz",
-            "libzstd",
+            "zstd",
         ];
         for name in deps {
             let package = packages
@@ -6610,7 +6618,7 @@ mod build_type_tests {
         assert_eq!(bundle.dep_lines["jpeg"], "libjpeg-turbo@3.1");
         assert_eq!(bundle.dep_lines["bzip2"], "bzip2@1.0");
         assert_eq!(bundle.dep_lines["xz"], "xz@5.8");
-        assert_eq!(bundle.dep_lines["libzstd"], "libzstd@1.6");
+        assert_eq!(bundle.dep_lines["zstd"], "zstd@1.6");
         assert_eq!(bundle.dep_lines["libunistring"], "1.5");
         assert_eq!(bundle.dep_lines["libidn2"], "2.3");
         assert_eq!(bundle.dep_lines["libpsl"], "0.23");
@@ -6729,7 +6737,7 @@ mod build_type_tests {
             for (line, compat) in &package.compat {
                 let series = compat.series.first().unwrap();
                 let artifact = catalog
-                    .lines(name)
+                    .lines(&package.catalog)
                     .and_then(|lines| lines.get(line))
                     .and_then(|artifacts| artifacts.last())
                     .unwrap_or_else(|| panic!("{name} {line} 缺少源码记录"));
@@ -6874,7 +6882,7 @@ mod build_type_tests {
         );
         assert!(xcaddy.build.is_some());
 
-        let product_package = packages.product_by_id("frankenphp").unwrap();
+        let product_package = packages.product_named_series("frankenphp", "1.14").unwrap();
         let product_record = source_record_json("1.14", "1.14.0", "", "");
         let product = package_declaration(
             &declarations,
@@ -6892,7 +6900,7 @@ mod build_type_tests {
         )
         .unwrap();
         let needs: Vec<&str> = product.needs.iter().map(|need| need.slot()).collect();
-        assert_eq!(needs, ["watcher", "libbrotli"]);
+        assert_eq!(needs, ["watcher", "brotli"]);
         assert_eq!(product.artifacts, ["bin/frankenphp"]);
         assert!(product.build.is_some());
         assert!(product.domain.as_ref().unwrap().get("php_path").is_some());
@@ -6964,11 +6972,11 @@ mod build_type_tests {
                 "libaio",
                 "ncurses",
                 "zlib",
-                "libzstd",
+                "zstd",
                 "icu",
                 "libcurl",
-                "liblz4",
-                "libprotobuf",
+                "lz4",
+                "protobuf",
                 "rapidjson",
                 "editline",
                 "tirpc",
@@ -7012,11 +7020,11 @@ mod build_type_tests {
             ("abseil", "abseil", "20230802"),
             ("libaio", "libaio", "0.3"),
             ("ncurses", "ncurses", "6.5"),
-            ("liblz4", "liblz4", "1.10"),
+            ("lz4", "lz4", "1.10"),
             ("rapidjson", "rapidjson", "1.1"),
             ("editline", "libedit", "3.1"),
             ("tirpc", "libtirpc", "1.3"),
-            ("libprotobuf", "libprotobuf", "24"),
+            ("protobuf", "protobuf", "24"),
         ] {
             let package = packages
                 .packages
@@ -7041,7 +7049,7 @@ mod build_type_tests {
             let definition = target.definition.as_ref().unwrap();
             assert!(definition.build.is_some(), "{package_name}");
             assert_eq!(target.name, slot, "{package_name}");
-            if package_name == "libprotobuf" {
+            if package_name == "protobuf" {
                 assert_eq!(definition.needs, ["abseil"]);
                 let build = definition.build.as_ref().unwrap();
                 let shared = build.build_type("shared").unwrap();

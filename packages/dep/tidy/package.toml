@@ -2,6 +2,5 @@ schema = 1
 
 kind = "dep"
 name = "tidy"
-id = "tidy"
 
 recipe = "tidy.star"

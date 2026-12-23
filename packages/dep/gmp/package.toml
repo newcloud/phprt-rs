@@ -2,6 +2,5 @@ schema = 1
 
 kind = "dep"
 name = "gmp"
-id = "gmp"
 
 recipe = "gmp.star"

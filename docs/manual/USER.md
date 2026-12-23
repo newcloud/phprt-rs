@@ -1163,24 +1163,26 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 ### 5.2 格式
 
-当前 schema 版本是 11；`target` / `tag` / `package_name` / `platform_bundle` 记录安装目标与 Bundle 身份，
+当前 schema 版本是 14；`target` / `tag` / `package_name` / `platform_bundle` 记录安装目标与 Bundle 身份，`component_bindings` 单独保存组件显式线，
 `sections` / `thread_safety` / `features` / `tools` / `build` / `default_static` 等是
 可选字段，旧文件没有它们时按兼容规则读取：
 
 ```json
 {
-  "version": 11,
+  "version": 14,
   "active": true,
   "product": "php",
   "series": "8.5",
   "target": "php",
   "tag": "default",
-  "package_name": "php-8.5",
+  "package_name": "php",
   "platform_bundle": "fedora43",
   "installed_version": "8.5.12",
   "bindings": {
-    "swoole": { "line": "6.2" },
     "zlib": { "package": "zlib-ng-compat", "line": "2.3" }
+  },
+  "component_bindings": {
+    "swoole": { "line": "6.2" }
   },
   "sections": {
     "sapi": {
@@ -1239,16 +1241,17 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，当前 13；v3–v12 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；v11→v12 把旧 State 已解析值按当时作用域记为 `migrated` 快照；v12→v13 新增 `strip`，缺失按关闭读取），更旧的直接报错 |
+| `version` | schema 版本，当前 14；v3–v12 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；v11→v12 把旧 State 已解析值按当时作用域记为 `migrated` 快照；v12→v13 新增 `strip`，缺失按关闭读取；v13→v14 拆出 `component_bindings` 并把旧 `php-<系列>` `package_name` 归一为自然名），更旧的直接报错 |
 | `active` | 方案是否已经初始化。false 时下次 `run_body` 按当前 EffectiveBundle seed 默认组件；写过方案（包括空方案）后 `components` 就是权威列表 |
 | `product` | 逻辑 Product（如 `php`），用于 Recipe / Component / Package 归属 |
 | `series` | 产品系列 |
 | `target` | 用户安装目标（不带 `@系列`），如 `php`、`php-zts-embed`；旧 State 缺失时默认为 `product` |
 | `tag` | Product Bundle Tag；旧 State 缺失时默认为 `default` |
-| `package_name` | 精确引用的 Product Package ID；旧 State 缺失时按当前默认 Product Bundle 恢复并校验 |
+| `package_name` | Product Package 的自然定义名（例如 `php`，不是手写 id）；旧 State 缺失时按当前默认 Product Bundle 恢复并校验 |
 | `platform_bundle` | 选用的 Platform Bundle 名字（`bundles/platform/*.toml` 的 `name`）；旧 State 缺失时按唯一 `default = true` 解析；后续命令沿用，切换需 `--reinstall` 或 `--reset` |
 | `installed_version` | 最近一次成功安装的产品补丁版本；默认解析沿用它，`update` 才前进 |
-| `bindings` | 用户显式指定的版本线：`{line}` 或 `{package, line}`；bundle 默认线不写在这里 |
+| `bindings` | 用户显式指定的**依赖槽**版本线：`{line}` 或 `{package, line}`；bundle 默认线不写在这里 |
+| `component_bindings` | 用户显式指定的**外部组件**版本线：`{line}`；与 `bindings` 分开保存，组件和依赖同名时互不覆盖；省略表示没有显式组件线 |
 | `sections` | 产品段选择：段名 → 条目名 → 配置名 → 值；空/缺失表示沿用 bundle 的 `[段名] default` |
 | `thread_safety` | 产品线程模型；空/缺失表示沿用 bundle 的 `[thread_safety] default` |
 | `configure` | 追加给 PHP configure 的参数；CLI 给了就整体替换，没给沿用；空/缺失表示没有 |
@@ -1307,12 +1310,13 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 phprt install php@8.5 --component swoole=version:6.2
 ```
 
-之后不带 `version:` 再执行 install，仍会停在 6.2，因为 `bindings.swoole = "6.2"`。
-bundle 只影响没有显式选择的组件。
+之后不带 `version:` 再执行 install，仍会停在 6.2，因为
+`component_bindings.swoole = "6.2"`。bundle 只影响没有显式选择的组件。
 
-`bindings` 的键是 catalog 组件名：有独立版本线的组件（如 `swoole`）或依赖库（如
-`openssl`）。内置组件没有自己的版本线，不会出现在这里；`bindings.openssl` 一定指
-OpenSSL 库。
+`component_bindings` 的键是组件名（有独立版本线的外部组件，如 `swoole`）；
+`bindings` 的键是依赖槽名（如 `openssl`）。内置组件没有自己的版本线，不会出现在
+`component_bindings`；同名组件与依赖可分别保存，例如 `component_bindings.lz4` 和
+`bindings.lz4` 互不覆盖。
 
 选择 provider 时，`bindings` / `deps` 的 key 仍是依赖槽，值里写具体包：
 

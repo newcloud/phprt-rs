@@ -1,4 +1,4 @@
-# liblz4：MySQL 的 WITH_LZ4=system 和 PHP lz4 扩展需要 lz4frame.h 和 liblz4。
+# lz4：MySQL 的 WITH_LZ4=system 和 PHP lz4 扩展需要 lz4frame.h 和 lz4。
 #
 # 1.10 的官方 CMake 在 build/cmake，不在源码根；cmake flow 固定用源码根，
 # 所以这里用 script flow 显式指定 -S build/cmake。

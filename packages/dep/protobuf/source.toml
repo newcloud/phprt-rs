@@ -1,7 +1,7 @@
 # MySQL 的 protobuf：源码包内置 24.4，system 模式只要 3.5.0
 # （cmake/protobuf.cmake 的 MIN_PROTOBUF_VERSION_REQUIRED）。managed 用同一个
 # 24.4，24 起依赖 abseil。
-# 段名用源码名 libprotobuf，和 [protobuf]（PECL 的 PHP 扩展）区分开。
+# 依赖包逻辑名恢复为 protobuf；PHP protobuf 扩展使用带产品限定的源码段 php-protobuf。
 [versions."24"]
 artifacts = [
   { version = "24.4", url = "https://github.com/protocolbuffers/protobuf/releases/download/v24.4/protobuf-24.4.tar.gz", sha256 = "616bb3536ac1fff3fb1a141450fa28b875e985712170ea7f1bfe5e5fc41e2cd8" },

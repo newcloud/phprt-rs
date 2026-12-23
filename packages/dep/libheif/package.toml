@@ -2,6 +2,5 @@ schema = 1
 
 kind = "dep"
 name = "libheif"
-id = "libheif"
 
 recipe = "libheif.star"

@@ -2,7 +2,6 @@ schema = 1
 
 kind = "component"
 name = "xdebug"
-id = "xdebug"
 product = "php"
 
 recipe = "xdebug.star"
