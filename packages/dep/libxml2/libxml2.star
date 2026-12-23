@@ -10,14 +10,35 @@ def target(ctx):
     else:
         artifacts = ["lib/libxml2.so.16"]
 
+    # zlib / iconv 两条线都支持；lzma 在 2.15 已被上游删除（NEWS 明确写了移除 LZMA
+    # 压缩支持，configure 也没有 --with-lzma），只在 2.11 暴露。2.11 的 lzma 同样
+    # 有压缩输入的安全风险（zip bomb / 解压路径历史漏洞），且使用场景很少，默认关。
+    features = {
+        "zlib": feature(
+            needs = ["zlib"],
+            configure = ["--with-zlib={dep:zlib}"],
+            disable = ["--without-zlib"],
+        ),
+        "iconv": feature(
+            configure = ["--with-iconv"],
+            disable = ["--without-iconv"],
+        ),
+    }
+    if line == "2.11":
+        features["lzma"] = feature(
+            needs = ["xz"],
+            configure = ["--with-lzma={dep:xz}"],
+            disable = ["--without-lzma"],
+        )
+
     return dep(
         needs = [],
+        features = features,
         # PHP 的 libxml 只用解析器和树模型，不遍历文档、也不需要 Python 绑定。
         # 可选外部库显式关闭，避免 configure 探测到系统里的同名库。
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
-                "--without-zlib",
                 "--without-icu",
                 "--without-readline",
                 "--without-python",

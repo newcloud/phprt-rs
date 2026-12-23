@@ -281,7 +281,9 @@ features = {
 | pdo_mysql `--with-zlib-dir`（仅 8.3） | 少用，mysqlnd 压缩走 PHP 的 zlib | ignored |
 | swoole `--enable-cares` | 常用（异步 DNS） | feature + `needs=["c-ares"]`，默认关 |
 | swoole `--enable-brotli` / `--enable-zstd` | 6.3 有一定需求，依赖已有 libbrotli / libzstd | 6.3 feature `brotli` / `zstd`（`needs=["libbrotli"]` / `["libzstd"]`，默认关）；其它线 `ignored` |
-| libxml2 `--with-zlib` / `--with-icu` / `--with-readline` / `--with-python` | PHP 的 libxml 用不到 | 固定关闭，避免探测系统库 |
+| libxml2 `--with-zlib` / `--with-iconv` | 常用（压缩读取与字符编码转换），Fedora / Debian 的 libxml2 均开启 | dep feature `zlib`（`needs=["zlib"]`） / `iconv`，默认开（`[dep_options.libxml2."libxml2@2.15"]` / `"libxml2@2.11"`） |
+| libxml2 `--with-lzma` | 少用且压缩输入有安全风险（zip bomb / 解压路径历史漏洞，2.11 同样存在）；2.15 已移除 LZMA 支持 | 仅 2.11 线 dep feature `lzma`（`needs=["xz"]`），默认关；2.15 线无此 feature |
+| libxml2 `--with-icu` / `--with-readline` / `--with-python` | PHP 的 libxml 用不到 | 固定关闭，避免探测系统库 |
 | swoole iouring / liburing / uring-socket | 6.3 性能向，依赖内核与 liburing | 6.3 feature `iouring` / `uring-socket`（`needs=["liburing"]`，requires Linux，默认关）；`--with-liburing-dir` ignored（走 pkg-config）；其它线 ignored |
 | swoole mysqlnd / sockets / sqlite / pgsql / ssh2 / ftp | 6.3 可独立选择，依赖已有 sqlite / libpq / libssh2 | 6.3 feature `mysqlnd` / `sockets` / `sqlite` / `pgsql` / `ssh2` / `ftp`，默认关；ssh2 / ftp 与同名 PHP 扩展冲突；其它线 ignored |
 | swoole odbc / oracle / firebird | 缺少 unixODBC / Oracle / Firebird 依赖 | `ignored`（缺依赖或专有客户端） |
