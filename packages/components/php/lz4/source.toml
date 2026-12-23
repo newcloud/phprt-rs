@@ -1,0 +1,11 @@
+# kjdev/php-ext-lz4 的 GitHub release；归档内含 lz4 子模块源码。
+[versions."0.8"]
+artifacts = [
+  { version = "0.8.2", url = "https://github.com/kjdev/php-ext-lz4/releases/download/0.8.2/lz4-0.8.2.tgz", sha256 = "940e2e57e76f997d4f00ec1fb8034f14ff3a785458dfeb6d5e4e491194c3c780" },
+]
+
+[upstream]
+url = "https://github.com/kjdev/php-ext-lz4.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9]+(?:\\.[0-9]+)*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/kjdev/php-ext-lz4/releases/download/{link}/lz4-{link}.tgz"

@@ -253,6 +253,7 @@ fn php_86_full_ext_bundle_enables_all_supported_extensions() {
         "mongodb",
         "raphf",
         "http",
+        "lz4",
     ] {
         assert!(
             plan.contains(&format!("component:{component}")),

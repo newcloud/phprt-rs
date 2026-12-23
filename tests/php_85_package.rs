@@ -166,6 +166,8 @@ fn php_85_commands_work_without_legacy_recipes() {
             "raphf",
             "--component",
             "http",
+            "--component",
+            "lz4",
         ],
     );
     for component in [
@@ -193,6 +195,7 @@ fn php_85_commands_work_without_legacy_recipes() {
         "xhprof",
         "raphf",
         "http",
+        "lz4",
     ] {
         assert!(
             plan.contains(&format!("component:{component}")),
@@ -208,6 +211,7 @@ fn php_85_commands_work_without_legacy_recipes() {
         "dep:libssh2",
         "dep:libzstd",
         "dep:libbrotli",
+        "dep:liblz4",
     ] {
         assert!(plan.contains(dep), "缺少依赖 {dep}：\n{plan}");
     }

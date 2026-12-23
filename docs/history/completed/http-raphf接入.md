@@ -5,8 +5,9 @@
 [design/PHP-8.6-EXTENSIONS.md](../../design/PHP-8.6-EXTENSIONS.md) §3.9、
 [manual/RECIPES.md](../../manual/RECIPES.md) §4。代码与本文冲突时以代码实际行为为准。
 
-本文承接 [PHP 扩展第二批（static-php-cli 参考）接入](../../plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md)
-的 C2 中 `raphf` + `http` 两项，同时使用
+本文承接原 static-php-cli 扩展接入方案（已删除；剩余项见
+[static-php-cli 剩余扩展接入方案](../../plan/static-php-cli-剩余扩展接入方案.md)）的 C2 中
+`raphf` + `http` 两项，同时使用
 [组件间依赖与 feature 转发](组件间依赖与feature转发.md)已经落地的
 `component("名字")` 组件依赖能力。C2 的 `lz4` / `xz` / `fastchart` / `mysqlnd_*`
 不在本方案范围内。
@@ -156,8 +157,9 @@ def target(ctx):
   - [manual/PHP.md](../../manual/PHP.md)：PHP 外部扩展支持表与示例；
   - [manual/RECIPES.md](../../manual/RECIPES.md)：如新增常见改法示例；
   - [design/PHP-8.6-EXTENSIONS.md](../../design/PHP-8.6-EXTENSIONS.md)：8.6 兼容状态；
-  - [PHP-EXTENSIONS-STATIC-PHP-CLI.md](../../plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md)：C2 中
-    `raphf` + `http` 标记完成后移出未完成范围；
+  - 原 static-php-cli 扩展接入方案（已删除，剩余项见
+    [static-php-cli 剩余扩展接入方案](../../plan/static-php-cli-剩余扩展接入方案.md)）：
+    C2 中 `raphf` + `http` 标记完成后移出未完成范围；
   - 落地后把本方案移入 `docs/history/completed/` 并更新索引。
 
 ## 5. 测试与验收

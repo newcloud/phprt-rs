@@ -47,10 +47,8 @@
 | [构建产物契约与运行时依赖解析重构](plan/构建产物契约与运行时依赖解析重构.md) | 把产物声明、产物消费、运行时加载拆成三个层次；产物 type、ELF 读取均已定。运行时部署已由 [DEPENDENCY-LAYOUT](history/completed/DEPENDENCY-LAYOUT.md) 落地，本方案余下产物契约 M1/M2 |
 | [lua-resty 运行时库的落盘与查找](plan/LUA-RESTY-LIBS.md) | `lua-resty-core` / `lua-resty-lrucache` 改为装进自己的 opt 前缀，安装阶段复制到产品树 `share/lua/5.1`，nginx 通过包装脚本或 `lua_package_path` 读取 |
 | [构建期运行时库隔离](plan/构建期运行时库隔离.md) | 去掉构建环境的全局 `LD_LIBRARY_PATH` 污染，改为构建期产物自身 rpath；系统 `cmake` 加载 phprt libcurl 的 warning 保留作验证信号 |
-| [PIE Supported 扩展批量接入](plan/PHP-EXTENSIONS-PIE.md) | 按 PIE Supported 列表分批接入缺失扩展：批量下载/分析源码、批量写 package/bundle、单 PHP 版本集成测试、统一多版本矩阵测试 |
-| [PHP 扩展第二批（static-php-cli 参考）接入](plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md) | 参考 static-php-cli v3 的扩展与依赖配置接入剩余扩展；C1 与 `raphf` + `http` 已落地，本页保留 C2 其余项、C3～C4 分批方案，沿用批量下载分析、批量 recipe、单版本集成和统一多版本矩阵测试流程 |
 | [扩展与依赖主线版本升级方案](plan/扩展与依赖主线版本升级方案.md) | 汇总上游扫描发现的主线 / 补丁候选，约定旧线保留、按 PHP 系列实测兼容后写 Bundle 默认线，并覆盖 PHP、nginx、GreatSQL 的测试矩阵 |
-| [PHP 扩展缺口补齐方案](plan/PHP-EXTENSIONS-GAPS.md) | 对照 PIE 与 static-php-cli 汇总内置/外部扩展与 PHP 系列缺口：声明修正、8.6 补线、旧系列评估、内置扩展补齐和剩余外部批次 |
+| [static-php-cli 剩余扩展接入方案](<plan/static-php-cli-剩余扩展接入方案.md>) | 汇总 static-php-cli 对比下的剩余外部/内置扩展、C2 余项、C3、C4、内置 `dba` / `odbc`、PIE 候选和版本补线；按项接入，每项测试通过后更新本页进度记录，作为剩余扩展接入的统一入口 |
 | [对照 static-php-cli 的构建体系改进](<plan/对照-static-php-cli-的构建体系改进.md>) | 在扩展静态编译、第三方库静态化和产物裁剪/可复现三方面对照 static-php-cli，列出 P0-2～P2 改进项和验收方式 |
 | [构建后验证与组件测试方案](plan/构建后验证与组件测试方案.md) | 对照 static-php-cli 的 `--ri`、ext-tests 和 SAPI 烟测，定义安装后结构验证、组件功能烟测、SAPI 与版本升级测试分层；当前只写方案，不新增 PHP 功能测试代码 |
 | [版本升级开发流程](plan/版本升级开发流程.md) | 随版本升级开发持续修订的流程草案：源码回填、声明与默认线、单线最小构建、矩阵验收、失败处理和记录字段 |

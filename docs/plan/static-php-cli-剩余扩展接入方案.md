@@ -1,0 +1,259 @@
+# static-php-cli 剩余扩展接入方案
+
+状态：方案，进行中（按项接入；每完成一项并通过验证后立即更新本文件进度；
+全部目标完成后归档）。
+
+本文汇总当前 `phprt` 与 `static-php-cli`（commit `94b63a7`，`config/pkg/ext/`）
+对比后尚未接入的 PHP 扩展，以及此前扩展方案里遗留的版本补线和 PIE 候选。
+`raphf` 2.0.2 / `http` 4.3.1 已于 2026-12-23 接入；本方案不重复处理已完成项。
+
+当前进行项：无。
+下一项：§3.1 C2 `xz`（开始前先按 §2 做只读分析）。
+
+## 1. 对比基线与现状
+
+| 类别 | static-php-cli | 当前 phprt |
+| --- | --- | --- |
+| 内置扩展清单 | `builtin-extensions.yml` 56 项 | 49 个内置 Recipe + 11 个核心组件 |
+| 外部扩展 | 62 个 `ext-*.yml` | 32 个 `packages/components/php/*` |
+| 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4`；`mailparse` 为 phprt 额外外部组件 |
+
+口径说明：
+
+- `static-php-cli` 的 `ext-zip.yml` 对应功能由 phprt 内置 `zip` 组件覆盖，不列为
+  外部缺口；php 内置 `zip` 与 static-php-cli 外部 zip 的差异不作为本方案目标。
+- 内置条目中的 `mbregex` 已包含在 `mbstring` Recipe；`mysqlnd` 按现行规则不登记为
+  独立组件，随 `mysqli` / `pdo_mysql` 隐式构建；`com_dotnet` 为 Windows 专用；
+  `password-argon2` 是 `standard` 的 configure feature，不是独立扩展。
+- 若按 PHP 源码内置扩展口径，还存在 `enchant`、`pdo_dblib`、`pdo_firebird` 及旧系列
+  `pspell` / `oci8` / `pdo_oci` / `xmlrpc`；它们不在 static-php-cli 的 56 项内置
+  清单里，作为历史扩展方案遗留项在 §3.2 单独列出。
+
+## 2. 进度与更新规则
+
+本方案是**按项推进的活文档**，一次性开发不完，不允许把整批拖到最后才记录。
+每次只做一个扩展（或一个明确的小批，在 §5 写明范围），按以下循环执行：
+
+1. 从 §3 选一个未完成项，先完成只读源码 / 依赖 / configure 分析。
+2. 写 recipe / package / bundle / dep；每个外部扩展先确认 static 与 shared 支持，
+   再用最小安装方式验证。C4、PIE 候选与“非 static-php-cli 内置候选”需先确认要做，
+   不在无需求时自动开工。
+3. 跑真实构建、PHP 功能烟测、`audit` 和相关回归；测试记录放到
+   `tests/ci/history/<时间>-<主题>/`。
+4. **只有实际构建和功能测试通过后**，才把 §3 对应项从 `[ ]` 改成 `[x]`，并在 §5
+   进度记录追加一行：日期、扩展、版本线、通过系列与模式、失败/未测项、记录路径、
+   日志路径。未通过（`[~]` 阻塞或保持 `[ ]`）不得标记完成。
+5. 每完成一项立即同步：
+   - 对应项的 `[ ]` / `[~]` / `[x]` 状态；
+   - 顶部“当前进行项 / 下一项”；
+   - §1 的“当前 phprt”数量与“已完成外部批”汇总；
+   - 受影响的现行文档和索引（规则见 §8）；
+   - 若某系列失败，从 compat / bundle 默认线撤回并写入进度记录，不留半套声明；
+   - 若确定不做（上游放弃、平台限制等），移入 §3.1 的“不做 / 平台限制”清单并写原因。
+   尚未完成或只完成部分系列时，只允许在 §5 记录 `[~]` 或保持 `[ ]`，不得提前改成 `[x]`。
+6. 下一项继续从当前优先级批次取未阻塞项；某一项阻塞（例如等待上游 8.6 稳定版）
+   就标记 `[~]` 并跳过，先做下一项，不等待整批结束。
+7. 全部必需项（C2、C3、选定 C4、必需内置）完成并验证通过后，更新文档和
+   `docs/README.md`，把本方案移入 `docs/history/completed/`；不做项与未选做项在
+   归档时保留结论，不单独删除历史记录。
+
+状态记号（本页统一使用）：
+
+- `[ ]`：待开始 / 待继续
+- `[~]`：阻塞或失败，原因见 §5 进度记录
+- `[x]`：已接入并通过构建与功能测试，记录见 §5
+- `[-]`：确定不做或非扩展缺口
+
+## 3. 待接入清单与当前进度
+
+### 3.1 外部扩展（24 个待接入 / 按需 + 6 个不做）
+
+#### C2 复用现有依赖（5 个，P0）
+
+| 状态 | 扩展 | 接入要点 |
+| --- | --- | --- |
+| [x] | `lz4` | 0.8.2（`kjdev/php-ext-lz4`）；已把 `packages/dep/lz4` 改名 `liblz4` 并同步 GreatSQL / 测试引用；7.4～8.6 shared / `--static` 通过，记录见 §5 |
+| [ ] | `xz` | 源码 `codemasher/php-ext-xz`；现有 `packages/dep/xz` 改名 `libxz`；确认 `--with-xz` 与树内 liblzma |
+| [ ] | `fastchart` | 复用 `freetype`；libpng / jpeg / webp 等可选图像库按需求做 feature，默认不全开 |
+| [ ] | `mysqlnd_ed25519` | 复用 PHP `mysqlnd`、libsodium、openssl；`mysqlnd` 不登记组件；先确认上游是否只支持 shared |
+| [ ] | `mysqlnd_parsec` | 同上；确认 static/shared 实际能力后再定 `modes` |
+
+#### C3 小型依赖（8 个，P1）
+
+| 状态 | 扩展 | 接入要点 |
+| --- | --- | --- |
+| [ ] | `uuid` | 新增 `libuuid` dep；比较 static-php-cli fork 与上游 util-linux 源码，确认 7.4～8.6 路径 |
+| [ ] | `decimal` | 新增 `libmpdec` dep；确认静态折叠入口符号补丁是否必需，不能只测 shared |
+| [ ] | `xlswriter` | 复用内置 `zip` / `zlib` 与可选 `openssl`；确认 `--enable-reader` |
+| [ ] | `simdjson` | 无外部库；确认 C++ 工具链与 `config.m4` 探测 |
+| [ ] | `maxminddb` | 新增 `libmaxminddb` dep；确认源码根目录布局补丁 |
+| [ ] | `snappy` | 新增 `snappy` C++ dep；确认 include 路径与 static 构建 |
+| [ ] | `uv` | 新增 `libuv` dep 与内置 `sockets`；上游最低 PHP 8.0，只对实测通过系列写 compat |
+| [ ] | `yac` | 新增 `fastlz` dep，可选 `igbinary` feature；确认 static/shared 最小补丁 |
+
+#### C4 重型 / 按需（12 个，P2）
+
+| 状态 | 扩展 | 说明 |
+| --- | --- | --- |
+| [ ] | `event` | 与已接入 `ev` 不重复堆叠，按使用需求二选一；新增 `libevent` 时走新依赖流程 |
+| [ ] | `gearman` | 需要 `libgearman`；按需评估 |
+| [ ] | `wikidiff2` | 需要 `libthai` / `libdatrie`；按需评估 |
+| [ ] | `luasandbox` | 需要 `lua51`；按需评估 |
+| [ ] | `swow` | 需要 Rust / C++ 工具链与多依赖；按需评估 |
+| [ ] | `clickhouse` | 先评估客户端依赖与构建方式 |
+| [ ] | `fastjson` | 无外部库候选，按需评估 |
+| [ ] | `phpser` | 依赖 `session`，按需评估 |
+| [ ] | `trader` | 按需评估 |
+| [ ] | `memcache` | 依赖 `zlib` / `session`，按需评估 |
+| [ ] | `pqcrypto` | 无外部库候选，按需评估 |
+| [ ] | `grpc` | 先比较 PECL `grpc` 与 `bsn4/grpc`（Rust，见 §3.3）的构建链与 ABI |
+
+C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每次选做一项按 §2 循环。
+
+#### 不做 / 平台限制（6 个）
+
+| 状态 | 扩展 | 原因 |
+| --- | --- | --- |
+| [-] | `imap` | 上游已从 PHP 8.4 核心移除，官方推荐 FFI 等方式；7.4～8.3 也不补旧 Recipe |
+| [-] | `glfw` | 平台 / 图形窗口依赖限制，不做 |
+| [-] | `gmssl` | 专有替代协议栈，不做 |
+| [-] | `rar` | 专有依赖限制，不做 |
+| [-] | `sqlsrv` | 专有 ODBC for SQL Server，不做 |
+| [-] | `pdo_sqlsrv` | 专有 ODBC for SQL Server，不做 |
+
+同类：Windows 专用扩展、PHP 源码测试扩展不纳入。
+
+### 3.2 static-php-cli 内置缺口与其他内置候选
+
+需要补齐的内置扩展：
+
+| 状态 | 扩展 | 接入要点 |
+| --- | --- | --- |
+| [ ] | `dba` | 7.4～8.6；不写进 `[default_components]`；先定默认 handler 与是否新增 `qdbm` feature |
+| [ ] | `odbc` | 7.4～8.6；依赖 unixODBC，先分析 static/shared 构建 |
+| [ ] | `pdo_odbc` | 7.4～8.6；依赖 unixODBC，先分析 static/shared 构建 |
+
+非扩展缺口（`[-]`）：
+
+- `mbregex`：`mbstring` Recipe 已包含功能。
+- `mysqlnd`：按现行规则不登记独立组件。
+- `com_dotnet`：Windows 专用，不做。
+- `password-argon2`：属于 `standard` 的 configure feature；如确需暴露为产品
+  feature，再新增 `libargon2` dep，不按独立扩展接入。
+
+非 static-php-cli 内置清单、但原扩展方案仍跟踪的项目：
+
+| 状态 | 扩展 | 说明 |
+| --- | --- | --- |
+| [ ] | `enchant` | 待评估，需要 libenchant 及后端 / pkg-config 分析 |
+| [ ] | `pdo_dblib` | 需要 FreeTDS 客户端库，待评估 |
+| [ ] | `pdo_firebird` | 需要 Firebird 客户端库，待评估 |
+| [ ] | `pspell` | 7.4～8.3；先确认官方状态与替代建议 |
+| [-] | `oci8` / `pdo_oci` | 7.4～8.3；不做 |
+| [ ] | `xmlrpc` | 7.4；先确认官方状态与替代建议 |
+
+### 3.3 PIE 独有候选（非 static-php-cli 清单）
+
+如仍需保留 PIE 方向的候选，按项评估、不进入 static-php-cli 对照的自动批次：
+
+| 状态 | 候选 | 说明 |
+| --- | --- | --- |
+| [ ] | `xattr` | 无外部依赖小扩展 |
+| [ ] | `apfd` | 无外部依赖小扩展 |
+| [ ] | `CSV` | 无外部依赖小扩展 |
+| [ ] | `lzf` | 无外部依赖小扩展 |
+| [ ] | `timezonedb` | 无外部依赖小扩展 |
+| [ ] | `translit` | 按需评估 |
+| [ ] | `jsonpath` | 按需评估 |
+| [ ] | `memprof` | 按需评估 |
+| [ ] | `enchant` | 与 §3.2 内置候选重复，只做一次 |
+| [ ] | `gRPC` | 与 C4 的 PECL `grpc` 二选一，先比较 `bsn4/grpc` 与官方 grpc 方案 |
+
+### 3.4 已有扩展的版本 / 系列补线（来自原扩展方案遗留）
+
+以下不新增扩展，但要保留在计划中，待上游稳定版或按需补：
+
+| 状态 | 扩展 / 版本补线 | 条件 / 目标 |
+| --- | --- | --- |
+| [ ] | `apcu`、`igbinary`、`imagick`、`memcached`、`msgpack`、`rdkafka`、`yaml`、`pcov` | 等待适配 PHP 8.6 的稳定版 |
+| [ ] | `redis` 6.4 | 等 6.4 稳定版（当前 6.4.0RC1 不写入） |
+| [ ] | `xdebug` 3.6 | 等 3.6 稳定版（当前 alpha 不写入） |
+| [ ] | `swoole` | 等上游解除 PHP 8.6 上限 |
+| [-] | `spx` 8.6 | 上游不支持 8.6，不列入 |
+| [ ] | `ssh2` 7.4 | 旧系列按需评估 |
+| [ ] | `ds`、`protobuf`、`mongodb` 7.4～8.1 | 旧系列按需评估 |
+| [-] | `opentelemetry` 7.4 | 上游不支持，不强行加线 |
+
+任何补线都必须有真实源码和实测记录；未通过或未测系列不写入 compat、Bundle 顶层线
+或 `[default_components]`。
+
+## 4. 接入顺序与批次
+
+1. **第一批（P0）**：C2 余下 4 个（`lz4` 已完成）；优先解决 `xz` dep 改名和
+   `fastchart` / `mysqlnd_*` 复用依赖。每个扩展单独或小批完成，不把“待测系列”
+   留到最后。
+2. **第二批（P1）**：C3 的 8 个外部扩展 + 内置 `dba`；其中 `uv` 只在实测通过的
+   PHP 系列写 compat，`dba` 不进入任何默认组件集。
+3. **第三批（P2，按需求）**：C4 的重型 / 按需扩展，逐项评估依赖链和构建成本；
+   先做被选中的候选分析，不预先承诺全部接入。
+4. **并行小批**：C3 的 `simdjson` / `yac` 等无重型新依赖的先做；内置 `odbc` /
+   `pdo_odbc` 先做 unixODBC 源码与 static/shared 分析；PIE 独有候选按单独需求评估。
+5. **版本补线**：按 §3.4 单独跟踪，不阻塞上述新扩展，也不把失败系列写成 compat。
+
+每完成 §4 中一项，按 §2 规则更新 §3 状态与 §5 进度记录，再进入下一项。
+
+## 5. 进度记录
+
+每次通过一个扩展（或小批）后，在下表追加一行；未通过 / 阻塞也要记录状态和原因：
+
+| 日期 | 扩展 / 事项 | 版本线 | 通过系列 / 模式 | 测试记录 | 未测 / 阻塞 |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-23 | `lz4` | 0.8 / 0.8.2；`liblz4` 1.10 / 1.10.0 | 7.4～8.6，最小安装 shared + `--static`；block/raw/frame 往返；`audit` 8.5 / 8.6 | `tests/ci/history/20261223-1801-ext-lz4/` | `php-full-ext@8.6` 只做 plan，未跑完整静态安装；未单独跑 ZTS 变体 |
+
+记录约定：
+
+- “测试记录”填 `tests/ci/history/<时间>-<主题>/` 路径，日志路径写在该目录的 `analysis.md`。
+- 一行只对应一个扩展或 §2 允许的小批；失败 / 阻塞行写明原因，后续通过时另追加一行，
+  不覆盖旧行。
+- 未测系列、失败系列和撤回的 compat / Bundle 默认线必须写清；只写实际通过的部分。
+
+## 6. 每项接入约定
+
+- 源码、版本线、sha256 写 `source.toml`；依赖约束写消费方 `package.toml` 和对应
+  PHP 系列 / Platform Bundle，不能只改 Bundle 默认线。
+- 每个外部扩展先确认上游 configure、C 依赖和 static/shared 支持；上游支持 static
+  折叠时同时声明并验证 `static` / `shared`，不能默认只做 shared。
+- 依赖版本线先比较候选版本与 PHP 系列、工具链、ABI / pkg-config 约束；需要按系列
+  分线时写清依据，保留旧线和旧补丁，不删除现有 config。
+- `prepare` 只做无法用 configure 解决的最小、幂等源码修正；必须同时验证干净解压和
+  已有工作区；PHP 8.6 等 API 兼容补丁只在对应 `PHP_VERSION_ID` 条件生效。
+- 组件内 PHP 依赖使用 `component("名字")`，dep 槽用裸名；必需 / 可选依赖按
+  `needs` / `features` / `ignored` 处置，不把可选集成写成硬依赖。
+- 外部扩展进入已实测通过系列 Bundle 的顶层线；经 8.6 实测通过后同步
+  `php-full-ext@8.6` 默认组件。新增内置扩展默认不加入 `[default_components]`，
+  除非另有明确确认。
+
+## 7. 验证与记录
+
+每个扩展 / 每个批次至少完成：
+
+1. `phprt audit php@8.5` / `php@8.6`：上游选项全部处置为 `configure` / `features` /
+   `ignored`，无未处理或过期项。
+2. 最小安装验证：`--disable-default-component all --component '<组件>'`，覆盖所有
+   声明支持 PHP 系列的 shared 与 `--static`；不能靠默认组件集掩盖依赖缺口。
+3. PHP 功能测试：写 PHP 烟测并执行真实函数 / 类 / 本地请求等，不只检查 `php -m`；
+   涉及线程模型或 ZTS 的组件补 `--thread-safety zts` 及独立 ZTS 变体验证。
+4. 记录落盘：`tests/ci/history/<时间>-<主题>/{test.sh,note.md,analysis.md}`，写清
+   通过 / 失败 / 未测系列、依赖版本线、命令、日志路径和失败原因；失败项撤回对应
+   compat / 默认线，不留半套声明。
+5. 回归检查：`python3 scripts/check-docs.py check`、`python3 scripts/check-bundles.py`、
+   `git diff --check`，以及受影响的 `static_plan` / package / full-ext plan 测试。
+
+## 8. 文档与归档
+
+- 接入后同步 `docs/manual/PHP.md` 扩展矩阵与数量、`docs/design/PHP-8.6-EXTENSIONS.md`
+  兼容说明；如有名称 / feature 语义变化同步 `docs/design/CONTRACT.md` /
+  `docs/design/FEATURES.md` / `docs/design/SOLVER.md`。
+- 新外部扩展的 Bundle 默认线和 8.6 full-ext 默认组件同步后再归档；保留现有历史
+  验证记录，不删除旧结果。
+- 本方案作为剩余扩展接入的统一入口；已完成项只在 §5 追加记录，不删历史。

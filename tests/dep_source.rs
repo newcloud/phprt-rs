@@ -197,15 +197,15 @@ fn greatsql_source_switch_changes_graph_and_configure() {
 fn greatsql_lz4_managed_uses_cache_variables() {
     let root = new_root("lz4");
 
-    let managed = plan(&root, &["--dep", "lz4=source:managed"]);
-    assert!(dep_ids(&managed).iter().any(|id| id == "dep:lz4"));
+    let managed = plan(&root, &["--dep", "liblz4=source:managed"]);
+    assert!(dep_ids(&managed).iter().any(|id| id == "dep:liblz4"));
     assert_eq!(
         product_configure(&managed, "-DWITH_LZ4="),
         "-DWITH_LZ4=system"
     );
     assert!(
         product_configure(&managed, "-DLZ4_INCLUDE_DIR=")
-            .starts_with("-DLZ4_INCLUDE_DIR=.phprt/opt/lz4-")
+            .starts_with("-DLZ4_INCLUDE_DIR=.phprt/opt/liblz4-")
     );
     assert!(product_configure(&managed, "-DLZ4_SYSTEM_LIBRARY=").ends_with("/lib/liblz4.so"));
     // zstd 的 managed 已经占用 CMAKE_PREFIX_PATH；lz4 不能再用同名变量。
@@ -222,16 +222,16 @@ fn greatsql_lz4_managed_uses_cache_variables() {
         .count();
     assert_eq!(prefix_paths, 1, "CMAKE_PREFIX_PATH 只能有 zstd 那一份");
 
-    let bundled = plan(&root, &["--dep", "lz4=source:bundled"]);
-    assert!(!dep_ids(&bundled).iter().any(|id| id == "dep:lz4"));
+    let bundled = plan(&root, &["--dep", "liblz4=source:bundled"]);
+    assert!(!dep_ids(&bundled).iter().any(|id| id == "dep:liblz4"));
     assert_eq!(
         product_configure(&bundled, "-DWITH_LZ4="),
         "-DWITH_LZ4=bundled"
     );
     assert!(!has_configure(&bundled, "-DLZ4_INCLUDE_DIR="));
 
-    let system = plan(&root, &["--dep", "lz4=source:system"]);
-    assert!(!dep_ids(&system).iter().any(|id| id == "dep:lz4"));
+    let system = plan(&root, &["--dep", "liblz4=source:system"]);
+    assert!(!dep_ids(&system).iter().any(|id| id == "dep:liblz4"));
     assert_eq!(
         product_configure(&system, "-DWITH_LZ4="),
         "-DWITH_LZ4=system"
@@ -569,8 +569,8 @@ fn scheme_exports_explicit_managed_source() {
         "installed_version": "8.4.4-5",
         "components": {},
         "deps": {
-            "lz4": {
-                "package": "lz4",
+            "liblz4": {
+                "package": "liblz4",
                 "line": "1.10",
                 "version": "1.10.0",
                 "features": [],
@@ -594,7 +594,7 @@ fn scheme_exports_explicit_managed_source() {
     let text = String::from_utf8_lossy(&output.stdout);
     // bundle 默认是 bundled；显式 managed 必须跟着命令导出，否则再执行时
     // 会退回 bundled，scheme 往返丢信息。
-    assert!(text.contains("lz4=source:managed"), "{text}");
+    assert!(text.contains("liblz4=source:managed"), "{text}");
 
     let _ = fs::remove_dir_all(&root);
 }

@@ -435,5 +435,6 @@ recipe 也可以为组件依赖声明固定参数，等价于 `dep_configure` �
 - 验证：Rust 单测（组件目标解析、缺组件 / 跨卡片 / 成环、feature 门控、转发合并、
   状态保存、签名、graph / plan 输出）与 `tests/static_plan.rs` 多系列 XML / PDO /
   redis / memcached / Swoole plan 用例通过；本次工作区未跑完整实机构建矩阵，
-  C2 的 `http → raphf` 属于 `docs/plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md` 的后续批次，
-  当前仓库尚未加入这两个组件包，机制与用例已用临时 recipe 覆盖。
+  C2 的 `http → raphf` 属于 static-php-cli 扩展接入的后续批次（现已完成；剩余项见
+  `docs/plan/static-php-cli-剩余扩展接入方案.md`），当时仓库尚未加入这两个组件包，
+  机制与用例已用临时 recipe 覆盖。

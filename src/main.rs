@@ -4305,7 +4305,7 @@ fn pins_from_cli(
     let dep_specs = lock::parse_dep_specs(deps)?;
     for spec in &dep_specs {
         let name = spec.name.as_str();
-        // 只有来源的 spec 可能指向没有 dep recipe 的槽（例如 GreatSQL 的 lz4），
+        // 只有来源的 spec 可能指向没有 dep recipe 的槽（例如 GreatSQL 的 liblz4），
         // 槽是否被消费边引用留到 recipe 加载后按 sources 校验。
         if !spec.needs_pin() && spec.features.is_empty() {
             continue;

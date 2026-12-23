@@ -99,8 +99,8 @@ fn php_74_commands_work_without_legacy_recipes() {
         list.lines()
             .filter(|line| line.contains("external") && line.contains("available"))
             .count(),
-        23,
-        "7.4 应有 23 个可用外部组件：\n{list}"
+        24,
+        "7.4 应有 24 个可用外部组件：\n{list}"
     );
 
     ok(&root, &["graph", target]);
@@ -139,7 +139,7 @@ fn php_74_commands_work_without_legacy_recipes() {
         assert!(stderr.contains(name), "7.4 {name}: {stderr}");
     }
 
-    // 全部 23 个可用外部组件与依赖闭包可同时求解。
+    // 全部 24 个可用外部组件与依赖闭包可同时求解。
     let plan = ok(
         &root,
         &[
@@ -191,6 +191,8 @@ fn php_74_commands_work_without_legacy_recipes() {
             "xhprof",
             "--component",
             "raphf",
+            "--component",
+            "lz4",
         ],
     );
     for component in [
@@ -217,6 +219,7 @@ fn php_74_commands_work_without_legacy_recipes() {
         "spx",
         "xhprof",
         "raphf",
+        "lz4",
     ] {
         assert!(
             plan.contains(&format!("component:{component}")),

@@ -2043,6 +2043,64 @@ component_deps = { pdo = ["extra"] }
 }
 
 #[test]
+fn component_dependencies_plan_lz4() {
+    let fixture = Fixture::new("component-deps-lz4");
+
+    // lz4 0.8 支持 PHP 7.4～8.6；shared 与 --static 都使用树内 liblz4 1.10。
+    for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
+        let product = format!("php@{series}");
+        for static_args in [&[][..], &["--static"][..]] {
+            let mut args = vec![
+                "--disable-default-component",
+                "all",
+                "--component",
+                "lz4",
+            ];
+            args.extend_from_slice(static_args);
+            let plan = plan_series(&fixture, &product, &args);
+            let ids = order_ids(&plan);
+            assert!(ids.contains(&"component:lz4"), "{product} {args:?}: {ids:?}");
+            let dep_variant = if static_args.is_empty() {
+                "shared"
+            } else {
+                "static"
+            };
+            assert!(
+                nodes(&plan, "dep:liblz4")
+                    .iter()
+                    .any(|node| node["variant"] == dep_variant),
+                "{product} {args:?} 缺少 dep:liblz4 {dep_variant}: {plan}"
+            );
+
+            let lz4 = node(&plan, "component:lz4");
+            let needs = strings(lz4, "needs");
+            assert!(
+                needs.iter().any(|need| need == "dep:liblz4"),
+                "{product} {args:?} lz4 needs 应包含 dep:liblz4: {needs:?}"
+            );
+            let configure = strings(lz4, "configure");
+            for flag in ["--enable-lz4", "--with-lz4-includedir="] {
+                assert!(
+                    configure.iter().any(|arg| arg.starts_with(flag)),
+                    "{product} {args:?} lz4 configure 缺少 {flag}: {configure:?}"
+                );
+            }
+            let expected_mode = if static_args.is_empty() {
+                "shared"
+            } else {
+                "static"
+            };
+            assert_eq!(lz4["mode"], expected_mode, "{product} {args:?}");
+            if static_args.is_empty() {
+                assert_eq!(lz4["ini"], "20-lz4.ini", "{product} {args:?}");
+            } else {
+                assert_eq!(lz4["strategy"], "fold", "{product} {args:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn component_dependencies_plan_http_raphf() {
     let fixture = Fixture::new("component-deps-http-raphf");
 

@@ -44,7 +44,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
-  `parallel`、`amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
+  `lz4`、`parallel`、`amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
   `deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
 - `parallel` 1.2.16 只支持 PHP >= 8.0 且要求 ZTS；组件 recipe 用
@@ -54,7 +54,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 17 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 18 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -70,8 +70,8 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
   `intl.so` 和 `etc/conf.d/20-intl.ini`；
 - 实测 static / shared、remove → add、ICU `79.1` / `78.3` 都通过，脚本见
   `tests/ci/history/20261129-1830-intl/`。
-- 7.4 ~ 8.5 的 ICU 线（7.4 / 8.0 用 73.2，8.1 ~ 8.5 用 77.1）和选择依据见
-  `docs/plan/PHP-EXTENSIONS.md` §5.5；多版本矩阵脚本同样在
+- 7.4 ~ 8.5 的 ICU 线（7.4 / 8.0 用 73.2，8.1 ~ 8.5 用 77.1）的约束见
+  `packages/dep/icu/source.toml` 与各 PHP 系列 Bundle 的 `[deps]`；多版本矩阵脚本在
   `tests/ci/history/20261129-1830-intl/`。
 
 ### 3.2 内置扩展 opcache
@@ -167,8 +167,9 @@ Makefile 没有设 `RE2C`；组件 `prepare = ["touch pgsql_sql_parser.c"]` 防�
 
 ### 3.6 static-php-cli 参考 C1 外部扩展（7.4～8.6，按版本边界）
 
-2026-12-20 按 [PHP-EXTENSIONS-STATIC-PHP-CLI.md](../plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md)
-C1 完成 7 个无新增依赖的外部扩展，组件在 `packages/components/php/<名>/`，shared 构建；
+2026-12-20 按原 static-php-cli 扩展接入方案（剩余项见
+[static-php-cli 剩余扩展接入方案](../plan/static-php-cli-剩余扩展接入方案.md)）的 C1
+完成 7 个无新增依赖的外部扩展，组件在 `packages/components/php/<名>/`，shared 构建；
 子版本线只写在 `source.toml`，bundle 顶层按系列选择默认线：
 
 | 扩展 | 版本线 / 补丁 | PHP 系列 | 说明 |
@@ -195,7 +196,7 @@ C1 完成 7 个无新增依赖的外部扩展，组件在 `packages/components/p
 ### 3.7 G0 外部扩展 static/shared 双模式（7.4～8.6，按 compat）
 
 2026-12-20 G0 收口：`php@7.4` bundle 补齐 8 条外部扩展默认线；`opentelemetry` 8.0
-实测通过（保留 compat 8.0～8.6）；31 个外部组件全部声明
+实测通过（保留 compat 8.0～8.6）；32 个外部组件全部声明
 `modes = ["static", "shared"]`，非变体 `php@7.4`～`php@8.6` bundle 的默认 shared 与
 `STATIC=1` 两条路径均通过矩阵；`parallel` 在 `php@8.6 --thread-safety zts` 上分别
 验证 shared（`parallel.so`）和 static fold（`myphp-8.6 -n -m` 可见）。static fold
@@ -260,6 +261,28 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   `'raphf'`，shared 与 `--static`）覆盖 7.4～8.6 并通过，记录见
   `tests/ci/history/20261223-1509-ext-http-raphf/`。
 
+### 3.10 PECL lz4（7.4～8.6）
+
+2026-12-23 接入 PECL 外部扩展 `lz4` 0.8.2（`kjdev/php-ext-lz4`）：
+
+- 依赖包 `packages/dep/lz4` 改名为 `packages/dep/liblz4`（`name/id = "liblz4"`，
+  `source.toml` 1.10 线不变），避免扩展名 `lz4` 与 dep 槽同名后 Package id /
+  catalog / bundle 顶层冲突，沿用 `libzstd` / `libbrotli` / `libprotobuf` 先例；
+  GreatSQL `need("liblz4")`、`{dep:liblz4}`、`package.toml` / bundle 的槽名和
+  相关测试、手册同步更新。
+- 组件 `packages/components/php/lz4/`：`modes = ["static", "shared"]`，
+  `needs = ["liblz4"]`，`tools = [tool("autoconf", min = "2.68")]`，configure
+  `--enable-lz4 --with-lz4-includedir={dep:liblz4}`；源码包自带 lz4 拷贝不编译；
+  `--enable-apcu`、`--enable-coverage` 记为 `ignored`；shared ini 为 `20-lz4.ini`。
+- 7.4～8.6 全部 `php@<系列>`、`php-full-ext@<系列>` 顶层写入 `lz4 = "0.8"`、
+  `[deps] liblz4 = "1.10"`；`php-full-ext@<系列>` 默认组件加入 `lz4`；
+  `php-zts-embed@8.6` 同步顶层线和依赖。
+- 最小安装矩阵（`--disable-default-component all --component lz4`，shared 与
+  `--static`）覆盖 7.4～8.6 全部通过；PHP 烟测覆盖 block / raw / frame 往返；
+  shared `lz4.so` 解析到树内 `lib/phprt/liblz4.so.1`，static `bin/php` 不动态链接
+  `liblz4`；`audit php@8.5` / `php@8.6` 的本组件选项全部处置。记录见
+  `tests/ci/history/20261223-1801-ext-lz4/`。
+
 ## 4. 本轮变更
 
 - `crates/upstream/src/version.rs`：预发布后缀排在正式版之前，补丁字母保持不变；单测覆盖 `8.6.0RC3 < 8.6.0`。
@@ -268,7 +291,7 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
 - `bundles/product/php/php@8.6.toml`：增加 `ssh2 = "1.6"`。
 - `packages/product/php-8.6/php.star`：注释与核对依据改为 `php-8.6.0`。
 - 文档同步：`docs/design/ADD-RECIPE.md`、`docs/design/CATALOG-UPDATE.md`、
-  `docs/design/TOOLS.md`、`docs/plan/SWOOLE.md`。
+  `docs/design/TOOLS.md`。
 
 ## 5. 不在本轮范围
 

@@ -51,13 +51,13 @@ fn php_full_ext_bundles_plan_all_series() {
     let root = isolated_root();
     // (系列, 默认组件数, ZTS 参数, openssl argon2, gd avif)
     let cases = [
-        ("7.4", 71, "--enable-maintainer-zts", false, false),
-        ("8.0", 74, "--enable-zts", false, false),
-        ("8.1", 74, "--enable-zts", false, true),
-        ("8.2", 78, "--enable-zts", false, true),
-        ("8.3", 78, "--enable-zts", false, true),
-        ("8.4", 78, "--enable-zts", false, true),
-        ("8.5", 78, "--enable-zts", true, true),
+        ("7.4", 72, "--enable-maintainer-zts", false, false),
+        ("8.0", 75, "--enable-zts", false, false),
+        ("8.1", 75, "--enable-zts", false, true),
+        ("8.2", 79, "--enable-zts", false, true),
+        ("8.3", 79, "--enable-zts", false, true),
+        ("8.4", 79, "--enable-zts", false, true),
+        ("8.5", 79, "--enable-zts", true, true),
     ];
 
     for (series, expected_components, zts_flag, has_argon2, has_avif) in cases {

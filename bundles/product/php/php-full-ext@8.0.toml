@@ -35,6 +35,7 @@ xhprof = "2.3"
 opentelemetry = "1.5"
 brotli = "0.21"
 zstd = "0.19"
+lz4 = "0.8"
 raphf = "2.0"
 http = "4.3"
 
@@ -47,6 +48,7 @@ variant = "static"
 [deps]
 libzstd = "1.6"
 libbrotli = "1.2"
+liblz4 = "1.10"
 ncurses = "6.5"
 editline = "libedit@3.1"
 libpq = "18"
@@ -184,6 +186,7 @@ xhprof = {}
 opentelemetry = {}
 brotli = {}
 zstd = {}
+lz4 = {}
 
 # 原 core 内置扩展：默认静态编译，保持默认构建结果不变。
 bcmath = {}

@@ -240,11 +240,11 @@ fn greatsql_source_and_variant_switches_follow_package_deps() {
     assert_eq!(configure_arg(&system, "-DWITH_ICU="), "-DWITH_ICU=system");
 
     // managed lz4 不能和 zstd 抢 CMAKE_PREFIX_PATH；用缓存变量。
-    let lz4 = plan_json(&root, &["--dep", "lz4=source:managed"]);
-    assert!(dep_ids(&lz4).iter().any(|id| id == "dep:lz4"));
+    let lz4 = plan_json(&root, &["--dep", "liblz4=source:managed"]);
+    assert!(dep_ids(&lz4).iter().any(|id| id == "dep:liblz4"));
     assert_eq!(configure_arg(&lz4, "-DWITH_LZ4="), "-DWITH_LZ4=system");
     assert!(
-        configure_arg(&lz4, "-DLZ4_INCLUDE_DIR=").starts_with("-DLZ4_INCLUDE_DIR=.phprt/opt/lz4-")
+        configure_arg(&lz4, "-DLZ4_INCLUDE_DIR=").starts_with("-DLZ4_INCLUDE_DIR=.phprt/opt/liblz4-")
     );
     assert!(configure_arg(&lz4, "-DLZ4_SYSTEM_LIBRARY=").ends_with("/lib/liblz4.so"));
     let prefix_paths = product_node(&lz4)["configure"]
@@ -375,7 +375,7 @@ const MULTI_SOURCE_SLOTS: &[&str] = &[
     "libzstd",
     "icu",
     "libcurl",
-    "lz4",
+    "liblz4",
     "libprotobuf",
     "rapidjson",
     "editline",
@@ -432,7 +432,7 @@ fn greatsql_all_managed_all_system_all_bundled() {
             "dep:libidn2",
             "dep:nghttp2",
             "dep:libcurl",
-            "dep:lz4",
+            "dep:liblz4",
             "dep:abseil",
             "dep:libprotobuf",
             "dep:rapidjson",
@@ -463,7 +463,7 @@ fn greatsql_all_managed_all_system_all_bundled() {
     assert_eq!(configure_arg(&managed, "-DWITH_LZ4="), "-DWITH_LZ4=system");
     assert!(
         configure_arg(&managed, "-DLZ4_INCLUDE_DIR=")
-            .starts_with("-DLZ4_INCLUDE_DIR=.phprt/opt/lz4-")
+            .starts_with("-DLZ4_INCLUDE_DIR=.phprt/opt/liblz4-")
     );
     assert!(configure_arg(&managed, "-DLZ4_SYSTEM_LIBRARY=").ends_with("/lib/liblz4.so"));
     assert_eq!(

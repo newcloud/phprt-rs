@@ -2373,7 +2373,7 @@ b = "b.star"
         assert_eq!(product.deps["8.4"]["libaio"], ["0.3"]);
         assert_eq!(product.deps["8.4"]["ncurses"], ["6.5"]);
         assert_eq!(product.deps["8.4"]["icu"], ["73.2"]);
-        assert_eq!(product.deps["8.4"]["lz4"], ["1.10"]);
+        assert_eq!(product.deps["8.4"]["liblz4"], ["1.10"]);
         assert_eq!(product.deps["8.4"]["rapidjson"], ["1.1"]);
         assert_eq!(product.deps["8.4"]["editline"], ["3.1"]);
         assert_eq!(product.deps["8.4"]["tirpc"], ["1.3"]);
@@ -2388,7 +2388,7 @@ b = "b.star"
             ("libedit", "3.1", "3.1-20240808"),
             ("libprotobuf", "24", "24.4"),
             ("libtirpc", "1.3", "1.3.8"),
-            ("lz4", "1.10", "1.10.0"),
+            ("liblz4", "1.10", "1.10.0"),
             ("ncurses", "6.5", "6.5"),
             ("rapidjson", "1.1", "1.1.0-06d58b9e"),
         ] {

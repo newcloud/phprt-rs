@@ -1,0 +1,15 @@
+schema = 1
+
+kind = "component"
+name = "lz4"
+id = "lz4"
+product = "php"
+
+recipe = "lz4.star"
+
+# 0.8.2 的 package.xml 最低 PHP 5.6；按 7.4～8.6 声明并全部验证。
+[compat."0.8"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
+
+[compat."0.8".deps]
+liblz4 = ["1.10"]

@@ -231,19 +231,19 @@ PHP 8.5 的默认 Product Bundle 还会引用 12 个外部 PECL 扩展；先把�
 ## 15. GreatSQL 8.4 产品包与路由切换（批次 15）
 
 - `packages/product/greatsql/`：GreatSQL 8.4 Product Package（`id = "greatsql"`，`series = "8.4"`）。
-  - `package.toml` 的 `[deps]` 承接原 Recipe 的 `LINES`：openssl、libaio、ncurses、icu、lz4、rapidjson、editline、tirpc、libprotobuf 的允许线。
+  - `package.toml` 的 `[deps]` 承接原 Recipe 的 `LINES`：openssl、libaio、ncurses、icu、liblz4、rapidjson、editline、tirpc、libprotobuf 的允许线。
   - `greatsql.star` 从旧产品 Recipe 迁入，去掉 `LINES` 与身份字段；保留 12 条 `need`（含来源与各来源的 configure 参数）、`rocksdb` / `router` 两个 feature、CMake 配置、工具链和 `needs = [..., "editline", "tirpc"]`。
   - `_profile.star` 迁入产品 profile：`runtime.lib_dir = "lib/phprt"`、`self_managed = ["openssl"]`、rpath 规则、工具要求（含 `rpcgen >= 1.4`）、`audit = "none"`。
   - `source.toml` 携带 8.4 线（8.4.4-5）和 Gitee Releases upstream。
 - `bundles/product/greatsql/greatsql@8.4.toml`：关联 `package_name = "greatsql"`、`tag = "default"`，迁入默认依赖线、`[dep_options.abseil."20230802"] variant = "static"` 与 `[dep_sources]` 默认来源。
 - 闭包内依赖与工具迁入新布局：
-  - `packages/dep/` 新增 8 个依赖包：`abseil`（20230802）、`libaio`（0.3）、`libedit`（3.1，`[provides]` 填 `editline` 槽）、`libprotobuf`（24，`needs = ["abseil"]`）、`libtirpc`（1.3，`[provides]` 填 `tirpc` 槽）、`lz4`（1.10）、`ncurses`（6.5）、`rapidjson`（1.1）。`source.toml` 均携带原 catalog 版本线与 upstream 规则；Recipe 保留 shared / static 变体、configure 参数和产物声明。
+  - `packages/dep/` 新增 8 个依赖包：`abseil`（20230802）、`libaio`（0.3）、`libedit`（3.1，`[provides]` 填 `editline` 槽）、`libprotobuf`（24，`needs = ["abseil"]`）、`libtirpc`（1.3，`[provides]` 填 `tirpc` 槽）、`liblz4`（1.10，原 `lz4`）、`ncurses`（6.5）、`rapidjson`（1.1）。`source.toml` 均携带原 catalog 版本线与 upstream 规则；Recipe 保留 shared / static 变体、configure 参数和产物声明。
   - `packages/tools/rpcgen/`：产品 profile 要求 `rpcgen >= 1.4`；`source.toml` 携带 1.4 线（1.4.4）与 upstream，Recipe 用 `autoconf` 构建 `bin/rpcgen`。
   - 已有 `openssl`、`icu`、`libcurl`、`zlib-ng-compat`、`libzstd` 等依赖包直接复用。
 - 验证：
   - 新路径默认计划（含工具顺序、依赖顺序与变体、CMake 参数）与旧 `recipes/` 路径逐节点一致；`rocksdb`、`router`、`libprotobuf=source:managed`、`icu=source:system` 计划同样一致。
   - 三种全局来源模式按 `8.4.star` 声明的来源能力指定，开关只传给声明了该来源的槽：
-    - 全 managed：openssl 与 9 个三来源槽全部 managed，libaio / ncurses 保持 managed；闭包包含 openssl、libaio、ncurses、zlib-ng-compat、libzstd、icu、libunistring、libidn2、nghttp2、libcurl、lz4、abseil（static）、libprotobuf、rapidjson、editline、tirpc；CMake 参数带各 `{dep:...}` 前缀与缓存变量、protobuf 的传递 `-L`。
+    - 全 managed：openssl 与 9 个三来源槽全部 managed，libaio / ncurses 保持 managed；闭包包含 openssl、libaio、ncurses、zlib-ng-compat、libzstd、icu、libunistring、libidn2、nghttp2、libcurl、liblz4、abseil（static）、libprotobuf、rapidjson、editline、tirpc；CMake 参数带各 `{dep:...}` 前缀与缓存变量、protobuf 的传递 `-L`。
     - 全 system：openssl 与 9 个三来源槽全部 system，libaio / ncurses 仍为 managed-only；依赖节点只剩 libaio / ncurses，`-DWITH_*` 均为 system，且没有 `ZLIB_ROOT` / `CMAKE_PREFIX_PATH` / `LZ4_*` / `Protobuf_*` / `PATH_TO_RAPIDJSON` / editline 变量与 protobuf 传递 `-L`。
     - 全 bundled：9 个三来源槽全部 bundled；openssl 不允许 bundled 所以保持 managed，libaio / ncurses 保持 managed-only；依赖节点只剩 openssl / libaio / ncurses，9 个 `-DWITH_*` 均为 bundled，且没有 managed 前缀变量。
     - 三个模式的新旧路径节点与 configure 参数逐项一致（零差异）。

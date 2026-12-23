@@ -77,7 +77,7 @@ def target(ctx):
                 },
             ),
             need(
-                "lz4",
+                "liblz4",
                 sources = ["bundled", "managed", "system"],
                 # cmake/lz4.cmake 只认 bundled / system；managed 用 system +
                 # 缓存变量指到 phprt 前缀。不要用 CMAKE_PREFIX_PATH：zstd 的
@@ -86,8 +86,8 @@ def target(ctx):
                     "bundled": ["-DWITH_LZ4=bundled"],
                     "managed": [
                         "-DWITH_LZ4=system",
-                        "-DLZ4_INCLUDE_DIR={dep:lz4}/include",
-                        "-DLZ4_SYSTEM_LIBRARY={dep:lz4}/lib/liblz4.so",
+                        "-DLZ4_INCLUDE_DIR={dep:liblz4}/include",
+                        "-DLZ4_SYSTEM_LIBRARY={dep:liblz4}/lib/liblz4.so",
                     ],
                     "system": ["-DWITH_LZ4=system"],
                 },

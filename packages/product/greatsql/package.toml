@@ -15,7 +15,7 @@ ncurses = ["6.5"]
 # managed ICU 的允许线；bundled / system 时不参与选线。
 icu = ["73.2"]
 # managed lz4 的允许线；bundled / system 时不参与选线。
-lz4 = ["1.10"]
+liblz4 = ["1.10"]
 # managed rapidjson 的允许线；bundled / system 时不参与选线。
 rapidjson = ["1.1"]
 # managed libedit 的允许线；bundled / system 时不参与选线。
