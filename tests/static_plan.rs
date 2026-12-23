@@ -1578,3 +1578,466 @@ fn swoole_63_features_select_dependencies_and_thread_requires_zts() {
         strings(swoole, "configure")
     );
 }
+
+fn plan_series(fixture: &Fixture, product: &str, args: &[&str]) -> Value {
+    let out = plan_product(product, &fixture.root, args);
+    assert!(
+        out.status.success(),
+        "{product} {args:?} plan 失败:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn order_ids(plan: &Value) -> Vec<&str> {
+    plan["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["id"].as_str())
+        .collect()
+}
+
+fn order_pos(plan: &Value, id: &str) -> usize {
+    order_ids(plan)
+        .iter()
+        .position(|item| *item == id)
+        .unwrap_or_else(|| panic!("order 里没有 {id}: {:?}", order_ids(plan)))
+}
+
+#[test]
+fn component_dependencies_plan_xml_stack_for_every_series() {
+    let fixture = Fixture::new("component-deps-xml");
+    for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
+        let product = format!("php@{series}");
+        let plan = plan_series(
+            &fixture,
+            &product,
+            &[
+                "--disable-default-component",
+                "libxml",
+                "--component",
+                "xml;dom;simplexml;xmlreader;xmlwriter;soap;xsl",
+            ],
+        );
+        let ids = order_ids(&plan);
+        assert!(ids.contains(&"component:libxml"), "{product}: {ids:?}");
+        let libxml = order_pos(&plan, "component:libxml");
+        for component in [
+            "xml",
+            "dom",
+            "simplexml",
+            "xmlreader",
+            "xmlwriter",
+            "soap",
+            "xsl",
+        ] {
+            let id = format!("component:{component}");
+            assert!(ids.contains(&id.as_str()), "{product} 缺少 {id}: {ids:?}");
+            assert!(
+                libxml < order_pos(&plan, &id),
+                "{product} {component} 应在 libxml 之后: {ids:?}"
+            );
+        }
+        assert!(
+            order_pos(&plan, "component:dom") < order_pos(&plan, "component:xsl"),
+            "{product} xsl 应在 dom 之后: {ids:?}"
+        );
+        let xsl_needs = strings(node(&plan, "component:xsl"), "needs");
+        assert!(
+            xsl_needs.iter().any(|need| need == "component:dom")
+                && xsl_needs.iter().any(|need| need == "component:libxml"),
+            "{product} xsl needs 应显示组件依赖: {xsl_needs:?}"
+        );
+
+        // xmlreader 不强制带入 dom。
+        let plan = plan_series(
+            &fixture,
+            &product,
+            &[
+                "--disable-default-component",
+                "libxml",
+                "--component",
+                "xmlreader",
+            ],
+        );
+        let ids = order_ids(&plan);
+        assert!(ids.contains(&"component:libxml"), "{product}: {ids:?}");
+        assert!(
+            !ids.contains(&"component:dom"),
+            "{product} xmlreader 不应带入 dom: {ids:?}"
+        );
+    }
+}
+
+#[test]
+fn component_dependencies_plan_pdo_drivers_for_every_series() {
+    let fixture = Fixture::new("component-deps-pdo");
+    for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
+        let product = format!("php@{series}");
+        let plan = plan_series(
+            &fixture,
+            &product,
+            &[
+                "--disable-default-component",
+                "pdo,sqlite3",
+                "--component",
+                "pdo_pgsql",
+            ],
+        );
+        let ids = order_ids(&plan);
+        assert!(ids.contains(&"component:pdo"), "{product}: {ids:?}");
+        let pdo = order_pos(&plan, "component:pdo");
+        for driver in ["pdo_mysql", "pdo_pgsql", "pdo_sqlite"] {
+            let id = format!("component:{driver}");
+            assert!(ids.contains(&id.as_str()), "{product} 缺少 {id}: {ids:?}");
+            assert!(
+                pdo < order_pos(&plan, &id),
+                "{product} {driver} 应在 pdo 之后: {ids:?}"
+            );
+        }
+        let pgsql_needs = strings(node(&plan, "component:pdo_pgsql"), "needs");
+        assert!(
+            pgsql_needs.iter().any(|need| need == "component:pdo"),
+            "{product} pdo_pgsql needs 应显示 component:pdo: {pgsql_needs:?}"
+        );
+        for absent in ["component:pgsql", "component:mysqlnd", "component:sqlite3"] {
+            assert!(
+                !ids.contains(&absent),
+                "{product} 不应带入 {absent}: {ids:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn component_dependencies_feature_toggles_for_redis_and_memcached() {
+    let fixture = Fixture::new("component-deps-redis-memcached");
+    for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"] {
+        let product = format!("php@{series}");
+        // bundle 默认启用 session feature：带入 session 和参数。
+        let plan = plan_series(
+            &fixture,
+            &product,
+            &[
+                "--disable-default-component",
+                "session",
+                "--component",
+                "redis;memcached=feature:[-session]",
+            ],
+        );
+        let ids = order_ids(&plan);
+        assert!(ids.contains(&"component:session"), "{product}: {ids:?}");
+        assert!(
+            order_pos(&plan, "component:session") < order_pos(&plan, "component:redis"),
+            "{product}: {ids:?}"
+        );
+        let redis_configure = strings(node(&plan, "component:redis"), "configure");
+        assert!(
+            redis_configure
+                .iter()
+                .any(|arg| arg == "--enable-redis-session"),
+            "{product} redis 缺少 session 参数: {redis_configure:?}"
+        );
+        let memcached_configure = strings(node(&plan, "component:memcached"), "configure");
+        assert!(
+            !memcached_configure
+                .iter()
+                .any(|arg| arg == "--enable-memcached-session"),
+            "{product} memcached 不应启用 session 参数: {memcached_configure:?}"
+        );
+
+        // 显式关闭 session feature 后不带入 session，也不追加参数。
+        let plan = plan_series(
+            &fixture,
+            &product,
+            &[
+                "--disable-default-component",
+                "session",
+                "--component",
+                "redis=feature:[-session];memcached=feature:[-session]",
+            ],
+        );
+        let ids = order_ids(&plan);
+        assert!(
+            !ids.contains(&"component:session"),
+            "{product} 关闭 session 后不应带入 session: {ids:?}"
+        );
+        for component in ["redis", "memcached"] {
+            let configure = strings(node(&plan, &format!("component:{component}")), "configure");
+            assert!(
+                !configure.iter().any(|arg| arg.ends_with("-session")),
+                "{product} {component} 关闭 session 后仍有参数: {configure:?}"
+            );
+        }
+    }
+
+    // igbinary / msgpack 仅在选中对应 feature 时带入组件并追加 configure。
+    let plan = plan_series(
+        &fixture,
+        "php@8.5",
+        &[
+            "--disable-default-component",
+            "session",
+            "--component",
+            "redis=feature:[session,igbinary,msgpack];memcached=feature:[igbinary,msgpack]",
+        ],
+    );
+    let ids = order_ids(&plan);
+    for component in ["session", "igbinary", "msgpack"] {
+        let id = format!("component:{component}");
+        assert!(ids.contains(&id.as_str()), "缺少 {id}: {ids:?}");
+    }
+    for component in ["redis", "memcached"] {
+        let node = node(&plan, &format!("component:{component}"));
+        let configure = strings(node, "configure");
+        assert!(
+            configure
+                .iter()
+                .any(|arg| arg == &format!("--enable-{component}-igbinary")),
+            "{component} 缺少 igbinary 参数: {configure:?}"
+        );
+        assert!(
+            configure
+                .iter()
+                .any(|arg| arg == &format!("--enable-{component}-msgpack")),
+            "{component} 缺少 msgpack 参数: {configure:?}"
+        );
+    }
+
+    let plan = plan_series(
+        &fixture,
+        "php@8.5",
+        &[
+            "--disable-default-component",
+            "session",
+            "--component",
+            "redis=feature:[-session];memcached=feature:[-session]",
+        ],
+    );
+    let ids = order_ids(&plan);
+    assert!(!ids.contains(&"component:igbinary"), "{ids:?}");
+    assert!(!ids.contains(&"component:msgpack"), "{ids:?}");
+}
+
+#[test]
+fn component_dependencies_swoole_all_lines_and_63_features() {
+    let fixture = Fixture::new("component-deps-swoole");
+    for (series, line) in [
+        ("7.4", "4.8"),
+        ("8.0", "5.1"),
+        ("8.1", "6.0"),
+        ("8.4", "6.2"),
+        ("8.2", "6.3"),
+    ] {
+        let product = format!("php@{series}");
+        let spec = format!("swoole=version:{line}");
+        let plan = plan_series(
+            &fixture,
+            &product,
+            &[
+                "--disable-default-component",
+                "curl",
+                "--component",
+                &spec,
+            ],
+        );
+        let ids = order_ids(&plan);
+        assert!(ids.contains(&"component:curl"), "{product} {line}: {ids:?}");
+        assert!(
+            order_pos(&plan, "component:curl") < order_pos(&plan, "component:swoole"),
+            "{product} {line}: {ids:?}"
+        );
+        let needs = strings(node(&plan, "component:swoole"), "needs");
+        assert!(
+            needs.iter().any(|need| need == "component:curl"),
+            "{product} {line} swoole needs 应显示 component:curl: {needs:?}"
+        );
+    }
+
+    let plan = plan_series(
+        &fixture,
+        "php@8.5",
+        &[
+            "--disable-default-component",
+            "curl,sockets,pdo,pdo_mysql,pdo_sqlite,sqlite3",
+            "--component",
+            "swoole=version:6.3,feature:[sockets,mysqlnd,sqlite,pgsql]",
+        ],
+    );
+    let ids = order_ids(&plan);
+    let swoole = order_pos(&plan, "component:swoole");
+    for component in ["curl", "sockets", "pdo"] {
+        let id = format!("component:{component}");
+        assert!(ids.contains(&id.as_str()), "缺少 {id}: {ids:?}");
+        assert!(
+            order_pos(&plan, &id) < swoole,
+            "{id} 应在 swoole 之前: {ids:?}"
+        );
+    }
+    assert!(
+        !ids.contains(&"component:mysqlnd"),
+        "mysqlnd 不是组件目标: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"component:pgsql"),
+        "pgsql 不是组件目标: {ids:?}"
+    );
+    let needs = strings(node(&plan, "component:swoole"), "needs");
+    for component in ["curl", "sockets", "pdo"] {
+        let expected = format!("component:{component}");
+        assert!(
+            needs.iter().any(|need| need == &expected),
+            "swoole needs 应显示 {expected}: {needs:?}"
+        );
+    }
+}
+
+#[test]
+fn component_dependencies_do_not_add_for_optional_or_c_library_integrations() {
+    let fixture = Fixture::new("component-deps-reverse");
+    for (component, absent) in [
+        ("ssh2", vec!["component:openssl", "component:zlib"]),
+        ("spx", vec!["component:zlib"]),
+        ("xhprof", vec!["component:ctype"]),
+    ] {
+        let disabled = absent
+            .iter()
+            .map(|id| id.trim_start_matches("component:"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let plan = plan_series(
+            &fixture,
+            "php@8.5",
+            &["--disable-default-component", &disabled, "--component", component],
+        );
+        let ids = order_ids(&plan);
+        for id in absent {
+            assert!(
+                !ids.contains(&id),
+                "{component} 不应带入 {id}: {ids:?}"
+            );
+        }
+    }
+
+    let plan = plan_series(&fixture, "php@8.5", &["--component", "redis"]);
+    let ids = order_ids(&plan);
+    assert!(!ids.contains(&"component:zstd"), "{ids:?}");
+    assert!(!ids.contains(&"component:lz4"), "{ids:?}");
+}
+
+#[test]
+fn component_dependency_forwarding_applies_features_and_configure_flags() {
+    let fixture = Fixture::new("component-forwarding");
+    let pdo = fixture.root.join("packages/product/php-8.5/ext/pdo.star");
+    let text = fs::read_to_string(&pdo).unwrap();
+    let text = text.replace(
+        "        configure = [\"--enable-pdo\"],",
+        r#"        features = {
+            "extra": feature(configure = ["--with-pdo-extra"]),
+            "other": feature(configure = ["--with-pdo-other"]),
+        },
+        configure = ["--enable-pdo"],"#,
+    );
+    fs::write(&pdo, text).unwrap();
+
+    let swoole = fixture.root.join("packages/components/php/swoole/swoole-6.3.star");
+    let text = fs::read_to_string(&swoole).unwrap();
+    let text = text.replace(
+        r#"        dep_configure = {"libcurl": ["--enable-swoole-curl"]},"#,
+        r#"        dep_configure = {"libcurl": ["--enable-swoole-curl"]},
+        component_configure = {"pdo": ["--enable-swoole-pdo"]},"#,
+    );
+    fs::write(&swoole, text).unwrap();
+
+    let bundle = fixture.root.join("bundles/product/php/php@8.5.toml");
+    let text = fs::read_to_string(&bundle).unwrap();
+    let text = text.replace(
+        "[default_components]",
+        r#"[component_options.swoole."6.3"]
+component_deps = { pdo = ["extra"] }
+
+[default_components]"#,
+    );
+    fs::write(&bundle, text).unwrap();
+
+    // bundle 默认转发 pdo[extra]；swoole feature 带入 pdo，固定 configure 参数生效。
+    let plan = plan_series(
+        &fixture,
+        "php@8.5",
+        &[
+            "--disable-default-component",
+            "pdo,pdo_mysql,pdo_sqlite,sqlite3",
+            "--component",
+            "swoole=version:6.3,feature:[sqlite]",
+        ],
+    );
+    let pdo_node = node(&plan, "component:pdo");
+    let pdo_configure = strings(pdo_node, "configure");
+    assert!(
+        pdo_configure.iter().any(|arg| arg == "--with-pdo-extra"),
+        "{pdo_configure:?}"
+    );
+    assert!(
+        !pdo_configure.iter().any(|arg| arg == "--with-pdo-other"),
+        "{pdo_configure:?}"
+    );
+    let swoole_configure = strings(node(&plan, "component:swoole"), "configure");
+    assert!(
+        swoole_configure
+            .iter()
+            .any(|arg| arg == "--enable-swoole-pdo"),
+        "{swoole_configure:?}"
+    );
+
+    // CLI component:pdo[other] 替换 bundle 默认转发，仍带固定参数。
+    let plan = plan_series(
+        &fixture,
+        "php@8.5",
+        &[
+            "--disable-default-component",
+            "pdo,pdo_mysql,pdo_sqlite,sqlite3",
+            "--component",
+            "swoole=version:6.3,feature:[sqlite],component:pdo[other]",
+        ],
+    );
+    let pdo_configure = strings(node(&plan, "component:pdo"), "configure");
+    assert!(
+        pdo_configure.iter().any(|arg| arg == "--with-pdo-other"),
+        "{pdo_configure:?}"
+    );
+    assert!(
+        !pdo_configure.iter().any(|arg| arg == "--with-pdo-extra"),
+        "{pdo_configure:?}"
+    );
+
+    // 依赖组件没有进入方案时，component:pdo 转发报错。
+    let out = plan_product(
+        "php@8.5",
+        &fixture.root,
+        &[
+            "--disable-default-component",
+            "pdo,pdo_mysql,pdo_sqlite,sqlite3",
+            "--component",
+            "swoole=version:6.3,component:pdo[extra]",
+        ],
+    );
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("component:pdo") && err.contains("进入方案"), "{err}");
+
+    // 目标组件没有 feature 时报错。
+    let out = plan_product(
+        "php@8.5",
+        &fixture.root,
+        &[
+            "--disable-default-component",
+            "pdo,pdo_mysql,pdo_sqlite,sqlite3",
+            "--component",
+            "swoole=version:6.3,feature:[sqlite],component:pdo[nope]",
+        ],
+    );
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("nope"), "{err}");
+}

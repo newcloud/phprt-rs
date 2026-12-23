@@ -99,6 +99,13 @@ deps = { sqlite = ["column_metadata"] }
 [component_options.pdo_sqlite."8.5"]
 deps = { sqlite = ["column_metadata"] }
 
+# redis / memcached 的 session 集成是可选 feature；默认保持原来的启用行为。
+[component_options.redis."6.3"]
+features = ["session"]
+
+[component_options.memcached."3.4"]
+features = ["session"]
+
 [default_components]
 openssl = {}
 curl = {}

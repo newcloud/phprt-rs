@@ -4,7 +4,7 @@ def target(ctx):
     return component(
         modules = ["pdo_pgsql"],
         modes = ["static", "shared"],
-        needs = ["libpq"],
+        needs = ["libpq", component("pdo")],
         tools = [tool("autoconf", min = "2.68")],
         dep_configure = {"libpq": []},
         configure = ["--with-pdo-pgsql={dep:libpq}"],

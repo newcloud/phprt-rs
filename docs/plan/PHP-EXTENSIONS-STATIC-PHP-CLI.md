@@ -70,7 +70,8 @@ C1 已于 2026-12-20 完成并落地（7 个扩展、无新增依赖；验证记
   `liblzma`；同时把 `packages/dep/xz` 改名为 `packages/dep/libxz`。
 - `raphf` + `http`：先 `raphf` 再 `http`；static-php-cli 对 `raphf` 有 PHP 8.6 的
   `ZEND_RESULT_CODE` / `zval_dtor` 替换和头文件发布修复，对 `http` 有大量可选库 disable 参数；
-  确认 static/shared 下哪些补丁必要，哪些可选依赖只保留已测组合。
+  确认 static/shared 下哪些补丁必要，哪些可选依赖只保留已测组合。该项已拆出单独跟踪：
+  [http-raphf接入.md](http-raphf接入.md)。
 - `fastchart`：依赖 `freetype`，可选 `libpng` / `libjpeg` / `libwebp`；确认默认只开必需依赖，
   可选图形后端按现有 feature 规则处理。
 - `mysqlnd_ed25519` / `mysqlnd_parsec`：先核对上游是否真的只支持 shared；只有源码/

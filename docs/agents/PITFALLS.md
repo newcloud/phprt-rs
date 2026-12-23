@@ -54,19 +54,19 @@ constraints 收得很窄，`plan` 显示「自动使用唯一可用线」。当�
 默认值和约束的判据见 [../design/FEATURES.md](../design/FEATURES.md) 与
 [../design/SOLVER.md](../design/SOLVER.md)。
 
-## 4. 用 --component 做持久化
+## 4. 用 --component 验证却不了解它会落盘
 
 **症状**
 
-用 `phprt install php@8.5 --component swoole` 验证通过，就告诉用户已经加好了。
-下一次不带 `--component` 执行 `install`、`update` 或换机器复现时，组件消失；
-`phprt show` 的方案里也没有它。
+用 `phprt install php@8.5 --component swoole` 做一次验证，以为只是临时选择；
+但 `install` / `update` 成功后组件已经写进 `state.components`，下一次不带 `--component`
+执行仍会保留它。
 
 **正确做法**
 
-`--component` 只影响本次方案，不写 `state.components`。要持久加入当前项目，用
-`phprt add <安装目标>@<系列> <组件>`，它会写进方案并立即构建；只做一次验证时才用
-`install --component`，并在汇报里说明这一点。完整对照见
+`install` / `update` 的 `--component` 会写进最终方案；只预览、不改 `state.components`
+用 `phprt plan <安装目标>@<系列> --component <组件>`。要增量持久加入当前项目并用
+`phprt add <安装目标>@<系列> <组件>`；移除用 `phprt remove`。完整对照见
 [EXAMPLES.md](EXAMPLES.md) 和 [PLAYBOOK.md](PLAYBOOK.md)。
 
 ## 5. 直接改 .phprt、state.json 或安装树

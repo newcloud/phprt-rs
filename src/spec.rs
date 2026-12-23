@@ -321,6 +321,11 @@ pub enum SpecValue {
         name: String,
         features: Vec<String>,
     },
+    /// `component:NAME[f1,-f2]`：PHP 组件名 + 转给它的 feature。
+    ComponentFeatures {
+        name: String,
+        features: Vec<String>,
+    },
 }
 
 impl Spec {
@@ -364,7 +369,8 @@ impl SpecValue {
         match self {
             SpecValue::Scalar(value) => value.clone(),
             SpecValue::List(items) => format!("[{}]", items.join(",")),
-            SpecValue::DepFeatures { name, features } => {
+            SpecValue::DepFeatures { name, features }
+            | SpecValue::ComponentFeatures { name, features } => {
                 if features.is_empty() {
                     name.clone()
                 } else {
@@ -480,12 +486,20 @@ fn parse_value(key: &str, value: &str) -> Result<SpecValue> {
         }
         return Ok(SpecValue::List(items));
     }
-    if key == "dep" {
+    if matches!(key, "dep" | "component") {
         let Some(index) = value.find('[') else {
-            return Ok(SpecValue::DepFeatures {
-                name: value.to_owned(),
-                features: Vec::new(),
-            });
+            let target = if key == "dep" {
+                SpecValue::DepFeatures {
+                    name: value.to_owned(),
+                    features: Vec::new(),
+                }
+            } else {
+                SpecValue::ComponentFeatures {
+                    name: value.to_owned(),
+                    features: Vec::new(),
+                }
+            };
+            return Ok(target);
         };
         let Some(inner) = value[index + 1..].strip_suffix(']') else {
             // `dep:libcurl[ssl` 这类不完整写法留给语义层给出带组件名的错误。
@@ -495,9 +509,16 @@ fn parse_value(key: &str, value: &str) -> Result<SpecValue> {
         for raw in inner.split([',', '+']) {
             features.push(raw.trim().to_owned());
         }
-        return Ok(SpecValue::DepFeatures {
-            name: value[..index].trim().to_owned(),
-            features,
+        return Ok(if key == "dep" {
+            SpecValue::DepFeatures {
+                name: value[..index].trim().to_owned(),
+                features,
+            }
+        } else {
+            SpecValue::ComponentFeatures {
+                name: value[..index].trim().to_owned(),
+                features,
+            }
         });
     }
     Ok(SpecValue::Scalar(value.to_owned()))
@@ -509,7 +530,14 @@ fn same_attribute(left: &SpecAttribute, right: &SpecAttribute) -> bool {
         return false;
     }
     match (&left.value, &right.value) {
-        (SpecValue::DepFeatures { name: a, .. }, SpecValue::DepFeatures { name: b, .. }) => a == b,
+        (
+            SpecValue::DepFeatures { name: a, .. },
+            SpecValue::DepFeatures { name: b, .. },
+        )
+        | (
+            SpecValue::ComponentFeatures { name: a, .. },
+            SpecValue::ComponentFeatures { name: b, .. },
+        ) => a == b,
         _ => true,
     }
 }

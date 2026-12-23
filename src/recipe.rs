@@ -229,6 +229,12 @@ pub struct Feature {
     /// 仅选中该 Feature 时额外增加的依赖需求，与顶层 `needs` 使用同一 Need 结构。
     #[serde(default)]
     pub needs: Vec<Need>,
+    /// 仅选中该 Feature 时额外引入的 PHP 组件目标（`component("名字")`）。
+    ///
+    /// 与 `needs` 分开存储：`needs` 只表示 dep 槽，组件目标不参与 dep 绑定、
+    /// 来源解析和 `dep_configure`。
+    #[serde(default)]
+    pub component_needs: Vec<String>,
     #[serde(default)]
     pub configure: Vec<String>,
     /// 可组合的 configure 选项：选项名 -> 参数值列表。同一个选项的多个值合并成一条
@@ -742,6 +748,23 @@ fn validate_runtime_ignore(
     Ok(())
 }
 
+fn validate_component_needs(needs: &[String], at: &str) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for name in needs {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("{at}: component_needs 里有空名字");
+        }
+        if name.contains(char::is_whitespace) {
+            bail!("{at}: component_needs 里的 {name:?} 不能包含空白");
+        }
+        if !seen.insert(name) {
+            bail!("{at}: component_needs 重复声明了 {name}");
+        }
+    }
+    Ok(())
+}
+
 fn validate_needs(needs: &[Need], at: &str) -> Result<()> {
     let mut seen = BTreeSet::new();
     for need in needs {
@@ -1181,6 +1204,9 @@ impl RecipeRole {
 pub struct BuildDefinition {
     #[serde(default)]
     pub needs: Vec<Need>,
+    /// PHP 组件目标（`component("名字")`），与 dep 槽 `needs` 分开。
+    #[serde(default)]
+    pub component_needs: Vec<String>,
     #[serde(default)]
     pub tools: Vec<ToolSpec>,
     #[serde(default)]
@@ -1212,6 +1238,9 @@ pub struct BuildDefinition {
     pub constraints: Vec<ConstraintDecl>,
     #[serde(default)]
     pub dep_configure: BTreeMap<String, Vec<String>>,
+    /// 组件依赖集成：组件名 -> 选中 `component:NAME` 时额外加给组件的 configure 参数。
+    #[serde(default)]
+    pub component_configure: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub prepare: Vec<String>,
     #[serde(default)]
@@ -1285,6 +1314,7 @@ impl BuildDefinition {
                     ("env", !self.env.is_empty()),
                     ("constraints", !self.constraints.is_empty()),
                     ("dep_configure", !self.dep_configure.is_empty()),
+                    ("component_configure", !self.component_configure.is_empty()),
                     ("ignored", !self.ignored.is_empty()),
                     ("runtime_ignore", !self.runtime_ignore.is_empty()),
                     ("feature_checks", !self.feature_checks.is_empty()),
@@ -1318,6 +1348,7 @@ impl BuildDefinition {
             RecipeRole::Dep => {
                 for (name, present) in [
                     ("toolchain", self.toolchain.is_some()),
+                    ("component_needs", !self.component_needs.is_empty()),
                     ("bundled", !self.bundled.is_empty()),
                     ("bundled_disable", !self.bundled_disable.is_empty()),
                     ("deps", !self.deps.is_empty()),
@@ -1330,6 +1361,7 @@ impl BuildDefinition {
                     ("env", !self.env.is_empty()),
                     ("constraints", !self.constraints.is_empty()),
                     ("dep_configure", !self.dep_configure.is_empty()),
+                    ("component_configure", !self.component_configure.is_empty()),
                     ("prepare", !self.prepare.is_empty()),
                     ("runtime_ignore", !self.runtime_ignore.is_empty()),
                     ("feature_checks", !self.feature_checks.is_empty()),
@@ -1345,6 +1377,7 @@ impl BuildDefinition {
             RecipeRole::Tool => {
                 for (name, present) in [
                     ("needs", !self.needs.is_empty()),
+                    ("component_needs", !self.component_needs.is_empty()),
                     ("toolchain", self.toolchain.is_some()),
                     ("bundled", !self.bundled.is_empty()),
                     ("bundled_disable", !self.bundled_disable.is_empty()),
@@ -1357,6 +1390,7 @@ impl BuildDefinition {
                     ("ini_lines", !self.ini_lines.is_empty()),
                     ("constraints", !self.constraints.is_empty()),
                     ("dep_configure", !self.dep_configure.is_empty()),
+                    ("component_configure", !self.component_configure.is_empty()),
                     ("prepare", !self.prepare.is_empty()),
                     ("features", !self.features.is_empty()),
                     ("ignored", !self.ignored.is_empty()),
@@ -1373,12 +1407,24 @@ impl BuildDefinition {
         }
 
         validate_needs(&self.needs, &at.to_string())?;
+        validate_component_needs(&self.component_needs, &at.to_string())?;
         validate_runtime_ignore(&self.runtime_ignore, &at.to_string(), role_name)?;
         for (name, feature) in &self.features {
             if name.is_empty() {
                 bail!("{at}: {role_name} 的 features 里有空名字");
             }
             validate_needs(&feature.needs, &format!("{at}: {role_name} feature {name}"))?;
+            validate_component_needs(
+                &feature.component_needs,
+                &format!("{at}: {role_name} feature {name}"),
+            )?;
+            if !feature.component_needs.is_empty() && !role.is_component() && role != RecipeRole::Product
+            {
+                bail!(
+                    "{at}: {role_name} 的 feature {name} 不允许 component_needs\
+                     （只用于 Product / Component feature）"
+                );
+            }
             for (dep, lines) in &feature.requires.dep {
                 if !self.needs.iter().any(|need| need.slot() == dep) {
                     bail!(
@@ -1525,6 +1571,9 @@ pub struct ResolvedTarget {
     pub sha256: String,
     #[serde(default)]
     pub needs: Vec<Need>,
+    /// 组件目标（`component("名字")`）：只表示 PHP 组件依赖，不进入 dep 槽。
+    #[serde(default)]
+    pub component_needs: Vec<String>,
     /// 构建期工具要求（dep / component / tool）；参与构建顺序和 PATH，不参与链接。
     #[serde(default)]
     pub tools: Vec<ToolSpec>,
@@ -1610,6 +1659,11 @@ pub struct ResolvedTarget {
     /// 出现即表示允许 dep:NAME；key 必须在 needs 或某个 feature 的 needs 里。
     #[serde(default)]
     pub dep_configure: BTreeMap<String, Vec<String>>,
+    /// 组件依赖集成：组件名 -> 选中 `component:NAME` 时额外加给组件的 configure 参数。
+    /// 出现即表示允许 `component:NAME`；key 必须在 component_needs 或某个 feature 的
+    /// component_needs 里。
+    #[serde(default)]
+    pub component_configure: BTreeMap<String, Vec<String>>,
     /// 构建前在源码目录执行的命令（如给上游源码打兼容补丁）。
     #[serde(default)]
     pub prepare: Vec<String>,
@@ -1765,6 +1819,15 @@ impl ResolvedTarget {
             bail!("{at}: 只有 tool 能声明 prebuilt");
         }
         validate_needs(&self.needs, &at.to_string())?;
+        validate_component_needs(&self.component_needs, &at.to_string())?;
+        for (name, flags) in &self.component_configure {
+            if name.trim().is_empty() {
+                bail!("{at}: 的 component_configure 里有空名字");
+            }
+            if flags.iter().any(String::is_empty) {
+                bail!("{at}: 的 component_configure[{name}] 里有空参数");
+            }
+        }
         if let Some(policy) = &self.rebuild {
             if !matches!(policy.as_str(), "incremental" | "fresh") {
                 bail!(
@@ -1981,6 +2044,34 @@ impl ResolvedTarget {
                         }
                     }
                 }
+                for (name, flags) in &self.component_configure {
+                    if name.is_empty() {
+                        bail!(
+                            "{at}: component:{} 的 component_configure 里有空名字",
+                            self.name
+                        );
+                    }
+                    let in_base = self.component_needs.iter().any(|item| item == name);
+                    let in_feature = self
+                        .features
+                        .values()
+                        .any(|f| f.component_needs.iter().any(|item| item == name));
+                    if !in_base && !in_feature {
+                        bail!(
+                            "{at}: component:{} 的 component_configure 里有 component:{name}，\
+                             但它不在 component_needs 或任何 feature 的 component_needs 里",
+                            self.name
+                        );
+                    }
+                    for flag in flags {
+                        if flag.is_empty() {
+                            bail!(
+                                "{at}: component:{} 的 component_configure[{name}] 里有空参数",
+                                self.name
+                            );
+                        }
+                    }
+                }
                 for (name, f) in &self.features {
                     if name.is_empty() {
                         bail!("{at}: component:{} 的 features 里有空名字", self.name);
@@ -2008,6 +2099,10 @@ impl ResolvedTarget {
                     }
                     validate_needs(
                         &f.needs,
+                        &format!("{at}: component:{} feature {name}", self.name),
+                    )?;
+                    validate_component_needs(
+                        &f.component_needs,
                         &format!("{at}: component:{} feature {name}", self.name),
                     )?;
                     for flag in f.configure.iter().chain(&f.disable) {
@@ -2631,6 +2726,8 @@ pub struct ComponentSpec {
     pub mode: Option<String>,
     /// 依赖名 -> 转给该依赖的 feature 列表；`-名字` 表示显式关闭。
     pub deps: BTreeMap<String, Vec<String>>,
+    /// PHP 组件依赖名 -> 转给该组件的 feature 列表；与 `deps` 分命名空间。
+    pub component_deps: BTreeMap<String, Vec<String>>,
     /// `feature:[...]` 选中的组件自己的 feature；None 表示没写，
     /// Some(空) 表示显式关闭（用于关掉 bundle 默认值）。这里是求值后的集合，
     /// 供构建和 plan 使用；state / scheme 保存 `feature_expr`。
@@ -2646,6 +2743,9 @@ pub struct ComponentSpec {
     /// 用户显式（State / CLI）的依赖转发，不含 Bundle 默认值；同步 State 用。
     #[serde(skip)]
     pub explicit_deps: BTreeMap<String, Vec<String>>,
+    /// 用户显式（State / CLI）的组件转发，不含 Bundle 默认值；同步 State 用。
+    #[serde(skip)]
+    pub explicit_component_deps: BTreeMap<String, Vec<String>>,
     /// CLI 本次是否显式写了该组件的 Options。
     #[serde(skip)]
     pub explicit_dirty: bool,
@@ -2740,7 +2840,7 @@ fn component_spec_chunks(text: &str) -> Result<Vec<String>> {
 }
 
 fn is_component_option(part: &str) -> bool {
-    ["mode:", "dep:", "feature:", "version:"]
+    ["mode:", "dep:", "component:", "feature:", "version:"]
         .iter()
         .any(|prefix| part.starts_with(prefix))
 }
@@ -2832,7 +2932,7 @@ impl Selection {
             }
             bail!(
                 "组件 {name} 里未知选项 {bare}\
-                 （只支持 mode: / dep: / feature: / version:）"
+                 （只支持 mode: / dep: / component: / feature: / version:）"
             );
         }
 
@@ -2867,6 +2967,27 @@ impl Selection {
                     };
                     if component_spec.deps.insert(dep.clone(), features).is_some() {
                         bail!("组件 {name} 里重复指定了 dep:{dep}");
+                    }
+                }
+                "component" => {
+                    let SpecValue::ComponentFeatures {
+                        name: dep_name,
+                        features,
+                    } = &attr.value
+                    else {
+                        bail!("component:{name} 的 component: 写法不完整：{}", attr.render());
+                    };
+                    let (dep, features) = if lenient {
+                        parse_component_dep_spec(component, dep_name, features)?
+                    } else {
+                        parse_component_dep(reg, component, dep_name, features)?
+                    };
+                    if component_spec
+                        .component_deps
+                        .insert(dep.clone(), features)
+                        .is_some()
+                    {
+                        bail!("组件 {name} 里重复指定了 component:{dep}");
                     }
                 }
                 "feature" => {
@@ -2917,7 +3038,7 @@ impl Selection {
                 }
                 other => bail!(
                     "组件 {name} 里未知选项 {other}\
-                     （只支持 mode: / dep: / feature: / version:）"
+                     （只支持 mode: / dep: / component: / feature: / version:）"
                 ),
             }
         }
@@ -3002,6 +3123,17 @@ impl Selection {
             .flatten()
     }
 
+    pub fn component_deps_of<'a>(
+        &'a self,
+        component: &Target,
+    ) -> impl Iterator<Item = (&'a String, &'a Vec<String>)> + 'a {
+        self.per_component
+            .get(&component.name)
+            .map(|s| s.component_deps.iter())
+            .into_iter()
+            .flatten()
+    }
+
     /// 选中的组件 feature；None 表示没写，Some(空) 表示显式关闭。
     pub fn features_of(&self, component: &Target) -> Option<&BTreeSet<String>> {
         self.per_component
@@ -3044,6 +3176,111 @@ impl Selection {
         }
         out
     }
+}
+
+/// 把各组件 `component:NAME[...]` 的请求应用到目标组件的 feature 集合。
+///
+/// 转发请求是 delta：作用于目标组件的 Bundle 默认值；目标组件自己的 State / CLI
+/// feature 表达式按现有优先级在其后合成（没有 `...` 时替换转发请求）。
+pub fn apply_component_forwarding(
+    reg: &Registry,
+    preset: &Selection,
+    names: &[String],
+    sel: &mut Selection,
+) -> Result<()> {
+    let mut requests: BTreeMap<String, crate::spec::FeatureExpr> = BTreeMap::new();
+    for name in names {
+        let component = reg.component(name)?;
+        let Some(spec) = sel.per_component.get(name) else {
+            continue;
+        };
+        for (target, feats) in &spec.component_deps {
+            if !component.component_configure.contains_key(target) {
+                continue;
+            }
+            let delta = crate::spec::FeatureExpr::parse(feats).map_err(|err| {
+                anyhow!(
+                    "component:{name} 的 component:{target} 的 feature 表达式不合法：{err}"
+                )
+            })?;
+            requests
+                .entry(target.clone())
+                .or_default()
+                .merge_request(&delta);
+        }
+    }
+    for (target, request) in requests {
+        if !names.iter().any(|name| name == &target) {
+            continue;
+        }
+        let component = reg.component(&target)?;
+        for f in &request.on {
+            if !component.features.contains_key(f) {
+                bail!("组件 component:{target} 没有 feature {f}");
+            }
+            require_feature_available(reg, component, f)?;
+        }
+        for f in &request.off {
+            if !component.features.contains_key(f) {
+                bail!("组件 component:{target} 没有 feature {f}");
+            }
+        }
+        let Some(spec) = sel.per_component.get_mut(&target) else {
+            continue;
+        };
+        let mut base: Vec<String> = preset
+            .per_component
+            .get(&target)
+            .and_then(|preset| preset.features.as_ref())
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default();
+        base.sort();
+        base.dedup();
+        let user = spec.feature_expr.clone().unwrap_or_default();
+        let combined = request.compose(&user);
+        let evaluated = combined.eval(&base);
+        spec.features = Some(evaluated.into_iter().collect());
+    }
+    Ok(())
+}
+
+/// 选中的组件如果声明了组件转发，目标组件必须已由 needs 带入本次方案。
+///
+/// 显式（State / CLI）转发目标未进入方案时报错；Bundle 默认转发目标未进入
+/// 方案时告警并丢弃，不把可选的组件依赖变成硬依赖。
+pub fn validate_component_forwarding(
+    reg: &Registry,
+    names: &[String],
+    sel: &mut Selection,
+) -> Result<()> {
+    for name in names {
+        let component = reg.component(name)?;
+        let Some(spec) = sel.per_component.get_mut(name) else {
+            continue;
+        };
+        let mut dropped = Vec::new();
+        for target in spec.component_deps.keys() {
+            if !component.component_configure.contains_key(target)
+                || names.iter().any(|item| item == target)
+            {
+                continue;
+            }
+            if spec.explicit_component_deps.contains_key(target) {
+                bail!(
+                    "component:{name} 的 component:{target} 需要依赖组件 component:{target} 进入方案；\
+                     请同时选中对应 feature 或去掉该转发"
+                );
+            }
+            eprintln!(
+                "注意: component:{name} 的默认 component:{target} 转发已丢弃：依赖组件未进入方案"
+            );
+            dropped.push(target.clone());
+        }
+        for target in dropped {
+            spec.component_deps.remove(&target);
+        }
+    }
+    Ok(())
 }
 
 /// `dep:NAME` 或 `dep:NAME[f1,-f2]`；名字是依赖名，方括号里的 feature 转给该依赖，
@@ -3114,6 +3351,83 @@ fn parse_dep(
     for f in &expr.off {
         if !dep.features.contains_key(f) {
             bail!("dep:{} 契约没有 feature {f}", dep.name);
+        }
+    }
+    Ok((name, tokens))
+}
+
+/// `component:NAME` 或 `component:NAME[f1,-f2]`：把 feature 表达式转给 PHP 组件依赖。
+fn parse_component_dep_spec(
+    component: &Target,
+    name: &str,
+    list: &[String],
+) -> Result<(String, Vec<String>)> {
+    if name.is_empty() {
+        bail!("component:{} 的 component: 后面缺少组件名", component.name);
+    }
+    if !component.component_configure.contains_key(name) {
+        let available: Vec<&str> = component
+            .component_configure
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let hint = if available.is_empty() {
+            "无".to_owned()
+        } else {
+            available.join(", ")
+        };
+        bail!(
+            "component:{} 没有组件依赖集成 component:{name}（可写：{hint}）；\
+             需要在 recipe 的 component_configure 里声明",
+            component.name
+        );
+    }
+    let expr = crate::spec::FeatureExpr::parse(list).map_err(|err| {
+        anyhow!(
+            "component:{} 的 component:{name} 的 feature 表达式不合法：{err}",
+            component.name
+        )
+    })?;
+    Ok((name.to_owned(), expr.to_tokens()))
+}
+
+fn parse_component_dep(
+    reg: &Registry,
+    component: &Target,
+    name: &str,
+    list: &[String],
+) -> Result<(String, Vec<String>)> {
+    let (name, tokens) = parse_component_dep_spec(component, name, list)?;
+    let target = reg.component(&name).map_err(|_| {
+        anyhow!(
+            "component:{} 的 component:{name} 指向不存在的组件",
+            component.name
+        )
+    })?;
+    let product = reg.product_any()?;
+    if target.product != product.name {
+        bail!(
+            "component:{} 的 component:{name} 属于产品 {}，不能在 {} 的方案里引用",
+            component.name,
+            target.product,
+            product.name
+        );
+    }
+    let expr = crate::spec::FeatureExpr::parse(&tokens).map_err(|err| {
+        anyhow!(
+            "component:{} 的 component:{name} 的 feature 表达式不合法：{err}",
+            component.name
+        )
+    })?;
+    for f in &expr.on {
+        if !target.features.contains_key(f) {
+            bail!("组件 component:{name} 没有 feature {f}");
+        }
+        require_feature_available(reg, target, f)?;
+    }
+    for f in &expr.off {
+        if !target.features.contains_key(f) {
+            bail!("组件 component:{name} 没有 feature {f}");
         }
     }
     Ok((name, tokens))
@@ -3674,12 +3988,77 @@ const RESOLVED_FIELDS: &[&str] = &[
     "variant",
 ];
 
+/// 把 `needs` 列表里的组件目标拆到 `component_needs`。
+///
+/// Recipe 写作 `component("curl")`（defs.star 返回 `{"component": "curl"}`）。
+/// `needs` 本身继续只承载 dep 槽：组件目标不参与 dep 绑定、来源分支和
+/// `dep_configure`，两套依赖分开存储、在 plan 里再合并成构建顺序。
+fn split_component_needs(at: &str, raw: &mut serde_json::Value) -> Result<()> {
+    let Some(obj) = raw.as_object_mut() else {
+        return Ok(());
+    };
+    split_needs_list(at, obj)?;
+    if let Some(features) = obj.get_mut("features").and_then(|v| v.as_object_mut()) {
+        for (name, feature) in features.iter_mut() {
+            if let Some(feature) = feature.as_object_mut() {
+                split_needs_list(&format!("{at}: feature {name}"), feature)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn split_needs_list(at: &str, obj: &mut serde_json::Map<String, serde_json::Value>) -> Result<()> {
+    if obj.contains_key("component_needs") {
+        bail!("{at}: component_needs 是内部字段；组件目标请写在 needs 里的 component(\"名字\")");
+    }
+    let Some(items) = obj.get_mut("needs").and_then(|value| value.as_array_mut()) else {
+        return Ok(());
+    };
+    let mut component_needs: Vec<String> = Vec::new();
+    let mut dep_needs: Vec<serde_json::Value> = Vec::new();
+    for item in std::mem::take(items) {
+        let Some(map) = item.as_object() else {
+            dep_needs.push(item);
+            continue;
+        };
+        if !map.contains_key("component") {
+            dep_needs.push(item);
+            continue;
+        }
+        if map.len() != 1 {
+            bail!("{at}: component(...) 只接受组件名，不能同时写其它字段");
+        }
+        let name = map
+            .get("component")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim();
+        if name.is_empty() {
+            bail!("{at}: component(...) 里的组件名不能为空");
+        }
+        if component_needs.iter().any(|item| item == name) {
+            bail!("{at}: component_needs 重复声明了 {name}");
+        }
+        component_needs.push(name.to_owned());
+    }
+    *items = dep_needs;
+    if !component_needs.is_empty() {
+        obj.insert(
+            "component_needs".to_owned(),
+            serde_json::to_value(component_needs)?,
+        );
+    }
+    Ok(())
+}
+
 fn parse_build_definition(
     path: &Path,
     role: RecipeRole,
-    raw: serde_json::Value,
+    mut raw: serde_json::Value,
 ) -> Result<BuildDefinition> {
     let at = path.display();
+    split_component_needs(&at.to_string(), &mut raw)?;
     let obj = raw
         .as_object()
         .ok_or_else(|| anyhow!("{at}: TARGET 必须返回 dict（BuildDefinition）"))?;
@@ -3805,6 +4184,7 @@ fn resolved_from_definition(definition: BuildDefinition, meta: ResolvedMetadata)
         ..ResolvedTarget::default()
     };
     target.needs = definition.needs.clone();
+    target.component_needs = definition.component_needs.clone();
     target.tools = definition.tools.clone();
     target.toolchain = definition.toolchain.clone();
     target.bundled = definition.bundled.clone();
@@ -3820,6 +4200,7 @@ fn resolved_from_definition(definition: BuildDefinition, meta: ResolvedMetadata)
     target.env = definition.env.clone();
     target.constraints = definition.constraints.clone();
     target.dep_configure = definition.dep_configure.clone();
+    target.component_configure = definition.component_configure.clone();
     target.prepare = definition.prepare.clone();
     target.feature_checks = definition.feature_checks.clone();
     target.features = definition.features.clone();
@@ -5386,6 +5767,85 @@ mod tests {
         assert_eq!(dep_ctx["role"], "dep");
         assert!(dep_ctx.get("product").is_none());
         assert!(dep_ctx.get("product_series").is_none());
+    }
+
+    #[test]
+    fn component_needs_and_component_configure_are_parsed_and_validated() {
+        let path = Path::new("/tmp/recipe.star");
+        let raw = serde_json::json!({
+            "modes": ["static"],
+            "needs": ["libcurl", {"component": "curl"}],
+            "component_configure": {"curl": ["--enable-curl"]},
+            "features": {
+                "socks": {
+                    "needs": [{"component": "sockets"}],
+                    "configure": ["--enable-socks"]
+                }
+            },
+        });
+        let def = parse_build_definition(path, RecipeRole::ExternalComponent, raw).unwrap();
+        assert_eq!(def.needs.len(), 1);
+        assert_eq!(def.needs[0].slot(), "libcurl");
+        assert_eq!(def.component_needs, vec!["curl".to_owned()]);
+        assert_eq!(
+            def.features["socks"].component_needs,
+            vec!["sockets".to_owned()]
+        );
+        assert_eq!(def.component_configure["curl"], vec!["--enable-curl"]);
+
+        let bad = serde_json::json!({
+            "modes": ["static"],
+            "needs": [{"component": "curl"}],
+            "component_configure": {"other": ["--x"]},
+        });
+        let bad_def =
+            parse_build_definition(path, RecipeRole::ExternalComponent, bad).unwrap();
+        let mut bad_target = resolved_from_definition(
+            bad_def,
+            ResolvedMetadata {
+                kind: Kind::Component,
+                name: "demo".into(),
+                version: "1".into(),
+                url: "https://example.com/x.tgz".into(),
+                sha256: String::new(),
+                product: "php".into(),
+                source: "external".into(),
+                line: String::new(),
+                series: String::new(),
+                package: String::new(),
+                catalog: String::new(),
+                platform: String::new(),
+                recipe: String::new(),
+            },
+        );
+        bad_target.modes = vec!["static".into()];
+        bad_target.default_mode = "static".into();
+        bad_target.product = "php".into();
+        let err = bad_target.validate(path).unwrap_err().to_string();
+        assert!(err.contains("component_configure"), "{err}");
+
+        let bad = serde_json::json!({
+            "modes": ["static"],
+            "needs": [{"component": "curl"}, {"component": "curl"}],
+        });
+        let err = parse_build_definition(path, RecipeRole::ExternalComponent, bad)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("重复声明了 curl"), "{err}");
+
+        let bad = serde_json::json!({
+            "component_configure": {"curl": ["--x"]},
+        });
+        let err = parse_build_definition(path, RecipeRole::Dep, bad)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("component_configure"), "{err}");
+
+        let bad = serde_json::json!({"component_needs": ["curl"]});
+        let err = parse_build_definition(path, RecipeRole::ExternalComponent, bad)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("内部字段"), "{err}");
     }
 
     #[test]

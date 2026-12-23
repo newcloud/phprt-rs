@@ -448,8 +448,8 @@ struct ComponentArgs {
     /// 直接绑定依赖库的版本线：NAME=[包@]线，可重复
     #[arg(long = "dep", value_name = "NAME=LINE")]
     dep: Vec<String>,
-    /// 禁用产品的默认组件；逗号分隔或重复
-    #[arg(long = "disable-default-component", value_name = "NAME[,NAME...]")]
+    /// 禁用产品的默认组件；逗号分隔、可重复；all 表示清空当前基线
+    #[arg(long = "disable-default-component", value_name = "NAME[,NAME...]|all")]
     disable_default_component: Vec<String>,
     /// 产品 feature：名字开启，-名字 关闭；逗号分隔或重复；空值清空显式选择
     #[arg(long = "feature", value_name = "NAME[,-NAME...]")]
@@ -1978,11 +1978,25 @@ fn run_body(
         None => recipe::preparse(&components.component)?,
     };
     let mut disabled_defaults = BTreeSet::new();
+    let mut disable_all = false;
     for value in &components.disable_default_component {
         for part in value.split(',') {
             let name = part.trim();
             if name.is_empty() {
                 bail!("--disable-default-component {value} 里有空的片段");
+            }
+            if name == "all" {
+                if disable_all {
+                    bail!("--disable-default-component 重复指定了 all");
+                }
+                if !disabled_defaults.is_empty() {
+                    bail!("--disable-default-component all 只能单独使用，不能和具体组件名混用");
+                }
+                disable_all = true;
+                continue;
+            }
+            if disable_all {
+                bail!("--disable-default-component all 只能单独使用，不能和具体组件名混用");
             }
             if !disabled_defaults.insert(name.to_owned()) {
                 bail!("--disable-default-component 重复指定了 {name}");
@@ -2016,25 +2030,42 @@ fn run_body(
     }
     // 首次方案从 bundle 的默认组件开始；已有 state 时以 state 为准。
     // scheme 只导出已保存的方案，不凭空展示“默认会装什么”。
+    // `--disable-default-component all` 先清空当前基线（state 或默认集），
+    // 之后 --component 可以重新加回同名组件。
+    if disable_all {
+        let names: Vec<String> = project.components.keys().cloned().collect();
+        for name in names {
+            project.remove_component(&name);
+        }
+    }
     let seeded_defaults = !project.active && !matches!(&cli.cmd, Cmd::Scheme { .. });
     if seeded_defaults {
-        for name in &default_names {
-            if disabled_defaults.contains(name) {
-                continue;
+        if !disable_all {
+            for name in &default_names {
+                if disabled_defaults.contains(name) {
+                    continue;
+                }
+                project.components.insert(
+                    name.clone(),
+                    state::ComponentState {
+                        mode: String::new(),
+                        installed: false,
+                        ..state::ComponentState::default()
+                    },
+                );
             }
-            project.components.insert(
-                name.clone(),
-                state::ComponentState {
-                    mode: String::new(),
-                    installed: false,
-                    ..state::ComponentState::default()
-                },
-            );
         }
         project.active = true;
-    } else {
+    } else if !disable_all {
         for name in &disabled_defaults {
             project.remove_component(name);
+        }
+    }
+    // install / update 把本次 --component 的组件一并写入最终方案；
+    // state 和安装树保持一致，plan 等只读命令不写状态。
+    if matches!(&cli.cmd, Cmd::Install { .. } | Cmd::Update { .. }) {
+        for item in &raw {
+            project.components.entry(item.name.clone()).or_default();
         }
     }
 
@@ -2256,86 +2287,148 @@ fn run_body(
     }
     // Feature 求解：requires.dep 只读基础依赖的最终 managed 绑定；把激活
     // Feature 的 needs 加入依赖闭包，再把最终解析结果组装回 Registry。
-    let names = scheme_names(&project, &raw, None);
+    let mut names = scheme_names(&project, &raw, None);
     project.apply_scheme(&mut reg, &names)?;
-    let sel_base = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
-    let features_base = reg_features(&reg, &sel_base);
-    let product_selected = reg.product(&product_name)?.selected_features.clone();
-    let mut active_features: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let product = reg.product(&product_name)?;
-    active_features.insert(product.id(), product_selected.clone());
-    for component in reg.of_kind(Kind::Component) {
-        let mut selected_features: Vec<String> = sel_base
-            .features_of(component)
-            .map(|set| set.iter().cloned().collect())
-            .unwrap_or_default();
-        selected_features.sort();
-        active_features.insert(component.id(), selected_features);
+    let mut sel_base = effective_selection(&project, &reg, &cli_sel, &preset_sel, &names)?;
+    // 组件依赖闭包：依赖组件自动进入方案，并按依赖在前排序。闭包可能改变
+    // bundle 默认 feature 的可用性，所以最多迭代到稳定。
+    for _ in 0..8 {
+        let (expanded, _) =
+            expand_component_closure(&reg, &project, &cli_sel, &preset_sel, &names, &sel_base)?;
+        if expanded == names {
+            break;
+        }
+        names = expanded;
+        for name in &names {
+            if !selected.contains(name) {
+                selected.push(name.clone());
+            }
+        }
+        project.apply_scheme(&mut reg, &names)?;
+        preset_sel = bundle::component_defaults(&reg, &bundle, &series, &selected)?;
+        sel_base = effective_selection(&project, &reg, &cli_sel, &preset_sel, &names)?;
     }
-    let mut known: BTreeMap<String, Target> = reg
-        .targets
-        .iter()
-        .filter(|(_, target)| target.kind != Kind::Component || selected.contains(&target.name))
-        .map(|(id, target)| (id.clone(), target.clone()))
-        .collect();
-    let (final_bindings, final_sources) = expand_package_feature_needs(
-        &repo,
-        &catalog,
-        &bundle,
-        &metas,
-        &product_name,
-        &series,
-        &selected,
-        &prelim_lines,
-        &lock_versions,
-        &platform,
-        &reg.host,
-        &mut known,
-        &active_features,
-        &features_base,
-        &bindings,
-        dep_sources,
-    )?;
-    bindings = final_bindings;
-    dep_sources = final_sources;
-    ctx = bind::context(&product_name, &series, &version, &bindings);
-    ctx["dep_sources"] = dep_sources_json(&dep_sources);
-    reg = load_targets_for(
-        &repo,
-        &catalog,
-        &product_name,
-        &series,
-        &version,
-        &metas,
-        &bindings,
-        &product_selected,
-        &explicit_product_features,
-        &ctx,
-        &bundle.component_lines,
-        &platform,
-    )?;
-    let dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
-    bundle::validate_active_dep_options(&bundle, &bindings, &reg)?;
-    let dep_variants = bind::resolve_dep_variants(&bundle, &bindings);
-    domain::apply_inputs(&mut reg, &resolved_inputs)?;
-    sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
-    sections::apply_section(&mut reg, "modules", &selected_modules)?;
-    domain::apply_entry_override(&mut reg, &bundle)?;
-    domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
-    domain::apply_configure(&mut reg, &selected_configure)?;
-    preset_sel = bundle::component_defaults(&reg, &bundle, &series, &selected)?;
-    cli_sel = match &scheme_list {
-        Some(list) => recipe::parse_scheme(&reg, list)?,
-        None => Selection::parse(&reg, &components.component)?,
-    };
-    cli_sel.apply_dep_specs(&reg, &dep_specs)?;
-    if static_intent {
-        expand_static_modes(&reg, &mut cli_sel, &selected)?;
+    // 绑定与组件依赖闭包相互影响：组件 feature 可能带出新的依赖组件，而最终
+    // 依赖线又决定 feature 可用性。按 Selection 快照收敛，直到选中的组件、
+    // 组件 feature 与绑定都稳定。
+    let mut sel_solve = sel_base;
+    let mut sel_final;
+    let mut product_id;
+    let mut dep_defaults;
+    let mut dep_variants;
+    let mut round = 0;
+    loop {
+        let snapshot_before = selection_snapshot(&reg, &sel_solve, &selected);
+        let features_base = reg_features(&reg, &sel_solve);
+        let product_selected = reg.product(&product_name)?.selected_features.clone();
+        let mut active_features: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let product = reg.product(&product_name)?;
+        active_features.insert(product.id(), product_selected.clone());
+        for component in reg.of_kind(Kind::Component) {
+            let mut selected_features: Vec<String> = sel_solve
+                .features_of(component)
+                .map(|set| set.iter().cloned().collect())
+                .unwrap_or_default();
+            selected_features.sort();
+            active_features.insert(component.id(), selected_features);
+        }
+        let mut known: BTreeMap<String, Target> = reg
+            .targets
+            .iter()
+            .filter(|(_, target)| {
+                target.kind != Kind::Component || selected.contains(&target.name)
+            })
+            .map(|(id, target)| (id.clone(), target.clone()))
+            .collect();
+        let (final_bindings, final_sources) = expand_package_feature_needs(
+            &repo,
+            &catalog,
+            &bundle,
+            &metas,
+            &product_name,
+            &series,
+            &selected,
+            &prelim_lines,
+            &lock_versions,
+            &platform,
+            &reg.host,
+            &mut known,
+            &active_features,
+            &features_base,
+            &bindings,
+            dep_sources,
+        )?;
+        bindings = final_bindings;
+        dep_sources = final_sources;
+        ctx = bind::context(&product_name, &series, &version, &bindings);
+        ctx["dep_sources"] = dep_sources_json(&dep_sources);
+        reg = load_targets_for(
+            &repo,
+            &catalog,
+            &product_name,
+            &series,
+            &version,
+            &metas,
+            &bindings,
+            &product_selected,
+            &explicit_product_features,
+            &ctx,
+            &bundle.component_lines,
+            &platform,
+        )?;
+        dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
+        bundle::validate_active_dep_options(&bundle, &bindings, &reg)?;
+        dep_variants = bind::resolve_dep_variants(&bundle, &bindings);
+        domain::apply_inputs(&mut reg, &resolved_inputs)?;
+        sections::apply_section(&mut reg, "sapi", &selected_sapi)?;
+        sections::apply_section(&mut reg, "modules", &selected_modules)?;
+        domain::apply_entry_override(&mut reg, &bundle)?;
+        domain::apply_thread_safety(&mut reg, &selected_thread_safety)?;
+        domain::apply_configure(&mut reg, &selected_configure)?;
+        preset_sel = bundle::component_defaults(&reg, &bundle, &series, &selected)?;
+        cli_sel = match &scheme_list {
+            Some(list) => recipe::parse_scheme(&reg, list)?,
+            None => Selection::parse(&reg, &components.component)?,
+        };
+        cli_sel.apply_dep_specs(&reg, &dep_specs)?;
+        if static_intent {
+            expand_static_modes(&reg, &mut cli_sel, &selected)?;
+        }
+        product_id = reg.product_any()?.id();
+        project.validate_scoped(&reg)?;
+        project.apply_scheme(&mut reg, &names)?;
+        sel_final = effective_selection(&project, &reg, &cli_sel, &preset_sel, &names)?;
+        for _ in 0..32 {
+            let (expanded, _) = expand_component_closure(
+                &reg,
+                &project,
+                &cli_sel,
+                &preset_sel,
+                &names,
+                &sel_final,
+            )?;
+            if expanded == names {
+                break;
+            }
+            names = expanded;
+            for name in &names {
+                if !selected.contains(name) {
+                    selected.push(name.clone());
+                }
+            }
+            project.apply_scheme(&mut reg, &names)?;
+            preset_sel = bundle::component_defaults(&reg, &bundle, &series, &selected)?;
+            sel_final =
+                effective_selection(&project, &reg, &cli_sel, &preset_sel, &names)?;
+        }
+        crate::recipe::validate_component_forwarding(&reg, &names, &mut sel_final)?;
+        let snapshot_after = selection_snapshot(&reg, &sel_final, &selected);
+        if snapshot_after == snapshot_before || round >= 7 {
+            break;
+        }
+        sel_solve = sel_final;
+        round += 1;
     }
-    let product_id = reg.product_any()?.id();
-    project.validate_scoped(&reg)?;
-    project.apply_scheme(&mut reg, &names)?;
-    let sel_final = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
     let features_final = reg_features(&reg, &sel_final);
     crate::dep_source::apply_configure_full(
         &mut reg,
@@ -2372,16 +2465,13 @@ fn run_body(
         if download.refresh && lock {
             bail!("--refresh 不能和 --lock 一起用");
         }
-        let names = scheme_names(
-            &project,
-            &raw,
-            match &cli.cmd {
-                Cmd::Remove { name, .. } => Some(name.as_str()),
-                _ => None,
-            },
-        );
-        project.apply_scheme(&mut reg, &names)?;
-        let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
+        let removed = match &cli.cmd {
+            Cmd::Remove { name, .. } => Some(name.as_str()),
+            _ => None,
+        };
+        let (_, sel) = scheme_selection(
+            &mut reg, &project, &bundle, &series, &cli_sel, &preset_sel, &raw, removed,
+        )?;
         let features = reg_features(&reg, &sel);
         crate::dep_source::apply_configure(&mut reg, &dep_sources)?;
         let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
@@ -2538,9 +2628,9 @@ fn run_body(
             }
         }
         Cmd::Graph { .. } => {
-            let names = scheme_names(&project, &raw, None);
-            project.apply_scheme(&mut reg, &names)?;
-            let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
+            let (_, sel) = scheme_selection(
+                &mut reg, &project, &bundle, &series, &cli_sel, &preset_sel, &raw, None,
+            )?;
             let features = reg_features(&reg, &sel);
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
             let build_features = plan::with_dep_defaults(&reg, &order, &features, &dep_defaults)?;
@@ -2550,9 +2640,9 @@ fn run_body(
             );
         }
         Cmd::Plan { .. } => {
-            let names = scheme_names(&project, &raw, None);
-            project.apply_scheme(&mut reg, &names)?;
-            let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
+            let (_, sel) = scheme_selection(
+                &mut reg, &project, &bundle, &series, &cli_sel, &preset_sel, &raw, None,
+            )?;
             let features = reg_features(&reg, &sel);
             let root = plan_root(
                 &reg,
@@ -2600,9 +2690,9 @@ fn run_body(
             }
         }
         Cmd::Install { .. } | Cmd::Update { .. } => {
-            let names = scheme_names(&project, &raw, None);
-            project.apply_scheme(&mut reg, &names)?;
-            let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
+            let (_, sel) = scheme_selection(
+                &mut reg, &project, &bundle, &series, &cli_sel, &preset_sel, &raw, None,
+            )?;
             let features = reg_features(&reg, &sel);
 
             let download = download.expect("install/update 一定有下载参数");
@@ -2836,8 +2926,7 @@ fn run_body(
             project.bindings.extend(pin_lines(&cli_pins));
             project.installed_version = version.clone();
             project.inputs = resolved_inputs.clone();
-            // install --component 只影响这次构建，不写进 state；
-            // 持久化组件方案用 add / remove。
+            // install / update 的最终方案（含 --component 和禁用结果）写进 state。
             let persist: Vec<String> = project.components.keys().cloned().collect();
             project.sync_selection(&reg, &sel, &persist)?;
             let requests = dep_plan
@@ -2869,10 +2958,18 @@ fn run_body(
                     );
                 }
                 // 只导出当前闭包里的节点：已删除组件留下的历史依赖不写进命令。
-                let names = project.scheme_with(&[]);
-                project.apply_scheme(&mut reg, &names)?;
-                let features = reg_features(&reg, &sel);
-                let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
+                // 求解时按组件依赖闭包展开；导出的命令仍只写 state 里的显式组件。
+                let (_, resolved_sel) = scheme_selection(
+                    &mut reg, &project, &bundle, &series, &cli_sel, &preset_sel, &raw, None,
+                )?;
+                let features = reg_features(&reg, &resolved_sel);
+                let order = plan::resolve(
+                    &reg,
+                    &product_id,
+                    &resolved_sel,
+                    &features,
+                    &dep_defaults,
+                )?;
                 let desired: BTreeSet<String> = order.iter().map(|t| t.name.clone()).collect();
                 let bundled_set: BTreeSet<String> = bundled.iter().cloned().collect();
                 let is_dep = is_dep_kind(&metas);
@@ -2942,8 +3039,9 @@ fn run_body(
             }
         }
         Cmd::Audit { .. } => {
-            let names = scheme_names(&project, &raw, None);
-            project.apply_scheme(&mut reg, &names)?;
+            scheme_selection(
+                &mut reg, &project, &bundle, &series, &cli_sel, &preset_sel, &raw, None,
+            )?;
             bundle::validate_all_bundle_options(
                 &repo.resources.root,
                 selected_platform,
@@ -3062,8 +3160,9 @@ fn run_body(
             // 不能因为组件名已存在就提前返回。
             if in_scheme && !force {
                 let names = scheme_names(&project, &raw, None);
-                let effective = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
-                let baseline = project.effective_selection(
+                let effective = effective_selection(&project, &reg, &cli_sel, &preset_sel, &names)?;
+                let baseline = effective_selection(
+                    &project,
                     &reg,
                     &Selection::default(),
                     &preset_sel,
@@ -3106,9 +3205,11 @@ fn run_body(
                 project.add_component_with_preset(&reg, &name, Some(&spec))?;
             }
 
-            let names = scheme_names(&project, &raw, None);
-            project.apply_scheme(&mut reg, &names)?;
-            let sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
+            let (_, sel) = scheme_selection(
+                &mut reg, &project, &bundle, &series, &cli_sel, &preset_sel, &raw, None,
+            )?;
+            // 闭包只进入本次方案；state 只保存显式组件。
+            let persist: Vec<String> = project.components.keys().cloned().collect();
             let features = reg_features(&reg, &sel);
             let mut scheme_bindings = project.bindings.clone();
             scheme_bindings.extend(pin_lines(&cli_pins));
@@ -3137,7 +3238,7 @@ fn run_body(
             // 没有安装树时不代跑 install，只记方案。
             if matches!(site, marker::Site::Absent) {
                 project.bindings.extend(pin_lines(&cli_pins));
-                project.sync_selection(&reg, &sel, &names)?;
+                project.sync_selection(&reg, &sel, &persist)?;
                 // 变体要按求解时实际用的 feature 集合算；bundle 的 [dep_options]
                 // 默认值只在求解时应用，原始 features 里没有，直接传会漏依赖。
                 let build_features =
@@ -3240,7 +3341,7 @@ fn run_body(
 
             project.bindings.extend(pin_lines(&cli_pins));
             project.installed_version = version.clone();
-            project.sync_selection(&reg, &sel, &names)?;
+            project.sync_selection(&reg, &sel, &persist)?;
             let requests = dep_plan
                 .as_ref()
                 .expect("非 --downloads 一定先做过复用判定")
@@ -3292,11 +3393,19 @@ fn run_body(
                 .entry(component.id())
                 .or_insert_with(|| component.clone());
 
-            // 方案里已经从 project / selected 移除了。
-            let names = scheme_names(&project, &raw, Some(&name));
-            project.apply_scheme(&mut reg, &names)?;
-            let mut sel = project.effective_selection(&reg, &cli_sel, &preset_sel, &names)?;
-            sel.per_component.remove(&name);
+            // 方案里已经从 project / selected 移除了；组件依赖闭包仍按剩余组件展开，
+            // state 只保存剩余显式组件。
+            let persist = scheme_names(&project, &raw, Some(&name));
+            let (_, sel) = scheme_selection(
+                &mut reg,
+                &project,
+                &bundle,
+                &series,
+                &cli_sel,
+                &preset_sel,
+                &raw,
+                Some(&name),
+            )?;
             let features = reg_features(&reg, &sel);
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
             // remove 已经得到最终闭包：闭包外的显式线不再有语义意义。
@@ -3481,7 +3590,7 @@ fn run_body(
                 project.installed_version = version.clone();
                 project.set_installed_all();
             }
-            project.sync_selection(&reg, &sel, &names)?;
+            project.sync_selection(&reg, &sel, &persist)?;
             if rebuilt {
                 let build_features =
                     plan::with_dep_defaults(&reg, &order, &features, &dep_defaults)?;
@@ -4622,6 +4731,132 @@ fn patch_items(
     items
 }
 
+/// 组件依赖闭包：把组件 needs / 选中 feature needs 里的组件目标补进方案。
+///
+/// 返回依赖在前的组件顺序和一个包含所有闭包成员 spec 的选择。
+/// 只在显式方案之外补隐式依赖；state 仍由调用方按显式名字同步。
+fn expand_component_closure(
+    reg: &crate::recipe::Registry,
+    project: &state::ProjectState,
+    cli_sel: &recipe::Selection,
+    preset_sel: &recipe::Selection,
+    names: &[String],
+    sel: &recipe::Selection,
+) -> Result<(Vec<String>, recipe::Selection)> {
+    let mut names = names.to_vec();
+    let mut sel = sel.clone();
+    loop {
+        let mut added: Vec<String> = Vec::new();
+        let product = reg.product_any()?;
+        for need in crate::behavior::effective_component_needs(product, Some(&sel), None) {
+            if !names.contains(&need) && !added.contains(&need) {
+                added.push(need);
+            }
+        }
+        for name in &names {
+            let component = reg.component(name)?;
+            for need in crate::behavior::effective_component_needs(component, Some(&sel), None) {
+                if !names.contains(&need) && !added.contains(&need) {
+                    added.push(need);
+                }
+            }
+        }
+        if added.is_empty() {
+            break;
+        }
+        for name in added {
+            let target = reg.component(&name)?;
+            if target.product != product.name {
+                anyhow::bail!(
+                    "component:{name} 属于产品 {}，不能在 {} 的方案里作为组件依赖",
+                    target.product,
+                    product.name
+                );
+            }
+            let one = effective_selection(
+                project,
+                reg,
+                cli_sel,
+                preset_sel,
+                std::slice::from_ref(&name),
+            )?;
+            if let Some(spec) = one.per_component.get(&name) {
+                sel.per_component.insert(name.clone(), spec.clone());
+            }
+            names.push(name);
+        }
+    }
+
+    // 依赖在前；没有依赖关系的组件保持传入顺序。
+    let mut out = Vec::new();
+    let mut state: BTreeMap<String, u8> = BTreeMap::new();
+    let mut stack: Vec<String> = Vec::new();
+    for name in &names {
+        visit_component(reg, &sel, name, &mut state, &mut stack, &mut out)?;
+    }
+    Ok((out, sel))
+}
+
+fn visit_component(
+    reg: &crate::recipe::Registry,
+    sel: &recipe::Selection,
+    name: &str,
+    state: &mut BTreeMap<String, u8>,
+    stack: &mut Vec<String>,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    match state.get(name).copied().unwrap_or(0) {
+        2 => return Ok(()),
+        1 => {
+            let pos = stack.iter().position(|item| item == name).unwrap_or(0);
+            let mut cycle = stack[pos..].to_vec();
+            cycle.push(name.to_owned());
+            anyhow::bail!("组件依赖成环: {}", cycle.join(" -> "));
+        }
+        _ => {}
+    }
+    let component = reg.component(name)?;
+    state.insert(name.to_owned(), 1);
+    stack.push(name.to_owned());
+    for need in crate::behavior::effective_component_needs(component, Some(sel), None) {
+        visit_component(reg, sel, &need, state, stack, out)?;
+    }
+    stack.pop();
+    state.insert(name.to_owned(), 2);
+    out.push(name.to_owned());
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scheme_selection(
+    reg: &mut crate::recipe::Registry,
+    project: &state::ProjectState,
+    bundle: &Bundle,
+    series: &str,
+    cli_sel: &recipe::Selection,
+    preset_sel: &recipe::Selection,
+    raw: &[RawComponent],
+    removed: Option<&str>,
+) -> Result<(Vec<String>, recipe::Selection)> {
+    let mut names = scheme_names(project, raw, removed);
+    let mut preset = preset_sel.clone();
+    project.apply_scheme(reg, &names)?;
+    let mut sel = effective_selection(project, reg, cli_sel, &preset, &names)?;
+    for _ in 0..8 {
+        let (expanded, _) =
+            expand_component_closure(reg, project, cli_sel, &preset, &names, &sel)?;
+        if expanded == names {
+            break;
+        }
+        names = expanded;
+        project.apply_scheme(reg, &names)?;
+        preset = bundle::component_defaults(reg, bundle, series, &names)?;
+        sel = effective_selection(project, reg, cli_sel, &preset, &names)?;
+    }
+    crate::recipe::validate_component_forwarding(reg, &names, &mut sel)?;
+    Ok((names, sel))
+}
+
 fn scheme_names(
     project: &ProjectState,
     raw: &[RawComponent],
@@ -4709,6 +4944,7 @@ fn component_spec_equivalent(
             left.mode == right.mode
                 && left.features == right.features
                 && left.deps == right.deps
+                && left.component_deps == right.component_deps
                 && left.version == right.version
         }
         _ => false,
@@ -4730,6 +4966,32 @@ fn dep_intents_equivalent(
                 && intent.features == other.features
         })
     })
+}
+
+/// 合并 State / CLI / Bundle 选择，并应用组件依赖的 feature 转发。
+fn effective_selection(
+    project: &state::ProjectState,
+    reg: &crate::recipe::Registry,
+    cli_sel: &recipe::Selection,
+    preset_sel: &recipe::Selection,
+    names: &[String],
+) -> Result<recipe::Selection> {
+    let mut sel = project.effective_selection(reg, cli_sel, preset_sel, names)?;
+    crate::recipe::apply_component_forwarding(reg, preset_sel, names, &mut sel)?;
+    Ok(sel)
+}
+
+fn selection_snapshot(reg: &Registry, sel: &Selection, selected: &[String]) -> String {
+    let mut out = format!("selected={selected:?}\n");
+    for (name, spec) in &sel.per_component {
+        if let Ok(component) = reg.component(name)
+            && let Some(features) = sel.features_of(component)
+        {
+            out.push_str(&format!("{name}={features:?}\n"));
+        }
+        let _ = spec;
+    }
+    out
 }
 
 fn reg_features(reg: &Registry, sel: &Selection) -> BTreeMap<String, Vec<String>> {

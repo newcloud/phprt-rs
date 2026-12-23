@@ -1728,8 +1728,56 @@ fn parse_component_options_table(
                         }
                         options.deps = Some(map);
                     }
+                    "component_deps" => {
+                        let deps = value.as_table().ok_or_else(|| {
+                            anyhow!("{} 的 [{label}].component_deps 必须是表", path.display())
+                        })?;
+                        let mut map = BTreeMap::new();
+                        for (component, value) in deps {
+                            if component.is_empty() {
+                                bail!(
+                                    "{} 的 [{label}].component_deps 里有空组件名",
+                                    path.display()
+                                );
+                            }
+                            let list = value.as_array().ok_or_else(|| {
+                                anyhow!(
+                                    "{} 的 [{label}].component_deps.{component} 必须是 feature 名数组",
+                                    path.display()
+                                )
+                            })?;
+                            let mut features = Vec::new();
+                            for item in list {
+                                let name = item.as_str().ok_or_else(|| {
+                                    anyhow!(
+                                        "{} 的 [{label}].component_deps.{component} 里必须是字符串",
+                                        path.display()
+                                    )
+                                })?;
+                                if name.is_empty()
+                                    || name.starts_with('-')
+                                    || name == "..."
+                                    || name == "[]"
+                                {
+                                    bail!(
+                                        "{} 的 [{label}].component_deps.{component} 里只接受 feature 名，不支持表达式 {name:?}",
+                                        path.display()
+                                    );
+                                }
+                                if features.iter().any(|other| other == name) {
+                                    bail!(
+                                        "{} 的 [{label}].component_deps.{component} 重复: {name}",
+                                        path.display()
+                                    );
+                                }
+                                features.push(name.to_owned());
+                            }
+                            map.insert(component.clone(), features);
+                        }
+                        options.component_deps = Some(map);
+                    }
                     other => bail!(
-                        "{} 的 [{label}] 里未知字段 {other}（允许：features、mode、deps）",
+                        "{} 的 [{label}] 里未知字段 {other}（允许：features、mode、deps、component_deps）",
                         path.display()
                     ),
                 }
@@ -3165,7 +3213,138 @@ fn validate_component_options_block_full(
             }
         }
     }
+    if let Some(component_deps) = &block.options.component_deps {
+        for (target_name, features) in component_deps {
+            if !target.component_configure.contains_key(target_name) {
+                let available: Vec<&str> = target
+                    .component_configure
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                let hint = if available.is_empty() {
+                    "无".to_owned()
+                } else {
+                    available.join(", ")
+                };
+                bail!(
+                    "{origin} 里 component:{name} 没有组件依赖集成 component:{target_name}（可写：{hint}）"
+                );
+            }
+            let targets = load_component_validation_targets(
+                package_root,
+                packages,
+                catalog,
+                declarations,
+                product_target,
+                package_id,
+                product,
+                series,
+                product_version,
+                target_name,
+                metas,
+                ctx,
+            )?;
+            if targets.is_empty() {
+                bail!(
+                    "{origin} 的 component_deps.{target_name} 不是该产品在系列 {series} 的 bundled 或受支持的外部组件"
+                );
+            }
+            for feature in features {
+                if targets
+                    .iter()
+                    .any(|target| target.features.contains_key(feature))
+                {
+                    continue;
+                }
+                let mut available: BTreeSet<&str> = BTreeSet::new();
+                for target in &targets {
+                    available.extend(target.features.keys().map(String::as_str));
+                }
+                let hint = if available.is_empty() {
+                    "无".to_owned()
+                } else {
+                    available.into_iter().collect::<Vec<_>>().join(", ")
+                };
+                bail!(
+                    "{origin} 的 component_deps.{target_name} 转发的 feature {feature} 在目标组件中不存在（可用：{hint}）"
+                );
+            }
+        }
+    }
     Ok(())
+}
+
+/// 离选校验用的组件目标：按 compat 加载当前系列可用的内置或外部组件。
+#[allow(clippy::too_many_arguments)]
+fn load_component_validation_targets(
+    package_root: &Path,
+    packages: &crate::package::PackageIndex,
+    catalog: &Catalog,
+    declarations: &crate::recipe::DeclarationCache,
+    product_target: &crate::recipe::Target,
+    package_id: &str,
+    product: &str,
+    series: &str,
+    product_version: &str,
+    component_name: &str,
+    metas: &[RecipeMeta],
+    ctx: &PlatformContext,
+) -> Result<Vec<crate::recipe::Target>> {
+    let bundled = product_target.bundled.iter().any(|item| item == component_name);
+    if bundled {
+        let target = crate::recipe::load_package_component_target_for_remove(
+            package_root,
+            packages,
+            catalog,
+            declarations,
+            product_target,
+            package_id,
+            product,
+            series,
+            product_version,
+            component_name,
+            "",
+            "",
+            metas,
+            ctx,
+        )?;
+        return Ok(target.into_iter().collect());
+    }
+    let Some(meta) = external_component_meta(metas, product, series, component_name) else {
+        return Ok(Vec::new());
+    };
+    let mut lines: Vec<String> = meta
+        .lines
+        .iter()
+        .filter(|(_, line)| line.product.iter().any(|item| item == series))
+        .map(|(line, _)| line.clone())
+        .collect();
+    if lines.is_empty() {
+        lines = meta.lines.keys().cloned().collect();
+    }
+    let mut out = Vec::new();
+    for line in lines {
+        let Some(target) = crate::recipe::load_package_component_target_for_remove(
+            package_root,
+            packages,
+            catalog,
+            declarations,
+            product_target,
+            package_id,
+            product,
+            series,
+            product_version,
+            component_name,
+            &line,
+            "",
+            metas,
+            ctx,
+        )? else {
+            continue;
+        };
+        out.push(target);
+    }
+    Ok(out)
 }
 
 /// 离选校验：遍历当前平台与全部 Product Bundle 中所有声明的 Options 块，
@@ -4029,6 +4208,56 @@ fn build_spec(
             spec.deps.insert(dep.clone(), available);
         }
     }
+
+    for (target_name, (feats, origin)) in &options.component_deps {
+        if !component.component_configure.contains_key(target_name) {
+            let available: Vec<&str> = component
+                .component_configure
+                .keys()
+                .map(String::as_str)
+                .collect();
+            let hint = if available.is_empty() {
+                "无".to_owned()
+            } else {
+                available.join(", ")
+            };
+            bail!(
+                "{} 里 component:{name} 没有组件依赖集成 component:{target_name}（可写：{hint}）",
+                origin.label()
+            );
+        }
+        let target = reg.component(target_name).map_err(|_| {
+            anyhow!(
+                "{} 里 component:{name} 的 component:{target_name} 指向不存在的组件",
+                origin.label()
+            )
+        })?;
+        let mut available = Vec::new();
+        for f in feats {
+            if !target.features.contains_key(f) {
+                let hint: Vec<&str> = target.features.keys().map(String::as_str).collect();
+                let hint = if hint.is_empty() {
+                    "无".to_owned()
+                } else {
+                    hint.join(", ")
+                };
+                bail!(
+                    "{} 里 component:{target_name} 没有 feature {f}（可用：{hint}）",
+                    origin.label()
+                );
+            }
+            match crate::recipe::feature_available(reg, target, f)? {
+                crate::recipe::FeatureAvailability::Available => {}
+                crate::recipe::FeatureAvailability::Unavailable { reason } => {
+                    eprintln!("注意: {} 丢弃 {reason}", origin.label());
+                    continue;
+                }
+            }
+            available.push(f.clone());
+        }
+        spec.component_deps
+            .insert(target_name.clone(), available);
+    }
     let _ = (bundle, series);
     Ok(spec)
 }
@@ -4406,7 +4635,7 @@ static_library_args = "--strip-debug"
     #[test]
     fn component_options_parse_fields_and_reject_bad_values() {
         let body = format!(
-            "{}\n[components]\nswoole = \"6.3\"\n[component_options.swoole.\"6.3\"]\nmode = \"shared\"\nfeatures = [\"...\", \"cares\", \"-pgsql\"]\ndeps = {{ liburing = [\"a\", \"b\"] }}\n",
+            "{}\n[components]\nswoole = \"6.3\"\n[component_options.swoole.\"6.3\"]\nmode = \"shared\"\nfeatures = [\"...\", \"cares\", \"-pgsql\"]\ndeps = {{ liburing = [\"a\", \"b\"] }}\ncomponent_deps = {{ gd = [] }}\n",
             header("php", "8.6")
         );
         let bundle = load_text("component-options", &body).unwrap();
@@ -4422,11 +4651,16 @@ static_library_args = "--strip-debug"
             options.deps["liburing"].0,
             vec!["a".to_owned(), "b".to_owned()]
         );
+        assert!(options.component_deps["gd"].0.is_empty());
 
         for (extra, needle) in [
             ("bogus = 1", "未知字段 bogus"),
             ("features = [\"a\", \"-a\"]", "不能同时开关"),
             ("deps = { liburing = [\"...\"] }", "只接受 feature 名"),
+            (
+                "component_deps = { gd = [\"...\"] }",
+                "只接受 feature 名",
+            ),
             ("mode = \"\"", "不能为空"),
         ] {
             let body = format!(

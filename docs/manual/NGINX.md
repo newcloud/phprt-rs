@@ -121,14 +121,14 @@ phprt add nginx@1.29 ngx-brotli
 phprt install nginx@1.29
 ```
 
-只在本次方案里加入：
+安装或升级时一起加入：
 
 ```bash
 phprt install nginx@1.29 --component ngx-brotli
 ```
 
-临时 `--component` 不写进 `state.components`，下次不带同样参数时回到 bundle 的方案；
-长期保留用 `add`。
+`--component` 参与本次构建，`install` / `update` 成功后随最终方案写进 `state.components`；
+只预览用 `plan --component`，不写状态。长期保留（增量构建）用 `add`。
 
 ## 4. 模块产物与重编
 
@@ -160,7 +160,8 @@ phprt remove nginx@1.29 lua-nginx-module
 | --- | --- | --- |
 | nginx 本体自带的 `http_ssl` / `http_v2` / `http_stub_status` | `--modules` | 写进 state 的段选择 |
 | 加第三方模块（如 lua、brotli） | `add` | 写进 `state.components`，立即构建 |
-| 只本次加第三方模块 | `install --component` | 不写组件方案，下次恢复默认 |
+| 安装 / 升级时加入第三方模块 | `install --component` | 写进最终 `state.components` |
+| 只预览第三方模块 | `plan --component` | 不写状态 |
 
 通用参数、下载缓存、代理、离线模式和全局安装见 [USER.md](USER.md)；用 OCI 镜像编译
 见 [OCI.md](OCI.md)。recipes 里 nginx 的默认线、模块声明和版本线怎么改，见

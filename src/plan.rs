@@ -126,6 +126,23 @@ fn built_here(reg: &Registry, need: &str) -> bool {
     reg.dep_source(need) == DepSource::Managed
 }
 
+/// 组件目标必须存在、属于当前产品；兼容性由绑定和 Registry 的可用线保证。
+fn component_child(reg: &Registry, consumer: &Target, name: &str, what: &str) -> Result<String> {
+    let component = reg
+        .component(name)
+        .map_err(|_| anyhow!("{} 的 {what} 指向不存在的组件 component:{name}", consumer.id()))?;
+    let product = reg.product_any()?;
+    if component.product != product.name {
+        bail!(
+            "{} 的 {what} 指向 component:{name}，但它属于产品 {}，不是 {}",
+            consumer.id(),
+            component.product,
+            product.name
+        );
+    }
+    Ok(format!("component:{name}"))
+}
+
 fn children(
     reg: &Registry,
     t: &Target,
@@ -153,6 +170,10 @@ fn children(
                     out.push(dep_child(reg, t, &need, &owner)?);
                 }
             }
+            // 组件目标按需进入同一个依赖图：依赖组件先构建、先加载。
+            for (owner, name) in crate::behavior::component_needs_with_owner(t, Some(sel), None) {
+                out.push(component_child(reg, t, &name, &owner)?);
+            }
         }
         Kind::Product => {
             // 迁移包的 Feature needs 由最终选择求值；旧路径扁平 needs 已含 Feature needs。
@@ -160,6 +181,9 @@ fn children(
                 if built_here(reg, &need) {
                     out.push(dep_child(reg, t, &need, &owner)?);
                 }
+            }
+            for (owner, name) in crate::behavior::component_needs_with_owner(t, Some(sel), None) {
+                out.push(component_child(reg, t, &name, &owner)?);
             }
             // 只有 fold 组件进产品本体的 configure；
             // standalone 组件反过来依赖产品（在后面追加）。
@@ -478,6 +502,7 @@ mod tests {
                 .iter()
                 .map(|s| crate::recipe::Need::from(*s))
                 .collect(),
+            component_needs: vec![],
             configure: vec![],
             configure_options: Default::default(),
             disable: vec![],
@@ -570,6 +595,7 @@ mod tests {
             url: String::new(),
             sha256: String::new(),
             needs: vec![],
+            component_needs: vec![],
             tools: vec![],
             toolchain: None,
             bundled: vec![],
@@ -596,6 +622,7 @@ mod tests {
             env: Default::default(),
             constraints: Default::default(),
             dep_configure: Default::default(),
+            component_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),
             features: Default::default(),
@@ -947,6 +974,107 @@ mod tests {
         )
         .unwrap());
         assert!(!order.contains(&"dep:extra".to_owned()));
+    }
+
+    #[test]
+    fn component_needs_join_the_build_order_before_the_parent() {
+        let mut reg = fixture();
+        reg.targets
+            .insert("component:helper".into(), external("helper"));
+        reg.targets
+            .get_mut("component:swoole")
+            .unwrap()
+            .component_needs = vec!["helper".into()];
+        let sel = Selection::default();
+        let order = ids(&resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap());
+        assert!(pos(&order, "component:helper") < pos(&order, "component:swoole"));
+    }
+
+    #[test]
+    fn component_feature_needs_only_join_when_selected() {
+        let mut reg = fixture();
+        reg.targets
+            .insert("component:helper".into(), external("helper"));
+        let swoole = reg.targets.get_mut("component:swoole").unwrap();
+        let mut feature = feature(&[]);
+        feature.component_needs = vec!["helper".into()];
+        swoole.features.insert("helper".into(), feature);
+
+        let sel = Selection::default();
+        let order = ids(&resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap());
+        assert!(!order.contains(&"component:helper".to_owned()));
+
+        let sel = selection(&reg, &["swoole=feature:[helper]"]);
+        let order = ids(&resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap());
+        assert!(pos(&order, "component:helper") < pos(&order, "component:swoole"));
+    }
+
+    #[test]
+    fn unknown_component_need_is_rejected() {
+        let mut reg = fixture();
+        reg.targets
+            .get_mut("component:swoole")
+            .unwrap()
+            .component_needs = vec!["nope".into()];
+        let sel = Selection::default();
+        let err = resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("不存在的组件 component:nope"), "{err}");
+    }
+
+    #[test]
+    fn component_dependency_cycle_is_rejected() {
+        let mut reg = fixture();
+        reg.targets
+            .insert("component:helper".into(), external("helper"));
+        reg.targets
+            .get_mut("component:swoole")
+            .unwrap()
+            .component_needs = vec!["helper".into()];
+        reg.targets
+            .get_mut("component:helper")
+            .unwrap()
+            .component_needs = vec!["swoole".into()];
+        let sel = Selection::default();
+        let err = resolve(
+            &reg,
+            "product:php@8.5.12",
+            &sel,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("依赖成环"), "{err}");
+        assert!(err.contains("component:swoole"), "{err}");
     }
 
     #[test]

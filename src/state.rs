@@ -31,6 +31,9 @@ pub struct ComponentState {
     /// 依赖名 -> 转给该依赖的 feature 表达式（delta）。
     #[serde(default)]
     pub deps: BTreeMap<String, Vec<String>>,
+    /// 组件名 -> 转给该 PHP 组件依赖的 feature 表达式（delta）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub component_deps: BTreeMap<String, Vec<String>>,
     /// 组件自己的 feature 表达式；空列表表示没有显式 feature，
     /// `["[]"]` 表示显式空集合。
     #[serde(default)]
@@ -687,6 +690,65 @@ impl ProjectState {
                     }
                 }
             }
+            for (target_name, feats) in &state.component_deps {
+                if !component.component_configure.contains_key(target_name) {
+                    let available: Vec<&str> = component
+                        .component_configure
+                        .keys()
+                        .map(String::as_str)
+                        .collect();
+                    let hint = if available.is_empty() {
+                        "无".to_owned()
+                    } else {
+                        available.join(", ")
+                    };
+                    bail!(
+                        "{label} 里 component:{name} 的 component={target_name} 不存在（可写：{hint}）；\
+                         旧状态需要手工迁移或删除 .phprt/{}-{}/state.json",
+                        self.product,
+                        self.series
+                    );
+                }
+                if feats.is_empty() {
+                    continue;
+                }
+                let Some(target) = reg.component(target_name).ok() else {
+                    if scoped {
+                        continue;
+                    }
+                    bail!("{label} 里 component:{name} 的 component:{target_name} 不存在");
+                };
+                for f in feats {
+                    if f == "..." || f == "[]" {
+                        continue;
+                    }
+                    let negative = f.starts_with('-');
+                    let feature = f.strip_prefix('-').unwrap_or(f);
+                    if !target.features.contains_key(feature) {
+                        let available: Vec<&str> =
+                            target.features.keys().map(String::as_str).collect();
+                        let hint = if available.is_empty() {
+                            "无".to_owned()
+                        } else {
+                            available.join(", ")
+                        };
+                        bail!(
+                            "{label} 里 component:{name} 转发的 component:{target_name} 没有 feature {feature}（可用：{hint}）"
+                        );
+                    }
+                    if negative {
+                        continue;
+                    }
+                    if let Err(err) =
+                        crate::recipe::require_feature_available(reg, target, feature)
+                    {
+                        bail!(
+                            "{label} 里 component:{name} 转发的 {err}；\
+                             修改 state.json 或换依赖线后重试"
+                        );
+                    }
+                }
+            }
             crate::spec::FeatureExpr::parse(&state.features)
                 .with_context(|| format!("{label} 里 component:{name} 的 feature 表达式不合法"))?;
             for feature in &state.features {
@@ -946,6 +1008,24 @@ impl ProjectState {
             }
             spec.deps = effective_deps;
 
+            // 组件转发：显式值覆盖 preset；空列表仍表示选中集成但不转发 feature。
+            let mut explicit_component_deps: BTreeMap<String, Vec<String>> = state
+                .map(|state| state.component_deps.clone())
+                .unwrap_or_default();
+            for (target, feats) in &cli_spec.component_deps {
+                explicit_component_deps.insert(target.clone(), feats.clone());
+            }
+            spec.explicit_component_deps = explicit_component_deps.clone();
+            let mut effective_component_deps: BTreeMap<String, Vec<String>> = preset
+                .component_deps
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (target, feats) in &explicit_component_deps {
+                effective_component_deps.insert(target.clone(), feats.clone());
+            }
+            spec.component_deps = effective_component_deps;
+
             // features：Bundle 默认是 base；State 表达式在其上求值，CLI 再合成。
             let mut base: Vec<String> = preset
                 .features
@@ -974,8 +1054,10 @@ impl ProjectState {
             .filter(|expr| !expr.is_unset());
             spec.feature_expr = combined;
 
-            spec.explicit_dirty =
-                cli_spec.mode.is_some() || cli_feature_expr.is_some() || !cli_spec.deps.is_empty();
+            spec.explicit_dirty = cli_spec.mode.is_some()
+                || cli_feature_expr.is_some()
+                || !cli_spec.deps.is_empty()
+                || !cli_spec.component_deps.is_empty();
 
             out.per_component.insert(name.clone(), spec);
         }
@@ -1079,6 +1161,7 @@ impl ProjectState {
             let entry = self.components.entry(name.clone()).or_default();
             entry.mode = spec.explicit_mode.clone().unwrap_or_default();
             entry.deps = spec.explicit_deps.clone();
+            entry.component_deps = spec.explicit_component_deps.clone();
             entry.features = match &spec.feature_expr {
                 Some(expr) => expr.to_tokens(),
                 None => Vec::new(),
@@ -1122,9 +1205,11 @@ impl ProjectState {
                             features: feature_expr.as_ref().map(|_| resolved),
                             feature_expr,
                             deps: entry.deps.clone(),
+                            component_deps: entry.component_deps.clone(),
                             version: None,
                             explicit_mode: (!entry.mode.is_empty()).then(|| entry.mode.clone()),
                             explicit_deps: entry.deps.clone(),
+                            explicit_component_deps: entry.component_deps.clone(),
                             explicit_dirty: false,
                         },
                     )
@@ -1186,9 +1271,11 @@ impl ProjectState {
                     features: feature_expr.as_ref().map(|_| resolved),
                     feature_expr,
                     deps: entry.deps.clone(),
+                    component_deps: entry.component_deps.clone(),
                     version: None,
                     explicit_mode: (!entry.mode.is_empty()).then(|| entry.mode.clone()),
                     explicit_deps: entry.deps.clone(),
+                    explicit_component_deps: entry.component_deps.clone(),
                     explicit_dirty: false,
                 },
             );
@@ -1412,6 +1499,7 @@ mod tests {
                 (*f).into(),
                 crate::recipe::Feature {
                     needs: vec![],
+                    component_needs: vec![],
                     configure: vec![],
                     configure_options: Default::default(),
                     disable: vec![],
@@ -1452,6 +1540,7 @@ mod tests {
             url: String::new(),
             sha256: String::new(),
             needs: vec![],
+            component_needs: vec![],
             tools: vec![],
             toolchain: None,
             bundled: vec![],
@@ -1478,6 +1567,7 @@ mod tests {
             env: Default::default(),
             constraints: Default::default(),
             dep_configure: Default::default(),
+            component_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),
             features: Default::default(),
@@ -1544,6 +1634,87 @@ mod tests {
             product,
         ])
         .unwrap()
+    }
+
+    #[test]
+    fn component_deps_parse_forward_and_sync() {
+        use crate::recipe::{apply_component_forwarding, validate_component_forwarding};
+        let mut reg = registry();
+        let curl = reg.targets.get_mut("component:curl").unwrap();
+        curl.component_needs = vec!["swoole".into()];
+        curl.component_configure
+            .insert("swoole".into(), vec!["--enable-curl-swoole".into()]);
+        let swoole = reg.targets.get_mut("component:swoole").unwrap();
+        for name in ["foo", "bar"] {
+            swoole.features.insert(
+                name.into(),
+                crate::recipe::Feature {
+                    needs: vec![],
+                    component_needs: vec![],
+                    configure: vec![format!("--enable-{name}")],
+                    configure_options: Default::default(),
+                    disable: vec![],
+                    make: vec![],
+                    requires: Default::default(),
+                    artifacts: vec![],
+                    verify: vec![],
+                    desc: String::new(),
+                },
+            );
+        }
+        reg.targets
+            .get_mut("product:php@8.5.12")
+            .unwrap()
+            .components = vec!["curl".into(), "swoole".into()];
+
+        let names = vec!["curl".to_owned(), "swoole".to_owned()];
+        let cli = Selection::parse(&reg, &["curl=component:swoole[bar,-foo]".into()]).unwrap();
+        assert_eq!(
+            cli.per_component["curl"].component_deps["swoole"],
+            vec!["bar".to_owned(), "-foo".to_owned()]
+        );
+        let mut sel = ProjectState::default()
+            .effective_selection(&reg, &cli, &Selection::default(), &names)
+            .unwrap();
+        apply_component_forwarding(&reg, &Selection::default(), &names, &mut sel).unwrap();
+        validate_component_forwarding(&reg, &names, &mut sel).unwrap();
+        let features = sel.features_of(reg.component("swoole").unwrap()).unwrap();
+        assert!(features.contains("bar"), "{features:?}");
+        assert!(!features.contains("foo"), "{features:?}");
+
+        // state 只保存显式转发；读回后仍按同一表达式生效。
+        let mut state = ProjectState {
+            active: true,
+            ..ProjectState::default()
+        };
+        for name in &names {
+            state
+                .components
+                .insert(name.clone(), ComponentState::default());
+        }
+        state.sync_selection(&reg, &sel, &names).unwrap();
+        assert_eq!(
+            state.components["curl"].component_deps["swoole"],
+            vec!["bar".to_owned(), "-foo".to_owned()]
+        );
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains("component_deps"), "{json}");
+        let back: ProjectState = serde_json::from_str(&json).unwrap();
+        let sel2 = back
+            .effective_selection(&reg, &Selection::default(), &Selection::default(), &names)
+            .unwrap();
+        assert_eq!(sel2.per_component["curl"].component_deps, sel.per_component["curl"].component_deps);
+    }
+
+    #[test]
+    fn component_configure_key_is_validated() {
+        let reg = registry();
+        let curl = reg.component("curl").unwrap();
+        let err = Selection::parse(&reg, &["curl=component:swoole".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("component_configure"), "{err}");
+        assert!(!curl.component_configure.contains_key("swoole"));
     }
 
     #[test]

@@ -34,6 +34,8 @@
 | PHP 核心组件收敛（已完成设计） | [history/completed/PHP 核心组件收敛方案.md](<history/completed/PHP 核心组件收敛方案.md>) |
 | Strip 安装策略与产物处理（已完成设计） | [history/completed/STRIP-POLICY.md](history/completed/STRIP-POLICY.md) |
 | 构建加速与默认产物裁剪（已完成设计） | [history/completed/构建加速与默认产物裁剪.md](<history/completed/构建加速与默认产物裁剪.md>) |
+| 组件间依赖与 feature 转发（已完成设计） | [history/completed/组件间依赖与feature转发.md](<history/completed/组件间依赖与feature转发.md>) |
+| 组件全禁与最小安装（已完成设计） | [history/completed/组件全禁与最小安装方案.md](<history/completed/组件全禁与最小安装方案.md>) |
 
 ## 未实现方案
 
@@ -46,8 +48,9 @@
 | [构建期运行时库隔离](plan/构建期运行时库隔离.md) | 去掉构建环境的全局 `LD_LIBRARY_PATH` 污染，改为构建期产物自身 rpath；系统 `cmake` 加载 phprt libcurl 的 warning 保留作验证信号 |
 | [PIE Supported 扩展批量接入](plan/PHP-EXTENSIONS-PIE.md) | 按 PIE Supported 列表分批接入缺失扩展：批量下载/分析源码、批量写 package/bundle、单 PHP 版本集成测试、统一多版本矩阵测试 |
 | [PHP 扩展第二批（static-php-cli 参考）接入](plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md) | 参考 static-php-cli v3 的扩展与依赖配置接入剩余扩展；C1 已落地，本页保留 C2～C4 分批方案，沿用批量下载分析、批量 recipe、单版本集成和统一多版本矩阵测试流程 |
+| [PHP 扩展 http / raphf 接入](<plan/http-raphf接入.md>) | 接入 PECL 外部扩展 `raphf` 和 `http`；`http` 通过 `component("raphf")` 依赖并自动带入 `raphf`，用最小安装方式覆盖 PHP 7.4～8.6 的 compat、shared / `--static` 构建、Bundle 与测试记录 |
+| [扩展与依赖主线版本升级方案](plan/扩展与依赖主线版本升级方案.md) | 汇总上游扫描发现的主线 / 补丁候选，约定旧线保留、按 PHP 系列实测兼容后写 Bundle 默认线，并覆盖 PHP、nginx、GreatSQL 的测试矩阵 |
 | [PHP 扩展缺口补齐方案](plan/PHP-EXTENSIONS-GAPS.md) | 对照 PIE 与 static-php-cli 汇总内置/外部扩展与 PHP 系列缺口：声明修正、8.6 补线、旧系列评估、内置扩展补齐和剩余外部批次 |
-| [组件间依赖与 feature 转发](<plan/组件间依赖与feature转发.md>) | 组件 recipe 可依赖另一个 PHP 扩展组件，feature 可带组件依赖并转发参数；含 Swoole / redis / memcached / XML / PDO 等同类问题清单，先用于 `http → raphf`、Swoole、redis 的 igbinary / msgpack 等（原 P0-1） |
 | [对照 static-php-cli 的构建体系改进](<plan/对照-static-php-cli-的构建体系改进.md>) | 在扩展静态编译、第三方库静态化和产物裁剪/可复现三方面对照 static-php-cli，列出 P0-2～P2 改进项和验收方式 |
 
 ## 目录含义

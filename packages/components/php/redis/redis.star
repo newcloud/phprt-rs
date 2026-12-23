@@ -6,12 +6,27 @@ def target(ctx):
         modes = ["static", "shared"],
         tools = [tool("autoconf", min = "2.68")],
         # 默认沿用 redis 自带的序列化实现；lzf 压缩用扩展自带的 liblzf。
+        # session / igbinary / msgpack 是可选集成：只有选中 feature 时才引入
+        # 对应 PHP 组件并追加 configure，不能写死在基础 configure 里。
         features = {
             "lzf": feature(configure = ["--enable-redis-lzf"]),
+            "session": feature(
+                needs = [component("session")],
+                configure = ["--enable-redis-session"],
+                desc = "把 PHP session 保存到 Redis",
+            ),
+            "igbinary": feature(
+                needs = [component("igbinary")],
+                configure = ["--enable-redis-igbinary"],
+                desc = "使用 igbinary 序列化",
+            ),
+            "msgpack": feature(
+                needs = [component("msgpack")],
+                configure = ["--enable-redis-msgpack"],
+                desc = "使用 msgpack 序列化",
+            ),
         },
         ignored = {
-            "--enable-redis-igbinary": "少用：需要 igbinary 扩展；序列化用 redis 自带实现",
-            "--enable-redis-msgpack": "少用：需要 msgpack 扩展；序列化用 redis 自带实现",
             "--enable-redis-lz4": "缺依赖（未排期）：liblz4",
             "--with-liblz4": "缺依赖（未排期）：liblz4",
             "--enable-redis-zstd": "缺依赖（未排期）：zstd",
@@ -20,7 +35,6 @@ def target(ctx):
         },
         configure = [
             "--enable-redis",
-            "--enable-redis-session",
             "--enable-redis-json",
         ],
         ini = "20-redis.ini",

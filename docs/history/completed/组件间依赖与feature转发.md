@@ -1,8 +1,11 @@
 # 组件间依赖与 feature 转发
 
-状态：方案，未实现。
+状态：已完成（2026-12-23，本次工作区提交）。仅作历史；现行行为见
+[design/CONTRACT.md](../../design/CONTRACT.md) §2.1 / §5、[design/FEATURES.md](../../design/FEATURES.md)§2 / §6、
+[design/SOLVER.md](../../design/SOLVER.md)§4.1 / §5 / §6 / §7、[manual/USER.md](../../manual/USER.md)§3.3 / §5.5 / §6.1、
+[manual/RECIPES.md](../../manual/RECIPES.md)§4。代码与本文冲突时以代码实际行为为准。
 
-本文从 [对照 static-php-cli 的构建体系改进](<对照-static-php-cli-的构建体系改进.md>)
+本文从 [对照 static-php-cli 的构建体系改进](<../../plan/对照-static-php-cli-的构建体系改进.md>)
 的 P0-1 拆出，只覆盖“PHP 组件依赖另一个 PHP 组件”及由此带出的 feature / 参数转发。
 落地后改 `src/recipe.rs`、求解/绑定、构建顺序、`render`、`plan` 与构建签名，并同步
 第 6 节列出的现行文档。
@@ -311,7 +314,80 @@ recipe 也可以为组件依赖声明固定参数，等价于 `dep_configure` �
 | `mysqlnd` 不是现有组件 | 按现行契约不单独登记；不把它写成 `component("mysqlnd")`；`mysqli` / `pdo_mysql` 靠固定 configure 隐式编入，Swoole `mysqlnd` feature 由产品层另行保证 |
 | 可选 / 条件集成被误写成硬依赖 | 保留在可选清单或用显式 feature 开启；`redis` / `memcached` 的 `session` 要从固定 configure 迁入 feature；`xmlreader → dom` 这类条件依赖单独验证顺序，不强制带出 |
 
-## 5. 验收
+## 5. 测试与验收
+
+### 5.1 测试入口与限制
+
+仓库的 `.github/workflows/ci.yml` 只在推送 `v*` tag 时打包发布，不运行测试。多版本测试
+使用 `tests/ci/` 下的手工脚本，不是 GitHub Actions：
+
+- `tests/ci/php-ext-matrix.sh` 默认系列为 PHP 7.4、8.0、8.1、8.2、8.3、8.4、8.5、8.6，
+  按 recipe / `compat` 自动推导每个组件支持的系列，逐系列跑 `plan`、安装一次并编译所选
+  组件，最后做模块和功能烟测。默认不传 `--static`；`STATIC=1` 传 `--static` 测非变体
+  `php@<系列>` 的静态折叠路径；`MODE=shared` / `MODE=static` 给组件 spec 加
+  `mode:...`，与产品级 `--static` 不是一回事；支持 `--plan-only`、`--series`、`--matrix`
+  和 `SMOKE_PHP`。它不覆盖 `php-full-ext@8.6`，也不能关闭默认组件。
+- `tests/ci/php-reset-install.sh` 默认对 7.4～8.6 全部系列执行 `--reset` 安装，并对全部
+  测试系列执行 `--static`，检查入口、版本、默认模块、`php -n -m` 静态模块、state 和
+  `ldd`。它只安装默认组件集合，不能替代可选扩展测试。
+- `tests/ci/history/<时间>-<主题>/` 记录每次一次性测试的 `test.sh` 与 `note.md`；
+  GitHub Actions 和 `cargo test` 都不运行这些记录。
+- 默认 bundle 已包含 `curl`、`session`、`pdo`、`libxml`，直接跑矩阵会掩盖本方案要修的
+  缺失组件依赖。矩阵脚本只检查 `get_loaded_extensions` 和固定烟测，不检查静态折叠的
+  `php -n -m`、`ldd`、共享扩展 ini 加载顺序，也不覆盖 Swoole 6.3 这类非默认版本线。
+
+### 5.2 测试分层与矩阵
+
+1. **单元与契约测试**
+   - 跑受影响的 Rust 单测和集成测试，覆盖组件目标解析、同名二义、缺组件 / 跨系列
+     `compat` 报错、依赖成环、feature 未选中不进入方案、选中后带入依赖和 configure、
+     参数转发合并、构建签名随依赖版本 / feature 变化。
+   - 按 `tests/static_plan.rs` 现有模式增加修改过的 recipe 的全系列 `plan` 回归。
+
+2. **多版本 `plan` 矩阵（按组件 compat 推导系列）**
+   - XML 栈：`xml`、`dom`、`simplexml`、`xmlreader`、`xmlwriter`、`xsl`、`soap` 覆盖
+     7.4～8.6；关闭默认 `libxml` 后，选中它们应自动带入 `libxml`；`xsl` 带入 `dom` +
+     `libxml`；`xmlreader` 不选 `dom` 时不强制带出 `dom`，选中 `dom` 时依赖顺序在
+     `xmlreader` 前。
+   - PDO 驱动：`pdo_mysql`、`pdo_pgsql`、`pdo_sqlite` 覆盖 7.4～8.6；关闭默认 `pdo`
+     后自动带入 `pdo`；不误加 `pgsql` / `sqlite3` / `mysqlnd` 组件依赖。
+   - `redis` / `memcached` 覆盖 7.4～8.5：关闭默认 `session`，验证 session feature
+     关闭时 plan 不含 `session` 且没有 session configure 参数，开启时带入 `session`
+     和参数；`igbinary` / `msgpack` feature 同样验证开 / 关；bundle 默认启用 session
+     feature 时，验证 `feature:[-session]` 能去掉依赖和参数；8.6 不支持这些组件，作为
+     拒绝选择的边界用例。
+   - `swoole` 覆盖 5 条版本线：4.8（7.4～8.2）、5.1（8.0～8.3）、6.0（8.1～8.4）、
+     6.2（8.4～8.5）、6.3（8.2～8.5）；关闭默认 `curl` 后每条线自动带入
+     `component("curl")`。6.3 单独显式选择 `version:6.3`，验证 `sockets` → `sockets`、
+     `sqlite` / `pgsql` → `pdo`；`mysqlnd` 不写 `component("mysqlnd")`，单独验证产品已
+     隐式编入 `mysqlnd` 的前置；8.6 选择 swoole 作为拒绝选择的边界用例。
+   - C2 的 `http` 依赖 `raphf` 按 `http` 的 compat 补 plan 和转发用例。
+
+3. **实际构建矩阵**
+   - **shared**：外部组件默认 shared；内置 XML / PDO 组件用 `MODE=shared` 覆盖
+     7.4～8.6 中声明支持 shared 的系列，`dom` 在 8.5 / 8.6 只声明 static，不要求
+     shared；验证 `.so`、`etc/conf.d/*.ini`、依赖在父组件前的加载顺序，以及
+     `php -m` 无加载错误。烟测补 `PDO::getAvailableDrivers()`、`SoapClient`、
+     `XSLTProcessor` 等，不能只查 `extension_loaded`。
+   - **static fold**：`STATIC=1 tests/ci/php-ext-matrix.sh` 覆盖 7.4～8.6 支持的全部
+     修改组件；验证 `php -n -m` 能看到依赖组件和父组件、`php -n` 下功能烟测通过、
+     `ldd` 未把树内依赖库动态链接回来。
+   - **关闭默认组件的最小组合**：在
+     `tests/ci/history/<时间>-component-deps/test.sh` 里直接调用 `phprt`，分别关闭
+     `curl`、`session`、`libxml`、`pdo` 后选择对应扩展并实际构建；feature 开 / 关用
+     独立根目录分别验证；Swoole 6.3 显式选择版本并构建 feature 组合。
+   - **默认产品回归**：跑 `tests/ci/php-reset-install.sh` 的 7.4～8.6 默认 `--reset` +
+     全系列 `--static`，确认求解 / 构建顺序 / 签名改动没有破坏默认产品、state 和静态
+     模块检查。
+
+4. **测试记录**
+   - 每次修改扩展后的验证按 [tests/ci/README.md](../../../tests/ci/README.md) 在
+     `tests/ci/history/<时间>-<主题>/` 落盘 `test.sh` 和 `note.md`。
+   - 记录实际覆盖的 PHP 系列、组件版本线、shared / static 模式、feature 开 / 关组合、
+     失败日志路径、明确未测项（例如没有真实 Redis / Memcached 服务、不测
+     `php-full-ext@8.6` 的 `--static`、8.6 尚无 compat 的扩展）。
+
+### 5.3 验收
 
 - `phprt plan` 显示组件依赖边和顺序；
 - 选中 feature 时依赖组件进入方案，未选中时不进入；
@@ -331,10 +407,33 @@ recipe 也可以为组件依赖声明固定参数，等价于 `dep_configure` �
 
 ## 6. 落地后同步的文档
 
-- [design/CONTRACT.md](../design/CONTRACT.md)：组件依赖写法、组件目标命名空间、feature
+- [design/CONTRACT.md](../../design/CONTRACT.md)：组件依赖写法、组件目标命名空间、feature
   转发字段与错误约束；
-- [design/FEATURES.md](../design/FEATURES.md)：组件依赖与 feature 联动示例；
-- [design/SOLVER.md](../design/SOLVER.md)：组件依赖边、顺序和签名；
-- [manual/USER.md](../manual/USER.md)：组件转发的 CLI 写法（如新增或调整参数）；
-- [manual/RECIPES.md](../manual/RECIPES.md)：组件依赖的常见改法；
-- 全部落地后把本文移入 `docs/history/completed/` 并更新 [docs/README.md](../README.md)。
+- [design/FEATURES.md](../../design/FEATURES.md)：组件依赖与 feature 联动示例；
+- [design/SOLVER.md](../../design/SOLVER.md)：组件依赖边、顺序和签名；
+- [manual/USER.md](../../manual/USER.md)：组件转发的 CLI 写法（如新增或调整参数）；
+- [manual/RECIPES.md](../../manual/RECIPES.md)：组件依赖的常见改法；
+- 全部落地后把本文移入 `docs/history/completed/` 并更新 [docs/README.md](../../README.md)。
+
+
+## 7. 落地记录
+
+- 组件目标解析与校验：`build.rs` / `plan.rs` / `recipe.rs` / `state.rs` 已落地；
+  `needs` / `feature.needs` 的 `component("名字")` 独立于 dep 槽，组件依赖闭包进入
+  方案与拓扑序，state 仍只保存显式组件。
+- 组件间 feature 转发：recipe 用 `component_configure`（键必须在 `needs` 或 feature 的
+  `component_needs` 里），CLI 用 `component:组件[feature,...]`，bundle 用
+  `[component_options.<组件>."<作用域>"] component_deps = { 组件 = ["feature"] }`；
+  目标组件自己的显式 `feature:` 优先；bundle 默认转发目标不在方案时告警丢弃，CLI /
+  State 显式转发报错。
+- 第 1.2 节已有组件落地：Swoole 4.8～6.3 基础 `component("curl")` 和 6.3
+  `sockets` / `sqlite` / `pgsql` feature 组件依赖；XML 栈（`xml` / `dom` / `simplexml` /
+  `xmlreader` / `xmlwriter` / `soap` / `xsl`）的 `libxml` / `dom` 依赖；PDO 驱动
+  `pdo_mysql` / `pdo_pgsql` / `pdo_sqlite` 的 `pdo` 依赖；`redis` / `memcached` 的
+  `session` / `igbinary` / `msgpack` 迁成可选 feature，bundle 默认保留 session；
+  `mysqlnd` 未登记为组件目标；`ev` / `exif` / `soap` 等可选集成都未写成硬依赖。
+- 验证：Rust 单测（组件目标解析、缺组件 / 跨卡片 / 成环、feature 门控、转发合并、
+  状态保存、签名、graph / plan 输出）与 `tests/static_plan.rs` 多系列 XML / PDO /
+  redis / memcached / Swoole plan 用例通过；本次工作区未跑完整实机构建矩阵，
+  C2 的 `http → raphf` 属于 `docs/plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md` 的后续批次，
+  当前仓库尚未加入这两个组件包，机制与用例已用临时 recipe 覆盖。

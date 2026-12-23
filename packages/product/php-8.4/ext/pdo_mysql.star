@@ -10,6 +10,7 @@ def target(ctx):
     return component(
         modules = ["pdo_mysql"],
         modes = ["static", "shared"],
+        needs = [component("pdo")],
         # shared 走 standalone / phpize，需要 autoconf；static 只用不到。
         tools = [tool("autoconf", min = "2.68")],
         ignored = ignored,

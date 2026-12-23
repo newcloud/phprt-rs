@@ -4,7 +4,7 @@ def target(ctx):
     return component(
         modules = ["dom"],
         modes = ["static", "shared"],
-        needs = ["libxml2"],
+        needs = ["libxml2", component("libxml")],
         tools = [tool("autoconf", min = "2.68")],
         configure = ["--enable-dom"],
         ini = "20-dom.ini",

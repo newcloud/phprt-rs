@@ -453,6 +453,13 @@ fn feature_using(target: &Target, name: &str) -> Option<String> {
             }
         }
     }
+    for (component, flags) in &target.component_configure {
+        for flag in flags {
+            if option_name(flag).as_deref() == Some(name) {
+                return Some(format!("component:{component}"));
+            }
+        }
+    }
     None
 }
 
@@ -637,6 +644,7 @@ mod tests {
             url: String::new(),
             sha256: String::new(),
             needs: vec![],
+            component_needs: vec![],
             tools: vec![],
             toolchain: None,
             bundled: vec![],
@@ -663,6 +671,7 @@ mod tests {
             env: Default::default(),
             constraints: Default::default(),
             dep_configure: Default::default(),
+            component_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),
             features: Default::default(),

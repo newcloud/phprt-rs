@@ -4,7 +4,7 @@ def target(ctx):
     return component(
         modules = ["soap"],
         modes = ["static", "shared"],
-        needs = ["libxml2"],
+        needs = ["libxml2", component("libxml")],
         tools = [tool("autoconf", min = "2.68")],
         configure = ["--enable-soap"],
         ini = "20-soap.ini",

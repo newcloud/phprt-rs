@@ -27,6 +27,7 @@
 
 | 文档 | 落地行为 |
 | --- | --- |
+| [组件间依赖与feature转发.md](<组件间依赖与feature转发.md>) | 组件 `needs`/`feature.needs` 的 `component("名字")` 目标；组件间 feature 转发（`component_configure` / `component:NAME` / `component_deps`）；Swoole / redis / memcached / XML / PDO 硬依赖与可选 feature 迁移 |
 | [DOCS-RESTRUCTURE.md](DOCS-RESTRUCTURE.md) | `docs/` 五类目录、发行包文档白名单、链接检查 |
 | [Product Package 声明精简方案.md](<Product Package 声明精简方案.md>) | Product Package 的 `series` 标量/数组、`[component_recipes]`、`core_components`、单/多系列依赖表 |
 | [PHP 核心组件收敛方案.md](<PHP 核心组件收敛方案.md>) | `core_components` 只保留固定核心/内部基础组件；常用可拆内置扩展转 Recipe 并默认编译；清理未构建名字 |
@@ -54,3 +55,4 @@
 | [phprt Package 分包设计方案 4](<phprt Package 分包设计方案 4.md>) | Package 布局、Package/Source/Recipe 职责与身份、Bundle 关系、旧 recipes 退役与全产品迁移 |
 | [SWOOLE-PER-LINE-RECIPES.md](SWOOLE-PER-LINE-RECIPES.md) | 保留单个 `swoole` 组件包和一份 `source.toml`，把按版本线分支的 Recipe 拆成 5 份 Star，由 `package.toml` 的 `[compat.<线>].recipe` 按线选择 |
 | [构建加速与默认产物裁剪.md](<构建加速与默认产物裁剪.md>) | dep feature 增加 `make` 追加命令；libcurl 默认只装库并新增 `bin` feature；ncurses 关闭 debug 与另一形态；OpenSSL 3.5/4.0 新增 `apps` feature；PHP 关闭 phpdbg |
+| [组件全禁与最小安装方案.md](<组件全禁与最小安装方案.md>) | `--disable-default-component all` 清空当前基线再配合 `--component` 按需添加；`install` / `update` 把最终组件方案（含 `--component`）写入 state |

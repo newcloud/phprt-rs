@@ -6,7 +6,7 @@ def target(ctx):
         modes = ["static", "shared"],
         # shared 走 standalone / phpize，需要 autoconf；static 只用不到。
         tools = [tool("autoconf", min = "2.68")],
-        needs = ["sqlite"],
+        needs = ["sqlite", component("pdo")],
         dep_configure = {"sqlite": []},
         configure = ["--with-pdo-sqlite={dep:sqlite}"],
         ini = "20-pdo_sqlite.ini",

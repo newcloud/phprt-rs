@@ -108,6 +108,51 @@ pub fn effective_needs(
         .collect()
 }
 
+/// 最终激活的 PHP 组件依赖及归属（`component_needs` / `feature <名>`）。
+///
+/// 与 [`needs_with_owner`] 平行：组件目标不进入 dep 槽，按名字去重并保留首次
+/// 出现顺序。只有选中 Feature 时它的组件依赖才出现。
+pub fn component_needs_with_owner(
+    target: &Target,
+    sel: Option<&Selection>,
+    dep_enabled: Option<&[String]>,
+) -> Vec<(String, String)> {
+    if target.kind == Kind::Tool {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, String)> = target
+        .component_needs
+        .iter()
+        .map(|name| ("component_needs".to_owned(), name.clone()))
+        .collect();
+    if target.definition.is_none() && target.kind == Kind::Product {
+        return out;
+    }
+    let mut seen: BTreeSet<String> = out.iter().map(|(_, name)| name.clone()).collect();
+    for name in active_features(target, sel, dep_enabled) {
+        if let Some(feature) = target.features.get(&name) {
+            for need in &feature.component_needs {
+                if seen.insert(need.clone()) {
+                    out.push((format!("feature {name}"), need.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 最终激活的 PHP 组件依赖名。
+pub fn effective_component_needs(
+    target: &Target,
+    sel: Option<&Selection>,
+    dep_enabled: Option<&[String]>,
+) -> Vec<String> {
+    component_needs_with_owner(target, sel, dep_enabled)
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect()
+}
+
 /// 迁移包 Product 的 Feature configure / disable 参数。
 ///
 /// 顺序沿用现有稳定装配顺序：启用 Feature 按启用顺序贡献 `configure`，随后

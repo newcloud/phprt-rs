@@ -697,8 +697,9 @@ grep -rn 'frankenphp' packages --include=source.toml   # 应无输出
 
 ### 4.0 添加、移除和编译方式
 
-持久加入当前项目用 `add`，它写进方案；只改本次方案用 `install --component`，它不写
-`state.components`：
+持久加入当前项目用 `add`，它写进方案并立即增量构建；安装或升级时一并选择组件用
+`install --component`，成功后的最终方案写进 `state.components`；只预览用
+`plan --component`，不写状态：
 
 ```bash
 phprt add php@8.5 swoole
@@ -739,7 +740,7 @@ phprt install php@8.5 --component swoole=version:4.8  # 失败：4.8 不支持 8
 
 `version:` 只用于有独立版本线的扩展；bundled 扩展没有自己的版本线，依赖库的线用
 `--dep`。显式传入的 `version:` / `--dep` 会写进 `state.bindings`，后续不带参数时仍沿用；
-只想本次生效、不改项目方案时，用 `install --component` 且不写 `version:`。
+只预览、不改项目方案时用 `plan --component`。
 
 `parallel` 只支持 ZTS PHP，recipe 通过组件约束禁止 NTS：
 
@@ -815,9 +816,10 @@ phprt 把组件源码复制进 PHP 源码树 `ext/<name>`、解析其声明的 `
 `bcmath`、`calendar`、`ctype`、`exif`、`fileinfo`、`iconv`、`phar`、`posix`、
 `tokenizer`、`pdo`、`session` 也注册为内置 Recipe 组件，并进入默认
 `[default_components]`，默认仍静态编译进 PHP；用 `--disable-default-component` 可关闭，
-或用 `--component <名>=mode:shared` 改为共享模块。不用数据库时需同时关闭 `pdo` 及其
-驱动（`pdo_sqlite` / `pdo_mysql` / `mysqli` 等）；`mysqlnd` 不单独登记，随
-`mysqli` / `pdo_mysql` 隐式构建。
+或用 `--component <名>=mode:shared` 改为共享模块。只想保留少数几个时用
+`--disable-default-component all --component "curl,mysqli,pdo_mysql"` 先清空再按需加。
+不用数据库时需同时关闭 `pdo` 及其驱动（`pdo_sqlite` / `pdo_mysql` / `mysqli` 等）；
+`mysqlnd` 不单独登记，随 `mysqli` / `pdo_mysql` 隐式构建。
 
 内置扩展 `simplexml`、`xml`、`xmlreader`、`xmlwriter`、`gmp`、`tidy`、`pgsql`、
 `pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、`soap`、`snmp`、`xsl`（以及 `xsl` 的
@@ -830,19 +832,19 @@ PHP 默认不编它们。依赖库在 catalog 里的版本线：
 | `gmp` | `gmp` | 6.3（GNU MP 6.3.0） | `--with-gmp={dep:gmp}` |
 | `tidy` | `tidy` | 5.8（tidy-html5 5.8.0） | `--with-tidy={dep:tidy}` |
 | `pgsql` | `libpq` | 18（默认，18.7）/ 19（19.0） | `--with-pgsql={dep:libpq}` |
-| `pdo_pgsql` | `libpq` | 18（默认，18.7）/ 19（19.0） | `--with-pdo-pgsql={dep:libpq}` |
+| `pdo_pgsql` | `libpq` | 18（默认，18.7）/ 19（19.0） | `--with-pdo-pgsql={dep:libpq}`（自动带入组件 `pdo`） |
 | `readline` | `editline` | `libedit@3.1` + `ncurses 6.5` | `--with-libedit`（libedit 提供 readline 接口） |
 | `bz2` | `bzip2` | 1.0（bzip2 1.0.8） | `--with-bz2={dep:bzip2}` |
 | `ldap` | `openldap` | 2.6（OpenLDAP 2.6.16，未启用 SASL） | `--with-ldap={dep:openldap}` |
 | `ftp` | 无 | — | `--enable-ftp`（产品启用 openssl 时 FTP-SSL 隐式打开） |
-| `soap` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-soap`（同时需要 `libxml` 组件） |
+| `soap` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-soap`（自动带入依赖组件 `libxml`） |
 | `snmp` | `net-snmp` | 5.9（Net-SNMP 5.9.5.2） | `--with-snmp={dep:net-snmp}` |
-| `xsl` | `libxslt` | 1.1（libxslt 1.1.43） | `--with-xsl`（同时需要 `dom`、`libxml` 组件） |
+| `xsl` | `libxslt` | 1.1（libxslt 1.1.43） | `--with-xsl`（自动带入依赖组件 `dom`、`libxml`） |
 | `dom` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-dom`（`xsl` 的前置组件；8.5/8.6 仅支持 static） |
-| `simplexml` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-simplexml`（同时需要 `libxml` 组件） |
-| `xml` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xml`（`--with-expat` 记 ignored；同时需要 `libxml` 组件） |
-| `xmlreader` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xmlreader`（同时需要 `libxml` 组件） |
-| `xmlwriter` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xmlwriter`（同时需要 `libxml` 组件） |
+| `simplexml` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-simplexml`（自动带入依赖组件 `libxml`） |
+| `xml` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xml`（`--with-expat` 记 ignored；自动带入依赖组件 `libxml`） |
+| `xmlreader` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xmlreader`（自动带入依赖组件 `libxml`） |
+| `xmlwriter` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xmlwriter`（自动带入依赖组件 `libxml`） |
 
 ```bash
 phprt add php@8.5 gmp
@@ -856,7 +858,7 @@ phprt add php@8.5 ftp
 phprt add php@8.5 soap
 phprt add php@8.5 snmp
 phprt add php@8.5 dom
-phprt add php@8.5 xsl                  # xsl 依赖 dom，先加 dom
+phprt add php@8.5 xsl                  # 自动带入依赖组件 dom / libxml
 phprt add php@8.5 simplexml
 phprt add php@8.5 xml
 phprt add php@8.5 xmlreader

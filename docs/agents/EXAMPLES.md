@@ -44,7 +44,12 @@ phprt install php@8.5 --component swoole
 - `show --installed` 显示 swoole 为 installed；
 - `php -m` 输出包含 `swoole`。
 
-如果扩展需要额外的依赖库，必须把依赖一起写进方案；phprt 不做组件之间的依赖展开。
+如果扩展需要额外的依赖库或另一个 PHP 组件，要在 recipe 的 `needs` / feature `needs`
+里声明：dep 槽写裸名字，组件依赖写 `component("名字")`（如 DOM / XSL 依赖 `libxml`，
+XSL 还依赖 `dom`，`pdo_*` 依赖 `pdo`）；phprt 会把这些组件依赖自动带入方案并排在父组件前，
+不写回 state 的显式组件列表。可选 / 条件集成做成 feature，不要把 `ev → sockets`、
+`exif → mbstring`、`soap → session`、`xmlreader → dom` 条件等写成硬依赖；`mysqlnd`
+不登记为独立组件。
 
 ## 例 2：把 bundled 扩展改成 shared
 
@@ -169,7 +174,9 @@ phprt show php@8.4
 - `install` 下载地址和 sha256 校验通过，扩展编译成功；
 - `php -m` 有 `xdebug`。
 
-`--component ...=version:` 是本次覆盖，长期默认要改 bundle。若安装失败，先看构建日志
+`--component ...=version:` 在 `install` / `update` 成功后会把组件和显式线写进 state，
+后续不带参数时仍沿用；要改所有新项目的默认线就改 bundle，只预览不改方案用 `plan`。
+若安装失败，先看构建日志
 末尾；不要为了让命令通过就删掉原有 `3.5` 线，也不要留下没有通过构建的 `3.4` 线。新增线
 前先查上游的 PHP 版本约束，避免把只支持旧系列的线写进新系列。
 

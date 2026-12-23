@@ -405,8 +405,10 @@ dep recipe **不声明来源**；能力属于使用它的产品 / 组件。
 Bundle 只声明默认值与能力约束，Recipe 只声明能力和 `requires`，Rust Core 负责合并、求解
 与严格校验。三层的 Options 块：
 
-- `[component_options.<组件>."<作用域>"]`：`mode`、`features`、`deps`（`deps = { 槽 = ["feature"] }`
-  按槽覆盖，`[]` 清除）。
+- `[component_options.<组件>."<作用域>"]`：`mode`、`features`、`deps`
+  （`deps = { 槽 = ["feature"] }` 按槽覆盖，`[]` 清除）、`component_deps`
+  （`component_deps = { 组件 = ["feature"] }` 把 feature 转给 PHP 组件依赖；空数组
+  仍表示选中该组件集成、只是不转发 feature，同名后层覆盖前层）。
 - `[dep_options.<槽>."<包@包线>"]`：`variant`、`features`；同名包可简写 `"<包线>"`。
 - `[default_components]` 只声明默认安装集合（条目 `name = {}`），不承载 Options。
 - 现有 `[dep_features]` / `[dep_variants]` / `[component_presets]` 和
@@ -424,7 +426,9 @@ Bundle 只声明默认值与能力约束，Recipe 只声明能力和 `requires`�
 - 未知 feature / mode / variant 名始终报错。名字存在但 `requires` 不满足时：CLI / State
   显式选择在 Plan 阶段报错并说明条件；Bundle 默认告警并丢弃该 feature，不引入 `needs`。
 - 组件 `deps` 转发按最终依赖槽、Provider 和包线校验；Bundle 默认转发条件不满足告警
-  丢弃，CLI / State 显式转发报错。
+  丢弃，CLI / State 显式转发报错。`component_deps` 转发按目标组件及其 feature 校验：
+  目标组件未由组件 needs 带入本次方案时，Bundle 默认转发告警丢弃，CLI / State 显式
+  转发报错；目标 feature 的 `requires` 条件同样按来源决定丢弃或报错。
 - Options 解析阶段校验全部块的表结构、作用域格式、对象 / 槽 / Provider 包线是否存在，
   不依赖当前 Plan 闭包；`phprt audit` 对全部 Bundle（含未选中线和未命中 target 块）执行
   离选校验，检查 Recipe 能力名、变体、转发可达与 `requires` 声明结构。
@@ -549,14 +553,24 @@ libxml = {}
 - `[component_options.<组件>."<作用域>"]` 只在组件被选中时提供默认 `mode` / `features` /
   `deps`，**不会默认安装组件**；外部组件作用域是版本线，bundled 组件作用域必须等于
   当前产品系列。
-- 只为当前方案里的组件构建配置；被 `--disable-default-component` 关闭或未选中的组件，
-  其 `deps` 引用不要求依赖已经绑定。名字本身仍必须是当前产品系列的 component recipe。
+- 只为当前方案里的组件构建配置；被 `--disable-default-component`（含 `all` 清空的基线）
+  关闭或未选中的组件，其 `deps` 引用不要求依赖已经绑定。名字本身仍必须是当前产品系列的
+  component recipe。
 - `[default_components]` 决定默认安装集合，可以写 bundled 组件，也可以写兼容当前系列的
   外部组件（如 PHP 8.6 的 `ssh2` / `amqp` / `mongodb`）；外部组件按 profile 的 source
   默认 mode 和 `[components]` 默认版本线安装。
 - 激活组件的 `needs` / `feature.needs` / `dep_configure` 必须指向已加载、已绑定的依赖；
   缺线时报 `--dep <依赖>=<线>`。未选中组件的同类声明不做运行时检查。
-- 组件 `deps` 转发在最终依赖槽、Provider 和包线确定后校验；漏写目标槽 / feature 报错。
+- 组件 `deps` / `component_deps` 转发在最终依赖槽、Provider、包线和方案闭包确定后校验；
+  漏写目标槽 / 组件 / feature 报错。`component_deps` 的 Bundle 默认目标不在方案里时
+  提示并丢弃，显式 State / CLI 报错；`component_configure` 的 key 必须在顶层
+  `component_needs` 或某个 feature 的 `component_needs` 里。
+- `component_options` 的 `component_deps` 作用域与 `mode` / `deps` 相同：外部组件用
+  版本线，bundled 组件用当前产品系列；`component_configure` 只在 `component:NAME`
+  被选中时生效。
+- 激活组件的 `component_needs` / `feature.component_needs` 指向的组件必须存在、属于
+  当前产品、与当前产品系列 compat 可用；目标未加载或成环在求解阶段报错，未选中
+  组件的声明不做运行时检查。
 - 选中组件时的 feature 优先级：CLI 显式 `feature:[...]` > State 显式（作用域匹配）>
   `[component_options]` > 空。State 保存的是带作用域的显式 Options，Bundle 默认值不写入
   State；旧 State 迁移为 `migrated` 快照，只在原作用域生效，`show` 会标明来源。
@@ -994,8 +1008,26 @@ TARGET = target
   一样发现它；产品源码树里已有同名真实目录时报错。复制发生在产品节点，
   不会把产品构建产物写回组件解压目录。复制成功后在产品源码根写 `.phprt-fold-external`
   标记，供产品 `prepare` 判断是否有外部 fold 组件需要重新生成构建脚本。
-- `needs` 是链接和运行时需要的依赖库；产品运行时只收集它的闭包和已启用 feature 的
-  `needs`，不会收集 `tools` 指向的构建工具。
+- `needs` 是链接和运行时需要的依赖；裸字符串是 dep 槽，PHP 组件依赖单独写成
+  `component("名字")` 目标，命名空间不混用：
+  - 组件目标必须存在、属于当前产品，并在当前产品系列 compat 可用；`plan::resolve`
+    把组件目标作为依赖边，先构建、先加载依赖组件；成环报错并列出环路径。
+  - 不要猜测同名裸名：同名 dep 槽与组件名分别写 `"名字"` 和 `component("名字")`；
+    固定核心组件（`date` / `hash` / `json` / `lexbor` / `pcre` / `random` /
+    `reflection` / `spl` / `standard` / `uri`）不需要写组件目标；`mysqlnd` 不登记为
+    组件，`component("mysqlnd")` 会报不存在。
+  - `features.<名字>.needs` 也可以写 `component("名字")`：只有选中该 feature 时
+    依赖组件才进入方案、构建顺序和链接闭包；未选中时不进入，也不出现在 `plan`。
+  - 可选 / 条件集成（例如 `xmlreader` 探测到 `dom` 才要求、`ev` 可选 `sockets`、
+    `exif` 可选 `mbstring`、`soap` 可选 `session`、`swoole` 可选 `openssl`）不要写成
+    基础组件依赖；`redis` / `memcached` 的 `session`、`igbinary`、`msgpack` 写成可选
+    feature。
+  - 组件依赖只补进本次方案与构建闭包，不写回 state；state 仍只保存显式选中的组件。
+    static fold 的依赖组件与父组件在同一个 link unit，其 C 依赖闭包并入父节点；
+    standalone / shared 依赖先构建，ini 加载顺序由拓扑序保证。依赖组件的版本、模式、
+    feature 和构建签名进入父组件构建签名。
+- 产品运行时只收集 `needs` 的闭包和已启用 feature 的 `needs`，不会收集 `tools` 指向
+  的构建工具。
 - `env` 是组件自己的环境变量；fold 时合并进产品节点，standalone 时用于自己的构建节点。
 - `runtime_ignore` 是组件级运行时审计白名单（SONAME -> 理由），只有 component 能用；
   只跳过安装后审计里“`DT_NEEDED` 有、但本节点声明闭包没有该 SONAME”的告警。
@@ -1030,6 +1062,22 @@ TARGET = target
   needs = ["libpng"]
   dep_configure = {"jpeg": []}
   features = {"jpeg": feature(needs=["jpeg"], configure=["--with-jpeg"])}
+  ```
+
+- `component_configure` 是“组件名 → 选中 `component:NAME` 时额外加给组件的 configure
+  参数”，只用于 component recipe：
+  - key 必须在顶层 `component_needs` 或某个 feature 的 `component_needs` 里（即该
+    组件依赖确实由 recipe 声明）；
+  - 值为空列表表示“只允许转发 feature，不加参数”；
+  - 组件的 `component:NAME[a,-b]` 选择 / `[component_options].component_deps` 把
+    feature 表达式作为 delta 转给目标组件；目标组件自己的 CLI / State feature
+    表达式优先级更高（没有 `...` 时替换转发请求）；
+  - 转发目标组件未进入方案：Bundle 默认告警丢弃，CLI / State 显式报错。
+
+  ```python
+  needs = [component("raphf")]
+  component_configure = {"raphf": ["--with-raphf-extra"]}
+  # 组件 spec: http=component:raphf[foo,-bar]
   ```
 
 - `features` 是组件自己的开关：
@@ -1323,13 +1371,17 @@ TARGETS = {
    component 不允许产品字段。
 4. `needs` 指向的 `dep:*` 在 managed 时必须存在；非 managed 的槽不要求绑定或加载
    dep recipe。`need()` 必须写非空 `sources`，每个来源都要有对应的 `configure`
-   参数，不能多也不能少；`sources` 里不能有重复。
+   参数，不能多也不能少；`sources` 里不能有重复。`component_needs` /
+   `feature.component_needs` 指向的组件必须在 Registry 中存在、属于当前产品且当前
+   系列 compat 可用；依赖成环报错；未激活组件的声明不做运行时解析。
 5. `tools` 每项名字非空，且不能是编译器（`gcc` / `g++` / `gxx` / `cc` / `c++`）；
    编译器只属于产品 `toolchain`。工具在解析阶段按 catalog 选择版本，不要求 registry
    里已有同名目标。`packages/tools/` 也不允许编译器名。
 6. `features.*.needs` 指向的 `dep:*` 在 managed 时必须存在。
-7. `dep_configure` 的 key 在 `needs` 或某个 feature 的 `needs` 里；component 的
-   `features.*.requires.dep` 的 key 也在 `needs` 里。`requires.commands` 每项非空，
+7. `dep_configure` 的 key 在 `needs` 或某个 feature 的 `needs` 里；`component_configure`
+   的 key 在 `component_needs` 或某个 feature 的 `component_needs` 里；component 的
+   `features.*.requires.dep` 的 key 也在 `needs` 里。`component_configure` 只允许
+   component；dep / product / tool 写它报错。`requires.commands` 每项非空，
    `requires.thread_safety` 非空；dep 的 feature 只允许 `commands` / `platform` 条件。`ignored` 只能出现在 dep / component 上，
    key 是 `--...` 选项，理由非空。`runtime_ignore` 只能出现在 component 上，key 是
    SONAME（非空且不含 `/`），理由非空。

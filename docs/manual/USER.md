@@ -297,10 +297,10 @@ default_answer = "y"
 
 | 参数 | 说明 |
 | --- | --- |
-| `--component <SPEC>` | 本次临时选择组件；可重复。不写进状态 |
+| `--component <SPEC>` | 选择组件；可重复。`install` / `update` 成功后写入最终方案，`plan` 只预览不写状态 |
 | `--dep <SPEC>` | 依赖槽的选择：`槽=版本线` / `槽=包@版本线` 简写，或 `槽=version:线,provider:包,source:来源,variant:形态,feature:[开关]`；可重复，也可用 `;` 写多条 |
 | `--feature <SPEC>` | 产品 feature 集合表达式：`名字` 开启，`-名字` 关闭，`...` 表示 bundle 默认集合；逗号分隔或重复。`--feature=` 清空表达式，`--feature '[]'` 是显式空集合；成功后写进 state |
-| `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价 |
+| `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价；`all` 清空当前基线，只能单独指定 |
 | `--static` | 静态构建意图（PHP / nginx）：能 fold 的组件选 `static` 编入产品本体；主 unit 的依赖建 static 变体；本次 CLI 显式写了 mode（`shared` / `dynamic`）的组件除外；违反组件声明的 `constraints`（`conflicts()`）时直接报错；不触发 embed SAPI |
 | `--strip` / `--no-strip` | 持久启用 / 禁用 Product Strip（Product、Builtin / External Extension 安装树）；构建成功后写入 state |
 | `--strip-build-environment` / `--no-strip-build-environment` | 持久启用 / 禁用 Build Environment Strip（Dep、phprt 管理的 Tool）；构建成功后写入 state |
@@ -310,7 +310,7 @@ default_answer = "y"
 | `--modules <SPEC>` | nginx 的编译模块；如 `http_ssl,http_v2` |
 | `--php-path <PATH>` | FrankenPHP 的 PHP 树；必须已经装好、带 embed（`libphp.so` 或 `libphp.a`）和 ZTS。见 [PHP.md](PHP.md) |
 
-持久化组件方案用 `add` / `remove`；`install --component` 只影响这一次构建。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。Strip 的四组开关在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的策略。全局 `--platform-bundle` 在解析 Bundle 的命令上生效，选择规则见 §3.5。
+持久化组件方案用 `add` / `remove`；`install` / `update` 把最终方案（包括 `--component` 和 `--disable-default-component` 的结果）写进 state，只预览用 `plan`。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。Strip 的四组开关在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的策略。全局 `--platform-bundle` 在解析 Bundle 的命令上生效，选择规则见 §3.5。
 
 Strip 是安装实例的持久构建策略，不是一次性命令开关：首次安装从 Platform Bundle 的 `[build_environment.strip]` 取默认值，Product Bundle 的 `[product_build.strip]` 按字段覆盖 Product Strip；两个范围分别保存到 `state.strip`，后续命令只覆盖对应的 `enabled`。`--reinstall` 保留 state 中的 Strip 策略（切换 Platform Bundle 也保留旧策略）；需要采用新 Bundle 配置时用 `--reset`。`scheme` / `scheme --lock` 的导出命令末尾带 `--strip`/`--no-strip` 和 `--strip-build-environment`/`--no-strip-build-environment`。
 
@@ -456,6 +456,7 @@ spec := 名字 [= 属性:值 [, 属性:值 ...]]
 
 属性 := mode:挂载方式
       | dep:依赖[feature,...]
+      | component:组件[feature,...]
       | feature:[名字,...]
       | version:线
 ```
@@ -465,18 +466,20 @@ spec := 名字 [= 属性:值 [, 属性:值 ...]]
 1. `--component` 和 `install` 的位置方案列表都可以写多个组件：用 `;` 分隔，也可以重复传 `--component`，两种写法等价。`[...]` 里的分号不参与切分。
 2. `add` 一次只加一个组件；多个组件请分多条命令。`add 'a;b'` 会报“一次只能指定一个组件”。
 3. `--dep` 同理：`--dep 'a=...;b=...'` 里的 `;` 分隔多个依赖，和重复传 `--dep` 等价。
-4. 旧的逗号方案列表继续可读，`mode:` / `dep:` / `feature:` / `version:` 开头的片段并入前一个组件。
+4. 旧的逗号方案列表继续可读，`mode:` / `dep:` / `component:` / `feature:` / `version:` 开头的片段并入前一个组件。
 5. 名字后面的 `=` 和 `:` 等价：`curl=mode:shared` 和 `curl:mode:shared`。
 6. `mode:` 的取值由产品 profile 定义：PHP 是 `static` / `shared`，nginx 是 `static` / `dynamic`。不写时用组件的 `default_mode`；组件没写这个字段才按 source 取默认值（PHP：bundled→static、external→shared；nginx：bundled→static、external→dynamic）。
 7. `dep:依赖` 打开这个依赖的集成：按 recipe 的 `dep_configure` 给组件加参数，不向依赖传 feature。
 8. `dep:依赖[a,b]` 在打开集成的同时把 `a`、`b` 转给该依赖；feature 之间也可以用 `+`。组件 `dep:` 列表是 delta：只在依赖的默认集合上加减，不会把默认值替换掉。
 9. `dep:依赖[-a]` 显式关闭依赖 feature `a`，包括 bundle 里的默认值（例如关掉 x86_64 默认开的 libjpeg-turbo `simd`）。关闭项会写进 state，后续命令继续生效；再写 `dep:依赖[a]` 会重新打开。同一个方括号里同时开和关 `a` 直接报错。需要保留默认值时也写 `dep:依赖[...,a]`。
-10. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库（如 `swoole=feature:[cares]` 会编 `c-ares`）。必须带方括号；关闭全部 feature 写 `feature:[]`。组件 feature 支持 `...`：`feature:[...,a]` 在 bundle `[component_options]` / state 上追加，`feature:[a]` 是精确集合。
-11. `feature:` 在一次 spec 里只能出现一次，多个 feature 写在同一个方括号里；重复写同一个属性会报错。
-12. 条件 feature（如 openssl 的 `argon2`）在产品系列、依赖线或原生平台不满足时：CLI / State 显式选择直接报错并说明缺哪一条；Bundle 默认（来自 `[component_options]` / `[dep_options]`）告警并丢弃。错误文本会带上 Recipe 文件、`requires` 字段和当前平台事实。
-13. 不写 `feature:` 时，选中组件使用匹配其作用域的 bundle `[component_options.<组件>."<线或系列>"]` 默认值；写了就覆盖默认值。State 只保存显式 Options，旧 State 会迁移为 `migrated` 快照并在 `show` 中标明。
-14. `version:线` 指定组件自己的版本线；依赖库用 `--dep`。
-15. 同一个组件只能出现一次；同一个依赖、同一个 version 只能出现一次；`dep:` 按依赖名区分，同名的两条也报错。
+10. `component:组件` 打开 PHP 组件依赖的集成：按 recipe 的 `component_configure` 给当前组件加固定参数；不把 feature 转给目标组件。目标组件由父组件 recipe 的 `needs` / `feature.needs` 自动带入方案并排在父组件前，`component:` 只影响参数和转发，不创建依赖边。
+11. `component:组件[a,b]` 在打开集成的同时把 `a`、`b` 转给目标组件；feature 之间也可以用 `+`。转发列表是 delta：只在目标组件默认 feature 集合上加减；`component:组件[-a]` 显式关闭目标 feature `a`，关闭项写进 state，再写 `component:组件[a]` 重新打开。目标组件自己的 `feature:[...]` 没有 `...` 时替换这些转发请求，有 `...` 时在其上扩展。同一个方括号里同时开和关 `a` 直接报错。
+12. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库或另一个 PHP 组件（如 `swoole=feature:[cares]` 会编 `c-ares`，redis 的 `feature:[session]` 会带入并依赖 `session` 组件）。必须带方括号；关闭全部 feature 写 `feature:[]`。组件 feature 支持 `...`：`feature:[...,a]` 在 bundle `[component_options]` / state 上追加，`feature:[a]` 是精确集合。
+13. `feature:` 在一次 spec 里只能出现一次，多个 feature 写在同一个方括号里；重复写同一个属性会报错。
+14. 条件 feature（如 openssl 的 `argon2`、redis 的 `session`）在产品系列、依赖线或原生平台不满足时：CLI / State 显式选择直接报错并说明缺哪一条；Bundle 默认（来自 `[component_options]` / `[dep_options]`）告警并丢弃。错误文本会带上 Recipe 文件、`requires` 字段和当前平台事实。
+15. 不写 `feature:` 时，选中组件使用匹配其作用域的 bundle `[component_options.<组件>."<线或系列>"]` 默认值；写了就覆盖默认值。State 只保存显式 Options，旧 State 会迁移为 `migrated` 快照并在 `show` 中标明。
+16. `version:线` 指定组件自己的版本线；依赖库用 `--dep`。
+17. 同一个组件只能出现一次；同一个依赖、同一个 component 目标、同一个 version 只能出现一次；`dep:` 按依赖名区分，`component:` 按目标组件名区分，同名的两条也报错。
 
 示例：
 
@@ -493,6 +496,12 @@ phprt add php@8.6 'gd=mode:shared,dep:jpeg[-simd]'
 
 # openssl 打开 argon2（需要 PHP 8.4+ 且 openssl 3.5/4.0）
 phprt install php@8.5 --component 'openssl=feature:[argon2]'
+
+# 选中 xsl 会自动带入依赖的 dom / libxml 组件
+phprt plan php@8.5 --disable-default-component libxml --component xsl
+
+# 把 feature 转给组件依赖（格式示意；配方需声明 component_configure）
+phprt install php@8.5 --component 'swoole=version:6.3,feature:[sqlite],component:pdo[extra]'
 
 # nginx 动态模块
 phprt add nginx@1.29 lua-nginx-module
@@ -611,16 +620,17 @@ Strip；Strip 在安装收尾按文件事实处理 ELF 可执行文件（含 PIE
     方案 = state.components - --disable-default-component + --component
 ```
 
-- 默认值来自 Platform Bundle（`bundles/platform/*.toml`，由 `--platform-bundle <名字>` / `state.platform_bundle` 选择；未指定时要求有且只有一个 `default = true`，当前默认 `fedora43.toml`，`debian13.toml` 是非默认可选配置）和 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，默认 Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`），优先级 Product > Platform。Product Bundle 用 `[product]` 表写固定 Header（`product` / `series` / `package_name` / `tag`）和产品 `features`，`[components]` 写有独立版本线的组件默认线；`[default_components]` 只放默认安装集合（条目 `{}`，必须是文件最后一个表），组件被选中时的默认 `mode` / `features` / `deps` 写 `[component_options.<组件>."<作用域>"]`（外部组件用版本线，bundled 组件用当前产品系列）。依赖默认 Options 写 `[dep_options.<槽>."<包@包线>"]`。默认组件可以写 bundled 组件，也可以写兼容当前系列的外部组件，外部组件按 profile 的 source 默认 mode 安装。每个安装目标独立安装实例。
+- 默认值来自 Platform Bundle（`bundles/platform/*.toml`，由 `--platform-bundle <名字>` / `state.platform_bundle` 选择；未指定时要求有且只有一个 `default = true`，当前默认 `fedora43.toml`，`debian13.toml` 是非默认可选配置）和 Product Bundle（`bundles/product/<产品>/<产品>@<系列>.toml`，默认 Tag；非默认 Tag 为 `<产品>-<tag>@<系列>.toml`），优先级 Product > Platform。Product Bundle 用 `[product]` 表写固定 Header（`product` / `series` / `package_name` / `tag`）和产品 `features`，`[components]` 写有独立版本线的组件默认线；`[default_components]` 只放默认安装集合（条目 `{}`，必须是文件最后一个表），组件被选中时的默认 `mode` / `features` / `deps` / `component_deps` 写 `[component_options.<组件>."<作用域>"]`（外部组件用版本线，bundled 组件用当前产品系列；`component_deps` 是组件名到转发 feature 列表的表）。依赖默认 Options 写 `[dep_options.<槽>."<包@包线>"]`。默认组件可以写 bundled 组件，也可以写兼容当前系列的外部组件，外部组件按 profile 的 source 默认 mode 安装。每个安装目标独立安装实例。
 - Platform Bundle 的选择优先级是 CLI `--platform-bundle` > state 记录的 `platform_bundle` > 唯一 `default = true`；它只决定共享默认值，不改变 `[target...]` 对实际执行环境的平台判断。重复的 `name`、多个 `default = true`、没有默认项或找不到指定名字都直接报错。安装 / 首次写入方案时记录到 `state.platform_bundle`，后续 `add` / `remove` / `update` / `scheme` / `show` 沿用；已安装实例切换 Platform Bundle 需要用 `install --reinstall --platform-bundle <名字>` 或 `install --reset --platform-bundle <名字>`，普通命令会拒绝并提示。
 - `[default_components]` 只在首次初始化方案（`active=false`）时、由最终执行环境的 `run_body` seed；已有方案不会自动补新默认项。OCI 的 `buildimages use` / 命令转发只准备构建环境，不会提前 seed 或把 state 标记为 active。要把新默认组件加到已有树，用 `add <安装目标>@<系列> <组件>=mode:<方式>`。
 - `[component_options]` 只提供选中组件时的默认 Options，不会默认安装组件。
-- `--disable-default-component openssl` 从本次方案扣除；首次 install 成功后落盘。
+- `--disable-default-component openssl` 从本次方案扣除；`install` / `update` 成功后的最终方案落盘，`plan` 只预览。
+- `--disable-default-component all` 清空当前基线：没有 state 时清空 bundle 的 `[default_components]`，已有 state 时清空 `state.components`；之后 `--component` 按需加回，可以重新加入与默认组件同名的组件。`all` 只能单独指定。
 - 8.5 起 PHP 的 opcache 强制静态编入：`remove opcache` 或 `--disable-default-component opcache` 只改方案 / state，`php -m` 仍然有 `Zend OPcache`；7.4~8.4 的 opcache 是 shared，可以真正移除。
 - 名字可以逗号分隔，逗号后的空格可写可不写：`openssl,curl`、`openssl, curl` 等价；连续逗号（`openssl,,curl`）、重复名字、不在默认集里的名字都直接报错。
-- 和 `--component` 同名同时出现 → 报错。
+- 具名禁用和 `--component` 同名同时出现 → 报错；`all` 模式下允许 `--component` 重新加入默认组件。
 - `scheme` 导出的组件之间用 `;` 分隔，旧的逗号列表仍可读；依赖的显式 `source` / `provider` / `variant` / `feature` 用属性形式导出，只有版本线时保留 `--dep 槽=线` 简写。
-- `install` / `update` 默认把方案写进状态；`--downloads` 不写。
+- `install` / `update` 默认把最终方案写进状态（包含 `--component` 的组件）；`--downloads` 不写。
 - `plan` / `graph` 只做本次预览，不写状态。
 - `add` 持久化添加并立即编译；`remove` 持久化移除并删产物。
 - 全新项目上 `add` / `remove` 会先把当前系列的默认集 seed 进 state；该版本还没装过时 `add` 只记方案，不代跑 `install`。
@@ -628,11 +638,14 @@ Strip；Strip 在安装收尾按文件事实处理 ELF 可执行文件（含 PIE
 ```bash
 phprt install php@8.5 --disable-default-component openssl
 phprt install php@8.5 --disable-default-component "openssl, curl, libxml"
+# 默认组件全不要，只按需加几个（结果相当于最小安装）
+phprt install php@8.5 --disable-default-component all --component "curl,mysqli,pdo_mysql"
+phprt plan php@8.5 --disable-default-component all --component "curl,mysqli"
 phprt add php@8.5 xdebug
 phprt remove php@8.5 xdebug
 ```
 
-phprt 不展开组件之间的依赖：需要 libxml 的扩展（如 DOM/SimpleXML）必须把 `libxml` 一起写进方案，漏写时 PHP configure 会报错。
+recipe 的组件依赖由 `needs` / `feature.needs` 里的 `component("名字")` 声明，选中父组件时依赖组件自动进入方案并排在父组件前（如 `xsl` 会带入 `dom` 和 `libxml`，`pdo_pgsql` 会带入 `pdo`）；只有选中相关 feature 时才带入 feature 的组件依赖。依赖组件只进入本次方案的构建闭包，不写回 `state.components`；state 仍保存显式选中的组件。显式 `component:组件[...]` 只用于组件间 feature 转发和 `component_configure` 的固定参数，不创建依赖边；目标组件未进入方案时显式转发报错，bundle 默认转发告警并丢弃。
 
 <a id="version-lines"></a>
 ### 3.6 版本线
@@ -1247,6 +1260,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `components.<名字>.mode` | 当前挂载方式，如 static / shared / dynamic；没显式选时写解析后的默认值 |
 | `components.<名字>.installed` | 是否已经编译安装并通过产品启动校验 |
 | `components.<名字>.deps` | 依赖名 → 转给它的 feature |
+| `components.<名字>.component_deps` | PHP 组件名 → 转给它的 feature 表达式；空数组表示选中该组件集成但不转发 feature；只保存显式选择，组件依赖闭包本身不写回 state |
 | `components.<名字>.features` | 组件自己的 feature 表达式；空列表表示显式空，preset 只在没有 state 时生效 |
 | `deps.<名字>.package` | 具体包（recipe 名）；与依赖槽同名时也写出来，如 `zlib-ng-compat` |
 | `deps.<名字>.line` | 源码段的线，如 `2.3`；源码段由 recipe 的 `CATALOG` 决定，不进 state；逻辑线由解析时求交 |
@@ -1358,15 +1372,15 @@ Bundle `pin` 在选择线之后决定具体补丁：没有 CLI 显式补丁、�
 | --- | --- | --- | --- |
 | `plan` / `graph` | 是 | 否 | 不变 |
 | `list` / `show` | 是 | 否 | 不变 |
-| `install` / `update` | 是 | 是 | 方案内全部设为 true |
+| `install` / `update` | 是 | 是 | 最终方案（含 `--component`）全部设为 true |
 | `install` / `update --downloads` | 是 | 否 | 不变 |
-| `install --component` | 是 | 是 | 只写状态里已有的方案，不保留临时组件 |
 | `add` | 是 | 是 | 新组件 false，编译成功后全部 true |
 | `remove` | 是 | 是 | 删除条目 |
 
 第一次写状态时从当前产品系列的 `bundle.default_components` 补种；php 8.5 会写入
 默认内置扩展（openssl、curl、libxml、zlib、sqlite3 等）；nginx 默认不装第三方模块。
-补种只发生一次；之后 `default_components` 变化不影响已有 state。
+补种只发生一次；之后 `default_components` 变化不影响已有 state。`--disable-default-component all`
+会跳过补种并清空当前 state.components，再叠加本次 `--component`。
 
 State 只保存带作用域的显式 Options；Bundle 的 `[component_options]` / `[dep_options]`
 默认值不写入 State，每次求解按当前最终身份重新匹配。旧 State 升级后按当时组件线 /
@@ -1393,7 +1407,8 @@ State 只保存带作用域的显式 Options；Bundle 的 `[component_options]` 
   就覆盖 State 里的表达式，没写就沿用 State 显式值（作用域匹配时）；都没有时用匹配作用域
   的 `[component_options]` 默认值。
 - `remove`：按剩余组件的 dep 重新计算，允许收窄。
-- 状态里记录了每个组件的 `deps` / `features`，所以 `add` 不会冲掉其他组件之前的选择。
+- `component:组件[...]` 和 bundle `component_deps` 是组件间 feature 转发 delta；目标组件自己的显式 `feature:` 优先（没有 `...` 时替换转发请求），转发请求不写进目标组件的 state。`component_configure` 的固定参数只在 `component:组件` 被选中时生效。
+- 状态里记录了每个组件的 `deps` / `component_deps` / `features`，所以 `add` 不会冲掉其他组件之前的选择。
 - 状态里有、recipe 里没有的组件或 feature → 报错，要求手工处理。
 - feature 的 `requires` 不满足（产品系列、依赖线或宿主机命令变了）→ 报错并提示改 state、
   装缺少的命令或换依赖线。
@@ -1432,8 +1447,11 @@ ini（PHP），静态组件要和产品一起重编。全新项目上的 `add` /
 绑定可能被丢掉，重新 `add` 时要再给一次。
 
 `--disable-default-component` 从方案里扣除默认组件：首次 install 时影响
-`default_components`，已有 state 时从 `state.components` 移除。它不修改 bundle，也不做
-依赖展开。
+`default_components`，已有 state 时从 `state.components` 移除；`all` 清空当前基线。
+它不修改 bundle，也不做依赖展开。
+
+`--component` 在 `install` / `update` 成功时随最终方案写入 `state.components`；
+`plan` 和 `--downloads` 不写状态。
 
 `--downloads` 只做第 1～3 步，不解压、不编译、不写状态；下载、解压或编译失败时
 命令直接退出，也不写状态文件。
@@ -1556,12 +1574,12 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | `sha256` | catalog 里的校验和 |
 | `unpack` | 解压目录；bundled standalone 组件显示拷贝出来的构建目录；预编译工具显示安装前缀；无源码工具不输出 |
 | `prefix` | 安装前缀 |
-| `needs` | 实际依赖的 `dep:*` / 产品节点 |
+| `needs` | 实际依赖的 `dep:*` / `component:*` / 产品节点；`component:*` 表示 PHP 组件依赖边 |
 | `tools` | 本节点解析到的构建工具，如 `autoconf 2.72 (store)`、`make 4.4.1 (host)` |
 | `for` | 工具节点专用：哪些节点需要这一版，按名字去重，如 `["xdebug"]`；其他节点为空 |
 | `for_all` | 工具节点专用：`for` 覆盖本次全部非工具节点时为 `true`，文本显示 `all nodes` |
 | `modules` | 组件提供的模块 |
-| `deps` | 组件选中的依赖集成：`[{name, features}]` |
+| `deps` | 组件选中的依赖集成：`[{name, features}]`（dep 槽）；组件依赖转发不在此字段 |
 | `features` | 该组件 / 依赖实际启用的 feature（含历史累计） |
 | `configure` | 展开后的 configure 参数；产品节点末尾包含 `--configure` 追加的参数和 Linker 变量 / flags |
 | `linker` | 本节点的 Linker 注入方式：`env:LDFLAGS` / `cmake-linker-type:MOLD` / `cmake-flags`；`system` 和工具节点不输出 |
@@ -2205,7 +2223,7 @@ phprt install php@8.5 --component swoole --downloads
 phprt install php@7.4 --component swoole --offline
 ```
 
-- 方案 = state 里的组件 ∪ 本次 `--component` 点名的组件，和 `install` 完全一致。
+- 方案 = state 里的组件 - `--disable-default-component` + 本次 `--component` 点名的组件（`all` 清空基线），和 `install` 完全一致；`--downloads` 只下载，不写 state。
 - 下载清单直接来自求解结果，不单独再算一遍；缓存命中就跳过。
 - 下载之前已经判定过依赖复用：条目完整的依赖不下载，显示 `复用（跳过下载）`。
   `--downloads` 不参与这个判定，仍然全量下载源码，供之后离线安装；缓存为空时
@@ -3001,6 +3019,11 @@ phprt catalog update --fill-sha256 xdebug         # 回填已有条目缺失的 
 | 未知组件 | `未知组件 component:nope` |
 | 契约不支持的挂载方式 | `component:xdebug 契约不支持 mode:static（支持：shared）` |
 | 组件没有这个依赖集成 | `component:curl 没有依赖集成 nope（可写：libcurl）；需要在 recipe 的 dep_configure 里声明` |
+| 组件没有这个组件依赖集成 | `component:swoole 没有组件依赖集成 component:nope（可写：pdo）；需要在 recipe 的 component_configure 里声明` |
+| 组件依赖目标不存在 / 不属于当前产品 | `component:parent 的 needs 指向不存在的组件 component:nope` / `component:parent 的 needs 指向 component:nope，但它属于产品 other，不是 php` |
+| 组件依赖成环 | `组件依赖成环: component:a -> component:b -> component:a` |
+| 显式组件转发目标未进入方案 | `component:parent 的 component:nope 需要依赖组件 component:nope 进入方案；请同时选中对应 feature 或去掉该转发` |
+| 目标组件没有这个 feature | `组件 component:pdo 没有 feature nope` |
 | 组件没有这个 feature | `component:openssl 没有 feature nope（可用：argon2）` |
 | feature 写法不对 | `component:openssl 的 feature: 后面必须写方括号，例如 feature:[argon2]` |
 | feature 的产品条件不满足 | `component:openssl 的 feature argon2 需要产品系列 8.4, 8.5, 8.6，当前 8.2` |
@@ -3024,7 +3047,9 @@ phprt catalog update --fill-sha256 xdebug         # 回填已有条目缺失的 
 | 禁用非默认组件 | `--disable-default-component swoole 不是 php@8.5 的默认组件（默认：curl, ffi, gettext, libxml, mbstring, mysqli, opcache, openssl, pcntl, pdo_mysql, pdo_sqlite, shmop, sockets, sodium, sqlite3, sysvmsg, sysvsem, sysvshm, zip, zlib）` |
 | 禁用的名字有空片段 | `--disable-default-component openssl,,curl 里有空的片段` |
 | 禁用的名字重复 | `--disable-default-component 重复指定了 openssl` |
-| 同时启用和禁用 | `--component 和 --disable-default-component 同时指定了 openssl` |
+| `all` 和具体组件名混用 | `--disable-default-component all 只能单独使用，不能和具体组件名混用` |
+| 重复指定 `all` | `--disable-default-component 重复指定了 all` |
+| 具名禁用和启用同名组件 | `--component 和 --disable-default-component 同时指定了 openssl` |
 | 旧 Bundle DSL | `[component_presets]` / `[dep_features]` / `[dep_variants]` 已被 `[component_options]` / `[dep_options]` 取代；`[default_components]` 只写 `{}` |
 | 状态文件是旧格式 | `state.json 是旧格式（version=2）...` |
 | 移除不在方案里的组件 | `component:nope 不在构建方案里` |

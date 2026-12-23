@@ -216,14 +216,15 @@ phprt install php@8.2 --component swoole=version:6.0
 
 | 写法 | 作用范围 |
 | --- | --- |
-| `--component 名字` | 只影响这次方案，不写进 `state.components` |
-| `--component 名字=version:线` | 组件只影响这次方案；显式线会写进 `state.bindings`，后续不带参数时仍沿用 |
+| `--component 名字` | `install` / `update` 成功后写入最终 `state.components`；`plan` 只预览不写 |
+| `--component 名字=version:线` | 同上写入 `state.components`；显式线写进 `state.bindings`，后续不带参数时仍沿用 |
 | `--dep 槽=线` | 显式线会写进 `state.bindings`，后续不带参数时仍沿用 |
+| `--disable-default-component 名字[,名字...]` | `install` / `update` 从最终方案扣除；`all` 清空当前基线，再叠加 `--component` |
 | `add <安装目标>@<系列> 名字` | 写进 `state.components`，并立即构建；这是当前项目的持久方案 |
 
-所以不要把 `--component` 当成项目配置：长期默认值改 Bundle；当前项目要长期保留某个
-组件，用 `add`。`version:` / `--dep` 留下的显式线会优先于 Bundle，试完要回到默认时，
-显式再指定 Bundle 的线，或先把组件 `remove` 再加回。
+Bundle 默认值仍是长期默认；当前项目要长期保留某个组件，可以用 `install --component`
+（或 `add` 立即增量构建）；只预览用 `plan --component`。`version:` / `--dep` 留下的显式线
+会优先于 Bundle，试完要回到默认时，显式再指定 Bundle 的线，或先把组件 `remove` 再加回。
 
 ## 4. 加扩展 / 改默认组件
 
@@ -252,9 +253,44 @@ phprt add php@8.5 'gd=mode:shared'
 ```
 
 PHP 的 `static` 会编进 PHP 本体，加删都要重编；`shared` 只多编一个扩展。一次只写一个
-组件，多个组件分多条命令。phprt 不展开组件之间的依赖：需要另一个组件（例如 DOM 需要
-`libxml`）时，要把那个组件也写进方案。组件 recipe 里 `needs` 声明的依赖库会自动进入
-闭包，不需要手工加进组件列表。
+组件，多个组件分多条命令。组件 recipe 的 `needs` / `feature.needs` 声明的依赖库和
+PHP 组件目标会自动进入闭包与构建顺序：裸名字是 dep 槽，PHP 组件依赖写成
+`component("名字")`（如 DOM / XSL 声明 `component("libxml")`，XSL 另声明
+`component("dom")`，`pdo_pgsql` 声明 `component("pdo")`）。依赖组件只进入本次方案，
+不写回 state 的显式组件列表。
+
+### 声明组件依赖与可选 feature
+
+- 硬依赖写进基础 `needs`：`needs = ["libxslt", component("dom"), component("libxml")]`；
+  依赖组件会先构建、先加载，static fold 时编进同一产品，shared 时保证 ini 加载顺序。
+- 可选集成写成 feature，只有选中该 feature 时才带入组件和参数：
+
+```python
+features = {
+    "session": feature(
+        needs = [component("session")],
+        configure = ["--enable-redis-session"],
+    ),
+    "igbinary": feature(
+        needs = [component("igbinary")],
+        configure = ["--enable-redis-igbinary"],
+    ),
+}
+```
+
+- 不要把可选 / 条件集成写成无条件 `needs`：例如 `ev` 可选 `sockets`、`exif` 可选
+  `mbstring`、`soap` 可选 `session`、`xmlreader` 探测到 `dom` 才要求、`swoole` 可选
+  `openssl`，都不要强制带入组件；按需做成 feature 或由用户显式选择。
+- `mysqlnd` 不登记为独立组件：启用 `mysqli` / `pdo_mysql` 时由 PHP 隐式编入，
+  不要写 `component("mysqlnd")`。
+- 组件间固定 configure 参数用 `component_configure = {"目标组件": ["--enable-xxx"]}`，
+  key 必须在 `needs` 或某个 feature 的 `needs` 里；用户 / bundle 用
+  `--component '父组件=component:目标组件[feature]'` 或
+  `[component_options.父组件."<作用域>"] component_deps = { 目标组件 = ["feature"] }`
+  触发它并把 feature 转给目标组件。转发列表是 delta，目标组件自己的显式 `feature:`
+  优先；目标组件未进入方案时 Bundle 默认转发告警丢弃，CLI / State 显式转发报错。
+- `dep_configure` / `deps` 只管 dep 槽；组件依赖使用独立的 `component("名字")`、
+  `component_configure`、`component_deps` 命名空间，不混用。
 
 ### 改成默认组件
 
@@ -267,6 +303,8 @@ PHP 的 `static` 会编进 PHP 本体，加删都要重编；`shared` 只多编�
 [component_options.myext."1.2"]
 features = ["foo"]
 deps = { libcurl = ["ssl"] }
+# 把目标组件的 feature 转发给 PHP 组件依赖；需 recipe 声明 component_configure
+component_deps = { raphf = ["foo"] }
 
 [component_options.gd."8.6"]
 mode = "shared"
@@ -283,7 +321,8 @@ gd = {}
 - `[default_components]` 必须放在 TOML 文件最后；表头之后的裸键都属于它。
 - 默认集合只在**首次安装**（还没有 state）时铺进方案。已有项目不会自动补新默认项，
   要用 `add` 加进去；State 只保存显式 Options，Bundle 默认不写入 State。
-- `[component_options]` 只决定组件被选中时用什么 Options，不会让组件默认安装。
+- `[component_options]` 只决定组件被选中时用什么 Options，不会让组件默认安装；
+  `component_deps` 转发目标组件未进入方案时提示并丢弃（显式 CLI / State 转发报错）。
 
 ### 依赖库的 feature 默认值
 

@@ -9,7 +9,7 @@ def target(ctx):
         modes = ["static", "shared"],
         # 5.1 起支持外部 nghttp2；static fold 必须用树内 nghttp2，避免和 PHP
         # 已静态链接的 libcurl nghttp2 重复定义。
-        needs = ["libcurl", "openssl", "nghttp2"],
+        needs = ["libcurl", "openssl", "nghttp2", component("curl")],
         tools = [tool("autoconf", min = "2.68")],
         # 5.1 默认 --enable-brotli=yes，configure 找到 libbrotli 就会链接；
         # 只跳过运行时审计的未声明告警。

@@ -6,9 +6,26 @@ def target(ctx):
         modes = ["static", "shared"],
         needs = ["libmemcached", "zlib"],
         tools = [tool("autoconf", min = "2.68")],
+        # 和 redis 一样：session / igbinary / msgpack 是可选集成，只在选中
+        # feature 时引入组件和 configure。
+        features = {
+            "session": feature(
+                needs = [component("session")],
+                configure = ["--enable-memcached-session"],
+                desc = "把 PHP session 保存到 Memcached",
+            ),
+            "igbinary": feature(
+                needs = [component("igbinary")],
+                configure = ["--enable-memcached-igbinary"],
+                desc = "使用 igbinary 序列化",
+            ),
+            "msgpack": feature(
+                needs = [component("msgpack")],
+                configure = ["--enable-memcached-msgpack"],
+                desc = "使用 msgpack 序列化",
+            ),
+        },
         ignored = {
-            "--enable-memcached-igbinary": "少用：需要 igbinary 扩展；序列化用 PHP 自带实现",
-            "--enable-memcached-msgpack": "少用：需要 msgpack 扩展；序列化用 PHP 自带实现",
             "--enable-memcached-protocol": "少用：libmemcached 的二进制协议服务端支持，PHP 扩展用不到",
             "--with-system-fastlz": "少用：扩展自带 FastLZ，不需要系统库",
             "--with-zstd": "缺依赖（未排期）：zstd",
@@ -22,7 +39,6 @@ def target(ctx):
             "--with-libmemcached-dir={dep:libmemcached}",
             "--with-zlib-dir={dep:zlib}",
             "--disable-memcached-sasl",
-            "--enable-memcached-session",
             "--enable-memcached-json",
         ],
         ini = "20-memcached.ini",

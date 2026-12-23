@@ -557,6 +557,7 @@ pub fn run(
         } else {
             link_closure(reg, sel, features, target)?
         };
+        let component_deps = component_dependency_names(reg, sel, target)?;
         // 每个节点只链接自己变体的前缀：static 主 unit 用 .a，shared 组件用 .so。
         // 不区分变体的 dep 没有自己的变体，按主 unit 的前缀解析。
         let mut linked: Vec<(String, Option<Variant>, PathBuf)> = Vec::new();
@@ -813,6 +814,7 @@ pub fn run(
                 copy_from: copy_sig.as_deref(),
                 dep_sigs: &dep_sigs,
                 deps: &deps,
+                component_deps: &component_deps,
                 tools: opts.tools.tools_of(&target.id()),
                 tool_sigs: &tool_sigs,
                 build: opts.build,
@@ -1742,6 +1744,8 @@ struct SigInputs<'a> {
     copy_from: Option<&'a str>,
     dep_sigs: &'a BTreeMap<DepKey, String>,
     deps: &'a BTreeSet<String>,
+    /// 本节点的 PHP 组件依赖名；它们的构建签名也要进本节点签名。
+    component_deps: &'a BTreeSet<String>,
     tools: &'a [crate::tools::ResolvedTool],
     tool_sigs: &'a BTreeMap<(String, String), String>,
     build: &'a str,
@@ -1760,6 +1764,7 @@ fn signature(reg: &Registry, target: &Target, inputs: &SigInputs<'_>) -> Result<
         copy_from,
         dep_sigs,
         deps,
+        component_deps,
         tools,
         tool_sigs,
         build,
@@ -1834,6 +1839,17 @@ fn signature(reg: &Registry, target: &Target, inputs: &SigInputs<'_>) -> Result<
             .or_else(|| dep_sigs.get(&(name.clone(), Some(Variant::Static))));
         if let Some(sig) = sig {
             out.push_str(&format!("dep-sig={sig}\n"));
+        }
+    }
+    for name in *component_deps {
+        let component = reg.component(name)?;
+        out.push_str(&format!("component={} {}\n", name, component.version));
+        let sig = dep_sigs
+            .get(&(name.clone(), None))
+            .or_else(|| dep_sigs.get(&(name.clone(), Some(Variant::Shared))))
+            .or_else(|| dep_sigs.get(&(name.clone(), Some(Variant::Static))));
+        if let Some(sig) = sig {
+            out.push_str(&format!("component-sig={sig}\n"));
         }
     }
     Ok(out)
@@ -2752,9 +2768,7 @@ pub(crate) fn link_closure(
         Kind::Dep => walk_dep(reg, features, &target.name, &mut out),
         Kind::Tool => {}
         Kind::Component => {
-            for need in crate::behavior::effective_needs(target, Some(sel), None) {
-                walk_dep(reg, features, need.slot(), &mut out);
-            }
+            walk_component_link(reg, sel, features, target, &mut out, &mut BTreeSet::new())?;
         }
         Kind::Product => {
             for need in crate::behavior::effective_needs(target, Some(sel), None) {
@@ -2766,11 +2780,79 @@ pub(crate) fn link_closure(
                 if reg.product_mode(component, &mode)?.strategy_kind()? != Strategy::Fold {
                     continue;
                 }
-                for need in crate::behavior::effective_needs(component, Some(sel), None) {
-                    walk_dep(reg, features, need.slot(), &mut out);
+                walk_component_link(
+                    reg,
+                    sel,
+                    features,
+                    component,
+                    &mut out,
+                    &mut BTreeSet::new(),
+                )?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 组件的 C 依赖闭包。
+///
+/// 组件自己的 dep needs 总是进入闭包；组件依赖只有以 fold 方式编进同一个
+/// link unit 时才把它的 dep needs 一并带进来。standalone / shared 依赖组件
+/// 有自己的产物和运行时闭包，父组件只需要加载顺序，不链接它的 C 库。
+fn walk_component_link(
+    reg: &Registry,
+    sel: &Selection,
+    features: &BTreeMap<String, Vec<String>>,
+    component: &Target,
+    out: &mut BTreeSet<String>,
+    seen: &mut BTreeSet<String>,
+) -> Result<()> {
+    if !seen.insert(component.name.clone()) {
+        return Ok(());
+    }
+    for need in crate::behavior::effective_needs(component, Some(sel), None) {
+        walk_dep(reg, features, need.slot(), out);
+    }
+    for name in crate::behavior::effective_component_needs(component, Some(sel), None) {
+        let dependency = reg.component(&name)?;
+        let mode = sel.mode_of(dependency);
+        if reg.product_mode(dependency, &mode)?.strategy_kind()? != Strategy::Fold {
+            continue;
+        }
+        walk_component_link(reg, sel, features, dependency, out, seen)?;
+    }
+    Ok(())
+}
+
+/// 本节点直接依赖的 PHP 组件名：组件自己的组件目标；产品汇总 fold 组件的。
+pub(crate) fn component_dependency_names(
+    reg: &Registry,
+    sel: &Selection,
+    target: &Target,
+) -> Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    match target.kind {
+        Kind::Component => {
+            out.extend(crate::behavior::effective_component_needs(
+                target,
+                Some(sel),
+                None,
+            ));
+        }
+        Kind::Product => {
+            for name in &target.components {
+                let component = reg.component(name)?;
+                let mode = sel.mode_of(component);
+                if reg.product_mode(component, &mode)?.strategy_kind()? == Strategy::Fold {
+                    out.extend(crate::behavior::effective_component_needs(
+                        component,
+                        Some(sel),
+                        None,
+                    ));
                 }
             }
         }
+        _ => {}
     }
     Ok(out)
 }
@@ -4424,6 +4506,7 @@ mod tests {
             url: String::new(),
             sha256: String::new(),
             needs: vec![],
+            component_needs: vec![],
             tools: vec![],
             toolchain: None,
             bundled: vec![],
@@ -4450,6 +4533,7 @@ mod tests {
             env: Default::default(),
             constraints: Default::default(),
             dep_configure: Default::default(),
+            component_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),
             features: Default::default(),
@@ -6311,6 +6395,7 @@ mod tests {
                 copy_from,
                 dep_sigs,
                 deps,
+                component_deps: &BTreeSet::new(),
                 tools: &[],
                 tool_sigs: &BTreeMap::new(),
                 build,
@@ -6684,6 +6769,83 @@ mod tests {
         let sig_new = sig_of(&reg, component, &commands, None, &dep_sigs, &deps);
         assert_ne!(sig_old, sig_new);
         assert!(sig_new.contains("dep-sig=new-dep-sig"));
+    }
+
+    #[test]
+    fn signature_includes_component_dependency_version_and_signature() {
+        let sel = Selection::default();
+        let mut curl = bundled("curl", &["libcurl"], &[]);
+        curl.version = "8.5.12".into();
+        let mut child = external("swoole", &[], &[]);
+        child.version = "6.2.7".into();
+        child.component_needs = vec!["curl".into()];
+        let reg = Registry::from_targets(vec![
+            dep("libcurl", &[]),
+            curl,
+            child.clone(),
+            product(&["swoole", "curl"]),
+        ])
+        .unwrap();
+        let target = reg.component("swoole").unwrap();
+        let component_deps = component_dependency_names(&reg, &sel, target).unwrap();
+        assert_eq!(
+            component_deps.iter().cloned().collect::<Vec<_>>(),
+            vec!["curl".to_owned()]
+        );
+        let commands = vec![Cmd::Shell("make".into())];
+        let mut dep_sigs = BTreeMap::new();
+        dep_sigs.insert(
+            ("curl".to_owned(), Some(Variant::Static)),
+            "curl-sig-a".into(),
+        );
+        let sig_with = |reg: &Registry, target: &Target, dep_sigs: &BTreeMap<DepKey, String>| {
+            signature(
+                reg,
+                target,
+                &SigInputs {
+                    strategy: Some(Strategy::Standalone),
+                    variant: Some(Variant::Shared),
+                    commands: &commands,
+                    env: &BTreeMap::new(),
+                    artifacts: &[],
+                    copy_from: None,
+                    dep_sigs,
+                    deps: &BTreeSet::new(),
+                    component_deps: &component_deps,
+                    tools: &[],
+                    tool_sigs: &BTreeMap::new(),
+                    build: "host",
+                },
+            )
+            .unwrap()
+        };
+        let sig_a = sig_with(&reg, target, &dep_sigs);
+        assert!(sig_a.contains("component=curl 8.5.12"), "{sig_a}");
+        assert!(sig_a.contains("component-sig=curl-sig-a"), "{sig_a}");
+        dep_sigs.insert(
+            ("curl".to_owned(), Some(Variant::Static)),
+            "curl-sig-b".into(),
+        );
+        let sig_b = sig_with(&reg, target, &dep_sigs);
+        assert_ne!(sig_a, sig_b);
+        assert!(sig_b.contains("component-sig=curl-sig-b"), "{sig_b}");
+
+        let mut newer = bundled("curl", &["libcurl"], &[]);
+        newer.version = "8.5.13".into();
+        let reg2 = Registry::from_targets(vec![
+            dep("libcurl", &[]),
+            newer,
+            child,
+            product(&["swoole", "curl"]),
+        ])
+        .unwrap();
+        let sig_c = sig_with(
+            &reg2,
+            reg2.component("swoole").unwrap(),
+            &dep_sigs,
+        );
+        assert_ne!(sig_b, sig_c);
+        assert!(sig_c.contains("component=curl 8.5.13"), "{sig_c}");
     }
 
     #[test]

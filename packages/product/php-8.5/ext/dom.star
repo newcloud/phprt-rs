@@ -6,7 +6,7 @@ def target(ctx):
     return component(
         modules = ["dom"],
         modes = ["static"],
-        needs = ["libxml2"],
+        needs = ["libxml2", component("libxml")],
         configure = ["--enable-dom"],
         desc = "DOM 扩展，依赖 libxml 扩展与 libxml2；xsl 的前置组件（8.5+ 仅支持静态编入）",
     )

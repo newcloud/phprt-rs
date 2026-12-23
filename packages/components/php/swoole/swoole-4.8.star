@@ -7,7 +7,7 @@ def target(ctx):
     return component(
         modules = ["swoole"],
         modes = ["static", "shared"],
-        needs = ["libcurl", "openssl"],
+        needs = ["libcurl", "openssl", component("curl")],
         tools = [tool("autoconf", min = "2.68")],
         # 4.8 无条件编译 bundled nghttp2；recipe 不打开 --enable-http2，
         # 把 bundled 源码也放进 http2 条件里，避免和 PHP 静态链入的 nghttp2 重复。

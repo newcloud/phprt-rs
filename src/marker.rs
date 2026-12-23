@@ -463,6 +463,15 @@ fn render_scheme(
                 },
             });
         }
+        for (target, features) in &spec.component_deps {
+            attributes.push(SpecAttribute {
+                key: "component".to_owned(),
+                value: SpecValue::ComponentFeatures {
+                    name: target.clone(),
+                    features: features.clone(),
+                },
+            });
+        }
         let pinned = exact
             .and_then(|exact| exact.get(name))
             .filter(|_| !is_dep(name))
@@ -674,6 +683,12 @@ pub fn scheme_digest(
             features.sort();
             let joined: Vec<&str> = features.iter().map(|item| item.as_str()).collect();
             text.push_str(&format!("dep={dep}[{}]\n", joined.join(",")));
+        }
+        for (target, features) in &spec.component_deps {
+            let mut features: Vec<&String> = features.iter().collect();
+            features.sort();
+            let joined: Vec<&str> = features.iter().map(|item| item.as_str()).collect();
+            text.push_str(&format!("component_dep={target}[{}]\n", joined.join(",")));
         }
         if let Some(line) = &spec.version {
             text.push_str(&format!("version={line}\n"));

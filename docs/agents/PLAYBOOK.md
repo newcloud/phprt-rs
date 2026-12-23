@@ -79,11 +79,13 @@ NGINX=$(ls -d .phprt/nginx-1.29.* | head -1)
 
 1. `phprt plan php@8.5`，确认当前组件集合和依赖。
 2. 确认组件 recipe 存在，且 `LINES` 覆盖当前系列。
-3. `phprt add php@8.5 <组件>`；只验证一次时用 `phprt install php@8.5 --component <组件>`。
+3. `phprt add php@8.5 <组件>`；安装时一并选择用 `phprt install php@8.5 --component <组件>`，
+   成功后写入最终 state；只先验证求解一次用 `phprt plan php@8.5 --component <组件>`。
 4. `phprt show php@8.5 --installed`。
 5. `./myphp-8.5 -m | grep -w <组件>`。
 
-不要用 `--component` 做长期配置；它不写 state，下次不带参数就没了。
+`install` / `update` 的 `--component` 会写进最终 `state.components`；只预览、不改方案用
+`plan --component`。
 
 ### 2.2 把 bundled 扩展改成 shared
 

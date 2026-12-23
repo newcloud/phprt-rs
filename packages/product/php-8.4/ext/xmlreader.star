@@ -4,7 +4,7 @@ def target(ctx):
     return component(
         modules = ["xmlreader"],
         modes = ["static", "shared"],
-        needs = ["libxml2"],
+        needs = ["libxml2", component("libxml")],
         tools = [tool("autoconf", min = "2.68")],
         configure = ["--enable-xmlreader"],
         ini = "20-xmlreader.ini",

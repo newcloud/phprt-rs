@@ -10,7 +10,7 @@
 
 | 处置 | 写法 | 什么时候用 |
 | --- | --- | --- |
-| 固定 | `configure` / `dep_configure` | recipe 自己决定，用户不需要选 |
+| 固定 | `configure` / `dep_configure` / `component_configure` | recipe 自己决定，用户不需要选 |
 | 固定（单值选项） | `configure_options` | 多个来源要给同一个选项追加值（nginx 的 `--with-*-opt`） |
 | 暴露 | `features`（扩展自己 / 依赖库） | 用户可能想开或关 |
 | 暴露且带依赖 | `features.<名字>.needs` | 开关需要额外的库，只在该开关选中时引入 |
@@ -25,7 +25,7 @@ phprt install php@8.5
 # 2. 对照上游选项清单
 phprt audit php@8.5
 
-# 3. 逐个处置：写进 features / dep_configure，或写进 ignored 并给理由
+# 3. 逐个处置：写进 features / dep_configure / component_configure，或写进 ignored 并给理由
 
 # 4. 再跑一次，直到没有「未处理」
 phprt audit php@8.5
@@ -60,13 +60,13 @@ component:openssl
 
 ## 2. 组件 feature 与依赖 feature 的区别
 
-| | 组件 feature | 依赖 feature |
-| --- | --- | --- |
-| 归谁 | PHP 扩展自己 | 依赖库 |
-| 怎么开 | `--component 组件=feature:[名字]` | `--component 组件=dep:依赖[名字]` 或 `--dep '依赖=feature:[名字]'` |
-| 怎么关 | `feature:[]`、`feature:[...,-名字]` 或省略 | `dep:依赖[-名字]`（delta）或 `--dep '依赖=feature:[...,-名字]'` |
-| 声明位置 | component 的 `features` | dep 的 `features` |
-| 例子 | openssl 的 `argon2` | libcurl 的 `ssl` / `nghttp2` |
+| | 组件 feature | 依赖 feature | 组件依赖 feature |
+| --- | --- | --- | --- |
+| 归谁 | PHP 扩展自己 | 依赖库 | 另一个 PHP 扩展组件 |
+| 怎么开 | `--component 组件=feature:[名字]` | `--component 组件=dep:依赖[名字]` 或 `--dep '依赖=feature:[名字]'` | `--component 组件=component:组件[名字]` |
+| 怎么关 | `feature:[]`、`feature:[...,-名字]` 或省略 | `dep:依赖[-名字]`（delta）或 `--dep '依赖=feature:[...,-名字]'` | `component:组件[-名字]`（delta）或目标的 `feature:[...]` |
+| 声明位置 | component 的 `features` | dep 的 `features` | 父组件 `component_configure` + 目标组件的 `features` |
+| 例子 | openssl 的 `argon2` | libcurl 的 `ssl` / `nghttp2` | 父组件 `needs = [component("raphf")]`，`component:raphf[foo]` |
 
 三层列表都支持 `...` / `-名字` / `[]` 集合表达式，区别和组合规则见 2.3。
 组件 `dep:NAME[...]` 是 delta；`--dep 'NAME=feature:[...]'` 没有 `...` 时替换依赖的
@@ -77,7 +77,8 @@ component:openssl
 feature）；命令在基础 Flow 之后、变体库清理之前按 feature 名顺序展开执行，并进入
 `build_id` 和 `plan`。组件 feature 也支持 `disable`：未选中且可用时追加到组件 / 产品
 configure，用来关掉上游默认 ON 的选项。扩展的 `dep_configure` 是选中 `dep:依赖` 时给
-**扩展**加的编译参数。
+**扩展**加的编译参数；`component_configure` 是选中 `component:组件` 时给**扩展**加的
+编译参数，并与 `component_deps` 的 feature 转发一起作用于 PHP 组件依赖。
 
 ### 2.1 依赖库多个后端时怎么切 feature
 
@@ -451,7 +452,7 @@ phprt install php@8.5 --dep 'openssl=feature:[...,apps]'
 
 ## 6. 带依赖的 feature
 
-开关需要额外库时，写 `needs`，不要在 `needs` 里无条件加库：
+开关需要额外库或另一个 PHP 组件时，写 `needs`，不要在 `needs` 里无条件加依赖：
 
 ```python
 features = {
@@ -459,12 +460,31 @@ features = {
         needs = ["c-ares"],
         configure = ["--enable-cares"],
     ),
+    "session": feature(
+        needs = [component("session")],
+        configure = ["--enable-redis-session"],
+    ),
 }
 ```
 
-- 只有选中这个 feature 时，依赖才进构建顺序和链接闭包。
-- 依赖本身要按第 1～4 条判断默认是否开启；上面这个 cares 默认关。
+- 只有选中这个 feature 时，依赖才进构建顺序和链接闭包；dep 槽写裸名字，PHP 组件
+  依赖必须写 `component("名字")`，两者不共用命名空间。`mysqlnd` 不登记为独立组件，
+  不能写 `component("mysqlnd")`。
+- 组件被选中后，基础组件依赖自动进入方案并排在父组件前；feature 的组件依赖只在
+  该 feature 选中时进入。可选 / 条件集成（`ev → sockets`、`exif → mbstring`、
+  `soap → session`、`xmlreader` 探测 `dom`、`swoole → openssl` 等）不要写成硬依赖；
+  需要时做成可选 feature 或由用户显式选择组件。
+- 依赖本身要按第 1～4 条判断默认是否开启；上面这个 cares 默认关，redis / memcached
+  的 `session` 由 bundle 的 `component_options` 默认开启以保持原有构建结果，用户可用
+  `feature:[-session]` 关闭并去掉依赖。
 - 依赖库用 pkg-config 找自己的位置时，`PKG_CONFIG_PATH` 已经包含它的前缀。
+- 组件间 feature / 参数转发：recipe 在父组件里声明
+  `component_configure = {"目标组件": ["--enable-xxx"]}`，CLI 写
+  `组件=component:目标组件[feature,-other]`，bundle 在
+  `[component_options.<父组件>."<作用域>"]` 写
+  `component_deps = { 目标组件 = ["feature"] }`；转发表达式是 delta，目标组件自己的
+  CLI / State feature 表达式优先。`component:目标组件` 还负责触发
+  `component_configure` 的固定 configure 参数。
 
 ## 7. 验收
 
@@ -478,6 +498,9 @@ phprt plan php@8.5             # 检查 features / dep 行和 configure 参数
 phprt plan php@8.5                          # 不应出现 dep:c-ares
 phprt plan php@8.5 --component 'swoole=feature:[cares]'
                                             # 出现 dep:c-ares，swoole configure 带 --enable-cares
+
+# PHP 组件依赖：关闭默认 libxml 后选中 xsl 自动带入 dom / libxml
+phprt plan php@8.5 --disable-default-component libxml --component xsl
 ```
 
 真构建至少要覆盖一次默认集：`phprt install php@8.5`，并确认默认开启的能力在

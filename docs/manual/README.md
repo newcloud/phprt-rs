@@ -51,7 +51,8 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | 装 nginx | `phprt install nginx@1.29` | [NGINX.md](NGINX.md) |
 | 装 GreatSQL | `phprt install greatsql@8.4` | [GREATSQL.md](GREATSQL.md) |
 | 加扩展 | `phprt add php@8.5 swoole` | [PHP.md](PHP.md) |
-| 本次方案临时加扩展 | `phprt install php@8.5 --component swoole` | [USER.md](USER.md) |
+| 安装时选择扩展（写入方案） | `phprt install php@8.5 --component swoole` | [USER.md](USER.md) |
+| 从默认集里只留少数组件 | `phprt install php@8.5 --disable-default-component all --component "curl,mysqli,pdo_mysql"` | [USER.md](USER.md) |
 | 本次换依赖线 | `phprt install php@8.5 --dep openssl=4.0` | [RECIPES.md](RECIPES.md) |
 | 开关依赖自己的 feature | `phprt install php@8.6 --component gd --dep 'jpeg=feature:[...,-simd]'` | [USER.md](USER.md) |
 | 换依赖来源 | `phprt install greatsql@8.4 --dep 'icu=source:managed'` | [USER.md](USER.md) |

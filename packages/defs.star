@@ -483,6 +483,7 @@ def component(
         needs = [],
         tools = [],
         dep_configure = {},
+        component_configure = {},
         prepare = [],
         features = {},
         ignored = {},
@@ -504,14 +505,20 @@ def component(
     modes 是组件可挂载方式的能力声明（非空），默认方式由产品 profile.defaults
     与 Bundle 决定；Recipe 不声明 default_mode。
     needs / dep_configure / prepare / env / constraints 与旧版语义一致。
+    needs 里的组件依赖写成 component("名字")（单参数、无其它关键字）：它表示
+    PHP 扩展组件，不是 dep 槽；feature(needs = [component("名字")]) 只在选中该
+    feature 时引入组件。
     runtime_ignore 是运行时审计白名单（SONAME -> 理由）：只跳过该组件 standalone
     产物 DT_NEEDED 里由 dep 提供、但不在声明闭包中的告警，不影响复制和 ldd 检查。
     """
+    if type(modes) == "string":
+        return {"component": modes}
     return {
         "modes": modes,
         "needs": needs,
         "tools": tools,
         "dep_configure": dep_configure,
+        "component_configure": component_configure,
         "prepare": prepare,
         "features": features,
         "ignored": ignored,

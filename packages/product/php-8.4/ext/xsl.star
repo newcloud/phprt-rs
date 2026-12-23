@@ -4,7 +4,7 @@ def target(ctx):
     return component(
         modules = ["xsl"],
         modes = ["static", "shared"],
-        needs = ["libxslt"],
+        needs = ["libxslt", component("dom"), component("libxml")],
         tools = [tool("autoconf", min = "2.68")],
         configure = ["--with-xsl"],
         ini = "20-xsl.ini",

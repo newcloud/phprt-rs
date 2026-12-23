@@ -32,6 +32,8 @@ pub struct ComponentOptions {
     pub features: Option<FeatureExpr>,
     /// Some(map)：本层明确写了 `deps`；空 vec 表示清除该槽的转发。
     pub deps: Option<BTreeMap<String, Vec<String>>>,
+    /// Some(map)：本层明确写了 `component_deps`；空 vec 仍表示选中该组件集成。
+    pub component_deps: Option<BTreeMap<String, Vec<String>>>,
 }
 
 /// `[dep_options.<槽>."<包@线>"]` 的原始内容。
@@ -69,6 +71,7 @@ pub struct ResolvedComponentOptions {
     /// 所有层里声明过的 feature 名（含被后续层关闭的 `-name`），用于离选校验与报错。
     pub declared_features: BTreeMap<String, OptionOrigin>,
     pub deps: BTreeMap<String, (Vec<String>, OptionOrigin)>,
+    pub component_deps: BTreeMap<String, (Vec<String>, OptionOrigin)>,
 }
 
 /// 合并后的一组依赖 Options。
@@ -127,6 +130,14 @@ pub fn apply_component_options(
                     .deps
                     .insert(slot.clone(), (list.clone(), origin.clone()));
             }
+        }
+    }
+    if let Some(component_deps) = &raw.component_deps {
+        for (target_name, list) in component_deps {
+            target.component_deps.insert(
+                target_name.clone(),
+                (list.clone(), origin.clone()),
+            );
         }
     }
 }

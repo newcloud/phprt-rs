@@ -5,7 +5,7 @@ def target(ctx):
     return component(
         modules = ["swoole"],
         modes = ["static", "shared"],
-        needs = ["libcurl", "openssl", "nghttp2"],
+        needs = ["libcurl", "openssl", "nghttp2", component("curl")],
         tools = [tool("autoconf", min = "2.68")],
         # 6.0 起用 --with-openssl-dir 启用 SSL；6.2 删掉了旧的 --enable-openssl。
         # 不传 --disable-brotli：它与 PHP ext/brotli 的 --enable-brotli 同名，static

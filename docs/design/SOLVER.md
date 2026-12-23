@@ -192,6 +192,10 @@ provider 的 `self.line` 是包线（`2.3`）；`deps.<槽>` 的 key 仍然是�
                  + --component
 ```
 
+- `--disable-default-component all` 清空上面公式的基线（无 state 时为 `[default_components]`，
+  有 state 时为 `state.components`），之后 `--component` 可以重新加回默认组件；`all` 只能
+  单独指定。`install` / `update` 成功后把最终方案写入 `state.components`（包含
+  `--component` 的组件），`plan` 不写。
 - `[default_components]` 只是默认安装集合，条目写 `name = {}`，必须是文件最后一个表；
   Options 写在 `[component_options.<组件>."<作用域>"]`，不决定组件是否默认安装。
 - 默认组件必须是当前产品系列的 component recipe：产品 `bundled` 子集，或兼容当前系列的外部组件（如 PHP 8.6 的兼容外部扩展）。外部默认组件按 profile 的 source 默认 mode 安装。
@@ -203,6 +207,12 @@ provider 的 `self.line` 是包线（`2.3`）；`deps.<槽>` 的 key 仍然是�
   已有 State 不随 `default_components` / `component_options` 变化。
 - 有依赖的 bundled 组件仍要和依赖一起进入方案；依赖闭包由插件 / 组件 `needs` 和 feature
   `needs` 展开，不做隐式裁剪。
+- 组件 `needs` / 选中 feature 的 `needs` 里的 `component("名字")` 目标自动进入本次
+  方案与构建顺序：基础目标随父组件进入，feature 目标只在该 feature 选中时进入；
+  目标组件不存在、不属于当前产品或当前系列 compat 不可用会在求解阶段报错。
+- 组件闭包只补进本次方案，不写回 state；state 仍只保存显式选中的组件。依赖组件在
+  拓扑序中排在父组件之前，static fold 时其 C 依赖闭包并入父节点，standalone / shared
+  时只保证构建和加载顺序。
 - 条件 feature 在当前产品 / 依赖线下不可用：Bundle 默认 (来自
   `[component_options]` / `[dep_options]`) 提示并丢弃，CLI / State 显式选择报错。
 - 多阶段求解按 `bindings -> effective_options -> targets -> closure` 迭代到状态稳定；
@@ -223,6 +233,8 @@ for component in 方案里的 fold 组件:
     base += component.configure
           + 选中 feature / dep 的 configure
           + profile.modes[mode].configure（如 --add-module=...）
+          + 选中 dep:NAME / component:NAME 的固定 configure 参数（dep_configure / component_configure）
+          + 依赖组件转发 feature 对目标组件 configure 的影响
 ```
 
 - `bundled_disable` 是产品版本事实；组件 recipe 不写关闭参数。
@@ -236,9 +248,13 @@ for component in 方案里的 fold 组件:
 | 目标 | 子节点 |
 | --- | --- |
 | dep | `needs` 里来源是 managed 的每个 `dep:*`，加上已启用 feature 的 managed `needs` |
-| component | `needs` 里来源是 managed 的 `dep:*`；feature 的 managed needs；standalone 时加 `tools` |
-| product | `needs` 里来源是 managed 的 `dep:*`（含 bundle `features` 默认启用的产品 feature 带进来的）、加上方案里 **fold** 的组件 |
+| component | `needs` 里来源是 managed 的 `dep:*`；feature 的 managed needs；`component_needs`（含选中 feature 的 `component_needs` 和产品 feature 带入的组件目标）；standalone 时加 `tools` |
+| product | `needs` 里来源是 managed 的 `dep:*`（含 bundle `features` 默认启用的产品 feature 带进来的）、产品及 feature 的 `component_needs`、加上方案里 **fold** 的组件 |
 
+组件依赖边先于父组件访问：基础 `component_needs` 总是存在，feature 的
+`component_needs` 只在该 feature 激活时加入。`component:NAME[features]` /
+`component_deps` 只转发 feature 或触发 `component_configure` 参数，不额外创建依赖边；
+目标必须已由 needs 带入。成环在 DFS 中报错并输出环路径。
 standalone 组件不进入产品的子节点，改为在产品之后单独展开，避免成环。
 `tools` 只影响构建顺序和 `PATH`，不参与 include/lib 计算。
 
@@ -271,8 +287,12 @@ standalone 组件不进入产品的子节点，改为在产品之后单独展开
 `resolve` 做 DFS 后序输出，所以依赖总在消费者之前。
 
 - 根目标默认是当前产品。
-- 先访问根（产品只带 fold 组件），再按 `components` 顺序把 standalone 组件逐个访问并追加。
-  结果就是：依赖 → fold 组件 → 产品 → standalone 组件。
+- 先访问根（产品只带 fold 组件和产品组件依赖），再按 `components` 顺序把 standalone
+  组件逐个访问并追加；每个组件的组件依赖先于它自身访问。
+  结果就是：依赖 → fold 组件（含它们的组件依赖）→ 产品 → standalone 组件。
+- shared / standalone 依赖组件有独立产物和运行时闭包，父组件只需加载顺序；static
+  fold 的组件依赖 C 库并入父 link unit，并参与父组件签名（版本、模式、feature、
+  `build_id`）；依赖变化使父组件重构建。
 
 ## 7. feature 并集
 
@@ -297,6 +317,11 @@ build(dep) = eval(State / CLI 表达式,
 - 未知 feature 名在 Bundle 默认、CLI、State / `migrated` 中始终报错；名字存在但
   `requires` 不满足时，Bundle 默认告警并丢弃，CLI / State 显式报错。
 
+- 组件依赖的 feature 也分三层：`[component_options]` 默认 → state → CLI 显式；
+  组件自己的 `feature:[...]` 优先级最高。父组件通过 `component:NAME[...]` 或
+  `[component_options].component_deps` 转发的请求是 delta：只在目标的默认集合上加减；
+  目标组件自己的 State / CLI 表达式没有 `...` 时替换转发请求，有 `...` 时在其上扩展。
+  基础组件依赖目标不在方案时 Bundle 默认转发告警丢弃，CLI / State 显式转发报错。
 - 组件 `dep:` / 产品 `deps` 是 delta：多个消费者的请求取并集；同一依赖同时开启和
   关闭时关闭优先。`--dep` / state 是依赖自己的表达式：没有 `...` 时替换默认集合，
   `[]` 是显式空。
@@ -315,3 +340,9 @@ build(dep) = eval(State / CLI 表达式,
 - 激活组件引用了未绑定的依赖：
   `component:swoole 的 needs 里的 libcurl 没有绑定版本线；用 --dep libcurl=<线> 指定（可用：7.88, 8.23）`。
   未选中组件的同类声明不检查。
+- 组件依赖目标不存在 / 不属于当前产品 / 当前系列不兼容：
+  `component:parent 的 needs 指向不存在的组件 component:nope` 或
+  `component:parent 的 needs 指向 component:nope，但它属于产品 ...，不是 ...`。
+- 组件依赖成环：`组件依赖成环: component:a -> component:b -> component:a`。
+- 显式 `component:NAME` 目标未进入方案：`component:parent 的 component:NAME 需要依赖组件
+  component:NAME 进入方案`；Bundle 默认同类目标只告警并丢弃。

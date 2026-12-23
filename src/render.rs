@@ -453,6 +453,9 @@ pub fn build(
                 .filter(|need| reg.dep_source(need.slot()) == crate::recipe::DepSource::Managed)
                 .map(|need| format!("dep:{}", need.slot()))
                 .collect();
+        for (_, name) in crate::behavior::component_needs_with_owner(t, Some(sel), None) {
+            needs.push(format!("component:{name}"));
+        }
         let tools: Vec<String> = resolution
             .tools_of(&t.id())
             .iter()
@@ -1252,6 +1255,14 @@ pub(crate) fn component_configure(
             out.push(expand(arg, ctx, reg)?);
         }
     }
+    for (target, _) in sel.component_deps_of(component) {
+        let Some(flags) = component.component_configure.get(target) else {
+            continue;
+        };
+        for arg in flags {
+            out.push(expand(arg, ctx, reg)?);
+        }
+    }
     Ok(out)
 }
 
@@ -1667,6 +1678,28 @@ pub fn graph_text(
                 for dep in &t.needs {
                     edge(&mut out, &reachable, &from, &format!("dep:{dep}"), "");
                 }
+                for owner in &t.component_needs {
+                    edge(
+                        &mut out,
+                        &reachable,
+                        &from,
+                        &format!("component:{owner}"),
+                        "",
+                    );
+                }
+                for (owner, name) in crate::behavior::component_needs_with_owner(t, Some(sel), None)
+                {
+                    if t.component_needs.contains(&name) {
+                        continue;
+                    }
+                    edge(
+                        &mut out,
+                        &reachable,
+                        &from,
+                        &format!("component:{name}"),
+                        &format!("  (feature {})", owner.trim_start_matches("feature ")),
+                    );
+                }
                 let mode = sel.mode_of(t);
                 if reg.product_mode(t, &mode)?.strategy_kind()? == Strategy::Standalone {
                     // 工具节点不在 graph 里画：它们按解析结果动态出现。
@@ -1872,6 +1905,7 @@ mod tests {
             "ssl".into(),
             Feature {
                 needs: vec!["openssl".into()],
+                component_needs: vec![],
                 configure: vec!["--with-openssl={dep:openssl}".into()],
                 configure_options: Default::default(),
                 disable: vec!["--without-ssl".into()],
@@ -1894,6 +1928,7 @@ mod tests {
             url: String::new(),
             sha256: String::new(),
             needs: vec![],
+            component_needs: vec![],
             tools: vec![],
             toolchain: None,
             bundled: vec![],
@@ -1920,6 +1955,7 @@ mod tests {
             env: Default::default(),
             constraints: Default::default(),
             dep_configure: Default::default(),
+            component_configure: Default::default(),
             prepare: vec![],
             feature_checks: Default::default(),
             features: Default::default(),
@@ -2092,6 +2128,66 @@ mod tests {
         let args = component_configure(&reg, target, &sel, &ctx).unwrap();
         assert!(args.contains(&"--with-argon2".to_owned()), "{args:?}");
         assert!(!args.contains(&"--without-argon2".to_owned()), "{args:?}");
+    }
+
+    #[test]
+    fn component_configure_flags_apply_on_component_request() {
+        let mut child = openssl_component();
+        child.name = "child".into();
+        child.modules = vec!["child".into()];
+        child.ini = "20-child.ini".into();
+        child.features.insert(
+            "foo".into(),
+            Feature {
+                configure: vec!["--enable-child-foo".into()],
+                ..Feature::default()
+            },
+        );
+        let mut parent = openssl_component();
+        parent.name = "parent".into();
+        parent.modules = vec!["parent".into()];
+        parent.ini = "20-parent.ini".into();
+        parent.needs = vec![];
+        parent.configure = vec![];
+        parent.component_needs = vec!["child".into()];
+        parent
+            .component_configure
+            .insert("child".into(), vec!["--enable-parent-child".into()]);
+        let mut product = product(&["parent", "child"]);
+        product.bundled = vec!["openssl".into(), "parent".into(), "child".into()];
+        let reg = Registry::from_targets(vec![openssl(), parent, child, product]).unwrap();
+        let ctx = Ctx {
+            tree: "/t",
+            target: String::new(),
+            build: "/b".into(),
+            build_root: "/b".into(),
+            deps: [("openssl".to_owned(), "/opt/openssl-3.5.9".to_owned())]
+                .into_iter()
+                .collect(),
+            deps_dir: "/opt".into(),
+            inputs: Default::default(),
+            prefix: "/t".into(),
+        };
+        let target = reg.component("parent").unwrap();
+        let base = Selection::default();
+        let args = component_configure(&reg, target, &base, &ctx).unwrap();
+        assert!(
+            !args.iter().any(|arg| arg == "--enable-parent-child"),
+            "{args:?}"
+        );
+        let sel = Selection::parse(&reg, &["parent=component:child[foo]".into()]).unwrap();
+        let args = component_configure(&reg, target, &sel, &ctx).unwrap();
+        assert!(
+            args.iter().any(|arg| arg == "--enable-parent-child"),
+            "{args:?}"
+        );
+        let sel = Selection::parse(&reg, &["parent=component:child".into()]).unwrap();
+        assert_eq!(sel.per_component["parent"].component_deps["child"], Vec::<String>::new());
+        let args = component_configure(&reg, target, &sel, &ctx).unwrap();
+        assert!(
+            args.iter().any(|arg| arg == "--enable-parent-child"),
+            "{args:?}"
+        );
     }
 
     #[test]

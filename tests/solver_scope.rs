@@ -166,6 +166,57 @@ fn disabled_defaults_report_missing_name_alone() {
     );
 }
 
+#[test]
+fn disabled_all_with_components_plans_only_requested_and_dependencies() {
+    let f = Fixture::new("all-components");
+    let out = f.plan(&[
+        "php@8.5",
+        "--disable-default-component",
+        "all",
+        "--component",
+        "curl,mysqli,pdo_mysql",
+    ]);
+    assert_ok(&out, "all + 组件列表");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for expected in [
+        "component:curl",
+        "component:mysqli",
+        "component:pdo_mysql",
+        "component:pdo",
+    ] {
+        assert!(text.contains(expected), "缺少 {expected}：\n{text}");
+    }
+    for removed in ["component:openssl", "component:opcache", "component:libxml"] {
+        assert!(!text.contains(removed), "不该还有 {removed}：\n{text}");
+    }
+}
+
+#[test]
+fn disabled_all_rejects_mixing_name_and_duplicate_all() {
+    let f = Fixture::new("all-errors");
+    let out = f.plan(&["php@8.5", "--disable-default-component", "all,curl"]);
+    assert!(!out.status.success(), "all 和具名混用应该失败");
+    assert!(
+        stderr(&out).contains("--disable-default-component all 只能单独使用"),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = f.plan(&[
+        "php@8.5",
+        "--disable-default-component",
+        "all",
+        "--disable-default-component",
+        "all",
+    ]);
+    assert!(!out.status.success(), "重复 all 应该失败");
+    assert!(
+        stderr(&out).contains("--disable-default-component 重复指定了 all"),
+        "{}",
+        stderr(&out)
+    );
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {

@@ -5,7 +5,7 @@ def target(ctx):
     return component(
         modules = ["swoole"],
         modes = ["static", "shared"],
-        needs = ["libcurl", "openssl"],
+        needs = ["libcurl", "openssl", component("curl")],
         tools = [tool("autoconf", min = "2.68")],
         # 6.2 起删掉了旧的 --enable-openssl。不传 --disable-brotli：它与 PHP
         # ext/brotli 的 --enable-brotli 同名，static 合并 configure 时会把 brotli
@@ -35,6 +35,7 @@ def target(ctx):
                 desc = "HTTP/2 支持（使用外部 nghttp2；未选中时用随包源码）",
             ),
             "sockets": feature(
+                needs = [component("sockets")],
                 configure = ["--enable-sockets"],
                 desc = "集成 PHP sockets 扩展的协程 hook",
             ),
@@ -43,12 +44,12 @@ def target(ctx):
                 desc = "声明 mysqlnd 模块依赖（PHP 需加载 mysqlnd）",
             ),
             "sqlite": feature(
-                needs = ["sqlite"],
+                needs = ["sqlite", component("pdo")],
                 configure = ["--enable-swoole-sqlite"],
                 desc = "协程 PDO SQLite",
             ),
             "pgsql": feature(
-                needs = ["libpq"],
+                needs = ["libpq", component("pdo")],
                 configure = ["--enable-swoole-pgsql={dep:libpq}"],
                 desc = "协程 PDO PostgreSQL",
             ),
