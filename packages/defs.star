@@ -117,6 +117,14 @@ def autoconf(script = "./configure", configure = [], make = ["make", "make insta
     }
 
 
+def _lto_mode(lto, at):
+    if lto == None:
+        return None
+    if type(lto) != "string" or (lto != "on" and lto != "off" and lto != "self"):
+        fail(at + ' 的 lto 只能是 "on"、"off" 或 "self"')
+    return lto
+
+
 def cmake(configure = [], build_dir = "{build}/cmake-build", shared = None, static = None):
     """CMake 项目：源码目录外单独建构建目录。
 
@@ -160,6 +168,7 @@ def dep(
         build = None,
         artifacts = [],
         rebuild = "incremental",
+        lto = None,
         desc = ""):
     """声明一个依赖包的构建能力、需求和行为模板。
 
@@ -169,10 +178,14 @@ def dep(
     tools 是构建期工具要求；dep() 自动补齐 make / ar / ranlib / sh 基线。
     build 用 autoconf(...) / cmake(...) / script(...) 声明构建方式。
     rebuild = "fresh" 时重建会删除旧源码目录后重新解压。
+    lto = "off" 声明这个包不参与 LTO（例如 libaio 的 .symver 内联汇编）；
+    lto = "self" 声明由 recipe 通过 ctx["lto"] 控制上游 LTO 开关，phprt 不注入
+    统一 LTO 参数；不写等价于 "on"，继承 Build Environment LTO 策略。
     """
     if not (rebuild == "incremental" or rebuild == "fresh"):
         fail('dep(...) 的 rebuild 只能是 "incremental" 或 "fresh"')
-    return {
+    lto = _lto_mode(lto, "dep")
+    out = {
         "needs": needs,
         "tools": [tool("make", min = "4.0"), "ar", "ranlib", "sh"] + tools,
         "features": features,
@@ -182,6 +195,9 @@ def dep(
         "rebuild": rebuild,
         "desc": desc,
     }
+    if lto != None:
+        out["lto"] = lto
+    return out
 
 
 def tool_target(
@@ -292,19 +308,15 @@ def toolchain_range(min = "", max = "", cflags = "", cxxflags = ""):
     }
 
 
-def toolchain(gcc = [], gxx = [], lto = None):
+def toolchain(gcc = [], gxx = []):
     """产品的编译器档位表；只支持 gcc / gxx。
 
     每项的档位不能重叠；gcc 档位只写 cflags，gxx 档位只写 cxxflags。
-    lto = False 声明产品不支持全局 LTO；不写继承能力表基线。
     """
-    out = {
+    return {
         "gcc": gcc,
         "gxx": gxx,
     }
-    if lto != None:
-        out["lto"] = lto
-    return out
 
 
 def ensure_dir(path):
@@ -589,6 +601,7 @@ def product(
         prepare = [],
         domain = None,
         toolchain = None,
+        lto = None,
         desc = ""):
     """声明一个产品包的构建能力、需求和行为模板。
 
@@ -598,8 +611,12 @@ def product(
 
     prepare 是产品源码准备命令列表，在 fold 组件的源码准备/复制之后、产品 configure
     之前于产品源码目录执行，命令展开和进签名的规则与拼写同组件 prepare。
+
+    lto = "off" 声明产品不支持 LTO（Product LTO 开启时解析期报错）；
+    lto = "self" 声明由 recipe 通过 ctx["lto"] 控制上游 LTO 开关，phprt 不注入
+    统一 LTO 参数；不写等价于 "on"，按 Product LTO 策略注入统一参数。
     """
-    return {
+    out = {
         "needs": needs,
         "deps": deps,
         "bundled": bundled,
@@ -614,3 +631,7 @@ def product(
         "toolchain": toolchain,
         "desc": desc,
     }
+    lto = _lto_mode(lto, "product")
+    if lto != None:
+        out["lto"] = lto
+    return out

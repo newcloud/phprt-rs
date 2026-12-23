@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, target: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    15
+    16
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -548,6 +548,24 @@ impl ProjectState {
         }
         if (3..=14).contains(&version) {
             // v14 -> v15：新增 lto；旧 state 无 lto 时按 None 读取（已安装实例按关闭）。
+            value["version"] = serde_json::Value::from(15);
+        }
+        if version == 15 {
+            // v15 -> v16：原先单一的 lto.enabled 拆成 product / build_environment。
+            let enabled = value
+                .get("lto")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|lto| lto.get("enabled"))
+                .and_then(serde_json::Value::as_bool);
+            if let Some(enabled) = enabled {
+                value["lto"] = serde_json::json!({
+                    "product": { "enabled": enabled },
+                    "build_environment": { "enabled": enabled },
+                });
+            }
+            value["version"] = serde_json::Value::from(state_version());
+        }
+        if (3..=14).contains(&version) {
             value["version"] = serde_json::Value::from(state_version());
         }
         let had_active = value.get("active").is_some();
@@ -1647,6 +1665,7 @@ mod tests {
             variant: None,
             artifacts: vec![],
             rebuild: None,
+            lto: None,
             desc: String::new(),
             line: String::new(),
             series: String::new(),

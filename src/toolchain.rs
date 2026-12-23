@@ -175,7 +175,7 @@ pub fn family(product: &Target) -> Result<(String, Facts)> {
     } else {
         let first = output.lines().next().unwrap_or("").trim();
         anyhow::bail!(
-            "无法识别编译器 {} 的族（--version 输出：{}）；没有该族 LTO 配方，请加 --no-lto",
+            "无法识别编译器 {} 的族（--version 输出：{}）；没有该族 LTO 配方",
             facts.cc,
             first
         );

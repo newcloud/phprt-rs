@@ -519,19 +519,35 @@ struct StripArgs {
 
 #[derive(Args, Clone, Copy, Default)]
 struct LtoArgs {
-    /// 启用 LTO（持久策略，写入 state）
+    /// 对 Product 及其组件 / 扩展启用 LTO（持久策略，写入 state）
     #[arg(long, conflicts_with = "no_lto")]
     lto: bool,
-    /// 禁用 LTO（持久策略，写入 state）
+    /// 对 Product 及其组件 / 扩展禁用 LTO（持久策略，写入 state）
     #[arg(long, conflicts_with = "lto")]
     no_lto: bool,
+    /// 对 Dep 启用 LTO（持久策略，写入 state）
+    #[arg(long, conflicts_with = "no_lto_build_environment")]
+    lto_build_environment: bool,
+    /// 对 Dep 禁用 LTO（持久策略，写入 state）
+    #[arg(long, conflicts_with = "lto_build_environment")]
+    no_lto_build_environment: bool,
 }
 
 impl LtoArgs {
-    fn override_enabled(&self) -> Option<bool> {
+    fn product_override(&self) -> Option<bool> {
         if self.lto {
             Some(true)
         } else if self.no_lto {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    fn build_environment_override(&self) -> Option<bool> {
+        if self.lto_build_environment {
+            Some(true)
+        } else if self.no_lto_build_environment {
             Some(false)
         } else {
             None
@@ -1893,7 +1909,7 @@ fn run_body(
             identity.label()
         )
     })?;
-    let repo = PackageRepository {
+    let mut repo = PackageRepository {
         resources,
         packages,
         declarations,
@@ -1959,8 +1975,19 @@ fn run_body(
     let strip_cli = command_strip_args(&cli.cmd);
     let (product_strip, build_environment_strip) =
         resolve_strip_policies(&bundle, &project, strip_cli, reset)?;
-    let lto_cli = command_lto_args(&cli.cmd).override_enabled();
-    let lto_policy = lto::resolve(&lto_table, &bundle, &project, lto_cli, reset);
+    let lto_cli = command_lto_args(&cli.cmd);
+    let lto_overrides = lto::Overrides {
+        product: lto_cli.product_override(),
+        build_environment: lto_cli.build_environment_override(),
+    };
+    let (product_lto_policy, build_environment_lto_policy) =
+        lto::resolve(&lto_table, &bundle, &project, lto_overrides, reset);
+    // 声明阶段的 ctx["lto"] 取已解析的两个作用域策略；metas 阶段先按 false 求值，
+    // 这里换用带实际策略的缓存，后续产品/依赖目标声明按各自作用域求值并分别缓存。
+    repo.declarations.set_lto(
+        product_lto_policy.enabled,
+        build_environment_lto_policy.enabled,
+    );
     // 产品 feature：CLI 表达式合成到 state 表达式上，再以 bundle 默认值为基底求值。
     // state 只保存显式表达式；bundle 默认值不写回，改了 bundle 下次构建会跟着变。
     let (cli_feature_expr, clear_features) = parse_cli_features(&components.feature)?;
@@ -2705,9 +2732,14 @@ fn run_body(
             println!("series {series}（{target_name} {version}）");
             println!("platform-bundle {}", selected_platform.name);
             println!(
-                "lto {} ({})",
-                if lto_policy.enabled { "on" } else { "off" },
-                lto_policy.source.as_str()
+                "lto product {} ({})",
+                if product_lto_policy.enabled { "on" } else { "off" },
+                product_lto_policy.source.as_str()
+            );
+            println!(
+                "lto build-environment {} ({})",
+                if build_environment_lto_policy.enabled { "on" } else { "off" },
+                build_environment_lto_policy.source.as_str()
             );
             if let Ok(product) = reg.product(&product_name) {
                 print!(
@@ -2846,8 +2878,18 @@ fn run_body(
             let resolved = resolve_linker(&linker_table, &linker_request, &reg, false)?;
             linker::check_flows(&resolved, &order)?;
             let probe = resolved.probe();
-            let lto_effective =
-                lto::activate(&lto_table, &lto_policy, reg.product_any()?, &resolved)?;
+            let product_lto = lto::activate_product(
+                &lto_table,
+                &product_lto_policy,
+                reg.product_any()?,
+                &resolved,
+            )?;
+            let build_environment_lto = lto::activate_build_environment(
+                &lto_table,
+                &build_environment_lto_policy,
+                reg.product_any()?,
+                &resolved,
+            )?;
             let prepared = prepare_order(
                 &reg,
                 &sel,
@@ -2861,7 +2903,8 @@ fn run_body(
                 goruntime,
                 resolved,
                 probe,
-                lto_effective,
+                product_lto,
+                build_environment_lto,
             )?;
             let mut sim = render::build(
                 &reg,
@@ -2928,7 +2971,11 @@ fn run_body(
                 &product_strip,
                 &build_environment_strip,
             );
-            append_lto_flag(&mut scheme.command, lto_policy.enabled);
+            append_lto_flags(
+                &mut scheme.command,
+                product_lto_policy.enabled,
+                build_environment_lto_policy.enabled,
+            );
 
             // 现场判定放在下载之前：拒绝或判定无需安装时不碰网络、不写文件。
             // `--downloads` 只取源码，不算安装，所以不判定。
@@ -2954,8 +3001,18 @@ fn run_body(
             )?;
             linker::check_flows(&resolved, &order)?;
             let probe = resolved.probe();
-            let lto_effective =
-                lto::activate(&lto_table, &lto_policy, reg.product_any()?, &resolved)?;
+            let product_lto = lto::activate_product(
+                &lto_table,
+                &product_lto_policy,
+                reg.product_any()?,
+                &resolved,
+            )?;
+            let build_environment_lto = lto::activate_build_environment(
+                &lto_table,
+                &build_environment_lto_policy,
+                reg.product_any()?,
+                &resolved,
+            )?;
             let resolution = marker::resolution_digest(&version, &order);
             let inputs = marker::inputs_digest_with_linker(
                 &order,
@@ -2968,7 +3025,7 @@ fn run_body(
                 &layout::opt_dir(&cli.root),
                 &dep_variants,
                 &product_strip,
-                &lto_effective.identity_text(),
+                &product_lto.identity_text(),
             );
             let prepared = prepare_order(
                 &reg,
@@ -2983,7 +3040,8 @@ fn run_body(
                 goruntime,
                 resolved,
                 probe,
-                lto_effective.clone(),
+                product_lto.clone(),
+                build_environment_lto.clone(),
             )?;
 
             let sapi_scheme = sections::scheme_args("sapi", &selected_sapi);
@@ -3029,9 +3087,10 @@ fn run_body(
             let next_strip =
                 crate::strip::StripState::from_configs(&product_strip, &build_environment_strip);
             let strip_changed = project.strip.as_ref() != Some(&next_strip);
-            let next_lto = lto::LtoState {
-                enabled: lto_policy.enabled,
-            };
+            let next_lto = lto::LtoState::from_enabled(
+                product_lto_policy.enabled,
+                build_environment_lto_policy.enabled,
+            );
             let lto_changed = project.lto.as_ref() != Some(&next_lto);
             // 版本、方案、解析结果都一样，且 Strip / LTO 策略也没变：已经是目标状态。
             if plan == marker::Plan::UpToDate && !strip_changed && !lto_changed {
@@ -3086,7 +3145,8 @@ fn run_body(
                 dep_variants: &dep_variants,
                 build_environment_strip: build_environment_strip.clone(),
                 product_strip: product_strip.clone(),
-                lto: lto_effective.clone(),
+                product_lto: product_lto.clone(),
+                build_environment_lto: build_environment_lto.clone(),
             };
             // 复用判定只在下载前做一次；`--downloads` 不判定，下载后直接返回。
             let dep_plan = if download.downloads {
@@ -3262,7 +3322,11 @@ fn run_body(
                 let mut command = with_static_intent(command, static_intent);
                 command.push_str(&format!(" --platform-bundle {}", selected_platform.name));
                 append_strip_flags(&mut command, &product_strip, &build_environment_strip);
-                append_lto_flag(&mut command, lto_policy.enabled);
+                append_lto_flags(
+                    &mut command,
+                    product_lto_policy.enabled,
+                    build_environment_lto_policy.enabled,
+                );
                 print!("{}", buildenv::scheme_text(&project, command));
             } else {
                 let command = marker::scheme_command_scoped(
@@ -3280,7 +3344,11 @@ fn run_body(
                 let mut command = with_static_intent(command, static_intent);
                 command.push_str(&format!(" --platform-bundle {}", selected_platform.name));
                 append_strip_flags(&mut command, &product_strip, &build_environment_strip);
-                append_lto_flag(&mut command, lto_policy.enabled);
+                append_lto_flags(
+                    &mut command,
+                    product_lto_policy.enabled,
+                    build_environment_lto_policy.enabled,
+                );
                 print!("{}", buildenv::scheme_text(&project, command));
             }
         }
@@ -3495,7 +3563,11 @@ fn run_body(
                 &product_strip,
                 &build_environment_strip,
             );
-            append_lto_flag(&mut scheme.command, lto_policy.enabled);
+            append_lto_flags(
+                &mut scheme.command,
+                product_lto_policy.enabled,
+                build_environment_lto_policy.enabled,
+            );
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
 
             // 没有安装树时不代跑 install，只记方案。
@@ -3535,8 +3607,18 @@ fn run_body(
             )?;
             linker::check_flows(&resolved, &order)?;
             let probe = resolved.probe();
-            let lto_effective =
-                lto::activate(&lto_table, &lto_policy, reg.product_any()?, &resolved)?;
+            let product_lto = lto::activate_product(
+                &lto_table,
+                &product_lto_policy,
+                reg.product_any()?,
+                &resolved,
+            )?;
+            let build_environment_lto = lto::activate_build_environment(
+                &lto_table,
+                &build_environment_lto_policy,
+                reg.product_any()?,
+                &resolved,
+            )?;
             let prepared = prepare_order(
                 &reg,
                 &sel,
@@ -3550,7 +3632,8 @@ fn run_body(
                 goruntime,
                 resolved,
                 probe,
-                lto_effective.clone(),
+                product_lto.clone(),
+                build_environment_lto.clone(),
             )?;
             let build_features =
                 plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
@@ -3574,7 +3657,8 @@ fn run_body(
                 dep_variants: &dep_variants,
                 build_environment_strip: build_environment_strip.clone(),
                 product_strip: product_strip.clone(),
-                lto: lto_effective.clone(),
+                product_lto: product_lto.clone(),
+                build_environment_lto: build_environment_lto.clone(),
             };
             let dep_plan = if download.downloads {
                 None
@@ -3624,9 +3708,10 @@ fn run_body(
                 &product_strip,
                 &build_environment_strip,
             ));
-            project.lto = Some(lto::LtoState {
-                enabled: lto_policy.enabled,
-            });
+            project.lto = Some(lto::LtoState::from_enabled(
+                product_lto_policy.enabled,
+                build_environment_lto_policy.enabled,
+            ));
             project.save(&state_file)?;
             println!();
             println!("已加入 {name}（{mode}）并完成编译");
@@ -3717,7 +3802,11 @@ fn run_body(
                 &product_strip,
                 &build_environment_strip,
             );
-            append_lto_flag(&mut scheme.command, lto_policy.enabled);
+            append_lto_flags(
+                &mut scheme.command,
+                product_lto_policy.enabled,
+                build_environment_lto_policy.enabled,
+            );
 
             let tree_version = project.installed_version.clone();
             let tree = marker::tree_path(&cli.root, &target_name, &tree_version);
@@ -3791,8 +3880,18 @@ fn run_body(
             )?;
             linker::check_flows(&resolved, &order)?;
             let probe = resolved.probe();
-            let lto_effective =
-                lto::activate(&lto_table, &lto_policy, reg.product_any()?, &resolved)?;
+            let product_lto = lto::activate_product(
+                &lto_table,
+                &product_lto_policy,
+                reg.product_any()?,
+                &resolved,
+            )?;
+            let build_environment_lto = lto::activate_build_environment(
+                &lto_table,
+                &build_environment_lto_policy,
+                reg.product_any()?,
+                &resolved,
+            )?;
 
             if rebuilt {
                 let prepared = prepare_order(
@@ -3808,7 +3907,8 @@ fn run_body(
                     goruntime,
                     resolved.clone(),
                     probe.clone(),
-                    lto_effective.clone(),
+                    product_lto.clone(),
+                    build_environment_lto.clone(),
                 )?;
                 let build_features =
                     plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
@@ -3832,7 +3932,8 @@ fn run_body(
                     dep_variants: &dep_variants,
                     build_environment_strip: build_environment_strip.clone(),
                     product_strip: product_strip.clone(),
-                    lto: lto_effective.clone(),
+                    product_lto: product_lto.clone(),
+                    build_environment_lto: build_environment_lto.clone(),
                 };
                 let dep_plan = if download.downloads {
                     None
@@ -3900,9 +4001,10 @@ fn run_body(
                 &product_strip,
                 &build_environment_strip,
             ));
-            project.lto = Some(lto::LtoState {
-                enabled: lto_policy.enabled,
-            });
+            project.lto = Some(lto::LtoState::from_enabled(
+                product_lto_policy.enabled,
+                build_environment_lto_policy.enabled,
+            ));
             project.save(&state_file)?;
 
             // 动态组件删完不用重编，标记里的组件和方案指纹跟着改。
@@ -3924,7 +4026,7 @@ fn run_body(
                     &layout::opt_dir(&cli.root),
                     &dep_variants,
                     &product_strip,
-                    &lto_effective.identity_text(),
+                    &product_lto.identity_text(),
                 );
                 record.scheme_cmd = scheme.command.clone();
                 marker::write(&cli.root, &target_name, &tree_version, &record)?;
@@ -3972,8 +4074,10 @@ pub struct Prepared<'a> {
     /// 探测到的 Linker 可执行文件和版本；只用于 plan 展示。
     pub probe: Option<linker::Probed>,
     pub host: Option<host_commands::Report>,
-    /// 本次生效的 LTO 配方与编译器；关闭时 enabled=false。
-    pub lto: lto::Effective,
+    /// 本次生效的 Product LTO 配方与编译器；关闭时 enabled=false。
+    pub product_lto: lto::Effective,
+    /// 本次生效的 Build Environment LTO 配方与编译器；关闭时 enabled=false。
+    pub build_environment_lto: lto::Effective,
 }
 
 /// 解析整条构建顺序的工具，并把需要构建的工具节点排到最前面。
@@ -3994,7 +4098,8 @@ fn prepare_order<'a>(
     goruntime: config::GoRuntime,
     linker: linker::Resolved,
     probe: Option<linker::Probed>,
-    lto: lto::Effective,
+    product_lto: lto::Effective,
+    build_environment_lto: lto::Effective,
 ) -> Result<Prepared<'a>> {
     let product = reg.product_any()?;
     let locked = if lock {
@@ -4090,8 +4195,20 @@ fn prepare_order<'a>(
             if auto_install && !report.missing.is_empty() {
                 buildenv::install_missing(report)?;
                 return prepare_order(
-                    reg, sel, order, root, project, lock, check_host, strict, false, goruntime,
-                    linker, probe, lto,
+                    reg,
+                    sel,
+                    order,
+                    root,
+                    project,
+                    lock,
+                    check_host,
+                    strict,
+                    false,
+                    goruntime,
+                    linker,
+                    probe,
+                    product_lto,
+                    build_environment_lto,
                 );
             }
             bail!("{}", report.error_message());
@@ -4108,7 +4225,8 @@ fn prepare_order<'a>(
         linker,
         probe,
         host,
-        lto,
+        product_lto,
+        build_environment_lto,
     })
 }
 
@@ -4732,8 +4850,13 @@ fn invalidate_marker(root: &Path, target: &str, version: &str) -> Result<()> {
     }
 }
 
-fn append_lto_flag(command: &mut String, enabled: bool) {
-    command.push_str(if enabled { " --lto" } else { " --no-lto" });
+fn append_lto_flags(command: &mut String, product: bool, build_environment: bool) {
+    command.push_str(if product { " --lto" } else { " --no-lto" });
+    command.push_str(if build_environment {
+        " --lto-build-environment"
+    } else {
+        " --no-lto-build-environment"
+    });
 }
 
 fn append_strip_flags(
@@ -5429,6 +5552,46 @@ mod tests {
         assert_eq!(strip.build_environment_override(), Some(false));
         assert!(
             Cli::try_parse_from(["phprt", "plan", "php@8.6", "--strip", "--no-strip"]).is_err()
+        );
+    }
+
+    #[test]
+    fn lto_args_keep_product_and_build_environment_scopes_separate() {
+        let mut cli = Cli::parse_from([
+            "phprt",
+            "plan",
+            "php@8.6",
+            "--lto",
+            "--no-lto-build-environment",
+        ]);
+        let lto = match &mut cli.cmd {
+            Cmd::Plan { lto, .. } => lto,
+            _ => panic!("expected plan"),
+        };
+        assert_eq!(lto.product_override(), Some(true));
+        assert_eq!(lto.build_environment_override(), Some(false));
+        assert!(
+            Cli::try_parse_from(["phprt", "plan", "php@8.6", "--lto", "--no-lto"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "phprt",
+                "plan",
+                "php@8.6",
+                "--lto-build-environment",
+                "--no-lto-build-environment",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn scheme_appends_explicit_lto_flags() {
+        let mut command = String::from("phprt install php@8.6");
+        append_lto_flags(&mut command, true, false);
+        assert_eq!(
+            command,
+            "phprt install php@8.6 --lto --no-lto-build-environment"
         );
     }
 

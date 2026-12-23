@@ -183,12 +183,12 @@ Item        := "..." | NAME | "-" NAME
 - `[dep_options]` 的 `features` 按最终 Provider / 包线作用域合并，后层允许用 `-名字`
   减掉低层默认；同名 feature 以后写的层为准。作用域格式、对象、槽 / Provider 写错直接
   在加载 / 离选校验报错。
-- State schema 为 v15：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的隐式追加
+- State schema 为 v16：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的隐式追加
   行为；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；
   v11→v12 把旧 State 已解析值按当时组件线 / 包线记为 `migrated` 快照（同作用域生效、
   换线 / 换 Provider 不继承并在同步后清理，`show` 标明来源）；v12→v13 新增 `strip`；
   v13→v14 拆出组件显式线 `component_bindings`，旧 `php-<系列>` `package_name` 归一为
-  自然名；v14→v15 新增 `lto`。
+  自然名；v14→v15 新增 `lto`；v15→v16 把 `lto` 拆成 `product` / `build_environment` 两个作用域。
 - `scheme` 导出 State 里的显式表达式（含 `...`、`[]`），不导出 Bundle 默认值；
   `--feature=` 只清空产品表达式，`--feature '[]'` 才是显式空集合。
 

@@ -16,8 +16,18 @@ TOOLCHAIN = toolchain(
 )
 
 def target(ctx):
+    # GreatSQL 的 CMake 自己有 WITH_LTO：开启时追加 -flto / -flto=<nproc> 并切到
+    # gcc-ar/gcc-ranlib。recipe 按 Product LTO 动态传上游开关，phprt 不再重复注入
+    # 统一 LTO 参数；关闭时显式传 OFF。
+    lto = "-DWITH_LTO=ON" if ctx["lto"] else "-DWITH_LTO=OFF"
     return product(
         toolchain = TOOLCHAIN,
+        lto = "self",
+        # GreatSQL 的 CMake 在 WITH_SSL 指向自定义前缀时会复制
+        # ${WITH_SSL_PATH}/bin/openssl 生成安装用的 bin/my_openssl；托管 OpenSSL
+        # 默认 no-apps 没有这个命令，导致 install 引用 OPENSSL_EXECUTABLE-NOTFOUND。
+        # 因此要求 managed OpenSSL 构建 apps feature（对应系统 OpenSSL 自带 CLI）。
+        deps = {"openssl": ["apps"]},
         # 依赖来源能力写在消费边：sources 是能接受的来源，configure 是每种来源
         # 追加给 CMake 的参数。默认来源在 bundle 的 [dep_sources]，这里不写默认。
         needs = [
@@ -170,6 +180,7 @@ def target(ctx):
         configure = [
             "-DBUILD_CONFIG=mysql_release",
             "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+            lto,
             # 源码包里的 extra/coredumper 还写着 cmake_minimum_required(<3.5)，
             # CMake 4 会直接拒绝；把它拉回 3.5 策略继续配置。
             "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",

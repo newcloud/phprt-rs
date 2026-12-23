@@ -83,7 +83,7 @@ Recipe 的 `PLATFORM` / `LINES.<线>.platform` / `requires.platform` 都通过�
 
 Tool / Toolchain 不新增层：Tool 的 recipe 在 `packages/tools/`、源码版本走各自包的
 `source.toml`，构建产物放在 `.phprt/build/tools/`（可重建缓存，不进 state 的产品身份）。
-Toolchain 的编译器档位是产品 recipe 的字段，只探测和合并参数；Linker 与编译器族的 LTO 配方在 `packages/toolchain.toml`，Linker 选择走 bundle `[toolchain]` / `--linker`，LTO 开关由 bundle `[toolchain.lto]` / `[product_build.lto]`、state 与 `--lto` 决定。构建环境（`phprt buildimages`）
+Toolchain 的编译器档位是产品 recipe 的字段，只探测和合并参数；Linker 与编译器族的 LTO 配方在 `packages/toolchain.toml`，Linker 选择走 bundle `[toolchain]` / `--linker`，LTO 开关像 Strip 一样分 Build Environment / Product 两个作用域，由 bundle `[toolchain.lto]` / `[product_build.lto]`、state 与 `--lto` / `--lto-build-environment` 分别决定；recipe 顶层 `lto = "on" | "off" | "self"` 可声明节点跳过 LTO 或由 recipe 经 `ctx["lto"]` 管理上游开关。构建环境（`phprt buildimages`）
 是执行层，不进这四层，见 [BUILD-IMAGES.md](../manual/OCI.md)；`packages/images.toml`
 只放镜像家族 `[families.*]` 和包名映射 `[package_maps.*]`，后者同时服务宿主模式的
 安装提示，见 [HOST-COMMANDS.md](../manual/USER.md)。把安装树产出为运行镜像仍是方案，
@@ -308,8 +308,8 @@ Strip 由 Core 在所有构建命令之后统一执行：Dep 在 `build.json` �
 - `state.strip` 保存两个独立的有效 Strip 策略：`product`（Product / Extension）和
   `build_environment`（Dep / Tool）；每个范围记录 `enabled`、`tool`（当前 `gnu`）和
   `gnu` 参数。旧 v12 state 迁移后按关闭处理；`--reset` 清空并按当前 Bundle 重新解析。
-- `state.lto` 保存 LTO 启用策略 `{ enabled }`；旧 state 缺失时已安装实例按关闭处理；
-  `--reinstall` 保留、`--reset` 重新采用 Bundle 默认。
+- `state.lto` 保存两个独立作用域的 LTO 启用策略（`product` / `build_environment`）；
+  旧 state 缺失时已安装实例按关闭处理；`--reinstall` 保留、`--reset` 重新采用 Bundle 默认。
 - 版本线记录在 state，补丁号记录实际装过的版本。
 - 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](../manual/USER.md)；
   state 是版本来源，不新增 lock 文件。

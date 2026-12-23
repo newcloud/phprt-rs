@@ -46,8 +46,8 @@ fn fixture(
     );
     write(&root, "main.c", "int main(void){return 0;}\n");
     let source = root.join("main.c");
-    let toolchain = if product_lto_false {
-        "    toolchain = toolchain(gcc = [toolchain_range(min = \"1\")], gxx = [toolchain_range(min = \"1\")], lto = False),\n"
+    let product_lto = if product_lto_false {
+        "    lto = \"off\",\n"
     } else {
         ""
     };
@@ -64,7 +64,8 @@ fn fixture(
     defaults = {{"bundled": "shared", "external": "shared"}},
 )
 TARGET = product(
-{toolchain}    build = script(
+    toolchain = toolchain(gcc = [toolchain_range(min = "1")], gxx = [toolchain_range(min = "1")]),
+{product_lto}    build = script(
         make = [
             "cp '{}' main.c",
             "mkdir -p {{prefix}}/bin",
@@ -163,41 +164,139 @@ impl Fixture {
     fn flags(&self) -> String {
         fs::read_to_string(self.root.join(".phprt/demo-1.0.0/lto_flags")).unwrap()
     }
+
+    fn plan_json(&self, extra: &[&str]) -> Value {
+        let mut args = vec!["plan", "demo@1.0", "--json"];
+        args.extend_from_slice(extra);
+        serde_json::from_str(&self.ok(&args)).unwrap()
+    }
+
+    fn use_self_recipe(&self) {
+        let source = self.root.join("main.c");
+        write(
+            &self.root,
+            "packages/product/demo-1-0/demo.star",
+            &format!(
+                r#"PROFILE = product_profile(
+    tools = ["sh"],
+    audit = "none",
+    modes = {{
+        "shared": mode(strategy = "standalone", steps = ["true"], artifacts = ["lib/{{name}}.so"]),
+    }},
+    defaults = {{"bundled": "shared", "external": "shared"}},
+)
+def target(ctx):
+    lto = "-DWITH_LTO=ON" if ctx["lto"] else "-DWITH_LTO=OFF"
+    return product(
+        toolchain = toolchain(gcc = [toolchain_range(min = "1")], gxx = [toolchain_range(min = "1")]),
+        lto = "self",
+        build = script(
+            make = [
+                "cp '{}' main.c",
+                "mkdir -p {{prefix}}/bin",
+                "printf '%s' '" + lto + "' > {{prefix}}/lto_marker",
+                "printf '%s' \"$CFLAGS\" > {{prefix}}/lto_flags",
+                "printf '%s' \"$AR\" > {{prefix}}/lto_ar",
+                "printf '%s' \"$RANLIB\" > {{prefix}}/lto_ranlib",
+                "gcc $CFLAGS -o {{prefix}}/bin/demo main.c",
+            ],
+        ),
+        artifacts = ["bin/demo"],
+        profile = PROFILE,
+        desc = "self lto fixture",
+    )
+TARGET = target
+"#,
+                source.display(),
+            ),
+        );
+    }
+
+    fn read_artifact(&self, name: &str) -> String {
+        fs::read_to_string(self.root.join(".phprt/demo-1.0.0").join(name)).unwrap()
+    }
 }
 
 #[test]
 fn lto_toggle_is_persisted_exported_and_rebuilds() {
     let f = fixture("toggle", true, "", false);
-    let plan = f.ok(&["plan", "demo@1.0"]);
-    assert!(plan.contains("enabled   true"), "{plan}");
-    assert!(plan.contains("source    platform_bundle"), "{plan}");
-    assert!(plan.contains("plugin    liblto_plugin.so#"), "{plan}");
+    let plan = f.plan_json(&[]);
+    assert_eq!(plan["lto"]["product"]["enabled"], true, "{plan}");
+    assert_eq!(
+        plan["lto"]["product"]["source"], "platform_bundle",
+        "{plan}"
+    );
+    assert_eq!(plan["lto"]["build_environment"]["enabled"], true, "{plan}");
+    assert_eq!(
+        plan["lto"]["build_environment"]["source"], "platform_bundle",
+        "{plan}"
+    );
+    let plugin = plan["lto"]["product"]["plugin"].as_str().unwrap();
+    assert!(plugin.starts_with("liblto_plugin.so#"), "{plugin}");
+    let text = f.ok(&["plan", "demo@1.0"]);
+    assert!(text.contains("  product\n"), "{text}");
+    assert!(text.contains("  build_environment\n"), "{text}");
+    assert!(text.contains("    plugin    liblto_plugin.so#"), "{text}");
 
     f.install(&[]);
     let state = f.state();
-    assert_eq!(state["lto"]["enabled"], true);
+    assert_eq!(state["lto"]["product"]["enabled"], true);
+    assert_eq!(state["lto"]["build_environment"]["enabled"], true);
     assert!(f.flags().contains("-flto=auto"), "{}", f.flags());
     assert!(f.flags().contains("-ffat-lto-objects"), "{}", f.flags());
 
     let scheme = f.ok(&["scheme", "demo@1.0"]);
     assert!(scheme.contains("--lto"), "{scheme}");
+    assert!(scheme.contains("--lto-build-environment"), "{scheme}");
     assert!(!scheme.contains("--no-lto"), "{scheme}");
     let locked = f.ok(&["scheme", "demo@1.0", "--lock"]);
     assert!(locked.contains("--lto"), "{locked}");
+    assert!(locked.contains("--lto-build-environment"), "{locked}");
 
     f.install(&["--no-lto"]);
     let state = f.state();
-    assert_eq!(state["lto"]["enabled"], false);
+    assert_eq!(state["lto"]["product"]["enabled"], false);
+    assert_eq!(state["lto"]["build_environment"]["enabled"], true);
     assert!(!f.flags().contains("-flto"), "{}", f.flags());
     let scheme = f.ok(&["scheme", "demo@1.0"]);
     assert!(scheme.contains("--no-lto"), "{scheme}");
+    assert!(!scheme.contains("--no-lto-build-environment"), "{scheme}");
+    assert!(scheme.contains("--lto-build-environment"), "{scheme}");
+
+    f.install(&["--no-lto", "--no-lto-build-environment"]);
+    let state = f.state();
+    assert_eq!(state["lto"]["product"]["enabled"], false);
+    assert_eq!(state["lto"]["build_environment"]["enabled"], false);
+    let scheme = f.ok(&["scheme", "demo@1.0"]);
+    assert!(scheme.contains("--no-lto "), "{scheme}");
+    assert!(scheme.contains("--no-lto-build-environment"), "{scheme}");
 
     // --reinstall 保留关闭策略；--reset 重新采用 Bundle 默认开启。
     f.install(&["--reinstall"]);
-    assert_eq!(f.state()["lto"]["enabled"], false);
+    assert_eq!(f.state()["lto"]["product"]["enabled"], false);
+    assert_eq!(f.state()["lto"]["build_environment"]["enabled"], false);
     f.install(&["--reset"]);
-    assert_eq!(f.state()["lto"]["enabled"], true);
+    assert_eq!(f.state()["lto"]["product"]["enabled"], true);
+    assert_eq!(f.state()["lto"]["build_environment"]["enabled"], true);
     assert!(f.flags().contains("-flto=auto"), "{}", f.flags());
+}
+
+#[test]
+fn self_mode_uses_ctx_lto_without_phprt_injection() {
+    let f = fixture("self", true, "", false);
+    f.use_self_recipe();
+    f.install(&[]);
+    assert_eq!(f.read_artifact("lto_marker"), "-DWITH_LTO=ON");
+    assert!(!f.flags().contains("-flto"), "{}", f.flags());
+    assert!(!f.read_artifact("lto_ar").contains("gcc-ar"));
+    assert!(!f.read_artifact("lto_ranlib").contains("gcc-ranlib"));
+
+    // 关闭 Product LTO 后 ctx["lto"] 变为 false，recipe 传 OFF；声明缓存按 lto 区分。
+    f.install(&["--no-lto"]);
+    assert_eq!(f.read_artifact("lto_marker"), "-DWITH_LTO=OFF");
+    assert!(!f.flags().contains("-flto"), "{}", f.flags());
+    assert_eq!(f.state()["lto"]["product"]["enabled"], false);
+    assert_eq!(f.state()["lto"]["build_environment"]["enabled"], true);
 }
 
 #[test]
@@ -208,16 +307,65 @@ fn product_bundle_override_and_php_like_declaration() {
         "[product_build.lto]\nenabled = false\n",
         false,
     );
-    let plan = f.ok(&["plan", "demo@1.0"]);
-    assert!(plan.contains("enabled   false"), "{plan}");
-    assert!(plan.contains("source    product_bundle"), "{plan}");
+    let plan = f.plan_json(&[]);
+    assert_eq!(plan["lto"]["product"]["enabled"], false, "{plan}");
+    assert_eq!(plan["lto"]["product"]["source"], "product_bundle", "{plan}");
+    assert_eq!(plan["lto"]["build_environment"]["enabled"], true, "{plan}");
+    assert_eq!(
+        plan["lto"]["build_environment"]["source"], "platform_bundle",
+        "{plan}"
+    );
     f.install(&[]);
-    assert_eq!(f.state()["lto"]["enabled"], false);
+    let state = f.state();
+    assert_eq!(state["lto"]["product"]["enabled"], false);
+    assert_eq!(state["lto"]["build_environment"]["enabled"], true);
     assert!(!f.flags().contains("-flto"), "{}", f.flags());
+    let scheme = f.ok(&["scheme", "demo@1.0"]);
+    assert!(scheme.contains("--no-lto"), "{scheme}");
+    assert!(scheme.contains("--lto-build-environment"), "{scheme}");
 
     let f = fixture("php-like", true, "", true);
     let err = f.fail(&["plan", "demo@1.0", "--lto"]);
     assert!(err.contains("不支持全局 LTO"), "{err}");
+    let plan = f.plan_json(&["--no-lto"]);
+    assert_eq!(plan["lto"]["product"]["enabled"], false, "{plan}");
+    assert_eq!(plan["lto"]["product"]["source"], "cli", "{plan}");
+    assert_eq!(plan["lto"]["build_environment"]["enabled"], true, "{plan}");
+    assert_eq!(
+        plan["lto"]["build_environment"]["source"], "platform_bundle",
+        "{plan}"
+    );
+}
+
+#[test]
+fn invalid_recipe_lto_value_is_rejected() {
+    let f = fixture("bad-lto", true, "", false);
+    let path = f.root.join("packages/product/demo-1-0/demo.star");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        text.replace(
+            "    build = script(",
+            "    lto = \"maybe\",\n    build = script(",
+        ),
+    )
+    .unwrap();
+    let err = f.fail(&["plan", "demo@1.0"]);
+    assert!(err.contains("lto 只能是"), "{err}");
+    // 旧的 toolchain(..., lto=False) 入口已删除。
+    fs::write(
+        &path,
+        text.replace(
+            "toolchain = toolchain(",
+            "toolchain = toolchain(\n        lto = False,",
+        ),
+    )
+    .unwrap();
+    let err = f.fail(&["plan", "demo@1.0"]);
+    assert!(
+        err.contains("unexpected keyword") || err.contains("lto"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -237,7 +385,16 @@ fn non_gcc_default_compiler_has_no_lto_recipe() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("没有 LTO 配方"), "{err}");
     assert!(err.contains("--no-lto"), "{err}");
+    // 只关产品作用域仍会因 Build Environment LTO 报缺配方。
     let out = f.run_env(&["plan", "demo@1.0", "--no-lto"], &[("CC", path.as_str())]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("没有 LTO 配方"), "{err}");
+    assert!(err.contains("--no-lto-build-environment"), "{err}");
+    let out = f.run_env(
+        &["plan", "demo@1.0", "--no-lto", "--no-lto-build-environment"],
+        &[("CC", path.as_str())],
+    );
     assert!(
         out.status.success(),
         "{}",
@@ -269,6 +426,9 @@ fn lto_bundle_and_capability_validation() {
     .unwrap();
     let err = f.fail(&["plan", "demo@1.0"]);
     assert!(err.contains("只允许 Linker"), "{err}");
+    // 只关产品作用域，Build Environment LTO 仍校验 Linker。
+    let err = f.fail(&["plan", "demo@1.0", "--no-lto"]);
+    assert!(err.contains("只允许 Linker"), "{err}");
 
     let f = fixture("excluded-arch", true, "", false);
     let toolchain = f.root.join("packages/toolchain.toml");
@@ -286,11 +446,28 @@ fn lto_bundle_and_capability_validation() {
         ),
     )
     .unwrap();
-    let plan = f.ok(&["plan", "demo@1.0"]);
-    assert!(plan.contains("enabled   false"), "{plan}");
-    assert!(plan.contains("没有适用的 LTO 配方"), "{plan}");
+    let plan = f.plan_json(&[]);
+    assert_eq!(plan["lto"]["product"]["enabled"], false, "{plan}");
+    assert_eq!(plan["lto"]["build_environment"]["enabled"], false, "{plan}");
+    assert!(
+        plan["lto"]["product"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("没有适用的 LTO 配方"),
+        "{plan}"
+    );
+    assert!(
+        plan["lto"]["build_environment"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("没有适用的 LTO 配方"),
+        "{plan}"
+    );
     let err = f.fail(&["plan", "demo@1.0", "--lto"]);
     assert!(err.contains("不支持当前架构"), "{err}");
+    let err = f.fail(&["plan", "demo@1.0", "--lto-build-environment"]);
+    assert!(err.contains("不支持当前架构"), "{err}");
+    assert!(err.contains("--no-lto-build-environment"), "{err}");
 }
 
 #[test]
@@ -303,8 +480,29 @@ fn old_state_without_lto_is_off_and_plain_flag_errors() {
     f.write_state(&old);
     let scheme = f.ok(&["scheme", "demo@1.0"]);
     assert!(scheme.contains("--no-lto"), "{scheme}");
+    assert!(scheme.contains("--no-lto-build-environment"), "{scheme}");
+
+    // v15 的单一 lto.enabled 迁移为两个作用域都取旧值。
+    let mut legacy = f.state();
+    legacy["version"] = Value::from(15);
+    legacy["lto"] = serde_json::json!({ "enabled": true });
+    f.write_state(&legacy);
+    let scheme = f.ok(&["scheme", "demo@1.0"]);
+    assert!(scheme.contains("--lto"), "{scheme}");
+    assert!(scheme.contains("--lto-build-environment"), "{scheme}");
+    assert!(!scheme.contains("--no-lto"), "{scheme}");
 
     let err = f.fail(&["install", "demo@1.0", "--lto", "--no-lto"]);
+    assert!(
+        err.contains("cannot be used with") || err.contains("不能同时"),
+        "{err}"
+    );
+    let err = f.fail(&[
+        "install",
+        "demo@1.0",
+        "--lto-build-environment",
+        "--no-lto-build-environment",
+    ]);
     assert!(
         err.contains("cannot be used with") || err.contains("不能同时"),
         "{err}"

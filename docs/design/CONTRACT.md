@@ -301,7 +301,7 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   表达 Linker 偏好和有序回退，属于 Preference；`--linker` 是 Requirement。`system`
   是保留值，不注入、不探测，只能显式写在回退链最后。空字符串报错。Linker 能力表和
   注入方式在 `packages/toolchain.toml`，不在 bundle 里。`[toolchain.lto]` 只允许
-  `enabled` 布尔值，是 LTO 的 Platform 默认开关。
+  `enabled` 布尔值，是 Build Environment LTO 与 Product LTO 的 Platform 默认值。
 ### Strip 策略
 
 Strip 由 Rust Core 统一处理，Recipe 不声明 Strip 字段。两个范围相互独立：
@@ -331,35 +331,62 @@ Strip 由 Rust Core 统一处理，Recipe 不声明 Strip 字段。两个范围�
 
 ### LTO 策略
 
-LTO 是否启用是安装实例的持久策略，具体参数按编译器族写在 `packages/toolchain.toml`
-的 `[compilers.<族>.lto]`：
+LTO 和 Strip 一样按作用域拆开，两个开关相互独立，具体参数按编译器族写在
+`packages/toolchain.toml` 的 `[compilers.<族>.lto]`：
 
-- Platform Bundle `[toolchain.lto].enabled` 给默认值；Product / Series Bundle 可用
-  `[product_build.lto].enabled` 按产品覆盖默认值。两者都只允许 `enabled` 布尔值，
-  未知字段、空表或非布尔值在解析阶段报错。
-- 优先级 CLI `--lto` / `--no-lto` > `state.lto.enabled` > Product Bundle > Platform
-  Bundle > 关闭。CLI 在 `install` / `update` / `plan` 接收，`add` / `remove` 沿用
-  state；`--reinstall` 保留 state 策略，`--reset` 重新采用 Bundle 默认。旧 state 缺失
-  `lto` 的已安装实例按关闭处理。`scheme` / `scheme --lock` 导出显式 `--lto` 或
-  `--no-lto`。
+- **Build Environment LTO**：Platform Bundle 的 `[toolchain.lto].enabled`，作用于由
+  phprt 构建的 Dep（工具节点不注入 LTO）。Product Bundle 的 `[product_build.lto]`
+  不修改它。
+- **Product LTO**：Platform Bundle 的 `[toolchain.lto].enabled` 作为默认，Product /
+  Series Bundle 的 `[product_build.lto].enabled` 只覆盖 Product LTO；作用于 Product、
+  组件和扩展。未写 `[product_build.lto]` 时沿用 Platform 默认。
+- 两个入口都只允许 `enabled` 布尔值，未知字段、空表或非布尔值在解析阶段报错。
+- 两个作用域各自按优先级解析：CLI > `state.lto.<作用域>.enabled` > Product Bundle（仅
+  Product LTO）> Platform Bundle > 关闭。CLI 在 `install` / `update` / `plan` 接收，
+  `add` / `remove` 沿用 state：
+  - `--lto` / `--no-lto` 只覆盖 Product LTO；
+  - `--lto-build-environment` / `--no-lto-build-environment` 只覆盖 Build Environment LTO。
+  `--reinstall` 保留两组 state 策略，`--reset` 重新采用 Bundle 默认。旧 state 缺失
+  `lto` 的已安装实例两个作用域都按关闭处理；v15 的单一 `lto.enabled` 迁移为两个作用域
+  都取旧值。`scheme` / `scheme --lock` 导出两组显式开关。
 - 当前只有 `[compilers.gcc.lto]`：`compile`、`link`、`archive_tool`、`ranlib_tool`（可选）、
   `allowed_linkers`、`excluded_arches`（可选）；`compile` 非空，字段缺失、空值或未知字段
   报错。首期配方为 `compile = ["-flto=auto", "-ffat-lto-objects"]`、`link = []`、
   `archive_tool = "gcc-ar"`、`ranlib_tool = "gcc-ranlib"`、
   `allowed_linkers = ["system", "bfd", "mold"]`、`excluded_arches = ["riscv64"]`。平台默认
-  在排除架构上自动关闭，`plan` 输出 `reason`；显式 `--lto` 在该架构上报错。GCC 启用时
+  在排除架构上自动关闭，`plan` 文本输出 `reason`（JSON 字段 `note`）；显式开启该作用域在该架构上报错。GCC 启用时
   探测 `liblto_plugin.so` 并以文件名 + 内容摘要进入身份，找不到则报错。
-- 启用时按当前默认编译器族查找配方；当前编译器不是 GCC、没有该族配方、Linker 不在
-  `allowed_linkers`，或产品 recipe 的 `toolchain(..., lto = False)` 命中时，解析阶段
-  报错并提示 `--no-lto`。
-- 启用的配方注入产品、依赖、组件、扩展的 `CFLAGS` / `CXXFLAGS` 与 `LDFLAGS`，并按
-  配方数据设置 `AR=<archive_tool>`，`ranlib_tool` 非空时设置 `RANLIB=<ranlib_tool>`；
-  工具节点不注入。LTO 开启时静态库归档跳过普通 Strip，避免破坏 fat 对象中的 LTO 段；
-  可执行文件和共享库仍正常 Strip。
-- LTO 身份（开关、配方参数、编译器版本、插件内容摘要）进入依赖 `build.json`、
-  `build_id`、产品 marker 的 `inputs_digest_with_linker()` 和缓存键；`plan` / `plan --json`
-  输出 `lto` 段（`enabled` / `source` / `family` / `compiler` / `compile` / `link` /
-  `archive_tool` / `allowed_linkers` / `plugin` / `note`）。
+- 启用时按当前默认编译器族查找配方；当前编译器不是 GCC、没有该族配方或 Linker 不在
+  `allowed_linkers` 时，解析阶段报错并提示关对应作用域。
+- recipe 顶层 `lto` 只允许 Product / Dep Recipe，取值为字符串 `"on"` / `"off"` /
+  `"self"`，省略等价于 `"on"`；组件、工具、布尔值和其他字符串报错。`toolchain(...)`
+  只声明编译器档位，不再接受 `lto` 字段。
+  - Product `"off"` 声明产品不支持 LTO：Product LTO 有效开启时解析期报错并提示
+    `--no-lto`，不阻止 Build Environment LTO 为依赖启用（PHP）。
+  - Dep `"off"` 只关闭该节点（如 libaio 的 `.symver` 内联汇编与 GCC LTO 不兼容）：
+    不注入 LTO，其他依赖仍按 Build Environment LTO；不报错、不关闭全局开关。
+  - `"self"` 声明 recipe 管理上游 LTO 开关：recipe 通过 `ctx["lto"]` 读取当前作用域
+    策略（Product Recipe 为 Product LTO，Dep Recipe 为 Build Environment LTO），
+    组件和工具没有 `ctx["lto"]`。phprt 不向该节点注入 LTO 的 CFLAGS / CXXFLAGS /
+    LDFLAGS 或 `AR` / `RANLIB`，但仍按开启记录有效 LTO、跳过对应 `.a` 普通 Strip，
+    并校验编译器族 / Linker / 插件。GreatSQL 用 `lto = "self"` 按 `ctx["lto"]` 传
+    `-DWITH_LTO=ON/OFF`。
+- `ctx["lto"]` 进入声明缓存键；LTO 策略变化会重新求值声明。元数据阶段在策略解析前按
+  false 求值，之后的目标解析使用带两个作用域实际策略的声明缓存。
+- 启用的 Product 配方注入产品、组件、扩展的 `CFLAGS` / `CXXFLAGS` 与 `LDFLAGS`；
+  启用的 Build Environment 配方注入 Dep 的同类环境；`lto = "self"` 的节点不注入。
+  其余节点按配方设置 `AR=<archive_tool>`，`ranlib_tool` 非空时设置
+  `RANLIB=<ranlib_tool>`；工具节点不注入。Product LTO 开启时产品树跳过 `.a` 的普通
+  Strip；Build Environment LTO 开启时 Dep 前缀跳过 `.a` 的普通 Strip，避免破坏 fat
+  对象中的 LTO 段；可执行文件和共享库仍按各自有效 Strip 策略处理。
+- Product LTO 身份（开关、配方参数、模式、编译器版本、插件内容摘要）进入产品 marker
+  的 `inputs_digest_with_linker()` 和产品缓存键；Build Environment LTO 身份进入依赖
+  `build.json`、依赖 `build_id` 和构建缓存。依赖 `build.json` 写结构化 `"lto"` 对象：
+  关闭为 `{"enabled": false}`；开启写 `enabled`、`mode`（`"on"` 或 `"self"`）、
+  `family`、`compiler`、`compile`、`link`、`archive_tool`、`allowed_linkers`，
+  `ranlib_tool` / `plugin` 非空时写入。`self` 节点仍记录平台配方能力字段，但实际构建
+  不注入这些参数。`plan` / `plan --json` 输出 `lto` 对象，含 `product` 与
+  `build_environment` 两个子段，每个子段字段同本节的启用/来源/配方信息。
 
 ### 依赖变体
 
@@ -387,6 +414,10 @@ LTO 是否启用是安装实例的持久策略，具体参数按编译器族写�
 - `build.json` 还记录 Build Environment Strip：未启用写 `"strip": {"enabled": false}`；
   启用时写 `enabled`、`tool: "gnu"` 和三个参数。该字段参与 `build.json` 的 sha256 /
   `build_id`，策略变化不复用旧 opt 条目。
+- `build.json` 还记录 Build Environment LTO：关闭写 `"lto": {"enabled": false}`；开启写
+  `enabled: true`、`mode`（`"on"` 或 `"self"`）、`family`、`compiler`、`compile`、`link`、
+  `archive_tool`、`allowed_linkers`，非空时带 `ranlib_tool` / `plugin`。该字段同样参与
+  `build.json` 的 sha256 / `build_id`。
 - 不区分变体的 dep（纯数据包，如 Lua 库）没有 `.a` / `.so`；它展开 `{dep:X}` 时
   按主 unit 的变体取依赖前缀。
 - static 变体在 `CFLAGS` / `CXXFLAGS` 里追加 `-fPIC`，保证 `.a` 能链进共享库；
@@ -770,6 +801,11 @@ TARGET = target
   （`{build}/cmake-build*`）在源码目录下，一起删除。只影响工作区，不进 `build_id`；
   只在这个依赖本次确实要构建时生效。只有明确存在旧产物污染风险的项目（例如 LuaJIT
   这种不跟踪编译参数的 Makefile）才声明 `fresh`。
+- `lto` 声明该依赖的 LTO 模式：`"on"`（默认）继承 Build Environment LTO；`"off"`
+  让该依赖不参与 LTO（如 libaio 的 `.symver` 内联汇编与 GCC LTO 不兼容）；`"self"`
+  由 recipe 用 `ctx["lto"]` 控制上游开关，phprt 不注入统一参数。`"off"` 节点不注入
+  LTO 编译 / 链接参数，`build.json` 的 `lto` 记录为关闭；其他依赖仍按有效 Build
+  Environment LTO 构建。只用于 Dep Recipe。
 - `ignored` 是「看过但决定不暴露」的上游选项 -> 理由；`phprt audit` 会对照上游清单检查。
 
 ### 4.1 provider dep
@@ -1301,10 +1337,12 @@ TARGETS = {
   只生成一条 `选项名=值 值 ...`；同一个选项不能同时写进 `configure`。
 - `bundled`：该产品源码包内自带的组件名，和是否有 recipe 无关；不要求非空。
 - `bundled_disable`：bundled 组件名 → 单个关闭参数；key 必须在 `bundled` 里。
-- `toolchain` 是 `toolchain(gcc=[...], gxx=[...], lto=None)`，声明编译器版本档位和每档的
+- `toolchain` 是 `toolchain(gcc=[...], gxx=[...])`，声明编译器版本档位和每档的
   兼容参数；不写就不检查、不加参数。`gcc` / `gxx` 档位不能重叠，`gcc` 档位只写
-  `cflags`，`gxx` 档位只写 `cxxflags`；`lto = False` 声明产品不支持全局 LTO（不写
-  继承能力表基线）。详见 [TOOLS.md](TOOLS.md) §4。
+  `cflags`，`gxx` 档位只写 `cxxflags`。详见 [TOOLS.md](TOOLS.md) §4。
+- `lto` 是产品 LTO 声明：`"on"`（省略时默认，按 Product LTO 注入统一配方）、
+  `"off"`（产品不支持 LTO；Product LTO 开启时解析期报错并提示 `--no-lto`）或
+  `"self"`（recipe 用 `ctx["lto"]` 控制上游 LTO 开关，phprt 不注入统一参数）。
 - `profile` 是 `product_profile(...)`，同产品的系列共用
   `products/<产品>/_profile.star` 里的 `PROFILE`：
 
@@ -1476,4 +1514,5 @@ TARGETS = {
     `[product_build]`；未知字段 / 工具分组、非法参数和写错层在解析阶段报错；state
     的 `strip` 只接受 `tool = "gnu"` 和受支持的参数。LTO 配置只接受 Platform 的
     `[toolchain.lto]` 和 Product / Series 的 `[product_build.lto]` 的 `enabled` 布尔值；
-    recipe 的 `toolchain.lto` 只能是布尔值；state 的 `lto` 只包含 `enabled`。
+    recipe 顶层 `lto` 只接受 `"on"` / `"off"` / `"self"`，只允许 Product / Dep Recipe；
+    state 的 `lto` 包含 `product.enabled` 和 `build_environment.enabled` 两个布尔值。

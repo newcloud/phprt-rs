@@ -136,8 +136,15 @@ impl LinkerReport {
     }
 }
 
+/// 本次 LTO 的两个独立作用域。
 #[derive(Debug, Serialize)]
 pub struct LtoReport {
+    pub product: LtoScopeReport,
+    pub build_environment: LtoScopeReport,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LtoScopeReport {
     pub enabled: bool,
     /// `cli` / `state` / `product_bundle` / `platform_bundle` / `default`。
     pub source: String,
@@ -160,7 +167,7 @@ pub struct LtoReport {
     pub allowed_linkers: Vec<String>,
 }
 
-impl LtoReport {
+impl LtoScopeReport {
     fn from_effective(lto: &crate::lto::Effective) -> Self {
         let recipe = lto.recipe.as_ref();
         Self {
@@ -943,7 +950,10 @@ pub fn build(
         features: product.selected_features.clone(),
         toolchain,
         linker: LinkerReport::from_resolved(&prepared.linker, prepared.probe.as_ref()),
-        lto: LtoReport::from_effective(&prepared.lto),
+        lto: LtoReport {
+            product: LtoScopeReport::from_effective(&prepared.product_lto),
+            build_environment: LtoScopeReport::from_effective(&prepared.build_environment_lto),
+        },
         tools: reports,
         host_commands: prepared.host.clone(),
         order: nodes,
@@ -1387,6 +1397,38 @@ fn consumers_text(nodes: &[String], all: bool) -> String {
     nodes.join(", ")
 }
 
+fn render_lto_scope(out: &mut String, name: &str, lto: &LtoScopeReport) {
+    out.push_str(&format!("  {name}\n"));
+    out.push_str(&format!("    enabled   {}\n", lto.enabled));
+    out.push_str(&format!("    source    {}\n", lto.source));
+    if !lto.note.is_empty() {
+        out.push_str(&format!("    reason    {}\n", lto.note));
+    }
+    if lto.enabled {
+        if !lto.compiler.is_empty() {
+            out.push_str(&format!("    compiler  {}\n", lto.compiler));
+        }
+        if !lto.family.is_empty() {
+            out.push_str(&format!("    family    {}\n", lto.family));
+        }
+        if !lto.compile.is_empty() {
+            out.push_str(&format!("    compile   {}\n", lto.compile.join(" ")));
+        }
+        if !lto.link.is_empty() {
+            out.push_str(&format!("    link      {}\n", lto.link.join(" ")));
+        }
+        if !lto.archive_tool.is_empty() {
+            out.push_str(&format!("    archive   {}\n", lto.archive_tool));
+        }
+        if !lto.plugin.is_empty() {
+            out.push_str(&format!("    plugin    {}\n", lto.plugin));
+        }
+        if !lto.allowed_linkers.is_empty() {
+            out.push_str(&format!("    linkers   {}\n", lto.allowed_linkers.join(", ")));
+        }
+    }
+}
+
 pub fn to_text(sim: &Sim) -> String {
     let mut out = String::new();
     out.push_str("phprt plan\n");
@@ -1471,34 +1513,8 @@ pub fn to_text(sim: &Sim) -> String {
 
     out.push_str("\nlto\n");
     let lto = &sim.lto;
-    out.push_str(&format!("  enabled   {}\n", lto.enabled));
-    out.push_str(&format!("  source    {}\n", lto.source));
-    if !lto.note.is_empty() {
-        out.push_str(&format!("  reason    {}\n", lto.note));
-    }
-    if lto.enabled {
-        if !lto.compiler.is_empty() {
-            out.push_str(&format!("  compiler  {}\n", lto.compiler));
-        }
-        if !lto.family.is_empty() {
-            out.push_str(&format!("  family    {}\n", lto.family));
-        }
-        if !lto.compile.is_empty() {
-            out.push_str(&format!("  compile   {}\n", lto.compile.join(" ")));
-        }
-        if !lto.link.is_empty() {
-            out.push_str(&format!("  link      {}\n", lto.link.join(" ")));
-        }
-        if !lto.archive_tool.is_empty() {
-            out.push_str(&format!("  archive   {}\n", lto.archive_tool));
-        }
-        if !lto.plugin.is_empty() {
-            out.push_str(&format!("  plugin    {}\n", lto.plugin));
-        }
-        if !lto.allowed_linkers.is_empty() {
-            out.push_str(&format!("  linkers   {}\n", lto.allowed_linkers.join(", ")));
-        }
-    }
+    render_lto_scope(&mut out, "product", &lto.product);
+    render_lto_scope(&mut out, "build_environment", &lto.build_environment);
 
     out.push_str("\nruntime\n");
     if sim.runtime.is_empty() {
@@ -2051,6 +2067,7 @@ mod tests {
             variant: None,
             artifacts: vec![],
             rebuild: None,
+            lto: None,
             desc: String::new(),
             line: String::new(),
             series: String::new(),

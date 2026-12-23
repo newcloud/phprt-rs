@@ -486,9 +486,9 @@ TARGET = product(
 
 规则：
 
-- 只有 `gcc` / `gxx` 两个版本档位组和可选的 `lto` 布尔约束；没有 `glibc` / `binutils`。Linker 由
+- 只有 `gcc` / `gxx` 两个版本档位组；没有 `glibc` / `binutils`。Linker 由
   `packages/toolchain.toml` 和 bundle `[toolchain]` / `--linker` 选择，不写进
-  `toolchain(...)`。`lto = False` 声明产品不支持全局 LTO；不写继承能力表基线。
+  `toolchain(...)`。LTO 由 recipe 顶层 `lto` 声明，不写进 `toolchain(...)`。
 - `min` 包含；`max` 按写出的段数包含：`max = "13"` 允许 13.x、拒绝 14.0。
   具体比较语义和 `tool(max = ...)` 共用一份实现。
 - 不写 `max` 表示开放上界；GCC 15、16 都会落到这一档，直到 recipe 再加更细的档。
@@ -502,13 +502,19 @@ TARGET = product(
   - 与产品区间求交集；交集为空时报错，并点出节点和两条约束；
   - 只做断言，**不提供 cflags**；flags 始终只来自产品档位；
   - 修改时要写明不兼容的原因。
-- **LTO**：是否启用由 bundle `[toolchain.lto].enabled` / `[product_build.lto].enabled`、
-  state 和 CLI `--lto` / `--no-lto` 决定；具体参数只写在 `packages/toolchain.toml` 的
-  `[compilers.<族>.lto]`（`compile` / `link` / `archive_tool` / `ranlib_tool` /
+- **LTO**：和 Strip 一样分两个独立作用域。Build Environment LTO 由 Platform
+  `[toolchain.lto].enabled`、state 和 CLI `--lto-build-environment` /
+  `--no-lto-build-environment` 决定，作用于 Dep；Product LTO 由同一 Platform 默认加
+  Product / Series `[product_build.lto].enabled` 覆盖，state 和 CLI `--lto` /
+  `--no-lto` 决定，作用于 Product、组件和扩展。具体参数只写在 `packages/toolchain.toml`
+  的 `[compilers.<族>.lto]`（`compile` / `link` / `archive_tool` / `ranlib_tool` /
   `allowed_linkers` / `excluded_arches`）；GCC 另探测 `liblto_plugin.so` 内容摘要。
-  当前只有 GCC 配方：`-flto=auto -ffat-lto-objects`；启用时目标节点注入 CFLAGS /
-  CXXFLAGS / LDFLAGS 与 `AR=gcc-ar` / `RANLIB=gcc-ranlib`，工具节点不注入；产品
-  `toolchain(..., lto = False)` 或无法匹配配方/允许的 Linker 时解析期报错。详见
+  当前只有 GCC 配方：`-flto=auto -ffat-lto-objects`；启用时对应目标节点注入 CFLAGS /
+  CXXFLAGS / LDFLAGS 与 `AR=gcc-ar` / `RANLIB=gcc-ranlib`，工具节点不注入。recipe
+  顶层 `lto` 可取 `"on"`（默认）/ `"off"` / `"self"`：Product `"off"` 拒绝 Product
+  LTO；Dep `"off"` 只跳过该节点（如 libaio）；`"self"` 由 recipe 用 `ctx["lto"]`
+  控制上游开关（如 GreatSQL 的 `WITH_LTO`），phprt 不注入统一参数但仍按开启记录
+  Strip 和身份。无法匹配配方 / 允许的 Linker 时解析期报错。详见
   [../design/CONTRACT.md](CONTRACT.md) 的 LTO 策略。
 
 ### 4.3 探测与选档

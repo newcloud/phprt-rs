@@ -19,11 +19,60 @@ use crate::toolchain::Facts;
 
 pub const ALLOWED_FIELDS: &[&str] = &["enabled"];
 
-/// state 顶层保存的有效 LTO 策略。
+/// recipe 顶层 `lto` 声明；省略等价于 `"on"`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecipeLto {
+    #[default]
+    #[serde(rename = "on")]
+    On,
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "self")]
+    SelfManaged,
+}
+
+impl RecipeLto {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RecipeLto::On => "on",
+            RecipeLto::Off => "off",
+            RecipeLto::SelfManaged => "self",
+        }
+    }
+}
+
+/// state 顶层保存的单个作用域 LTO 策略。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LtoPolicyState {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// state 顶层保存的两个独立 LTO 策略：产品 / 组件与构建环境（依赖）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LtoState {
     #[serde(default)]
-    pub enabled: bool,
+    pub product: LtoPolicyState,
+    #[serde(default)]
+    pub build_environment: LtoPolicyState,
+}
+
+impl LtoState {
+    pub fn from_enabled(product: bool, build_environment: bool) -> Self {
+        Self {
+            product: LtoPolicyState { enabled: product },
+            build_environment: LtoPolicyState {
+                enabled: build_environment,
+            },
+        }
+    }
+}
+
+/// CLI 对两个作用域的显式覆盖。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Overrides {
+    pub product: Option<bool>,
+    pub build_environment: Option<bool>,
 }
 
 /// 开关来源，用于 plan 展示和错误提示。
@@ -81,6 +130,8 @@ pub struct Table {
 #[derive(Debug, Clone, Default)]
 pub struct Effective {
     pub enabled: bool,
+    /// recipe 声明 `lto = "self"`：phprt 不注入统一 flags / AR / RANLIB。
+    pub self_managed: bool,
     pub source: Source,
     pub note: String,
     pub family: String,
@@ -100,12 +151,38 @@ impl Effective {
         }
     }
 
+    /// dep 节点实际生效的 LTO：recipe 的 `lto = "off"` 只关闭本节点；
+    /// `lto = "self"` 保留开启状态供 Strip 和身份使用，但不注入统一配方。
+    pub fn for_dep(target: &Target, configured: &Effective) -> Effective {
+        Self::for_node(target, configured)
+    }
+
+    /// product 节点实际生效的 LTO；`off` 的拒绝在 [`activate_product`] 校验。
+    pub fn for_product(target: &Target, configured: &Effective) -> Effective {
+        Self::for_node(target, configured)
+    }
+
+    fn for_node(target: &Target, configured: &Effective) -> Effective {
+        match target.lto {
+            Some(RecipeLto::Off) => Effective::disabled(configured.source),
+            Some(RecipeLto::SelfManaged) if configured.enabled => {
+                let mut effective = configured.clone();
+                effective.self_managed = true;
+                effective
+            }
+            _ => configured.clone(),
+        }
+    }
+
     pub fn identity_text(&self) -> String {
         if !self.enabled {
             return "lto=off\n".to_owned();
         }
         let recipe = self.recipe.as_ref().expect("启用 LTO 时一定有配方");
         let mut text = String::from("lto=on\n");
+        if self.self_managed {
+            text.push_str("mode=self\n");
+        }
         if let Some(facts) = &self.compiler {
             text.push_str(&format!(
                 "compiler={} {} triple={}\n",
@@ -128,6 +205,36 @@ impl Effective {
             text.push_str(&format!("allowed_linker={linker}\n"));
         }
         text
+    }
+
+    /// 依赖 `build.json` 里的结构化 LTO 记录；参与 `build_id`。
+    pub fn record_json(&self) -> serde_json::Value {
+        if !self.enabled {
+            return serde_json::json!({ "enabled": false });
+        }
+        let recipe = self.recipe.as_ref().expect("启用 LTO 时一定有配方");
+        let mut value = serde_json::json!({
+            "enabled": true,
+            "mode": if self.self_managed { "self" } else { "on" },
+            "family": self.family,
+            "compile": recipe.compile,
+            "link": recipe.link,
+            "archive_tool": recipe.archive_tool,
+            "allowed_linkers": recipe.allowed_linkers,
+        });
+        if let Some(facts) = &self.compiler {
+            value["compiler"] = serde_json::Value::String(format!(
+                "{} {} triple={}",
+                facts.cc, facts.gcc, facts.triple
+            ));
+        }
+        if !recipe.ranlib_tool.is_empty() {
+            value["ranlib_tool"] = serde_json::Value::String(recipe.ranlib_tool.clone());
+        }
+        if !self.plugin.is_empty() {
+            value["plugin"] = serde_json::Value::String(self.plugin.clone());
+        }
+        value
     }
 
     pub fn compile_flags(&self) -> Vec<&str> {
@@ -305,45 +412,76 @@ fn parse_recipe(value: &toml::Value, path: &Path, family: &str) -> Result<Recipe
     })
 }
 
-/// 解析是否启用以及来源，规则与 Strip 的持久策略一致。
+/// 解析两个作用域是否启用以及来源，规则与 Strip 的持久策略一致。
 ///
-/// 已安装且 state 没有 `lto` 的旧实例按关闭处理；首次安装用 Bundle 默认值。
-/// `--reset` 忽略旧 state；`--reinstall` 保留 state。
+/// `product` 管 Product 及其组件 / 扩展，`build_environment` 管 Dep。
+/// 已安装且 state 没有 `lto` 的旧实例两个作用域都按关闭处理；首次安装用 Bundle
+/// 默认值。`--reset` 忽略旧 state；`--reinstall` 保留 state。
 pub fn resolve(
     table: &Table,
     bundle: &Bundle,
     project: &ProjectState,
+    cli: Overrides,
+    reset: bool,
+) -> (Policy, Policy) {
+    let product = resolve_scope(
+        table,
+        ScopeState {
+            enabled: project.lto.as_ref().map(|lto| lto.product.enabled),
+            bundle_enabled: bundle.product_lto,
+            bundle_origin: bundle.product_lto_origin.as_deref(),
+        },
+        project,
+        cli.product,
+        reset,
+    );
+    let build_environment = resolve_scope(
+        table,
+        ScopeState {
+            enabled: project
+                .lto
+                .as_ref()
+                .map(|lto| lto.build_environment.enabled),
+            bundle_enabled: bundle.build_environment_lto,
+            bundle_origin: bundle.build_environment_lto_origin.as_deref(),
+        },
+        project,
+        cli.build_environment,
+        reset,
+    );
+    (product, build_environment)
+}
+
+struct ScopeState<'a> {
+    enabled: Option<bool>,
+    bundle_enabled: bool,
+    bundle_origin: Option<&'a str>,
+}
+
+fn resolve_scope(
+    table: &Table,
+    state: ScopeState<'_>,
+    project: &ProjectState,
     cli: Option<bool>,
     reset: bool,
 ) -> Policy {
+    let bundle_policy = || {
+        (
+            state.bundle_enabled,
+            state
+                .bundle_origin
+                .map(bundle_source)
+                .unwrap_or(Source::Default),
+        )
+    };
     let (base, source) = if reset {
-        match bundle.lto {
-            Some(enabled) => (
-                enabled,
-                bundle
-                    .lto_origin
-                    .as_deref()
-                    .map(bundle_source)
-                    .unwrap_or(Source::Default),
-            ),
-            None => (false, Source::Default),
-        }
-    } else if let Some(state) = &project.lto {
-        (state.enabled, Source::State)
+        bundle_policy()
+    } else if let Some(enabled) = state.enabled {
+        (enabled, Source::State)
     } else if !project.installed_version.is_empty() {
         (false, Source::State)
     } else {
-        match bundle.lto {
-            Some(enabled) => (
-                enabled,
-                bundle
-                    .lto_origin
-                    .as_deref()
-                    .map(bundle_source)
-                    .unwrap_or(Source::Default),
-            ),
-            None => (false, Source::Default),
-        }
+        bundle_policy()
     };
     let mut policy = match cli {
         Some(enabled) => Policy {
@@ -358,7 +496,7 @@ pub fn resolve(
         },
     };
     // 当前架构没有任何可用配方时，平台/state 默认关闭并留下原因；
-    // 显式 --lto 仍交给 activate 按所选编译器族报错。
+    // 显式 CLI 仍交给 activate 按所选编译器族报错。
     if policy.enabled && policy.source != Source::Cli {
         let arch = crate::toolchain::arch();
         if !table.supports_arch(&arch) {
@@ -377,12 +515,42 @@ fn bundle_source(origin: &str) -> Source {
     }
 }
 
-/// 校验并激活 LTO：需要配方、可用的编译器族和允许的 Linker。
-pub fn activate(
+/// 校验并激活产品作用域的 LTO：检查产品 recipe 的拒绝声明、配方、编译器族和 Linker。
+pub fn activate_product(
     table: &Table,
     policy: &Policy,
     product: &Target,
     resolved_linker: &linker::Resolved,
+) -> Result<Effective> {
+    if policy.enabled && product.lto == Some(RecipeLto::Off) {
+        bail!("{} 声明不支持全局 LTO；本次请加 --no-lto", product.id());
+    }
+    let effective = activate(table, policy, product, resolved_linker, "--no-lto")?;
+    Ok(Effective::for_product(product, &effective))
+}
+
+/// 校验并激活构建环境作用域（Dep）的 LTO；不受产品 recipe 的 LTO 拒绝约束。
+pub fn activate_build_environment(
+    table: &Table,
+    policy: &Policy,
+    product: &Target,
+    resolved_linker: &linker::Resolved,
+) -> Result<Effective> {
+    activate(
+        table,
+        policy,
+        product,
+        resolved_linker,
+        "--no-lto-build-environment",
+    )
+}
+
+fn activate(
+    table: &Table,
+    policy: &Policy,
+    product: &Target,
+    resolved_linker: &linker::Resolved,
+    disable_flag: &str,
 ) -> Result<Effective> {
     if !policy.enabled {
         return Ok(Effective {
@@ -390,19 +558,12 @@ pub fn activate(
             ..Effective::disabled(policy.source)
         });
     }
-    if product
-        .toolchain
-        .as_ref()
-        .and_then(|toolchain| toolchain.lto)
-        == Some(false)
-    {
-        bail!("{} 声明不支持全局 LTO；本次请加 --no-lto", product.id());
-    }
-    let (family, compiler) = crate::toolchain::family(product)?;
+    let (family, compiler) = crate::toolchain::family(product)
+        .map_err(|err| anyhow!("{err}；本次不能启用 LTO，请加 {disable_flag}"))?;
     let Some(recipe) = table.recipe_for(&family) else {
         bail!(
             "编译器 {}（{}，族 {}）没有 LTO 配方（packages/toolchain.toml 的 [compilers.<族>.lto]；可用配方：{}）；\
-             本次不能启用 LTO，请加 --no-lto",
+             本次不能启用 LTO，请加 {disable_flag}",
             compiler.cc,
             compiler.gcc,
             family,
@@ -412,29 +573,30 @@ pub fn activate(
     let arch = crate::toolchain::arch();
     if recipe.excluded_arches.iter().any(|item| item == &arch) {
         bail!(
-            "LTO 配方 compilers.{family}.lto 不支持当前架构 {arch}；本次不能启用 LTO，请加 --no-lto"
+            "LTO 配方 compilers.{family}.lto 不支持当前架构 {arch}；本次不能启用 LTO，请加 {disable_flag}"
         );
     }
     let allowed = &recipe.allowed_linkers;
-    let candidates = linker_candidates(resolved_linker)?;
+    let candidates = linker_candidates(resolved_linker, disable_flag)?;
     if !candidates
         .iter()
         .any(|name| allowed.iter().any(|item| item == name))
     {
         bail!(
             "LTO 配方 compilers.{family}.lto 只允许 Linker {}，当前为 {}；\
-             请改 --linker 或加 --no-lto",
+             请改 --linker 或加 {disable_flag}",
             allowed.join(" / "),
             candidates.join(" -> ")
         );
     }
     let (plugin, plugin_path) = if family == "gcc" {
-        gcc_lto_plugin(&compiler.cc)?
+        gcc_lto_plugin(&compiler.cc, disable_flag)?
     } else {
         (String::new(), String::new())
     };
     Ok(Effective {
         enabled: true,
+        self_managed: false,
         source: policy.source,
         note: String::new(),
         family,
@@ -446,7 +608,7 @@ pub fn activate(
 }
 
 /// 找到 GCC 的 LTO 插件并用内容摘要作为缓存身份；路径本身不进身份。
-fn gcc_lto_plugin(cc: &str) -> Result<(String, String)> {
+fn gcc_lto_plugin(cc: &str, disable_flag: &str) -> Result<(String, String)> {
     let mut last = String::new();
     for arg in [
         "-print-file-name=liblto_plugin.so",
@@ -472,11 +634,11 @@ fn gcc_lto_plugin(cc: &str) -> Result<(String, String)> {
     }
     bail!(
         "{cc} 找不到 LTO 插件 liblto_plugin.so（-print-file-name / -print-prog-name 返回 {last:?}）；\
-         本次不能启用 LTO，请加 --no-lto"
+         本次不能启用 LTO，请加 {disable_flag}"
     )
 }
 
-fn linker_candidates(resolved: &linker::Resolved) -> Result<Vec<String>> {
+fn linker_candidates(resolved: &linker::Resolved, disable_flag: &str) -> Result<Vec<String>> {
     match resolved {
         linker::Resolved::System { .. } => Ok(vec!["system".to_owned()]),
         linker::Resolved::Named { name, .. } => Ok(vec![name.clone()]),
@@ -484,7 +646,7 @@ fn linker_candidates(resolved: &linker::Resolved) -> Result<Vec<String>> {
             let names = request.chain_strings();
             bail!(
                 "当前没有可用的 Linker（候选：{}），无法校验 LTO 组合；\
-                 请安装或指定 --linker，或加 --no-lto",
+                 请安装或指定 --linker，或加 {disable_flag}",
                 names.join(" -> ")
             )
         }
@@ -536,53 +698,169 @@ unknown = 1
     #[test]
     fn policy_precedence_matches_strip_like_persistence() {
         let table = Table::default();
-        let mut bundle = Bundle {
-            lto: Some(true),
-            lto_origin: Some("platform_bundle".to_owned()),
+        let bundle = Bundle {
+            build_environment_lto: true,
+            build_environment_lto_origin: Some("platform_bundle".to_owned()),
+            product_lto: true,
+            product_lto_origin: Some("platform_bundle".to_owned()),
             ..Bundle::default()
         };
         let mut project = ProjectState::default();
-        let policy = resolve(&table, &bundle, &project, None, false);
-        assert!(policy.enabled);
-        assert_eq!(policy.source, Source::PlatformBundle);
+        let (product, build) = resolve(&table, &bundle, &project, Overrides::default(), false);
+        assert!(product.enabled);
+        assert_eq!(product.source, Source::PlatformBundle);
+        assert!(build.enabled);
+        assert_eq!(build.source, Source::PlatformBundle);
 
-        project.lto = Some(LtoState { enabled: false });
-        let policy = resolve(&table, &bundle, &project, None, false);
-        assert!(!policy.enabled);
-        assert_eq!(policy.source, Source::State);
+        project.lto = Some(LtoState::from_enabled(false, true));
+        let (product, build) = resolve(&table, &bundle, &project, Overrides::default(), false);
+        assert!(!product.enabled);
+        assert_eq!(product.source, Source::State);
+        assert!(build.enabled);
+        assert_eq!(build.source, Source::State);
 
-        let policy = resolve(&table, &bundle, &project, Some(true), true);
-        assert!(policy.enabled);
-        assert_eq!(policy.source, Source::Cli);
-        let policy = resolve(&table, &bundle, &project, None, true);
-        assert!(policy.enabled);
-        assert_eq!(policy.source, Source::PlatformBundle);
-        bundle.lto = Some(false);
-        let policy = resolve(&table, &bundle, &project, None, false);
-        assert!(!policy.enabled);
-        assert_eq!(policy.source, Source::State);
+        let cli = Overrides {
+            product: Some(true),
+            build_environment: Some(false),
+        };
+        let (product, build) = resolve(&table, &bundle, &project, cli, false);
+        assert!(product.enabled);
+        assert_eq!(product.source, Source::Cli);
+        assert!(!build.enabled);
+        assert_eq!(build.source, Source::Cli);
+
+        // --reset 忽略旧 state，重新读取 Bundle。
+        let (product, build) = resolve(&table, &bundle, &project, Overrides::default(), true);
+        assert!(product.enabled && build.enabled);
+        assert_eq!(product.source, Source::PlatformBundle);
+        assert_eq!(build.source, Source::PlatformBundle);
+
+        // 产品覆盖只改 product 作用域，build_environment 仍沿用平台默认。
+        let overridden = Bundle {
+            product_lto: false,
+            product_lto_origin: Some("product_bundle".to_owned()),
+            ..bundle
+        };
+        let fresh = ProjectState::default();
+        let (product, build) = resolve(&table, &overridden, &fresh, Overrides::default(), false);
+        assert!(!product.enabled);
+        assert_eq!(product.source, Source::ProductBundle);
+        assert!(build.enabled);
+        assert_eq!(build.source, Source::PlatformBundle);
+    }
+
+    #[test]
+    fn dep_recipe_lto_modes_only_affect_that_node() {
+        let configured = Effective {
+            enabled: true,
+            family: "gcc".into(),
+            ..Effective::default()
+        };
+        let normal = Target {
+            lto: None,
+            ..Target::default()
+        };
+        assert!(Effective::for_dep(&normal, &configured).enabled);
+        assert!(!Effective::for_dep(&normal, &configured).self_managed);
+        let opted_out = Target {
+            lto: Some(RecipeLto::Off),
+            ..Target::default()
+        };
+        assert!(!Effective::for_dep(&opted_out, &configured).enabled);
+        let self_managed = Target {
+            lto: Some(RecipeLto::SelfManaged),
+            ..Target::default()
+        };
+        let effective = Effective::for_dep(&self_managed, &configured);
+        assert!(effective.enabled);
+        assert!(effective.self_managed);
+        let disabled = Effective::disabled(Source::Cli);
+        let effective = Effective::for_dep(&self_managed, &disabled);
+        assert!(!effective.enabled);
+        assert!(!effective.self_managed);
+    }
+
+    #[test]
+    fn record_json_is_structured_and_has_no_trailing_newline_text() {
+        assert_eq!(
+            Effective::default().record_json(),
+            serde_json::json!({ "enabled": false })
+        );
+        let effective = Effective {
+            enabled: true,
+            family: "gcc".into(),
+            recipe: Some(Recipe {
+                compile: vec!["-flto=auto".into(), "-ffat-lto-objects".into()],
+                link: vec![],
+                archive_tool: "gcc-ar".into(),
+                ranlib_tool: "gcc-ranlib".into(),
+                allowed_linkers: vec!["system".into(), "bfd".into()],
+                excluded_arches: vec!["riscv64".into()],
+            }),
+            compiler: Some(Facts {
+                cc: "gcc".into(),
+                gcc: "15.3.1".into(),
+                cxx: "g++".into(),
+                gxx: "15.3.1".into(),
+                triple: "x86_64-redhat-linux".into(),
+                arch: "x86_64".into(),
+            }),
+            plugin: "liblto_plugin.so#abc".into(),
+            ..Effective::default()
+        };
+        assert_eq!(
+            effective.record_json(),
+            serde_json::json!({
+                "enabled": true,
+                "mode": "on",
+                "family": "gcc",
+                "compiler": "gcc 15.3.1 triple=x86_64-redhat-linux",
+                "compile": ["-flto=auto", "-ffat-lto-objects"],
+                "link": [],
+                "archive_tool": "gcc-ar",
+                "ranlib_tool": "gcc-ranlib",
+                "plugin": "liblto_plugin.so#abc",
+                "allowed_linkers": ["system", "bfd"],
+            })
+        );
+        let mut self_managed = effective.clone();
+        self_managed.self_managed = true;
+        let record = self_managed.record_json();
+        assert_eq!(record["mode"], "self");
+        assert_eq!(record["enabled"], true);
+        assert!(self_managed.identity_text().contains("mode=self\n"));
     }
 
     #[test]
     fn old_installed_state_without_lto_is_off() {
         let table = Table::default();
         let bundle = Bundle {
-            lto: Some(true),
-            lto_origin: Some("platform_bundle".to_owned()),
+            build_environment_lto: true,
+            build_environment_lto_origin: Some("platform_bundle".to_owned()),
+            product_lto: true,
+            product_lto_origin: Some("platform_bundle".to_owned()),
             ..Bundle::default()
         };
         let project = ProjectState {
             installed_version: "1.0".to_owned(),
             ..ProjectState::default()
         };
-        let policy = resolve(&table, &bundle, &project, None, false);
-        assert!(!policy.enabled);
-        assert_eq!(policy.source, Source::State);
-        let policy = resolve(&table, &bundle, &project, Some(true), false);
-        assert!(policy.enabled);
-        assert_eq!(policy.source, Source::Cli);
-        let policy = resolve(&table, &bundle, &project, None, true);
-        assert!(policy.enabled);
-        assert_eq!(policy.source, Source::PlatformBundle);
+        let (product, build) = resolve(&table, &bundle, &project, Overrides::default(), false);
+        assert!(!product.enabled && !build.enabled);
+        assert_eq!(product.source, Source::State);
+        assert_eq!(build.source, Source::State);
+        let cli = Overrides {
+            product: Some(true),
+            ..Overrides::default()
+        };
+        let (product, build) = resolve(&table, &bundle, &project, cli, false);
+        assert!(product.enabled);
+        assert_eq!(product.source, Source::Cli);
+        assert!(!build.enabled);
+        assert_eq!(build.source, Source::State);
+        let (product, build) = resolve(&table, &bundle, &project, Overrides::default(), true);
+        assert!(product.enabled && build.enabled);
+        assert_eq!(product.source, Source::PlatformBundle);
+        assert_eq!(build.source, Source::PlatformBundle);
     }
 }

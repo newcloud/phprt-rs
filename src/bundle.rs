@@ -77,10 +77,14 @@ pub struct Bundle {
     pub linker_fallback: Vec<String>,
     /// 其余默认值的来源：`default_components.<名>` / `domain.<段>`。
     pub sources: BTreeMap<String, Sourced>,
-    /// LTO 默认启用值（平台默认 + 产品覆盖后）；None 表示没声明按关闭。
-    pub lto: Option<bool>,
-    /// `lto` 来自哪一层：`platform_bundle` / `product_bundle`。
-    pub lto_origin: Option<String>,
+    /// Build Environment LTO 有效值（平台 `[toolchain.lto]` 默认；Dep）。
+    pub build_environment_lto: bool,
+    /// `build_environment_lto` 来自哪一层：`platform_bundle`。
+    pub build_environment_lto_origin: Option<String>,
+    /// Product LTO 有效值（平台默认 + `[product_build.lto]` 覆盖；Product / 组件 / 扩展）。
+    pub product_lto: bool,
+    /// `product_lto` 来自哪一层：`platform_bundle` / `product_bundle`。
+    pub product_lto_origin: Option<String>,
     /// Build Environment Strip 的有效策略（Dep / Tool）。
     pub build_environment_strip: StripConfig,
     /// Product Strip 的有效策略（Product / Extension）。
@@ -2443,8 +2447,10 @@ struct Merged {
     domain: BTreeMap<String, toml::Value>,
     linker: Option<String>,
     linker_fallback: Vec<String>,
-    lto: Option<bool>,
-    lto_origin: Option<String>,
+    build_environment_lto: bool,
+    build_environment_lto_origin: Option<String>,
+    product_lto: bool,
+    product_lto_origin: Option<String>,
     sources: BTreeMap<String, Sourced>,
     build_environment_strip: StripConfig,
     product_strip: StripConfig,
@@ -2540,8 +2546,10 @@ impl Merged {
             self.mark("toolchain.linker_fallback", BundleLayer::Global, file);
         }
         if let Some(enabled) = layer.lto {
-            self.lto = Some(enabled);
-            self.lto_origin = Some("platform_bundle".to_owned());
+            self.build_environment_lto = enabled;
+            self.product_lto = enabled;
+            self.build_environment_lto_origin = Some("platform_bundle".to_owned());
+            self.product_lto_origin = Some("platform_bundle".to_owned());
             self.mark("toolchain.lto.enabled", BundleLayer::Global, file);
         }
         for (slot, line) in &layer.deps {
@@ -2588,8 +2596,8 @@ impl Merged {
             self.product_strip = apply_strip_declaration(&self.product_strip, decl);
         }
         if let Some(enabled) = layer.product_build_lto {
-            self.lto = Some(enabled);
-            self.lto_origin = Some("product_bundle".to_owned());
+            self.product_lto = enabled;
+            self.product_lto_origin = Some("product_bundle".to_owned());
             self.mark("product_build.lto.enabled", which, file);
         }
         self.product = layer.product.clone();
@@ -2682,8 +2690,10 @@ impl Merged {
             linker: self.linker,
             linker_fallback: self.linker_fallback,
             sources: self.sources,
-            lto: self.lto,
-            lto_origin: self.lto_origin,
+            build_environment_lto: self.build_environment_lto,
+            build_environment_lto_origin: self.build_environment_lto_origin,
+            product_lto: self.product_lto,
+            product_lto_origin: self.product_lto_origin,
             build_environment_strip: self.build_environment_strip,
             product_strip: self.product_strip,
         })

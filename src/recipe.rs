@@ -534,9 +534,6 @@ pub struct Toolchain {
     pub gcc: Vec<ToolchainRange>,
     #[serde(default)]
     pub gxx: Vec<ToolchainRange>,
-    /// `false` 表示产品声明不支持全局/Fedora 式 LTO；None 表示继承能力表基线。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lto: Option<bool>,
 }
 
 /// 一个编译器档位：版本区间 + 该档追加的编译参数。
@@ -1347,6 +1344,10 @@ pub struct BuildDefinition {
     pub artifacts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebuild: Option<String>,
+    /// recipe 顶层 LTO 声明，只用于 Product / Dep Recipe；省略等价于 `"on"`。
+    /// `"off"` 让该节点不参与 LTO；`"self"` 由 recipe 按 `ctx["lto"]` 控制上游开关。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lto: Option<crate::lto::RecipeLto>,
     #[serde(default)]
     pub desc: String,
     #[serde(default)]
@@ -1421,6 +1422,7 @@ impl BuildDefinition {
                     ("rebuild", self.rebuild.is_some()),
                     ("prebuilt", self.prebuilt),
                     ("feature_checks", !self.feature_checks.is_empty()),
+                    ("lto", self.lto.is_some()),
                     ("build", self.build.is_some()),
                 ] {
                     if present {
@@ -1481,6 +1483,7 @@ impl BuildDefinition {
                     ("configure", !self.configure.is_empty()),
                     ("configure_options", !self.configure_options.is_empty()),
                     ("rebuild", self.rebuild.is_some()),
+                    ("lto", self.lto.is_some()),
                 ] {
                     if present {
                         bail!("{at}: tool 不允许字段 {name}");
@@ -1620,15 +1623,37 @@ struct DeclarationKey {
     version: String,
     url: String,
     sha256: String,
+    /// Product / Dep recipe 的 `ctx["lto"]`；进入缓存键，切换 LTO 策略不复用旧声明。
+    lto: Option<bool>,
 }
 
 /// 迁移包 Recipe 声明结果缓存：同一目标固定事实只求值一次。
+///
+/// `lto_product` / `lto_build_environment` 是声明上下文里 `ctx["lto"]` 的取值；
+/// 产品声明看 Product LTO，Dep 声明看 Build Environment LTO。未安装/未解析策略前
+/// 创建的缓存两者都为 false，解析后由调用方换用带实际策略的缓存。
 #[derive(Debug, Default)]
 pub struct DeclarationCache {
     entries: std::cell::RefCell<BTreeMap<DeclarationKey, BuildDefinition>>,
+    lto_product: bool,
+    lto_build_environment: bool,
 }
 
 impl DeclarationCache {
+    /// 更新声明上下文里的 LTO 策略；缓存键带 lto，旧策略的声明不会被误复用。
+    pub fn set_lto(&mut self, product: bool, build_environment: bool) {
+        self.lto_product = product;
+        self.lto_build_environment = build_environment;
+    }
+
+    fn lto_for(&self, role: RecipeRole) -> Option<bool> {
+        match role {
+            RecipeRole::Product => Some(self.lto_product),
+            RecipeRole::Dep => Some(self.lto_build_environment),
+            RecipeRole::BuiltinComponent | RecipeRole::ExternalComponent | RecipeRole::Tool => None,
+        }
+    }
+
     fn get(&self, key: &DeclarationKey) -> Option<BuildDefinition> {
         self.entries.borrow().get(key).cloned()
     }
@@ -1781,6 +1806,10 @@ pub struct ResolvedTarget {
     /// `fresh` 删除源码目录后从下载缓存重新解压。只影响工作区，不进 build_id。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebuild: Option<String>,
+    /// recipe 顶层 LTO 声明（`on` / `off` / `self`），只用于 Product / Dep Recipe；
+    /// 省略等价于 `"on"`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lto: Option<crate::lto::RecipeLto>,
     #[serde(default)]
     pub desc: String,
     /// 工具：catalog 里是预编译包。只下载解压到安装前缀，不跑 configure / make。
@@ -1902,6 +1931,13 @@ impl ResolvedTarget {
         }
         if self.prebuilt && self.kind != Kind::Tool {
             bail!("{at}: 只有 tool 能声明 prebuilt");
+        }
+        if self.lto.is_some() && !matches!(self.kind, Kind::Dep | Kind::Product) {
+            bail!(
+                "{at}: {}:{} 不允许 lto；只用于 product / dep recipe",
+                self.kind.as_str(),
+                self.name
+            );
         }
         validate_needs(&self.needs, &at.to_string())?;
         validate_component_needs(&self.component_needs, &at.to_string())?;
@@ -4009,6 +4045,7 @@ fn declaration_ctx(
     self_record: Option<&serde_json::Value>,
     host: &serde_json::Value,
     platform: &PlatformContext,
+    lto: Option<bool>,
 ) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     map.insert("role".into(), serde_json::json!(role.as_str()));
@@ -4045,6 +4082,9 @@ fn declaration_ctx(
             "os_like": platform.os.id_like,
         }),
     );
+    if let Some(lto) = lto {
+        map.insert("lto".into(), serde_json::json!(lto));
+    }
     serde_json::Value::Object(map)
 }
 
@@ -4191,6 +4231,7 @@ fn package_declaration(
             .unwrap_or_default()
             .to_owned()
     };
+    let lto = declarations.lto_for(role);
     let key = DeclarationKey {
         role,
         package_id: package.id.clone(),
@@ -4202,6 +4243,7 @@ fn package_declaration(
         version: record_str("version"),
         url: record_str("url"),
         sha256: record_str("sha256"),
+        lto,
     };
     if let Some(definition) = declarations.get(&key) {
         return Ok(definition);
@@ -4219,6 +4261,7 @@ fn package_declaration(
         self_record,
         host,
         platform,
+        lto,
     );
     let globals = Globals::standard();
     let dialect = Dialect::Standard;
@@ -4297,6 +4340,7 @@ fn resolved_from_definition(definition: BuildDefinition, meta: ResolvedMetadata)
     target.build = definition.build.clone();
     target.artifacts = definition.artifacts.clone();
     target.rebuild = definition.rebuild.clone();
+    target.lto = definition.lto;
     target.desc = definition.desc.clone();
     target.prebuilt = definition.prebuilt;
     target.definition = Some(Box::new(definition));
@@ -5806,6 +5850,7 @@ mod tests {
             Some(&record),
             &host,
             &platform,
+            Some(true),
         );
         let mut keys: Vec<&str> = ctx
             .as_object()
@@ -5818,6 +5863,7 @@ mod tests {
             keys,
             [
                 "host",
+                "lto",
                 "name",
                 "package",
                 "platform",
@@ -5829,6 +5875,7 @@ mod tests {
             ]
         );
         assert_eq!(ctx["role"], "product");
+        assert_eq!(ctx["lto"], true);
         assert_eq!(ctx["package"]["kind"], "product");
         assert_eq!(ctx["package"]["name"], "nginx");
         assert_eq!(ctx["self"]["version"], "1.29.8");
@@ -5858,8 +5905,10 @@ mod tests {
             Some(&record),
             &host,
             &platform,
+            Some(false),
         );
         assert_eq!(dep_ctx["role"], "dep");
+        assert_eq!(dep_ctx["lto"], false);
         assert!(dep_ctx.get("product").is_none());
         assert!(dep_ctx.get("product_series").is_none());
     }
@@ -7005,7 +7054,8 @@ mod build_type_tests {
         let resources = crate::package::Resources::discover(&dir()).unwrap();
         let (packages, sources) = resources.load().unwrap();
         let catalog = sources.to_catalog();
-        let declarations = DeclarationCache::default();
+        let mut declarations = DeclarationCache::default();
+        declarations.set_lto(true, true);
         let platform = crate::platform::PlatformContext::default();
         let metas = load_package_metas(
             &resources.packages_root,
@@ -7090,6 +7140,15 @@ mod build_type_tests {
         assert_eq!(router.verify, ["{tree}/bin/mysqlrouter --version"]);
         assert_eq!(product.artifacts, ["bin/mysqld"]);
         assert!(product.build.is_some());
+        assert_eq!(product.lto, Some(crate::lto::RecipeLto::SelfManaged));
+        assert!(
+            product
+                .build
+                .as_ref()
+                .unwrap()
+                .configure()
+                .contains(&"-DWITH_LTO=ON".to_owned())
+        );
         assert_eq!(product.toolchain.as_ref().unwrap().gcc[0].min, "11");
         assert_eq!(product.profile.runtime.lib_dir, "lib/phprt");
         assert_eq!(product.profile.runtime.self_managed, ["openssl"]);
@@ -7134,6 +7193,9 @@ mod build_type_tests {
             let definition = target.definition.as_ref().unwrap();
             assert!(definition.build.is_some(), "{package_name}");
             assert_eq!(target.name, slot, "{package_name}");
+            if package_name == "libaio" {
+                assert_eq!(target.lto, Some(crate::lto::RecipeLto::Off));
+            }
             if package_name == "protobuf" {
                 assert_eq!(definition.needs, ["abseil"]);
                 let build = definition.build.as_ref().unwrap();

@@ -504,6 +504,7 @@ mod tests {
             variant: None,
             artifacts: vec![],
             rebuild: None,
+            lto: None,
             desc: String::new(),
             line: String::new(),
             series: String::new(),

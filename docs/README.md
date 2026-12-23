@@ -38,6 +38,7 @@
 | 组件间依赖与 feature 转发（已完成设计） | [history/completed/组件间依赖与feature转发.md](<history/completed/组件间依赖与feature转发.md>) |
 | 组件全禁与最小安装（已完成设计） | [history/completed/组件全禁与最小安装方案.md](<history/completed/组件全禁与最小安装方案.md>) |
 | PHP 扩展 http / raphf 接入（已完成设计） | [history/completed/http-raphf接入.md](<history/completed/http-raphf接入.md>) |
+| 包级 LTO 声明与原生开关（已完成设计） | [history/completed/LTO-PACKAGE-MODES.md](history/completed/LTO-PACKAGE-MODES.md) |
 
 ## 未实现方案
 

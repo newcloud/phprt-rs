@@ -109,11 +109,11 @@ TARGETS = {
 TOOLCHAIN = toolchain(
     gcc = [toolchain_range(min = "9")],
     gxx = [toolchain_range(min = "9")],
-    lto = False,
 )
 
 TARGET = product(
     toolchain = TOOLCHAIN,
+    lto = "off",
     profile = PROFILE,
     prepare = EXT_FOLD_PREPARE,
     bundled_disable = BUILTIN_DISABLE,
