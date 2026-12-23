@@ -1318,6 +1318,7 @@ TARGETS = {
 | `entry` / `entry_template` | 项目入口名模板和产品目录下的模板文件名（如 `entry.sh`） |
 | `env` | 产品专用环境变量，支持 `{tree}`、`{tool:<dep>}` |
 | `audit` | 选项来源：`php-config-m4` / `configure-help` / `none` |
+| `image` | `image(entrypoint, env, workdir, ports, config)` 运行镜像声明：exec 入口、运行时环境、工作目录、端口和覆盖文件（镜像内路径 → 产品目录文件名）；`entrypoint` / `env` 支持 `{tree}`，`config` 内容支持 `{tree}` / `{extension_dir}`；详见 [PRODUCT.md](PRODUCT.md) 与 [manual/RUNTIME-IMAGE.md](../manual/RUNTIME-IMAGE.md) |
 
 `mode(strategy=...)`：
 

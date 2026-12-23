@@ -14,6 +14,8 @@ use goblin::elf::Elf;
 pub struct ElfInfo {
     pub needed: Vec<String>,
     pub soname: Option<String>,
+    /// `PT_INTERP` 的程序解释器路径。
+    pub interp: Option<String>,
     /// `DT_RPATH`，按 `:` 拆开；没有时为空。
     pub rpath: Vec<String>,
     /// `DT_RUNPATH`，按 `:` 拆开；没有时为空。
@@ -44,6 +46,18 @@ fn parse(bytes: &[u8]) -> Option<ElfInfo> {
         return None;
     }
     let elf = Elf::parse(bytes).ok()?;
+    let interp = elf
+        .program_headers
+        .iter()
+        .find(|header| header.p_type == goblin::elf::program_header::PT_INTERP)
+        .and_then(|header| {
+            let start = usize::try_from(header.p_offset).ok()?;
+            let end = start.checked_add(usize::try_from(header.p_filesz).ok()?)?;
+            let bytes = bytes.get(start..end)?;
+            let text = String::from_utf8_lossy(bytes);
+            let path = text.trim_end_matches('\0');
+            (!path.is_empty()).then(|| path.to_owned())
+        });
     Some(ElfInfo {
         needed: elf
             .libraries
@@ -51,6 +65,7 @@ fn parse(bytes: &[u8]) -> Option<ElfInfo> {
             .map(|name| (*name).to_owned())
             .collect(),
         soname: elf.soname.map(str::to_owned),
+        interp,
         rpath: split_paths(&elf.rpaths),
         runpath: split_paths(&elf.runpaths),
     })

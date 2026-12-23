@@ -274,6 +274,7 @@ default_answer = "y"
 | `available [--product <逻辑产品>] [--series <系列>]` | 列出仓库声明的全部 Product Bundle 及其安装目标 | 否 | 否 |
 | `graph <安装目标>@<系列>` | 按当前方案打印依赖边，只包含本次构建闭包内的节点 | 否 | 否 |
 | `plan <安装目标>@<系列> [目标] [--json] [--lock]` | 求解并输出构建计划 | 否 | 否 |
+| `build <安装目标>@<系列> [--tag <TAG>] [--runtime-base <镜像>] [--load]` | 从已安装树产出最小 OCI 运行镜像；详见 [RUNTIME-IMAGE.md](RUNTIME-IMAGE.md) | 否 | 否 |
 | `install <安装目标>@<系列\|补丁> [--reinstall\|--reset] [--lock] [--downloads]` | 下载、解压、编译并安装；只接受一个产品 | 默认是，`--downloads` 否 | 否 |
 | `install <安装目标>@<系列> '组件列表' [目标]` | 用给定列表定义方案并构建（迁移 / 重建） | 是 | 替换 |
 | `update <安装目标>@<系列> [--downloads]` | 保持方案和版本线，在该产品线上重新解析补丁并构建 | 默认是，`--downloads` 否 | 否 |

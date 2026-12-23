@@ -336,6 +336,20 @@ def write_component_ini(directory, register):
     }
 
 
+def image(entrypoint = [], env = {}, workdir = "", ports = [], config = {}):
+    """运行镜像声明：入口、运行时环境、工作目录、端口和配置覆盖。
+
+    config：镜像内路径 -> 产品目录下的文件名。
+    """
+    return {
+        "entrypoint": entrypoint,
+        "env": env,
+        "workdir": workdir,
+        "ports": ports,
+        "config": config,
+    }
+
+
 def _tool_name(item):
     return item if type(item) == "string" else item["name"]
 
@@ -374,7 +388,8 @@ def extend_profile(
         entry = None,
         entry_template = None,
         env = None,
-        audit = None):
+        audit = None,
+        image = None):
     """在共享 profile 上覆盖少数字段。
 
     tools 按名字合并（后面的覆盖前面的）；env 按 key 合并；
@@ -403,6 +418,8 @@ def extend_profile(
         out["entry_template"] = entry_template
     if audit != None:
         out["audit"] = audit
+    if image != None:
+        out["image"] = image
 
     if tools != None:
         merged = {}
@@ -445,7 +462,8 @@ def product_profile(
         entry = "",
         entry_template = "",
         env = {},
-        audit = "none"):
+        audit = "none",
+        image = None):
     """产品的组件挂载协议、运行时整理、验证和入口。
 
     tools：产品总是需要的构建期工具，可带版本区间；宿主满足就用宿主。
@@ -475,6 +493,7 @@ def product_profile(
         "entry_template": entry_template,
         "env": env,
         "audit": audit,
+        "image": image,
     }
 
 

@@ -47,7 +47,7 @@
 | 构建期工具与编译器档位 | `docs/design/TOOLS.md` |
 | catalog 数据模型 | `docs/design/CATALOG-MODEL.md` |
 | catalog 自动更新（维护者） | `docs/design/CATALOG-UPDATE.md` |
-| 运行镜像（未实现） | `docs/plan/RUNTIME-IMAGE.md` + `docs/design/README.md` 索引 |
+| 运行镜像（最小实现） | `docs/manual/RUNTIME-IMAGE.md`；剩余部分 `docs/plan/RUNTIME-IMAGE.md` |
 | 模块职责、数据流、关键决策、目录 | `docs/design/DESIGN.md` |
 | 用户 agent 的操作步骤和验收 | `docs/agents/PLAYBOOK.md`、`docs/agents/VALIDATION.md` |
 

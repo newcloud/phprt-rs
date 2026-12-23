@@ -23,6 +23,7 @@
 | 加 nginx 模块、改编译模块 | [manual/NGINX.md](manual/NGINX.md) |
 | 装 GreatSQL、初始化数据目录、启动服务 | [manual/GREATSQL.md](manual/GREATSQL.md) |
 | 用 OCI 镜像编译 | [manual/OCI.md](manual/OCI.md) |
+| 从安装树产出最小 OCI 运行镜像 | [manual/RUNTIME-IMAGE.md](manual/RUNTIME-IMAGE.md) |
 | 看 Package / recipes / bundle / source 的设计关系 | [design/README.md#recipes](design/README.md#recipes) |
 | 看 Package 布局与加载流程 | [design/PACKAGE-MIGRATION.md](design/PACKAGE-MIGRATION.md) |
 | 复制一个改 recipes 的完整流程 | [agents/EXAMPLES.md](agents/EXAMPLES.md) |
@@ -53,6 +54,8 @@
 | [对照 static-php-cli 的构建体系改进](<plan/对照-static-php-cli-的构建体系改进.md>) | 在扩展静态编译、第三方库静态化和产物裁剪/可复现三方面对照 static-php-cli，列出 P0-2～P2 改进项和验收方式 |
 | [构建后验证与组件测试方案](plan/构建后验证与组件测试方案.md) | 对照 static-php-cli 的 `--ri`、ext-tests 和 SAPI 烟测，定义安装后结构验证、组件功能烟测、SAPI 与版本升级测试分层；当前只写方案，不新增 PHP 功能测试代码 |
 | [版本升级开发流程](plan/版本升级开发流程.md) | 随版本升级开发持续修订的流程草案：源码回填、声明与默认线、单线最小构建、矩阵验收、失败处理和记录字段 |
+| [运行镜像（OCI 产出）剩余方案](plan/RUNTIME-IMAGE.md) | 已落地部分见 [manual/RUNTIME-IMAGE.md](manual/RUNTIME-IMAGE.md)；剩余 target 入口、其余产品、compose、`plan --json` 和 base 自动拉取 |
+| [OCI 构建实例自动准备 CA 证书方案](plan/OCI-CA-CERTIFICATES.md) | 保持 `copy_ca_bundle` 复制到安装树的方式；OCI 实例缺系统 CA 时在实例内自动安装 `ca-certificates` 再复制，离线缺失报错，宿主行为不变 |
 
 ## 目录含义
 

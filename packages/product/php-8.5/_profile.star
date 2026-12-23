@@ -78,4 +78,17 @@ PROFILE = product_profile(
         "CXX": "g++",
     },
     audit = "php-config-m4",
+    image = image(
+        entrypoint = ["{tree}/bin/php"],
+        env = {
+            "PATH": "{tree}/bin",
+            "PHPRC": "{tree}/etc/php.ini",
+            "PHP_INI_SCAN_DIR": "{tree}/etc/conf.d",
+            "SSL_CERT_FILE": "{tree}/etc/ssl/cert.pem",
+        },
+        workdir = "/",
+        config = {
+            "etc/conf.d/00-image.ini": "image.ini",
+        },
+    ),
 )

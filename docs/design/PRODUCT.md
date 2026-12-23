@@ -155,7 +155,7 @@ TARGET = product(
 | --- | --- |
 | `tools` | 按名字合并；同名时后面的替换前面的；可以新增 |
 | `env` | 按 key 合并；后面的覆盖前面的 |
-| `modes` / `defaults` / `runtime` / `register` / `post_install` / `verify` / `verify_modules` / `entry` / `entry_template` / `audit` / `bundled_path` | 传了才替换，没传沿用 base |
+| `modes` / `defaults` / `runtime` / `register` / `post_install` / `verify` / `verify_modules` / `entry` / `entry_template` / `audit` / `bundled_path` / `image` | 传了才替换，没传沿用 base |
 
 系列里的 `env` 会覆盖 profile 的 `env`，所以可以在共享 `CC` / `CXX` 的基础上
 只加该系列需要的变量。`runtime.lib_dir` 同时作为构建时 `LD_LIBRARY_PATH` 的首项
@@ -557,6 +557,14 @@ sapi 条目的入口名模板（`entry_template` 仍取选中条目）；例如 
 `entry` 时覆盖才生效。
 
 PHP 只有一个 PHP 系列时，额外写一个去掉 `-<系列>` 的别名入口；nginx 不生成入口。
+
+## 6.1 运行镜像声明
+
+产品 profile 可以通过 `image = image(entrypoint, env, workdir, ports, config)` 声明最小
+OCI 运行镜像。`build` 命令从已安装树按 ELF `DT_NEEDED` / 生效的 `.ini` 扩展和
+`config` 覆盖正向选文件，`config` 只改镜像不改宿主安装树。字段和示例见
+[CONTRACT.md](CONTRACT.md) 与 [manual/RUNTIME-IMAGE.md](../manual/RUNTIME-IMAGE.md)。
+当前只有 PHP 8.5 声明了该字段，且只支持 CLI 入口。
 
 ## 7. Rust 与 recipe 的边界
 

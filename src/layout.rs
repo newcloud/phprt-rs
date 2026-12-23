@@ -68,6 +68,14 @@ pub fn state_file(root: &Path, target: &str, series: &str) -> PathBuf {
     }
 }
 
+/// 运行镜像产物目录：本地 `.phprt/images`，全局 `<prefix>/images`。
+pub fn images_dir(root: &Path) -> PathBuf {
+    match global_prefix() {
+        Some(prefix) => prefix.join("images"),
+        None => internal_dir(root).join("images"),
+    }
+}
+
 /// 下载缓存：本地在 internal/downloads，全局用配置的目录。
 pub fn downloads_dir(root: &Path) -> PathBuf {
     match DOWNLOAD_DIR.get() {

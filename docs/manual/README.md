@@ -15,6 +15,7 @@
 5. **nginx 专用**：[NGINX.md](NGINX.md)。`--modules`、第三方模块、动态模块目录和验证。
 6. **GreatSQL 专用**：[GREATSQL.md](GREATSQL.md)。安装、数据目录初始化、启动和连接。
 7. **OCI 构建**：[OCI.md](OCI.md)。用镜像里的工具链编译，以及实例和缓存的管理。
+8. **最小运行镜像**：[RUNTIME-IMAGE.md](RUNTIME-IMAGE.md)。从已安装树产出最小 OCI 镜像并用 podman / docker 运行。
 
 `USER.md` 是通用参数的主文档。其它手册只写产品专用的命令，通用参数直接链回
 `USER.md`，不重复 CLI 全文。
@@ -80,5 +81,6 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | [NGINX.md](NGINX.md) | nginx 专用：安装、`--modules`、`lua-nginx-module`、`ngx-brotli`、动态模块目录和验证 |
 | [GREATSQL.md](GREATSQL.md) | GreatSQL 专用：安装、数据目录初始化、启动和连接 |
 | [OCI.md](OCI.md) | OCI 构建环境：`buildimages`、镜像缓存、实例、切换回宿主和限制 |
+| [RUNTIME-IMAGE.md](RUNTIME-IMAGE.md) | 最小 OCI 运行镜像：`build`、文件清单、配置覆盖、runtime base 和 OCI tar |
 
 返回全局索引：[../README.md](../README.md)。

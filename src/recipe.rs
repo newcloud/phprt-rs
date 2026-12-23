@@ -370,6 +370,27 @@ impl BackupPolicy {
     }
 }
 
+/// 产品运行镜像声明，来自产品 profile 的 `image(...)`。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageSpec {
+    /// exec 数组；支持 `{tree}`。
+    #[serde(default)]
+    pub entrypoint: Vec<String>,
+    /// 运行时环境变量；支持 `{tree}`。
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// 工作目录；空表示不设置。
+    #[serde(default)]
+    pub workdir: String,
+    /// `宿主:容器` 端口映射，或只写容器端口。
+    #[serde(default)]
+    pub ports: Vec<String>,
+    /// 镜像内路径 -> 产品目录下的文件名；只作用于镜像。
+    #[serde(default)]
+    pub config: BTreeMap<String, String>,
+}
+
 /// 产品 profile：组件挂载协议、运行时整理、验证和入口。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Profile {
@@ -410,6 +431,9 @@ pub struct Profile {
     /// 选项来源：`php-config-m4` / `configure-help` / `none`。
     #[serde(default)]
     pub audit: String,
+    /// 从安装树产出最小 OCI 运行镜像的声明；不写就不支持 `build`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageSpec>,
 }
 
 /// 工具的一个具名检查：命令存在且版本满足后再执行，退出码 0 通过。
@@ -865,6 +889,58 @@ fn validate_tools(tools: &[ToolSpec], at: &str) -> Result<()> {
     Ok(())
 }
 
+impl ImageSpec {
+    fn validate(&self, at: &str) -> Result<()> {
+        if self.entrypoint.is_empty() || self.entrypoint[0].trim().is_empty() {
+            bail!("{at}: image.entrypoint 不能为空");
+        }
+        for arg in &self.entrypoint {
+            if arg.is_empty() {
+                bail!("{at}: image.entrypoint 里有空参数");
+            }
+        }
+        for key in self.env.keys() {
+            if key.trim().is_empty() || key.contains('=') {
+                bail!("{at}: image.env 的变量名 {key:?} 不合法");
+            }
+        }
+        if !self.workdir.is_empty() && !self.workdir.starts_with('/') {
+            bail!("{at}: image.workdir={} 必须是绝对路径", self.workdir);
+        }
+        for port in &self.ports {
+            validate_image_port(port).with_context(|| format!("{at}: image.ports"))?;
+        }
+        for (dest, source) in &self.config {
+            check_relative(dest, "image.config 的目标路径")?;
+            if source.is_empty()
+                || Path::new(source).is_absolute()
+                || Path::new(source)
+                    .components()
+                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
+            {
+                bail!("{at}: image.config[{dest}]={source} 必须是产品目录下的文件名");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_image_port(port: &str) -> Result<()> {
+    let parts: Vec<&str> = port.split(':').collect();
+    if parts.is_empty() || parts.len() > 2 || parts.iter().any(|part| part.is_empty()) {
+        bail!("端口 {port:?} 必须是 容器端口 或 宿主端口:容器端口");
+    }
+    for part in parts {
+        let number: u16 = part
+            .parse()
+            .with_context(|| format!("端口 {port:?} 的 {part:?} 不是数字"))?;
+        if number == 0 {
+            bail!("端口 {port:?} 不能是 0");
+        }
+    }
+    Ok(())
+}
+
 impl Profile {
     /// 某个登记动作写 ini 的目录，来自 post_install 的 write_component_ini。
     pub fn register_dir(&self, register: &str) -> Option<&str> {
@@ -894,12 +970,16 @@ impl Profile {
             && self.entry_template.is_empty()
             && self.env.is_empty()
             && self.audit.is_empty()
+            && self.image.is_none()
     }
 
     fn validate(&self, at: &str) -> Result<()> {
         validate_tools(&self.tools, at)?;
         for action in &self.post_install {
             action.validate()?;
+        }
+        if let Some(image) = &self.image {
+            image.validate(at)?;
         }
         if !self.entry_template.is_empty() {
             let path = Path::new(&self.entry_template);

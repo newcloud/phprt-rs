@@ -13,6 +13,7 @@ mod elf;
 mod filelock;
 mod flow;
 mod host_commands;
+mod image;
 mod image_family;
 mod layout;
 mod linker;
@@ -151,6 +152,20 @@ enum Cmd {
     Graph {
         /// 产品@系列，如 php@8.5
         target: String,
+    },
+    /// 从已安装树产出最小 OCI 运行镜像
+    Build {
+        /// 产品@系列，如 php@8.5
+        target: String,
+        /// 镜像 tag；默认 <产品>:<补丁>
+        #[arg(long, value_name = "TAG")]
+        tag: Option<String>,
+        /// 运行 base 镜像引用或 digest；默认复用构建环境（宿主构建用宿主 glibc）
+        #[arg(long = "runtime-base", value_name = "IMAGE")]
+        runtime_base: Option<String>,
+        /// 生成后用 podman / docker 导入
+        #[arg(long)]
+        load: bool,
     },
     /// 求解并打印构建计划（只读）
     Plan {
@@ -1598,6 +1613,14 @@ fn run_body(
             None,
             false,
         ),
+        Cmd::Build { target, .. } => (
+            target.clone(),
+            ComponentArgs::default(),
+            DomainArgs::default(),
+            None,
+            None,
+            false,
+        ),
         Cmd::Scheme { target, .. } => (
             target.clone(),
             ComponentArgs::default(),
@@ -2692,6 +2715,64 @@ fn run_body(
                 "{}",
                 render::graph_text(&reg, &order, &sel, &build_features)?
             );
+        }
+        Cmd::Build {
+            target: _,
+            tag,
+            runtime_base,
+            load,
+        } => {
+            if project.installed_version.is_empty() {
+                bail!(
+                    "当前没有安装完成的产品，不能生成运行镜像；先执行 phprt install {target_name}@{series}"
+                );
+            }
+            let tree = layout::tree_path(&cli.root, &target_name, &project.installed_version);
+            if !tree.is_dir() {
+                bail!("安装树不存在：{}", tree.display());
+            }
+            let product = reg.product_any()?;
+            let spec = product.profile.image.as_ref().ok_or_else(|| {
+                anyhow!(
+                    "{target_name}@{series} 的产品 recipe 没有 image(...) 声明，不能生成运行镜像"
+                )
+            })?;
+            let build_image = project
+                .build
+                .as_ref()
+                .filter(|build| build.is_oci())
+                .map(|build| build.image.as_str());
+            let recipe_dir = product_meta
+                .source
+                .parent()
+                .unwrap_or_else(|| Path::new("."));
+            let out = image::build(image::Options {
+                root: &cli.root,
+                target: &target_name,
+                version: &project.installed_version,
+                tree: &tree,
+                recipe_dir,
+                image: spec,
+                runtime_base: runtime_base.as_deref(),
+                build_image,
+                tag: tag.as_deref(),
+                load,
+            })?;
+            println!("镜像：{}", out.tag);
+            println!("产物：{}", relative(&cli.root, &out.dir));
+            println!("  image.tar");
+            println!("  manifest.json");
+            println!("  清单：{} 个文件，image.tar {} 字节", out.files, out.image_size);
+            println!();
+            println!("运行：");
+            if !out.loaded {
+                println!(
+                    "  podman load -i {}",
+                    relative(&cli.root, &out.image_tar)
+                );
+            }
+            println!("  podman run --rm {} <参数>", out.tag);
+            println!("（文件清单：{}）", relative(&cli.root, &out.manifest_path));
         }
         Cmd::Plan { .. } => {
             let (_, sel) = scheme_selection(
@@ -4609,6 +4690,7 @@ fn uses_resolver(cmd: &Cmd) -> bool {
             cmd,
             Cmd::Graph { .. }
                 | Cmd::Plan { .. }
+                | Cmd::Build { .. }
                 | Cmd::Install { .. }
                 | Cmd::Update { .. }
                 | Cmd::Add { .. }
