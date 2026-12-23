@@ -1,9 +1,9 @@
 # PHP 扩展第二批（static-php-cli 参考）接入方案
 
-状态：部分实现。C1 已于 2026-12-20 落地，现行支持见
-[../manual/PHP.md](../manual/PHP.md) §4.1 与
-[../design/PHP-8.6-EXTENSIONS.md](../design/PHP-8.6-EXTENSIONS.md) §3.6；
-本页只保留 C2～C4 未实现批次。
+状态：部分实现。C1 已于 2026-12-20 落地、`raphf` + `http` 已于 2026-12-23 落地，
+现行支持见 [../manual/PHP.md](../manual/PHP.md) §4.1 与
+[../design/PHP-8.6-EXTENSIONS.md](../design/PHP-8.6-EXTENSIONS.md) §3.6 / §3.9；
+本页只保留 C2 其余项与 C3～C4 未实现批次。
 
 本文参考 static-php-cli v3 的扩展与依赖配置，规划 PHP 扩展第二批接入。
 执行方式延续 [PHP-EXTENSIONS-PIE.md](PHP-EXTENSIONS-PIE.md) 的四阶段批量流程：
@@ -50,13 +50,14 @@ static-php-cli 的相关事实：
 
 | 批次 | 扩展 | 依赖与参考 | 优先级 |
 | --- | --- | --- | --- |
-| C2 复用现有依赖 | `lz4`、`xz`、`raphf` + `http`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec` | `lz4` / `xz` 需把既有 dep 改名为 `liblz4` / `libxz`；`http` 依赖 `raphf`、`curl`、`zlib`、`brotli` 及可选 `icu` / `idn2`；`fastchart` 复用 `freetype` 及可选图像库；`mysqlnd_*` 复用 `mysqlnd`、`libsodium`、`openssl` | P0 |
+| C2 复用现有依赖 | `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`（`raphf` + `http` 已完成） | `lz4` / `xz` 需把既有 dep 改名为 `liblz4` / `libxz`；`fastchart` 复用 `freetype` 及可选图像库；`mysqlnd_*` 复用 `mysqlnd`、`libsodium`、`openssl`；`raphf` + `http` 见 [../history/completed/http-raphf接入.md](../history/completed/http-raphf接入.md) | P0 |
 | C3 新增小型依赖 / PIE B5 | `uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac`、`dba` | `uuid` -> `libuuid`；`decimal` -> `libmpdec`；`maxminddb` -> `libmaxminddb`；`snappy` -> `snappy`；`uv` -> `libuv`；`yac` -> `fastlz`；`xlswriter` 复用内置 `zip` / `zlib` 与 `openssl`；`simdjson` 无新库；`dba` 为内置扩展，handler 与可选 `qdbm` 在阶段 1 确认 | P1 |
 | C4 按需重型 | `event`、`gearman`、`wikidiff2`、`luasandbox`、`swow`、`clickhouse`、`fastjson`、`phpser`、`trader`、`memcache`、`pqcrypto`、`grpc` | 新增 `libevent` / `libgearman` / `libthai` / `libdatrie` / `lua51` 等较大依赖，或需要 C++ / Rust（ext-php-rs）/ 大量静态补丁；`grpc` 参考 static-php-cli 的官方 `grpc/grpc-php-ext` + gRPC C++ 库方案 | P2 |
 | 不做 | `sqlsrv`、`pdo_sqlsrv`、`rar`、`imap`（全系列）、`glfw`、`gmssl` | 专有 ODBC 驱动或许可证/平台限制；`imap` 已被官方放弃并从 PHP 8.4 移出核心，官方推荐 FFI 等替代方式，7.4～8.3 也不补旧 recipe | — |
 
 C1 已于 2026-12-20 完成并落地（7 个扩展、无新增依赖；验证记录见
-`tests/ci/history/20261220-1333-ext-c1/`）。执行顺序：完成 C2、C3；C4 只登记候选，
+`tests/ci/history/20261220-1333-ext-c1/`）；`raphf` + `http` 已于 2026-12-23 完成
+（验证记录见 `tests/ci/history/20261223-1509-ext-http-raphf/`）。执行顺序：完成 C2 剩余项、C3；C4 只登记候选，
 按实际需求单独评估，不进入本批批量脚本。
 同一批次内一次下载全部源码、一次写齐 recipe/bundle、每个 PHP 系列只构建一次 PHP。
 
@@ -68,10 +69,9 @@ C1 已于 2026-12-20 完成并落地（7 个扩展、无新增依赖；验证记
   `liblz4` 的对接；同时把 `packages/dep/lz4` 改名为 `packages/dep/liblz4`。
 - `xz`：源码 `codemasher/php-ext-xz`（git main）；确认 `--with-xz` 的路径参数与树内
   `liblzma`；同时把 `packages/dep/xz` 改名为 `packages/dep/libxz`。
-- `raphf` + `http`：先 `raphf` 再 `http`；static-php-cli 对 `raphf` 有 PHP 8.6 的
-  `ZEND_RESULT_CODE` / `zval_dtor` 替换和头文件发布修复，对 `http` 有大量可选库 disable 参数；
-  确认 static/shared 下哪些补丁必要，哪些可选依赖只保留已测组合。该项已拆出单独跟踪：
-  [http-raphf接入.md](http-raphf接入.md)。
+- `raphf` + `http`：已完成并归档，见
+  [../history/completed/http-raphf接入.md](../history/completed/http-raphf接入.md)
+  与 `tests/ci/history/20261223-1509-ext-http-raphf/`。
 - `fastchart`：依赖 `freetype`，可选 `libpng` / `libjpeg` / `libwebp`；确认默认只开必需依赖，
   可选图形后端按现有 feature 规则处理。
 - `mysqlnd_ed25519` / `mysqlnd_parsec`：先核对上游是否真的只支持 shared；只有源码/

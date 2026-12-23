@@ -10,7 +10,7 @@ tag = "default"
 swoole = "6.0"
 xdebug = "3.5"
 redis = "6.3"
-apcu = "5.1"
+apcu = "5.2"
 igbinary = "3.2"
 msgpack = "3.0"
 protobuf = "5.36"
@@ -39,6 +39,8 @@ xhprof = "2.3"
 # 依赖库的默认版本线，按 dep recipe 的名字索引。
 brotli = "0.21"
 zstd = "0.19"
+raphf = "2.0"
+http = "4.3"
 
 [component_options.ffi."8.3"]
 mode = "shared"

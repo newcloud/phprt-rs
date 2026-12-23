@@ -1,0 +1,12 @@
+schema = 1
+
+kind = "component"
+name = "raphf"
+id = "raphf"
+product = "php"
+
+recipe = "raphf.star"
+
+# 2.0.2 上游支持 PHP 7.0+；PHP 8.6 在 recipe prepare 里补移除的 API 别名。
+[compat."2.0"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]

@@ -28,6 +28,8 @@ xhprof = "2.3"
 
 brotli = "0.21"
 zstd = "0.19"
+raphf = "2.0"
+http = "4.3"
 
 [component_options.ffi."8.6"]
 mode = "shared"
@@ -168,3 +170,5 @@ tokenizer = {}
 # pdo / session 由 Recipe 组件提供，默认仍静态编译。
 pdo = {}
 session = {}
+raphf = {}
+http = {}

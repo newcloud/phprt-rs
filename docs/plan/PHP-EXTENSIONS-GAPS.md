@@ -1,22 +1,24 @@
 # PHP 扩展缺口补齐方案（PIE / static-php-cli 对照）
 
-状态：G0 已完成，G1～G5 待推进。
+状态：G0 与 `raphf` + `http` 已完成，G1～G5 待推进。
 
 2026-12-20 对照现行 recipe、[PHP-EXTENSIONS-PIE.md](PHP-EXTENSIONS-PIE.md) 与
 [PHP-EXTENSIONS-STATIC-PHP-CLI.md](PHP-EXTENSIONS-STATIC-PHP-CLI.md)，汇总当前尚未
 覆盖的扩展、PHP 系列缺口和补齐顺序。C1（`inotify`、`dio`、`ev`、`excimer`、
 `deepclone`、`spx`、`xhprof`）与 G0（声明/默认线收口、`opentelemetry` 8.0 复核、
-29 个外部扩展 static/shared 双模式、依赖默认线复核）已落地，验证记录见
-`tests/ci/history/20261220-1648-ext-g0/`；现行支持见
+29 个外部扩展 static/shared 双模式、依赖默认线复核）已落地；`raphf` + `http`
+（31 个外部扩展中的新增 2 个）已于 2026-12-23 落地。验证记录见
+`tests/ci/history/20261220-1648-ext-g0/` 与
+`tests/ci/history/20261223-1509-ext-http-raphf/`；现行支持见
 [../manual/PHP.md](../manual/PHP.md) §4.1 与
-[../design/PHP-8.6-EXTENSIONS.md](../design/PHP-8.6-EXTENSIONS.md) §3.6。
+[../design/PHP-8.6-EXTENSIONS.md](../design/PHP-8.6-EXTENSIONS.md) §3.6 / §3.9。
 
 ## 1. 现状与口径
 
 - PHP 支持范围：`7.4`、`8.0`、`8.1`、`8.2`、`8.3`、`8.4`、`8.5`、`8.6`。
 - 内置扩展：8 个系列都有同一套 38 个可选内置 recipe；另有已默认编入的核心/基础
   扩展，以及若干可选但还没有 recipe 的内置扩展（见 §2.1）。
-- 外部扩展：`packages/components/php/` 当前 29 个；其中 10 个覆盖 7.4～8.6，
+- 外部扩展：`packages/components/php/` 当前 31 个；其中 11 个覆盖 7.4～8.6，
   其余受上游 PHP 版本边界或 8.6 Zend API 变化限制（见 §2.3）。
 - 验证目标是默认 Tag 的 `php@7.4`～`php@8.6` bundle（shared 与 `--static` 两条路径），
   不要求为 `php-full-ext@8.6` 单独跑构建测试；外部扩展经 8.6 实测通过后仍按既有
@@ -70,7 +72,7 @@ recipe，不算缺口。
 
 | 批次 | 扩展 | 依赖 / 备注 |
 | --- | --- | --- |
-| C2 复用现有依赖 | `lz4`、`xz`、`raphf`、`http`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec` | `lz4` / `xz` 要把既有 dep 改名为 `liblz4` / `libxz`；`http` 依赖 `raphf`、curl、zlib、brotli；`fastchart` 复用 freetype 及可选图像库；`mysqlnd_*` 复用 mysqlnd / libsodium / openssl |
+| C2 复用现有依赖 | `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`（`raphf` + `http` 已完成） | `lz4` / `xz` 要把既有 dep 改名为 `liblz4` / `libxz`；`fastchart` 复用 freetype 及可选图像库；`mysqlnd_*` 复用 mysqlnd / libsodium / openssl；`raphf` + `http` 见 [../history/completed/http-raphf接入.md](../history/completed/http-raphf接入.md) |
 | C3 新增小型依赖 | `uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac`、`dba` | `dba` 为内置扩展（与 §2.1 同一项）；`uuid` -> `libuuid`、`decimal` -> `libmpdec`、`maxminddb` -> `libmaxminddb`、`snappy` -> `snappy`、`uv` -> `libuv`、`yac` -> `fastlz` |
 | C4 按需重型 | `event`、`gearman`、`wikidiff2`、`luasandbox`、`swow`、`clickhouse`、`fastjson`、`phpser`、`trader`、`memcache`、`pqcrypto`、`grpc` | 依赖链长或需 C++ / Rust；`grpc` 参考官方 `grpc/grpc-php-ext` + gRPC C++ 库 |
 
@@ -90,8 +92,8 @@ recipe，不算缺口。
 
 ### 2.3 外部扩展的 PHP 系列缺口
 
-完整覆盖 7.4～8.6 的外部扩展（10 个）：`amqp`、`ast`、`brotli`、`dio`、`ev`、
-`excimer`、`inotify`、`mailparse`、`xhprof`、`zstd`。
+完整覆盖 7.4～8.6 的外部扩展（11 个）：`amqp`、`ast`、`brotli`、`dio`、`ev`、
+`excimer`、`inotify`、`mailparse`、`raphf`、`xhprof`、`zstd`。
 
 | 扩展 | 当前覆盖 | 缺的系列 | 原因 / 后续方向 |
 | --- | --- | --- | --- |
@@ -107,6 +109,7 @@ recipe，不算缺口。
 | `ssh2` | 8.0～8.6 | 7.4 | 1.5 / 1.6 的 package.xml 最低 PHP 8.0；如需 7.4 需评估旧线 |
 | `opentelemetry` | 8.0～8.6（compat） | 7.4 | 1.5.0 的 `package.xml` 最低写 8.1.0，但源码无 8.1 门禁；G0 实测 PHP 8.0 编译、加载、`--ri` 通过，保留 8.0 compat 与 bundle 顶线 |
 | `parallel` | 8.0～8.6 | 7.4 | 上游最低 PHP 8.0，且只支持 ZTS；G0 已在 `php@8.6 --thread-safety zts` 验证 shared/static 双模式 |
+| `http` | 8.0～8.6 | 7.4 | 4.x `package.xml` 最低 PHP 8.0；7.x 的 3.x 还需 `propro` 组件，未纳入本批 |
 
 ### 2.4 声明与 bundle 一致性（G0 已收口）
 
@@ -114,7 +117,7 @@ recipe，不算缺口。
   `imagick`、`redis`、`rdkafka` 8 条默认线；plan 回归遍历 7.4～8.6，要求外部组件
   compat 含该系列时顶层必须有默认线，不兼容组件不能写顶层线。
 - `opentelemetry` 8.0 实测通过，保留 compat 8.0～8.6 与 8.0 顶层线；7.4 继续拒绝。
-- 29 个外部组件全部声明 `modes = ["static", "shared"]`（实际支持范围仍按 compat），
+- 31 个外部组件全部声明 `modes = ["static", "shared"]`（实际支持范围仍按 compat），
   非变体 `php@<系列>` bundle 的默认 shared 与 `STATIC=1` 两条路径 7.4～8.6 全部通过；
   `parallel` 单独在 ZTS 上验证两种模式。
 - 依赖默认线复核：`libpq` 18 默认 / 19 备选；`openssl` 7.4/8.0=1.1.1、8.1～8.6=3.5
@@ -190,9 +193,9 @@ compat，不用旧版本线掩盖 PHP API 不兼容。
 按 [PHP-EXTENSIONS-STATIC-PHP-CLI.md](PHP-EXTENSIONS-STATIC-PHP-CLI.md) 的 C2 →
 C3 → C4 顺序执行：
 
-- **C2**：`lz4`、`xz`、`raphf`、`http`、`fastchart`、`mysqlnd_ed25519`、
-  `mysqlnd_parsec`；先做 `lz4` / `xz` dep 改名、依赖线选择，以及 `raphf` / `http`
-  在 PHP 7.4～8.6 的 static/shared 构建边界。
+- **C2**：`lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`；
+  先做 `lz4` / `xz` dep 改名与依赖线选择。`raphf` + `http` 已于 2026-12-23 完成，见
+  [../history/completed/http-raphf接入.md](../history/completed/http-raphf接入.md)。
 - **C3**：`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、
   `yac`，以及内置 `dba`（G3a 一起完成）；`uv` 只对实测通过的系列写 compat。
 - **C4**：只在有实际需求时逐项评估，不进当前批量脚本；`grpc` 单独做路线比较。

@@ -83,6 +83,12 @@ def target(ctx):
             ] + (
                 # 7.88 的 configure 没有 docs 开关，默认也不构建 docs。
                 ["--disable-docs"] if line != "7.88" else []
+            ) + (
+                # 7.88 的 IPv6 configure 探测用无返回类型的 main()，在 GCC 15 / gnu17
+                # 下直接编译报错导致误判为不可用；没有 IPv6 时 libcurl 会拒绝
+                # CURLOPT_ADDRESS_SCOPE，pecl_http 的默认 address_scope 选项就让每次
+                # enqueue 失败。8.23 的探测已修复，不需要强制。
+                ["--enable-ipv6"] if line == "7.88" else []
             ) + [
                 "--without-zstd",
                 "--without-libssh2",
@@ -92,11 +98,13 @@ def target(ctx):
                 "--without-nghttp3",
                 "--without-ngtcp2",
             ],
-            # 默认只构建并安装库、头文件和 pkg-config，不编 libcurlu / curl 工具 /
-            # wcurl / curl-config；需要命令行程序时打开 bin feature。
+            # 默认只构建并安装库、头文件、pkg-config 和 curl-config 脚本，不编 libcurlu /
+            # curl 工具 / wcurl；ext-http 的 configure 用 curl-config 探测 libcurl。
+            # 需要命令行程序时打开 bin feature。
             make = [
                 "make -C lib install-libLTLIBRARIES",
                 "make install-pkgconfigDATA",
+                "make install-binSCRIPTS",
                 "make -C include install",
             ],
             # 默认同时构建 .so / .a：shared / static 用对方的 off 关掉一边；

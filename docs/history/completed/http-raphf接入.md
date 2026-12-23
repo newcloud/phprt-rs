@@ -1,15 +1,18 @@
 # PHP 扩展 http / raphf 接入
 
-状态：方案，未实现。
+状态：已完成（2026-12-23，本次工作区提交）。仅作历史；现行行为见
+[manual/PHP.md](../../manual/PHP.md) §4.1 / §4.1.1、
+[design/PHP-8.6-EXTENSIONS.md](../../design/PHP-8.6-EXTENSIONS.md) §3.9、
+[manual/RECIPES.md](../../manual/RECIPES.md) §4。代码与本文冲突时以代码实际行为为准。
 
-本文承接 [PHP 扩展第二批（static-php-cli 参考）接入](PHP-EXTENSIONS-STATIC-PHP-CLI.md)
+本文承接 [PHP 扩展第二批（static-php-cli 参考）接入](../../plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md)
 的 C2 中 `raphf` + `http` 两项，同时使用
-[组件间依赖与 feature 转发](../history/completed/组件间依赖与feature转发.md)已经落地的
+[组件间依赖与 feature 转发](组件间依赖与feature转发.md)已经落地的
 `component("名字")` 组件依赖能力。C2 的 `lz4` / `xz` / `fastchart` / `mysqlnd_*`
 不在本方案范围内。
 
 实际构建验收使用最小安装方式：使用
-[组件全禁与最小安装方案](../history/completed/组件全禁与最小安装方案.md)的
+[组件全禁与最小安装方案](组件全禁与最小安装方案.md)的
 `--disable-default-component all --component 'http'` 清空默认组件，再由
 `component("raphf")` 自动带入 `raphf`。这样既不靠默认组件集掩盖依赖缺口，也容易覆盖
 PHP 7.4～8.6 的 shared 与 `--static` 矩阵；本方案直接使用这个最小安装入口，不另造开关。
@@ -27,7 +30,9 @@ PHP 7.4～8.6 的 shared 与 `--static` 矩阵；本方案直接使用这个最�
   `[compat]` 与 Bundle 版本线。
 - `http` 通过 `needs = [..., component("raphf")]` 声明对 `raphf` 的 PHP 组件硬依赖；
   选中 `http` 时 `raphf` 自动进入方案，并且先构建、先加载。
-- 在 PHP 7.4～8.6 中按实际通过的系列完成 shared 与 static fold 两种构建及功能烟测。
+- 在 PHP 7.4～8.6 中按实际通过的系列完成 shared 与 static fold 两种构建及功能烟测：
+  `raphf` 覆盖 7.4～8.6；`http` 4.3.1 上游要求 PHP >= 8.0，覆盖 8.0～8.6，7.4 明确
+  不声明（7.x 的 3.x 还需 `propro`，未接入）。
 - 补齐 `http` / `raphf` 的 Bundle 声明、上游选项 `audit` 处置和用户文档。
 
 非目标：
@@ -69,7 +74,7 @@ PHP 7.4～8.6 的 shared 与 `--static` 矩阵；本方案直接使用这个最�
      还是也需要 PHP `curl` 扩展）；若需要 PHP 组件依赖，同样用 `component("名字")`
      写进 `needs`，不能猜测或用裸名。
 4. **选项盘点**
-   - 新增两个 recipe 后必须按 [FEATURES.md](../design/FEATURES.md) 跑
+   - 新增两个 recipe 后必须按 [FEATURES.md](../../design/FEATURES.md) 跑
      `phprt audit php@8.5`，把每个上游选项处置成 `configure` / `features` /
      `dep_configure` / `component_configure` / `ignored`（含理由）。
 
@@ -148,10 +153,10 @@ def target(ctx):
 - 按现有外部扩展规则，是否需要进入 `php-full-ext@8.6.toml` 的
   `[default_components]` 以 8.6 实测结果为准；未通过 8.6 时只声明通过的 compat 系列。
 - 同步文档：
-  - [manual/PHP.md](../manual/PHP.md)：PHP 外部扩展支持表与示例；
-  - [manual/RECIPES.md](../manual/RECIPES.md)：如新增常见改法示例；
-  - [design/PHP-8.6-EXTENSIONS.md](../design/PHP-8.6-EXTENSIONS.md)：8.6 兼容状态；
-  - [PHP-EXTENSIONS-STATIC-PHP-CLI.md](PHP-EXTENSIONS-STATIC-PHP-CLI.md)：C2 中
+  - [manual/PHP.md](../../manual/PHP.md)：PHP 外部扩展支持表与示例；
+  - [manual/RECIPES.md](../../manual/RECIPES.md)：如新增常见改法示例；
+  - [design/PHP-8.6-EXTENSIONS.md](../../design/PHP-8.6-EXTENSIONS.md)：8.6 兼容状态；
+  - [PHP-EXTENSIONS-STATIC-PHP-CLI.md](../../plan/PHP-EXTENSIONS-STATIC-PHP-CLI.md)：C2 中
     `raphf` + `http` 标记完成后移出未完成范围；
   - 落地后把本方案移入 `docs/history/completed/` 并更新索引。
 
@@ -177,7 +182,7 @@ def target(ctx):
 
 ### 5.2 多版本实际构建矩阵
 
-测试机制遵循 [tests/ci/README.md](../../tests/ci/README.md) 的“一次性脚本和记录”
+测试机制遵循 [tests/ci/README.md](../../../tests/ci/README.md) 的“一次性脚本和记录”
 规则，并可复用其多版本做法：
 
 - `tests/ci/php-ext-matrix.sh`：自动读取配方 `[compat]` 得到每个 PHP 系列的组件，
@@ -225,7 +230,7 @@ phprt install php@8.5 --disable-default-component all --component 'raphf'
 
 ### 5.3 记录与验收
 
-按 [tests/ci/README.md](../../tests/ci/README.md) 在
+按 [tests/ci/README.md](../../../tests/ci/README.md) 在
 `tests/ci/history/<时间>-ext-http-raphf/` 落盘 `test.sh` 与 `note.md`，记录覆盖的
 PHP 系列、组件版本线、最小安装 / shared / static 组合、烟测脚本、失败日志路径和
 未测项。
@@ -242,7 +247,7 @@ PHP 系列、组件版本线、最小安装 / shared / static 组合、烟测脚
 - 最小安装后的 `state.components` 只含显式组件，闭包带入的 `raphf` 不写回 state；
 - Bundle 文件通过 `python3 scripts/check-bundles.py`，文档通过
   `python3 scripts/check-docs.py check`；
-- 本方案移入 `docs/history/completed/`，现行文档与 [docs/README.md](../README.md) 已更新。
+- 本方案移入 `docs/history/completed/`，现行文档与 [docs/README.md](../../README.md) 已更新。
 
 ## 6. 风险与处理
 
@@ -255,3 +260,40 @@ PHP 系列、组件版本线、最小安装 / shared / static 组合、烟测脚
 | `http` 与 PHP `curl` 扩展混淆 | 先查 upstream `config.m4` / 模块依赖：C 库写 dep 槽 `libcurl`，PHP 扩展依赖才写 `component("curl")`，两者不猜 |
 | 默认 `php-full-ext@8.6` 受影响 | 只有 8.6 实际测试通过后才把组件加入 8.6 默认集，否则保留为可选组件并记录 |
 | 最小安装测试入口 | 使用已落地的 `--disable-default-component all --component 'http'`；验收必须跑该入口的 shared 与 `--static` 矩阵，不能用手工覆盖默认集代替 |
+
+
+## 7. 落地记录
+
+- 新增 `packages/components/php/raphf/`（2.0.2，7.4～8.6）与
+  `packages/components/php/http/`（4.3.1，8.0～8.6）；两者均声明 `static` / `shared`。
+- `http` 通过 `needs = ["libcurl", "zlib", "libbrotli", component("raphf")]` 依赖
+  `raphf`；shared ini 为 `20-raphf.ini` / `21-http.ini`。
+- `raphf` 的 `prepare`：PHP 8.6 在 `src/php_raphf_api.h` 注入 `ZEND_RESULT_CODE ->
+  zend_result`、`zval_dtor -> zval_ptr_dtor_nogc`、`XtOffsetOf -> offsetof` 兼容宏
+  （7.4～8.5 不生效）；发布 `php_raphf_api.h` 并去掉 `Makefile.frag` clean 钩子；
+  展平 `config0.m4` 到 `config.m4` 并删除 `config0.m4`，避免 PHP `buildconf` 的
+  `build/config-stubs` 重复注册。
+- `http` 的 `prepare`：将 `config9.m4` 的 `m4_foreach` 路径改为绝对源码路径并展平到
+  `config.m4` 后删除 `config9.m4`；发布 `src/*.h` 并去掉 clean 钩子。组件 `env`
+  设置 `PECL_cv_HAVE_EXT_raphf=yes`，解决 phprt 在全部构建结束后才写 shared ini、
+  configure 的 `php -m` 看不到 raphf 的问题。
+- `http` 在 PHP 8.6 的额外源码兼容（均包在 `#if PHP_VERSION_ID >= 80600`）：
+  `php_http_client_curl_user.c` 把 `ai_user_handler` 转换为 `zend_arg_info`；
+  `php_http_filter.c` 补 filter ops 的 NULL seek 槽、`php_stream_filter_alloc` 的
+  `PSFS_SEEKABLE_NEVER` 参数与 `bool` persistent 工厂签名；
+  `php_http_message.c` / `php_http_message_body.c` 把旧 `_php_stream_write` /
+  `_php_stream_read` 映射到 `php_stream_write` / `php_stream_read`。
+- 可选库 libevent / libidn2 / libicu / libidn / libidnkit / libidnkit2 固定传
+  `--without-http-*-dir`；`--with-http-shared-deps` 默认保留并记 `ignored`；iconv /
+  hash 集成跟随 PHP 产品选择，不写成硬组件依赖。
+- `packages/dep/libcurl/libcurl.star` 默认 make 增加 `make install-binSCRIPTS`，
+  安装 `curl-config` 脚本供 http configure 探测；7.88 线显式 `--enable-ipv6`
+  避免 GCC 15 下旧 configure 的 IPv6 探测误判使 `CURLOPT_ADDRESS_SCOPE` 运行时失败。
+- Bundle：`php@<系列>`、`php-full-ext@<系列>`、`php-zts-embed@8.6` 补顶层线；
+  8.6 完整通过后把 `raphf` / `http` 加入 `php-full-ext@8.6` 默认组件。
+- 回归测试：`tests/static_plan.rs` 新增 `component_dependencies_plan_http_raphf`；
+  `tests/php_74_package.rs` 外部组件数 22→23；`tests/php_85_package.rs` /
+  `tests/php_86_package.rs` 补外部组件断言。
+- 最小安装矩阵：7.4 `raphf`（shared / `--static`）、8.0～8.6 `http`（自动带入 raphf，
+  shared / `--static`）全部通过；脚本与记录见
+  `tests/ci/history/20261223-1509-ext-http-raphf/`。

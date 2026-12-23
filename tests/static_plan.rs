@@ -2041,3 +2041,88 @@ component_deps = { pdo = ["extra"] }
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("nope"), "{err}");
 }
+
+#[test]
+fn component_dependencies_plan_http_raphf() {
+    let fixture = Fixture::new("component-deps-http-raphf");
+
+    // http 4.x 只支持 PHP 8.0+，每个系列 shared 与 static 都要自动带入 raphf。
+    for series in ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
+        let product = format!("php@{series}");
+        for static_args in [&[][..], &["--static"][..]] {
+            let mut args = vec![
+                "--disable-default-component",
+                "all",
+                "--component",
+                "http",
+            ];
+            args.extend_from_slice(static_args);
+            let plan = plan_series(&fixture, &product, &args);
+            let ids = order_ids(&plan);
+            assert!(ids.contains(&"component:raphf"), "{product} {args:?}: {ids:?}");
+            assert!(ids.contains(&"component:http"), "{product} {args:?}: {ids:?}");
+            assert!(
+                order_pos(&plan, "component:raphf") < order_pos(&plan, "component:http"),
+                "{product} {args:?}: raphf 应在 http 前: {ids:?}"
+            );
+            for dep in ["dep:libcurl", "dep:zlib", "dep:libbrotli"] {
+                assert!(ids.contains(&dep), "{product} {args:?} 缺少 {dep}: {ids:?}");
+            }
+            assert!(
+                !ids.contains(&"component:curl"),
+                "{product} {args:?} http 不应依赖 PHP curl 组件: {ids:?}"
+            );
+
+            let http = node(&plan, "component:http");
+            let needs = strings(http, "needs");
+            assert!(
+                needs.iter().any(|need| need == "component:raphf"),
+                "{product} {args:?} http needs 应为组件依赖: {needs:?}"
+            );
+            let configure = strings(http, "configure");
+            for flag in [
+                "--with-http",
+                "--with-http-zlib-dir=",
+                "--with-http-libbrotli-dir=",
+                "--with-http-libcurl-dir=",
+                "--without-http-libevent-dir",
+            ] {
+                assert!(
+                    configure.iter().any(|arg| arg.starts_with(flag)),
+                    "{product} {args:?} http configure 缺少 {flag}: {configure:?}"
+                );
+            }
+            let raphf = node(&plan, "component:raphf");
+            let expected_mode = if static_args.is_empty() {
+                "shared"
+            } else {
+                "static"
+            };
+            assert_eq!(http["mode"], expected_mode, "{product} {args:?}");
+            assert_eq!(raphf["mode"], expected_mode, "{product} {args:?}");
+            if static_args.is_empty() {
+                assert_eq!(http["ini"], "21-http.ini", "{product} {args:?}");
+                assert_eq!(raphf["ini"], "20-raphf.ini", "{product} {args:?}");
+            } else {
+                assert_eq!(http["strategy"], "fold", "{product} {args:?}");
+                assert_eq!(raphf["strategy"], "fold", "{product} {args:?}");
+            }
+        }
+    }
+
+    // raphf 7.4 可用，且不会反向带入 http；http 7.4 不支持。
+    let plan = plan_series(
+        &fixture,
+        "php@7.4",
+        &["--disable-default-component", "all", "--component", "raphf"],
+    );
+    let ids = order_ids(&plan);
+    assert!(ids.contains(&"component:raphf"), "{ids:?}");
+    assert!(!ids.contains(&"component:http"), "{ids:?}");
+    let out = plan_product(
+        "php@7.4",
+        &fixture.root,
+        &["--disable-default-component", "all", "--component", "http"],
+    );
+    assert!(!out.status.success(), "php@7.4 不应接受 http");
+}

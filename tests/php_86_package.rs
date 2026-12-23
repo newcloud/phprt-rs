@@ -251,6 +251,8 @@ fn php_86_full_ext_bundle_enables_all_supported_extensions() {
         "parallel",
         "opentelemetry",
         "mongodb",
+        "raphf",
+        "http",
     ] {
         assert!(
             plan.contains(&format!("component:{component}")),

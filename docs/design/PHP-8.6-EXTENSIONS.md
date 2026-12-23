@@ -45,7 +45,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
   `parallel`、`amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
-  `deepclone`、`xhprof`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
+  `deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
 - `parallel` 1.2.16 只支持 PHP >= 8.0 且要求 ZTS；组件 recipe 用
   `constraints = [conflicts(fact = {"unit": "parent", "thread_safety": "nts"})]`
@@ -54,7 +54,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 15 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 17 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -195,7 +195,7 @@ C1 完成 7 个无新增依赖的外部扩展，组件在 `packages/components/p
 ### 3.7 G0 外部扩展 static/shared 双模式（7.4～8.6，按 compat）
 
 2026-12-20 G0 收口：`php@7.4` bundle 补齐 8 条外部扩展默认线；`opentelemetry` 8.0
-实测通过（保留 compat 8.0～8.6）；29 个外部组件全部声明
+实测通过（保留 compat 8.0～8.6）；31 个外部组件全部声明
 `modes = ["static", "shared"]`，非变体 `php@7.4`～`php@8.6` bundle 的默认 shared 与
 `STATIC=1` 两条路径均通过矩阵；`parallel` 在 `php@8.6 --thread-safety zts` 上分别
 验证 shared（`parallel.so`）和 static fold（`myphp-8.6 -n -m` 可见）。static fold
@@ -228,6 +228,37 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
 6.3 的 prepare 补丁让 `SW_PHP_VERSION_ID` 同时兼容点分版本与数字版本，pgsql 才找得到
 `thirdparty/php85/pdo_pgsql`。验证记录见
 `tests/ci/history/20261220-1930-swoole-63-features/`。
+
+### 3.9 PECL http / raphf（raphf 7.4～8.6，http 8.0～8.6）
+
+2026-12-23 接入 PECL 外部扩展 `raphf` 2.0.2 与 `http` 4.3.1：
+
+- `raphf` 写入 7.4～8.6 bundle，`http` 写入 8.0～8.6 bundle，并同步
+  `php-full-ext@8.6`（以及 `php-zts-embed@8.6` 顶层线）；`http` 在 7.4 由上游 4.x
+  最低 PHP 8.0 拒绝（3.x 另需 `propro`，不纳入本批）。
+- `http` 的 `needs` 写 `component("raphf")`，选中 `http` 时自动带入 `raphf`，
+  构建顺序与 shared ini（`20-raphf.ini` / `21-http.ini`）按组件依赖拓扑序；
+  `needs` 还包含 `libcurl`、`zlib`、`libbrotli` dep 槽。
+- `raphf` 的 `prepare` 对 PHP 8.6 在 `php_raphf_api.h` 插入 `ZEND_RESULT_CODE ->
+  zend_result`、`zval_dtor -> zval_ptr_dtor_nogc`、`XtOffsetOf -> offsetof` 兼容宏，
+  发布 `php_raphf_api.h`，移除 `Makefile.frag` clean 钩子，并展平 `config0.m4`
+  避免 PHP `buildconf` 重复注册。
+- `http` 的 `prepare` 将 `config9.m4` 的 autoconf 路径改为绝对路径并展平到
+  `config.m4`，发布 `src/*.h`；组件 `env` 设置
+  `PECL_cv_HAVE_EXT_raphf=yes`，因为 phprt 在全部组件完成后才写 shared ini，
+  configure 的 `php -m` 看不到尚未登记的 raphf。
+- `http` 在 PHP 8.6 还需要的最小源码补丁：`php_http_client_curl_user.c` 把
+  `ai_user_handler` 转换为 `zend_arg_info`（PHP 8.6 的内部函数 `arg_info` 类型变化）；
+  `php_http_filter.c` 给 filter ops 补 NULL seek 槽、`php_stream_filter_alloc` 补
+  `PSFS_SEEKABLE_NEVER` 并让工厂回调使用 `bool` persistent；`php_http_message.c` /
+  `php_http_message_body.c` 将旧宏展开名 `_php_stream_write` / `_php_stream_read`
+  映射到 `php_stream_write` / `php_stream_read`。这些改动都包在
+  `#if PHP_VERSION_ID >= 80600` 条件里，不影响 8.0～8.5。
+- `libcurl` 默认 make 额外执行 `make install-binSCRIPTS` 安装 `curl-config` 脚本，
+  供 `http` configure 探测。
+- 最小安装矩阵（`--disable-default-component all --component 'http'` /
+  `'raphf'`，shared 与 `--static`）覆盖 7.4～8.6 并通过，记录见
+  `tests/ci/history/20261223-1509-ext-http-raphf/`。
 
 ## 4. 本轮变更
 

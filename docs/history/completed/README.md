@@ -27,6 +27,7 @@
 
 | 文档 | 落地行为 |
 | --- | --- |
+| [http-raphf接入.md](<http-raphf接入.md>) | PECL 外部扩展 `raphf` 2.0 / `http` 4.3 接入、`component("raphf")` 组件依赖、PHP 8.6 兼容宏、`libcurl` 的 `curl-config`、最小安装 shared / `--static` 验证 |
 | [组件间依赖与feature转发.md](<组件间依赖与feature转发.md>) | 组件 `needs`/`feature.needs` 的 `component("名字")` 目标；组件间 feature 转发（`component_configure` / `component:NAME` / `component_deps`）；Swoole / redis / memcached / XML / PDO 硬依赖与可选 feature 迁移 |
 | [DOCS-RESTRUCTURE.md](DOCS-RESTRUCTURE.md) | `docs/` 五类目录、发行包文档白名单、链接检查 |
 | [Product Package 声明精简方案.md](<Product Package 声明精简方案.md>) | Product Package 的 `series` 标量/数组、`[component_recipes]`、`core_components`、单/多系列依赖表 |

@@ -1,0 +1,12 @@
+schema = 1
+
+kind = "component"
+name = "http"
+id = "http"
+product = "php"
+
+recipe = "http.star"
+
+# 4.x 仅支持 PHP 8（package.xml min 8.0.0）；PHP 7.4 的 3.x 还依赖 propro，暂不接入。
+[compat."4.3"]
+series = ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]

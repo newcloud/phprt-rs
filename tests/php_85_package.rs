@@ -162,6 +162,10 @@ fn php_85_commands_work_without_legacy_recipes() {
             "spx",
             "--component",
             "xhprof",
+            "--component",
+            "raphf",
+            "--component",
+            "http",
         ],
     );
     for component in [
@@ -187,6 +191,8 @@ fn php_85_commands_work_without_legacy_recipes() {
         "deepclone",
         "spx",
         "xhprof",
+        "raphf",
+        "http",
     ] {
         assert!(
             plan.contains(&format!("component:{component}")),

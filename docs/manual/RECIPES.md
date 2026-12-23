@@ -291,6 +291,9 @@ features = {
   优先；目标组件未进入方案时 Bundle 默认转发告警丢弃，CLI / State 显式转发报错。
 - `dep_configure` / `deps` 只管 dep 槽；组件依赖使用独立的 `component("名字")`、
   `component_configure`、`component_deps` 命名空间，不混用。
+- 完整示例见 `packages/components/php/http/http.star`（`needs` 含
+  `component("raphf")`，`prepare` 展平上游配置并发布头文件）和
+  `packages/components/php/raphf/raphf.star`（PHP 8.6 兼容宏）。
 
 ### 改成默认组件
 
@@ -357,10 +360,12 @@ features = ["simd"]
   选择会写进 state，后续命令继续生效。
 
 libcurl 的默认集对应 Fedora common 段；`brotli` / `libpsl` / `libssh` / `ldap` /
-`gssapi` 只在显式选择时打开，`zstd` 固定关闭。默认只构建并安装库、头文件和
-pkg-config，不安装 `curl` / `wcurl` / `curl-config`；需要命令行程序时打开默认关闭的
-`bin` feature（例如 `--dep 'libcurl=feature:[...,bin]'`，或写进 `[dep_options]` 的
-`features`）。
+`gssapi` 只在显式选择时打开，`zstd` 固定关闭。默认构建并安装库、头文件、pkg-config
+和 `curl-config` 脚本，不构建 `curl` / `wcurl` 可执行文件；需要命令行程序时打开默认
+关闭的 `bin` feature（例如 `--dep 'libcurl=feature:[...,bin]'`，或写进
+`[dep_options]` 的 `features`）。7.88 线额外显式传 `--enable-ipv6`：旧 configure 的
+IPv6 探测在 GCC 15 / gnu17 下会误判，且 pecl_http 的默认 `address_scope` 选项要求
+libcurl 带 IPv6 支持；8.23 的探测正常，不强制。
 
 libzip 的三个压缩后端各自是独立 feature（`bzip2` / `lzma` / `zstd`），可以单独开合。
 

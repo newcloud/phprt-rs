@@ -23,6 +23,7 @@ static_library_args = "--strip-debug"
 # 等稳定版）。ast 1.1.4 已支持 8.6。其余扩展的现有版本线都编不过，等上游发
 # 支持 8.6 的版本再加回。
 ssh2 = "1.6"
+apcu = "5.2"
 amqp = "2.3"
 ast = "1.1"
 mailparse = "3.2"
@@ -39,6 +40,8 @@ xhprof = "2.3"
 
 brotli = "0.21"
 zstd = "0.19"
+raphf = "2.0"
+http = "4.3"
 
 [component_options.ffi."8.6"]
 mode = "shared"

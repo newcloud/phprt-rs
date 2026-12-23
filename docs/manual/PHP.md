@@ -779,6 +779,8 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 | deepclone | 0.8.14 | 8.2～8.6 编译安装、`deepclone_to_array()` / `deepclone_from_array()` 通过 | 已加入 `0.8` 线，并写入 8.2～8.6 bundle；上游最低 PHP 8.2，7.4～8.1 不声明 |
 | spx | 0.4.22 | 7.4～8.5 编译安装、`spx_profiler_start()` 通过；上游明确 `< 8.6`，不支持 8.6 | 已加入 `0.4` 线，并写入 7.4～8.5 bundle；依赖既有 `zlib` 依赖槽（`--with-zlib-dir={dep:zlib}`），不进 8.6 full-ext |
 | xhprof | 2.3.10 | 7.4～8.6 编译安装、`xhprof_enable()` / `xhprof_disable()` 通过 | 已加入 `2.3` 线，并写入 7.4～8.6 bundle；PECL 包源码在 `extension/`，recipe `prepare` 复制到根目录 |
+| raphf | 2.0.2 | 7.4～8.6 编译安装、最小安装 shared / `--static` 通过；`extension_loaded('raphf')` 通过 | 已加入 `2.0` 线，并写入 7.4～8.6 bundle；PHP 8.6 用 recipe `prepare` 补 `ZEND_RESULT_CODE` / `zval_dtor` 兼容宏 |
+| http | 4.3.1 | 8.0～8.6 编译安装、最小安装 shared / `--static` 通过；`http\Client` / `http\Url` 可用；7.4 由上游 4.x 不支持且 3.x 依赖 `propro` | 已加入 `4.3` 线，并写入 8.0～8.6 bundle；`needs` 用 `component("raphf")` 自动带入 `raphf`，依赖 `libcurl` / `zlib` / `libbrotli`，ini 为 `20-raphf.ini` / `21-http.ini`；进入 `php-full-ext@8.6` 默认组件 |
 | parallel | 1.2.16 | 在 PHP 8.6 ZTS（`php-zts-embed@8.6`）上编译通过，模块可加载；`Parallel\Runtime` / `Future` 可用；NTS 在求解阶段报 `error[parallel-zts]` | 已加入 `1.2` 线，写入 8.0～8.6 与 `php-zts-embed@8.6` bundle；recipe 用 `constraints` 声明只支持 ZTS |
 | pcov | 1.0.12 | 7.4～8.5 编译通过；8.6 因 `INI_STR` 类型变化失败 | 已加入 `1.0` 线，写入 7.4～8.5 bundle |
 | ds | 2.0.0 | 8.2～8.5 编译通过；8.6 因 `XtOffsetOf` 删除失败 | 已加入 `2.0` 线，写入 8.2～8.5 bundle |
@@ -796,7 +798,7 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 
 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
 `parallel`、`amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
-`deepclone`、`xhprof`；其余扩展没有写入 `LINES`，显式选择会停在
+`deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在
 选线阶段，不会产出必失败的计划。`parallel` 只支持 PHP >= 8.0 且要求 ZTS：在默认
 NTS 的 `php@8.6` 上选择它会在求解阶段报错，需改用 `--thread-safety zts` 或
 `php-zts-embed@8.6`。
@@ -805,7 +807,7 @@ NTS 的 `php@8.6` 上选择它会在求解阶段报错，需改用 `--thread-saf
 PHP 8.0 实测编译、加载和 `--ri` 正常，因此保留 compat 8.0～8.6；PHP 7.4 没有
 Zend Observer / attributes，不支持。
 
-全部 29 个外部扩展组件在 upstream `config.m4` 使用 `$ext_shared`，都声明并验证
+全部 31 个外部扩展组件在 upstream `config.m4` 使用 `$ext_shared`，都声明并验证
 `modes = ["static", "shared"]`（实际系列范围仍以各组件 compat 为准，如 `deepclone`
 从 8.2、`spx` 到 8.5、`parallel` 只限 ZTS）。`--static` 会选择 static fold：
 phprt 把组件源码复制进 PHP 源码树 `ext/<name>`、解析其声明的 `autoconf` 工具并执行
@@ -872,6 +874,9 @@ phprt add php@8.5 excimer
 phprt add php@8.5 deepclone
 phprt add php@8.5 spx
 phprt add php@8.5 xhprof
+phprt add php@8.5 raphf
+phprt add php@8.5 http                  # 自动带入组件 raphf
+phprt install php@8.5 --disable-default-component all --component 'http'
 ```
 
 `libpq` 只编客户端库和 `pg_config`，把 `libpgcommon_shlib.a` / `libpgport_shlib.a`
@@ -892,19 +897,30 @@ libxml2 >= 2.15.1，而 PHP 7.4 / 8.0 的 libxml2 固定在 2.11；`openldap` �
 recipe 用幂等 `prepare` 复制到根目录，并把 `ZEND_TSRMLS_CACHE_DEFINE()` 限定在
 `defined(ZTS) && defined(COMPILE_DL_XHPROF)`（shared）才定义，避免 static fold 时
 与 Zend 的 `_tsrm_ls_cache` 重复定义。
+`raphf` 2.0.2 支持 PHP 7.4～8.6；`http` 4.3.1 的 `package.xml` 要求 PHP >= 8.0，只写入
+8.0～8.6，7.4 选择时在求解阶段报未知组件（7.x 的 `http` 3.x 另需 `propro`，未接入）。
+`http` 的 `needs = ["libcurl", "zlib", "libbrotli", component("raphf")]` 自动带入
+`raphf` 并保证先构建、先加载；`http` 的 configure 用 `curl-config` 探测 libcurl，
+`libcurl` recipe 默认安装 `curl-config` 脚本；可选 libevent / idn2 / icu / idn 等固定传
+`--without-http-*-dir`。`raphf` 在 `prepare` 中发布 `php_raphf_api.h`、去掉
+`Makefile.frag` 的 clean 钩子并展平 `config0.m4`，对 PHP 8.6 补
+`ZEND_RESULT_CODE` / `zval_dtor` / `XtOffsetOf` 宏；`http` 的 `prepare` 展平
+`config9.m4`、发布头文件，并给 PHP 8.6 补 internal function `arg_info`、stream filter
+ops/alloc、stream read/write 名称的兼容处理。
+最小安装矩阵见 `tests/ci/history/20261223-1509-ext-http-raphf/`。
 
 ### 4.1.1 全扩展 Bundle `php-full-ext@8.6`
 
-`php-full-ext@8.6` 是新装实例，默认启用当前 PHP 8.6 支持的全部 64 个扩展：
+`php-full-ext@8.6` 是新装实例，默认启用当前 PHP 8.6 支持的全部 66 个扩展：
 
 - 49 个内置组件：默认 bundle 的 31 个（含新增的 11 个常用内置扩展），加上 `gd`（打开 `jpeg`、`webp`、
   `freetype`、`avif`、`tiff`、`heif`、`imagequant`、`uhdr` 全部 8 个 feature）、
   `intl`、`simplexml`、`xml`、`xmlreader`、`xmlwriter`、`bz2`、`dom`、`ftp`、
   `gmp`、`ldap`、`pdo_pgsql`、`pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`；
-- 15 个已适配 8.6 的外部扩展：`ssh2` 1.6、`amqp` 2.3、`ast` 1.1、`mailparse` 3.2、
+- 17 个已适配 8.6 的外部扩展：`ssh2` 1.6、`amqp` 2.3、`ast` 1.1、`mailparse` 3.2、
   `zstd` 0.19、`brotli` 0.21、`parallel` 1.2、`opentelemetry` 1.5、`mongodb` 2.6、
-  `inotify` 3.0、`dio` 0.3、`ev` 1.3、`excimer` 1.2、`deepclone` 0.8、`xhprof` 2.3。
-  `spx` 0.4.22 上游只支持到 PHP 8.5，不在 8.6 支持范围。
+  `inotify` 3.0、`dio` 0.3、`ev` 1.3、`excimer` 1.2、`deepclone` 0.8、`xhprof` 2.3、
+  `raphf` 2.0、`http` 4.3。`spx` 0.4.22 上游只支持到 PHP 8.5，不在 8.6 支持范围。
 
 ```bash
 phprt plan php-full-ext@8.6

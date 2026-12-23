@@ -11,7 +11,7 @@ features = ["xcrypt"]
 
 [components]
 redis = "6.3"
-apcu = "5.1"
+apcu = "5.2"
 igbinary = "3.2"
 msgpack = "3.0"
 yaml = "2.3"
@@ -33,6 +33,7 @@ spx = "0.4"
 xhprof = "2.3"
 brotli = "0.21"
 zstd = "0.19"
+raphf = "2.0"
 
 [component_options.ffi."7.4"]
 mode = "shared"
