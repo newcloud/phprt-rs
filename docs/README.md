@@ -33,6 +33,7 @@
 | Product Package 声明精简（已完成设计） | [history/completed/Product Package 声明精简方案.md](<history/completed/Product Package 声明精简方案.md>) |
 | PHP 核心组件收敛（已完成设计） | [history/completed/PHP 核心组件收敛方案.md](<history/completed/PHP 核心组件收敛方案.md>) |
 | Strip 安装策略与产物处理（已完成设计） | [history/completed/STRIP-POLICY.md](history/completed/STRIP-POLICY.md) |
+| 构建加速与默认产物裁剪（已完成设计） | [history/completed/构建加速与默认产物裁剪.md](<history/completed/构建加速与默认产物裁剪.md>) |
 
 ## 未实现方案
 

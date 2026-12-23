@@ -547,6 +547,9 @@ phprt install php@8.6 --component gd --dep 'jpeg=feature:[...,-simd]'
 # 在 libcurl 默认集合上追加 brotli
 phprt install php@8.5 --component curl --dep 'libcurl=feature:[...,brotli]'
 
+# 在 libcurl 默认集合上追加命令行程序（curl / wcurl / curl-config）
+phprt install php@8.5 --dep 'libcurl=feature:[...,bin]'
+
 # 让动态 curl 扩展链接静态 libcurl
 phprt install php@8.5 --component curl=mode:shared --dep 'libcurl=variant:static'
 

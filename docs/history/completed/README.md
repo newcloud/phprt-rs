@@ -53,3 +53,4 @@
 | [删除构建清理命令.md](删除构建清理命令.md) | 删除 recipes / Flow / 执行器的 `clean` 字段和清理命令；非 dep 节点签名变化时删除旧源码/构建工作目录并重新准备源码，依赖继续按 `build_id` 工作区和 `build-session` 恢复 |
 | [phprt Package 分包设计方案 4](<phprt Package 分包设计方案 4.md>) | Package 布局、Package/Source/Recipe 职责与身份、Bundle 关系、旧 recipes 退役与全产品迁移 |
 | [SWOOLE-PER-LINE-RECIPES.md](SWOOLE-PER-LINE-RECIPES.md) | 保留单个 `swoole` 组件包和一份 `source.toml`，把按版本线分支的 Recipe 拆成 5 份 Star，由 `package.toml` 的 `[compat.<线>].recipe` 按线选择 |
+| [构建加速与默认产物裁剪.md](<构建加速与默认产物裁剪.md>) | dep feature 增加 `make` 追加命令；libcurl 默认只装库并新增 `bin` feature；ncurses 关闭 debug 与另一形态；OpenSSL 3.5/4.0 新增 `apps` feature；PHP 关闭 phpdbg |

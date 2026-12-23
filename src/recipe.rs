@@ -238,6 +238,10 @@ pub struct Feature {
     /// feature 未启用时应用的参数（关闭上游自动探测或上游默认 ON 的选项）。
     #[serde(default)]
     pub disable: Vec<String>,
+    /// 选中该 feature 后追加的构建 / 安装命令，在基础 Flow 之后、变体清理之前执行。
+    /// 只用于 dep feature。
+    #[serde(default)]
+    pub make: Vec<String>,
     /// feature 的可用条件；dep feature 只允许 commands / platform。
     #[serde(default)]
     pub requires: Requires,
@@ -1409,7 +1413,13 @@ impl BuildDefinition {
             }
             // Feature 字段权限（方案 4 §3.8）。
             match role {
-                RecipeRole::Product => {}
+                RecipeRole::Product => {
+                    if !feature.make.is_empty() {
+                        bail!(
+                            "{at}: {role_name} 的 feature {name} 不允许 make（只用于 Dep feature）"
+                        );
+                    }
+                }
                 RecipeRole::BuiltinComponent | RecipeRole::ExternalComponent => {
                     if !feature.configure_options.is_empty() {
                         bail!(
@@ -1421,6 +1431,11 @@ impl BuildDefinition {
                         bail!(
                             "{at}: {role_name} 的 feature {name} 不允许 artifacts / verify\
                              （只用于 Product feature）"
+                        );
+                    }
+                    if !feature.make.is_empty() {
+                        bail!(
+                            "{at}: {role_name} 的 feature {name} 不允许 make（只用于 Dep feature）"
                         );
                     }
                 }
@@ -1436,6 +1451,11 @@ impl BuildDefinition {
                             "{at}: dep 的 feature {name} 不允许 artifacts / verify\
                              （只用于 Product feature）"
                         );
+                    }
+                    for command in &feature.make {
+                        if command.trim().is_empty() {
+                            bail!("{at}: dep 的 feature {name} 的 make 里有空命令");
+                        }
                     }
                     if !feature.requires.product.is_empty()
                         || !feature.requires.dep.is_empty()
@@ -1809,6 +1829,14 @@ impl ResolvedTarget {
                             self.name
                         );
                     }
+                    for command in &f.make {
+                        if command.trim().is_empty() {
+                            bail!(
+                                "{at}: dep:{} 的 feature {name} 的 make 里有空命令",
+                                self.name
+                            );
+                        }
+                    }
                     for command in &f.requires.commands {
                         if command.is_empty() {
                             bail!(
@@ -1971,6 +1999,13 @@ impl ResolvedTarget {
                             self.name
                         );
                     }
+                    if !f.make.is_empty() {
+                        bail!(
+                            "{at}: component:{} 的 feature {name} 不允许 make\
+                             （只用于 Dep feature）",
+                            self.name
+                        );
+                    }
                     validate_needs(
                         &f.needs,
                         &format!("{at}: component:{} feature {name}", self.name),
@@ -2112,6 +2147,13 @@ impl ResolvedTarget {
                 for (name, feature) in &self.features {
                     if name.is_empty() {
                         bail!("{at}: product:{} 的 features 里有空名字", self.name);
+                    }
+                    if !feature.make.is_empty() {
+                        bail!(
+                            "{at}: product:{} 的 feature {name} 不允许 make\
+                             （只用于 Dep feature）",
+                            self.name
+                        );
                     }
                     validate_needs(
                         &feature.needs,
@@ -5432,6 +5474,35 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("artifacts"), "{err}");
+        let err = parse(
+            RecipeRole::ExternalComponent,
+            serde_json::json!({
+                "modes": ["static"],
+                "features": {"f": {"make": ["make extra"]}}
+            }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("不允许 make"), "{err}");
+        let err = parse(
+            RecipeRole::Product,
+            serde_json::json!({"features": {"f": {"make": ["make extra"]}}}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("不允许 make"), "{err}");
+        let err = parse(
+            RecipeRole::Dep,
+            serde_json::json!({"features": {"f": {"make": [""]}}}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("空命令"), "{err}");
+        parse(
+            RecipeRole::Dep,
+            serde_json::json!({"features": {"f": {"make": ["make extra"]}}}),
+        )
+        .unwrap();
 
         // desc 在 Component / Dep feature 里允许；Product 的 configure_options 允许。
         parse(

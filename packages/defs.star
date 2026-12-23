@@ -24,6 +24,7 @@ def feature(
     configure = [],
     configure_options = {},
     disable = [],
+    make = [],
     requires = {},
     artifacts = [],
     verify = [],
@@ -32,7 +33,8 @@ def feature(
     """一个可选 feature。
 
     dep 的 feature：由组件 spec 的 dep:NAME[feature] 打开，needs 是它额外需要的库，
-    disable 是 feature 未启用时应用的参数，用来显式关掉上游的自动探测。
+    disable 是 feature 未启用时应用的参数，用来显式关掉上游的自动探测；make 是
+    feature 启用后追加在基础 Flow 之后的构建 / 安装命令。
 
     configure_options 是「选项名 -> 参数值列表」：同一个选项的多个值会合并成一条
     参数（如 nginx 的单值 --with-ld-opt），只用于产品 feature。
@@ -63,6 +65,7 @@ def feature(
         "configure": configure,
         "configure_options": configure_options,
         "disable": disable,
+        "make": make,
         "requires": requires,
         "artifacts": artifacts,
         "verify": verify,

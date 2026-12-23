@@ -123,6 +123,7 @@ TARGET = product(
             "--with-config-file-scan-dir={tree}/etc/conf.d",
             "--without-pear",
             "--enable-filter",
+            "--disable-phpdbg",
         ],
         make = [
             "make",

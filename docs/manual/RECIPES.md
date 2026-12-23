@@ -318,7 +318,10 @@ features = ["simd"]
   选择会写进 state，后续命令继续生效。
 
 libcurl 的默认集对应 Fedora common 段；`brotli` / `libpsl` / `libssh` / `ldap` /
-`gssapi` 只在显式选择时打开，`zstd` 固定关闭。
+`gssapi` 只在显式选择时打开，`zstd` 固定关闭。默认只构建并安装库、头文件和
+pkg-config，不安装 `curl` / `wcurl` / `curl-config`；需要命令行程序时打开默认关闭的
+`bin` feature（例如 `--dep 'libcurl=feature:[...,bin]'`，或写进 `[dep_options]` 的
+`features`）。
 
 libzip 的三个压缩后端各自是独立 feature（`bzip2` / `lzma` / `zstd`），可以单独开合。
 

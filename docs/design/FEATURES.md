@@ -73,8 +73,11 @@ component:openssl
 完整集合，需要保留默认值时写 `...`。
 
 依赖库的 `features.*.configure` 是该 feature 打开时给**库**的编译参数；`disable` 是没打开时给库的
-关闭参数。组件 feature 也支持 `disable`：未选中且可用时追加到组件 / 产品 configure，
-用来关掉上游默认 ON 的选项。扩展的 `dep_configure` 是选中 `dep:依赖` 时给**扩展**加的编译参数。
+关闭参数。依赖 feature 还可以用 `make` 声明启用后追加的构建 / 安装命令（只用于 dep
+feature）；命令在基础 Flow 之后、变体库清理之前按 feature 名顺序展开执行，并进入
+`build_id` 和 `plan`。组件 feature 也支持 `disable`：未选中且可用时追加到组件 / 产品
+configure，用来关掉上游默认 ON 的选项。扩展的 `dep_configure` 是选中 `dep:依赖` 时给
+**扩展**加的编译参数。
 
 ### 2.1 依赖库多个后端时怎么切 feature
 
@@ -310,6 +313,10 @@ features = {
 | libcurl 的 TLS / HTTP2 / zlib / IDN / GSSAPI / brotli / PSL / libssh / LDAP | 常用，Fedora common 段和 full 段都打开 | dep feature；默认只开 Fedora common 的 `ssl` / `nghttp2` / `zlib` / `libidn2`（`[dep_options.libcurl."libcurl@8.23"]`），其余显式选择 |
 | libcurl `zstd` / `libssh2` / `libgsasl` / HTTP/3 / c-ares / winidn | Fedora 明确关，或依赖栈未排期 | `zstd` / `libssh2` / `libgsasl` / `ngtcp2` / `nghttp3` 在 configure 里固定关闭；`quiche` / `c-ares` / `winidn` 记 `ignored` |
 | libcurl CA 路径 | 固定策略（不暴露开关） | `--without-ca-bundle --without-ca-path --with-ca-fallback`，不把构建机路径烘死进产物 |
+| libcurl `curl` / `wcurl` / `curl-config` | 默认不构建命令行工具；PHP 扩展通过 pkg-config 取编译链接参数 | 8.23 基础 configure 加 `--disable-docs`（7.88 无此选项）；默认只构建并安装库、头文件和 `libcurl.pc`；dep feature `bin` 默认关，追加 `make -C src install-binPROGRAMS` / `make install-binSCRIPTS` / 8.23 的 `make -C scripts install-dist_binSCRIPTS`（7.88 无 wcurl） |
+| OpenSSL `apps` / `no-apps` | 默认不构建 `openssl` 命令行程序；3.5 / 4.0 支持 `no-apps`，1.1.1 / 3.0 的 Configure 不认该选项 | 3.5 / 4.0 线 dep feature `apps`（`configure=["enable-apps"]`、`disable=["no-apps"]`），默认关；1.1.1 / 3.0 线无此 feature |
+| ncurses 库形态 / debug 库 | 一次只装本变体的 `.so` 或 `.a`，不需要 debug 库 | configure 固定 `--without-debug`；shared / static 变体的 `on` / `off` 分别传 `--with-shared` / `--without-shared`、`--with-normal` / `--without-normal` |
+| PHP `phpdbg` | 产品 `TARGETS` 没有 phpdbg | 产品 configure 固定 `--disable-phpdbg` |
 | sqlite `--column-metadata` | 常用（PDO `getColumnMeta()` 要这些 API） | dep feature `column_metadata`，默认开（`[component_options.sqlite3."<系列>"]` / `.pdo_sqlite` 的 `deps`） |
 | redis `--enable-redis-{igbinary,msgpack}` | 少用：要对应序列化扩展 | ignored，序列化用 redis 自带实现 |
 | redis `--enable-redis-{lz4,zstd}` / `--with-lib{lz4,zstd}` | 少用 | ignored，未排期 |
@@ -402,6 +409,16 @@ features = ["simd"]
   `--dep '依赖=feature:[-名字]'` 没有 `...`，是精确空集合（会清掉其他默认值）。
 - 显式表达式写进 state 的 `features`；`[]` 表示显式空，构建前求值，下游只看到真正的
   feature 名。同一方括号里既开又关直接报错。
+
+按需开启默认关闭的依赖产物示例：
+
+```bash
+# 在 libcurl 默认集合上额外构建并安装 curl / wcurl / curl-config
+phprt install php@8.5 --dep 'libcurl=feature:[...,bin]'
+
+# 在支持 apps 的 OpenSSL 线上额外构建并安装 openssl 命令行程序
+phprt install php@8.5 --dep 'openssl=feature:[...,apps]'
+```
 
 四条判据，从强到弱：
 

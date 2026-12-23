@@ -630,6 +630,7 @@ build = autoconf(
 | `script` | 声明的 configure 程序及参数、make 命令 |
 
 - `autoconf.script` 默认 `./configure`；`configure` 不含程序名。
+- dep 启用 feature 的追加 `make` 命令排在 Flow 生成的命令之后、变体库清理之前。
 - `cmake.build_dir` 默认 `{build}/cmake-build`，必须位于 `{build}` 下，不能是源码目录本身；
   同时用于 configure、build、install。`{variant}` 会展开成 `shared` / `static`，
   每个变体各用独立目录。使用 cmake flow 时 `tools` 必须声明 `"cmake"`。
@@ -694,6 +695,10 @@ TARGET = target
   bundle 默认值）；没启用的 feature 会应用它的 `disable` 参数（用来关掉上游的自动
   探测），没有 `disable` 就不传。组件的 `dep:` 列表是 delta；`--dep` 的列表是依赖
   自己的集合表达式，没有 `...` 时替换默认值，`[]` 是显式空。
+- dep 的 feature 可以用 `make` 声明启用后追加的构建 / 安装命令（命令列表，每项非空，
+  支持现有占位符）。Flow 命令执行完后，按 feature 名顺序展开并追加这些命令，位置在
+  基础 Flow 之后、变体库清理之前；展开后的命令进入 `build_id` 和 `plan` 输出。
+  `make` 只允许用在 dep feature，产品 / 组件 / 工具的 feature 设置时报错。
 - dep 的 feature 允许写 `requires.commands`（宿主机命令）；不允许 `requires.product` /
   `requires.dep`。例如 libjpeg 的 SIMD：
 
@@ -1185,7 +1190,8 @@ TARGETS = {
 - `needs` / `deps`：产品链接和运行时需要的依赖库，以及要转给它们的 feature。
 - `features`：产品自己的可选开关，`feature(needs=[...], configure=[...],
   configure_options={...}, disable=[...], requires={...}, artifacts=[...],
-  verify=[...], desc="...")`。`needs` 只在 feature 启用时并进产品的依赖闭包，
+  verify=[...], desc="...")`；不支持 `make`（只用于 dep feature）。`needs` 只在
+  feature 启用时并进产品的依赖闭包，
   `configure` 追加到产品自己的参数列表，`configure_options` 按选项名合并值；
   未选中且可用时 `disable` 追加关闭参数；选中时 `artifacts` 并入产品产物、`verify`
   在安装后逐条执行（每条是一个完整 shell 命令，支持 `{tree}`）；`desc` 显示在
@@ -1339,8 +1345,9 @@ TARGETS = {
    feature 都检查），也不能同时由产品基础 `configure` 和某个 feature 的
    `configure` / `disable` 声明；feature 的 `needs` 必须能在 bundle `[deps]` 里
    绑定到同名 dep，否则报错。组件的 feature 允许 `disable`，但不允许
-   `configure_options` / `artifacts` / `verify` / `desc`；dep 的 feature 只允许
-   `needs` / `configure` / `disable` / `requires.commands` / `requires.platform`。
+   `configure_options` / `artifacts` / `verify` / `desc` / `make`；dep 的 feature
+   只允许 `needs` / `configure` / `disable` / `make` / `requires.commands` /
+   `requires.platform`，`make` 每项非空。
 9. product 的 `domain` 段名、条目名、配置项名、类型、`{value}` 模板必须合法；
    `requires` / `conflicts` 不能为空、不能重复、不能包含自己，`on_fail` 只支持
    `error_msg`；`thread_safety` 的 `support` 与同名条目必须一一对应。声明了段时，

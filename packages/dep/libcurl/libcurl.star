@@ -1,5 +1,6 @@
 def target(ctx):
     self = ctx["self"]
+    line = self["line"]
 
     return dep(
         needs = [],
@@ -61,6 +62,14 @@ def target(ctx):
                 configure = ["--enable-ldap", "--enable-ldaps"],
                 disable = ["--disable-ldap", "--disable-ldaps"],
             ),
+            "bin": feature(
+                desc = "构建并安装 curl / wcurl / curl-config 可执行文件",
+                # 7.88 没有 wcurl，scripts/ 下也没有安装脚本的目标。
+                make = [
+                    "make -C src install-binPROGRAMS",
+                    "make install-binSCRIPTS",
+                ] + (["make -C scripts install-dist_binSCRIPTS"] if line != "7.88" else []),
+            ),
         },
         ignored = {
             "--with-quiche": "缺依赖（未排期）：HTTP/3 的 quiche 栈",
@@ -71,6 +80,10 @@ def target(ctx):
             configure = [
                 "--prefix={prefix}",
                 "--disable-manual",
+            ] + (
+                # 7.88 的 configure 没有 docs 开关，默认也不构建 docs。
+                ["--disable-docs"] if line != "7.88" else []
+            ) + [
                 "--without-zstd",
                 "--without-libssh2",
                 # 不写 --without-libgsasl 时，构建机装了 libgsasl-devel 就会被
@@ -78,6 +91,13 @@ def target(ctx):
                 "--without-libgsasl",
                 "--without-nghttp3",
                 "--without-ngtcp2",
+            ],
+            # 默认只构建并安装库、头文件和 pkg-config，不编 libcurlu / curl 工具 /
+            # wcurl / curl-config；需要命令行程序时打开 bin feature。
+            make = [
+                "make -C lib install-libLTLIBRARIES",
+                "make install-pkgconfigDATA",
+                "make -C include install",
             ],
             # 默认同时构建 .so / .a：shared / static 用对方的 off 关掉一边；
             # static+shared 分两遍构建。

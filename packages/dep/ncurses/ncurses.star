@@ -9,8 +9,6 @@ def target(ctx):
         build = autoconf(
             configure = [
                 "--prefix={prefix}",
-                "--with-shared",
-                "--with-normal",
                 "--disable-widec",
                 "--disable-db-install",
                 "--with-default-terminfo-dir=/usr/share/terminfo",
@@ -21,6 +19,7 @@ def target(ctx):
                 "--without-tests",
                 "--without-cxx",
                 "--without-cxx-binding",
+                "--without-debug",
                 "--enable-pc-files",
                 "--with-pkg-config-libdir={prefix}/lib/pkgconfig",
                 # GCC 15 默认 C23 时 configure 认为 bool 是内建类型，
@@ -31,11 +30,13 @@ def target(ctx):
                 "CFLAGS=-O2 -std=gnu17 -fPIC",
             ],
             shared = {
-                "on": [],
+                "on": ["--with-shared"],
+                "off": ["--without-shared"],
                 "artifacts": ["lib/libncurses.so.6"],
             },
             static = {
-                "on": [],
+                "on": ["--with-normal"],
+                "off": ["--without-normal"],
                 "artifacts": ["lib/libncurses.a"],
             },
         ),

@@ -2091,6 +2091,7 @@ fn dep_build_commands(
     if let Some(usage) = usage {
         crate::linker::apply_to_plan(usage, &mut plan)?;
     }
+    render::append_dep_feature_make(reg, target, features.get(&target.name), ctx, &mut plan)?;
     let mut commands = flow_commands(plan);
     let mut labels = Vec::with_capacity(commands.len() + 1);
     if has_configure {
@@ -5496,6 +5497,77 @@ mod tests {
             .unwrap()
         };
         assert_ne!(record("gcc 15.3.1"), record("gcc 14.2.0"));
+    }
+
+    #[test]
+    fn dep_feature_make_runs_after_flow_before_cleanup_and_changes_build_id() {
+        let mut libcurl = dep("libcurl", &[]);
+        libcurl.variant = Some(Variant::Shared);
+        libcurl.features.insert(
+            "bin".into(),
+            crate::recipe::Feature {
+                make: vec![
+                    "make -C src install-binPROGRAMS".into(),
+                    "make install-binSCRIPTS".into(),
+                ],
+                ..Default::default()
+            },
+        );
+        let target = crate::variant::target_for_variant(&libcurl, Some(Variant::Shared)).unwrap();
+        let reg = Registry::from_targets(vec![libcurl, product(&[])]).unwrap();
+        let ctx = node_ctx();
+        let build = |enabled: Vec<String>| {
+            let features = BTreeMap::from([("libcurl".to_owned(), enabled)]);
+            let (commands, labels) =
+                dep_build_commands(&reg, &target, &features, &ctx, None).unwrap();
+            let lines: Vec<String> = commands.iter().map(Cmd::display).collect();
+            let record = dep_record(
+                &target,
+                &commands,
+                &BTreeMap::new(),
+                &[],
+                &BTreeSet::new(),
+                &reg,
+                &BTreeMap::new(),
+                Some(Variant::Shared),
+                &[],
+                &BTreeMap::new(),
+                "host",
+                None,
+                &Normalizer::new(Vec::new()),
+                test_strip(),
+            )
+            .unwrap();
+            (lines, labels, record)
+        };
+
+        let (plain, plain_labels, plain_record) = build(vec![]);
+        let (with_bin, bin_labels, bin_record) = build(vec!["bin".into()]);
+        let cleanup = variant_lib_cleanup(&ctx.prefix, Variant::Shared).display();
+        assert_eq!(
+            plain,
+            [
+                "./configure --prefix=/tree".to_owned(),
+                "make".to_owned(),
+                "make install".to_owned(),
+                cleanup.clone(),
+            ]
+        );
+        assert_eq!(
+            with_bin,
+            [
+                "./configure --prefix=/tree".to_owned(),
+                "make".to_owned(),
+                "make install".to_owned(),
+                "make -C src install-binPROGRAMS".to_owned(),
+                "make install-binSCRIPTS".to_owned(),
+                cleanup,
+            ]
+        );
+        assert_eq!(plain_labels.last().unwrap(), "cleanup");
+        assert_eq!(bin_labels.last().unwrap(), "cleanup");
+        assert_eq!(bin_labels.len(), with_bin.len());
+        assert_ne!(plain_record, bin_record);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, anyhow, bail};
+use phprt_build::Cmd;
 use serde::Serialize;
 
 use crate::flow;
@@ -491,6 +492,7 @@ pub fn build(
             if let Some(usage) = &linker_usage {
                 linker::apply_to_plan(usage, &mut plan)?;
             }
+            append_dep_feature_make(reg, t, features.get(&t.name), &ctx, &mut plan)?;
             configure = plan.configure_list();
             make = plan.make_lines();
         }
@@ -971,6 +973,28 @@ fn dedupe_rpath_parts(parts: Vec<String>) -> String {
         .filter(|part| seen.insert(part.clone()))
         .collect::<Vec<_>>()
         .join(":")
+}
+
+/// 把已启用 dep feature 的 `make` 命令按 feature 名顺序追加到 Flow 命令之后。
+/// 展开后的命令进入 build_id 与 plan 输出。
+pub(crate) fn append_dep_feature_make(
+    reg: &Registry,
+    dep: &Target,
+    enabled: Option<&Vec<String>>,
+    ctx: &Ctx<'_>,
+    plan: &mut flow::FlowPlan,
+) -> Result<()> {
+    let empty = Vec::new();
+    let enabled = enabled.unwrap_or(&empty);
+    for (name, feature) in &dep.features {
+        if !enabled.contains(name) {
+            continue;
+        }
+        for line in &feature.make {
+            plan.commands.push(Cmd::Shell(expand(line, ctx, reg)?));
+        }
+    }
+    Ok(())
 }
 
 /// dep 的额外 configure 参数：启用 feature 的参数 + 未启用 feature 的 disable 参数。
@@ -1851,6 +1875,7 @@ mod tests {
                 configure: vec!["--with-openssl={dep:openssl}".into()],
                 configure_options: Default::default(),
                 disable: vec!["--without-ssl".into()],
+                make: vec![],
                 requires: Default::default(),
                 artifacts: vec![],
                 verify: vec![],
@@ -2142,6 +2167,77 @@ mod tests {
         let args = dep_configure(&reg, dep, Some(&enabled), &ctx).unwrap();
         assert!(args.contains(&"--with-openssl=/opt/openssl-3.5.9".to_owned()));
         assert!(!args.contains(&"--without-ssl".to_owned()));
+    }
+
+    #[test]
+    fn dep_feature_make_appends_after_flow_in_feature_order() {
+        let mut dep = openssl();
+        dep.build = Some(crate::flow::BuildFlow::Autoconf(
+            crate::flow::AutoconfFlow {
+                script: "./configure".into(),
+                configure: vec!["--prefix={prefix}".into()],
+                make: vec!["make".into(), "make install".into()],
+                shared: None,
+                static_: None,
+            },
+        ));
+        dep.features.insert(
+            "bin".into(),
+            Feature {
+                make: vec![
+                    "make -C src install-binPROGRAMS".into(),
+                    "make install-binSCRIPTS".into(),
+                ],
+                ..Feature::default()
+            },
+        );
+        dep.features.insert(
+            "alpha".into(),
+            Feature {
+                make: vec!["make alpha {prefix}".into()],
+                ..Feature::default()
+            },
+        );
+        let reg = Registry::from_targets(vec![dep]).unwrap();
+        let dep = reg.get("dep:openssl").unwrap();
+        let ctx = Ctx {
+            tree: "/t",
+            target: String::new(),
+            build: "/b".into(),
+            build_root: "/b".into(),
+            deps: Default::default(),
+            deps_dir: "/opt".into(),
+            inputs: Default::default(),
+            prefix: "/p".into(),
+        };
+        let flow = dep.build.as_ref().unwrap();
+        let make_for = |enabled: Vec<String>| {
+            let mut plan = crate::flow::explain(flow, &[], &ctx, &reg).unwrap();
+            append_dep_feature_make(&reg, dep, Some(&enabled), &ctx, &mut plan).unwrap();
+            plan.make_lines()
+        };
+
+        assert_eq!(make_for(vec![]), ["make", "make install"]);
+        assert_eq!(
+            make_for(vec!["bin".into()]),
+            [
+                "make",
+                "make install",
+                "make -C src install-binPROGRAMS",
+                "make install-binSCRIPTS",
+            ]
+        );
+        // BTreeMap 的 feature 顺序是确定的，与启用列表的书写顺序无关。
+        assert_eq!(
+            make_for(vec!["bin".into(), "alpha".into()]),
+            [
+                "make",
+                "make install",
+                "make alpha /p",
+                "make -C src install-binPROGRAMS",
+                "make install-binSCRIPTS",
+            ]
+        );
     }
 
     #[test]
