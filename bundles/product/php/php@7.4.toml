@@ -10,7 +10,7 @@ tag = "default"
 features = ["xcrypt"]
 
 [components]
-redis = "6.3"
+redis = "6.4"
 apcu = "5.2"
 igbinary = "3.2"
 msgpack = "3.0"
@@ -39,6 +39,7 @@ raphf = "2.0"
 mode = "shared"
 
 [deps]
+sqlite = "3.55"
 libzstd = "1.6"
 libbrotli = "1.2"
 ncurses = "6.5"
@@ -89,6 +90,9 @@ deps = { sqlite = ["column_metadata"] }
 
 # redis / memcached 的 session 集成是可选 feature；默认保持原来的启用行为。
 [component_options.redis."6.3"]
+features = ["session"]
+
+[component_options.redis."6.4"]
 features = ["session"]
 
 [component_options.memcached."3.4"]

@@ -1716,14 +1716,12 @@ recipe = "recipe.star"
         assert_eq!(catalog.get("librdkafka", "2.16").unwrap().version, "2.16.0");
 
         for name in [
-            "apcu",
             "igbinary",
             "imagick",
             "memcached",
             "msgpack",
             "protobuf",
             "rdkafka",
-            "redis",
             "swoole",
             "xdebug",
             "yaml",
@@ -1741,6 +1739,29 @@ recipe = "recipe.star"
                     .values()
                     .all(|compat| !compat.series.iter().any(|series| series == "8.6")),
                 "{name} 不应兼容 8.6"
+            );
+        }
+        for (name, old_line, new_line) in [("apcu", "5.1", "5.2"), ("redis", "6.3", "6.4")] {
+            let package = index
+                .packages
+                .iter()
+                .find(|package| package.kind == Kind::Component && package.name == name)
+                .unwrap_or_else(|| panic!("缺少 component package {name}"));
+            assert_eq!(package.product.as_deref(), Some("php"), "{name}");
+            assert!(package.source_file.is_some(), "{name} 缺少 source.toml");
+            assert!(
+                !package.compat[old_line]
+                    .series
+                    .iter()
+                    .any(|series| series == "8.6"),
+                "{name} 旧线 {old_line} 不应兼容 8.6"
+            );
+            assert!(
+                package.compat[new_line]
+                    .series
+                    .iter()
+                    .any(|series| series == "8.6"),
+                "{name} 新线 {new_line} 应兼容 8.6"
             );
         }
 
@@ -1913,7 +1934,7 @@ recipe = "recipe.star"
                 57usize,
                 "8.1.34",
                 vec!["1.1.1", "3.0", "3.5"],
-                vec!["8.23"],
+                vec!["8.23", "8.24"],
                 vec!["2.15"],
                 vec!["77.1"],
                 false,

@@ -12,7 +12,7 @@ features = ["xcrypt"]
 # 只写默认版本线，不写补丁号；这里列出当前支持 PHP 8.0 的全部外部扩展。
 swoole = "5.1"
 xdebug = "3.5"
-redis = "6.3"
+redis = "6.4"
 apcu = "5.2"
 igbinary = "3.2"
 msgpack = "3.0"
@@ -69,7 +69,7 @@ freetype = "2.13"
 libffi = "3.8"
 icu = "73.2"
 libzip = "1.12"
-sqlite = "3.54"
+sqlite = "3.55"
 libsodium = "1.0"
 oniguruma = "6.9"
 libssh2 = "1.11"
@@ -111,6 +111,9 @@ deps = { sqlite = ["column_metadata"] }
 
 # redis / memcached 的 session 集成是可选 feature；默认保持原来的启用行为。
 [component_options.redis."6.3"]
+features = ["session"]
+
+[component_options.redis."6.4"]
 features = ["session"]
 
 [component_options.memcached."3.4"]

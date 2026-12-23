@@ -24,6 +24,7 @@ static_library_args = "--strip-debug"
 # 支持 8.6 的版本再加回。
 ssh2 = "1.6"
 apcu = "5.2"
+redis = "6.4"
 amqp = "2.3"
 ast = "1.1"
 mailparse = "3.2"
@@ -46,7 +47,11 @@ http = "4.3"
 [component_options.ffi."8.6"]
 mode = "shared"
 
+[component_options.redis."6.4"]
+features = ["session"]
+
 [deps]
+sqlite = "3.55"
 libzstd = "1.6"
 libbrotli = "1.2"
 ncurses = "6.5"
@@ -57,7 +62,7 @@ gmp = "6.3"
 libxslt = "1.1"
 net-snmp = "5.9"
 openssl = "3.5"
-libcurl = "8.23"
+libcurl = "8.24"
 libxml2 = "2.15"
 libpng = "1.6"
 webp = "1.6"

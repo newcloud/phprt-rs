@@ -5,6 +5,11 @@ artifacts = [
   { version = "6.3.0", url = "https://pecl.php.net/get/redis-6.3.0.tgz", sha256 = "0d5141f634bd1db6c1ddcda053d25ecf2c4fc1c395430d534fd3f8d51dd7f0b5" },
 ]
 
+[versions."6.4"]
+artifacts = [
+  { version = "6.4.0", url = "https://pecl.php.net/get/redis-6.4.0.tgz", sha256 = "d57629a0f312a0b5e6ff7c8b68c57774c743904682ee0e7ac13a2f050cd1a97a" },
+]
+
 [upstream]
 url = "https://pecl.php.net/rest/r/redis/allreleases.xml"
 link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"

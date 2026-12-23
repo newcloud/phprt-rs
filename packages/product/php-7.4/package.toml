@@ -122,7 +122,7 @@ openssl = ["1.1.1"]
 libpq = ["18", "19"]
 
 [components.pdo_sqlite.deps]
-sqlite = ["3.54"]
+sqlite = ["3.54", "3.55"]
 
 [components.pgsql.deps]
 libpq = ["18", "19"]
@@ -143,7 +143,7 @@ libxml2 = ["2.11"]
 libsodium = ["1.0"]
 
 [components.sqlite3.deps]
-sqlite = ["3.54"]
+sqlite = ["3.54", "3.55"]
 
 [components.tidy.deps]
 tidy = ["5.8"]

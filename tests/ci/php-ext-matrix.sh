@@ -4,7 +4,8 @@
 # 自动根据仓库里的 recipe / compat 推导每个组件支持哪些 PHP 系列，然后：
 #   1. 对每个系列跑一次 plan（该系列支持的全部组件一起）；PLAN_ONLY=1 时到此为止；
 #   2. 每个系列只安装一次 PHP，一次编译该系列支持的全部组件；
-#   3. 检查 php -m，并执行已知扩展的最小功能烟测；可用 SMOKE_PHP 追加检查。
+#   3. 检查 php -m，执行内嵌最小烟测，并运行存在的 tests/php-ext/<组件>.php；
+#      可用 SMOKE_PHP 追加检查。
 #
 # 用法：
 #   tests/ci/php-ext-matrix.sh simplexml xml xmlreader xmlwriter zstd brotli
@@ -14,6 +15,7 @@
 #   COMPONENTS="simplexml zstd" tests/ci/php-ext-matrix.sh
 #   MODE=shared tests/ci/php-ext-matrix.sh --series 8.6 simplexml
 #   STATIC=1 tests/ci/php-ext-matrix.sh --series 8.6 simplexml
+#   JOBS=4 tests/ci/php-ext-matrix.sh --isolate --series "7.4 8.6" apcu
 #
 # 环境变量：
 #   SERIES        默认 "7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6"
@@ -21,6 +23,9 @@
 #   MATRIX        显式矩阵，格式 "系列:组件1,组件2;系列:组件1"，覆盖自动推导
 #   MODE          传给组件 spec 的模式：static 或 shared（可选）
 #   STATIC        设为 1 时给 plan / install 传 --static（非变体 php bundle 静态路径）
+#   ISOLATE       设为 1（或 --isolate）时加 --disable-default-component all 只装目标组件
+#   JOBS          并发测试的系列数，默认 1（串行）；建议按核数设置
+#   PARALLEL      每次 phprt install 的编译并发数；JOBS>1 且未设置时按核数均分
 #   PHPRT         现成 phprt 二进制；默认用仓库的 cargo run --release -q
 #   DOWNLOAD_DIR  下载缓存目录；默认取仓库旁边的 downloads（若存在）
 #   OPT_DIR       共享依赖安装目录（可选）
@@ -48,6 +53,8 @@ ROOT_BASE="${ROOT_BASE:-${TMPDIR:-/tmp}/phprt-php-ext-matrix-$$}"
 MATRIX="${MATRIX:-}"
 MODE="${MODE:-}"
 STATIC="${STATIC:-0}"
+ISOLATE="${ISOLATE:-0}"
+JOBS="${JOBS:-1}"
 SMOKE_PHP="${SMOKE_PHP:-}"
 THREAD_SAFETY="${THREAD_SAFETY:-}"
 
@@ -62,6 +69,7 @@ while [ $# -gt 0 ]; do
     --matrix) MATRIX="$2"; shift 2 ;;
     --mode) MODE="$2"; shift 2 ;;
     --static) STATIC=1; shift ;;
+    --isolate) ISOLATE=1; shift ;;
     --plan-only) PLAN_ONLY=1; shift ;;
     --offline) OFFLINE=1; shift ;;
     --keep) KEEP=1; shift ;;
@@ -94,6 +102,25 @@ if [ -n "$MODE" ] && [ "$MODE" != "static" ] && [ "$MODE" != "shared" ]; then
 fi
 if [ "$STATIC" != "0" ] && [ "$STATIC" != "1" ]; then
   echo "STATIC 只能是 0 或 1：$STATIC" >&2
+  exit 2
+fi
+if [ "$ISOLATE" != "0" ] && [ "$ISOLATE" != "1" ]; then
+  echo "ISOLATE 只能是 0 或 1：$ISOLATE" >&2
+  exit 2
+fi
+if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "JOBS 必须是正整数：$JOBS" >&2
+  exit 2
+fi
+if [ "$JOBS" -gt 1 ]; then
+  NPROC="$(nproc)"
+  if [ -z "${PARALLEL:-}" ]; then
+    PARALLEL=$(( (NPROC + JOBS - 1) / JOBS ))
+    [ "$PARALLEL" -ge 1 ] || PARALLEL=1
+  fi
+fi
+if [ -n "${PARALLEL:-}" ] && ! [[ "$PARALLEL" =~ ^[1-9][0-9]*$ ]]; then
+  echo "PARALLEL 必须是正整数：$PARALLEL" >&2
   exit 2
 fi
 if [ -n "$SMOKE_PHP" ]; then
@@ -322,68 +349,116 @@ if ($extra !== false && $extra !== '') {
 echo PHP_VERSION, ' smoke OK', PHP_EOL;
 PHP
 
-FAILED=()
-for series in "${SERIES_LIST[@]}"; do
-  comps="${COMPONENTS_FOR_SERIES[$series]}"
-  if [ "${DECLARED[$series]}" != "1" ] || [ -z "$comps" ]; then
-    continue
-  fi
+run_series() {
+  local series="$1"
+  local comps="${COMPONENTS_FOR_SERIES[$series]}"
+  local ROOT="$ROOT_BASE/php-$series"
   read -r -a comp_array <<<"$comps"
-  ROOT="$ROOT_BASE/php-$series"
 
-  (
-    set -e
+  rm -rf "$ROOT"
+  mkdir -p "$ROOT"
+  ln -s "$REPO/packages" "$ROOT/packages"
+  ln -s "$REPO/bundles" "$ROOT/bundles"
+
+  local GLOBAL_ARGS=(--root "$ROOT")
+  [ -n "${DOWNLOAD_DIR:-}" ] && GLOBAL_ARGS+=(--download-dir "$DOWNLOAD_DIR")
+  [ -n "${OPT_DIR:-}" ] && GLOBAL_ARGS+=(--opt-dir "$OPT_DIR")
+  [ -n "${BUILD_DIR:-}" ] && GLOBAL_ARGS+=(--build-dir "$BUILD_DIR")
+  [ -n "${PARALLEL:-}" ] && GLOBAL_ARGS+=(--parallel "$PARALLEL")
+  local DOMAIN_ARGS=()
+  [ -n "$THREAD_SAFETY" ] && DOMAIN_ARGS+=(--thread-safety "$THREAD_SAFETY")
+  local STATIC_ARGS=()
+  [ "$STATIC" = "1" ] && STATIC_ARGS+=(--static)
+  local ISOLATE_ARGS=()
+  [ "$ISOLATE" = "1" ] && ISOLATE_ARGS+=(--disable-default-component all)
+  local DOWNLOAD_ARGS=()
+  [ "$NO_REFRESH" = "1" ] || DOWNLOAD_ARGS+=(--no-refresh)
+  [ "$OFFLINE" = "1" ] && DOWNLOAD_ARGS+=(--offline)
+
+  local PLAN_SPECS=()
+  for comp in "${comp_array[@]}"; do
+    PLAN_SPECS+=(--component "$(component_spec "$comp")")
+  done
+
+  step "php@$series：plan ${comp_array[*]}"
+  phprt "${GLOBAL_ARGS[@]}" plan "php@$series" "${PLAN_SPECS[@]}" "${ISOLATE_ARGS[@]}" \
+    "${STATIC_ARGS[@]}" "${DOMAIN_ARGS[@]}" >"$LOG_DIR/plan-$series.log"
+  echo "PASS: php@$series plan"
+
+  if [ "$PLAN_ONLY" = "1" ]; then
+    return 0
+  fi
+
+  step "php@$series：install ${comp_array[*]}"
+  phprt "${GLOBAL_ARGS[@]}" install "php@$series" "${PLAN_SPECS[@]}" "${ISOLATE_ARGS[@]}" \
+    "${STATIC_ARGS[@]}" "${DOWNLOAD_ARGS[@]}" "${DOMAIN_ARGS[@]}" \
+    >"$LOG_DIR/install-$series.log" 2>&1
+
+  local ENTRY="$ROOT/myphp-$series"
+  [ -x "$ENTRY" ] || fail "$series" "入口不存在：$ENTRY"
+  PHPRT_MATRIX_COMPONENTS="$comps" \
+    PHPRT_MATRIX_SMOKE_PHP="$SMOKE_PHP" \
+    "$ENTRY" "$SMOKE_CHECK" >"$LOG_DIR/smoke-$series.log" 2>&1 \
+    || fail "$series" "功能烟测失败，日志：$LOG_DIR/smoke-$series.log"
+  local comp test_file
+  for comp in "${comp_array[@]}"; do
+    test_file="$REPO/tests/php-ext/$comp.php"
+    if [ -f "$test_file" ]; then
+      "$ENTRY" "$test_file" >>"$LOG_DIR/smoke-$series.log" 2>&1 \
+        || fail "$series" "扩展测试失败：$test_file，日志：$LOG_DIR/smoke-$series.log"
+    fi
+  done
+  echo "PASS: php@$series install + smoke (${comp_array[*]})"
+
+  if [ "$KEEP" != "1" ]; then
     rm -rf "$ROOT"
-    mkdir -p "$ROOT"
-    ln -s "$REPO/packages" "$ROOT/packages"
-    ln -s "$REPO/bundles" "$ROOT/bundles"
-
-    GLOBAL_ARGS=(--root "$ROOT")
-    [ -n "${DOWNLOAD_DIR:-}" ] && GLOBAL_ARGS+=(--download-dir "$DOWNLOAD_DIR")
-    [ -n "${OPT_DIR:-}" ] && GLOBAL_ARGS+=(--opt-dir "$OPT_DIR")
-    [ -n "${BUILD_DIR:-}" ] && GLOBAL_ARGS+=(--build-dir "$BUILD_DIR")
-    DOMAIN_ARGS=()
-    [ -n "$THREAD_SAFETY" ] && DOMAIN_ARGS+=(--thread-safety "$THREAD_SAFETY")
-    STATIC_ARGS=()
-    [ "$STATIC" = "1" ] && STATIC_ARGS+=(--static)
-    DOWNLOAD_ARGS=()
-    [ "$NO_REFRESH" = "1" ] || DOWNLOAD_ARGS+=(--no-refresh)
-    [ "$OFFLINE" = "1" ] && DOWNLOAD_ARGS+=(--offline)
-
-    PLAN_SPECS=()
-    for comp in "${comp_array[@]}"; do
-      PLAN_SPECS+=(--component "$(component_spec "$comp")")
-    done
-
-    step "php@$series：plan ${comp_array[*]}"
-    phprt "${GLOBAL_ARGS[@]}" plan "php@$series" "${PLAN_SPECS[@]}" "${STATIC_ARGS[@]}" \
-      "${DOMAIN_ARGS[@]}" >"$LOG_DIR/plan-$series.log"
-    echo "PASS: php@$series plan"
-
-    if [ "$PLAN_ONLY" = "1" ]; then
-      exit 0
-    fi
-
-    step "php@$series：install ${comp_array[*]}"
-    phprt "${GLOBAL_ARGS[@]}" install "php@$series" "${PLAN_SPECS[@]}" \
-      "${STATIC_ARGS[@]}" "${DOWNLOAD_ARGS[@]}" "${DOMAIN_ARGS[@]}" \
-      >"$LOG_DIR/install-$series.log" 2>&1
-
-    ENTRY="$ROOT/myphp-$series"
-    [ -x "$ENTRY" ] || fail "$series" "入口不存在：$ENTRY"
-    PHPRT_MATRIX_COMPONENTS="$comps" \
-      PHPRT_MATRIX_SMOKE_PHP="$SMOKE_PHP" \
-      "$ENTRY" "$SMOKE_CHECK" >"$LOG_DIR/smoke-$series.log" 2>&1 \
-      || fail "$series" "功能烟测失败，日志：$LOG_DIR/smoke-$series.log"
-    echo "PASS: php@$series install + smoke (${comp_array[*]})"
-  ) || FAILED+=("$series")
-
-  if [ "$KEEP" != "1" ] && [[ " ${FAILED[*]:-} " != *" $series "* ]]; then
-    if [ "$PLAN_ONLY" != "1" ]; then
-      rm -rf "$ROOT"
-    fi
   else
     echo "保留安装树：$ROOT" >&2
+  fi
+}
+
+wait_for_slot() {
+  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do
+    wait -n || true
+  done
+}
+
+start_series_job() {
+  local series="$1"
+  local log="$LOG_DIR/run-$series.log"
+  local rc
+  if ( set -euo pipefail; run_series "$series" ) >"$log" 2>&1; then
+    rc=0
+    echo "PASS: php@$series (${COMPONENTS_FOR_SERIES[$series]})"
+  else
+    rc=$?
+    echo "FAIL: php@$series rc=$rc ($log)" >&2
+  fi
+  echo "$rc" >"$LOG_DIR/$series.rc"
+}
+
+PENDING=()
+for series in "${SERIES_LIST[@]}"; do
+  if [ "${DECLARED[$series]}" = "1" ] && [ -n "${COMPONENTS_FOR_SERIES[$series]}" ]; then
+    PENDING+=("$series")
+  fi
+done
+if [ "${#PENDING[@]}" -eq 0 ]; then
+  echo "没有可测试的系列/组件" >&2
+  exit 1
+fi
+
+for series in "${PENDING[@]}"; do
+  wait_for_slot
+  start_series_job "$series" &
+done
+wait || true
+
+FAILED=()
+for series in "${PENDING[@]}"; do
+  rc="$(cat "$LOG_DIR/$series.rc" 2>/dev/null || echo 1)"
+  if [ "$rc" != "0" ]; then
+    FAILED+=("$series")
   fi
 done
 
@@ -393,18 +468,10 @@ if [ "${#FAILED[@]}" -gt 0 ]; then
   exit 1
 fi
 
-TESTED=()
-for series in "${SERIES_LIST[@]}"; do
-  [ "${DECLARED[$series]}" = "1" ] && TESTED+=("$series")
-done
-if [ "${#TESTED[@]}" -eq 0 ]; then
-  echo "没有可测试的系列/组件" >&2
-  exit 1
-fi
 if [ "$PLAN_ONLY" = "1" ]; then
-  echo "ALL PLAN PASS: ${TESTED[*]}"
+  echo "ALL PLAN PASS: ${PENDING[*]}"
 else
-  echo "ALL PASS: ${TESTED[*]}"
+  echo "ALL PASS: ${PENDING[*]}"
 fi
 if [ "$KEEP" != "1" ] && [ "$PLAN_ONLY" = "1" ]; then
   rm -rf "$ROOT_BASE"

@@ -37,6 +37,8 @@ features = ["bzip2", "lzma", "zstd"]
 features = ["ssl", "nghttp2", "zlib", "libidn2"]
 [dep_options.libcurl."libcurl@8.23"]
 features = ["ssl", "nghttp2", "zlib", "libidn2"]
+[dep_options.libcurl."libcurl@8.24"]
+features = ["ssl", "nghttp2", "zlib", "libidn2"]
 # libxml2 的 zlib / iconv 默认开。2.15 上游已移除 LZMA 支持（认为压缩输入是
 # zip bomb 等攻击面，2.14 起还要求显式 XML_PARSE_UNZIP）；2.11 虽仍支持 lzma，
 # 但同样有压缩输入的安全风险（zip bomb / 解压路径历史漏洞），而且用 LZMA 压缩

@@ -56,13 +56,18 @@ ROOT=/tmp/phprt-reset-test tests/ci/php-reset-install.sh
 
 `tests/ci/php-ext-matrix.sh` 是机械逻辑的复用脚本：自动读内置 recipe 和外部扩展
 `[compat]` 推导各 PHP 系列支持的组件，按系列跑 `plan`，再按需每系列一次安装编译并做
-模块/功能烟测。它不规定测试内容，批次脚本仍放在 `history/<时间>-<主题>/test.sh` 里调用：
+模块/功能烟测；存在 `tests/php-ext/<组件>.php` 时自动随入口执行。
+`JOBS` 控制并发测试系列数（默认 1），`PARALLEL` 控制每次 `phprt install` 的编译
+并发数（`JOBS>1` 未设置时按核数均分）；`--isolate` / `ISOLATE=1` 给 `plan` 和
+`install` 加 `--disable-default-component all`，只装目标组件做最小测试。
+它不规定测试内容，批次脚本仍放在 `history/<时间>-<主题>/test.sh` 里调用：
 
 ```bash
 tests/ci/php-ext-matrix.sh simplexml xml xmlreader xmlwriter zstd brotli
 PLAN_ONLY=1 tests/ci/php-ext-matrix.sh simplexml zstd
 STATIC=1 tests/ci/php-ext-matrix.sh --series "8.6" simplexml
 tests/ci/php-ext-matrix.sh --series "7.4 8.6" --matrix "7.4:ast;8.6:ast"
+JOBS=4 tests/ci/php-ext-matrix.sh --isolate --series "7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6" apcu
 ```
 
 每次测试新建一个带时间戳的目录：
