@@ -1,0 +1,10 @@
+[versions."1.9"]
+artifacts = [
+  { version = "1.9.0", url = "https://github.com/iliaal/fastchart/archive/refs/tags/1.9.0.tar.gz", sha256 = "498b17dce6699fec92c268c9c6280924c16019bad44781e3fd9e9516fe15fe64" },
+]
+
+[upstream]
+url = "https://github.com/iliaal/fastchart.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9]+(?:\\.[0-9]+)*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/iliaal/fastchart/archive/refs/tags/{link}.tar.gz"

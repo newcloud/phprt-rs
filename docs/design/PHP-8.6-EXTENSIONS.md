@@ -289,6 +289,51 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   `tests/ci/history/20261223-1801-ext-lz4/` 与命名作用域修正的验证记录
   `tests/ci/history/20261223-2130-dep-scope/`。
 
+### 3.11 C2 余下四项（2026-12-23 接入代码）
+
+本轮按《static-php-cli 剩余扩展接入方案》C2 接入四个外部扩展（代码与 bundle
+默认线已完成；已做 PHP 8.5 / 8.6 手工最小构建和基础功能检查，完整系列矩阵与
+`audit` 待恢复测试后补跑）：
+
+- **`xz` 1.2.2**（`codemasher/php-ext-xz`）：
+  - 组件 `packages/components/php/xz/`，`modes = ["static", "shared"]`，
+    `needs = ["xz"]`，`configure = ["--with-xz"]`，shared ini `20-xz.ini`；
+  - 上游只支持 `--with-xz`，liblzma 由 pkg-config 定位；依赖槽 `xz` 和树内
+    `packages/dep/xz` 保持原名（不按旧方案改 `libxz`），组件内部键/源码段自动为
+    `php-xz`；compat 7.4～8.6，写入所有 PHP 系列及 full-ext bundle。
+- **`fastchart` 1.9.0**（`iliaal/fastchart`）：
+  - 组件 `packages/components/php/fastchart/`，`modes = ["static", "shared"]`，
+    `needs = ["freetype"]`，`configure = ["--enable-fastchart"]`，ini `20-fastchart.ini`；
+  - 上游 PHP >= 8.1，compat 8.1～8.6；`prepare` 在 `config.m4` 增加
+    `--with/--without-fastchart-libpng|libjpeg|libwebp`，把原本自动探测的可选编码库
+    做成默认关闭的 feature（选中时分别引入 `libpng` / `jpeg` / `webp` 依赖）；
+    `--enable-fastchart-dev`、`--with-fastchart-static-codecs`、`--with-pdfio` 记
+    ignored；同时让 static fold 使用 PHP configure 已有的 `PHP_VERSION_ID`；
+  - 写入 8.1～8.6 PHP 系列及 full-ext bundle，full-ext 默认组件加入 `fastchart`。
+- **`mysqlnd_ed25519` 1.0.2 / `mysqlnd_parsec` 1.0.2**
+  （`mariadb-corporation/mysqlnd_*`）：
+  - 两个组件 `modes = ["shared"]`（上游 PIE mysqlnd 插件只提供 shared，config.m4
+    使用 `$ext_shared` / `PHP_REQUIRE_CXX` / `PHP_ADD_EXTENSION_DEP`，静态折叠不支持）；
+  - 复用 PHP `mysqlnd`：通过 `component("mysqli")` 自动带入内置 mysqli，使 PHP
+    配置启用 mysqlnd（`mysqlnd` 仍不登记为独立组件）；`needs` 含 `libsodium` /
+    `openssl`；configure 分别为 `--with-mysqlnd_ed25519` / `--enable-mysqlnd_parsec`；
+  - PHP 8.2～8.5 的 `mysqlnd` auth callback 有 `session_options` 参数，PHP 8.6 已移除；
+    `prepare` 按 `PHP_VERSION_ID >= 80600` 条件包住该参数，保持 8.2～8.6 兼容；
+  - compat 8.2～8.6，写入 8.2～8.6 PHP 系列及 full-ext bundle，full-ext 默认组件加入
+    两个插件；`php@8.2..8.6` 与 `php-zts-embed@8.6` 的 `[deps]` 补 `libsodium = "1.0"`。
+
+验证进度：四组件在对应系列和 `php-full-ext@8.6` 的 CLI plan 都解析为
+`component:*` + 所需 `dep:*`。已实际完成的最小验证：
+- PHP 8.5：`xz` shared 与 xz + fastchart 的 `--static` static fold 编译安装，`xz` 模块
+  加载和 `xzencode` / `xzdecode` 往返通过；`fastchart` 默认 shared（编码库全关）和
+  `feature:[png,jpeg,webp]` shared 均编译加载，默认 SVG 渲染通过，开启 feature 后
+  `--ri` 显示树内 libpng / libjpeg-turbo / libwebp；`mysqlnd_ed25519` /
+  `mysqlnd_parsec` shared 均编译加载通过。
+- PHP 8.6：两个 mysqlnd 插件 shared 同时编译安装、加载通过（验证 `session_options`
+  回调兼容补丁）；`--ri` 正确显示插件版本。
+- 待补：7.4～8.4 / 8.1～8.6 等完整系列矩阵、static 组合全系列、插件真实 MariaDB
+  认证联调、`audit` 和集成回归（用户要求已停止测试进程）。
+
 ## 4. 本轮变更
 
 - `crates/upstream/src/version.rs`：预发布后缀排在正式版之前，补丁字母保持不变；单测覆盖 `8.6.0RC3 < 8.6.0`。

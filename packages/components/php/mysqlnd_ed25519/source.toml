@@ -1,0 +1,10 @@
+[versions."1.0"]
+artifacts = [
+  { version = "1.0.2", url = "https://github.com/mariadb-corporation/mysqlnd_ed25519/archive/refs/tags/1.0.2.tar.gz", sha256 = "fe53cd300dc04fa1e16e271ac4a809674d4f7e19d708fd28d71cfc63504ec275" },
+]
+
+[upstream]
+url = "https://github.com/mariadb-corporation/mysqlnd_ed25519.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9]+(?:\\.[0-9]+)*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/mariadb-corporation/mysqlnd_ed25519/archive/refs/tags/{link}.tar.gz"

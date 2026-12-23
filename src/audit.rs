@@ -397,7 +397,7 @@ fn option_name(option: &str) -> Option<String> {
     let rest = option.strip_prefix("--")?;
     for prefix in ["enable-", "disable-", "with-", "without-"] {
         if let Some(name) = rest.strip_prefix(prefix) {
-            return Some(name.to_owned());
+            return Some(name.replace('_', "-"));
         }
     }
     None
@@ -717,6 +717,10 @@ mod tests {
         assert_eq!(
             option_name("--enable-swoole-curl").as_deref(),
             Some("swoole-curl")
+        );
+        assert_eq!(
+            option_name("--with-mysqlnd_ed25519").as_deref(),
+            Some("mysqlnd-ed25519")
         );
         assert_eq!(option_name("--prefix=/x"), None);
         assert_eq!(option_name("./configure"), None);

@@ -1,0 +1,13 @@
+schema = 1
+
+kind = "component"
+name = "xz"
+product = "php"
+
+recipe = "xz.star"
+
+[compat."1.2"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
+
+[compat."1.2".deps]
+xz = ["5.8"]

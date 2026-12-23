@@ -39,6 +39,10 @@ xhprof = "2.3"
 brotli = "0.21"
 zstd = "0.19"
 lz4 = "0.8"
+xz = "1.2"
+fastchart = "1.9"
+mysqlnd_ed25519 = "1.0"
+mysqlnd_parsec = "1.0"
 raphf = "2.0"
 http = "4.3"
 
@@ -189,6 +193,10 @@ xhprof = {}
 brotli = {}
 zstd = {}
 lz4 = {}
+xz = {}
+fastchart = {}
+mysqlnd_ed25519 = {}
+mysqlnd_parsec = {}
 
 # 原 core 内置扩展：默认静态编译，保持默认构建结果不变。
 bcmath = {}

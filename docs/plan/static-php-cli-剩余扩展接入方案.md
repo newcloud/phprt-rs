@@ -7,16 +7,19 @@
 对比后尚未接入的 PHP 扩展，以及此前扩展方案里遗留的版本补线和 PIE 候选。
 `raphf` 2.0.2 / `http` 4.3.1 已于 2026-12-23 接入；本方案不重复处理已完成项。
 
-当前进行项：无。
-下一项：§3.1 C2 `xz`（开始前先按 §2 做只读分析）。
+当前进行项：C2 余下四项（`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`）的
+代码、依赖声明与 Bundle 默认线已接入，并已完成 PHP 8.5（xz / fastchart）及
+PHP 8.5 / 8.6（两个 mysqlnd 插件）的手工最小构建、加载与基础功能验证；完整系列
+矩阵待用户恢复测试后补齐，再更新 §3 状态。
+下一项：补齐 C2 矩阵后进入 §3.1 C3 `uuid`。
 
 ## 1. 对比基线与现状
 
 | 类别 | static-php-cli | 当前 phprt |
 | --- | --- | --- |
 | 内置扩展清单 | `builtin-extensions.yml` 56 项 | 49 个内置 Recipe + 11 个核心组件 |
-| 外部扩展 | 62 个 `ext-*.yml` | 32 个 `packages/components/php/*` |
-| 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4`；`mailparse` 为 phprt 额外外部组件 |
+| 外部扩展 | 62 个 `ext-*.yml` | 36 个 `packages/components/php/*` |
+| 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4`；`mailparse` 为 phprt 额外外部组件；C2 余下四项已接入代码，待构建验证 |
 
 口径说明：
 
@@ -73,10 +76,10 @@
 | 状态 | 扩展 | 接入要点 |
 | --- | --- | --- |
 | [x] | `lz4` | 0.8.2（`kjdev/php-ext-lz4`）；依赖槽保持 `lz4`，组件不手写 id，内部键/源码段按 `(php, lz4)` 生成 `php-lz4`；7.4～8.6 shared / `--static` 通过，记录见 §5 |
-| [ ] | `xz` | 源码 `codemasher/php-ext-xz`；现有 `packages/dep/xz` 改名 `libxz`；确认 `--with-xz` 与树内 liblzma |
-| [ ] | `fastchart` | 复用 `freetype`；libpng / jpeg / webp 等可选图像库按需求做 feature，默认不全开 |
-| [ ] | `mysqlnd_ed25519` | 复用 PHP `mysqlnd`、libsodium、openssl；`mysqlnd` 不登记组件；先确认上游是否只支持 shared |
-| [ ] | `mysqlnd_parsec` | 同上；确认 static/shared 实际能力后再定 `modes` |
+| [ ] | `xz` | 代码已接入；8.5 shared / `--static` 验证通过，完整矩阵待补：1.2.2（`codemasher/php-ext-xz`）；依赖槽保持 `xz`，组件按作用域生成 `php-xz`；`--with-xz` 通过树内 xz 的 pkg-config 链接 liblzma；compat 7.4～8.6；不把 dep 改成 `libxz` |
+| [ ] | `fastchart` | 代码已接入；8.5 shared（默认编码 feature 全关）/ 开启 PNG+JPEG+WebP / `--static` 验证通过，完整矩阵待补：1.9.0（`iliaal/fastchart`）；复用 `freetype`；PNG/JPEG/WebP 是默认关闭的组件 feature，分别用 `--with/--without-fastchart-lib*` 控制自动探测；compat 8.1～8.6 |
+| [ ] | `mysqlnd_ed25519` | 代码已接入；8.5 / 8.6 shared 编译加载通过，完整矩阵待补：1.0.2（`mariadb-corporation/mysqlnd_ed25519`）；仅 shared；依赖 libsodium / openssl，并通过 `component("mysqli")` 隐式启用 PHP `mysqlnd`（不登记 mysqlnd 组件）；PHP 8.6 auth callback 参数兼容补丁；compat 8.2～8.6 |
+| [ ] | `mysqlnd_parsec` | 代码已接入；8.5 / 8.6 shared 编译加载通过，完整矩阵待补：1.0.2（`mariadb-corporation/mysqlnd_parsec`）；仅 shared；依赖 libsodium / openssl，并通过 `component("mysqli")` 隐式启用 PHP `mysqlnd`；PHP 8.6 auth callback 参数兼容补丁；compat 8.2～8.6 |
 
 #### C3 小型依赖（8 个，P1）
 
@@ -209,6 +212,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | 日期 | 扩展 / 事项 | 版本线 | 通过系列 / 模式 | 测试记录 | 未测 / 阻塞 |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-23 | `lz4` | 0.8 / 0.8.2；`lz4` 1.10 / 1.10.0 | 7.4～8.6，最小安装 shared + `--static`；block/raw/frame 往返；`audit` 8.5 / 8.6 | `tests/ci/history/20261223-1801-ext-lz4/` | `php-full-ext@8.6` 只做 plan，未跑完整静态安装；未单独跑 ZTS 变体 |
+| 2026-12-23 | C2 部分：`xz` / `fastchart` / `mysqlnd_ed25519` / `mysqlnd_parsec` | `xz` 1.2.2、`fastchart` 1.9.0、两个 mysqlnd 插件 1.0.2 | `xz`：8.5 shared 与 static fold；`fastchart`：8.5 shared（默认关闭 PNG/JPEG/WebP）、开启三个编码 feature 的 shared、static fold；两个 mysqlnd 插件：8.5 / 8.6 shared（PHP 8.6 auth callback 补丁） | 待补 | 已验证 CLI plan、模块加载和基础功能（xz 编解码、fastchart SVG）；完整 7.4～8.6 矩阵、`audit`、真实 MariaDB 认证和多系列静态安装待恢复测试后补 |
 
 记录约定：
 

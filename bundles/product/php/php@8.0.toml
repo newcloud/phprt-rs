@@ -39,6 +39,7 @@ opentelemetry = "1.5"
 brotli = "0.21"
 zstd = "0.19"
 lz4 = "0.8"
+xz = "1.2"
 raphf = "2.0"
 http = "4.3"
 

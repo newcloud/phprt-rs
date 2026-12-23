@@ -1,0 +1,16 @@
+schema = 1
+
+kind = "component"
+name = "fastchart"
+product = "php"
+
+recipe = "fastchart.star"
+
+[compat."1.9"]
+series = ["8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
+
+[compat."1.9".deps]
+freetype = ["2.13"]
+libpng = ["1.6"]
+jpeg = ["3.1"]
+webp = ["1.6"]

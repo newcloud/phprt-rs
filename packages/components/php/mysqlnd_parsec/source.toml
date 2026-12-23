@@ -1,0 +1,10 @@
+[versions."1.0"]
+artifacts = [
+  { version = "1.0.2", url = "https://github.com/mariadb-corporation/mysqlnd_parsec/archive/refs/tags/1.0.2.tar.gz", sha256 = "afd24aa65a34139b8cd7b041b188c400bf1b47442be094ebfce6a3c75b0517a1" },
+]
+
+[upstream]
+url = "https://github.com/mariadb-corporation/mysqlnd_parsec.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9]+(?:\\.[0-9]+)*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/mariadb-corporation/mysqlnd_parsec/archive/refs/tags/{link}.tar.gz"

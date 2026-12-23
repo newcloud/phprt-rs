@@ -1,0 +1,10 @@
+[versions."1.2"]
+artifacts = [
+  { version = "1.2.2", url = "https://github.com/codemasher/php-ext-xz/archive/refs/tags/1.2.2.tar.gz", sha256 = "a43dbb635862b8e58102a3661e24694186d5b501bc5c58dc303bcf359e08dc44" },
+]
+
+[upstream]
+url = "https://github.com/codemasher/php-ext-xz.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9]+(?:\\.[0-9]+)*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/codemasher/php-ext-xz/archive/refs/tags/{link}.tar.gz"
