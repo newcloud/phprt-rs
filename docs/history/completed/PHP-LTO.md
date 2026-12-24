@@ -161,6 +161,7 @@ phprt install php@<系列> --lto --sapi cli --disable-default-component all --of
 | PHP 8.6.1 + `redis` shared 组件 | 成功 | `redis` 模块加载、`--ri redis` 正常；共享扩展链接命令含 `-flto=auto`，无残留 |
 | PHP 8.6.1 默认 31 组件 `--lto --static` | 成功 | 15 个依赖 static 变体 + 31 个组件 static 编入；`ldd` 只剩 libm/libgcc_s/libc；无 `.gnu.lto` 残留 |
 | PHP 8.4.29 默认 31 组件 `--lto --static`（含 shared opcache） | 成功 | `php_lto_prepare` 修补旧 libtool；opcache 链接命令含 `-flto=auto -ffixed-r14 -ffixed-r15`；`php -v` 显示 Zend OPcache，`opcache.enable_cli=1` 时 status 正常；无 `.gnu.lto` 残留 |
+| PHP 8.5.14 最小 `uuid` `--lto --static` | 成功 | `--disable-default-component all --component uuid` 静态折叠 + LTO；修复 profile env 覆盖依赖 `LDFLAGS -L` 后 uuid 全部函数可用；`ldd` 只剩 libm/libgcc_s/libc，无 `.gnu.lto` 残留；记录见 `tests/ci/history/20261224-1120-php85-lto-static/` |
 | PHP 8.6.1 `--lto --static` + 官方 `run-tests.php` | 通过（过滤基线） | 全量 17790 passed / 10 failed（DOM/SimpleXML/PDO_PGSQL 未编入 + zlib-ng/include 基线）；过滤未编入扩展目录和 5 个已知基线用例后 17791 passed / 0 failed / 5355 skipped / 8 expected fail |
 
 官方测试用法（源码根目录作为 CWD，使用 `-n` 避免自定义 php.ini）：
@@ -208,8 +209,9 @@ PHP 8.6.1 的 configure 仍显示
   GCC 配方，接入 Clang LTO 时需按编译器族区分是否追加固定寄存器参数；
 - 未实测非 x86_64 架构（aarch64 / i386 / ppc64 / riscv64 仅按上游映射写入）；
 - PHP Product Bundle 仍默认关闭 Product LTO，未改变默认安装行为；
-- 已测 8.6 最小 CLI、8.6 默认组件 `--static`、8.6 shared 扩展、7.4/8.4/8.5 最小 CLI 和
-  8.6 `--lto --static` 官方测试；未测 7.4–8.5 的 `--static` / 官方测试、8.0–8.3 全系列构建。
+- 已测 8.6 最小 CLI、8.6 默认组件 `--static`、8.6 shared 扩展、7.4/8.4/8.5 最小 CLI、
+  8.5 最小 `--lto --static`（uuid 静态折叠）和 8.6 `--lto --static` 官方测试；
+  未测 7.4～8.4 的 `--static` / 官方测试、8.0～8.3 全系列构建。
 
 后续修改 PHP recipe 或 LTO 注入路径时，至少重跑最小 CLI 的 `--lto` / `--no-lto`
 和 8.6 shared 扩展用例，并确认 Product LTO 关闭时链接命令不含 `-ffixed-*`。

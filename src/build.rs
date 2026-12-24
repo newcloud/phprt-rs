@@ -605,13 +605,21 @@ pub fn run(
             &opt_dir,
         );
         if !matches!(target.kind, Kind::Dep | Kind::Tool) {
-            env.extend(profile_env(
+            for (key, value) in profile_env(
                 product,
                 target,
                 &node_ctx,
                 opts.tools.tools_of(&target.id()),
                 opts.gocache,
-            )?);
+            )? {
+                // 构建环境已经把每个依赖前缀的 -L 放进 LDFLAGS；产品 profile 追加的
+                // 链接标志（如 PHP 7.4–8.5 LTO 的 -ffixed-*）不能覆盖这些搜索路径。
+                if key == "LDFLAGS" {
+                    append_env(&mut env, &key, &value);
+                } else {
+                    env.insert(key, value);
+                }
+            }
         }
         if target.kind == Kind::Component {
             env.extend(component_env(reg, target, &node_ctx)?);
