@@ -1,0 +1,10 @@
+[versions."4.0"]
+artifacts = [
+  { version = "4.0.0", url = "https://pecl.php.net/get/simdjson-4.0.0.tgz", sha256 = "1fb48fe579ff0b6b8f991f236c0caed1645f672baa2abf7b3f8c9f21488119c8" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/simdjson/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/simdjson-{link}.tgz"

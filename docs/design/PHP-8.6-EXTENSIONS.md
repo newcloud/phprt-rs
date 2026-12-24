@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -44,7 +44,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
-  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`parallel`、
+  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`parallel`、
   `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
   `deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
@@ -55,7 +55,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 25 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 26 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -415,6 +415,33 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   `=SUM(B2:B3)` 与 reader 读回、`--ri` reader enabled；shared `xlswriter.so` 的
   `libz.so.1` 解析到树内 `lib/phprt`，static `bin/php` 不动态链接 `libz`。记录见
   `tests/ci/history/20261224-1812-ext-xlswriter/`。
+
+### 3.15 C3 simdjson（2026-12-24）
+
+接入 PECL `simdjson` 4.0.0（`pecl/simdjson`，sha256
+`1fb48fe579ff0b6b8f991f236c0caed1645f672baa2abf7b3f8c9f21488119c8`）：
+
+- 组件 `packages/components/php/simdjson/`，`modes = ["static", "shared"]`、无外部
+  `needs`，configure `--enable-simdjson`，ini `20-simdjson.ini`；compat 7.4～8.6。
+  源码包自带 C++17 simdjson（`src/simdjson.cpp` / `src/simdjson.h`）；
+  `PHP_REQUIRE_CXX()` 追加 `-lstdc++`，PHP 产品的 `gxx >= 9` toolchain 满足要求。
+- `prepare` 修正上游 `config.m4` 只用 `$PHP_CONFIG --vernum` 的问题：static fold 在
+  PHP 自身 configure 中运行时不保证有 php-config，改为优先使用 `$PHP_VERSION_ID`，
+  否则回退 `$PHP_CONFIG --vernum`。
+- 所有系列在 `simdjson_deps[]` 加入 `ZEND_MOD_REQUIRED("spl")` + `ZEND_MOD_END`：
+  static fold 下 `simdjson` 的 MINIT 可能早于 `spl`，`spl_ce_RuntimeException` 为空
+  会让 `SimdJsonException` 丢失父类（`getMessage()` 不可用并报动态属性弃用）。
+- PHP 8.6 移除 `EMPTY_SWITCH_DEFAULT_CASE()` 宏：`src/simdjson_bindings.cpp` 两处调用
+  替换为等价的 `default: ZEND_UNREACHABLE(); break;`。
+- 写入 7.4～8.6 `php@` / `php-full-ext@` 顶层线，full-ext `[default_components]`
+  加入 `simdjson`；`php-zts-embed@8.6` 同步顶层线。
+- 验证：7.4～8.6 最小安装 shared / `--static` 16/16 通过；烟测覆盖
+  `simdjson_is_valid`、`simdjson_decode`（数组/对象/标量）、`simdjson_key_value`、
+  `simdjson_key_exists`、`simdjson_key_count`、非法 JSON 的 `SimdJsonException` 与
+  非法 depth 的 `SimdJsonValueError`（含父类检查）；8.5 / 8.6 `audit` 的
+  `component:simdjson` 选项全部处置；shared `simdjson.so` 只依赖系统基础库
+  （`libstdc++` / `libm` / `libc` / `libgcc_s`），static `bin/php` 加载模块无
+  not found。记录见 `tests/ci/history/20261224-1914-ext-simdjson/`。
 
 ## 4. 本轮变更
 

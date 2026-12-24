@@ -7,11 +7,11 @@
 对比后尚未接入的 PHP 扩展，以及此前扩展方案里遗留的版本补线和 PIE 候选。
 `raphf` 2.0.2 / `http` 4.3.1 已于 2026-12-23 接入；本方案不重复处理已完成项。
 
-当前进行项：C3 `xlswriter` 已完成接入，7.4～8.6 shared / `--static` 最小安装矩阵与
-8.5 / 8.6 `audit` 检查通过；C3 的 `uuid`、`decimal` 也已完成。C2 余下四项（`xz`、
+当前进行项：C3 `simdjson` 已完成接入，7.4～8.6 shared / `--static` 最小安装矩阵与
+8.5 / 8.6 `audit` 检查通过；C3 的 `uuid`、`decimal`、`xlswriter` 也已完成。C2 余下四项（`xz`、
 `fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`）代码、依赖声明与 Bundle 默认线已接入，
 并完成 PHP 8.5 / 8.6 手工最小验证；完整系列矩阵按用户要求暂不补跑，保持 `[ ]`。
-下一项：C3 `simdjson`（无外部库，确认 C++ 工具链与 `config.m4` 探测）。
+下一项：C3 `maxminddb`（新增 `libmaxminddb` 依赖；确认源码根目录布局补丁）。
 `xlswriter` 子计划见 [xlswriter-接入子计划](xlswriter-接入子计划.md)。
 
 ## 1. 对比基线与现状
@@ -19,8 +19,8 @@
 | 类别 | static-php-cli | 当前 phprt |
 | --- | --- | --- |
 | 内置扩展清单 | `builtin-extensions.yml` 56 项 | 49 个内置 Recipe + 11 个核心组件 |
-| 外部扩展 | 62 个 `ext-*.yml` | 39 个 `packages/components/php/*` |
-| 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4`；C3 的 `uuid` / `decimal` / `xlswriter`；`mailparse` 为 phprt 额外外部组件；C2 余下四项已接入代码，待构建验证 |
+| 外部扩展 | 62 个 `ext-*.yml` | 40 个 `packages/components/php/*` |
+| 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4`；C3 的 `uuid` / `decimal` / `xlswriter` / `simdjson`；`mailparse` 为 phprt 额外外部组件；C2 余下四项已接入代码，待构建验证 |
 
 口径说明：
 
@@ -89,7 +89,7 @@
 | [x] | `uuid` | 1.3.0（PECL `uuid`）；新增 `libuuid` 1.0 依赖（static-php fork 1.0.3 固定提交 5f76e50，CMake 构建 shared/static；不含可选 md5/sha1/time64/v6/v7）；组件 `modes = ["static", "shared"]`，`--with-uuid={dep:libuuid}`；7.4～8.6 shared / `--static` 与 `audit` 通过，记录见 §5 |
 | [x] | `decimal` | 2.0.1（`php-decimal/ext-decimal`）；新增 `libmpdec` 4.0 / 4.0.1 依赖；static fold 入口符号补丁为必需；PHP 8.6 兼容 `ZEND_PARSE_PARAMS_THROW` / `INI_INT` 移除；compat 8.2～8.6，shared / `--static` 与 `audit` 通过，记录见 §5 |
 | [x] | `xlswriter` | 3.0.0（PECL `xlswriter`）；随包 libxlsx writer/reader、expat、minizip，不依赖外部 zip/expat；复用 `zlib` 1.3 依赖槽，prepare 用 pkg-config 定位树内 zlib 并补 PHP 8.6 `php_idate()` 新签名包装；reader 在 3.0.0 无条件启用（无 `--enable-reader`）；可选 `openssl` feature 默认关闭；7.4～8.6 shared / `--static` 与 `audit` 通过，记录见 §5 |
-| [ ] | `simdjson` | 无外部库；确认 C++ 工具链与 `config.m4` 探测 |
+| [x] | `simdjson` | 4.0.0（PECL `simdjson`）；无外部库，随包 C++17 simdjson；`PHP_REQUIRE_CXX()` 链接 `-lstdc++`；`prepare` 兼容 static fold 的 PHP 版本探测（优先 `PHP_VERSION_ID`）、显式声明 `ZEND_MOD_REQUIRED("spl")` 保证 `SimdJsonException` 父类，PHP 8.6 展开 `EMPTY_SWITCH_DEFAULT_CASE()`；compat 7.4～8.6，shared / `--static` 与 `audit` 通过，记录见 §5 |
 | [ ] | `maxminddb` | 新增 `libmaxminddb` dep；确认源码根目录布局补丁 |
 | [ ] | `snappy` | 新增 `snappy` C++ dep；确认 include 路径与 static 构建 |
 | [ ] | `uv` | 新增 `libuv` dep 与内置 `sockets`；上游最低 PHP 8.0，只对实测通过系列写 compat |
@@ -213,6 +213,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | 日期 | 扩展 / 事项 | 版本线 | 通过系列 / 模式 | 测试记录 | 未测 / 阻塞 |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-23 | `lz4` | 0.8 / 0.8.2；`lz4` 1.10 / 1.10.0 | 7.4～8.6，最小安装 shared + `--static`；block/raw/frame 往返；`audit` 8.5 / 8.6 | `tests/ci/history/20261223-1801-ext-lz4/` | `php-full-ext@8.6` 只做 plan，未跑完整静态安装；未单独跑 ZTS 变体 |
+| 2026-12-24 | `simdjson`（C3） | `simdjson` 4.0 / 4.0.0 | 7.4～8.6 最小安装 shared + `--static`；`simdjson_is_valid` / `simdjson_decode`（数组/对象）/ `key_value` / `key_exists` / `key_count`、`SimdJsonException` / `SimdJsonValueError` 父类与抛出；`audit` 8.5 / 8.6 的 `component:simdjson` | `tests/ci/history/20261224-1914-ext-simdjson/` | 未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体；static `bin/php` 仍动态依赖系统 `libstdc++` / `libgcc_s`（C++ 基础运行库） |
 | 2026-12-24 | `xlswriter`（C3） | `xlswriter` 3.0 / 3.0.0；`zlib` 1.3（解析 zlib-ng-compat 2.3 / 2.3.3） | 7.4～8.6 最小安装 shared + `--static`；`Vtiful\Kernel\Excel` 多 sheet 写读、`=SUM(B2:B3)` 缓存、`--ri` reader enabled；`audit` 8.5 / 8.6 的 `component:xlswriter`；可选 `openssl` feature shared/static 与 PHP `openssl` 静态共存 | `tests/ci/history/20261224-1812-ext-xlswriter/` | 未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体；openssl feature 只测 8.5；3.0.0 已移除旧 `--enable-reader` / `--with-libxlsxwriter` |
 | 2026-12-24 | `decimal`（C3） | `decimal` 2.0 / 2.0.1；`libmpdec` 4.0 / 4.0.1 | 8.2～8.6 最小安装 shared + `--static`；`Decimal\Decimal` 四则运算 / trim / isInteger、`Decimal\Rational`；`audit` 8.5 / 8.6 | `tests/ci/history/20261224-1135-ext-decimal/` | 未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体；上游 2.0.2 tag 无 release，按 2.0.1 接入 |
 | 2026-12-24 | `uuid`（C3） | `uuid` 1.3 / 1.3.0；`libuuid` 1.0 / 1.0.3-5f76e50 | 7.4～8.6 最小安装 shared + `--static`；`uuid_create` / `uuid_is_valid` / `uuid_compare` / `uuid_is_null` / `uuid_type` / `uuid_variant` / `uuid_parse` / `uuid_unparse` / `uuid_time`；`audit` 8.5 / 8.6 | `tests/ci/history/20261224-1105-ext-uuid/` | fork 不含可选 `uuid_generate_md5` / `uuid_generate_sha1` / `uuid_time64` / v6/v7（对应 PECL 用例 skip）；未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体 |
