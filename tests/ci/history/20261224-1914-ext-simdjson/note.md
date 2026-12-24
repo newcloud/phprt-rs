@@ -48,3 +48,16 @@
 未测 / 边界：
 - 未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体（只做 bundle 检查与最小矩阵）；
 - 没有运行 `cargo test`，未恢复已删除的集成测试；C2 完整矩阵继续暂停。
+
+补充验证（PHP 8.5 `--lto --static`）：
+- 命令：在 `/home/z/testphp/phprtv3` 根执行
+  `phprt install php@8.5 --reset --disable-default-component all --component simdjson
+  --sapi cli --lto --static --no-refresh --offline --parallel 12`，使用 GCC 15.3.1 +
+  `-flto=auto -ffat-lto-objects` 与 liblto_plugin；日志
+  `/tmp/opencode/simdjson-logs/php85-lto-static.log`。
+- 结果：构建成功；`state.lto.product.enabled = true`、`state.default_static = true`，
+  `component:simdjson` 为 static；`php -n -m` 含 `simdjson`；
+  `readelf -S bin/php` 无 `.gnu.lto` 残留；`ldd bin/php` 仅 `libstdc++.so.6` /
+  `libm` / `libgcc_s` / `libc`；`--ri simdjson` 显示 4.0.0，`smoke.php` 通过
+  （含 `SimdJsonException` / `SimdJsonValueError` 父类检查）。
+- 按用户要求只测 PHP 8.5，未测其他系列的 LTO。
