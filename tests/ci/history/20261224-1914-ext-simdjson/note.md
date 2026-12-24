@@ -61,3 +61,11 @@
   `libm` / `libgcc_s` / `libc`；`--ri simdjson` 显示 4.0.0，`smoke.php` 通过
   （含 `SimdJsonException` / `SimdJsonValueError` 父类检查）。
 - 按用户要求只测 PHP 8.5，未测其他系列的 LTO。
+
+补充验证（PHP 8.5 LTO static 上游 PHPT）：
+- 用安装树 `.phprt/php-8.5.14/bin/php -n` 和 PHP 源码树的 `run-tests.php`
+  运行 `ext/simdjson/tests`（48 个用例，日志 `/tmp/opencode/simdjson-logs/php85-lto-phpt.log`）。
+- 结果：47 PASS，1 SKIP（`32bit_support.phpt` 仅 32 位平台），0 FAIL / 0 WARN；
+  覆盖 `simdjson_decode` 全类型/深度/异常/参数校验、`simdjson_is_valid`、
+  `key_value` / `key_exists` / `key_count` 及 `compat/` 下 22 个 JSON 兼容用例。
+- 另运行 `tests/ci/history/20261224-1914-ext-simdjson/smoke.php`：通过。
