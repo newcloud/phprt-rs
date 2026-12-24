@@ -324,7 +324,7 @@ LTO 也是安装实例的持久策略，和 Strip 一样分成两个独立作用
 - nginx 和 GreatSQL 的 Product Bundle 写 `[product_build.lto] enabled = true`，Product LTO 默认开启；PHP 的 Product Bundle 不配置该表，Product LTO 默认关闭。
 - PHP 7.4–8.6 的 recipe 顶层 `lto = "on"`，但 PHP 的 Product Bundle 不配置 `[product_build.lto]`，默认关闭；显式加 `--lto` 才开启，`--no-lto` 关闭，依赖仍按 Build Environment LTO 构建。PHP 8.6 由 php-src 的 `Zend.m4` 在检测到 `-flto` 时自动给 `LDFLAGS` 追加当前架构的 `-ffixed-*`（x86_64 为 `-ffixed-r14 -ffixed-r15`）；PHP 7.4–8.5 的 recipe 通过 `ctx["lto"]` 在 LTO 开启时用动态 profile 给 `LDFLAGS` 追加同类固定寄存器参数，并用 `php_lto_prepare` 修补旧版 libtool 的 `build/ltmain.sh` 让共享链接透传 `-flto` / `-ffixed-*` / `-fno-lto`；不支持该架构映射时解析期报错。这样 Zend HYBRID VM 的全局寄存器保持开启且参与 LTO。
 - Product LTO 开启时产品、组件、扩展按当前编译器族配方注入 CFLAGS/CXXFLAGS 和链接参数；Build Environment LTO 开启时依赖注入同类参数；构建工具不注入。未实现的编译器族或 Linker 组合在解析期报错，提示改 `--linker` 或关对应作用域。
-- Product LTO 开启时产品树跳过 `.a` 静态库的普通 Strip；Build Environment LTO 开启时依赖前缀跳过 `.a` 的普通 Strip，避免破坏 fat 对象中的 LTO 段；可执行文件和共享库仍按各自有效 Strip 策略处理。
+- 对应作用域的 LTO 开启且 Strip 开启时，产品树 / 依赖前缀里的 `.a` 静态库固定用 `--strip-debug`（GNU `strip` 或 `llvm-strip`，按编译器族），忽略配置的 `static_library_args`：只去调试信息，保留 fat 对象里的 LTO 段（`.gnu.lto_*` / `.llvm.lto`），这些库之后被链接时仍能参与跨库 LTO；`--strip-unneeded` / `--strip-all` 会删掉 LTO 链接需要的符号，LTO 时不用；可执行文件和共享库仍按各自有效 Strip 策略处理。
 - 不支持 LTO 的依赖在 recipe 里写 `dep(..., lto = "off")`（如 libaio 的 `.symver` 内联汇编）；只跳过该节点的 LTO 注入和身份记录，其他依赖仍按 Build Environment LTO。
 - 使用上游原生 LTO 开关的 recipe 写 `lto = "self"`，通过 `ctx["lto"]` 读取当前作用域开关（Product Recipe 读 Product LTO，Dep Recipe 读 Build Environment LTO）；phprt 不注入统一 LTO 参数和 AR/RANLIB，但仍按开启处理 Strip 与身份，`build.json` 的 `lto` 记录带 `mode: "self"`。GreatSQL 用该模式按 `ctx["lto"]` 动态传 `-DWITH_LTO=ON/OFF`。
 
@@ -421,6 +421,7 @@ Linker 由能力表 `packages/toolchain.toml` 声明（`[linkers.*]` 和 `[flow.
 # 本次强制选择：缺工具时报错，不回落
 phprt plan php@8.5 --linker bfd
 phprt install greatsql@8.4 --linker mold
+phprt install nginx@1.31 --toolchain clang --linker lld
 
 # 覆盖 bundle 的具名偏好，回到系统默认
 phprt install php@8.5 --linker system
@@ -436,8 +437,8 @@ phprt install php@8.5 --linker system
   ```
 
 - 缺工具时只在 `host_commands` 里提示；容器里先自动装包，装好后再解析一次。
-- `env` method 只保证变量在环境里，不保证 recipe 真的转发：watcher / frankenphp 已经
-  显式把 `LDFLAGS` 接进各自的链接命令；bzip2 / libaio / luajit 的 Makefile 不读
+- `env` method 只保证变量在环境里，不保证 recipe 真的转发：watcher / frankenphp / nginx 已经
+  显式把 `LDFLAGS` 接进各自的链接命令（nginx 用 `make LINK='$(CC) '"$LDFLAGS"`）；bzip2 / libaio / luajit 的 Makefile 不读
   `LDFLAGS`，本阶段是已知限制。
 - 解析成具名 Linker 时，`inputs_digest()` 记录解析后的名字和用到的 Flow 声明；回退到
   `bfd` 与直接选 `bfd` 的指纹相同。`system` / 未配置不产生额外指纹。
@@ -450,7 +451,7 @@ phprt install php@8.5 --linker system
 - Strip 按选中族的 binutils 组选工具和参数分组：`llvm` 组用 `llvm-strip` 和 Bundle 的 `[*.strip.llvm]` 参数，`gnu` 组和未显式选择时用 GNU `strip` 和 `[*.strip.gnu]` 参数；工具节点始终用 GNU 分组。
 - recipe 只声明兼容性，不选编译器：产品的 `toolchain(clang = [...])` 档位只在选中 Clang 时生效（`gcc` / `gxx` 档位只在选中 GCC 时生效），选中族的版本不在任何档位里时报错；产品、依赖、组件可用 `compiler_conflicts = [compiler_conflict("clang", min = "", max = "", reason = "...")]` 声明不兼容的族或版本区间。`--toolchain` 或 state 选中的族命中任一冲突时解析期报错，指出节点和原因；Bundle 的 `compiler` / `compiler_fallback` 会跳过冲突的候选并继续下一个，全部不成立时汇总报错。`phprt audit` 的 `compilers` 段列出所有节点的档位和冲突声明。
 - 实际选中的编译器身份写入 `state.compiler`，`scheme` 对其导出 `--toolchain <族>`；`plan` / `show` 的 toolchain 段显示族与来源。`add` 在目标未安装或方案已存在时也会校验并记录本次编译器选择，不会静默丢弃 `--toolchain`。宿主缺 `clang` / `clang++` 时进入统一的 `host commands` 缺失清单，OCI 构建实例会自动安装 `clang` 包后重试；若此时任一 LTO 作用域已开启，解析错误会保留缺失命令或冒烟测试失败原因，并提示关闭对应作用域的 `--no-lto` / `--no-lto-build-environment`。
-- 当前只支持宿主探测，不下载受管 LLVM 工具链（宿主缺 clang 时提示安装命令，OCI 构建实例自动装包）。Clang 的 LTO 配方在 `[compilers.clang.lto]`：编译和链接都注入 `-flto=thin -ffat-lto-objects`（Clang 的最终链接必须带 LTO 参数），归档工具 `llvm-ar` / `llvm-ranlib`，Linker 只允许 `system` / `bfd`。启用时用 `clang -print-file-name=LLVMgold.so` 找 bfd 插件，并做一次 thin LTO 编译链接冒烟测试；找不到插件或冒烟失败时解析期报错，提示安装提供 `LLVMgold.so` 的包或加 `--no-lto` / `--no-lto-build-environment`。插件内容摘要进 LTO 身份。工具节点仍按宿主工具链构建，其签名与 `build.json` 记录宿主实际编译器，不跟随显式选择的编译器族；因此显式选择编译器且构建顺序里有要从源码编译的工具时，宿主默认编译器（`CC`，缺省 `gcc`）也必须存在，缺失时和 clang 一样进入 `host commands` 缺失清单（OCI 构建实例自动装包）。
+- 当前只支持宿主探测，不下载受管 LLVM 工具链（宿主缺 clang 时提示安装命令，OCI 构建实例自动装包）。Clang 的 LTO 配方在 `[compilers.clang.lto]`：编译和链接都注入 `-flto=thin -ffat-lto-objects`（Clang 的最终链接必须带 LTO 参数），归档工具 `llvm-ar` / `llvm-ranlib`，Linker 只允许 `system` / `bfd` / `lld`。Linker 是 `lld` 时用它自带的 LTO 后端，只做一次 `-fuse-ld=lld` 的 thin LTO 编译链接冒烟测试；否则用 `clang -print-file-name=LLVMgold.so` 找 bfd 插件，并做一次 thin LTO 编译链接冒烟测试；找不到插件或冒烟失败时解析期报错，提示安装提供 `LLVMgold.so` 的包或加 `--no-lto` / `--no-lto-build-environment`。插件内容摘要进 LTO 身份。工具节点仍按宿主工具链构建，其签名与 `build.json` 记录宿主实际编译器，不跟随显式选择的编译器族；因此显式选择编译器且构建顺序里有要从源码编译的工具时，宿主默认编译器（`CC`，缺省 `gcc`）也必须存在，缺失时和 clang 一样进入 `host commands` 缺失清单（OCI 构建实例自动装包）。
 - `lto = "self"` 的产品（GreatSQL）在 Clang 下仍由上游 CMake 控制 LTO：`WITH_LTO=ON` 时上游加 `-flto`（Clang 下为 full LTO），phprt 不注入 thin 配方。PHP 在 Clang 下开 `--lto` 只注入 Clang 配方，不加 GCC 的 `-ffixed-*` 固定寄存器参数。同时让 configure 不使用 ifunc（`ax_cv_have_func_attribute_ifunc=no`），绕开 Clang LTO 链接 PHP ifunc 时的段错误；AVX2 等实现仍在运行时按 CPU 选用。
 
 `--php-path` 只对声明了这个输入的 FrankenPHP 生效：相对路径按 `--root` 解析，写进 state 时存绝对路径；路径含空格或 `~` 直接报错。`--php-path=` 不能用来清空必填输入。
@@ -636,7 +637,7 @@ static_library_args = "--strip-debug"
 用哪一组由本次编译器族的 binutils 组决定，不在 Bundle 里选。Recipe 不声明
 Strip；Strip 在安装收尾按文件事实处理 ELF 可执行文件（含 PIE）、共享库和非 thin
 静态库，跳过普通文件、符号链接、`ET_REL` 和 thin archive。完整规则和失败恢复见
-[../design/CONTRACT.md](../design/CONTRACT.md)。对应作用域的 LTO 开启时，静态库归档跳过该作用域的普通 Strip。
+[../design/CONTRACT.md](../design/CONTRACT.md)。对应作用域的 LTO 开启时，静态库归档只做 `--strip-debug`，保留 LTO 段（见上文 LTO 说明）。
 
 ### LTO 配置（Bundle）
 
@@ -1631,7 +1632,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | `strength` | `preference`（bundle 偏好，可回退）或 `requirement`（`--linker` 强制，不回退） |
 | `source` | `bundle` / `cli` / `implicit`（未配置按 `system`） |
 | `chain` | 候选链，如 `["mold", "bfd"]` |
-| `value` | 解析后的值 `system` / `bfd` / `mold`；全部不可用时为 `null` |
+| `value` | 解析后的值 `system` / `bfd` / `mold` / `lld`；全部不可用时为 `null` |
 | `used_fallback` | 是否用了首选之外的候选 |
 | `injected` | 是否向 Build Flow 注入参数；`system` 为 false |
 | `executable` | 探测到的可执行文件；`system` 和不可用时为空 |
@@ -2884,7 +2885,7 @@ gd 的图片依赖靠 pkg-config 定位：PHP 8.5 的 `ext/gd/config.m4` 用
 - **不推导库依赖。** 缺 `pkg-config` 是命令问题；缺 `libpng` 是依赖库问题，走 dep 解析。
 - **只覆盖本次方案用到的命令。** `cmake` 只在选了用 cmake 的依赖时出现。
 - **Linker 的可执行文件也走这张报告。** 解析成具名 Linker、且整条候选链都不可用时，
-  把各候选的探测命令（`ld.bfd` / `mold`）并入缺命令；`system` 不探测、不出现。
+  把各候选的探测命令（`ld.bfd` / `mold` / `ld.lld`）并入缺命令；`system` 不探测、不出现。
   计划模式只提示，安装模式报错（容器里先装包再解析一次）。
 
 ### 11.2 包名映射

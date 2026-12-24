@@ -1334,6 +1334,21 @@ template = "-fuse-ld={linker}"
 "#;
 
     #[test]
+    fn repo_table_declares_lld_with_cmake_value() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/toolchain.toml");
+        let table = Table::load(&path).unwrap();
+        assert_eq!(table.linkers["lld"].executables, ["ld.lld"]);
+        let spec = &table.flows[&FlowKind::Cmake];
+        assert_eq!(
+            usage(spec, Some("3.29"), "lld").unwrap(),
+            Usage::CmakeVariable {
+                name: "CMAKE_LINKER_TYPE".to_owned(),
+                value: "LLD".to_owned()
+            }
+        );
+    }
+
+    #[test]
     fn table_loads_both_linkers_and_all_flows() {
         let table = table(BASE);
         assert_eq!(table.linkers["bfd"].executables, ["ld.bfd"]);

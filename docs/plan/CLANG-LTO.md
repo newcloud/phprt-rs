@@ -439,7 +439,9 @@ LTO。本任务包含完整的编译器选择、声明校验、工具链配套�
 ### 任务 3：添加 Clang LTO
 
 状态：配方、插件探测和 PHP / GreatSQL 处理已实现（nginx（Debian 13 实例）、PHP 8.5（Fedora 43，含 ifunc 绕过）、GreatSQL（Fedora 43）
-验证见 `tests/ci/history/20261225-0100-clang-lto/`）；`lld`、LTO 专用 strip 仍待做。
+验证见 `tests/ci/history/20261225-0100-clang-lto/`）；`lld` 已进 Linker 能力表并可用于
+Clang LTO，LTO 时静态库只做 `--strip-debug` 保留 LTO 段（见
+`tests/ci/history/20261225-0300-lld-lto-strip/`）。
 
 目标：给任务 2 选中的 Clang 增加 Fedora 43 方式的 LTO；不改变任务 1 的开关、state、
 回退或平台默认，只补 Clang 配方、Linker/插件校验和配套处理。

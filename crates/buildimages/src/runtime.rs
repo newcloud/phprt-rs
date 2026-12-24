@@ -551,7 +551,19 @@ pub fn exec(
 
 fn enter_user_ns(pid: i32) -> Result<()> {
     let path = format!("/proc/{pid}/ns/user");
-    let file = File::open(&path).with_context(|| format!("打开 {path} 失败"))?;
+    // 实例刚启动时 init 进程还在 setup，处于 non-dumpable 状态，打开它的
+    // /proc/<pid>/ns/user 会返回 EACCES；短暂重试直到它 exec 成容器的 init。
+    let mut attempt = 0;
+    let file = loop {
+        match File::open(&path) {
+            Ok(file) => break file,
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && attempt < 50 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(err) => return Err(err).with_context(|| format!("打开 {path} 失败")),
+        }
+    };
     let rc = unsafe { libc::setns(file.as_raw_fd(), libc::CLONE_NEWUSER) };
     if rc != 0 {
         return Err(std::io::Error::last_os_error())

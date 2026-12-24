@@ -404,9 +404,8 @@ LTO 和 Strip 一样按作用域拆开，两个开关相互独立，具体参数
 - 启用的 Product 配方注入产品、组件、扩展的 `CFLAGS` / `CXXFLAGS` 与 `LDFLAGS`；
   启用的 Build Environment 配方注入 Dep 的同类环境；`lto = "self"` 的节点不注入。
   其余节点按配方设置 `AR=<archive_tool>`，`ranlib_tool` 非空时设置
-  `RANLIB=<ranlib_tool>`；工具节点不注入。Product LTO 开启时产品树跳过 `.a` 的普通
-  Strip；Build Environment LTO 开启时 Dep 前缀跳过 `.a` 的普通 Strip，避免破坏 fat
-  对象中的 LTO 段；可执行文件和共享库仍按各自有效 Strip 策略处理。
+  `RANLIB=<ranlib_tool>`；工具节点不注入。LTO 开启的作用域里，产品树 / 依赖前缀里的 `.a` 静态库固定用 `--strip-debug`（GNU `strip` 或 `llvm-strip`，按编译器族），忽略配置的 `static_library_args`：只去调试信息，保留 fat 对象里的 LTO 段（`.gnu.lto_*` / `.llvm.lto`），这些库之后被链接时仍能参与跨库 LTO；`--strip-unneeded` / `--strip-all` 会删掉 LTO 链接需要的符号，LTO 时不用；
+  可执行文件和共享库仍按各自有效 Strip 策略处理。
 - Product LTO 身份（开关、配方参数、模式、编译器版本、插件内容摘要）进入产品 marker
   的 `inputs_digest_with_linker()` 和产品缓存键；Build Environment LTO 身份进入依赖
   `build.json`、依赖 `build_id` 和构建缓存。依赖 `build.json` 写结构化 `"lto"` 对象：

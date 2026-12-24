@@ -618,3 +618,34 @@ fn recipe_ctx_compiler_follows_selected_family_and_bundle_fallback() {
     assert!(b.artifact("cflags").contains("-DCTX_GCC"), "{}", b.artifact("cflags"));
     assert_eq!(b.state()["compiler"]["family"], "gcc");
 }
+
+#[test]
+fn clang_lto_with_lld_does_not_need_llvmgold() {
+    let f = fixture("clang-lto-lld", "", true);
+    // 假 ld.lld：只需要存在且能跑 --version；假 clang 不提供 LLVMgold.so。
+    let lld = f.root.join("bin/ld.lld");
+    fs::write(&lld, "#!/bin/sh\necho 'LLD 21.1.8 (compatible with GNU linkers)'\n").unwrap();
+    fs::set_permissions(&lld, fs::Permissions::from_mode(0o755)).unwrap();
+    let plan = f.plan_json(&["--toolchain", "clang", "--linker", "lld", "--lto"]);
+    assert_eq!(plan["lto"]["product"]["family"], "clang", "{plan}");
+    assert_eq!(plan["lto"]["product"]["plugin"], "lld", "{plan}");
+    f.ok(&[
+        "install",
+        "demo@1.0",
+        "--offline",
+        "--ui",
+        "plain",
+        "--toolchain",
+        "clang",
+        "--linker",
+        "lld",
+        "--lto",
+    ]);
+    let ldflags = f.artifact("ldflags");
+    assert!(ldflags.contains("-fuse-ld=lld"), "{ldflags}");
+    assert!(ldflags.contains("-flto=thin"), "{ldflags}");
+    // 不带 --linker lld 时仍按系统 Linker 走 LLVMgold，缺插件报错。
+    let g = fixture("clang-lto-nolld", "", true);
+    let err = g.fail(&["plan", "demo@1.0", "--toolchain", "clang", "--lto"]);
+    assert!(err.contains("LLVMgold.so"), "{err}");
+}

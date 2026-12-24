@@ -2,7 +2,7 @@
 
 | 产品 | 环境 | 结果 |
 | --- | --- | --- |
-| nginx 1.31.11 | Debian 13 构建实例（state 沿用的 OCI 实例），clang 19.1.7 | 通过：Product + Build Environment LTO，144 条命令带 `-flto=thin`，依赖 `build.json` 记录 `LLVMgold.so#…` |
+| nginx 1.31.11 | Debian 13 构建实例（state 沿用的 OCI 实例），clang 19.1.7 | 构建和运行通过，但**最终链接没有做 LTO**：nginx 的 configure 不读 `LDFLAGS`，`objs/nginx` 链接命令缺 `-flto=thin`，fat 对象按原生代码链接。修复见 `../20261225-0300-lld-lto-strip/` |
 | PHP 8.5.14 CLI | Fedora 43 宿主，clang 21.1.8，`--lto` | 通过：49 个模块，mbstring UTF-16 / base64 / crc32 运行正常；未注入 `-ffixed-*` |
 | GreatSQL 8.4.4-5 | Fedora 43 宿主，`lto = "self"`（上游 `-flto`，Clang 下 full LTO），`--parallel 8` | 通过：初始化数据目录、启动、`select version()` |
 

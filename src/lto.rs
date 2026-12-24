@@ -609,6 +609,11 @@ fn activate(
     }
     let (plugin, plugin_path) = match family.as_str() {
         "gcc" => gcc_lto_plugin(&compiler.cc, disable_flag)?,
+        // lld 自带 LTO 后端，不需要 LLVMgold.so；只用 bfd / 系统 Linker 时才探测插件。
+        "clang" if candidates.iter().any(|name| name == "lld") => {
+            clang_lto_smoke(&compiler.cc, &["-fuse-ld=lld"], disable_flag)?;
+            ("lld".to_owned(), String::new())
+        }
         "clang" => clang_lto_plugin(&compiler.cc, disable_flag)?,
         _ => (String::new(), String::new()),
     };
@@ -671,7 +676,7 @@ fn clang_lto_plugin(cc: &str, disable_flag: &str) -> Result<(String, String)> {
              （Fedora 为 llvm-libs，Debian 为 llvm），或加 {disable_flag}"
         );
     }
-    clang_lto_smoke(cc, disable_flag)?;
+    clang_lto_smoke(cc, &[], disable_flag)?;
     let bytes = fs::read(&path).with_context(|| format!("读不到 LTO 插件 {path}"))?;
     use sha2::Digest;
     let digest = sha2::Sha256::digest(&bytes);
@@ -680,7 +685,7 @@ fn clang_lto_plugin(cc: &str, disable_flag: &str) -> Result<(String, String)> {
 }
 
 /// 用 thin LTO 编译两个单元并链接，确认插件链路可用；失败时带上编译器输出。
-fn clang_lto_smoke(cc: &str, disable_flag: &str) -> Result<()> {
+fn clang_lto_smoke(cc: &str, extra: &[&str], disable_flag: &str) -> Result<()> {
     let dir = std::env::temp_dir().join(format!(
         "phprt-clang-lto-smoke-{}-{}",
         std::process::id(),
@@ -698,6 +703,7 @@ fn clang_lto_smoke(cc: &str, disable_flag: &str) -> Result<()> {
     let out = dir.join("a.out");
     let result = std::process::Command::new(cc)
         .args(["-flto=thin", "-O1"])
+        .args(extra)
         .arg(&a)
         .arg(&m)
         .arg("-o")
@@ -711,8 +717,8 @@ fn clang_lto_smoke(cc: &str, disable_flag: &str) -> Result<()> {
     let _ = fs::remove_dir_all(&dir);
     if let Some(detail) = detail {
         bail!(
-            "{cc} -flto=thin 的编译链接冒烟测试失败（Linker 不能加载 LLVMgold.so？）：{detail}；\
-             请改 --linker 或加 {disable_flag}"
+            "{cc} -flto=thin {} 的编译链接冒烟测试失败：{detail}；请改 --linker 或加 {disable_flag}",
+            extra.join(" ")
         );
     }
     Ok(())

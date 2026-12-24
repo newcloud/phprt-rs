@@ -49,6 +49,14 @@ def target(ctx):
                 "--http-log-path={tree}/var/log/access.log",
                 "--error-log-path={tree}/var/log/error.log",
             ],
+            # nginx 的 configure 不读环境 LDFLAGS，链接命令是 Makefile 里的
+            # $(LINK)（= $(CC)）。phprt 注入的 Linker（-fuse-ld=...）和 Clang LTO
+            # 的链接参数都在 LDFLAGS 里，这里把它接进 LINK；不这样做时 Clang 的
+            # fat LTO 对象会静默按原生代码链接，--linker 也不生效。
+            make = [
+                "make LINK='$(CC) '\"$LDFLAGS\"",
+                "make install",
+            ],
         ),
         configure_options = {
             "--with-cc-opt": [

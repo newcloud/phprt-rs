@@ -14,6 +14,12 @@ executables = ["ld.bfd"]
 executables = ["mold"]
 platforms   = ["linux"]
 
+# LLVM 的 lld。探测 ld.lld；-fuse-ld=lld 由驱动找 ld.lld。GCC 和 Clang 都能用；
+# Clang LTO 下 lld 自带 LTO 后端，不需要 LLVMgold.so。
+[linkers.lld]
+executables = ["ld.lld"]
+platforms   = ["linux"]
+
 # Autoconf：configure 自己读 LDFLAGS。
 [flow.autoconf.linker]
 method   = "env"
@@ -31,7 +37,7 @@ template = "-fuse-ld={linker}"
 version  = ">=3.29"
 method   = "cmake_variable"
 name     = "CMAKE_LINKER_TYPE"
-values   = { bfd = "BFD", mold = "MOLD" }
+values   = { bfd = "BFD", mold = "MOLD", lld = "LLD" }
 
 [[flow.cmake.linker.rules]]
 version  = "*"
@@ -72,13 +78,13 @@ excluded_arches = ["riscv64"]
 # Clang：Fedora 的 %_clang_lto_cflags 是 "-flto=thin -ffat-lto-objects"。
 # 与 GCC 不同，最终链接必须再传 -flto=thin，否则驱动不加载 LLVMgold：纯 thin 对象
 # 报 file format not recognized，fat 对象会静默退回原生代码（Fedora 43 实测）。
-# 默认 bfd 通过 LLVMgold.so（llvm-libs 提供）消费 bitcode。lld 还不在 [linkers]
-# 能力表里、mold 消费 LLVM bitcode 未验证，都不在名单里。
+# 默认 bfd 通过 LLVMgold.so（llvm-libs 提供）消费 bitcode；lld 自带 LTO 后端，
+# 不需要插件。mold 消费 LLVM bitcode 未验证，不在名单里。
 [compilers.clang.lto]
 compile        = ["-flto=thin", "-ffat-lto-objects"]
 link           = ["-flto=thin", "-ffat-lto-objects"]
 archive_tool   = "llvm-ar"
 ranlib_tool    = "llvm-ranlib"
-allowed_linkers = ["system", "bfd"]
+allowed_linkers = ["system", "bfd", "lld"]
 excluded_arches = ["riscv64"]
 
