@@ -23,6 +23,13 @@ def target(ctx):
     return product(
         toolchain = TOOLCHAIN,
         lto = "self",
+        # InnoDB 的 ut::allocator 默认构造函数是 explicit；libstdc++ 15 的
+        # _Hashtable_alloc 用 `_M_alloc{}` 做拷贝列表初始化，Clang 按标准拒绝
+        # （chosen constructor is explicit in copy-initialization），GCC 接受。
+        # 只在 clang 构建时去掉这个 explicit，GCC 构建的源码不变。
+        prepare = [
+            'case "$CC" in *clang*) sed -i "s/^  explicit allocator(PSI_memory_key key = mem_key_std)/  allocator(PSI_memory_key key = mem_key_std)/" storage/innobase/include/ut0new.h ;; esac',
+        ],
         # GreatSQL 的 CMake 在 WITH_SSL 指向自定义前缀时会复制
         # ${WITH_SSL_PATH}/bin/openssl 生成安装用的 bin/my_openssl；托管 OpenSSL
         # 默认 no-apps 没有这个命令，导致 install 引用 OPENSSL_EXECUTABLE-NOTFOUND。

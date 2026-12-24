@@ -2010,6 +2010,8 @@ fn append_compiler_env(
 }
 
 /// CMake 的编译器选择通过 `CMAKE_*_COMPILER` 变量传入，不依赖环境里的 CC / CXX。
+/// binutils 不传 `CMAKE_AR` 等：它们要求绝对路径，而 CMake 按编译器 ID 自己找同族工具
+/// （Clang 优先 `llvm-ar` / `llvm-ranlib` / `llvm-nm`）。
 fn apply_compiler_to_plan(
     plan: &mut crate::flow::FlowPlan,
     compiler: Option<&crate::compiler::Selected>,
@@ -2026,9 +2028,6 @@ fn apply_compiler_to_plan(
     for (prefix, value) in [
         ("-DCMAKE_C_COMPILER=", &selected.cc),
         ("-DCMAKE_CXX_COMPILER=", &selected.cxx),
-        ("-DCMAKE_AR=", &selected.ar),
-        ("-DCMAKE_RANLIB=", &selected.ranlib),
-        ("-DCMAKE_NM=", &selected.nm),
     ] {
         if !value.is_empty() && !args.iter().any(|arg| arg.starts_with(prefix)) {
             args.push(format!("{prefix}{value}"));
