@@ -487,3 +487,60 @@ fn compiler_conflict_requires_reason() {
     let err = f.fail(&["plan", "demo@1.0"]);
     assert!(err.contains("必须写 reason"), "{err}");
 }
+
+#[test]
+fn tool_build_without_host_gcc_is_reported_as_missing() {
+    let f = fixture_with(
+        "no-host-gcc",
+        "",
+        false,
+        r#"toolchain = toolchain(gcc = [toolchain_range(min = "1")]),"#,
+    );
+    // 一个要从源码构建的工具；产品要求它，宿主没有同名命令。
+    write(
+        &f.root,
+        "packages/tools/demotool/package.toml",
+        "schema = 1\nkind = \"tool\"\nname = \"demotool\"\nrecipe = \"demotool.star\"\n",
+    );
+    write(
+        &f.root,
+        "packages/tools/demotool/source.toml",
+        "[versions.\"1.0\"]\nartifacts = [{ version = \"1.0.0\", url = \"https://example.invalid/demotool-1.0.0.tar.gz\", sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\" }]\n",
+    );
+    write(
+        &f.root,
+        "packages/tools/demotool/demotool.star",
+        "TARGET = tool_target(build = script(make = [\"true\"]), artifacts = [\"bin/demotool\"], desc = \"fixture tool\")\n",
+    );
+    let star = f.root.join("packages/product/demo-1-0/demo.star");
+    let text = fs::read_to_string(&star).unwrap();
+    fs::write(&star, text.replace("tools = [\"sh\"],", "tools = [\"sh\", \"demotool\"],")).unwrap();
+    // 只保留 sh 等基础命令，去掉 fixture 的 gcc / g++，模拟只装了 clang 的构建环境。
+    fs::remove_file(f.root.join("bin/gcc")).unwrap();
+    fs::remove_file(f.root.join("bin/g++")).unwrap();
+    let sys = f.root.join("sysbin");
+    fs::create_dir_all(&sys).unwrap();
+    for name in ["sh", "uname", "llvm-ar", "llvm-ranlib", "llvm-nm", "llvm-strip"] {
+        for dir in ["/usr/bin", "/bin"] {
+            let src = Path::new(dir).join(name);
+            if src.exists() {
+                let _ = std::os::unix::fs::symlink(&src, sys.join(name));
+                break;
+            }
+        }
+    }
+    let path = format!("{}:{}", f.root.join("bin").display(), sys.display());
+    let out = Command::new(env!("CARGO_BIN_EXE_phprt"))
+        .arg("--root")
+        .arg(&f.root)
+        .args(["plan", "demo@1.0", "--json", "--toolchain", "clang"])
+        .env("PATH", path)
+        .env_remove("CC")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    let plan: Value = serde_json::from_str(&text).unwrap();
+    let missing = plan["host_commands"]["missing"].as_array().unwrap();
+    assert!(missing.iter().any(|item| item == "gcc"), "{plan}");
+}

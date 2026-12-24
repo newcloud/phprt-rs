@@ -450,7 +450,7 @@ phprt install php@8.5 --linker system
 - Strip 按选中族的 binutils 组选工具和参数分组：`llvm` 组用 `llvm-strip` 和 Bundle 的 `[*.strip.llvm]` 参数，`gnu` 组和未显式选择时用 GNU `strip` 和 `[*.strip.gnu]` 参数；工具节点始终用 GNU 分组。
 - recipe 只声明兼容性，不选编译器：产品的 `toolchain(clang = [...])` 档位只在选中 Clang 时生效（`gcc` / `gxx` 档位只在选中 GCC 时生效），选中族的版本不在任何档位里时报错；产品、依赖、组件可用 `compiler_conflicts = [compiler_conflict("clang", min = "", max = "", reason = "...")]` 声明不兼容的族或版本区间。`--toolchain` 或 state 选中的族命中任一冲突时解析期报错，指出节点和原因；Bundle 的 `compiler` / `compiler_fallback` 会跳过冲突的候选并继续下一个，全部不成立时汇总报错。`phprt audit` 的 `compilers` 段列出所有节点的档位和冲突声明。
 - 实际选中的编译器身份写入 `state.compiler`，`scheme` 对其导出 `--toolchain <族>`；`plan` / `show` 的 toolchain 段显示族与来源。`add` 在目标未安装或方案已存在时也会校验并记录本次编译器选择，不会静默丢弃 `--toolchain`。宿主缺 `clang` / `clang++` 时进入统一的 `host commands` 缺失清单，OCI 构建实例会自动安装 `clang` 包后重试；若此时任一 LTO 作用域已开启，解析错误会保留缺失命令或冒烟测试失败原因，并提示关闭对应作用域的 `--no-lto` / `--no-lto-build-environment`。
-- 当前首期只支持宿主探测，不下载受管 LLVM 工具链，也未实现 `[compilers.clang.lto]` 配方；因此使用 `--toolchain clang` 时若任一 LTO 作用域有效开启，解析期明确报“族 clang 没有 LTO 配方”，需加 `--no-lto` / `--no-lto-build-environment`。工具节点仍按宿主工具链构建，其签名与 `build.json` 记录宿主实际编译器，不跟随显式选择的编译器族。Clang LTO、LLVMgold / lld 校验尚未接入（见 [../plan/CLANG-LTO.md](../plan/CLANG-LTO.md)）。
+- 当前首期只支持宿主探测，不下载受管 LLVM 工具链，也未实现 `[compilers.clang.lto]` 配方；因此使用 `--toolchain clang` 时若任一 LTO 作用域有效开启，解析期明确报“族 clang 没有 LTO 配方”，需加 `--no-lto` / `--no-lto-build-environment`。工具节点仍按宿主工具链构建，其签名与 `build.json` 记录宿主实际编译器，不跟随显式选择的编译器族；因此显式选择编译器且构建顺序里有要从源码编译的工具时，宿主默认编译器（`CC`，缺省 `gcc`）也必须存在，缺失时和 clang 一样进入 `host commands` 缺失清单（OCI 构建实例自动装包）。Clang LTO、LLVMgold / lld 校验尚未接入（见 [../plan/CLANG-LTO.md](../plan/CLANG-LTO.md)）。
 
 `--php-path` 只对声明了这个输入的 FrankenPHP 生效：相对路径按 `--root` 解析，写进 state 时存绝对路径；路径含空格或 `~` 直接报错。`--php-path=` 不能用来清空必填输入。
 

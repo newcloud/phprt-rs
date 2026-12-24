@@ -4424,6 +4424,17 @@ fn prepare_order<'a>(
 
     // 缺命令用命令名；feature_check 的 need_packages 用它给的键，和缺命令同一条聚合。
     let mut missing: Vec<String> = compiler_res.missing().to_vec();
+    // 工具节点按宿主默认编译器（CC，缺省 gcc）构建，不跟随显式选择的编译器族；
+    // 显式选择时宿主默认编译器可能不存在，要并入缺失清单，而不是在构建期探测失败。
+    if check_host && compiler_res.selected().is_some() {
+        let host_cc = toolchain::cc_name(product);
+        let builds_tool = full
+            .iter()
+            .any(|node| node.kind == Kind::Tool && !node.prebuilt);
+        if builds_tool && !tools::on_path(&host_cc) && !missing.contains(&host_cc) {
+            missing.push(host_cc);
+        }
+    }
     let mut reasons: BTreeMap<String, String> = BTreeMap::new();
     for item in resolution
         .unresolved

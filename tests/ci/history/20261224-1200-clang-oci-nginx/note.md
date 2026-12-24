@@ -34,3 +34,10 @@ recipe 族专属版本声明与 `llvm` Strip 分组。
   自动安装，不涉及 `debian13` Platform Bundle 的依赖版本差异。
 - 这个首期没有 Clang LTO 配方：`fedora43` 默认依赖 LTO 开启，所以测试显式传
   `--no-lto --no-lto-build-environment`；缺关闭时解析期报“族 clang 没有 LTO 配方”。
+
+## 2026-12-24 复验（llvm binutils 组之后）
+
+两个镜像都通过（Fedora 43 clang 21.1.8，Debian 13 clang 19.1.7），自动安装 `clang` 和
+`llvm` 包。Debian 13 镜像没有 gcc，而 patchelf 工具节点按宿主默认编译器构建：此前
+构建期报“探测编译器 gcc 失败”。修复后显式选编译器且有源码工具节点时，宿主默认
+编译器缺失会进入 host commands 缺失清单，容器自动装 gcc 后通过。
