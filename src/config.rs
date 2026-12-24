@@ -25,6 +25,12 @@ pub struct Config {
     /// 注入的 `GOPROXY` 值，原样使用，例如 `https://goproxy.cn,direct`。
     #[serde(default)]
     pub goproxy: String,
+    /// 构建实例自动装包前是否把包源换成国内镜像：enable / disable（默认）。
+    #[serde(default = "default_goproxy_switch")]
+    pub package_mirror_enable: String,
+    /// 每种包管理器的镜像站根地址；phprt 按发行版补路径（/debian、/fedora 等）。
+    #[serde(default)]
+    pub package_mirror: PackageMirrorConfig,
     /// Go 运行时来源：auto（系统优先，不满足用本地）/ local（只用本地）/ system（只用系统）。
     #[serde(default = "default_goruntime")]
     pub goruntime: String,
@@ -233,6 +239,16 @@ pub fn default_parallel() -> usize {
         .max(1)
 }
 
+/// `[package_mirror]`：镜像站根地址，例如 `https://mirrors.tuna.tsinghua.edu.cn`。
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PackageMirrorConfig {
+    #[serde(default)]
+    pub apt: String,
+    #[serde(default)]
+    pub dnf: String,
+}
+
 fn default_proxy_urls() -> Vec<String> {
     GitHubProxy::default().urls
 }
@@ -244,6 +260,8 @@ impl Default for Config {
             proxy_urls: default_proxy_urls(),
             goproxy_enable: default_goproxy_switch(),
             goproxy: String::new(),
+            package_mirror_enable: default_goproxy_switch(),
+            package_mirror: PackageMirrorConfig::default(),
             goruntime: default_goruntime(),
             gocache: default_gocache(),
             resources: String::new(),
@@ -462,6 +480,38 @@ impl Config {
             bail!("{FILE_NAME}: goproxy_enable = \"enable\" 时必须设置 goproxy");
         }
         Ok(Some(value.to_owned()))
+    }
+
+    /// 构建实例自动装包用的包源镜像；disable 时返回 None。
+    pub fn package_mirror(&self) -> Result<Option<PackageMirrorConfig>> {
+        let enabled = match self.package_mirror_enable.trim() {
+            "enable" => true,
+            "disable" => false,
+            other => bail!(
+                "{FILE_NAME}: package_mirror_enable 只能是 enable 或 disable，实际是 {other}"
+            ),
+        };
+        if !enabled {
+            return Ok(None);
+        }
+        let mirror = &self.package_mirror;
+        if mirror.apt.trim().is_empty() && mirror.dnf.trim().is_empty() {
+            bail!(
+                "{FILE_NAME}: package_mirror_enable = \"enable\" 时 [package_mirror] 至少要写 apt 或 dnf"
+            );
+        }
+        for (key, value) in [("apt", &mirror.apt), ("dnf", &mirror.dnf)] {
+            let value = value.trim();
+            if !value.is_empty()
+                && !(value.starts_with("https://") || value.starts_with("http://"))
+            {
+                bail!("{FILE_NAME}: package_mirror.{key} 必须以 http:// 或 https:// 开头，实际是 {value}");
+            }
+        }
+        Ok(Some(PackageMirrorConfig {
+            apt: mirror.apt.trim().trim_end_matches('/').to_owned(),
+            dnf: mirror.dnf.trim().trim_end_matches('/').to_owned(),
+        }))
     }
 
     /// Go 运行时来源策略；默认 auto。

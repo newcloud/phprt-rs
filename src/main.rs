@@ -24,6 +24,7 @@ mod manage;
 mod marker;
 mod options;
 mod package;
+mod package_mirror;
 mod patch_check;
 mod plan;
 mod platform;
@@ -1598,6 +1599,8 @@ fn run_body(
     let parallel = effective_parallel(cli.parallel, config)?;
     // 构建子进程要注入的 GOPROXY；disable 时为 None。
     let goproxy = config.goproxy()?;
+    // 构建实例自动装包用的包源镜像；只在容器内装包前生效。
+    package_mirror::set(config.package_mirror()?);
     // Go 的来源和三个缓存目录；两个开关互相独立。
     let goruntime = config.goruntime()?;
     let gocache = config.gocache()?;

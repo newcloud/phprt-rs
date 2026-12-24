@@ -76,6 +76,10 @@ goproxy_enable = "disable"
 # enable 时必填，例如：
 goproxy = "https://goproxy.cn,direct"
 
+# 构建实例（--image）自动装包前把包源换成镜像站：enable / disable（默认）。
+# 只改容器 rootfs 里的包源，不碰宿主；镜像地址写在文件末尾的 [package_mirror]。
+package_mirror_enable = "disable"
+
 # Go 运行时来源（选哪个 go 二进制）：
 #   auto   （默认）构建环境里有满足版本的就用它的，否则用本地安装 / 下载的；
 #   local  只用本地安装 / 下载的；
@@ -87,3 +91,21 @@ goruntime = "auto"
 #   system 三个变量都不注入，用构建环境自己的；
 #   auto   跟随实际解析到的 Go：系统 Go 用构建环境的，本地 Go 放 <build>/goruntime/。
 gocache = "local"
+
+# ---------- 构建实例包源镜像 ----------
+# package_mirror_enable = "enable" 时生效。只写镜像站根地址，phprt 按发行版补路径：
+# apt 把 Debian 的 deb.debian.org / security.debian.org、Ubuntu 的 archive / security.ubuntu.com
+# 换成它（/debian、/debian-security、/ubuntu）；
+# dnf 关掉 Fedora 的 metalink，改用 <地址>/fedora/...。
+# 每项保留一行不加 #，其余注释掉；不写某一项表示该包管理器不换源。
+[package_mirror]
+apt = "https://mirrors.tuna.tsinghua.edu.cn"     # 清华 TUNA
+# apt = "https://mirrors.ustc.edu.cn"            # 中科大 USTC
+# apt = "https://mirrors.aliyun.com"             # 阿里云
+# apt = "https://mirrors.huaweicloud.com"        # 华为云
+# apt = "https://mirrors.tencent.com"            # 腾讯云
+dnf = "https://mirrors.tuna.tsinghua.edu.cn"     # 清华 TUNA
+# dnf = "https://mirrors.ustc.edu.cn"            # 中科大 USTC
+# dnf = "https://mirrors.aliyun.com"             # 阿里云
+# dnf = "https://mirrors.huaweicloud.com"        # 华为云
+# dnf = "https://mirrors.tencent.com"            # 腾讯云

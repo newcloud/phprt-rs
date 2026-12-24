@@ -297,6 +297,37 @@ Linker 的缺命令也走这份列表：`ld.bfd` / `mold` 在 `packages/images.t
 
 `--offline` 时不执行这一步，缺什么直接报错。
 
+#### 包源镜像
+
+镜像自带的官方包源在国内很慢时，可在 `phprt.toml` 打开包源镜像（默认关闭）：
+
+```toml
+package_mirror_enable = "enable"
+
+# 必须写在文件末尾（TOML 表之后的键都属于这张表）
+[package_mirror]
+apt = "https://mirrors.tuna.tsinghua.edu.cn"
+dnf = "https://mirrors.tuna.tsinghua.edu.cn"
+```
+
+- 只写镜像站根地址，phprt 按发行版补路径。`phprt.toml` 末尾列了清华、中科大、
+  阿里云、华为云、腾讯云几个镜像站，保留一行、其余注释掉即可切换。
+- 只在容器里第一次自动装包前改实例 rootfs 的包源，宿主不受影响；改完在实例里写
+  `/etc/phprt-package-mirror` 标记，同一实例之后不再改。已建好的实例要换镜像，
+  删掉这个文件或重建实例。
+- apt：Debian 的 `deb.debian.org` / `security.debian.org` 和 Ubuntu 的
+  `archive.ubuntu.com` / `security.ubuntu.com` 换成镜像地址（`*.sources` 和
+  `sources.list` 都处理，注释行不改）。精简 Debian / Ubuntu 镜像不带 CA 证书，apt
+  无法校验 HTTPS，这时自动改用同一镜像站的 `http://` 地址（软件包仍由 apt 的 GPG
+  签名校验），并打印提示。dnf：Fedora 仓库注释掉 `metalink=`，启用
+  `baseurl=<镜像>/fedora/...`；只有 metalink、没有可换 baseurl 的仓库（如
+  `fedora-cisco-openh264`）保持原样。
+- 没有匹配的包源时只打印警告，继续用镜像自带的包源；不写 `apt` 或 `dnf` 表示该包
+  管理器不换源。
+- 换源后装包失败会报出当前使用镜像，提示改 `package_mirror_enable = "disable"`
+  回到官方源，不自动回退。
+- 镜像只影响下载路径，不进构建签名、完成标记和 `scheme`。
+
 ## 7. 签名与 scheme 导出
 
 镜像 digest 会进方案指纹和节点签名：切换镜像后，已有节点会按签名重编，不会复用

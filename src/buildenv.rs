@@ -1160,6 +1160,9 @@ pub fn install_missing(report: &host_commands::Report) -> Result<()> {
     if report.install.is_empty() {
         bail!("{}", report.error_message());
     }
+    for path in crate::package_mirror::apply(&report.pm)? {
+        println!("包源已换成镜像：{}", path.display());
+    }
     let command = transform_install(report.install.trim(), &report.pm);
     println!("容器里安装构建命令：{command}");
     let status = Command::new("sh")
@@ -1168,6 +1171,12 @@ pub fn install_missing(report: &host_commands::Report) -> Result<()> {
         .status()
         .with_context(|| format!("执行 {command} 失败"))?;
     if !status.success() {
+        if crate::package_mirror::enabled_for(&report.pm) {
+            bail!(
+                "装包失败：{command}\n当前使用 phprt.toml 的 package_mirror 镜像；\
+                 镜像不可用时改 package_mirror_enable = \"disable\" 回到官方源"
+            );
+        }
         bail!("装包失败：{command}");
     }
     Ok(())
