@@ -1,0 +1,10 @@
+[versions."1.15"]
+artifacts = [
+  { version = "1.15.0", url = "https://pecl.php.net/get/maxminddb-1.15.0.tgz", sha256 = "49412f02d31d28861f56c05f043ed21a1e8c444b53ac47292da502a4d1fdaa2b" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/maxminddb/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/maxminddb-{link}.tgz"

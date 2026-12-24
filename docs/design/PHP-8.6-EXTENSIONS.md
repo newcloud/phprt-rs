@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson,maxminddb}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -44,7 +44,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
-  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`parallel`、
+  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`parallel`、
   `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
   `deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
@@ -55,7 +55,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 26 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 27 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -442,6 +442,41 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   `component:simdjson` 选项全部处置；shared `simdjson.so` 只依赖系统基础库
   （`libstdc++` / `libm` / `libc` / `libgcc_s`），static `bin/php` 加载模块无
   not found。记录见 `tests/ci/history/20261224-1914-ext-simdjson/`。
+
+### 3.16 C3 maxminddb（2026-12-24）
+
+接入 PECL `maxminddb` 1.15.0 与树内 `libmaxminddb` 1.14.1：
+
+- **`libmaxminddb` 1.14 / 1.14.1**
+  - 组件 `packages/dep/libmaxminddb/`，CMake 构建；关闭
+    `BUILD_TESTING` / `MAXMINDDB_BUILD_BINARIES`，按变体独立构建目录和
+    `BUILD_SHARED_LIBS=ON/OFF` 产出 `lib/libmaxminddb.so` /
+    `lib/libmaxminddb.a`，安装 `include/maxminddb.h`、
+    `include/maxminddb_config.h`、`lib/pkgconfig/libmaxminddb.pc`。
+- **`maxminddb` 1.15.0**
+  - 组件 `packages/components/php/maxminddb/`，`modes = ["static", "shared"]`、
+    `needs = ["libmaxminddb"]`、configure `--with-maxminddb`、ini
+    `20-maxminddb.ini`；compat 7.4～8.6（`package.xml` 最低 PHP 7.2.0）。
+  - PECL 1.15 归档把源码放在 `ext/` 下；`prepare` 在根无 `config.m4` 时执行
+    `cp -a ext/. . && rm -rf ext` 展平，shared 与 static fold 均直接找到根
+    `config.m4`。`--with-maxminddb-bundled`（PECL 不含子模块）与
+    `--enable-maxminddb-debug` 记 ignored。
+  - 1.14.0 起已把 `XtOffsetOf()` 换成 `offsetof()`，PHP 8.6 编译兼容；module entry
+    `maxminddb_module_entry` 与头文件一致，无需 static 改名补丁。
+  - 写入 7.4～8.6 `php@` / `php-full-ext@` 顶层线和各 Bundle
+    `[deps] libmaxminddb = "1.14"`，full-ext `[default_components]` 加入
+    `maxminddb`；`php-zts-embed@8.6` 同步。
+- 测试数据：PECL 上游仅 3 个加载/反射/open_basedir PHPT；功能烟测使用
+  `maxmind/MaxMind-DB` 官方 IPv4/IPv6 小型测试库，放在
+  `tests/ci/history/20261224-2101-ext-maxminddb/data/`（Apache-2.0/MIT）。
+- 验证：7.4～8.6 最小安装 shared / `--static` 16/16 通过；烟测覆盖 IPv4/IPv6
+  测试库 metadata、`get()` / `getWithPrefixLen()`（如 IPv4 `1.1.1.1` 前缀 32、
+  IPv6 `::2:0:0` 前缀 122）、未命中 null、关闭后读取、缺文件/非法文件异常；
+  上游 3 个 PHPT 每系列/模式 3/3 PASS；8.5 / 8.6 `audit` 的
+  `component:maxminddb` 选项全部处置；shared `maxminddb.so` 的
+  `libmaxminddb.so.0.0.7` 解析到树内 `lib/phprt`，static `bin/php` 不动态链接
+  `libmaxminddb`；`--ri` 显示 1.15.0 与 1.14.1 (system)。记录见
+  `tests/ci/history/20261224-2101-ext-maxminddb/`。
 
 ## 4. 本轮变更
 
