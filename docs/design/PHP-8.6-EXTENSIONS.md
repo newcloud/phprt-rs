@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -44,7 +44,8 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
-  `lz4`、`parallel`、`amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
+  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`parallel`、
+  `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
   `deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
 - `parallel` 1.2.16 只支持 PHP >= 8.0 且要求 ZTS；组件 recipe 用
@@ -54,7 +55,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 18 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 23 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -333,6 +334,35 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   回调兼容补丁）；`--ri` 正确显示插件版本。
 - 待补：7.4～8.4 / 8.1～8.6 等完整系列矩阵、static 组合全系列、插件真实 MariaDB
   认证联调、`audit` 和集成回归（用户要求已停止测试进程）。
+
+### 3.12 C3 uuid（2026-12-24）
+
+接入 PECL `uuid` 1.3.0（`pecl/uuid`）与树内 `libuuid` 依赖：
+
+- **`libuuid` 1.0 / 1.0.3-5f76e50**
+  - 来源 `static-php/libuuid` 固定提交 `5f76e5009851bcf50b2da39fb957c5bee40160cf`
+    （fork 自 libuuid + CMake，AC_INIT 版本 1.0.3）；与上游 util-linux 2.41 相比只保留
+    基础 libuuid API，不含 `uuid_generate_md5` / `uuid_generate_sha1` / `uuid_time64` /
+    RFC 9562 v6/v7；避免构建整套 util-linux，PECL 的可选能力探测会自动跳过缺失项。
+  - `packages/dep/libuuid/libuuid.star` 用 `script` flow 调 CMake，分别构建
+    shared (`libuuid.so`) / static (`libuuid.a`)，显式安装 `include/uuid/uuid.h`、
+    `lib/pkgconfig/uuid.pc`（版本 1.0.3）；dep 没有 `prepare`，fork 也没有 install() 规则。
+- **`uuid` 1.3.0**
+  - 组件 `packages/components/php/uuid/`，`modes = ["static", "shared"]`，
+    `needs = ["libuuid"]`，configure `--with-uuid={dep:libuuid}`，ini `20-uuid.ini`；
+  - compat 7.4～8.6；`prepare` 在 `config.m4` 的目录扫描命中显式 `--with-uuid` 后
+    `break`，避免被 `/usr` 的系统 libuuid 覆盖；PHP 7.4 的 `PHP_CHECK_FUNC_LIB`
+    运行探测用隐式 int 的 `main()`，GCC 15 会判错，故该系列直接定义
+    `HAVE_UUID_TYPE` / `HAVE_UUID_VARIANT` / `HAVE_UUID_TIME`；
+  - 写入 7.4～8.6 `php@` / `php-full-ext@` bundle 的顶层线与 `[deps]`
+    `libuuid = "1.0"`，full-ext `[default_components]` 加入 `uuid`；`php-zts-embed@8.6`
+    顶层线与依赖同步。
+- 验证：7.4～8.6 最小安装 shared / `--static` 全部通过，PHP 烟测覆盖
+  `uuid_create` / `uuid_is_valid` / `uuid_compare` / `uuid_is_null` / `uuid_type` /
+  `uuid_variant` / `uuid_parse` / `uuid_unparse` / `uuid_time`；shared `uuid.so`
+  解析到树内 `lib/phprt/libuuid.so`，static `bin/php` 不动态链接 `libuuid`；
+  `audit php@8.5` / `php@8.6` 的 `component:uuid` 选项全部处置。记录见
+  `tests/ci/history/20261224-1105-ext-uuid/`。
 
 ## 4. 本轮变更
 

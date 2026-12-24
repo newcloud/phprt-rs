@@ -1,0 +1,12 @@
+# static-php-cli 维护的 libuuid 精简 fork（从 util-linux 的 libuuid 拆出并补 CMake）。
+# 上游没有 tag，固定 master 快照 5f76e50；版本取 fork 的 AC_INIT 版本 1.0.3。
+[versions."1.0"]
+artifacts = [
+  { version = "1.0.3-5f76e50", url = "https://github.com/static-php/libuuid/archive/5f76e5009851bcf50b2da39fb957c5bee40160cf.tar.gz", sha256 = "41f065b758d23ee718f43b3d81301ddf7fecc74c1c561247553f5616cc8c5390" },
+]
+
+[upstream]
+url = "https://github.com/static-php/libuuid.git/info/refs?service=git-upload-pack"
+link = 'refs/tags/(?P<link>[0-9][0-9.]*)\n'
+version = '^(?P<version>[0-9]+(?:\.[0-9]+)*)$'
+join = "https://github.com/static-php/libuuid/archive/refs/tags/{link}.tar.gz"

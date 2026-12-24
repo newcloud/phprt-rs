@@ -1,0 +1,10 @@
+[versions."1.3"]
+artifacts = [
+  { version = "1.3.0", url = "https://pecl.php.net/get/uuid-1.3.0.tgz", sha256 = "b7af055e2c409622f8c5e6242d1c526c00e011a93c39b10ca28040b908da3f37" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/uuid/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/uuid-{link}.tgz"
