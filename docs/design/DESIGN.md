@@ -310,6 +310,8 @@ Strip 由 Core 在所有构建命令之后统一执行：Dep 在 `build.json` �
   `gnu` 参数。旧 v12 state 迁移后按关闭处理；`--reset` 清空并按当前 Bundle 重新解析。
 - `state.lto` 保存两个独立作用域的 LTO 启用策略（`product` / `build_environment`）；
   旧 state 缺失时已安装实例按关闭处理；`--reinstall` 保留、`--reset` 重新采用 Bundle 默认。
+- `state.compiler` 保存显式选择的编译器族身份（`gcc` / `clang`、命令、版本、triple、来源）；
+  未写表示沿用默认 `CC` / `CXX` 行为；首期只有宿主探测，受管 LLVM 与 Clang LTO 未接入。
 - 版本线记录在 state，补丁号记录实际装过的版本。
 - 已装版本是否复用、`--lock` 与 catalog 旧补丁保留见 [LOCK.md](../manual/USER.md)；
   state 是版本来源，不新增 lock 文件。
@@ -374,6 +376,7 @@ src/
 ├── build.rs      构建步骤、环境、运行时整理、验证、入口
 ├── marker.rs     完成标记、方案指纹、install 判定
 ├── strip.rs      Strip 策略类型、GNU strip 识别、文件分类和执行
+├── compiler.rs   编译器族能力表、宿主选择/探测/冒烟测试、编译器身份
 ├── lto.rs        LTO 开关策略、配方读取、编译器族/架构/Linker 校验、插件身份
 ├── manage.rs     add / remove 的现场检查、确认交互、ini 备份、产物删除
 ├── audit.rs      上游选项盘点

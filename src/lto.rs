@@ -297,9 +297,9 @@ impl Table {
                 .as_table()
                 .ok_or_else(|| anyhow!("{} 的 compilers.{family} 必须是表", path.display()))?;
             for key in family_table.keys() {
-                if key != "lto" {
+                if !matches!(key.as_str(), "cc" | "cxx" | "lto") {
                     bail!(
-                        "{} 的 compilers.{family} 里未知字段 {key}（当前只允许 lto）",
+                        "{} 的 compilers.{family} 里未知字段 {key}（只允许 cc、cxx、lto）",
                         path.display()
                     );
                 }
@@ -521,11 +521,19 @@ pub fn activate_product(
     policy: &Policy,
     product: &Target,
     resolved_linker: &linker::Resolved,
+    selected_compiler: Option<&crate::compiler::Selected>,
 ) -> Result<Effective> {
     if policy.enabled && product.lto == Some(RecipeLto::Off) {
         bail!("{} 声明不支持全局 LTO；本次请加 --no-lto", product.id());
     }
-    let effective = activate(table, policy, product, resolved_linker, "--no-lto")?;
+    let effective = activate(
+        table,
+        policy,
+        product,
+        resolved_linker,
+        "--no-lto",
+        selected_compiler,
+    )?;
     Ok(Effective::for_product(product, &effective))
 }
 
@@ -535,6 +543,7 @@ pub fn activate_build_environment(
     policy: &Policy,
     product: &Target,
     resolved_linker: &linker::Resolved,
+    selected_compiler: Option<&crate::compiler::Selected>,
 ) -> Result<Effective> {
     activate(
         table,
@@ -542,6 +551,7 @@ pub fn activate_build_environment(
         product,
         resolved_linker,
         "--no-lto-build-environment",
+        selected_compiler,
     )
 }
 
@@ -551,6 +561,7 @@ fn activate(
     product: &Target,
     resolved_linker: &linker::Resolved,
     disable_flag: &str,
+    selected_compiler: Option<&crate::compiler::Selected>,
 ) -> Result<Effective> {
     if !policy.enabled {
         return Ok(Effective {
@@ -558,8 +569,12 @@ fn activate(
             ..Effective::disabled(policy.source)
         });
     }
-    let (family, compiler) = crate::toolchain::family(product)
-        .map_err(|err| anyhow!("{err}；本次不能启用 LTO，请加 {disable_flag}"))?;
+    let (family, compiler) = if let Some(selected) = selected_compiler {
+        (selected.family.clone(), selected.facts())
+    } else {
+        crate::toolchain::family(product)
+            .map_err(|err| anyhow!("{err}；本次不能启用 LTO，请加 {disable_flag}"))?
+    };
     let Some(recipe) = table.recipe_for(&family) else {
         bail!(
             "编译器 {}（{}，族 {}）没有 LTO 配方（packages/toolchain.toml 的 [compilers.<族>.lto]；可用配方：{}）；\

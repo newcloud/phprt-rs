@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, target: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    16
+    17
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -205,6 +205,9 @@ pub struct ProjectState {
     /// 安装实例持续的 LTO 是否启用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lto: Option<crate::lto::LtoState>,
+    /// 显式选择的编译器身份；未写表示沿用默认 CC / CXX 行为。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiler: Option<crate::compiler::CompilerState>,
 }
 
 impl Default for ProjectState {
@@ -235,6 +238,7 @@ impl Default for ProjectState {
             build: None,
             strip: None,
             lto: None,
+            compiler: None,
         }
     }
 }
@@ -568,6 +572,10 @@ impl ProjectState {
         if (3..=14).contains(&version) {
             value["version"] = serde_json::Value::from(state_version());
         }
+        if version == 16 {
+            // v16 -> v17：新增 compiler 身份；旧 state 未写表示沿用默认行为。
+            value["version"] = serde_json::Value::from(state_version());
+        }
         let had_active = value.get("active").is_some();
         let mut state: Self = serde_json::from_value(value)
             .with_context(|| format!("{} 不是合法的 state.json", path.display()))?;
@@ -679,6 +687,7 @@ impl ProjectState {
         self.default_static = false;
         self.strip = None;
         self.lto = None;
+        self.compiler = None;
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {

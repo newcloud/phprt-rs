@@ -38,6 +38,15 @@ version  = "*"
 method   = "cmake_flags"
 template = "-fuse-ld={linker}"
 
+# 编译器族能力表：命令名与 LTO 配方。默认不选时保持现有 CC / CXX 行为。
+[compilers.gcc]
+cc  = "gcc"
+cxx = "g++"
+
+[compilers.clang]
+cc  = "clang"
+cxx = "clang++"
+
 # 编译器族的 LTO 配方。Bundle / state / CLI 只决定是否启用；
 # 具体怎么做 LTO 只在这里声明，按选中的编译器族取。
 [compilers.gcc.lto]

@@ -502,6 +502,8 @@ TARGET = product(
   - 与产品区间求交集；交集为空时报错，并点出节点和两条约束；
   - 只做断言，**不提供 cflags**；flags 始终只来自产品档位；
   - 修改时要写明不兼容的原因。
+- **编译器族选择（首期宿主 Clang）**：`packages/toolchain.toml` 的 `[compilers.gcc]` / `[compilers.clang]` 声明 `cc` / `cxx` 命令；`--toolchain <族>`、`state.compiler` 和 Platform Bundle `[toolchain] compiler` / `compiler_fallback` 选择编译器族。未显式选择时保持现有 `CC` / `CXX` 行为；显式选择时做版本、triple、C 与 C++ 编译链接冒烟测试，向非工具节点注入 `CC` / `CXX`，CMake 节点额外注入 `CMAKE_C_COMPILER` / `CMAKE_CXX_COMPILER`，并把编译器身份写入 state、marker、构建签名、`build.json` 和 `scheme`。当前只实现宿主探测；受管 LLVM 下载、recipe 的族专属档位声明、`llvm` Strip 分组和 `[compilers.clang.lto]` 配方尚未接入。详见 [../manual/USER.md](../manual/USER.md) 与 [../plan/CLANG-LTO.md](../plan/CLANG-LTO.md)。
+
 - **LTO**：和 Strip 一样分两个独立作用域。Build Environment LTO 由 Platform
   `[toolchain.lto].enabled`、state 和 CLI `--lto-build-environment` /
   `--no-lto-build-environment` 决定，作用于 Dep；Product LTO 只由 Product / Series

@@ -5,6 +5,7 @@ mod bind;
 mod build;
 mod buildenv;
 mod bundle;
+mod compiler;
 mod catalog;
 mod config;
 mod dep_source;
@@ -183,6 +184,9 @@ enum Cmd {
         /// Linker：system 或 packages/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
         #[arg(long, value_name = "NAME")]
         linker: Option<String>,
+        /// 编译器族：gcc / clang；本次强制选择，缺编译器时报错不回退
+        #[arg(long = "toolchain", value_name = "FAMILY")]
+        toolchain: Option<String>,
         /// 用哪个构建镜像预览（digest / digest 前缀 / 别名 / 镜像引用），不写 state
         #[arg(long, value_name = "IMAGE")]
         image: Option<String>,
@@ -245,6 +249,9 @@ enum Cmd {
         /// Linker：system 或 packages/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
         #[arg(long, value_name = "NAME")]
         linker: Option<String>,
+        /// 编译器族：gcc / clang；本次强制选择，缺编译器时报错不回退
+        #[arg(long = "toolchain", value_name = "FAMILY")]
+        toolchain: Option<String>,
         /// 用哪个构建镜像（digest / digest 前缀 / 别名 / 镜像引用）；本地没有时自动拉取，之后沿用
         #[arg(long, value_name = "IMAGE")]
         image: Option<String>,
@@ -282,6 +289,9 @@ enum Cmd {
         /// Linker：system 或 packages/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
         #[arg(long, value_name = "NAME")]
         linker: Option<String>,
+        /// 编译器族：gcc / clang；本次强制选择，缺编译器时报错不回退
+        #[arg(long = "toolchain", value_name = "FAMILY")]
+        toolchain: Option<String>,
         /// 用哪个构建镜像（digest / digest 前缀 / 别名 / 镜像引用）；本地没有时自动拉取，之后沿用
         #[arg(long, value_name = "IMAGE")]
         image: Option<String>,
@@ -322,6 +332,9 @@ enum Cmd {
         /// Linker：system 或 packages/toolchain.toml 里的名字；本次强制选择，缺工具时报错不回退
         #[arg(long, value_name = "NAME")]
         linker: Option<String>,
+        /// 编译器族：gcc / clang；本次强制选择，缺编译器时报错不回退
+        #[arg(long = "toolchain", value_name = "FAMILY")]
+        toolchain: Option<String>,
         /// 用哪个构建镜像（digest / digest 前缀 / 别名 / 镜像引用）；本地没有时自动拉取，之后沿用
         #[arg(long, value_name = "IMAGE")]
         image: Option<String>,
@@ -1641,6 +1654,13 @@ fn run_body(
         | Cmd::Add { linker, .. } => linker.clone(),
         _ => None,
     };
+    let cli_toolchain = match &cli.cmd {
+        Cmd::Plan { toolchain, .. }
+        | Cmd::Install { toolchain, .. }
+        | Cmd::Update { toolchain, .. }
+        | Cmd::Add { toolchain, .. } => toolchain.clone(),
+        _ => None,
+    };
     let (target_spec, components, domain_args, download, goal, json) = match &cli.cmd {
         Cmd::Show { target, .. } => (
             target.clone(),
@@ -1918,6 +1938,7 @@ fn run_body(
     // 能力表每次都加载并校验，即使这次选 system：文件坏了是仓库资源的 bug。
     let linker_table = linker::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let lto_table = lto::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
+    let compiler_table = compiler::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let explicit_patch = requested != series;
     let selected_package_id = Some(repo.product_package_id.as_str());
     let product_meta = metas
@@ -2005,6 +2026,37 @@ fn run_body(
         cli_linker.as_deref(),
         bundle.linker.as_deref(),
         &bundle.linker_fallback,
+    )?;
+    let cli_compiler = cli_toolchain
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    if cli_toolchain.is_some() && cli_compiler.is_none() {
+        bail!("--toolchain 不能为空");
+    }
+    let recorded_compiler = if reset {
+        None
+    } else {
+        project.compiler.as_ref().map(|item| item.family.as_str())
+    };
+    if !project.installed_version.is_empty()
+        && !reset
+        && !reinstall
+        && let Some(requested) = cli_compiler
+    {
+        let current = recorded_compiler.unwrap_or("gcc");
+        if requested != current {
+            bail!(
+                "{target_name}@{series} 已安装且使用编译器族 {current}，切换为 {requested} 需要 --reinstall 或 --reset"
+            );
+        }
+    }
+    let compiler_request = compiler::request(
+        cli_compiler,
+        project.compiler.as_ref().map(|item| item.family.as_str()),
+        bundle.compiler.as_deref(),
+        &bundle.compiler_fallback,
+        reset,
     )?;
     // 静态意向：命令行 `--static` 或 state 记住的上次意向；只声明主 link unit。
     // state 参与是为了 add / remove 等增量命令不把上次的静态构建悄悄翻回动态。
@@ -2741,6 +2793,12 @@ fn run_body(
                 if build_environment_lto_policy.enabled { "on" } else { "off" },
                 build_environment_lto_policy.source.as_str()
             );
+            if let Some(compiler) = &project.compiler {
+                println!(
+                    "compiler {} {} ({})",
+                    compiler.family, compiler.cc, compiler.source
+                );
+            }
             if let Ok(product) = reg.product(&product_name) {
                 print!(
                     "{}",
@@ -2878,17 +2936,30 @@ fn run_body(
             let resolved = resolve_linker(&linker_table, &linker_request, &reg, false)?;
             linker::check_flows(&resolved, &order)?;
             let probe = resolved.probe();
+            let compiler_res =
+                resolve_compiler(&compiler_table, compiler_request.as_ref(), &reg, false)?;
+            let selected_compiler = compiler_res.selected();
+            if let Some(message) = compiler_lto_unavailable_message(
+                &reg,
+                &compiler_res,
+                product_lto_policy.enabled,
+                build_environment_lto_policy.enabled,
+            ) {
+                bail!("{message}");
+            }
             let product_lto = lto::activate_product(
                 &lto_table,
                 &product_lto_policy,
                 reg.product_any()?,
                 &resolved,
+                selected_compiler,
             )?;
             let build_environment_lto = lto::activate_build_environment(
                 &lto_table,
                 &build_environment_lto_policy,
                 reg.product_any()?,
                 &resolved,
+                selected_compiler,
             )?;
             let prepared = prepare_order(
                 &reg,
@@ -2905,6 +2976,7 @@ fn run_body(
                 probe,
                 product_lto,
                 build_environment_lto,
+                &compiler_res,
             )?;
             let mut sim = render::build(
                 &reg,
@@ -3001,19 +3073,45 @@ fn run_body(
             )?;
             linker::check_flows(&resolved, &order)?;
             let probe = resolved.probe();
+            let compiler_res = resolve_compiler(
+                &compiler_table,
+                compiler_request.as_ref(),
+                &reg,
+                buildenv::in_container() && !download.offline && !download.downloads,
+            )?;
+            let selected_compiler = compiler_res.selected();
+            if let Some(message) = compiler_lto_unavailable_message(
+                &reg,
+                &compiler_res,
+                product_lto_policy.enabled,
+                build_environment_lto_policy.enabled,
+            ) {
+                bail!("{message}");
+            }
+            if let Some(selected) = selected_compiler {
+                scheme
+                    .command
+                    .push_str(&format!(" --toolchain {}", selected.family));
+                project.compiler = Some(compiler::CompilerState::from(selected));
+            }
             let product_lto = lto::activate_product(
                 &lto_table,
                 &product_lto_policy,
                 reg.product_any()?,
                 &resolved,
+                selected_compiler,
             )?;
             let build_environment_lto = lto::activate_build_environment(
                 &lto_table,
                 &build_environment_lto_policy,
                 reg.product_any()?,
                 &resolved,
+                selected_compiler,
             )?;
             let resolution = marker::resolution_digest(&version, &order);
+            let compiler_identity = selected_compiler
+                .map(|selected| selected.identity_text())
+                .unwrap_or_default();
             let inputs = marker::inputs_digest_with_linker(
                 &order,
                 &sel,
@@ -3026,6 +3124,7 @@ fn run_body(
                 &dep_variants,
                 &product_strip,
                 &product_lto.identity_text(),
+                &compiler_identity,
             );
             let prepared = prepare_order(
                 &reg,
@@ -3042,6 +3141,7 @@ fn run_body(
                 probe,
                 product_lto.clone(),
                 build_environment_lto.clone(),
+                &compiler_res,
             )?;
 
             let sapi_scheme = sections::scheme_args("sapi", &selected_sapi);
@@ -3134,6 +3234,7 @@ fn run_body(
                 scheme: &scheme,
                 tools: &prepared.tools,
                 toolchain: prepared.toolchain.resolved.as_ref(),
+                compiler: prepared.compiler.as_ref(),
                 linker: Some(&prepared.linker),
                 backup,
                 build: &build_key,
@@ -3327,6 +3428,7 @@ fn run_body(
                     product_lto_policy.enabled,
                     build_environment_lto_policy.enabled,
                 );
+                append_toolchain_arg(&mut command, project.compiler.as_ref());
                 print!("{}", buildenv::scheme_text(&project, command));
             } else {
                 let command = marker::scheme_command_scoped(
@@ -3349,6 +3451,7 @@ fn run_body(
                     product_lto_policy.enabled,
                     build_environment_lto_policy.enabled,
                 );
+                append_toolchain_arg(&mut command, project.compiler.as_ref());
                 print!("{}", buildenv::scheme_text(&project, command));
             }
         }
@@ -3441,6 +3544,25 @@ fn run_body(
                 .and_then(|spec| spec.mode.as_deref());
             let mode =
                 manage::mode_for_add(&reg, &product, &series, &component, explicit, static_intent)?;
+            let compiler_res = resolve_compiler(
+                &compiler_table,
+                compiler_request.as_ref(),
+                &reg,
+                buildenv::in_container() && !download.offline && !download.downloads,
+            )?;
+            if matches!(compiler_res, compiler::Resolved::Unavailable { .. }) {
+                bail!(
+                    "选定编译器当前不可用：\n{}",
+                    compiler_failure_details(&reg, &compiler_res)
+                );
+            }
+            let selected_compiler_state =
+                compiler_res.selected().map(compiler::CompilerState::from);
+            let compiler_changed = selected_compiler_state.is_some()
+                && project.compiler.as_ref() != selected_compiler_state.as_ref();
+            if let Some(state) = selected_compiler_state {
+                project.compiler = Some(state);
+            }
 
             let tree_version = project.installed_version.clone();
             let tree = marker::tree_path(&cli.root, &target_name, &tree_version);
@@ -3495,6 +3617,9 @@ fn run_body(
                         baseline.per_component.get(&name),
                     ) && dep_intents_equivalent(&effective.dep_intents, &baseline.dep_intents);
                 if same {
+                    if compiler_changed {
+                        project.save(&state_file)?;
+                    }
                     println!("{name} 已在方案里（{mode}），产物齐全");
                     return Ok(RunOutcome::Done);
                 }
@@ -3607,17 +3732,25 @@ fn run_body(
             )?;
             linker::check_flows(&resolved, &order)?;
             let probe = resolved.probe();
+            let selected_compiler = compiler_res.selected();
+            if let Some(selected) = selected_compiler {
+                scheme
+                    .command
+                    .push_str(&format!(" --toolchain {}", selected.family));
+            }
             let product_lto = lto::activate_product(
                 &lto_table,
                 &product_lto_policy,
                 reg.product_any()?,
                 &resolved,
+                selected_compiler,
             )?;
             let build_environment_lto = lto::activate_build_environment(
                 &lto_table,
                 &build_environment_lto_policy,
                 reg.product_any()?,
                 &resolved,
+                selected_compiler,
             )?;
             let prepared = prepare_order(
                 &reg,
@@ -3634,6 +3767,7 @@ fn run_body(
                 probe,
                 product_lto.clone(),
                 build_environment_lto.clone(),
+                &compiler_res,
             )?;
             let build_features =
                 plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
@@ -3646,6 +3780,7 @@ fn run_body(
                 scheme: &scheme,
                 tools: &prepared.tools,
                 toolchain: prepared.toolchain.resolved.as_ref(),
+                compiler: prepared.compiler.as_ref(),
                 linker: Some(&prepared.linker),
                 backup,
                 build: &build_key,
@@ -3880,17 +4015,40 @@ fn run_body(
             )?;
             linker::check_flows(&resolved, &order)?;
             let probe = resolved.probe();
+            let compiler_res = resolve_compiler(
+                &compiler_table,
+                compiler_request.as_ref(),
+                &reg,
+                rebuilt && buildenv::in_container() && !download.offline && !download.downloads,
+            )?;
+            let selected_compiler = compiler_res.selected();
+            if let Some(message) = compiler_lto_unavailable_message(
+                &reg,
+                &compiler_res,
+                product_lto_policy.enabled,
+                build_environment_lto_policy.enabled,
+            ) {
+                bail!("{message}");
+            }
+            if let Some(selected) = selected_compiler {
+                scheme
+                    .command
+                    .push_str(&format!(" --toolchain {}", selected.family));
+                project.compiler = Some(compiler::CompilerState::from(selected));
+            }
             let product_lto = lto::activate_product(
                 &lto_table,
                 &product_lto_policy,
                 reg.product_any()?,
                 &resolved,
+                selected_compiler,
             )?;
             let build_environment_lto = lto::activate_build_environment(
                 &lto_table,
                 &build_environment_lto_policy,
                 reg.product_any()?,
                 &resolved,
+                selected_compiler,
             )?;
 
             if rebuilt {
@@ -3909,6 +4067,7 @@ fn run_body(
                     probe.clone(),
                     product_lto.clone(),
                     build_environment_lto.clone(),
+                    &compiler_res,
                 )?;
                 let build_features =
                     plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
@@ -3921,6 +4080,7 @@ fn run_body(
                     scheme: &scheme,
                     tools: &prepared.tools,
                     toolchain: prepared.toolchain.resolved.as_ref(),
+                    compiler: prepared.compiler.as_ref(),
                     linker: Some(&prepared.linker),
                     backup,
                     build: &build_key,
@@ -4027,6 +4187,10 @@ fn run_body(
                     &dep_variants,
                     &product_strip,
                     &product_lto.identity_text(),
+                    &compiler_res
+                        .selected()
+                        .map(|selected| selected.identity_text())
+                        .unwrap_or_default(),
                 );
                 record.scheme_cmd = scheme.command.clone();
                 marker::write(&cli.root, &target_name, &tree_version, &record)?;
@@ -4036,6 +4200,97 @@ fn run_body(
         }
     }
     Ok(RunOutcome::Done)
+}
+
+/// 解析显式选择的编译器族；容器里缺命令时按宿主提示装包后重试。
+fn resolve_compiler(
+    table: &compiler::Table,
+    request: Option<&compiler::Request>,
+    reg: &Registry,
+    auto_install: bool,
+) -> Result<compiler::Resolved> {
+    let Some(request) = request else {
+        return Ok(compiler::Resolved::Implicit);
+    };
+    let mut auto = auto_install;
+    loop {
+        let resolved = compiler::resolve(table, request)?;
+        if !auto {
+            return Ok(resolved);
+        }
+        let compiler::Resolved::Unavailable {
+            missing, blocked, ..
+        } = &resolved
+        else {
+            return Ok(resolved);
+        };
+        if missing.is_empty() {
+            return Ok(resolved);
+        }
+        let Some(report) = reg.host.report(missing, &[], BTreeMap::new(), blocked.clone()) else {
+            return Ok(resolved);
+        };
+        buildenv::install_missing(&report)?;
+        auto = false;
+    }
+}
+
+/// 显式选择的编译器不可用时，汇总缺失命令、探测失败和候选说明。
+fn compiler_failure_details(reg: &Registry, compiler_res: &compiler::Resolved) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let missing = compiler_res.missing();
+    if !missing.is_empty() {
+        if let Some(report) = reg.host.report(missing, &[], BTreeMap::new(), Vec::new()) {
+            parts.push(report.error_message());
+        } else {
+            parts.push(format!("缺少编译器命令：{}", missing.join(" ")));
+        }
+    }
+    if !compiler_res.blocked().is_empty() {
+        let mut text = String::from("编译器探测失败：");
+        for reason in compiler_res.blocked() {
+            text.push_str(&format!("\n  {reason}"));
+        }
+        parts.push(text);
+    }
+    if !compiler_res.notes().is_empty() {
+        let mut text = String::from("候选编译器不可用：");
+        for note in compiler_res.notes() {
+            text.push_str(&format!("\n  {note}"));
+        }
+        parts.push(text);
+    }
+    if parts.is_empty() {
+        parts.push("没有可用的编译器候选".to_owned());
+    }
+    parts.join("\n")
+}
+
+/// 显式编译器不可用且要启用 LTO 时，不能吞掉缺失/探测失败原因。
+fn compiler_lto_unavailable_message(
+    reg: &Registry,
+    compiler_res: &compiler::Resolved,
+    product_lto: bool,
+    build_environment_lto: bool,
+) -> Option<String> {
+    if !matches!(compiler_res, compiler::Resolved::Unavailable { .. }) {
+        return None;
+    }
+    if !(product_lto || build_environment_lto) {
+        return None;
+    }
+    let mut disable = Vec::new();
+    if product_lto {
+        disable.push("--no-lto");
+    }
+    if build_environment_lto {
+        disable.push("--no-lto-build-environment");
+    }
+    Some(format!(
+        "选定编译器当前不可用，无法启用 LTO：\n{}\n请先准备编译器，或加 {} 关闭对应作用域的 LTO",
+        compiler_failure_details(reg, compiler_res),
+        disable.join(" ")
+    ))
 }
 
 /// 解析 Linker；容器里整条链都不可用时先装包，再按 §3.2 重新解析一次。
@@ -4073,6 +4328,8 @@ pub struct Prepared<'a> {
     pub linker: linker::Resolved,
     /// 探测到的 Linker 可执行文件和版本；只用于 plan 展示。
     pub probe: Option<linker::Probed>,
+    /// 显式选择的编译器族；None 表示沿用默认 CC / CXX 行为。
+    pub compiler: Option<compiler::Selected>,
     pub host: Option<host_commands::Report>,
     /// 本次生效的 Product LTO 配方与编译器；关闭时 enabled=false。
     pub product_lto: lto::Effective,
@@ -4100,6 +4357,7 @@ fn prepare_order<'a>(
     probe: Option<linker::Probed>,
     product_lto: lto::Effective,
     build_environment_lto: lto::Effective,
+    compiler_res: &compiler::Resolved,
 ) -> Result<Prepared<'a>> {
     let product = reg.product_any()?;
     let locked = if lock {
@@ -4128,14 +4386,19 @@ fn prepare_order<'a>(
         full.push(node);
     }
     full.extend(order.iter().copied());
-    let toolchain = if check_host {
+    let toolchain = if !check_host {
+        toolchain::Checked::default()
+    } else if let Some(selected) = compiler_res.selected() {
+        toolchain::check_selected(product, selected)?
+    } else if matches!(compiler_res, compiler::Resolved::Implicit) {
         toolchain::check(product)?
     } else {
+        // 显式选择的编译器当前不可用：缺失命令并入宿主提示，不能再探测默认 gcc。
         toolchain::Checked::default()
     };
 
     // 缺命令用命令名；feature_check 的 need_packages 用它给的键，和缺命令同一条聚合。
-    let mut missing: Vec<String> = Vec::new();
+    let mut missing: Vec<String> = compiler_res.missing().to_vec();
     let mut reasons: BTreeMap<String, String> = BTreeMap::new();
     for item in resolution
         .unresolved
@@ -4179,6 +4442,16 @@ fn prepare_order<'a>(
             }
         }
     }
+    for reason in compiler_res.blocked() {
+        if seen.insert(reason.clone()) {
+            blocked.push(reason.clone());
+        }
+    }
+    for note in compiler_res.notes() {
+        if seen.insert(note.clone()) {
+            blocked.push(note.clone());
+        }
+    }
     let host = if check_host {
         reg.host.report(
             &toolchain.missing,
@@ -4209,6 +4482,7 @@ fn prepare_order<'a>(
                     probe,
                     product_lto,
                     build_environment_lto,
+                    compiler_res,
                 );
             }
             bail!("{}", report.error_message());
@@ -4224,6 +4498,7 @@ fn prepare_order<'a>(
         toolchain,
         linker,
         probe,
+        compiler: compiler_res.selected().cloned(),
         host,
         product_lto,
         build_environment_lto,
@@ -4847,6 +5122,14 @@ fn invalidate_marker(root: &Path, target: &str, version: &str) -> Result<()> {
         Err(err) => {
             Err(err).with_context(|| format!("删除旧完成标记 {} 失败", marker_path.display()))
         }
+    }
+}
+
+fn append_toolchain_arg(command: &mut String, compiler: Option<&compiler::CompilerState>) {
+    if let Some(compiler) = compiler
+        && !compiler.family.is_empty()
+    {
+        command.push_str(&format!(" --toolchain {}", compiler.family));
     }
 }
 

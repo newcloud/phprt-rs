@@ -195,6 +195,15 @@ impl LtoScopeReport {
 
 #[derive(Debug, Serialize)]
 pub struct ToolchainReport {
+    /// 显式选择的编译器族（gcc / clang）；未显式选择为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub family: String,
+    /// 编译器族来源：cli / state / bundle；未显式选择为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// Bundle 回退或选择说明。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
     pub cc: String,
     pub gcc: String,
     pub cxx: String,
@@ -802,6 +811,21 @@ pub fn build(
     }
     let toolchain = match &prepared.toolchain.resolved {
         Some(selected) => Some(ToolchainReport {
+            family: prepared
+                .compiler
+                .as_ref()
+                .map(|item| item.family.clone())
+                .unwrap_or_default(),
+            source: prepared
+                .compiler
+                .as_ref()
+                .map(|item| item.source.clone())
+                .unwrap_or_default(),
+            note: prepared
+                .compiler
+                .as_ref()
+                .map(|item| item.note.clone())
+                .unwrap_or_default(),
             cc: selected.facts.cc.clone(),
             gcc: selected.facts.gcc.clone(),
             cxx: selected.facts.cxx.clone(),
@@ -820,6 +844,9 @@ pub fn build(
                 .as_ref()
                 .is_some_and(|toolchain| !toolchain.gxx.is_empty());
             Some(ToolchainReport {
+                family: String::new(),
+                source: String::new(),
+                note: String::new(),
                 cc: crate::toolchain::cc_name(product),
                 gcc: String::new(),
                 cxx: if declares_cxx {
@@ -1458,6 +1485,12 @@ pub fn to_text(sim: &Sim) -> String {
 
     if let Some(tc) = &sim.toolchain {
         out.push_str("\ntoolchain\n");
+        if !tc.family.is_empty() {
+            out.push_str(&format!("  family    {} ({})\n", tc.family, tc.source));
+        }
+        if !tc.note.is_empty() {
+            out.push_str(&format!("  note      {}\n", tc.note));
+        }
         if tc.missing.iter().any(|name| name == &tc.cc) {
             out.push_str(&format!("  cc        {} (缺少)\n", tc.cc));
         } else {

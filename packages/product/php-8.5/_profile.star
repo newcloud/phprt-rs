@@ -18,7 +18,15 @@ curl.cainfo    = "${SSL_CERT_FILE}"
 # 外部扩展 static fold 时，phprt 会把组件源码复制进 ext/<name> 并写 .phprt-fold-external 标记；PHP 发布包的
 # configure 是打包时生成的，必须用 buildconf 重新扫描 ext/ 才会识别新扩展。
 # 没有外部 fold 组件时命令什么都不做，也不需要 autoconf。
-EXT_FOLD_PREPARE = [
+# Clang 不认 PHP 8.5 及以前 Zend.m4 尝试探测的 GCC 专用告警选项，
+# 但它的探测方式仍会把这些选项写进 CFLAGS；在 clang 构建时跳过它们。
+CLANG_WARNING_PREPARE = ["""case "$CC" in *clang*)
+  if [ -f Zend/Zend.m4 ]; then sed -i -e 's/\[CFLAGS="\$CFLAGS -Wimplicit-fallthrough=1"\]/[:]/' -e 's/\[CFLAGS="-Wduplicated-cond \$CFLAGS"\]/[:]/' -e 's/\[CFLAGS="-Wlogical-op \$CFLAGS"\]/[:]/' Zend/Zend.m4; fi
+  if [ -f configure ]; then sed -i -e 's/CFLAGS="\$CFLAGS -Wimplicit-fallthrough=1"/:/' -e 's/CFLAGS="-Wduplicated-cond \$CFLAGS"/:/' -e 's/CFLAGS="-Wlogical-op \$CFLAGS"/:/' configure; fi
+  ;;
+esac"""]
+
+EXT_FOLD_PREPARE = CLANG_WARNING_PREPARE + [
     'if [ -f .phprt-fold-external ]; then ./buildconf --force; fi',
 ]
 

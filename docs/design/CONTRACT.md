@@ -297,11 +297,12 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   按最终 `(slot, package, package_line)` 匹配，逻辑线只参与约束。`[target...]` 命中时
   覆盖 `deps` / `dep_options` / `component_options` / `default_components` / domain；
   未命中块不生效也不告警，但结构 / 作用域错误仍在校验与 `audit` 离选校验中报错。
-- `[toolchain]` 有 `linker` / `linker_fallback` 和子表 `lto`。`linker` / `linker_fallback`
-  表达 Linker 偏好和有序回退，属于 Preference；`--linker` 是 Requirement。`system`
-  是保留值，不注入、不探测，只能显式写在回退链最后。空字符串报错。Linker 能力表和
-  注入方式在 `packages/toolchain.toml`，不在 bundle 里。`[toolchain.lto]` 只允许
-  `enabled` 布尔值，只作为 Build Environment LTO 的 Platform 默认值；Product LTO
+- `[toolchain]` 有 `linker` / `linker_fallback`、`compiler` / `compiler_fallback` 和子表
+  `lto`。`linker` / `linker_fallback` 与 `compiler` / `compiler_fallback` 表达偏好和
+  有序回退，属于 Preference；`--linker` / `--toolchain` 是 Requirement。`system` 是
+  Linker 的保留值，不注入、不探测，只能显式写在回退链最后。空字符串报错。Linker /
+  编译器能力表和注入方式在 `packages/toolchain.toml`，不在 bundle 里。`[toolchain.lto]`
+  只允许 `enabled` 布尔值，只作为 Build Environment LTO 的 Platform 默认值；Product LTO
   默认值只由 Product / Series Bundle 的 `[product_build.lto]` 决定。
 ### Strip 策略
 

@@ -307,13 +307,14 @@ default_answer = "y"
 | `--strip-build-environment` / `--no-strip-build-environment` | 持久启用 / 禁用 Build Environment Strip（Dep、phprt 管理的 Tool）；构建成功后写入 state |
 | `--lto` / `--no-lto` | 持久启用 / 禁用 Product LTO（Product、组件、扩展）；只覆盖 Product 的 `enabled`，具体配方取 `packages/toolchain.toml` 的 `[compilers.<族>.lto]`；构建成功后写入 state |
 | `--lto-build-environment` / `--no-lto-build-environment` | 持久启用 / 禁用 Build Environment LTO（Dep）；只覆盖 Build Environment 的 `enabled`，具体配方取同一能力表；构建成功后写入 state |
+| `--toolchain <FAMILY>` | 本次强制选择编译器族（当前支持 `gcc` / `clang`）；只在 `install` / `update` / `plan` / `add` 接收；缺编译器时报错，不走 Bundle 回退 |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`、`cli,embed-static`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
 | `--configure=ARG` | 追加给 PHP configure 的参数；每次一个，可重复。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--modules <SPEC>` | nginx 的编译模块；如 `http_ssl,http_v2` |
 | `--php-path <PATH>` | FrankenPHP 的 PHP 树；必须已经装好、带 embed（`libphp.so` 或 `libphp.a`）和 ZTS。见 [PHP.md](PHP.md) |
 
-持久化组件方案用 `add` / `remove`；`install` / `update` 把最终方案（包括 `--component` 和 `--disable-default-component` 的结果）写进 state，只预览用 `plan`。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。Strip 的四组开关在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的策略。全局 `--platform-bundle` 在解析 Bundle 的命令上生效，选择规则见 §3.5。
+持久化组件方案用 `add` / `remove`；`install` / `update` 把最终方案（包括 `--component` 和 `--disable-default-component` 的结果）写进 state，只预览用 `plan`。`--sapi` / `--thread-safety` / `--configure` / `--modules` / `--php-path` 在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的选择。`--linker` 与 `--toolchain` 在 `install` / `update` / `add` / `plan` 上接收。`--feature` 在 `install` / `update` / `plan` 上接收。Strip 的四组开关在 `install` / `update` / `plan` 上接收；`add` / `remove` 沿用 state 里的策略。全局 `--platform-bundle` 在解析 Bundle 的命令上生效，选择规则见 §3.5。
 
 Strip 是安装实例的持久构建策略，不是一次性命令开关：首次安装从 Platform Bundle 的 `[build_environment.strip]` 取默认值，Product Bundle 的 `[product_build.strip]` 按字段覆盖 Product Strip；两个范围分别保存到 `state.strip`，后续命令只覆盖对应的 `enabled`。`--reinstall` 保留 state 中的 Strip 策略（切换 Platform Bundle 也保留旧策略）；需要采用新 Bundle 配置时用 `--reset`。`scheme` / `scheme --lock` 的导出命令末尾带 `--strip`/`--no-strip` 和 `--strip-build-environment`/`--no-strip-build-environment`。
 
@@ -440,6 +441,14 @@ phprt install php@8.5 --linker system
   `LDFLAGS`，本阶段是已知限制。
 - 解析成具名 Linker 时，`inputs_digest()` 记录解析后的名字和用到的 Flow 声明；回退到
   `bfd` 与直接选 `bfd` 的指纹相同。`system` / 未配置不产生额外指纹。
+
+编译器族由 `packages/toolchain.toml` 的 `[compilers.<族>]` 声明（当前 `gcc` / `clang` 的 `cc` / `cxx` 命令）。选择和声明分开：
+
+- 不传 `--toolchain`、state 也未记录且 Bundle 未配置时，保持现有 `CC` / `CXX` 行为（默认 `gcc` / `g++`）。
+- 显式选择优先级为 `--toolchain` > `state.compiler`（非 `--reset`）> Platform Bundle 的 `[toolchain] compiler` + `compiler_fallback`（有序回退）> 默认行为。`--toolchain` 和 state 记录都是硬要求，不走回退；已安装实例切换编译器族必须加 `--reinstall` 或 `--reset`。
+- 选定后探测 `cc` / `cxx` 的版本、`-dumpmachine` triple，并对 C 和 C++ 各做一次编译加链接冒烟测试；不支持或探测失败的族在解析期报错。显式选择会把这些命令注入产品、组件和依赖的环境 `CC` / `CXX`，CMake 节点额外传 `-DCMAKE_C_COMPILER=` / `-DCMAKE_CXX_COMPILER=`；工具节点仍按宿主工具链构建。
+- 实际选中的编译器身份写入 `state.compiler`，`scheme` 对其导出 `--toolchain <族>`；`plan` / `show` 的 toolchain 段显示族与来源。`add` 在目标未安装或方案已存在时也会校验并记录本次编译器选择，不会静默丢弃 `--toolchain`。宿主缺 `clang` / `clang++` 时进入统一的 `host commands` 缺失清单，OCI 构建实例会自动安装 `clang` 包后重试；若此时任一 LTO 作用域已开启，解析错误会保留缺失命令或冒烟测试失败原因，并提示关闭对应作用域的 `--no-lto` / `--no-lto-build-environment`。
+- 当前首期只支持宿主探测，不下载受管 LLVM 工具链，也未实现 `[compilers.clang.lto]` 配方；因此使用 `--toolchain clang` 时若任一 LTO 作用域有效开启，解析期明确报“族 clang 没有 LTO 配方”，需加 `--no-lto` / `--no-lto-build-environment`。工具节点仍按宿主工具链构建，其签名与 `build.json` 记录宿主实际编译器，不跟随显式选择的编译器族。Clang LTO、LLVMgold / lld 校验与 `llvm` Strip 分组尚未接入（见 [../plan/CLANG-LTO.md](../plan/CLANG-LTO.md)）。
 
 `--php-path` 只对声明了这个输入的 FrankenPHP 生效：相对路径按 `--root` 解析，写进 state 时存绝对路径；路径含空格或 `~` 直接报错。`--php-path=` 不能用来清空必填输入。
 
@@ -1208,13 +1217,13 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 ### 5.2 格式
 
-当前 schema 版本是 16；`target` / `tag` / `package_name` / `platform_bundle` / `lto` 记录安装目标、Bundle 身份和两个作用域的 LTO 启用策略，`component_bindings` 单独保存组件显式线，
+当前 schema 版本是 17；`target` / `tag` / `package_name` / `platform_bundle` / `lto` / `compiler` 记录安装目标、Bundle 身份、两个作用域的 LTO 启用策略和显式选择的编译器身份，`component_bindings` 单独保存组件显式线，
 `sections` / `thread_safety` / `features` / `tools` / `build` / `default_static` 等是
 可选字段，旧文件没有它们时按兼容规则读取：
 
 ```json
 {
-  "version": 16,
+  "version": 17,
   "active": true,
   "product": "php",
   "series": "8.5",
@@ -1225,6 +1234,16 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
   "lto": {
     "product": { "enabled": false },
     "build_environment": { "enabled": true }
+  },
+  "compiler": {
+    "family": "clang",
+    "cc": "clang",
+    "cxx": "clang++",
+    "version": "21.1.8",
+    "cxx_version": "21.1.8",
+    "triple": "x86_64-redhat-linux-gnu",
+    "arch": "x86_64",
+    "source": "cli"
   },
   "installed_version": "8.5.12",
   "bindings": {
@@ -1290,7 +1309,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，当前 16；v3–v12 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；v11→v12 把旧 State 已解析值按当时作用域记为 `migrated` 快照；v12→v13 新增 `strip`，缺失按关闭读取；v13→v14 拆出 `component_bindings`、把旧 `php-<系列>` `package_name` 归一为自然名；v14→v15 新增 `lto`，缺失按关闭读取；v15→v16 把单一 `lto.enabled` 拆为 `product` / `build_environment` 两个作用域），更旧的直接报错 |
+| `version` | schema 版本，当前 17；v3–v12 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；v11→v12 把旧 State 已解析值按当时作用域记为 `migrated` 快照；v12→v13 新增 `strip`，缺失按关闭读取；v13→v14 拆出 `component_bindings`、把旧 `php-<系列>` `package_name` 归一为自然名；v14→v15 新增 `lto`，缺失按关闭读取；v15→v16 把单一 `lto.enabled` 拆为 `product` / `build_environment` 两个作用域；v16→v17 新增 `compiler`，缺失表示沿用默认行为），更旧的直接报错 |
 | `active` | 方案是否已经初始化。false 时下次 `run_body` 按当前 EffectiveBundle seed 默认组件；写过方案（包括空方案）后 `components` 就是权威列表 |
 | `product` | 逻辑 Product（如 `php`），用于 Recipe / Component / Package 归属 |
 | `series` | 产品系列 |
@@ -1324,6 +1343,7 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
 | `strip` | 两个独立的有效 Strip 策略：`product`（Product / Extension）和 `build_environment`（Dep / Tool）；每个范围包含 `enabled`、`tool`（当前 `gnu`）和 `gnu` 参数；旧 state 缺失时已安装实例按关闭处理 |
 | `lto` | 安装实例两个独立作用域的 LTO 启用策略：`{ "product": { "enabled": bool }, "build_environment": { "enabled": bool } }`；旧 state 缺失时两个作用域都按关闭处理，v15 旧值迁移后两处相同 |
+| `compiler` | 显式选择的编译器身份：`family` / `cc` / `cxx` / `version` / `cxx_version` / `triple` / `arch` / `source`；未写表示沿用默认 `CC` / `CXX` 行为 |
 
 旧 State 同时校验 `target == generate_target(product, tag)` 且 `product` / `series` /
 `tag` / `package_name` 与当前解析到的 Bundle 身份一致；不一致或原 Bundle 被删除时明确
@@ -1591,7 +1611,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | `tree` | `.phprt/<安装目标>-<产品版本>` |
 | `dependency_layout` | `product-local` / `shared-opt`；文本输出在头部显示为 `layout` |
 | `sapi` / `modules`（按段名展开） | 本次段选择：条目名 → 配置名 → 值；没有这个段的产品不出现该字段 |
-| `toolchain` | 实际编译器档位；产品没有 `toolchain` 声明时为 `null` |
+| `toolchain` | 实际编译器档位；显式选择编译器族（`--toolchain` / state / Bundle）时还带 `family` / `source` / `note`，未显式选择且产品没有 `toolchain` 声明时为 `null` |
 | `linker` | 本次 Linker 的偏好链和解析结果，字段见下 |
 | `lto` | 本次两个作用域的 LTO：`product` 与 `build_environment` 各自包含 `enabled` / `source` / `family` / `compiler` / `compile` / `link` / `archive_tool` / `allowed_linkers` / `plugin` / `note`；文本形式在 `linker` 段后打印 `lto` 段，并分 `product` / `build_environment` 子段 |
 | `tools` | 本次用到的构建工具（host + built）以及解析失败项 |
@@ -1674,7 +1694,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 
 ### 6.3 文本格式
 
-先打印头部、toolchain 段、linker 段、lto 段（含 `product` / `build_environment` 两组）、tools 段、host commands 段和构建顺序，再逐节点输出：
+先打印头部、toolchain 段（显式选择时显示 `family` / `source`）、linker 段、lto 段（含 `product` / `build_environment` 两组）、tools 段、host commands 段和构建顺序，再逐节点输出：
 
 ```text
 phprt plan

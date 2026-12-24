@@ -34,6 +34,8 @@ pub struct Options<'a> {
     pub tools: &'a crate::tools::Resolution,
     /// 选中的编译器档位；产品没有 toolchain 声明时为 None。
     pub toolchain: Option<&'a crate::toolchain::Resolved>,
+    /// 显式选择的编译器族；None 表示沿用现有 CC / CXX 行为。
+    pub compiler: Option<&'a crate::compiler::Selected>,
     /// 本次解析出的 Linker；None 表示不注入（测试或未解析）。
     pub linker: Option<&'a crate::linker::Resolved>,
     /// 是否按产品规则备份被改写的登记文件。
@@ -673,6 +675,9 @@ pub fn run(
             }
         }
 
+        if target.kind != Kind::Tool {
+            append_compiler_env(&mut env, opts.compiler);
+        }
         if target.kind != Kind::Tool
             && let Some(dir) = &pkgconfig_dir
         {
@@ -734,6 +739,7 @@ pub fn run(
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("product:{} 缺少 build", target.name))?;
                 let mut plan = crate::flow::explain(flow, &extra, &node_ctx, reg)?;
+                apply_compiler_to_plan(&mut plan, opts.compiler);
                 if let Some(usage) = &linker_usage {
                     crate::linker::apply_to_plan(usage, &mut plan)?;
                 }
@@ -977,6 +983,10 @@ pub fn run(
     let target = format!("{}@{}", opts.target.target, opts.target.series);
     write_entry(&root, product, &opts.target.target, &target)?;
     // 整条流水线（含产品校验和入口）都成功了才写完成标记，且是最后一步。
+    let compiler_identity = opts
+        .compiler
+        .map(|selected| selected.identity_text())
+        .unwrap_or_default();
     let installed = marker::InstalledTree {
         version: product.version.clone(),
         target: opts.target.target.clone(),
@@ -998,6 +1008,7 @@ pub fn run(
             opts.dep_variants,
             &opts.product_strip,
             &opts.product_lto.identity_text(),
+            &compiler_identity,
         ),
         scheme_cmd: opts.scheme.command.clone(),
         toolchain: opts
@@ -1034,12 +1045,10 @@ pub fn plan(
     let mut tools: BTreeMap<(String, String), PlannedTool> = BTreeMap::new();
     let mut dep_builds: BTreeMap<DepKey, DepEntry> = BTreeMap::new();
     let mut tool_sigs: BTreeMap<(String, String), String> = BTreeMap::new();
-    // 工具签名要记实际编译器；没有 toolchain 声明时也要探测一次 CC。
+    // 工具节点按宿主工具链构建，不继承显式选择的编译器族；签名要记实际使用的
+    // 宿主编译器，不能把产品选中的 Clang 事实套到仍由宿主 GCC 编译的工具上。
     let compiler = if order.iter().any(|node| node.kind == Kind::Tool) {
-        Some(match opts.toolchain {
-            Some(selected) => selected.facts.clone(),
-            None => crate::toolchain::probe(product, false)?,
-        })
+        Some(crate::toolchain::probe(product, false)?)
     } else {
         None
     };
@@ -1214,6 +1223,7 @@ fn plan_dep_variant(
         append_env(&mut env, "CFLAGS", &selected.cflags);
         append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
     }
+    append_compiler_env(&mut env, opts.compiler);
     append_lto_env(&mut env, &dep_lto);
     // 静态库可能被链进共享库或 PIE，统一按 PIC 编译。
     if let Some(variant) = variant {
@@ -1232,8 +1242,14 @@ fn plan_dep_variant(
         crate::linker::append_env(&mut env, usage)?;
     }
 
-    let (provisional_commands, _) =
-        dep_build_commands(reg, target, features, &node_ctx, linker_usage.as_ref())?;
+    let (provisional_commands, _) = dep_build_commands(
+        reg,
+        target,
+        features,
+        &node_ctx,
+        linker_usage.as_ref(),
+        opts.compiler,
+    )?;
     let artifacts = artifacts_expanded(&target.dep_artifacts(), target);
     let provisional_artifacts: Vec<PathBuf> =
         artifacts.iter().map(|item| prefix.join(item)).collect();
@@ -1290,8 +1306,14 @@ fn plan_dep_variant(
             &ctx_deps(dep_builds, requests, Some(preferred)),
             &paths.opt,
         );
-        let (commands, labels) =
-            dep_build_commands(reg, target, features, &real_ctx, linker_usage.as_ref())?;
+        let (commands, labels) = dep_build_commands(
+            reg,
+            target,
+            features,
+            &real_ctx,
+            linker_usage.as_ref(),
+            opts.compiler,
+        )?;
         (commands, labels)
     };
     let log = step_log(
@@ -1965,6 +1987,42 @@ fn append_env(env: &mut BTreeMap<String, String>, key: &str, extra: &str) {
     env.insert(key.to_owned(), value);
 }
 
+/// 把显式选中的编译器族注入构建环境：CC / CXX。
+fn append_compiler_env(
+    env: &mut BTreeMap<String, String>,
+    compiler: Option<&crate::compiler::Selected>,
+) {
+    let Some(selected) = compiler else {
+        return;
+    };
+    env.insert("CC".to_owned(), selected.cc.clone());
+    env.insert("CXX".to_owned(), selected.cxx.clone());
+}
+
+/// CMake 的编译器选择通过 `CMAKE_*_COMPILER` 变量传入，不依赖环境里的 CC / CXX。
+fn apply_compiler_to_plan(
+    plan: &mut crate::flow::FlowPlan,
+    compiler: Option<&crate::compiler::Selected>,
+) {
+    let Some(selected) = compiler else {
+        return;
+    };
+    let Some(Cmd::Program { program, args }) = &mut plan.configure else {
+        return;
+    };
+    if program != "cmake" {
+        return;
+    }
+    for (prefix, value) in [
+        ("-DCMAKE_C_COMPILER=", &selected.cc),
+        ("-DCMAKE_CXX_COMPILER=", &selected.cxx),
+    ] {
+        if !args.iter().any(|arg| arg.starts_with(prefix)) {
+            args.push(format!("{prefix}{value}"));
+        }
+    }
+}
+
 /// 把 LTO 配方注入目标节点的环境：编译参数、链接参数和归档工具。
 ///
 /// `lto = "self"` 时 recipe 自己配置上游 LTO，phprt 不注入任何统一参数或 AR/RANLIB。
@@ -2139,6 +2197,7 @@ fn dep_build_commands(
     features: &BTreeMap<String, Vec<String>>,
     ctx: &Ctx<'_>,
     usage: Option<&crate::linker::Usage>,
+    compiler: Option<&crate::compiler::Selected>,
 ) -> Result<(Vec<Cmd>, Vec<String>)> {
     let extra = render::dep_configure(reg, target, features.get(&target.name), ctx)?;
     let flow = target
@@ -2151,6 +2210,7 @@ fn dep_build_commands(
         None => crate::flow::explain(flow, &extra, ctx, reg)?,
     };
     let has_configure = plan.configure.is_some();
+    apply_compiler_to_plan(&mut plan, compiler);
     if let Some(usage) = usage {
         crate::linker::apply_to_plan(usage, &mut plan)?;
     }
@@ -5659,7 +5719,7 @@ mod tests {
         let build = |enabled: Vec<String>| {
             let features = BTreeMap::from([("libcurl".to_owned(), enabled)]);
             let (commands, labels) =
-                dep_build_commands(&reg, &target, &features, &ctx, None).unwrap();
+                dep_build_commands(&reg, &target, &features, &ctx, None, None).unwrap();
             let lines: Vec<String> = commands.iter().map(Cmd::display).collect();
             let record = dep_record(
                 &target,
@@ -5770,6 +5830,7 @@ mod tests {
             scheme: &scheme,
             tools: &tools,
             toolchain: None,
+            compiler: None,
             linker: None,
             backup: false,
             // 用 oci 环境键，跳过宿主编译器探测；签名仍会算出来。
@@ -5922,6 +5983,7 @@ mod tests {
             scheme,
             tools,
             toolchain: None,
+            compiler: None,
             linker: None,
             backup: false,
             build: "oci:test",

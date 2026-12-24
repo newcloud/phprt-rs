@@ -75,6 +75,10 @@ pub struct Bundle {
     pub linker: Option<String>,
     /// 全局层的 Linker 回退链；第一项是第一备选。
     pub linker_fallback: Vec<String>,
+    /// 全局层的编译器族偏好；None 表示沿用默认 CC / CXX 行为。
+    pub compiler: Option<String>,
+    /// 全局层的编译器族回退链；第一项是首选 compiler 之后的第一备选。
+    pub compiler_fallback: Vec<String>,
     /// 其余默认值的来源：`default_components.<名>` / `domain.<段>`。
     pub sources: BTreeMap<String, Sourced>,
     /// Build Environment LTO 有效值（平台 `[toolchain.lto]` 默认；Dep）。
@@ -117,6 +121,10 @@ pub struct GlobalBundle {
     pub linker: Option<String>,
     /// Linker 回退链；只在全局层允许。
     pub linker_fallback: Vec<String>,
+    /// 编译器族偏好；只在全局层允许，`None` 表示沿用默认行为。
+    pub compiler: Option<String>,
+    /// 编译器族回退链。
+    pub compiler_fallback: Vec<String>,
     /// Platform Bundle `[toolchain.lto].enabled`；只作为 Build Environment LTO 默认。
     pub lto: Option<bool>,
     /// `[build_environment.strip]` 声明；同时作为 Product Strip 的默认值。
@@ -1147,6 +1155,8 @@ struct ParsedLayer {
     default_components: BTreeSet<String>,
     linker: Option<String>,
     linker_fallback: Vec<String>,
+    compiler: Option<String>,
+    compiler_fallback: Vec<String>,
     lto: Option<bool>,
     build_environment_strip: Option<StripDeclaration>,
     product_build_strip: Option<StripDeclaration>,
@@ -1165,6 +1175,8 @@ impl ParsedLayer {
             dep_options: self.dep_options,
             linker: self.linker,
             linker_fallback: self.linker_fallback,
+            compiler: self.compiler,
+            compiler_fallback: self.compiler_fallback,
             lto: self.lto,
             build_environment_strip: self.build_environment_strip,
             target: self.target,
@@ -1222,10 +1234,12 @@ fn parse_layer(
                     path.display()
                 ),
                 "toolchain" => {
-                    let (linker, fallback, lto) = parse_toolchain(value, path)?;
-                    out.linker = linker;
-                    out.linker_fallback = fallback;
-                    out.lto = lto;
+                    let parsed = parse_toolchain(value, path)?;
+                    out.linker = parsed.linker;
+                    out.linker_fallback = parsed.linker_fallback;
+                    out.lto = parsed.lto;
+                    out.compiler = parsed.compiler;
+                    out.compiler_fallback = parsed.compiler_fallback;
                 }
                 "build_environment" => {
                     out.build_environment_strip = Some(parse_build_environment_strip(value, path)?);
@@ -2005,15 +2019,23 @@ fn parse_default_components(
 }
 
 /// 全局层的 `[toolchain]`：Linker 偏好和有序回退。
-fn parse_toolchain(
-    value: toml::Value,
-    path: &Path,
-) -> Result<(Option<String>, Vec<String>, Option<bool>)> {
+#[derive(Debug, Default)]
+struct ParsedToolchain {
+    linker: Option<String>,
+    linker_fallback: Vec<String>,
+    compiler: Option<String>,
+    compiler_fallback: Vec<String>,
+    lto: Option<bool>,
+}
+
+fn parse_toolchain(value: toml::Value, path: &Path) -> Result<ParsedToolchain> {
     let table = value
         .as_table()
         .ok_or_else(|| anyhow!("{} 的 [toolchain] 必须是表", path.display()))?;
     let mut linker: Option<String> = None;
     let mut fallback: Vec<String> = Vec::new();
+    let mut compiler: Option<String> = None;
+    let mut compiler_fallback: Vec<String> = Vec::new();
     let mut lto: Option<bool> = None;
     for (key, value) in table {
         match key.as_str() {
@@ -2052,46 +2074,102 @@ fn parse_toolchain(
                     fallback.push(text.to_owned());
                 }
             }
+            "compiler" => {
+                let text = value.as_str().ok_or_else(|| {
+                    anyhow!("{} 的 toolchain.compiler 必须是字符串", path.display())
+                })?;
+                let text = text.trim();
+                if text.is_empty() {
+                    bail!("{} 的 toolchain.compiler 不能为空", path.display());
+                }
+                compiler = Some(text.to_owned());
+            }
+            "compiler_fallback" => {
+                let list = value.as_array().ok_or_else(|| {
+                    anyhow!(
+                        "{} 的 toolchain.compiler_fallback 必须是数组",
+                        path.display()
+                    )
+                })?;
+                for item in list {
+                    let text = item.as_str().ok_or_else(|| {
+                        anyhow!(
+                            "{} 的 toolchain.compiler_fallback 里必须是字符串",
+                            path.display()
+                        )
+                    })?;
+                    let text = text.trim();
+                    if text.is_empty() {
+                        bail!("{} 的 toolchain.compiler_fallback 里有空值", path.display());
+                    }
+                    if compiler_fallback.iter().any(|other| other == text) {
+                        bail!(
+                            "{} 的 toolchain.compiler_fallback 重复指定了 {text}",
+                            path.display()
+                        );
+                    }
+                    compiler_fallback.push(text.to_owned());
+                }
+            }
             "lto" => {
                 lto = Some(parse_lto_declaration(value, path, "[toolchain.lto]")?);
             }
             other => bail!(
-                "{} 的 toolchain.{other} 不是允许的字段（允许：linker、linker_fallback、lto）",
+                "{} 的 toolchain.{other} 不是允许的字段（允许：linker、linker_fallback、compiler、compiler_fallback、lto）",
                 path.display()
             ),
         }
     }
 
-    if fallback.is_empty() {
-        return Ok((linker, fallback, lto));
-    }
-    let Some(first) = &linker else {
-        bail!(
-            "{} 写了 toolchain.linker_fallback，但没有 toolchain.linker",
-            path.display()
-        );
-    };
-    if first == "system" {
-        bail!(
-            "{} 的 toolchain.linker=system 时不允许写 linker_fallback",
-            path.display()
-        );
-    }
-    if fallback.iter().any(|item| item == first) {
-        bail!(
-            "{} 的 toolchain.linker_fallback 重复了首选 {first}",
-            path.display()
-        );
-    }
-    for (index, item) in fallback.iter().enumerate() {
-        if item == "system" && index + 1 != fallback.len() {
+    if !compiler_fallback.is_empty() {
+        let Some(first) = &compiler else {
             bail!(
-                "{} 的 toolchain.linker_fallback 里 system 只能放在最后一项",
+                "{} 写了 toolchain.compiler_fallback，但没有 toolchain.compiler",
+                path.display()
+            );
+        };
+        if compiler_fallback.iter().any(|item| item == first) {
+            bail!(
+                "{} 的 toolchain.compiler_fallback 重复了首选 {first}",
                 path.display()
             );
         }
     }
-    Ok((linker, fallback, lto))
+    if !fallback.is_empty() {
+        let Some(first) = &linker else {
+            bail!(
+                "{} 写了 toolchain.linker_fallback，但没有 toolchain.linker",
+                path.display()
+            );
+        };
+        if first == "system" {
+            bail!(
+                "{} 的 toolchain.linker=system 时不允许写 linker_fallback",
+                path.display()
+            );
+        }
+        if fallback.iter().any(|item| item == first) {
+            bail!(
+                "{} 的 toolchain.linker_fallback 重复了首选 {first}",
+                path.display()
+            );
+        }
+        for (index, item) in fallback.iter().enumerate() {
+            if item == "system" && index + 1 != fallback.len() {
+                bail!(
+                    "{} 的 toolchain.linker_fallback 里 system 只能放在最后一项",
+                    path.display()
+                );
+            }
+        }
+    }
+    Ok(ParsedToolchain {
+        linker,
+        linker_fallback: fallback,
+        compiler,
+        compiler_fallback,
+        lto,
+    })
 }
 
 /// 诊断用的 target 表名：cfg 表达式用单引号，triple 用双引号。
@@ -2448,6 +2526,8 @@ struct Merged {
     domain: BTreeMap<String, toml::Value>,
     linker: Option<String>,
     linker_fallback: Vec<String>,
+    compiler: Option<String>,
+    compiler_fallback: Vec<String>,
     build_environment_lto: bool,
     build_environment_lto_origin: Option<String>,
     product_lto: bool,
@@ -2545,6 +2625,14 @@ impl Merged {
         if !layer.linker_fallback.is_empty() {
             self.linker_fallback = layer.linker_fallback.clone();
             self.mark("toolchain.linker_fallback", BundleLayer::Global, file);
+        }
+        if let Some(compiler) = &layer.compiler {
+            self.compiler = Some(compiler.clone());
+            self.mark("toolchain.compiler", BundleLayer::Global, file);
+        }
+        if !layer.compiler_fallback.is_empty() {
+            self.compiler_fallback = layer.compiler_fallback.clone();
+            self.mark("toolchain.compiler_fallback", BundleLayer::Global, file);
         }
         if let Some(enabled) = layer.lto {
             self.build_environment_lto = enabled;
@@ -2688,6 +2776,8 @@ impl Merged {
             domain: self.domain,
             linker: self.linker,
             linker_fallback: self.linker_fallback,
+            compiler: self.compiler,
+            compiler_fallback: self.compiler_fallback,
             sources: self.sources,
             build_environment_lto: self.build_environment_lto,
             build_environment_lto_origin: self.build_environment_lto_origin,

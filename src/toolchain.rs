@@ -123,6 +123,47 @@ pub fn resolve(product: &Target) -> Result<Option<Resolved>> {
     }))
 }
 
+/// 显式选择的编译器族已由 compiler::resolve 验证命令与冒烟测试；
+/// 这里把它的探测事实套入产品 toolchain 档位。
+///
+/// 首期 `gcc` / `gxx` 档位只作用于 GCC 族；Clang 暂不套用这些 GCC 档位，
+/// 后续族专属档位声明再接入。显式选择时即使产品没有 toolchain 声明也返回
+/// 编译器事实，供 plan、构建身份和构建注入使用。
+pub fn check_selected(
+    product: &Target,
+    selected: &crate::compiler::Selected,
+) -> Result<Checked> {
+    let facts = selected.facts();
+    let mut cflags = String::new();
+    let mut cxxflags = String::new();
+    let mut gcc_band = String::new();
+    let mut gxx_band = String::new();
+    if selected.family == "gcc"
+        && let Some(toolchain) = &product.toolchain
+    {
+        if !toolchain.gcc.is_empty() {
+            let band = pick(&toolchain.gcc, &facts.gcc, "gcc", &product.name)?;
+            gcc_band = describe(band);
+            cflags = band.cflags.trim().to_owned();
+        }
+        if !toolchain.gxx.is_empty() {
+            let band = pick(&toolchain.gxx, &facts.gxx, "gxx", &product.name)?;
+            gxx_band = describe(band);
+            cxxflags = band.cxxflags.trim().to_owned();
+        }
+    }
+    Ok(Checked {
+        resolved: Some(Resolved {
+            facts,
+            cflags,
+            cxxflags,
+            gcc_band,
+            gxx_band,
+        }),
+        missing: Vec::new(),
+    })
+}
+
 /// 产品声明了 toolchain 就检查；命令缺失时不探测，返回缺失清单。
 ///
 /// 命令存在但版本不在任何档位里仍然报错：装包不一定能解决，不降级成提示。

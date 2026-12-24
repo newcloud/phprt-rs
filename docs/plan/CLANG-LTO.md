@@ -1,8 +1,11 @@
 # Clang 支持、编译器选择与 LTO
 
-状态：方案，未实现。本文只保留任务 2（添加 Clang）、任务 3（Clang LTO）；
-任务 1（GCC 的 LTO / Fedora 43 方式）已完成，现行行为见 [USER.md](../manual/USER.md)、
-[CONTRACT.md](../design/CONTRACT.md)、[TOOLS.md](../design/TOOLS.md)，方案与验收记录见
+状态：部分实现（方案，未全部实现）。任务 1（GCC 的 LTO / Fedora 43 方式）已完成；
+首期宿主 Clang 选择已落地（`[compilers.gcc]` / `[compilers.clang]`、`--toolchain`、
+Bundle `compiler` / `compiler_fallback`、宿主探测与冒烟测试、`CC` / `CXX` 与 CMake
+编译器注入、状态与 scheme 导出），现行行为见 [USER.md](../manual/USER.md)；
+受管 LLVM 工具链下载、recipe 的族专属兼容声明、`llvm` Strip 分组和任务 3
+（Clang LTO）仍未实现。任务 1 方案与验收记录见
 [GCC-LTO.md](../history/completed/GCC-LTO.md)。
 
 现有机制见 [DESIGN.md](../design/DESIGN.md)、[CONTRACT.md](../design/CONTRACT.md) 和
@@ -384,6 +387,11 @@ allowed_linkers = ["bfd", "lld"]
 和注入通道。
 
 ### 任务 2：添加 Clang（不包含 Clang LTO）
+
+状态：首期已完成宿主选择、探测、CC/CXX/CMake 注入、state/scheme/plan 展示和
+OCI 自动装包验证（见 `tests/ci/history/20261224-1200-clang-oci-nginx/`）；
+剩余受管 LLVM 下载、recipe 族专属声明语法、`llvm` binutils / Strip 分组与完整矩阵
+验证仍待实现。
 
 目标：默认仍是 GCC；用户可以显式选择 Clang 并用它构建整棵目标树，但 Clang 暂不支持
 LTO。本任务包含完整的编译器选择、声明校验、工具链配套和受管提供。
