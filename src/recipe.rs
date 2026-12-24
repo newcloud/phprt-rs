@@ -6899,6 +6899,111 @@ mod build_type_tests {
     }
 
     #[test]
+    fn php_lto_profiles_match_compiler_global_register_rules() {
+        let resources = crate::package::Resources::discover(&dir()).unwrap();
+        let (packages, sources) = resources.load().unwrap();
+        let catalog = sources.to_catalog();
+        let defs = read_defs(&resources.packages_root).unwrap();
+        let platform = crate::platform::PlatformContext::default();
+        let host = crate::host_commands::Env::load(&resources.packages_root, &platform.os).unwrap();
+        let host_ctx = host.recipe_ctx();
+        let arch = platform.target.triple.split('-').next().unwrap();
+        let expected = match arch {
+            "x86_64" => Some("-ffixed-r14 -ffixed-r15"),
+            "i386" | "i686" => Some("-ffixed-esi -ffixed-edi"),
+            "aarch64" => Some("-ffixed-x27 -ffixed-x28"),
+            "powerpc64" | "powerpc64le" => Some("-ffixed-r14 -ffixed-r15"),
+            "riscv64gc" | "riscv64" => Some("-ffixed-x18 -ffixed-x19"),
+            _ => None,
+        };
+
+        for series in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
+            let package = packages
+                .packages
+                .iter()
+                .find(|package| {
+                    package.kind == Kind::Product
+                        && package.product.as_deref() == Some("php")
+                        && package.series.iter().any(|item| item == series)
+                })
+                .unwrap_or_else(|| panic!("缺少 php {series} Product Package"));
+            let artifact = catalog
+                .get(&package.catalog, series)
+                .unwrap_or_else(|| panic!("缺少 php {series} catalog"));
+            let record =
+                source_record_json(series, &artifact.version, &artifact.url, &artifact.sha256);
+            let mut declarations = DeclarationCache::default();
+            declarations.set_lto(true, false);
+            let enabled = package_declaration(
+                &declarations,
+                &defs,
+                RecipeRole::Product,
+                package,
+                package.recipe_path(),
+                "php",
+                Some("php"),
+                Some(series),
+                Some(&artifact.version),
+                Some(&record),
+                &host_ctx,
+                &platform,
+            )
+            .unwrap_or_else(|error| panic!("php {series} LTO 声明失败：{error}"));
+            assert_eq!(enabled.lto, Some(crate::lto::RecipeLto::On), "{series}");
+            if series == "8.6" {
+                // 8.6 由上游 Zend.m4 / libtool 2.5 自动处理，recipe 不额外写 LDFLAGS 或补丁。
+                assert!(!enabled.profile.env.contains_key("LDFLAGS"), "{series}");
+                assert!(
+                    enabled.prepare.iter().all(|line| !line.contains("ltmain.sh")),
+                    "{series}"
+                );
+            } else {
+                assert_eq!(
+                    enabled.profile.env.get("LDFLAGS").map(String::as_str),
+                    expected,
+                    "{series}"
+                );
+                assert!(
+                    enabled
+                        .prepare
+                        .iter()
+                        .any(|line| line.contains("build/ltmain.sh")),
+                    "{series} 应修补旧版 libtool 的 ltmain.sh"
+                );
+            }
+
+            declarations.set_lto(false, false);
+            let disabled = package_declaration(
+                &declarations,
+                &defs,
+                RecipeRole::Product,
+                package,
+                package.recipe_path(),
+                "php",
+                Some("php"),
+                Some(series),
+                Some(&artifact.version),
+                Some(&record),
+                &host_ctx,
+                &platform,
+            )
+            .unwrap_or_else(|error| panic!("php {series} 关闭 LTO 声明失败：{error}"));
+            assert_eq!(disabled.lto, Some(crate::lto::RecipeLto::On), "{series}");
+            assert!(
+                !disabled.profile.env.contains_key("LDFLAGS"),
+                "{series} 关闭 LTO 不应注入固定寄存器参数"
+            );
+            assert!(
+                disabled
+                    .prepare
+                    .iter()
+                    .all(|line| !line.contains("ltmain.sh")),
+                "{series} 关闭 LTO 不应修补 libtool"
+            );
+        }
+    }
+
+    #[test]
     fn frankenphp_closure_declares_valid_definitions() {
         let resources = crate::package::Resources::discover(&dir()).unwrap();
         let (packages, sources) = resources.load().unwrap();

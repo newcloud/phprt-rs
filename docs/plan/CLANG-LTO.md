@@ -188,11 +188,12 @@ recipe 默认不声明编译器专属信息，继承能力表里的全局基线�
 ### 默认值来自 Platform Bundle
 
 LTO 的默认值和 Linker、Strip 一样不写死在代码里，也不写进 `packages/toolchain.toml`：
-和 Strip 一样分两个独立作用域。Platform Bundle 的 `[toolchain.lto]` 同时给
-Build Environment LTO（Dep）和 Product LTO（Product、组件、扩展）平台默认值；
-Product Bundle 的 `[product_build.lto].enabled` 只覆盖 Product LTO（和 Strip 的 Product
-覆盖同构，只能覆盖 `enabled`，不能写参数）。两个位置都只声明“是否启用 LTO”，不声明
-薄/全量模式，也不写具体参数；不同发行版的默认策略本来就不同，按平台分别声明：
+和 Strip 一样分两个独立作用域。Platform Bundle 的 `[toolchain.lto]` 只给
+Build Environment LTO（Dep）平台默认值；Product LTO（Product、组件、扩展）的默认值
+只由 Product / Series Bundle 的 `[product_build.lto].enabled` 决定，不写按关闭，
+不继承 Platform 开关（和 Strip 的 Product 覆盖同构，只能覆盖 `enabled`，不能写参数）。
+两个位置都只声明“是否启用 LTO”，不声明薄/全量模式，也不写具体参数；不同发行版的
+默认策略本来就不同，按平台/产品分别声明：
 
 ```toml
 # bundles/platform/fedora43.toml
@@ -200,7 +201,7 @@ Product Bundle 的 `[product_build.lto].enabled` 只覆盖 Product LTO（和 Str
 linker = "system"
 
 [toolchain.lto]
-enabled = true        # Fedora 的包构建默认启用 LTO
+enabled = true        # Fedora 的依赖构建默认启用 Build Environment LTO
 
 # bundles/platform/debian13.toml
 [toolchain]
@@ -208,29 +209,32 @@ linker = "mold"
 linker_fallback = ["system"]
 
 [toolchain.lto]
-enabled = false       # Debian 没有稳定的默认 LTO 方案，不启用
+enabled = false       # Debian 没有稳定的默认 LTO 方案，不启用依赖 LTO
 ```
 
 - **LTO 的配方只写在 `packages/toolchain.toml`**：每个编译器族自己的参数、归档工具、
   Linker 要求和插件约束都在能力表的 `[compilers.<族>.lto]` 里，这是唯一的做法来源。
-- **Bundle 只写是否默认启用**：`[toolchain.lto].enabled` 是布尔值，不写参数、工具或
-  跨族模式；未写的 Bundle 按关闭处理。
-- Fedora 默认开启 LTO 是对 Fedora 构建策略的对应，只写在 `fedora43.toml`，不写成
-  phprt 的全局默认；其他平台 Bundle 不开启。该启用策略只决定“开不开”，实际参数
-  随所选编译器族取；需要按产品默认关闭时用 Product Bundle 的
-  `[product_build.lto].enabled = false`（例如 PHP）。
+- **Bundle 只写是否默认启用**：`[toolchain.lto].enabled` / `[product_build.lto].enabled`
+  是布尔值，不写参数、工具或跨族模式；未写的 Bundle 按关闭处理。
+- Fedora 默认开启的是依赖的 Build Environment LTO，只写在 `fedora43.toml` 的
+  `[toolchain.lto]`，不写成 phprt 的全局默认，也不自动启用 Product LTO；需要默认开启
+  Product LTO 的产品在 Product Bundle 写 `[product_build.lto] enabled = true`（例如
+  nginx、GreatSQL），未配置的 Product Bundle（例如 PHP）按关闭处理。该启用策略只决定
+  “开不开”，实际参数随所选编译器族取。
 - Debian 目前没有默认 LTO 的稳定做法，`debian13.toml` 明确保持关闭，不能因为 Fedora
   开了就跟着开。需要时由用户显式打开并自行承担验证责任。
-- 未写 `[toolchain.lto]` 的 Platform Bundle 两个作用域都按关闭处理；未写
-  `[product_build.lto]` 的 Product Bundle 的 Product LTO 沿用 Platform Bundle 默认，
-  Build Environment LTO 始终沿用 Platform Bundle 默认。两个作用域各自按优先级 CLI >
-  state 已保存值 > Product Bundle 默认（仅 Product） > Platform Bundle 默认 > 关闭解析；
-  state 记录两套实际生效值，沿用现有 Bundle 切换规则。
-- **PHP 产品在任务 1 显式默认关闭的是 Product LTO**：Zend 在 LTO 下有已知构建问题
-  （见任务 1 的 PHP 说明），各 PHP Product Bundle 写 `[product_build.lto] enabled = false`，
-  所以 `fedora43` 的默认开启不会破坏现有 PHP 安装，同时依赖仍按 Build Environment
-  LTO 构建；nginx 等没有该覆盖的产品沿用平台默认。显式给 PHP 加 `--lto` 不属于任务 1
-  支持范围，后续按 static-php-cli 的限定范围方式单独设计，不靠全局 LTO 直接打开。
+- 未写 `[toolchain.lto]` 的 Platform Bundle 的 Build Environment LTO 按关闭处理；
+  未写 `[product_build.lto]` 的 Product Bundle 的 Product LTO 按关闭处理，不读取
+  Platform 的 `[toolchain.lto]`。两个作用域各自按优先级 CLI > state 已保存值 >
+  Product Bundle 默认（仅 Product） / Platform Bundle 默认（仅 Build Environment）>
+  关闭解析；state 记录两套实际生效值，沿用现有 Bundle 切换规则。
+- **PHP 的 Product Bundle 不配置 `[product_build.lto]`，默认关闭 Product LTO**：Zend
+  在 LTO 下曾需要专门的 GCC 全局寄存器兼容处理；PHP 8.6 由上游 `Zend.m4` 处理，
+  7.4–8.5 由 recipe 动态补固定寄存器 LDFLAGS（见
+  [PHP-LTO](../history/completed/PHP-LTO.md)），显式 `--lto` 已按该方案支持。所以
+  `fedora43` 的依赖 LTO 开启不会破坏现有 PHP 安装；nginx / GreatSQL 通过 Product
+  Bundle 的 `[product_build.lto] enabled = true` 默认开启 Product LTO。本 Clang LTO
+  任务不改变 PHP 的默认关闭，也不把 GCC 的固定寄存器参数套到 Clang 上。
 - 在开启 LTO 的平台上切换编译器要重新按新族的配置校验整套组合：例如 `fedora43` 的
   `enabled = true` 配上 `--toolchain clang` 后，按 Clang 的 LTO 条目校验 Linker 和
   插件/工具是否存在；宿主 Fedora 43 的 bfd 加 `LLVMgold.so` 可消费 Clang thin LTO，
@@ -441,15 +445,17 @@ LTO。本任务包含完整的编译器选择、声明校验、工具链配套�
 - **Strip 与身份**：按 Fedora 43 的 `brp-strip-lto` 方式处理 Clang 的 fat `.o` / `.a`
   （移除 `.llvm.lto` 等段并保留原生代码）；Clang LTO 参数、LLVM 版本和插件版本进入
   `build.json`、`build_id`、marker 和缓存键。单编译器约束不变，不引入跨族混链。
-- **PHP 不在本任务**：任务 1 对所有 PHP Product Bundle 的 Product LTO 默认关闭和 PHP
-  的 LTO 不支持约束保持不变（依赖的 Build Environment LTO 仍按平台默认）；PHP 的限定
-  范围 LTO 仍是独立方案，不因 Clang LTO 完成而自动开启。
+- **PHP 不在本任务**：PHP 的 GCC LTO 已由 [PHP-LTO](../history/completed/PHP-LTO.md)
+  单独实现，PHP Product Bundle 的 Product LTO 默认关闭保持不变（依赖的 Build
+  Environment LTO 仍按平台默认）；Clang LTO 任务不自动给 PHP 启用 Clang LTO，也不
+  改变 PHP 的显式 `--lto` 行为。
 
 验收：
 
-- `fedora43` + `--toolchain clang`（两个作用域的 LTO 沿用平台默认开启）能用 Clang
-  自己的 thin LTO 配方完成构建、运行和 Strip；`debian13` + `--toolchain clang` 配合
-  `--lto` / `--lto-build-environment` 同样通过。
+- `fedora43` + nginx / GreatSQL 的 `--toolchain clang`（Build Environment LTO 沿用
+  平台默认开启，Product LTO 由 Product Bundle 默认开启）能用 Clang 自己的 thin LTO
+  配方完成构建、运行和 Strip；`debian13` + `--toolchain clang` 配合 `--lto` /
+  `--lto-build-environment` 同样通过。
 - 宿主只有 bfd 且有 `LLVMgold.so` 时可链接；只有 lld 时选 `--linker lld` 可链接；
   都没有时提前报错；`--no-lto` / `--no-lto-build-environment` 仍可关闭并通过。
 - GCC 的 LTO 与默认行为无回归；任务 1 的开关、state、`scheme`、`--reinstall` /

@@ -81,9 +81,10 @@ pub struct Bundle {
     pub build_environment_lto: bool,
     /// `build_environment_lto` 来自哪一层：`platform_bundle`。
     pub build_environment_lto_origin: Option<String>,
-    /// Product LTO 有效值（平台默认 + `[product_build.lto]` 覆盖；Product / 组件 / 扩展）。
+    /// Product LTO 有效值（只取 Product / Series Bundle `[product_build.lto]`；
+    /// 未配置时按关闭，不受 Platform `[toolchain.lto]` 影响）。
     pub product_lto: bool,
-    /// `product_lto` 来自哪一层：`platform_bundle` / `product_bundle`。
+    /// `product_lto` 来自哪一层：`product_bundle`；未配置时 None。
     pub product_lto_origin: Option<String>,
     /// Build Environment Strip 的有效策略（Dep / Tool）。
     pub build_environment_strip: StripConfig,
@@ -116,7 +117,7 @@ pub struct GlobalBundle {
     pub linker: Option<String>,
     /// Linker 回退链；只在全局层允许。
     pub linker_fallback: Vec<String>,
-    /// Platform Bundle `[toolchain.lto].enabled`。
+    /// Platform Bundle `[toolchain.lto].enabled`；只作为 Build Environment LTO 默认。
     pub lto: Option<bool>,
     /// `[build_environment.strip]` 声明；同时作为 Product Strip 的默认值。
     pub build_environment_strip: Option<StripDeclaration>,
@@ -144,7 +145,7 @@ pub struct ProductBundle {
     pub domain: BTreeMap<String, toml::Value>,
     /// `[product_build.strip]` 声明；只作用于 Product Strip。
     pub product_build_strip: Option<StripDeclaration>,
-    /// `[product_build.lto].enabled`；按产品覆盖平台 LTO 默认。
+    /// `[product_build.lto].enabled`；Product LTO 默认值，不写按关闭。
     pub product_build_lto: Option<bool>,
     pub target: Vec<TargetTable>,
 }
@@ -2547,9 +2548,7 @@ impl Merged {
         }
         if let Some(enabled) = layer.lto {
             self.build_environment_lto = enabled;
-            self.product_lto = enabled;
             self.build_environment_lto_origin = Some("platform_bundle".to_owned());
-            self.product_lto_origin = Some("platform_bundle".to_owned());
             self.mark("toolchain.lto.enabled", BundleLayer::Global, file);
         }
         for (slot, line) in &layer.deps {

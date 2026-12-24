@@ -317,10 +317,11 @@ default_answer = "y"
 
 Strip 是安装实例的持久构建策略，不是一次性命令开关：首次安装从 Platform Bundle 的 `[build_environment.strip]` 取默认值，Product Bundle 的 `[product_build.strip]` 按字段覆盖 Product Strip；两个范围分别保存到 `state.strip`，后续命令只覆盖对应的 `enabled`。`--reinstall` 保留 state 中的 Strip 策略（切换 Platform Bundle 也保留旧策略）；需要采用新 Bundle 配置时用 `--reset`。`scheme` / `scheme --lock` 的导出命令末尾带 `--strip`/`--no-strip` 和 `--strip-build-environment`/`--no-strip-build-environment`。
 
-LTO 也是安装实例的持久策略，和 Strip 一样分成两个独立作用域：Build Environment LTO 管 Dep，Product LTO 管 Product、组件和扩展。Platform Bundle 的 `[toolchain.lto] enabled` 同时给两个作用域平台默认值；Product Bundle 的 `[product_build.lto] enabled` 只覆盖 Product LTO。两个作用域分别按 CLI > `state.lto.<作用域>.enabled` > Product Bundle（仅 Product）> Platform Bundle > 关闭解析。`--lto`/`--no-lto` 只覆盖 Product，`--lto-build-environment`/`--no-lto-build-environment` 只覆盖 Build Environment；四者在 `install` / `update` / `plan` 上接收，同组互斥；`add` / `remove` 沿用 state。`--reinstall` 保留两组 state 策略，`--reset` 重新采用 Bundle 默认；旧 state 缺失 `lto` 的已安装实例两个作用域按关闭，v15 单一 `lto.enabled` 迁移为两个作用域都取旧值。`scheme` / `scheme --lock` 末尾始终带两组显式开关。
+LTO 也是安装实例的持久策略，和 Strip 一样分成两个独立作用域：Build Environment LTO 管 Dep，Product LTO 管 Product、组件和扩展。Platform Bundle 的 `[toolchain.lto] enabled` 只给 Build Environment LTO 平台默认值；Product Bundle 的 `[product_build.lto] enabled` 才决定 Product LTO 默认值，未配置时默认关闭，不继承 Platform 的 LTO 开关。两个作用域分别按 CLI > `state.lto.<作用域>.enabled` > 对应 Bundle > 关闭解析：Product 的 Bundle 层是 Product Bundle，Build Environment 的 Bundle 层是 Platform Bundle。`--lto`/`--no-lto` 只覆盖 Product，`--lto-build-environment`/`--no-lto-build-environment` 只覆盖 Build Environment；四者在 `install` / `update` / `plan` 上接收，同组互斥；`add` / `remove` 沿用 state。`--reinstall` 保留两组 state 策略，`--reset` 重新采用 Bundle 默认；旧 state 缺失 `lto` 的已安装实例两个作用域按关闭，v15 单一 `lto.enabled` 迁移为两个作用域都取旧值。`scheme` / `scheme --lock` 末尾始终带两组显式开关。
 
-- 当前 `fedora43` 平台默认启用（GCC 配方 `-flto=auto -ffat-lto-objects`，以 `packages/toolchain.toml` 的 `[compilers.gcc.lto]` 为准），`debian13` 平台默认关闭。
-- PHP 的 Product Bundle 只把 Product LTO 覆盖为关闭，PHP recipe 顶层 `lto = "off"` 只拒绝 Product LTO；`fedora43` 上 `php-full-ext@8.6` 的依赖仍按 Build Environment LTO 开启构建，`php@...` 加 `--lto` 在解析期报错。
+- 当前 `fedora43` 平台默认启用 Build Environment LTO（GCC 配方 `-flto=auto -ffat-lto-objects`，以 `packages/toolchain.toml` 的 `[compilers.gcc.lto]` 为准），`debian13` 平台默认关闭；该平台开关不决定 Product LTO。
+- nginx 和 GreatSQL 的 Product Bundle 写 `[product_build.lto] enabled = true`，Product LTO 默认开启；PHP 的 Product Bundle 不配置该表，Product LTO 默认关闭。
+- PHP 7.4–8.6 的 recipe 顶层 `lto = "on"`，但 PHP 的 Product Bundle 不配置 `[product_build.lto]`，默认关闭；显式加 `--lto` 才开启，`--no-lto` 关闭，依赖仍按 Build Environment LTO 构建。PHP 8.6 由 php-src 的 `Zend.m4` 在检测到 `-flto` 时自动给 `LDFLAGS` 追加当前架构的 `-ffixed-*`（x86_64 为 `-ffixed-r14 -ffixed-r15`）；PHP 7.4–8.5 的 recipe 通过 `ctx["lto"]` 在 LTO 开启时用动态 profile 给 `LDFLAGS` 追加同类固定寄存器参数，并用 `php_lto_prepare` 修补旧版 libtool 的 `build/ltmain.sh` 让共享链接透传 `-flto` / `-ffixed-*` / `-fno-lto`；不支持该架构映射时解析期报错。这样 Zend HYBRID VM 的全局寄存器保持开启且参与 LTO。
 - Product LTO 开启时产品、组件、扩展按当前编译器族配方注入 CFLAGS/CXXFLAGS 和链接参数；Build Environment LTO 开启时依赖注入同类参数；构建工具不注入。未实现的编译器族或 Linker 组合在解析期报错，提示改 `--linker` 或关对应作用域。
 - Product LTO 开启时产品树跳过 `.a` 静态库的普通 Strip；Build Environment LTO 开启时依赖前缀跳过 `.a` 的普通 Strip，避免破坏 fat 对象中的 LTO 段；可执行文件和共享库仍按各自有效 Strip 策略处理。
 - 不支持 LTO 的依赖在 recipe 里写 `dep(..., lto = "off")`（如 libaio 的 `.symver` 内联汇编）；只跳过该节点的 LTO 注入和身份记录，其他依赖仍按 Build Environment LTO。
@@ -625,16 +626,18 @@ Strip；Strip 在安装收尾按文件事实处理 ELF 可执行文件（含 PIE
 
 ### LTO 配置（Bundle）
 
-Platform Bundle 的 `[toolchain.lto]` 给默认开关，Product Bundle 的 `[product_build.lto]` 按产品覆盖（只允许 `enabled` 布尔值）：
+Platform Bundle 的 `[toolchain.lto]` 只给 Build Environment LTO 默认开关；Product Bundle 的 `[product_build.lto]` 决定 Product LTO 默认值，不写按关闭（两者都只允许 `enabled` 布尔值）：
 
 ```toml
-# bundles/platform/fedora43.toml
+# bundles/platform/fedora43.toml：依赖默认开启 Build Environment LTO
 [toolchain.lto]
 enabled = true
 
-# bundles/product/php/php@8.5.toml（示例：PHP 默认关闭）
+# bundles/product/nginx/nginx@1.29.toml：产品默认开启 Product LTO
 [product_build.lto]
-enabled = false
+enabled = true
+
+# bundles/product/php/php@8.5.toml：不配置 [product_build.lto]，Product LTO 默认关闭
 ```
 
 具体参数不写在 Bundle，由 `packages/toolchain.toml` 的 `[compilers.<族>.lto]` 提供：
@@ -649,9 +652,9 @@ allowed_linkers = ["system", "bfd", "mold"]
 excluded_arches = ["riscv64"]
 ```
 
-`[toolchain.lto]` 是 Platform Bundle 对 Build Environment LTO 和 Product LTO 的共同基线；`[product_build.lto]` 只覆盖产品作用域。两个开关分别解析、分别写入 `state.lto.product.enabled` / `state.lto.build_environment.enabled`，`scheme` 始终导出 `--lto`/`--no-lto` 与 `--lto-build-environment`/`--no-lto-build-environment` 两组显式开关。平台默认在 `excluded_arches` 上自动关闭并在 `plan` 文本输出 `reason`（JSON 字段 `note`），显式开启对应作用域报错；GCC 启用时探测 `liblto_plugin.so` 并把内容摘要记入身份。
+`[toolchain.lto]` 只给 Build Environment LTO 提供 Platform 默认；`[product_build.lto]` 只给 Product LTO 提供 Product Bundle 默认，不写时按关闭，Platform 的 `[toolchain.lto]` 不会自动启用 Product LTO。两个开关分别解析、分别写入 `state.lto.product.enabled` / `state.lto.build_environment.enabled`，`scheme` 始终导出 `--lto`/`--no-lto` 与 `--lto-build-environment`/`--no-lto-build-environment` 两组显式开关。非 CLI 默认启用落在配方排除架构上时关闭并在 `plan` 文本输出 `reason`（JSON 字段 `note`），显式开启对应作用域报错；GCC 启用时探测 `liblto_plugin.so` 并把内容摘要记入身份。
 
-recipe 顶层 `lto` 只用于 Product / Dep：`"on"`（默认）由 phprt 按族配方注入；`"off"` 让节点不参与 LTO（Product 开启时拒绝 Product LTO，Dep 只跳过该节点，如 libaio）；`"self"` 由 recipe 自己用 `ctx["lto"]` 控制上游开关，phprt 不注入统一参数和 AR/RANLIB，如 GreatSQL 的 `WITH_LTO`。完整规则见 [../design/CONTRACT.md](../design/CONTRACT.md) 的 LTO 策略。
+recipe 顶层 `lto` 只用于 Product / Dep：`"on"`（默认）由 phprt 按族配方注入；`"off"` 让节点不参与 LTO（Product 开启时拒绝 Product LTO，Dep 只跳过该节点，如 libaio）；`"self"` 由 recipe 自己用 `ctx["lto"]` 控制上游开关，phprt 不注入统一参数和 AR/RANLIB，如 GreatSQL 的 `WITH_LTO`。PHP 7.4–8.6 使用 `"on"`：8.6 由上游 `Zend.m4` 自动补固定寄存器链接参数，7.4–8.5 由 recipe 用 `ctx["lto"]` 按架构把固定寄存器参数加入动态 profile 的 `LDFLAGS`。完整规则见 [../design/CONTRACT.md](../design/CONTRACT.md) 的 LTO 策略。
 
 ### 3.5 构建方案
 

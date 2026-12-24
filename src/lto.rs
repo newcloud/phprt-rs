@@ -702,13 +702,13 @@ unknown = 1
             build_environment_lto: true,
             build_environment_lto_origin: Some("platform_bundle".to_owned()),
             product_lto: true,
-            product_lto_origin: Some("platform_bundle".to_owned()),
+            product_lto_origin: Some("product_bundle".to_owned()),
             ..Bundle::default()
         };
         let mut project = ProjectState::default();
         let (product, build) = resolve(&table, &bundle, &project, Overrides::default(), false);
         assert!(product.enabled);
-        assert_eq!(product.source, Source::PlatformBundle);
+        assert_eq!(product.source, Source::ProductBundle);
         assert!(build.enabled);
         assert_eq!(build.source, Source::PlatformBundle);
 
@@ -732,7 +732,7 @@ unknown = 1
         // --reset 忽略旧 state，重新读取 Bundle。
         let (product, build) = resolve(&table, &bundle, &project, Overrides::default(), true);
         assert!(product.enabled && build.enabled);
-        assert_eq!(product.source, Source::PlatformBundle);
+        assert_eq!(product.source, Source::ProductBundle);
         assert_eq!(build.source, Source::PlatformBundle);
 
         // 产品覆盖只改 product 作用域，build_environment 仍沿用平台默认。
@@ -838,7 +838,7 @@ unknown = 1
             build_environment_lto: true,
             build_environment_lto_origin: Some("platform_bundle".to_owned()),
             product_lto: true,
-            product_lto_origin: Some("platform_bundle".to_owned()),
+            product_lto_origin: Some("product_bundle".to_owned()),
             ..Bundle::default()
         };
         let project = ProjectState {
@@ -860,7 +860,7 @@ unknown = 1
         assert_eq!(build.source, Source::State);
         let (product, build) = resolve(&table, &bundle, &project, Overrides::default(), true);
         assert!(product.enabled && build.enabled);
-        assert_eq!(product.source, Source::PlatformBundle);
+        assert_eq!(product.source, Source::ProductBundle);
         assert_eq!(build.source, Source::PlatformBundle);
     }
 }

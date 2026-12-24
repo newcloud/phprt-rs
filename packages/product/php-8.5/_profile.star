@@ -92,3 +92,37 @@ PROFILE = product_profile(
         },
     ),
 )
+
+
+# PHP 7.4–8.5 的 Zend.m4 还没有 PHP 8.6 的 LTO 修复：LTO 链接时需要
+# 把 Zend 全局寄存器使用的寄存器固定住（x86_64 为 r14/r15 等），否则 GCC 报
+# "global register variable follows a function definition"。
+def php_lto_profile(ctx):
+    if not ctx["lto"]:
+        return PROFILE
+    arch = ctx["platform"]["triple"].split("-")[0]
+    fixed = {
+        "x86_64": "-ffixed-r14 -ffixed-r15",
+        "i386": "-ffixed-esi -ffixed-edi",
+        "i686": "-ffixed-esi -ffixed-edi",
+        "aarch64": "-ffixed-x27 -ffixed-x28",
+        "powerpc64": "-ffixed-r14 -ffixed-r15",
+        "powerpc64le": "-ffixed-r14 -ffixed-r15",
+        "riscv64gc": "-ffixed-x18 -ffixed-x19",
+        "riscv64": "-ffixed-x18 -ffixed-x19",
+    }.get(arch)
+    if fixed == None:
+        fail("PHP 的 GCC LTO 不支持当前架构 " + ctx["platform"]["triple"])
+    return extend_profile(PROFILE, env = {"LDFLAGS": fixed})
+
+# PHP 7.4–8.5 自带的 libtool 1.5 会在共享库链接时丢掉 -flto / -ffixed-*；
+# 按 PHP 8.6 上游做法把这两个参数加入 ltmain.sh 的透传列表。只在 LTO 开启时
+# 修改源码中的 build/ltmain.sh；configure 生成的 libtool 和 make install 后的
+# phpize 构建文件都会复用这份修改。
+def php_lto_prepare(ctx):
+    if not ctx["lto"]:
+        return EXT_FOLD_PREPARE
+    return EXT_FOLD_PREPARE + [
+        "sed -i 's/-fprofile-\\*|-F\\*|@\\*)/-fprofile-*|-flto*|-ffixed-*|-fno-lto|-F*|@*)/' build/ltmain.sh",
+        "grep -q -- '-flto\\*|-ffixed-\\*' build/ltmain.sh",
+    ]

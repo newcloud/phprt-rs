@@ -83,7 +83,7 @@ Recipe 的 `PLATFORM` / `LINES.<线>.platform` / `requires.platform` 都通过�
 
 Tool / Toolchain 不新增层：Tool 的 recipe 在 `packages/tools/`、源码版本走各自包的
 `source.toml`，构建产物放在 `.phprt/build/tools/`（可重建缓存，不进 state 的产品身份）。
-Toolchain 的编译器档位是产品 recipe 的字段，只探测和合并参数；Linker 与编译器族的 LTO 配方在 `packages/toolchain.toml`，Linker 选择走 bundle `[toolchain]` / `--linker`，LTO 开关像 Strip 一样分 Build Environment / Product 两个作用域，由 bundle `[toolchain.lto]` / `[product_build.lto]`、state 与 `--lto` / `--lto-build-environment` 分别决定；recipe 顶层 `lto = "on" | "off" | "self"` 可声明节点跳过 LTO 或由 recipe 经 `ctx["lto"]` 管理上游开关。构建环境（`phprt buildimages`）
+Toolchain 的编译器档位是产品 recipe 的字段，只探测和合并参数；Linker 与编译器族的 LTO 配方在 `packages/toolchain.toml`，Linker 选择走 bundle `[toolchain]` / `--linker`，LTO 开关像 Strip 一样分 Build Environment / Product 两个作用域：Platform `[toolchain.lto]` 只给 Build Environment 默认，Product 默认只由 Product Bundle `[product_build.lto]` 决定（不写按关闭），state 与 `--lto` / `--lto-build-environment` 分别决定两个作用域；recipe 顶层 `lto = "on" | "off" | "self"` 可声明节点跳过 LTO 或由 recipe 经 `ctx["lto"]` 管理上游开关。构建环境（`phprt buildimages`）
 是执行层，不进这四层，见 [BUILD-IMAGES.md](../manual/OCI.md)；`packages/images.toml`
 只放镜像家族 `[families.*]` 和包名映射 `[package_maps.*]`，后者同时服务宿主模式的
 安装提示，见 [HOST-COMMANDS.md](../manual/USER.md)。把安装树产出为运行镜像仍是方案，

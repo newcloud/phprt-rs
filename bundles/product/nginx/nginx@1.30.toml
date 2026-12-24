@@ -9,6 +9,9 @@ tag = "default"
 # 启用 nginx 的 xcrypt feature；去掉这一项就回退到镜像自带的系统 libcrypt。
 features = ["xcrypt"]
 
+[product_build.lto]
+enabled = true
+
 [components]
 
 lua-nginx-module = "0.10"

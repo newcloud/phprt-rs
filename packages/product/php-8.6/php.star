@@ -113,7 +113,7 @@ TOOLCHAIN = toolchain(
 
 TARGET = product(
     toolchain = TOOLCHAIN,
-    lto = "off",
+    lto = "on",
     profile = PROFILE,
     prepare = EXT_FOLD_PREPARE,
     bundled_disable = BUILTIN_DISABLE,

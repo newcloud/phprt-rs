@@ -6,6 +6,9 @@ series = "8.4"
 package_name = "greatsql"
 tag = "default"
 
+[product_build.lto]
+enabled = true
+
 [deps]
 openssl = "3.5"
 libaio = "0.3"

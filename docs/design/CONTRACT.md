@@ -301,7 +301,8 @@ provider 包用另一份源码填某个依赖槽（如 `zlib-ng-compat` 填 `zli
   表达 Linker 偏好和有序回退，属于 Preference；`--linker` 是 Requirement。`system`
   是保留值，不注入、不探测，只能显式写在回退链最后。空字符串报错。Linker 能力表和
   注入方式在 `packages/toolchain.toml`，不在 bundle 里。`[toolchain.lto]` 只允许
-  `enabled` 布尔值，是 Build Environment LTO 与 Product LTO 的 Platform 默认值。
+  `enabled` 布尔值，只作为 Build Environment LTO 的 Platform 默认值；Product LTO
+  默认值只由 Product / Series Bundle 的 `[product_build.lto]` 决定。
 ### Strip 策略
 
 Strip 由 Rust Core 统一处理，Recipe 不声明 Strip 字段。两个范围相互独立：
@@ -336,14 +337,17 @@ LTO 和 Strip 一样按作用域拆开，两个开关相互独立，具体参数
 
 - **Build Environment LTO**：Platform Bundle 的 `[toolchain.lto].enabled`，作用于由
   phprt 构建的 Dep（工具节点不注入 LTO）。Product Bundle 的 `[product_build.lto]`
-  不修改它。
-- **Product LTO**：Platform Bundle 的 `[toolchain.lto].enabled` 作为默认，Product /
-  Series Bundle 的 `[product_build.lto].enabled` 只覆盖 Product LTO；作用于 Product、
-  组件和扩展。未写 `[product_build.lto]` 时沿用 Platform 默认。
+  不修改它；Platform 开关也不会自动打开 Product LTO。
+- **Product LTO**：只由 Product / Series Bundle 的 `[product_build.lto].enabled` 决定
+  默认值，作用于 Product、组件和扩展；不写该表时默认关闭，不读取 Platform Bundle
+  的 `[toolchain.lto]`。需要默认开启的产品（如 nginx、GreatSQL）在自己的 Product
+  Bundle 写 `[product_build.lto] enabled = true`；PHP 的 Product Bundle 不配置该表，
+  默认关闭，显式 `--lto` 才开启。
 - 两个入口都只允许 `enabled` 布尔值，未知字段、空表或非布尔值在解析阶段报错。
-- 两个作用域各自按优先级解析：CLI > `state.lto.<作用域>.enabled` > Product Bundle（仅
-  Product LTO）> Platform Bundle > 关闭。CLI 在 `install` / `update` / `plan` 接收，
-  `add` / `remove` 沿用 state：
+- 两个作用域各自按优先级解析：
+  - Product LTO：CLI > `state.lto.product.enabled` > Product Bundle > 关闭；
+  - Build Environment LTO：CLI > `state.lto.build_environment.enabled` > Platform Bundle > 关闭。
+  CLI 在 `install` / `update` / `plan` 接收，`add` / `remove` 沿用 state：
   - `--lto` / `--no-lto` 只覆盖 Product LTO；
   - `--lto-build-environment` / `--no-lto-build-environment` 只覆盖 Build Environment LTO。
   `--reinstall` 保留两组 state 策略，`--reset` 重新采用 Bundle 默认。旧 state 缺失
@@ -362,7 +366,7 @@ LTO 和 Strip 一样按作用域拆开，两个开关相互独立，具体参数
   `"self"`，省略等价于 `"on"`；组件、工具、布尔值和其他字符串报错。`toolchain(...)`
   只声明编译器档位，不再接受 `lto` 字段。
   - Product `"off"` 声明产品不支持 LTO：Product LTO 有效开启时解析期报错并提示
-    `--no-lto`，不阻止 Build Environment LTO 为依赖启用（PHP）。
+    `--no-lto`，不阻止 Build Environment LTO 为依赖启用。
   - Dep `"off"` 只关闭该节点（如 libaio 的 `.symver` 内联汇编与 GCC LTO 不兼容）：
     不注入 LTO，其他依赖仍按 Build Environment LTO；不报错、不关闭全局开关。
   - `"self"` 声明 recipe 管理上游 LTO 开关：recipe 通过 `ctx["lto"]` 读取当前作用域
@@ -371,6 +375,17 @@ LTO 和 Strip 一样按作用域拆开，两个开关相互独立，具体参数
     LDFLAGS 或 `AR` / `RANLIB`，但仍按开启记录有效 LTO、跳过对应 `.a` 普通 Strip，
     并校验编译器族 / Linker / 插件。GreatSQL 用 `lto = "self"` 按 `ctx["lto"]` 传
     `-DWITH_LTO=ON/OFF`。
+- PHP 7.4–8.6 的产品 recipe 声明 `lto = "on"`，PHP 的 Product Bundle 不配置
+  `[product_build.lto]`，Product LTO 默认关闭，显式 `--lto` 才启用。
+  PHP 8.6 由 php-src 的 `Zend.m4` 在检测到 configure 可见的 `-flto` 时自动向
+  `LDFLAGS` 追加当前架构的 `-ffixed-*`；PHP 7.4–8.5 在 `_profile.star` 的
+  `php_lto_profile(ctx)` 中按 `ctx["lto"]` 和 `ctx["platform"]["triple"]` 用
+  `extend_profile(..., env = {"LDFLAGS": ...})` 追加同类参数（x86_64 为
+  `-ffixed-r14 -ffixed-r15` 等），不支持的架构在 recipe 求值期报错。PHP 7.4–8.5
+  的 `php_lto_prepare(ctx)` 还会在 LTO 开启时修补源码 `build/ltmain.sh`，给旧版
+  libtool 1.5 的共享链接透传列表加入 `-flto*` / `-ffixed-*` / `-fno-lto`（供
+  shared opcache、共享扩展和 phpize 生成的 libtool 使用）。两种方式都保持 Zend
+  HYBRID VM 的 GCC 全局寄存器开启并让其参与 LTO。
 - `ctx["lto"]` 进入声明缓存键；LTO 策略变化会重新求值声明。元数据阶段在策略解析前按
   false 求值，之后的目标解析使用带两个作用域实际策略的声明缓存。
 - 启用的 Product 配方注入产品、组件、扩展的 `CFLAGS` / `CXXFLAGS` 与 `LDFLAGS`；
@@ -1513,6 +1528,7 @@ TARGETS = {
 21. Strip 配置只接受 Platform 的 `[build_environment]` 和 Product / Series 的
     `[product_build]`；未知字段 / 工具分组、非法参数和写错层在解析阶段报错；state
     的 `strip` 只接受 `tool = "gnu"` 和受支持的参数。LTO 配置只接受 Platform 的
-    `[toolchain.lto]` 和 Product / Series 的 `[product_build.lto]` 的 `enabled` 布尔值；
-    recipe 顶层 `lto` 只接受 `"on"` / `"off"` / `"self"`，只允许 Product / Dep Recipe；
-    state 的 `lto` 包含 `product.enabled` 和 `build_environment.enabled` 两个布尔值。
+    `[toolchain.lto]`（仅 Build Environment LTO 默认）和 Product / Series 的
+    `[product_build.lto]`（Product LTO 默认）的 `enabled` 布尔值；recipe 顶层 `lto`
+    只接受 `"on"` / `"off"` / `"self"`，只允许 Product / Dep Recipe；state 的 `lto`
+    包含 `product.enabled` 和 `build_environment.enabled` 两个布尔值。

@@ -60,6 +60,13 @@ phprt install php-full-ext@8.6    # 非默认 Product Bundle：ZTS + 8.6 支持�
   `php-full-ext@8.6` 同样独立：State / 安装树目录为 `.phprt/php-full-ext-8.6/`、
   `.phprt/php-full-ext-8.6.1/`，入口 `myphp-full-ext-8.6`。
 - PHP 已经装过、或要改 sapi / 线程模型时，用 `--reinstall` 重建。
+- Product LTO 默认关闭（PHP 的 Product Bundle 不配置 `[product_build.lto]`）；
+  需要时显式加 `--lto`（如 `phprt install php@8.6 --lto`），`--no-lto` 关闭。
+  PHP 8.6 由 `Zend.m4` 自动按架构补 `-ffixed-*` 链接参数；PHP 7.4–8.5 由 recipe 的
+  动态 profile 在 LTO 开启时补同类固定寄存器参数，并修补旧 libtool 的
+  `build/ltmain.sh` 让共享组件链接透传 `-flto` / `-ffixed-*`（shared opcache 和
+  phpize 扩展都能正常 LTO）；全局寄存器保持开启。依赖的
+  Build Environment LTO 单独用 `--lto-build-environment` / `--no-lto-build-environment`。
 - `install` / `update` / `plan` / `add` / `remove` 的通用语义见 [USER.md](USER.md)。
 
 PHP 的 sapi、线程模型这类常用配置有专用参数；其余 configure 选项不需要为每个选项

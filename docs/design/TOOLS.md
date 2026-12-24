@@ -504,9 +504,10 @@ TARGET = product(
   - 修改时要写明不兼容的原因。
 - **LTO**：和 Strip 一样分两个独立作用域。Build Environment LTO 由 Platform
   `[toolchain.lto].enabled`、state 和 CLI `--lto-build-environment` /
-  `--no-lto-build-environment` 决定，作用于 Dep；Product LTO 由同一 Platform 默认加
-  Product / Series `[product_build.lto].enabled` 覆盖，state 和 CLI `--lto` /
-  `--no-lto` 决定，作用于 Product、组件和扩展。具体参数只写在 `packages/toolchain.toml`
+  `--no-lto-build-environment` 决定，作用于 Dep；Product LTO 只由 Product / Series
+  `[product_build.lto].enabled` 决定默认（不写按关闭，不继承 Platform 的
+  `[toolchain.lto]`），state 和 CLI `--lto` / `--no-lto` 决定本次启用，作用于 Product、
+  组件和扩展。具体参数只写在 `packages/toolchain.toml`
   的 `[compilers.<族>.lto]`（`compile` / `link` / `archive_tool` / `ranlib_tool` /
   `allowed_linkers` / `excluded_arches`）；GCC 另探测 `liblto_plugin.so` 内容摘要。
   当前只有 GCC 配方：`-flto=auto -ffat-lto-objects`；启用时对应目标节点注入 CFLAGS /
@@ -514,7 +515,8 @@ TARGET = product(
   顶层 `lto` 可取 `"on"`（默认）/ `"off"` / `"self"`：Product `"off"` 拒绝 Product
   LTO；Dep `"off"` 只跳过该节点（如 libaio）；`"self"` 由 recipe 用 `ctx["lto"]`
   控制上游开关（如 GreatSQL 的 `WITH_LTO`），phprt 不注入统一参数但仍按开启记录
-  Strip 和身份。无法匹配配方 / 允许的 Linker 时解析期报错。详见
+  Strip 和身份；PHP 7.4–8.5 的 recipe 用 `ctx["lto"]` 按架构向动态 profile 的
+  `LDFLAGS` 补固定寄存器参数（PHP 8.6 由 `Zend.m4` 自动补）。无法匹配配方 / 允许的 Linker 时解析期报错。详见
   [../design/CONTRACT.md](CONTRACT.md) 的 LTO 策略。
 
 ### 4.3 探测与选档

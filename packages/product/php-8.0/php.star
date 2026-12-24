@@ -111,43 +111,46 @@ TOOLCHAIN = toolchain(
     ],
 )
 
-TARGET = product(
-    toolchain = TOOLCHAIN,
-    lto = "off",
-    profile = PROFILE,
-    prepare = EXT_FOLD_PREPARE,
-    features = {
-        # 用 phprt 编的 libxcrypt 静态库，产物不再依赖宿主 libcrypt.so.1/.so.2。
-        # dep 的 -I/-L 由构建环境自动注入，PHP 的 configure 和 Makefile 都使用 LDFLAGS。
-        "xcrypt": feature(needs = ["libxcrypt"]),
-    },
-    bundled_disable = BUILTIN_DISABLE,
-    build = autoconf(
-        configure = [
-            "--prefix={tree}",
-            "--with-config-file-path={tree}/etc",
-            "--with-config-file-scan-dir={tree}/etc/conf.d",
-            "--without-pear",
-            "--enable-filter",
-            "--disable-phpdbg",
-        ],
-        make = [
-            "make",
-            "make install",
-            # PHP_LDFLAGS 只记 configure 直接发现的 -L；libcurl / libzip 的传递静态
-            # 依赖（如 bzip2 / xz / zstd）只在构建环境 LDFLAGS 里。把完整搜索路径
-            # 补进 php-config，embed-static 消费者才能静态链接这些依赖。
-            "sed -i \"s#^ldflags=\\\"#ldflags=\\\"$LDFLAGS #\" {tree}/bin/php-config",
-        ],
-    ),
-    domain = {
-        "sapi": TARGETS,
-        "thread_safety": {
-            "support": ["nts", "zts"],
-            # nts 是上游默认，不生成参数
-            "nts": {"flags": []},
-            "zts": {"flags": ["--enable-zts"]},
+def target(ctx):
+    return product(
+        toolchain = TOOLCHAIN,
+        lto = "on",
+        profile = php_lto_profile(ctx),
+        prepare = php_lto_prepare(ctx),
+        features = {
+            # 用 phprt 编的 libxcrypt 静态库，产物不再依赖宿主 libcrypt.so.1/.so.2。
+            # dep 的 -I/-L 由构建环境自动注入，PHP 的 configure 和 Makefile 都使用 LDFLAGS。
+            "xcrypt": feature(needs = ["libxcrypt"]),
         },
-    },
-    desc = "PHP 8.0 本体",
-)
+        bundled_disable = BUILTIN_DISABLE,
+        build = autoconf(
+            configure = [
+                "--prefix={tree}",
+                "--with-config-file-path={tree}/etc",
+                "--with-config-file-scan-dir={tree}/etc/conf.d",
+                "--without-pear",
+                "--enable-filter",
+                "--disable-phpdbg",
+            ],
+            make = [
+                "make",
+                "make install",
+                # PHP_LDFLAGS 只记 configure 直接发现的 -L；libcurl / libzip 的传递静态
+                # 依赖（如 bzip2 / xz / zstd）只在构建环境 LDFLAGS 里。把完整搜索路径
+                # 补进 php-config，embed-static 消费者才能静态链接这些依赖。
+                "sed -i \"s#^ldflags=\\\"#ldflags=\\\"$LDFLAGS #\" {tree}/bin/php-config",
+            ],
+        ),
+        domain = {
+            "sapi": TARGETS,
+            "thread_safety": {
+                "support": ["nts", "zts"],
+                # nts 是上游默认，不生成参数
+                "nts": {"flags": []},
+                "zts": {"flags": ["--enable-zts"]},
+            },
+        },
+        desc = "PHP 8.0 本体",
+    )
+
+TARGET = target

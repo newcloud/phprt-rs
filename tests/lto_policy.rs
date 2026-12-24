@@ -219,13 +219,15 @@ TARGET = target
 
 #[test]
 fn lto_toggle_is_persisted_exported_and_rebuilds() {
-    let f = fixture("toggle", true, "", false);
+    let f = fixture(
+        "toggle",
+        true,
+        "[product_build.lto]\nenabled = true\n",
+        false,
+    );
     let plan = f.plan_json(&[]);
     assert_eq!(plan["lto"]["product"]["enabled"], true, "{plan}");
-    assert_eq!(
-        plan["lto"]["product"]["source"], "platform_bundle",
-        "{plan}"
-    );
+    assert_eq!(plan["lto"]["product"]["source"], "product_bundle", "{plan}");
     assert_eq!(plan["lto"]["build_environment"]["enabled"], true, "{plan}");
     assert_eq!(
         plan["lto"]["build_environment"]["source"], "platform_bundle",
@@ -282,8 +284,49 @@ fn lto_toggle_is_persisted_exported_and_rebuilds() {
 }
 
 #[test]
+fn platform_lto_only_affects_build_environment_not_product() {
+    let f = fixture("platform-only", true, "", false);
+    let plan = f.plan_json(&[]);
+    assert_eq!(plan["lto"]["product"]["enabled"], false, "{plan}");
+    assert_eq!(plan["lto"]["product"]["source"], "default", "{plan}");
+    assert_eq!(plan["lto"]["build_environment"]["enabled"], true, "{plan}");
+    assert_eq!(
+        plan["lto"]["build_environment"]["source"], "platform_bundle",
+        "{plan}"
+    );
+    f.install(&[]);
+    assert!(!f.flags().contains("-flto"), "{}", f.flags());
+    let state = f.state();
+    assert_eq!(state["lto"]["product"]["enabled"], false);
+    assert_eq!(state["lto"]["build_environment"]["enabled"], true);
+}
+
+#[test]
+fn product_bundle_lto_is_independent_of_platform() {
+    let f = fixture(
+        "product-only",
+        false,
+        "[product_build.lto]\nenabled = true\n",
+        false,
+    );
+    let plan = f.plan_json(&[]);
+    assert_eq!(plan["lto"]["product"]["enabled"], true, "{plan}");
+    assert_eq!(plan["lto"]["product"]["source"], "product_bundle", "{plan}");
+    assert_eq!(plan["lto"]["build_environment"]["enabled"], false, "{plan}");
+    assert_eq!(
+        plan["lto"]["build_environment"]["source"], "platform_bundle",
+        "{plan}"
+    );
+    f.install(&[]);
+    assert!(f.flags().contains("-flto=auto"), "{}", f.flags());
+    let state = f.state();
+    assert_eq!(state["lto"]["product"]["enabled"], true);
+    assert_eq!(state["lto"]["build_environment"]["enabled"], false);
+}
+
+#[test]
 fn self_mode_uses_ctx_lto_without_phprt_injection() {
-    let f = fixture("self", true, "", false);
+    let f = fixture("self", true, "[product_build.lto]\nenabled = true\n", false);
     f.use_self_recipe();
     f.install(&[]);
     assert_eq!(f.read_artifact("lto_marker"), "-DWITH_LTO=ON");
@@ -430,7 +473,12 @@ fn lto_bundle_and_capability_validation() {
     let err = f.fail(&["plan", "demo@1.0", "--no-lto"]);
     assert!(err.contains("只允许 Linker"), "{err}");
 
-    let f = fixture("excluded-arch", true, "", false);
+    let f = fixture(
+        "excluded-arch",
+        true,
+        "[product_build.lto]\nenabled = true\n",
+        false,
+    );
     let toolchain = f.root.join("packages/toolchain.toml");
     let text = fs::read_to_string(&toolchain).unwrap();
     let arch = std::process::Command::new("uname")

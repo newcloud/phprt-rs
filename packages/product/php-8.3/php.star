@@ -99,38 +99,41 @@ TOOLCHAIN = toolchain(
     gxx = [toolchain_range(min = "9")],
 )
 
-TARGET = product(
-    toolchain = TOOLCHAIN,
-    lto = "off",
-    profile = PROFILE,
-    prepare = EXT_FOLD_PREPARE,
-    bundled_disable = BUILTIN_DISABLE,
-    build = autoconf(
-        configure = [
-            "--prefix={tree}",
-            "--with-config-file-path={tree}/etc",
-            "--with-config-file-scan-dir={tree}/etc/conf.d",
-            "--without-pear",
-            "--enable-filter",
-            "--disable-phpdbg",
-        ],
-        make = [
-            "make",
-            "make install",
-            # PHP_LDFLAGS 只记 configure 直接发现的 -L；libcurl / libzip 的传递静态
-            # 依赖（如 bzip2 / xz / zstd）只在构建环境 LDFLAGS 里。把完整搜索路径
-            # 补进 php-config，embed-static 消费者才能静态链接这些依赖。
-            "sed -i \"s#^ldflags=\\\"#ldflags=\\\"$LDFLAGS #\" {tree}/bin/php-config",
-        ],
-    ),
-    domain = {
-        "sapi": TARGETS,
-        "thread_safety": {
-            "support": ["nts", "zts"],
-            # nts 是上游默认，不生成参数
-            "nts": {"flags": []},
-            "zts": {"flags": ["--enable-zts"]},
+def target(ctx):
+    return product(
+        toolchain = TOOLCHAIN,
+        lto = "on",
+        profile = php_lto_profile(ctx),
+        prepare = php_lto_prepare(ctx),
+        bundled_disable = BUILTIN_DISABLE,
+        build = autoconf(
+            configure = [
+                "--prefix={tree}",
+                "--with-config-file-path={tree}/etc",
+                "--with-config-file-scan-dir={tree}/etc/conf.d",
+                "--without-pear",
+                "--enable-filter",
+                "--disable-phpdbg",
+            ],
+            make = [
+                "make",
+                "make install",
+                # PHP_LDFLAGS 只记 configure 直接发现的 -L；libcurl / libzip 的传递静态
+                # 依赖（如 bzip2 / xz / zstd）只在构建环境 LDFLAGS 里。把完整搜索路径
+                # 补进 php-config，embed-static 消费者才能静态链接这些依赖。
+                "sed -i \"s#^ldflags=\\\"#ldflags=\\\"$LDFLAGS #\" {tree}/bin/php-config",
+            ],
+        ),
+        domain = {
+            "sapi": TARGETS,
+            "thread_safety": {
+                "support": ["nts", "zts"],
+                # nts 是上游默认，不生成参数
+                "nts": {"flags": []},
+                "zts": {"flags": ["--enable-zts"]},
+            },
         },
-    },
-    desc = "PHP 8.3 本体",
-)
+        desc = "PHP 8.3 本体",
+    )
+
+TARGET = target
