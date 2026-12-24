@@ -442,13 +442,15 @@ phprt install php@8.5 --linker system
 - 解析成具名 Linker 时，`inputs_digest()` 记录解析后的名字和用到的 Flow 声明；回退到
   `bfd` 与直接选 `bfd` 的指纹相同。`system` / 未配置不产生额外指纹。
 
-编译器族由 `packages/toolchain.toml` 的 `[compilers.<族>]` 声明（当前 `gcc` / `clang` 的 `cc` / `cxx` 命令）。选择和声明分开：
+编译器族由 `packages/toolchain.toml` 的 `[compilers.<族>]` 声明：`cc` / `cxx` 命令、`binutils` 组（`gnu` / `llvm`）和该组的 `ar` / `ranlib` / `nm` / `strip` 命令。当前 `gcc` 用 GNU 组（`ar` / `ranlib` / `nm` / `strip`），`clang` 用 LLVM 组（`llvm-ar` / `llvm-ranlib` / `llvm-nm` / `llvm-strip`）。选择和声明分开：
 
 - 不传 `--toolchain`、state 也未记录且 Bundle 未配置时，保持现有 `CC` / `CXX` 行为（默认 `gcc` / `g++`）。
 - 显式选择优先级为 `--toolchain` > `state.compiler`（非 `--reset`）> Platform Bundle 的 `[toolchain] compiler` + `compiler_fallback`（有序回退）> 默认行为。`--toolchain` 和 state 记录都是硬要求，不走回退；已安装实例切换编译器族必须加 `--reinstall` 或 `--reset`。
-- 选定后探测 `cc` / `cxx` 的版本、`-dumpmachine` triple，并对 C 和 C++ 各做一次编译加链接冒烟测试；不支持或探测失败的族在解析期报错。显式选择会把这些命令注入产品、组件和依赖的环境 `CC` / `CXX`，CMake 节点额外传 `-DCMAKE_C_COMPILER=` / `-DCMAKE_CXX_COMPILER=`；工具节点仍按宿主工具链构建。
+- 选定后检查该族全部命令（编译器和 binutils 组）都在 PATH，探测 `cc` / `cxx` 的版本、`-dumpmachine` triple，并对 C 和 C++ 各做一次编译加链接冒烟测试；不支持或探测失败的族在解析期报错。显式选择会把这些命令注入产品、组件和依赖的环境 `CC` / `CXX` / `AR` / `RANLIB` / `NM`，CMake 节点额外传 `-DCMAKE_C_COMPILER=` / `-DCMAKE_CXX_COMPILER=` / `-DCMAKE_AR=` / `-DCMAKE_RANLIB=` / `-DCMAKE_NM=`；LTO 开启时 `AR` / `RANLIB` 换成 LTO 配方的归档工具。工具节点仍按宿主工具链构建。
+- Strip 按选中族的 binutils 组选工具和参数分组：`llvm` 组用 `llvm-strip` 和 Bundle 的 `[*.strip.llvm]` 参数，`gnu` 组和未显式选择时用 GNU `strip` 和 `[*.strip.gnu]` 参数；工具节点始终用 GNU 分组。
+- recipe 只声明兼容性，不选编译器：产品的 `toolchain(clang = [...])` 档位只在选中 Clang 时生效（`gcc` / `gxx` 档位只在选中 GCC 时生效），选中族的版本不在任何档位里时报错；产品、依赖、组件可用 `compiler_conflicts = [compiler_conflict("clang", min = "", max = "", reason = "...")]` 声明不兼容的族或版本区间。`--toolchain` 或 state 选中的族命中任一冲突时解析期报错，指出节点和原因；Bundle 的 `compiler` / `compiler_fallback` 会跳过冲突的候选并继续下一个，全部不成立时汇总报错。`phprt audit` 的 `compilers` 段列出所有节点的档位和冲突声明。
 - 实际选中的编译器身份写入 `state.compiler`，`scheme` 对其导出 `--toolchain <族>`；`plan` / `show` 的 toolchain 段显示族与来源。`add` 在目标未安装或方案已存在时也会校验并记录本次编译器选择，不会静默丢弃 `--toolchain`。宿主缺 `clang` / `clang++` 时进入统一的 `host commands` 缺失清单，OCI 构建实例会自动安装 `clang` 包后重试；若此时任一 LTO 作用域已开启，解析错误会保留缺失命令或冒烟测试失败原因，并提示关闭对应作用域的 `--no-lto` / `--no-lto-build-environment`。
-- 当前首期只支持宿主探测，不下载受管 LLVM 工具链，也未实现 `[compilers.clang.lto]` 配方；因此使用 `--toolchain clang` 时若任一 LTO 作用域有效开启，解析期明确报“族 clang 没有 LTO 配方”，需加 `--no-lto` / `--no-lto-build-environment`。工具节点仍按宿主工具链构建，其签名与 `build.json` 记录宿主实际编译器，不跟随显式选择的编译器族。Clang LTO、LLVMgold / lld 校验与 `llvm` Strip 分组尚未接入（见 [../plan/CLANG-LTO.md](../plan/CLANG-LTO.md)）。
+- 当前首期只支持宿主探测，不下载受管 LLVM 工具链，也未实现 `[compilers.clang.lto]` 配方；因此使用 `--toolchain clang` 时若任一 LTO 作用域有效开启，解析期明确报“族 clang 没有 LTO 配方”，需加 `--no-lto` / `--no-lto-build-environment`。工具节点仍按宿主工具链构建，其签名与 `build.json` 记录宿主实际编译器，不跟随显式选择的编译器族。Clang LTO、LLVMgold / lld 校验尚未接入（见 [../plan/CLANG-LTO.md](../plan/CLANG-LTO.md)）。
 
 `--php-path` 只对声明了这个输入的 FrankenPHP 生效：相对路径按 `--root` 解析，写进 state 时存绝对路径；路径含空格或 `~` 直接报错。`--php-path=` 不能用来清空必填输入。
 
@@ -627,8 +629,10 @@ shared_library_args = "--strip-debug"
 static_library_args = "--strip-debug"
 ```
 
-未声明时 `enabled = false`、参数用上述默认值；只支持 GNU Binutils `strip` 的 `gnu`
-分组和 `--strip-debug` / `--strip-unneeded` / `--strip-all` 三个选项。Recipe 不声明
+两张表都可再写 `[...strip.llvm]`，字段与 `gnu` 相同，用于选中 `llvm` binutils 组
+（`--toolchain clang`）时的 `llvm-strip` 参数。未声明时 `enabled = false`、两组参数都用
+上述默认值；参数只支持 `--strip-debug` / `--strip-unneeded` / `--strip-all` 三个选项。
+用哪一组由本次编译器族的 binutils 组决定，不在 Bundle 里选。Recipe 不声明
 Strip；Strip 在安装收尾按文件事实处理 ELF 可执行文件（含 PIE）、共享库和非 thin
 静态库，跳过普通文件、符号链接、`ET_REL` 和 thin archive。完整规则和失败恢复见
 [../design/CONTRACT.md](../design/CONTRACT.md)。对应作用域的 LTO 开启时，静态库归档跳过该作用域的普通 Strip。
@@ -1341,9 +1345,9 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 | `tools` | 上次构建实际解析到的工具：`name` / `version` / `provider`（`host` / `store`）；旧文件没有这个字段 |
 | `default_static` | 上次构建设定的静态意向；`--static` 时为 true。只影响后续增量构建、`add` 的默认挂载方式和主 link unit 的链接方式 |
 | `build` | 构建环境：`mode`（当前只写 `oci`；`host` 等价于没有这个字段）、`image`（digest）、`image_ref`、`runtime`、`instance`；没有这个字段表示宿主构建 |
-| `strip` | 两个独立的有效 Strip 策略：`product`（Product / Extension）和 `build_environment`（Dep / Tool）；每个范围包含 `enabled`、`tool`（当前 `gnu`）和 `gnu` 参数；旧 state 缺失时已安装实例按关闭处理 |
+| `strip` | 两个独立的有效 Strip 策略：`product`（Product / Extension）和 `build_environment`（Dep / Tool）；每个范围包含 `enabled`、`tool`（`gnu` / `llvm`，按编译器族的 binutils 组）、`gnu` 参数，以及与默认值不同时的 `llvm` 参数；旧 state 缺失时已安装实例按关闭处理 |
 | `lto` | 安装实例两个独立作用域的 LTO 启用策略：`{ "product": { "enabled": bool }, "build_environment": { "enabled": bool } }`；旧 state 缺失时两个作用域都按关闭处理，v15 旧值迁移后两处相同 |
-| `compiler` | 显式选择的编译器身份：`family` / `cc` / `cxx` / `version` / `cxx_version` / `triple` / `arch` / `source`；未写表示沿用默认 `CC` / `CXX` 行为 |
+| `compiler` | 显式选择的编译器身份：`family` / `cc` / `cxx` / `version` / `cxx_version` / `triple` / `arch` / `binutils` / `source`；未写表示沿用默认 `CC` / `CXX` 行为 |
 
 旧 State 同时校验 `target == generate_target(product, tag)` 且 `product` / `series` /
 `tag` / `package_name` 与当前解析到的 Bundle 身份一致；不一致或原 Bundle 被删除时明确

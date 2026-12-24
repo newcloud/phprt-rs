@@ -1483,9 +1483,9 @@ fn parse_strip_declaration(
         .as_table()
         .ok_or_else(|| anyhow!("{} 的 {field} 必须是表", path.display()))?;
     for key in table.keys() {
-        if !matches!(key.as_str(), "enabled" | "gnu") {
+        if !matches!(key.as_str(), "enabled" | "gnu" | "llvm") {
             bail!(
-                "{} 的 {field} 里未知字段 {key}（只允许 enabled / gnu）",
+                "{} 的 {field} 里未知字段 {key}（只允许 enabled / gnu / llvm）",
                 path.display()
             );
         }
@@ -1506,13 +1506,21 @@ fn parse_strip_declaration(
         )?),
         None => None,
     };
-    if enabled.is_none() && gnu.is_none() {
+    let llvm = match table.get("llvm") {
+        Some(value) => Some(parse_gnu_strip_declaration(
+            value,
+            path,
+            &format!("{field}.llvm"),
+        )?),
+        None => None,
+    };
+    if enabled.is_none() && gnu.is_none() && llvm.is_none() {
         bail!(
-            "{} 的 {field} 不能为空（至少声明 enabled 或 gnu）",
+            "{} 的 {field} 不能为空（至少声明 enabled、gnu 或 llvm）",
             path.display()
         );
     }
-    Ok(StripDeclaration { enabled, gnu })
+    Ok(StripDeclaration { enabled, gnu, llvm })
 }
 
 fn parse_gnu_strip_declaration(
@@ -4672,7 +4680,7 @@ static_library_args = "--strip-debug"
         )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("未知字段 llvm"), "{err}");
+        assert!(err.contains("未知字段 enabled"), "{err}");
         let _ = std::fs::remove_file(&path);
     }
 

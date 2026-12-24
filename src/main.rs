@@ -2937,7 +2937,13 @@ fn run_body(
             linker::check_flows(&resolved, &order)?;
             let probe = resolved.probe();
             let compiler_res =
-                resolve_compiler(&compiler_table, compiler_request.as_ref(), &reg, false)?;
+                resolve_compiler(
+                &compiler_table,
+                compiler_request.as_ref(),
+                &reg,
+                false,
+                &order,
+            )?;
             let selected_compiler = compiler_res.selected();
             if let Some(message) = compiler_lto_unavailable_message(
                 &reg,
@@ -3078,7 +3084,11 @@ fn run_body(
                 compiler_request.as_ref(),
                 &reg,
                 buildenv::in_container() && !download.offline && !download.downloads,
+                &order,
             )?;
+            let binutils = compiler_res.selected().map(|selected| selected.binutils.as_str());
+            let product_strip = product_strip.with_tool(binutils);
+            let build_environment_strip = build_environment_strip.with_tool(binutils);
             let selected_compiler = compiler_res.selected();
             if let Some(message) = compiler_lto_unavailable_message(
                 &reg,
@@ -3549,7 +3559,11 @@ fn run_body(
                 compiler_request.as_ref(),
                 &reg,
                 buildenv::in_container() && !download.offline && !download.downloads,
+                &[],
             )?;
+            let binutils = compiler_res.selected().map(|selected| selected.binutils.as_str());
+            let product_strip = product_strip.with_tool(binutils);
+            let build_environment_strip = build_environment_strip.with_tool(binutils);
             if matches!(compiler_res, compiler::Resolved::Unavailable { .. }) {
                 bail!(
                     "选定编译器当前不可用：\n{}",
@@ -3694,6 +3708,11 @@ fn run_body(
                 build_environment_lto_policy.enabled,
             );
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
+            if let Some(selected) = compiler_res.selected()
+                && let Some(reason) = compiler::conflict_reason(&order, selected)
+            {
+                bail!("{reason}");
+            }
 
             // 没有安装树时不代跑 install，只记方案。
             if matches!(site, marker::Site::Absent) {
@@ -4020,7 +4039,11 @@ fn run_body(
                 compiler_request.as_ref(),
                 &reg,
                 rebuilt && buildenv::in_container() && !download.offline && !download.downloads,
+                &order,
             )?;
+            let binutils = compiler_res.selected().map(|selected| selected.binutils.as_str());
+            let product_strip = product_strip.with_tool(binutils);
+            let build_environment_strip = build_environment_strip.with_tool(binutils);
             let selected_compiler = compiler_res.selected();
             if let Some(message) = compiler_lto_unavailable_message(
                 &reg,
@@ -4208,13 +4231,15 @@ fn resolve_compiler(
     request: Option<&compiler::Request>,
     reg: &Registry,
     auto_install: bool,
+    nodes: &[&Target],
 ) -> Result<compiler::Resolved> {
     let Some(request) = request else {
         return Ok(compiler::Resolved::Implicit);
     };
+    let reject = |selected: &compiler::Selected| compiler::conflict_reason(nodes, selected);
     let mut auto = auto_install;
     loop {
-        let resolved = compiler::resolve(table, request)?;
+        let resolved = compiler::resolve_with(table, request, &reject)?;
         if !auto {
             return Ok(resolved);
         }

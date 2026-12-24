@@ -89,6 +89,62 @@ pub struct Report {
     /// 上次构建实际用到的工具，来自 state；只用于展示。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolRow>,
+    /// 节点的编译器族声明（档位与冲突）；离选校验，和本次选中哪个族无关。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compilers: Vec<CompilerRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CompilerRow {
+    pub id: String,
+    /// `band` 或 `conflict`。
+    pub kind: String,
+    pub text: String,
+}
+
+/// 收集产品 toolchain 档位与各节点 compiler_conflicts，供 audit 展示。
+fn compiler_rows(reg: &Registry) -> Vec<CompilerRow> {
+    let mut rows = Vec::new();
+    for target in reg.targets.values() {
+        if target.kind == Kind::Tool {
+            continue;
+        }
+        if let Some(toolchain) = &target.toolchain {
+            for (family, ranges) in [
+                ("gcc", &toolchain.gcc),
+                ("gxx", &toolchain.gxx),
+                ("clang", &toolchain.clang),
+            ] {
+                for range in ranges {
+                    let bound = match (range.min.is_empty(), range.max.is_empty()) {
+                        (false, false) => format!(">= {} <= {}", range.min, range.max),
+                        (false, true) => format!(">= {}", range.min),
+                        (true, false) => format!("<= {}", range.max),
+                        (true, true) => "任意版本".to_owned(),
+                    };
+                    let flags = format!("{} {}", range.cflags.trim(), range.cxxflags.trim());
+                    let flags = flags.trim();
+                    rows.push(CompilerRow {
+                        id: target.id(),
+                        kind: "band".to_owned(),
+                        text: if flags.is_empty() {
+                            format!("{family} {bound}")
+                        } else {
+                            format!("{family} {bound}: {flags}")
+                        },
+                    });
+                }
+            }
+        }
+        for item in &target.compiler_conflicts {
+            rows.push(CompilerRow {
+                id: target.id(),
+                kind: "conflict".to_owned(),
+                text: format!("不兼容 {}：{}", item.describe(), item.reason),
+            });
+        }
+    }
+    rows
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -221,6 +277,7 @@ pub fn run(reg: &Registry, opts: &Options<'_>) -> Result<Report> {
         product: opts.product.name.clone(),
         series: opts.series.to_owned(),
         components,
+        compilers: compiler_rows(reg),
         tools: opts
             .tools
             .iter()
@@ -506,6 +563,12 @@ pub fn text(report: &Report) -> String {
             }
         }
     }
+    if !report.compilers.is_empty() {
+        out.push_str("\ncompilers\n");
+        for row in &report.compilers {
+            out.push_str(&format!("  {:<28} {}\n", row.id, row.text));
+        }
+    }
     for component in &report.components {
         out.push_str(&format!("\n{}\n", component.id));
         if !component.source.is_empty() {
@@ -647,6 +710,7 @@ mod tests {
             component_needs: vec![],
             tools: vec![],
             toolchain: None,
+            compiler_conflicts: Vec::new(),
             bundled: vec![],
             bundled_disable: Default::default(),
             components: vec![],

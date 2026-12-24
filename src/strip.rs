@@ -1,7 +1,8 @@
 //! Strip 策略配置与统一产物处理。
 //!
 //! Recipe 不参与 Strip；Core 根据有效策略扫描安装前缀，按文件事实分类后调用
-//! GNU Binutils `strip`。当前只支持 GNU 工具和 `gnu` 参数分组。
+//! GNU Binutils `strip`（`gnu` 分组）或 `llvm-strip`（`llvm` 分组）。
+//! 用哪个工具由本次选中的编译器族的 binutils 组决定，不由 Bundle 选择。
 
 use std::env;
 use std::fs;
@@ -17,6 +18,7 @@ use goblin::elf::program_header::PT_INTERP;
 use serde::{Deserialize, Serialize};
 
 pub const GNU_TOOL: &str = "gnu";
+pub const LLVM_TOOL: &str = "llvm";
 pub const SUPPORTED_GNU_ARGS: &[&str] = &["--strip-debug", "--strip-unneeded", "--strip-all"];
 
 fn default_executable_args() -> String {
@@ -57,27 +59,70 @@ impl Default for GnuStripParams {
 }
 
 /// 合并后的有效 Strip 策略。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// `tool` 是本次实际使用的参数分组（`gnu` / `llvm`），由编译器族的 binutils 组
+/// 决定；`gnu` / `llvm` 两组参数都保留，切换编译器族时取对应一组。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StripConfig {
     pub enabled: bool,
+    pub tool: String,
     pub gnu: GnuStripParams,
+    pub llvm: GnuStripParams,
+}
+
+impl Default for StripConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            tool: GNU_TOOL.to_owned(),
+            gnu: GnuStripParams::default(),
+            llvm: GnuStripParams::default(),
+        }
+    }
 }
 
 impl StripConfig {
     pub fn validate(&self, field: &str) -> Result<()> {
-        normalize_gnu_args(
-            &self.gnu.executable_args,
-            &format!("{field}.gnu.executable_args"),
-        )?;
-        normalize_gnu_args(
-            &self.gnu.shared_library_args,
-            &format!("{field}.gnu.shared_library_args"),
-        )?;
-        normalize_gnu_args(
-            &self.gnu.static_library_args,
-            &format!("{field}.gnu.static_library_args"),
-        )?;
+        if !matches!(self.tool.as_str(), GNU_TOOL | LLVM_TOOL) {
+            bail!(
+                "{field}.tool={} 不受支持；只支持 {GNU_TOOL}、{LLVM_TOOL}",
+                self.tool
+            );
+        }
+        for (group, params) in [(GNU_TOOL, &self.gnu), (LLVM_TOOL, &self.llvm)] {
+            normalize_gnu_args(
+                &params.executable_args,
+                &format!("{field}.{group}.executable_args"),
+            )?;
+            normalize_gnu_args(
+                &params.shared_library_args,
+                &format!("{field}.{group}.shared_library_args"),
+            )?;
+            normalize_gnu_args(
+                &params.static_library_args,
+                &format!("{field}.{group}.static_library_args"),
+            )?;
+        }
         Ok(())
+    }
+
+    /// 按编译器族的 binutils 组换成对应的 Strip 工具；`None` 表示沿用 GNU。
+    pub fn with_tool(&self, binutils: Option<&str>) -> Self {
+        let mut out = self.clone();
+        out.tool = match binutils {
+            Some(LLVM_TOOL) => LLVM_TOOL.to_owned(),
+            _ => GNU_TOOL.to_owned(),
+        };
+        out
+    }
+
+    /// 当前工具对应的参数组。
+    pub fn params(&self) -> &GnuStripParams {
+        if self.tool == LLVM_TOOL {
+            &self.llvm
+        } else {
+            &self.gnu
+        }
     }
 
     /// 进入 Product marker inputs 的稳定文本；工具绝对路径和版本不参与。
@@ -86,11 +131,13 @@ impl StripConfig {
             return "strip=off\n".to_owned();
         }
         let args = |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ");
+        let params = self.params();
         format!(
-            "strip=on\ntool={GNU_TOOL}\nexecutable_args={}\nshared_library_args={}\nstatic_library_args={}\n",
-            args(&self.gnu.executable_args),
-            args(&self.gnu.shared_library_args),
-            args(&self.gnu.static_library_args),
+            "strip=on\ntool={}\nexecutable_args={}\nshared_library_args={}\nstatic_library_args={}\n",
+            self.tool,
+            args(&params.executable_args),
+            args(&params.shared_library_args),
+            args(&params.static_library_args),
         )
     }
 }
@@ -100,6 +147,7 @@ impl StripConfig {
 pub struct StripDeclaration {
     pub enabled: Option<bool>,
     pub gnu: Option<GnuStripParamsDeclaration>,
+    pub llvm: Option<GnuStripParamsDeclaration>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -115,15 +163,18 @@ pub fn apply_strip_declaration(base: &StripConfig, decl: &StripDeclaration) -> S
     if let Some(enabled) = decl.enabled {
         out.enabled = enabled;
     }
-    if let Some(gnu) = &decl.gnu {
-        if let Some(value) = &gnu.executable_args {
-            out.gnu.executable_args = value.clone();
+    for (layer, target) in [(&decl.gnu, &mut out.gnu), (&decl.llvm, &mut out.llvm)] {
+        let Some(layer) = layer else {
+            continue;
+        };
+        if let Some(value) = &layer.executable_args {
+            target.executable_args = value.clone();
         }
-        if let Some(value) = &gnu.shared_library_args {
-            out.gnu.shared_library_args = value.clone();
+        if let Some(value) = &layer.shared_library_args {
+            target.shared_library_args = value.clone();
         }
-        if let Some(value) = &gnu.static_library_args {
-            out.gnu.static_library_args = value.clone();
+        if let Some(value) = &layer.static_library_args {
+            target.static_library_args = value.clone();
         }
     }
     out
@@ -138,24 +189,30 @@ pub struct StripPolicyState {
     pub tool: String,
     #[serde(default)]
     pub gnu: GnuStripParams,
+    #[serde(default, skip_serializing_if = "is_default_params")]
+    pub llvm: GnuStripParams,
+}
+
+fn is_default_params(params: &GnuStripParams) -> bool {
+    params == &GnuStripParams::default()
 }
 
 impl StripPolicyState {
     pub fn from_config(config: &StripConfig) -> Self {
         Self {
             enabled: config.enabled,
-            tool: GNU_TOOL.to_owned(),
+            tool: config.tool.clone(),
             gnu: config.gnu.clone(),
+            llvm: config.llvm.clone(),
         }
     }
 
     pub fn to_config(&self, field: &str) -> Result<StripConfig> {
-        if self.tool != GNU_TOOL {
-            bail!("{field}.tool={} 不受支持；当前只支持 {GNU_TOOL}", self.tool);
-        }
         let config = StripConfig {
             enabled: self.enabled,
+            tool: self.tool.clone(),
             gnu: self.gnu.clone(),
+            llvm: self.llvm.clone(),
         };
         config.validate(field)?;
         Ok(config)
@@ -225,7 +282,11 @@ pub fn run_with(prefix: &Path, policy: &StripConfig, skip_static: bool) -> Resul
     if meta.file_type().is_symlink() || !meta.is_dir() {
         bail!("Strip 前缀不是普通目录：{}", prefix.display());
     }
-    let strip = find_gnu_strip()?;
+    let strip = if policy.tool == LLVM_TOOL {
+        find_llvm_strip()?
+    } else {
+        find_gnu_strip()?
+    };
     scan_dir(prefix, &strip, policy, skip_static)
 }
 
@@ -245,10 +306,10 @@ fn validate_prefix(prefix: &Path) -> Result<()> {
     Ok(())
 }
 
-fn find_gnu_strip() -> Result<PathBuf> {
+fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
-    let found = env::split_paths(&path)
-        .map(|dir| dir.join("strip"))
+    env::split_paths(&path)
+        .map(|dir| dir.join(name))
         .find(|candidate| {
             candidate.is_file()
                 && fs::metadata(candidate)
@@ -266,6 +327,29 @@ fn find_gnu_strip() -> Result<PathBuf> {
                     })
                     .unwrap_or(false)
         })
+}
+
+fn find_llvm_strip() -> Result<PathBuf> {
+    let found = find_on_path("llvm-strip")
+        .ok_or_else(|| anyhow!("当前构建环境找不到 llvm-strip（编译器族的 binutils 组为 llvm）"))?;
+    let output = Command::new(&found)
+        .arg("--version")
+        .output()
+        .with_context(|| format!("执行不了 {}", found.display()))?;
+    let version = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() || !version.to_ascii_lowercase().contains("llvm") {
+        let first = version.lines().next().unwrap_or("").trim();
+        bail!(
+            "{} 不是 llvm-strip（版本输出：{}）",
+            found.display(),
+            first
+        );
+    }
+    Ok(found)
+}
+
+fn find_gnu_strip() -> Result<PathBuf> {
+    let found = find_on_path("strip")
         .ok_or_else(|| anyhow!("当前构建环境找不到 GNU strip（需要 GNU Binutils strip）"))?;
     let output = Command::new(&found)
         .arg("--version")
@@ -355,10 +439,11 @@ fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig, skip_static: bool) -
         if skip_static && kind == FileKind::StaticArchive {
             continue;
         }
+        let params = policy.params();
         let args = match kind {
-            FileKind::Executable => &policy.gnu.executable_args,
-            FileKind::SharedLibrary => &policy.gnu.shared_library_args,
-            FileKind::StaticArchive => &policy.gnu.static_library_args,
+            FileKind::Executable => &params.executable_args,
+            FileKind::SharedLibrary => &params.shared_library_args,
+            FileKind::StaticArchive => &params.static_library_args,
         };
         let output = Command::new(strip)
             .args(args.split_whitespace())
@@ -485,12 +570,18 @@ mod tests {
                 executable_args: Some("--strip-debug".to_owned()),
                 ..Default::default()
             }),
+            llvm: Some(GnuStripParamsDeclaration {
+                static_library_args: Some("--strip-all".to_owned()),
+                ..Default::default()
+            }),
         };
         let merged = apply_strip_declaration(&base, &decl);
         assert!(merged.enabled);
         assert_eq!(merged.gnu.executable_args, "--strip-debug");
         assert_eq!(merged.gnu.shared_library_args, "--strip-unneeded");
         assert_eq!(merged.gnu.static_library_args, "--strip-debug");
+        assert_eq!(merged.llvm.static_library_args, "--strip-all");
+        assert_eq!(merged.llvm.executable_args, "--strip-unneeded");
     }
 
     #[test]
@@ -604,6 +695,46 @@ mod tests {
         let on = a.identity_text();
         assert_ne!(off, on);
         a.gnu.executable_args = "--strip-debug".to_owned();
-        assert_ne!(on, a.identity_text());
+        let gnu = a.identity_text();
+        assert_ne!(on, gnu);
+        // llvm 参数只在选中 llvm 工具时进身份。
+        a.llvm.executable_args = "--strip-all".to_owned();
+        assert_eq!(gnu, a.identity_text());
+        let llvm = a.with_tool(Some(LLVM_TOOL));
+        assert!(llvm.identity_text().contains("tool=llvm"));
+        assert!(llvm.identity_text().contains("executable_args=--strip-all"));
+        assert_eq!(a.with_tool(Some("gnu")).identity_text(), gnu);
+    }
+
+    #[test]
+    fn llvm_strip_shrinks_elf_when_available() {
+        if find_on_path("llvm-strip").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("phprt-llvm-strip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("demo.c");
+        fs::write(&source, "int main(void) { return 0; }\n").unwrap();
+        let app = dir.join("demo");
+        assert!(
+            Command::new("cc")
+                .args(["-g", "-O0", "-o"])
+                .arg(&app)
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let before = fs::metadata(&app).unwrap().len();
+        let policy = StripConfig {
+            enabled: true,
+            ..Default::default()
+        }
+        .with_tool(Some(LLVM_TOOL));
+        run(&dir, &policy).unwrap();
+        assert!(fs::metadata(&app).unwrap().len() < before);
+        assert_eq!(Command::new(&app).status().unwrap().code(), Some(0));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -486,7 +486,10 @@ TARGET = product(
 
 规则：
 
-- 只有 `gcc` / `gxx` 两个版本档位组；没有 `glibc` / `binutils`。Linker 由
+- 有 `gcc` / `gxx` / `clang` 三个版本档位组：`gcc` / `gxx` 只在选中 GCC 族（或未显式
+  选择）时生效，`clang` 只在 `--toolchain clang` 时生效，C / C++ 共用一个版本，可写
+  `cflags` 和 `cxxflags`。没有 `glibc` / `binutils` 档位；binutils 组随编译器族在
+  `packages/toolchain.toml` 的 `[compilers.<族>]` 声明（`ar` / `ranlib` / `nm` / `strip`）。Linker 由
   `packages/toolchain.toml` 和 bundle `[toolchain]` / `--linker` 选择，不写进
   `toolchain(...)`。LTO 由 recipe 顶层 `lto` 声明，不写进 `toolchain(...)`。
 - `min` 包含；`max` 按写出的段数包含：`max = "13"` 允许 13.x、拒绝 14.0。
@@ -502,7 +505,7 @@ TARGET = product(
   - 与产品区间求交集；交集为空时报错，并点出节点和两条约束；
   - 只做断言，**不提供 cflags**；flags 始终只来自产品档位；
   - 修改时要写明不兼容的原因。
-- **编译器族选择（首期宿主 Clang）**：`packages/toolchain.toml` 的 `[compilers.gcc]` / `[compilers.clang]` 声明 `cc` / `cxx` 命令；`--toolchain <族>`、`state.compiler` 和 Platform Bundle `[toolchain] compiler` / `compiler_fallback` 选择编译器族。未显式选择时保持现有 `CC` / `CXX` 行为；显式选择时做版本、triple、C 与 C++ 编译链接冒烟测试，向非工具节点注入 `CC` / `CXX`，CMake 节点额外注入 `CMAKE_C_COMPILER` / `CMAKE_CXX_COMPILER`，并把编译器身份写入 state、marker、构建签名、`build.json` 和 `scheme`。当前只实现宿主探测；受管 LLVM 下载、recipe 的族专属档位声明、`llvm` Strip 分组和 `[compilers.clang.lto]` 配方尚未接入。详见 [../manual/USER.md](../manual/USER.md) 与 [../plan/CLANG-LTO.md](../plan/CLANG-LTO.md)。
+- **编译器族选择（首期宿主 Clang）**：`packages/toolchain.toml` 的 `[compilers.gcc]` / `[compilers.clang]` 声明 `cc` / `cxx` 命令；`--toolchain <族>`、`state.compiler` 和 Platform Bundle `[toolchain] compiler` / `compiler_fallback` 选择编译器族。未显式选择时保持现有 `CC` / `CXX` 行为；显式选择时做版本、triple、C 与 C++ 编译链接冒烟测试，向非工具节点注入 `CC` / `CXX`，CMake 节点额外注入 `CMAKE_C_COMPILER` / `CMAKE_CXX_COMPILER`，并把编译器身份写入 state、marker、构建签名、`build.json` 和 `scheme`。显式选择时还注入该族 binutils 组的 `AR` / `RANLIB` / `NM`（CMake 为 `CMAKE_AR` / `CMAKE_RANLIB` / `CMAKE_NM`），Strip 按 binutils 组选 `gnu` / `llvm` 分组；recipe 用 `toolchain(clang = [...])` 声明 Clang 档位，用 `compiler_conflicts` 声明不兼容的族，冲突在解析期报错，Bundle 回退跳过冲突候选。当前只实现宿主探测；受管 LLVM 下载和 `[compilers.clang.lto]` 配方尚未接入。详见 [../manual/USER.md](../manual/USER.md) 与 [../plan/CLANG-LTO.md](../plan/CLANG-LTO.md)。
 
 - **LTO**：和 Strip 一样分两个独立作用域。Build Environment LTO 由 Platform
   `[toolchain.lto].enabled`、state 和 CLI `--lto-build-environment` /

@@ -1113,7 +1113,7 @@ pub fn plan(
                     opts.tools.tools_of(&target.id()),
                     &tool_sigs,
                     opts.build,
-                    &opts.build_environment_strip,
+                    &opts.build_environment_strip.with_tool(None),
                 );
                 tool_sigs.insert((target.name.clone(), target.version.clone()), sig.clone());
                 tools.insert(
@@ -1987,7 +1987,8 @@ fn append_env(env: &mut BTreeMap<String, String>, key: &str, extra: &str) {
     env.insert(key.to_owned(), value);
 }
 
-/// 把显式选中的编译器族注入构建环境：CC / CXX。
+/// 把显式选中的编译器族注入构建环境：CC / CXX 与该族 binutils 组的 AR / RANLIB / NM。
+/// LTO 的归档工具在之后由 `append_lto_env` 覆盖 AR / RANLIB。
 fn append_compiler_env(
     env: &mut BTreeMap<String, String>,
     compiler: Option<&crate::compiler::Selected>,
@@ -1995,8 +1996,17 @@ fn append_compiler_env(
     let Some(selected) = compiler else {
         return;
     };
-    env.insert("CC".to_owned(), selected.cc.clone());
-    env.insert("CXX".to_owned(), selected.cxx.clone());
+    for (key, value) in [
+        ("CC", &selected.cc),
+        ("CXX", &selected.cxx),
+        ("AR", &selected.ar),
+        ("RANLIB", &selected.ranlib),
+        ("NM", &selected.nm),
+    ] {
+        if !value.is_empty() {
+            env.insert(key.to_owned(), value.clone());
+        }
+    }
 }
 
 /// CMake 的编译器选择通过 `CMAKE_*_COMPILER` 变量传入，不依赖环境里的 CC / CXX。
@@ -2016,8 +2026,11 @@ fn apply_compiler_to_plan(
     for (prefix, value) in [
         ("-DCMAKE_C_COMPILER=", &selected.cc),
         ("-DCMAKE_CXX_COMPILER=", &selected.cxx),
+        ("-DCMAKE_AR=", &selected.ar),
+        ("-DCMAKE_RANLIB=", &selected.ranlib),
+        ("-DCMAKE_NM=", &selected.nm),
     ] {
-        if !args.iter().any(|arg| arg.starts_with(prefix)) {
+        if !value.is_empty() && !args.iter().any(|arg| arg.starts_with(prefix)) {
             args.push(format!("{prefix}{value}"));
         }
     }
@@ -2365,10 +2378,10 @@ fn dep_record(
     let strip_json = if strip.enabled {
         serde_json::json!({
             "enabled": true,
-            "tool": crate::strip::GNU_TOOL,
-            "executable_args": strip.gnu.executable_args.split_whitespace().collect::<Vec<_>>().join(" "),
-            "shared_library_args": strip.gnu.shared_library_args.split_whitespace().collect::<Vec<_>>().join(" "),
-            "static_library_args": strip.gnu.static_library_args.split_whitespace().collect::<Vec<_>>().join(" "),
+            "tool": strip.tool,
+            "executable_args": strip.params().executable_args.split_whitespace().collect::<Vec<_>>().join(" "),
+            "shared_library_args": strip.params().shared_library_args.split_whitespace().collect::<Vec<_>>().join(" "),
+            "static_library_args": strip.params().static_library_args.split_whitespace().collect::<Vec<_>>().join(" "),
         })
     } else {
         serde_json::json!({ "enabled": false })
@@ -2444,7 +2457,9 @@ fn path_exists(path: &Path) -> bool {
 }
 
 /// 对一个 Tool 前缀执行 Build Environment Strip；Strip 成功后才写 `.phprt-installed`。
+/// 工具节点按宿主工具链构建，Strip 始终用 GNU 分组，不跟随显式选择的编译器族。
 fn finish_tool(prefix: &Path, sig: &str, strip: &crate::strip::StripConfig) -> Result<()> {
+    let strip = &strip.with_tool(None);
     let marker_path = prefix.join(".phprt-installed");
     match fs::remove_file(&marker_path) {
         Ok(()) => {}
@@ -4622,6 +4637,7 @@ mod tests {
             component_needs: vec![],
             tools: vec![],
             toolchain: None,
+            compiler_conflicts: Vec::new(),
             bundled: vec![],
             bundled_disable: Default::default(),
             components: vec![],

@@ -297,9 +297,12 @@ impl Table {
                 .as_table()
                 .ok_or_else(|| anyhow!("{} 的 compilers.{family} 必须是表", path.display()))?;
             for key in family_table.keys() {
-                if !matches!(key.as_str(), "cc" | "cxx" | "lto") {
+                if !matches!(
+                    key.as_str(),
+                    "cc" | "cxx" | "binutils" | "ar" | "ranlib" | "nm" | "strip" | "lto"
+                ) {
                     bail!(
-                        "{} 的 compilers.{family} 里未知字段 {key}（只允许 cc、cxx、lto）",
+                        "{} 的 compilers.{family} 里未知字段 {key}（只允许 cc、cxx、binutils、ar、ranlib、nm、strip、lto）",
                         path.display()
                     );
                 }

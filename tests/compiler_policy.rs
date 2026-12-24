@@ -46,6 +46,15 @@ exit 0
 }
 
 fn fixture(name: &str, toolchain: &str, platform_lto: bool) -> Fixture {
+    fixture_with(
+        name,
+        toolchain,
+        platform_lto,
+        r#"toolchain = toolchain(gcc = [toolchain_range(min = "1")], gxx = [toolchain_range(min = "1")]),"#,
+    )
+}
+
+fn fixture_with(name: &str, toolchain: &str, platform_lto: bool, decl: &str) -> Fixture {
     let root = std::env::temp_dir().join(format!(
         "phprt-compiler-policy-{name}-{}",
         std::process::id()
@@ -85,7 +94,7 @@ TARGET = target
     write(
         &root,
         "packages/product/demo-1-0/demo.star",
-        r#"PROFILE = product_profile(
+        &r#"PROFILE = product_profile(
     tools = ["sh"],
     audit = "none",
     modes = {
@@ -94,13 +103,14 @@ TARGET = target
     defaults = {"bundled": "shared", "external": "shared"},
 )
 TARGET = product(
-    toolchain = toolchain(gcc = [toolchain_range(min = "1")], gxx = [toolchain_range(min = "1")]),
+    @DECL@
     build = script(
         make = [
             "mkdir -p {prefix}/bin",
             "printf '%s' \"$CC\" > {prefix}/cc",
             "printf '%s' \"$CXX\" > {prefix}/cxx",
             "printf '%s' \"$CFLAGS\" > {prefix}/cflags",
+            "printf '%s' \"$AR $RANLIB $NM\" > {prefix}/binutils",
             "touch {prefix}/bin/demo",
         ],
     ),
@@ -108,7 +118,8 @@ TARGET = product(
     profile = PROFILE,
     desc = "compiler fixture",
 )
-"#,
+"#
+        .replace("@DECL@", decl),
     );
     write(
         &root,
@@ -289,8 +300,8 @@ fn missing_clang_commands_are_reported_for_install_hint() {
     let text = fs::read_to_string(&path).unwrap();
     fs::write(
         &path,
-        text.replace("cc  = \"clang\"", "cc  = \"missing-clang\"")
-            .replace("cxx = \"clang++\"", "cxx = \"missing-clangxx\""),
+        text.replace("cc       = \"clang\"", "cc       = \"missing-clang\"")
+            .replace("cxx      = \"clang++\"", "cxx      = \"missing-clangxx\""),
     )
     .unwrap();
     let plan = f.plan_json(&[
@@ -325,8 +336,8 @@ fn missing_clang_with_lto_keeps_missing_command_and_disable_guidance() {
     let text = fs::read_to_string(&path).unwrap();
     fs::write(
         &path,
-        text.replace("cc  = \"clang\"", "cc  = \"missing-clang\"")
-            .replace("cxx = \"clang++\"", "cxx = \"missing-clangxx\""),
+        text.replace("cc       = \"clang\"", "cc       = \"missing-clang\"")
+            .replace("cxx      = \"clang++\"", "cxx      = \"missing-clangxx\""),
     )
     .unwrap();
     let err = f.fail(&["plan", "demo@1.0", "--toolchain", "clang"]);
@@ -392,4 +403,87 @@ fn add_before_install_persists_selected_toolchain() {
     assert_eq!(f.state()["compiler"]["source"], "cli");
     let scheme = f.ok(&["scheme", "demo@1.0"]);
     assert!(scheme.contains("--toolchain clang"), "{scheme}");
+}
+
+#[test]
+fn clang_injects_llvm_binutils_and_clang_band_flags() {
+    let f = fixture_with(
+        "llvm-binutils",
+        "",
+        false,
+        r#"toolchain = toolchain(
+        gcc = [toolchain_range(min = "1", cflags = "-DGCC_BAND")],
+        gxx = [toolchain_range(min = "1")],
+        clang = [toolchain_range(min = "15", cflags = "-DCLANG_BAND")],
+    ),"#,
+    );
+    f.install(&["--toolchain", "clang"]);
+    assert_eq!(f.artifact("binutils"), "llvm-ar llvm-ranlib llvm-nm");
+    let cflags = f.artifact("cflags");
+    assert!(cflags.contains("-DCLANG_BAND"), "{cflags}");
+    assert!(!cflags.contains("-DGCC_BAND"), "{cflags}");
+    assert_eq!(f.state()["compiler"]["binutils"], "llvm");
+    assert_eq!(f.state()["strip"]["product"]["tool"], "llvm");
+
+    f.install(&["--toolchain", "gcc", "--reinstall"]);
+    assert_eq!(f.artifact("binutils"), "ar ranlib nm");
+    let cflags = f.artifact("cflags");
+    assert!(cflags.contains("-DGCC_BAND"), "{cflags}");
+    assert!(!cflags.contains("-DCLANG_BAND"), "{cflags}");
+    assert_eq!(f.state()["strip"]["product"]["tool"], "gnu");
+}
+
+#[test]
+fn clang_band_outside_range_is_rejected() {
+    let f = fixture_with(
+        "clang-band",
+        "",
+        false,
+        r#"toolchain = toolchain(gcc = [toolchain_range(min = "1")], clang = [toolchain_range(min = "99")]),"#,
+    );
+    let err = f.fail(&["plan", "demo@1.0", "--toolchain", "clang"]);
+    assert!(err.contains("clang 档位"), "{err}");
+}
+
+#[test]
+fn compiler_conflict_rejects_cli_and_skips_bundle_candidate() {
+    let decl = r#"compiler_conflicts = [compiler_conflict("clang", reason = "上游只用 GCC 验证")],"#;
+    let f = fixture_with("conflict-cli", "", false, decl);
+    let err = f.fail(&["plan", "demo@1.0", "--toolchain", "clang"]);
+    assert!(err.contains("product:demo"), "{err}");
+    assert!(err.contains("不兼容 clang"), "{err}");
+    assert!(err.contains("上游只用 GCC 验证"), "{err}");
+    let plan = f.plan_json(&["--toolchain", "gcc"]);
+    assert_eq!(plan["toolchain"]["family"], "gcc", "{plan}");
+
+    let b = fixture_with(
+        "conflict-bundle",
+        "compiler = \"clang\"\ncompiler_fallback = [\"gcc\"]\n",
+        false,
+        decl,
+    );
+    let plan = b.plan_json(&[]);
+    assert_eq!(plan["toolchain"]["family"], "gcc", "{plan}");
+    assert_eq!(plan["toolchain"]["source"], "bundle", "{plan}");
+
+    let only = fixture_with(
+        "conflict-bundle-only",
+        "compiler = \"clang\"\n",
+        false,
+        decl,
+    );
+    let err = only.fail(&["plan", "demo@1.0"]);
+    assert!(err.contains("不兼容 clang"), "{err}");
+}
+
+#[test]
+fn compiler_conflict_requires_reason() {
+    let f = fixture_with(
+        "conflict-reason",
+        "",
+        false,
+        r#"compiler_conflicts = [compiler_conflict("clang")],"#,
+    );
+    let err = f.fail(&["plan", "demo@1.0"]);
+    assert!(err.contains("必须写 reason"), "{err}");
 }

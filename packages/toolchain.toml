@@ -38,14 +38,26 @@ version  = "*"
 method   = "cmake_flags"
 template = "-fuse-ld={linker}"
 
-# 编译器族能力表：命令名与 LTO 配方。默认不选时保持现有 CC / CXX 行为。
+# 编译器族能力表：命令名、binutils 组与 LTO 配方。默认不选时保持现有 CC / CXX 行为。
+# 显式选中某族时注入 CC / CXX / AR / RANLIB / NM（CMake 另注入对应 CMAKE_* 变量），
+# Strip 按 binutils 组选 gnu 或 llvm 参数分组。
 [compilers.gcc]
-cc  = "gcc"
-cxx = "g++"
+cc       = "gcc"
+cxx      = "g++"
+binutils = "gnu"
+ar       = "ar"
+ranlib   = "ranlib"
+nm       = "nm"
+strip    = "strip"
 
 [compilers.clang]
-cc  = "clang"
-cxx = "clang++"
+cc       = "clang"
+cxx      = "clang++"
+binutils = "llvm"
+ar       = "llvm-ar"
+ranlib   = "llvm-ranlib"
+nm       = "llvm-nm"
+strip    = "llvm-strip"
 
 # 编译器族的 LTO 配方。Bundle / state / CLI 只决定是否启用；
 # 具体怎么做 LTO 只在这里声明，按选中的编译器族取。

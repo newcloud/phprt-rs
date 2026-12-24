@@ -4,8 +4,9 @@
 首期宿主 Clang 选择已落地（`[compilers.gcc]` / `[compilers.clang]`、`--toolchain`、
 Bundle `compiler` / `compiler_fallback`、宿主探测与冒烟测试、`CC` / `CXX` 与 CMake
 编译器注入、状态与 scheme 导出），现行行为见 [USER.md](../manual/USER.md)；
-受管 LLVM 工具链下载、recipe 的族专属兼容声明、`llvm` Strip 分组和任务 3
-（Clang LTO）仍未实现。任务 1 方案与验收记录见
+`llvm` binutils 组（`AR` / `RANLIB` / `NM` 注入）与 `llvm` Strip 分组、recipe 的
+`toolchain(clang = [...])` 档位和 `compiler_conflicts` 冲突声明（含 Bundle 回退跳过与
+`audit` 展示）也已落地；受管 LLVM 工具链下载和任务 3（Clang LTO）仍未实现。任务 1 方案与验收记录见
 [GCC-LTO.md](../history/completed/GCC-LTO.md)。
 
 现有机制见 [DESIGN.md](../design/DESIGN.md)、[CONTRACT.md](../design/CONTRACT.md) 和
@@ -388,10 +389,12 @@ allowed_linkers = ["bfd", "lld"]
 
 ### 任务 2：添加 Clang（不包含 Clang LTO）
 
-状态：首期已完成宿主选择、探测、CC/CXX/CMake 注入、state/scheme/plan 展示和
-OCI 自动装包验证（见 `tests/ci/history/20261224-1200-clang-oci-nginx/`）；
-剩余受管 LLVM 下载、recipe 族专属声明语法、`llvm` binutils / Strip 分组与完整矩阵
-验证仍待实现。
+状态：已完成宿主选择、探测、CC/CXX/CMake 注入、state/scheme/plan 展示、
+OCI 自动装包验证（见 `tests/ci/history/20261224-1200-clang-oci-nginx/`）、`llvm`
+binutils / Strip 分组、recipe 的 Clang 档位与 `compiler_conflicts` 声明和全图校验
+（见 `tests/ci/history/20261224-1900-clang-llvm-binutils/`）；剩余受管 LLVM 下载与
+完整矩阵验证仍待实现。现有 recipe 暂未发现需要声明冲突的节点，PHP 的 Clang 告警
+参数适配写在各系列 `_profile.star` 的 `CLANG_WARNING_PREPARE`。
 
 目标：默认仍是 GCC；用户可以显式选择 Clang 并用它构建整棵目标树，但 Clang 暂不支持
 LTO。本任务包含完整的编译器选择、声明校验、工具链配套和受管提供。

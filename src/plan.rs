@@ -598,6 +598,7 @@ mod tests {
             component_needs: vec![],
             tools: vec![],
             toolchain: None,
+            compiler_conflicts: Vec::new(),
             bundled: vec![],
             bundled_disable: Default::default(),
             components: vec![],

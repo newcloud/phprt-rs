@@ -534,6 +534,55 @@ pub struct Toolchain {
     pub gcc: Vec<ToolchainRange>,
     #[serde(default)]
     pub gxx: Vec<ToolchainRange>,
+    /// Clang 族档位：C 与 C++ 共用一个版本，可同时写 cflags / cxxflags。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clang: Vec<ToolchainRange>,
+}
+
+/// 节点与某编译器族（可限定版本区间）不兼容的声明；只参与校验，不切换编译器。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CompilerConflict {
+    pub family: String,
+    #[serde(default)]
+    pub min: String,
+    #[serde(default)]
+    pub max: String,
+    pub reason: String,
+}
+
+impl CompilerConflict {
+    /// 版本区间文字；空区间表示该族所有版本。
+    pub fn describe(&self) -> String {
+        match (self.min.is_empty(), self.max.is_empty()) {
+            (true, true) => self.family.clone(),
+            (false, true) => format!("{} >= {}", self.family, self.min),
+            (true, false) => format!("{} <= {}", self.family, self.max),
+            (false, false) => format!("{} >= {} <= {}", self.family, self.min, self.max),
+        }
+    }
+
+    /// 该声明是否命中给定族和版本。
+    pub fn matches(&self, family: &str, version: &str) -> bool {
+        self.family == family && crate::version::in_range(version, &self.min, &self.max)
+    }
+}
+
+fn validate_compiler_conflicts(conflicts: &[CompilerConflict], at: &str) -> Result<()> {
+    for item in conflicts {
+        if item.family.trim().is_empty() {
+            bail!("{at}: compiler_conflict 的 family 不能为空");
+        }
+        for (field, value) in [("min", &item.min), ("max", &item.max)] {
+            if !value.is_empty() && !is_version_text(value) {
+                bail!("{at}: compiler_conflict({}) 的 {field}={value} 不是数字点分版本", item.family);
+            }
+        }
+        if item.reason.trim().is_empty() {
+            bail!("{at}: compiler_conflict({}) 必须写 reason", item.family);
+        }
+    }
+    Ok(())
 }
 
 /// 一个编译器档位：版本区间 + 该档追加的编译参数。
@@ -552,11 +601,12 @@ pub struct ToolchainRange {
 
 impl Toolchain {
     fn validate(&self, at: &str) -> Result<()> {
-        if self.gcc.is_empty() && self.gxx.is_empty() {
-            bail!("{at}: toolchain 至少要声明 gcc 或 gxx 中的一项");
+        if self.gcc.is_empty() && self.gxx.is_empty() && self.clang.is_empty() {
+            bail!("{at}: toolchain 至少要声明 gcc、gxx 或 clang 中的一项");
         }
         validate_ranges(&self.gcc, "gcc", "cflags", at)?;
         validate_ranges(&self.gxx, "gxx", "cxxflags", at)?;
+        validate_ranges(&self.clang, "clang", "", at)?;
         Ok(())
     }
 }
@@ -581,7 +631,9 @@ fn validate_ranges(
         if range.min.is_empty() && range.max.is_empty() {
             bail!("{at}: toolchain.{item} 的档位必须有 min 或 max");
         }
-        let wrong = if flag_field == "cflags" {
+        let wrong = if flag_field.is_empty() {
+            ""
+        } else if flag_field == "cflags" {
             &range.cxxflags
         } else {
             &range.cflags
@@ -1291,6 +1343,9 @@ pub struct BuildDefinition {
     pub tools: Vec<ToolSpec>,
     #[serde(default)]
     pub toolchain: Option<Toolchain>,
+    /// 与编译器族的冲突声明（product / dep / component）。
+    #[serde(default)]
+    pub compiler_conflicts: Vec<CompilerConflict>,
     #[serde(default)]
     pub bundled: Vec<String>,
     #[serde(default)]
@@ -1492,6 +1547,10 @@ impl BuildDefinition {
             }
         }
 
+        if role == RecipeRole::Tool && !self.compiler_conflicts.is_empty() {
+            bail!("{at}: tool 不允许字段 compiler_conflicts（工具按宿主工具链构建）");
+        }
+        validate_compiler_conflicts(&self.compiler_conflicts, &at.to_string())?;
         validate_needs(&self.needs, &at.to_string())?;
         validate_component_needs(&self.component_needs, &at.to_string())?;
         validate_runtime_ignore(&self.runtime_ignore, &at.to_string(), role_name)?;
@@ -1690,6 +1749,9 @@ pub struct ResolvedTarget {
     /// 产品：编译器版本档位；只做探测、选档和参数合并。
     #[serde(default)]
     pub toolchain: Option<Toolchain>,
+    /// 与编译器族的冲突声明；只参与校验。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compiler_conflicts: Vec<CompilerConflict>,
     /// 产品：源码包内自带的组件名。
     #[serde(default)]
     pub bundled: Vec<String>,
@@ -4316,6 +4378,7 @@ fn resolved_from_definition(definition: BuildDefinition, meta: ResolvedMetadata)
     target.component_needs = definition.component_needs.clone();
     target.tools = definition.tools.clone();
     target.toolchain = definition.toolchain.clone();
+    target.compiler_conflicts = definition.compiler_conflicts.clone();
     target.bundled = definition.bundled.clone();
     target.bundled_disable = definition.bundled_disable.clone();
     target.deps = definition.deps.clone();

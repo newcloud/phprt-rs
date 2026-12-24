@@ -169,6 +169,7 @@ def dep(
         artifacts = [],
         rebuild = "incremental",
         lto = None,
+        compiler_conflicts = [],
         desc = ""):
     """声明一个依赖包的构建能力、需求和行为模板。
 
@@ -195,6 +196,8 @@ def dep(
         "rebuild": rebuild,
         "desc": desc,
     }
+    if compiler_conflicts:
+        out["compiler_conflicts"] = compiler_conflicts
     if lto != None:
         out["lto"] = lto
     return out
@@ -308,15 +311,29 @@ def toolchain_range(min = "", max = "", cflags = "", cxxflags = ""):
     }
 
 
-def toolchain(gcc = [], gxx = []):
-    """产品的编译器档位表；只支持 gcc / gxx。
+def toolchain(gcc = [], gxx = [], clang = []):
+    """产品的编译器档位表：gcc / gxx 只在选中 GCC 族时生效，clang 只在选中 Clang 族时生效。
 
-    每项的档位不能重叠；gcc 档位只写 cflags，gxx 档位只写 cxxflags。
+    每项的档位不能重叠；gcc 档位只写 cflags，gxx 档位只写 cxxflags；
+    clang 档位 C 与 C++ 共用一个版本，可同时写 cflags 和 cxxflags。
     """
-    return {
+    out = {
         "gcc": gcc,
         "gxx": gxx,
     }
+    if clang:
+        out["clang"] = clang
+    return out
+
+
+def compiler_conflict(family, min = "", max = "", reason = ""):
+    """声明节点与某编译器族（可限定版本区间）不兼容；只做校验，不切换编译器。
+
+    min / max 都为空表示该族所有版本；reason 必填，用于报错和 audit。
+    """
+    if not reason:
+        fail("compiler_conflict(...) 必须写 reason")
+    return {"family": family, "min": min, "max": max, "reason": reason}
 
 
 def ensure_dir(path):
@@ -531,6 +548,7 @@ def component(
         artifacts = [],
         constraints = [],
         runtime_ignore = {},
+        compiler_conflicts = [],
         desc = ""):
     """声明一个依附于宿主产品的组件的能力、需求和行为模板。
 
@@ -548,7 +566,7 @@ def component(
     """
     if type(modes) == "string":
         return {"component": modes}
-    return {
+    out = {
         "modes": modes,
         "needs": needs,
         "tools": tools,
@@ -568,6 +586,9 @@ def component(
         "runtime_ignore": runtime_ignore,
         "desc": desc,
     }
+    if compiler_conflicts:
+        out["compiler_conflicts"] = compiler_conflicts
+    return out
 
 
 def conflicts(id, fact, when, reason = ""):
@@ -602,6 +623,7 @@ def product(
         domain = None,
         toolchain = None,
         lto = None,
+        compiler_conflicts = [],
         desc = ""):
     """声明一个产品包的构建能力、需求和行为模板。
 
@@ -631,6 +653,8 @@ def product(
         "toolchain": toolchain,
         "desc": desc,
     }
+    if compiler_conflicts:
+        out["compiler_conflicts"] = compiler_conflicts
     lto = _lto_mode(lto, "product")
     if lto != None:
         out["lto"] = lto

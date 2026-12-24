@@ -123,12 +123,12 @@ pub fn resolve(product: &Target) -> Result<Option<Resolved>> {
     }))
 }
 
-/// 显式选择的编译器族已由 compiler::resolve 验证命令与冒烟测试；
+/// 显式选择的编译器族已由 compiler::resolve_with 验证命令与冒烟测试；
 /// 这里把它的探测事实套入产品 toolchain 档位。
 ///
-/// 首期 `gcc` / `gxx` 档位只作用于 GCC 族；Clang 暂不套用这些 GCC 档位，
-/// 后续族专属档位声明再接入。显式选择时即使产品没有 toolchain 声明也返回
-/// 编译器事实，供 plan、构建身份和构建注入使用。
+/// `gcc` / `gxx` 档位只作用于 GCC 族，`clang` 档位只作用于 Clang 族；异族档位
+/// 不生效。产品声明了当前族的档位而版本不在任何一档时报错。显式选择时即使
+/// 产品没有 toolchain 声明也返回编译器事实，供 plan、构建身份和构建注入使用。
 pub fn check_selected(
     product: &Target,
     selected: &crate::compiler::Selected,
@@ -138,18 +138,28 @@ pub fn check_selected(
     let mut cxxflags = String::new();
     let mut gcc_band = String::new();
     let mut gxx_band = String::new();
-    if selected.family == "gcc"
-        && let Some(toolchain) = &product.toolchain
-    {
-        if !toolchain.gcc.is_empty() {
-            let band = pick(&toolchain.gcc, &facts.gcc, "gcc", &product.name)?;
-            gcc_band = describe(band);
-            cflags = band.cflags.trim().to_owned();
-        }
-        if !toolchain.gxx.is_empty() {
-            let band = pick(&toolchain.gxx, &facts.gxx, "gxx", &product.name)?;
-            gxx_band = describe(band);
-            cxxflags = band.cxxflags.trim().to_owned();
+    if let Some(toolchain) = &product.toolchain {
+        match selected.family.as_str() {
+            "gcc" => {
+                if !toolchain.gcc.is_empty() {
+                    let band = pick(&toolchain.gcc, &facts.gcc, "gcc", &product.name)?;
+                    gcc_band = describe(band);
+                    cflags = band.cflags.trim().to_owned();
+                }
+                if !toolchain.gxx.is_empty() {
+                    let band = pick(&toolchain.gxx, &facts.gxx, "gxx", &product.name)?;
+                    gxx_band = describe(band);
+                    cxxflags = band.cxxflags.trim().to_owned();
+                }
+            }
+            "clang" if !toolchain.clang.is_empty() => {
+                let band = pick(&toolchain.clang, &facts.gcc, "clang", &product.name)?;
+                gcc_band = describe(band);
+                gxx_band = gcc_band.clone();
+                cflags = band.cflags.trim().to_owned();
+                cxxflags = band.cxxflags.trim().to_owned();
+            }
+            _ => {}
         }
     }
     Ok(Checked {

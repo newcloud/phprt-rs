@@ -317,13 +317,15 @@ Strip 由 Rust Core 统一处理，Recipe 不声明 Strip 字段。两个范围�
 - 两个配置入口字段相同：`enabled`（默认 `false`）和 `gnu` 分组下的
   `executable_args`（默认 `--strip-unneeded`）、`shared_library_args`（默认
   `--strip-unneeded`）、`static_library_args`（默认 `--strip-debug`）。
-- 当前只支持 GNU Binutils `strip` 的 `gnu` 分组；未知分组、未知字段、空表、非字符串和
-  空参数都在 Bundle 解析阶段报错。参数按空白拆分，只接受 `--strip-debug` / `--strip-unneeded`
+- 参数分 `gnu`（GNU Binutils `strip`）和 `llvm`（`llvm-strip`）两组，字段相同；用哪组由
+  本次编译器族的 binutils 组决定（`--toolchain clang` 用 `llvm`，其余用 `gnu`），工具节点
+  始终用 `gnu`。未知分组、未知字段、空表、非字符串和空参数都在 Bundle 解析阶段报错。参数按空白拆分，只接受 `--strip-debug` / `--strip-unneeded`
   / `--strip-all`。
 - CLI `--strip`/`--no-strip` 只覆盖 Product Strip 的 `enabled`，
   `--strip-build-environment`/`--no-strip-build-environment` 只覆盖 Build Environment
   Strip 的 `enabled`；`scheme` 导出两组显式开关。
-- state 顶层 `strip` 保存安装实例的两个有效策略（始终包含 `tool` 和 `gnu` 参数）；
+- state 顶层 `strip` 保存安装实例的两个有效策略（始终包含 `tool` 和 `gnu` 参数，`llvm`
+  参数与默认值不同时写入）；
   旧 state 缺失时已安装实例按关闭处理，尚未安装的 state 按当前 Bundle 默认值解析。
 - Build Environment Strip 进入 `tool_signature()` 和 dep `build.json`；Product Strip
   进入产品 marker 的 `inputs_digest_with_linker()`。Strip 失败不写完成标记 / build.json。
@@ -1353,9 +1355,15 @@ TARGETS = {
   只生成一条 `选项名=值 值 ...`；同一个选项不能同时写进 `configure`。
 - `bundled`：该产品源码包内自带的组件名，和是否有 recipe 无关；不要求非空。
 - `bundled_disable`：bundled 组件名 → 单个关闭参数；key 必须在 `bundled` 里。
-- `toolchain` 是 `toolchain(gcc=[...], gxx=[...])`，声明编译器版本档位和每档的
-  兼容参数；不写就不检查、不加参数。`gcc` / `gxx` 档位不能重叠，`gcc` 档位只写
-  `cflags`，`gxx` 档位只写 `cxxflags`。详见 [TOOLS.md](TOOLS.md) §4。
+- `toolchain` 是 `toolchain(gcc=[...], gxx=[...], clang=[...])`，声明编译器版本档位和每档的
+  兼容参数；不写就不检查、不加参数。同一项的档位不能重叠，`gcc` 档位只写
+  `cflags`，`gxx` 档位只写 `cxxflags`，`clang` 档位（C / C++ 共用一个版本）可写两者。
+  档位只在选中对应族时生效：显式选 Clang 时只看 `clang`，选 GCC 或未显式选择时只看
+  `gcc` / `gxx`。详见 [TOOLS.md](TOOLS.md) §4。
+- `compiler_conflicts`（product / dep / component 可写，tool 不允许）是
+  `[compiler_conflict(family, min = "", max = "", reason = "...")]` 列表，声明节点与某族
+  （可限定版本区间）不兼容；`reason` 必填。只参与校验：CLI / state 选中的族命中时解析期
+  报错，Bundle 回退链跳过该候选；不会按节点换编译器。
 - `lto` 是产品 LTO 声明：`"on"`（省略时默认，按 Product LTO 注入统一配方）、
   `"off"`（产品不支持 LTO；Product LTO 开启时解析期报错并提示 `--no-lto`）或
   `"self"`（recipe 用 `ctx["lto"]` 控制上游 LTO 开关，phprt 不注入统一参数）。
@@ -1528,7 +1536,7 @@ TARGETS = {
     不同。
 21. Strip 配置只接受 Platform 的 `[build_environment]` 和 Product / Series 的
     `[product_build]`；未知字段 / 工具分组、非法参数和写错层在解析阶段报错；state
-    的 `strip` 只接受 `tool = "gnu"` 和受支持的参数。LTO 配置只接受 Platform 的
+    的 `strip` 只接受 `tool = "gnu"` / `"llvm"` 和受支持的参数。LTO 配置只接受 Platform 的
     `[toolchain.lto]`（仅 Build Environment LTO 默认）和 Product / Series 的
     `[product_build.lto]`（Product LTO 默认）的 `enabled` 布尔值；recipe 顶层 `lto`
     只接受 `"on"` / `"off"` / `"self"`，只允许 Product / Dep Recipe；state 的 `lto`

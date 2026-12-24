@@ -28,6 +28,12 @@ pub struct Table {
 pub struct Family {
     pub cc: String,
     pub cxx: String,
+    /// 归档 / 符号 / Strip 工具组：`gnu` 或 `llvm`。
+    pub binutils: String,
+    pub ar: String,
+    pub ranlib: String,
+    pub nm: String,
+    pub strip: String,
 }
 
 impl Table {
@@ -61,37 +67,53 @@ impl Table {
                 .as_table()
                 .ok_or_else(|| anyhow!("{} 的 compilers.{name} 必须是表", path.display()))?;
             for key in family.keys() {
-                if !matches!(key.as_str(), "cc" | "cxx" | "lto") {
+                if !matches!(
+                    key.as_str(),
+                    "cc" | "cxx" | "binutils" | "ar" | "ranlib" | "nm" | "strip" | "lto"
+                ) {
                     bail!(
-                        "{} 的 compilers.{name} 里未知字段 {key}（只允许 cc、cxx、lto）",
+                        "{} 的 compilers.{name} 里未知字段 {key}（只允许 cc、cxx、binutils、ar、ranlib、nm、strip、lto）",
                         path.display()
                     );
                 }
             }
-            let cc = family
-                .get("cc")
-                .and_then(toml::Value::as_str)
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .ok_or_else(|| {
-                    anyhow!("{} 的 compilers.{name}.cc 必须是非空字符串", path.display())
-                })?
-                .to_owned();
-            let cxx = family
-                .get("cxx")
-                .and_then(toml::Value::as_str)
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .ok_or_else(|| {
-                    anyhow!(
-                        "{} 的 compilers.{name}.cxx 必须是非空字符串",
-                        path.display()
-                    )
-                })?
-                .to_owned();
-            check_command_name(&cc, path, &format!("compilers.{name}.cc"))?;
-            check_command_name(&cxx, path, &format!("compilers.{name}.cxx"))?;
-            families.insert(name.clone(), Family { cc, cxx });
+            let field = |key: &str| -> Result<String> {
+                let value = family
+                    .get(key)
+                    .and_then(toml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "{} 的 compilers.{name}.{key} 必须是非空字符串",
+                            path.display()
+                        )
+                    })?
+                    .to_owned();
+                if key != "binutils" {
+                    check_command_name(&value, path, &format!("compilers.{name}.{key}"))?;
+                }
+                Ok(value)
+            };
+            let binutils = field("binutils")?;
+            if !matches!(binutils.as_str(), "gnu" | "llvm") {
+                bail!(
+                    "{} 的 compilers.{name}.binutils={binutils} 不受支持（只允许 gnu、llvm）",
+                    path.display()
+                );
+            }
+            families.insert(
+                name.clone(),
+                Family {
+                    cc: field("cc")?,
+                    cxx: field("cxx")?,
+                    binutils,
+                    ar: field("ar")?,
+                    ranlib: field("ranlib")?,
+                    nm: field("nm")?,
+                    strip: field("strip")?,
+                },
+            );
         }
         Ok(Self { families })
     }
@@ -196,6 +218,12 @@ pub struct Selected {
     pub cxx_version: String,
     pub triple: String,
     pub arch: String,
+    /// 归档 / 符号 / Strip 工具组（`gnu` / `llvm`）与对应命令。
+    pub binutils: String,
+    pub ar: String,
+    pub ranlib: String,
+    pub nm: String,
+    pub strip: String,
     /// `cli` / `state` / `bundle`
     pub source: String,
     /// Bundle 回退或选择说明；空表示没有。
@@ -217,8 +245,19 @@ impl Selected {
 
     pub fn identity_text(&self) -> String {
         format!(
-            "compiler.family={}\ncompiler.cc={}\ncompiler.cxx={}\ncompiler.version={}\ncompiler.cxx_version={}\ncompiler.triple={}\ncompiler.arch={}\n",
-            self.family, self.cc, self.cxx, self.version, self.cxx_version, self.triple, self.arch
+            "compiler.family={}\ncompiler.cc={}\ncompiler.cxx={}\ncompiler.version={}\ncompiler.cxx_version={}\ncompiler.triple={}\ncompiler.arch={}\ncompiler.binutils={} ar={} ranlib={} nm={} strip={}\n",
+            self.family,
+            self.cc,
+            self.cxx,
+            self.version,
+            self.cxx_version,
+            self.triple,
+            self.arch,
+            self.binutils,
+            self.ar,
+            self.ranlib,
+            self.nm,
+            self.strip
         )
     }
 }
@@ -240,6 +279,8 @@ pub struct CompilerState {
     pub triple: String,
     #[serde(default)]
     pub arch: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub binutils: String,
     #[serde(default)]
     pub source: String,
 }
@@ -254,6 +295,7 @@ impl From<&Selected> for CompilerState {
             cxx_version: selected.cxx_version.clone(),
             triple: selected.triple.clone(),
             arch: selected.arch.clone(),
+            binutils: selected.binutils.clone(),
             source: selected.source.clone(),
         }
     }
@@ -264,7 +306,7 @@ impl From<&Selected> for CompilerState {
 pub enum Resolved {
     /// 没有显式选择；保持现有 CC / CXX 行为。
     Implicit,
-    Selected(Selected),
+    Selected(Box<Selected>),
     /// 显式选择的候选不可用；保留缺失命令给统一宿主提示 / 容器自动装包。
     Unavailable {
         missing: Vec<String>,
@@ -304,7 +346,13 @@ impl Resolved {
 }
 
 /// 宿主探测：按候选顺序选第一个命令齐全且通过版本 / triple / C-C++ 冒烟测试的族。
-pub fn resolve(table: &Table, request: &Request) -> Result<Resolved> {
+/// `reject` 对探测通过的候选做全图兼容校验：返回 Some(原因) 时
+/// 该候选被拒；单值硬要求直接报错，Bundle 回退链记录原因后继续下一个。
+pub fn resolve_with(
+    table: &Table,
+    request: &Request,
+    reject: &dyn Fn(&Selected) -> Option<String>,
+) -> Result<Resolved> {
     let mut missing_all = Vec::new();
     let mut blocked = Vec::new();
     let mut notes = Vec::new();
@@ -322,7 +370,14 @@ pub fn resolve(table: &Table, request: &Request) -> Result<Resolved> {
             continue;
         };
         let mut missing: Vec<String> = Vec::new();
-        for command in [&entry.cc, &entry.cxx] {
+        for command in [
+            &entry.cc,
+            &entry.cxx,
+            &entry.ar,
+            &entry.ranlib,
+            &entry.nm,
+            &entry.strip,
+        ] {
             if !crate::tools::on_path(command) && !missing.iter().any(|item| item == command) {
                 missing.push(command.clone());
             }
@@ -347,7 +402,21 @@ pub fn resolve(table: &Table, request: &Request) -> Result<Resolved> {
             continue;
         }
         match probe(family, entry, &request.source, &notes) {
-            Ok(selected) => return Ok(Resolved::Selected(selected)),
+            Ok(selected) => {
+                let Some(reason) = reject(&selected) else {
+                    return Ok(Resolved::Selected(Box::new(selected)));
+                };
+                if request.hard() && total == 1 {
+                    bail!("{reason}");
+                }
+                notes.push(format!("跳过编译器族 {family}：{reason}"));
+                if index + 1 == total {
+                    bail!(
+                        "Bundle 的编译器候选全部不成立：\n  {}",
+                        notes.join("\n  ")
+                    );
+                }
+            }
             Err(err) => {
                 let message = format!("编译器族 {family} 探测失败：{err}");
                 if request.hard() && total == 1 {
@@ -399,6 +468,11 @@ fn probe(family: &str, entry: &Family, source: &str, prior_notes: &[String]) -> 
         cxx_version,
         triple,
         arch: crate::toolchain::arch(),
+        binutils: entry.binutils.clone(),
+        ar: entry.ar.clone(),
+        ranlib: entry.ranlib.clone(),
+        nm: entry.nm.clone(),
+        strip: entry.strip.clone(),
         source: source.to_owned(),
         note: prior_notes.join("；"),
     })
@@ -441,4 +515,36 @@ fn smoke_test(command: &str, cxx: bool) -> Result<()> {
     }
     let _ = fs::remove_dir_all(&dir);
     Ok(())
+}
+
+/// 目标节点对选中编译器的冲突声明；返回第一条命中的说明。
+///
+/// 工具节点按宿主工具链构建，不参与校验。
+pub fn conflict_reason(nodes: &[&crate::recipe::Target], selected: &Selected) -> Option<String> {
+    let mut hits = Vec::new();
+    for node in nodes {
+        if node.kind == crate::recipe::Kind::Tool {
+            continue;
+        }
+        for item in &node.compiler_conflicts {
+            if item.matches(&selected.family, &selected.version) {
+                hits.push(format!(
+                    "{} 声明不兼容 {}（{}），本次选择 {} {}",
+                    node.id(),
+                    item.describe(),
+                    item.reason,
+                    selected.family,
+                    selected.version
+                ));
+            }
+        }
+    }
+    if hits.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "{}；不会按节点换编译器，请用 --toolchain 换族或修改 Bundle [toolchain].compiler",
+            hits.join("；")
+        ))
+    }
 }
