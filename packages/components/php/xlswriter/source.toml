@@ -1,0 +1,10 @@
+[versions."3.0"]
+artifacts = [
+  { version = "3.0.0", url = "https://pecl.php.net/get/xlswriter-3.0.0.tgz", sha256 = "a17986ad5ac09529513fc59b2871ca2b53eaec1c2c55cf00be60a292e85ade73" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/xlswriter/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/xlswriter-{link}.tgz"

@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -44,7 +44,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
-  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`parallel`、
+  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`parallel`、
   `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
   `deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
@@ -55,7 +55,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 24 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 25 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -386,6 +386,35 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
 - 验证：8.2～8.6 最小安装 shared / `--static` 全部通过；`audit php@8.5` / `php@8.6`
   的 `component:decimal` 选项全部处置；记录见
   `tests/ci/history/20261224-1135-ext-decimal/`。
+
+### 3.14 C3 xlswriter（2026-12-24）
+
+接入 PECL `xlswriter` 3.0.0（`pecl/xlswriter`，sha256
+`a17986ad5ac09529513fc59b2871ca2b53eaec1c2c55cf00be60a292e85ade73`）：
+
+- 组件 `packages/components/php/xlswriter/`，`modes = ["static", "shared"]`、
+  `needs = ["zlib"]`，configure `--with-xlswriter`，ini `20-xlswriter.ini`；compat
+  7.4～8.6（`package.xml` 最低要求 PHP 7.0.0）。源码包自带 libxlsx writer / reader、
+  expat 和 minizip，不依赖外部 libxlsxwriter / libxlsxio / expat；3.0.0 已无条件启用
+  reader，旧的 `--enable-reader` 与 `--with-libxlsxwriter` 均已移除。
+- 上游 `config.m4` 未链接 zlib；`prepare` 在 `PHP_SUBST(XLSWRITER_SHARED_LIBADD)`
+  前插入 ``PHP_ADD_LIBRARY_WITH_PATH(z, `pkg-config --variable=libdir zlib 2>/dev/null`, ...)``，
+  由构建环境的 `PKG_CONFIG_PATH` 按 shared / static 变体解析树内 zlib 目录。不要在
+  `prepare` 里写死 `{dep:zlib}` 路径：组件源码跨变体复用会把某个变体路径固化，
+  PHP <= 8.2 的 static 构建不保留环境 `LDFLAGS`，会错误链接系统 libz。
+- PHP 8.6 的 `php_idate()` 改为 `bool php_idate(char, time_t, bool, int*)`；
+  `prepare` 给 `kernel/common.c` 加 `xlswriter_idate()` 包装（8.6 用新签名，旧系列
+  宏回退到原调用），带幂等标记；module entry `xlswriter_module_entry` 与头文件一致，
+  static fold 无需改名补丁。
+- 可选 `openssl` feature（默认关闭）传递 `--with-openssl={dep:openssl}`，只用于把
+  worksheet 内部 MD5 换成 OpenSSL MD5；默认使用随包 `md5.c`。
+- 写入 7.4～8.6 `php@` / `php-full-ext@` 顶层线，full-ext `[default_components]`
+  加入 `xlswriter`；`php-zts-embed@8.6` 同步顶层线。
+- 验证：7.4～8.6 最小安装 shared / `--static` 全部通过，PHP 8.5 / 8.6 `audit`
+  的 `component:xlswriter` 选项全部处置；烟测覆盖多 sheet、数字 / 字符串、公式缓存
+  `=SUM(B2:B3)` 与 reader 读回、`--ri` reader enabled；shared `xlswriter.so` 的
+  `libz.so.1` 解析到树内 `lib/phprt`，static `bin/php` 不动态链接 `libz`。记录见
+  `tests/ci/history/20261224-1812-ext-xlswriter/`。
 
 ## 4. 本轮变更
 
