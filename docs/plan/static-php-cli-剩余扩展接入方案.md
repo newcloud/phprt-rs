@@ -7,19 +7,19 @@
 对比后尚未接入的 PHP 扩展，以及此前扩展方案里遗留的版本补线和 PIE 候选。
 `raphf` 2.0.2 / `http` 4.3.1 已于 2026-12-23 接入；本方案不重复处理已完成项。
 
-当前进行项：C3 首项 `uuid` 已完成接入并通过 7.4～8.6 shared / `--static` 最小安装
-矩阵与 `audit` 检查。C2 余下四项（`xz`、`fastchart`、`mysqlnd_ed25519`、
-`mysqlnd_parsec`）代码、依赖声明与 Bundle 默认线已接入，并完成 PHP 8.5 / 8.6
-手工最小验证；完整系列矩阵按用户要求暂不补跑，继续保持 `[ ]`。
-下一项：C3 `decimal`（新增 `libmpdec` dep，先确认静态折叠入口符号补丁是否必需）。
+当前进行项：C3 `decimal` 已完成接入并通过 8.2～8.6 shared / `--static` 最小安装
+矩阵与 `audit` 检查；C3 首项 `uuid` 已完成。C2 余下四项（`xz`、`fastchart`、
+`mysqlnd_ed25519`、`mysqlnd_parsec`）代码、依赖声明与 Bundle 默认线已接入，
+并完成 PHP 8.5 / 8.6 手工最小验证；完整系列矩阵按用户要求暂不补跑，保持 `[ ]`。
+下一项：C3 `xlswriter`（复用内置 zip / zlib 与可选 openssl，确认 --enable-reader）。
 
 ## 1. 对比基线与现状
 
 | 类别 | static-php-cli | 当前 phprt |
 | --- | --- | --- |
 | 内置扩展清单 | `builtin-extensions.yml` 56 项 | 49 个内置 Recipe + 11 个核心组件 |
-| 外部扩展 | 62 个 `ext-*.yml` | 37 个 `packages/components/php/*` |
-| 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4`；C3 的 `uuid`；`mailparse` 为 phprt 额外外部组件；C2 余下四项已接入代码，待构建验证 |
+| 外部扩展 | 62 个 `ext-*.yml` | 38 个 `packages/components/php/*` |
+| 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4`；C3 的 `uuid` / `decimal`；`mailparse` 为 phprt 额外外部组件；C2 余下四项已接入代码，待构建验证 |
 
 口径说明：
 
@@ -69,7 +69,7 @@
 
 ## 3. 待接入清单与当前进度
 
-### 3.1 外部扩展（23 个待接入 / 按需 + 6 个不做）
+### 3.1 外部扩展（22 个待接入 / 按需 + 6 个不做）
 
 #### C2 复用现有依赖（5 个，P0）
 
@@ -86,7 +86,7 @@
 | 状态 | 扩展 | 接入要点 |
 | --- | --- | --- |
 | [x] | `uuid` | 1.3.0（PECL `uuid`）；新增 `libuuid` 1.0 依赖（static-php fork 1.0.3 固定提交 5f76e50，CMake 构建 shared/static；不含可选 md5/sha1/time64/v6/v7）；组件 `modes = ["static", "shared"]`，`--with-uuid={dep:libuuid}`；7.4～8.6 shared / `--static` 与 `audit` 通过，记录见 §5 |
-| [ ] | `decimal` | 新增 `libmpdec` dep；确认静态折叠入口符号补丁是否必需，不能只测 shared |
+| [x] | `decimal` | 2.0.1（`php-decimal/ext-decimal`）；新增 `libmpdec` 4.0 / 4.0.1 依赖；static fold 入口符号补丁为必需；PHP 8.6 兼容 `ZEND_PARSE_PARAMS_THROW` / `INI_INT` 移除；compat 8.2～8.6，shared / `--static` 与 `audit` 通过，记录见 §5 |
 | [ ] | `xlswriter` | 复用内置 `zip` / `zlib` 与可选 `openssl`；确认 `--enable-reader` |
 | [ ] | `simdjson` | 无外部库；确认 C++ 工具链与 `config.m4` 探测 |
 | [ ] | `maxminddb` | 新增 `libmaxminddb` dep；确认源码根目录布局补丁 |
@@ -212,6 +212,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | 日期 | 扩展 / 事项 | 版本线 | 通过系列 / 模式 | 测试记录 | 未测 / 阻塞 |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-23 | `lz4` | 0.8 / 0.8.2；`lz4` 1.10 / 1.10.0 | 7.4～8.6，最小安装 shared + `--static`；block/raw/frame 往返；`audit` 8.5 / 8.6 | `tests/ci/history/20261223-1801-ext-lz4/` | `php-full-ext@8.6` 只做 plan，未跑完整静态安装；未单独跑 ZTS 变体 |
+| 2026-12-24 | `decimal`（C3） | `decimal` 2.0 / 2.0.1；`libmpdec` 4.0 / 4.0.1 | 8.2～8.6 最小安装 shared + `--static`；`Decimal\Decimal` 四则运算 / trim / isInteger、`Decimal\Rational`；`audit` 8.5 / 8.6 | `tests/ci/history/20261224-1135-ext-decimal/` | 未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体；上游 2.0.2 tag 无 release，按 2.0.1 接入 |
 | 2026-12-24 | `uuid`（C3） | `uuid` 1.3 / 1.3.0；`libuuid` 1.0 / 1.0.3-5f76e50 | 7.4～8.6 最小安装 shared + `--static`；`uuid_create` / `uuid_is_valid` / `uuid_compare` / `uuid_is_null` / `uuid_type` / `uuid_variant` / `uuid_parse` / `uuid_unparse` / `uuid_time`；`audit` 8.5 / 8.6 | `tests/ci/history/20261224-1105-ext-uuid/` | fork 不含可选 `uuid_generate_md5` / `uuid_generate_sha1` / `uuid_time64` / v6/v7（对应 PECL 用例 skip）；未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体 |
 | 2026-12-23 | C2 部分：`xz` / `fastchart` / `mysqlnd_ed25519` / `mysqlnd_parsec` | `xz` 1.2.2、`fastchart` 1.9.0、两个 mysqlnd 插件 1.0.2 | `xz`：8.5 shared 与 static fold；`fastchart`：8.5 shared（默认关闭 PNG/JPEG/WebP）、开启三个编码 feature 的 shared、static fold；两个 mysqlnd 插件：8.5 / 8.6 shared（PHP 8.6 auth callback 补丁） | 待补 | 已验证 CLI plan、模块加载和基础功能（xz 编解码、fastchart SVG）；完整 7.4～8.6 矩阵、`audit`、真实 MariaDB 认证和多系列静态安装待恢复测试后补 |
 

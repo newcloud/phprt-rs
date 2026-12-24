@@ -1,0 +1,14 @@
+schema = 1
+
+kind = "component"
+name = "decimal"
+product = "php"
+
+recipe = "decimal.star"
+
+# 上游 composer.json / package.xml 要求 PHP >= 8.2。
+[compat."2.0"]
+series = ["8.2", "8.3", "8.4", "8.5", "8.6"]
+
+[compat."2.0".deps]
+libmpdec = ["4.0"]

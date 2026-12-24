@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -44,7 +44,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
-  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`parallel`、
+  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`parallel`、
   `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
   `deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
@@ -55,7 +55,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 23 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 24 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -363,6 +363,29 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   解析到树内 `lib/phprt/libuuid.so`，static `bin/php` 不动态链接 `libuuid`；
   `audit php@8.5` / `php@8.6` 的 `component:uuid` 选项全部处置。记录见
   `tests/ci/history/20261224-1105-ext-uuid/`。
+
+### 3.13 C3 decimal（2026-12-24）
+
+接入 PECL/上游 `decimal` 2.0.1（`php-decimal/ext-decimal`）与 `libmpdec` 4.0.1：
+
+- **`libmpdec` 4.0 / 4.0.1**
+  - `packages/dep/libmpdec/`，autoconf 构建，按变体传 `--enable-shared --disable-static`
+    或 `--enable-static --disable-shared`；关闭 libmpdec++ 与文档，安装
+    `include/mpdecimal.h`、`lib/libmpdec.so` / `lib/libmpdec.a`、
+    `lib/pkgconfig/libmpdec.pc`。
+- **`decimal` 2.0.1**
+  - 组件 `packages/components/php/decimal/`，`modes = ["static", "shared"]`、
+    `needs = ["libmpdec"]`，configure `--enable-decimal --with-libmpdec-path={dep:libmpdec}`，
+    ini `20-decimal.ini`；compat 8.2～8.6（上游 composer.json 要求 PHP >= 8.2）；
+  - `prepare`：`php_decimal.c` 的 module entry 统一为 `php_decimal_module_entry` /
+    `ZEND_GET_MODULE(php_decimal)`，与 `php_decimal.h` 的 `phpext_decimal_ptr` 对齐，
+    静态折叠必需；PHP 8.6 替换已删除的 `ZEND_PARSE_PARAMS_THROW`（改用
+    `ZEND_PARSE_PARAMETERS_START`）与 `INI_INT`（改用 `zend_ini_long_literal`）。
+  - 写入 8.2～8.6 `php@` / `php-full-ext@` 顶层线和 `[deps] libmpdec = "4.0"`；
+    full-ext `[default_components]` 加入 `decimal`；`php-zts-embed@8.6` 同步。
+- 验证：8.2～8.6 最小安装 shared / `--static` 全部通过；`audit php@8.5` / `php@8.6`
+  的 `component:decimal` 选项全部处置；记录见
+  `tests/ci/history/20261224-1135-ext-decimal/`。
 
 ## 4. 本轮变更
 

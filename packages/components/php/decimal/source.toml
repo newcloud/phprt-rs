@@ -1,0 +1,10 @@
+[versions."2.0"]
+artifacts = [
+  { version = "2.0.1", url = "https://github.com/php-decimal/ext-decimal/archive/refs/tags/v2.0.1.tar.gz", sha256 = "dee6cd0fa9df69f1640556a8b9fe23444d89a84e4f1e40a2ade1df4583b582d3" },
+]
+
+[upstream]
+url = "https://github.com/php-decimal/ext-decimal.git/info/refs?service=git-upload-pack"
+link = 'refs/tags/v(?P<link>2\.[0-9]+(?:\.[0-9]+)*)\n'
+version = '^(?P<version>[0-9]+(?:\.[0-9]+)*)$'
+join = "https://github.com/php-decimal/ext-decimal/archive/refs/tags/v{link}.tar.gz"
