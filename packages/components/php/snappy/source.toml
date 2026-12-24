@@ -1,0 +1,11 @@
+# kjdev/php-ext-snappy 的 GitHub tag 归档；子模块不是必需（统一链接树内 snappy）。
+[versions."0.2"]
+artifacts = [
+  { version = "0.2.3", url = "https://github.com/kjdev/php-ext-snappy/archive/refs/tags/0.2.3.tar.gz", sha256 = "eec41e0380d2ea2ac91d5d6f972fc0b22efef405cc3b1779a335752f114a21da" },
+]
+
+[upstream]
+url = "https://github.com/kjdev/php-ext-snappy.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9]+(?:\\.[0-9]+)*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/kjdev/php-ext-snappy/archive/refs/tags/{link}.tar.gz"

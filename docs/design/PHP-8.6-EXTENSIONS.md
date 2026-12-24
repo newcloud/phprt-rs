@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson,maxminddb}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson,maxminddb,snappy}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -44,7 +44,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
-  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`parallel`、
+  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`parallel`、
   `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
   `deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
@@ -55,7 +55,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 27 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 28 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -477,6 +477,39 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   `libmaxminddb.so.0.0.7` 解析到树内 `lib/phprt`，static `bin/php` 不动态链接
   `libmaxminddb`；`--ri` 显示 1.15.0 与 1.14.1 (system)。记录见
   `tests/ci/history/20261224-2101-ext-maxminddb/`。
+
+### 3.17 C3 snappy（2026-12-24）
+
+接入 `kjdev/php-ext-snappy` 0.2.3 与树内 `snappy` 1.3.1：
+
+- **`snappy` 1.3 / 1.3.1**
+  - 组件 `packages/dep/snappy/`，CMake 构建（C++11）；关闭
+    `SNAPPY_BUILD_TESTS` / `SNAPPY_BUILD_BENCHMARKS`，按变体独立构建目录和
+    `BUILD_SHARED_LIBS=ON/OFF` 产出 `lib/libsnappy.so`（SONAME
+    `libsnappy.so.1`）/ `lib/libsnappy.a`，安装 `include/snappy.h`、
+    `include/snappy-c.h`、`include/snappy-sinksource.h`、
+    `include/snappy-stubs-public.h`；上游不提供 pkg-config。
+- **`snappy` 0.2.3**
+  - 组件 `packages/components/php/snappy/`，`modes = ["static", "shared"]`、
+    `needs = ["snappy"]`、configure `--enable-snappy
+    --with-snappy-includedir={dep:snappy}`、ini `20-snappy.ini`；compat 0.2 /
+    7.4～8.6（PECL 无 snappy 包，使用 GitHub tag 归档）。
+  - 上游归档的 `snappy/` 子模块为空；显式传 `--with-snappy-includedir` 进入外部库
+    分支，只编 `snappy.c` 并链接树内库。该分支不调用 `PHP_REQUIRE_CXX()`，组件
+    `env = {"LIBS": "-lstdc++"}` 让 configure 探测和 static fold 最终链接都能解析
+    `libsnappy.a` 的 C++ 符号（沿用 `memcached` 做法）。
+  - `php_snappy.h` 在 `ZEND_MODULE_API_NO >= 20190128` 时为空定义
+    `TSRMLS_CC` / `TSRMLS_DC`；module entry 符号一致，无需 prepare 补丁。
+  - 写入 7.4～8.6 `php@` / `php-full-ext@` 顶层线和各 Bundle
+    `[deps] snappy = "1.3"`，full-ext `[default_components]` 加入 `snappy`；
+    `php-zts-embed@8.6` 同步。
+- 验证：7.4～8.6 最小安装 shared / `--static` 16/16 通过；烟测覆盖 fixed
+  vector、空/二进制/大文本往返、非字符串和非法压缩数据警告；上游 11 个 PHPT 中
+  6 个有效用例全部 PASS（5 个按大端 / PHP < 8 / 缺 APCu 跳过）；8.5 / 8.6
+  `audit` 的 `component:snappy` 选项全部处置；shared `snappy.so` 的
+  `libsnappy.so.1` 解析到树内 `lib/phprt`，static `bin/php` 不动态链接
+  `libsnappy`，`ldd` 仅剩系统基础库（含 `libstdc++` / `libgcc_s`）；`--ri` 显示
+  0.2.3 与 1.3.1。记录见 `tests/ci/history/20261224-2240-ext-snappy/`。
 
 ## 4. 本轮变更
 

@@ -50,6 +50,7 @@ http = "4.3"
 xlswriter = "3.0"
 simdjson = "4.0"
 maxminddb = "1.15"
+snappy = "0.2"
 
 [component_options.ffi."8.2"]
 mode = "shared"
@@ -60,6 +61,7 @@ brotli = "1.2"
 lz4 = "1.10"
 libuuid = "1.0"
 libmaxminddb = "1.14"
+snappy = "1.3"
 libmpdec = "4.0"
 ncurses = "6.6"
 editline = "libedit@3.1"
@@ -204,6 +206,7 @@ xz = {}
 xlswriter = {}
 simdjson = {}
 maxminddb = {}
+snappy = {}
 fastchart = {}
 mysqlnd_ed25519 = {}
 mysqlnd_parsec = {}

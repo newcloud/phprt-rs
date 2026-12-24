@@ -1,0 +1,14 @@
+schema = 1
+
+kind = "component"
+name = "snappy"
+product = "php"
+
+recipe = "snappy.star"
+
+# kjdev/php-ext-snappy 支持 PHP 5.3 起；按项目现有系列覆盖 7.4～8.6。
+[compat."0.2"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
+
+[compat."0.2".deps]
+snappy = ["1.3"]
