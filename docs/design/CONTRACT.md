@@ -382,15 +382,25 @@ LTO 和 Strip 一样按作用域拆开，两个开关相互独立，具体参数
   `[product_build.lto]`，Product LTO 默认关闭，显式 `--lto` 才启用。
   PHP 8.6 由 php-src 的 `Zend.m4` 在检测到 configure 可见的 `-flto` 时自动向
   `LDFLAGS` 追加当前架构的 `-ffixed-*`；PHP 7.4–8.5 在 `_profile.star` 的
-  `php_lto_profile(ctx)` 中按 `ctx["lto"]` 和 `ctx["platform"]["triple"]` 用
+  `php_lto_profile(ctx)` 中只在 `ctx["compiler"] == "gcc"` 时按 `ctx["lto"]` 和
+  `ctx["platform"]["triple"]` 用
   `extend_profile(..., env = {"LDFLAGS": ...})` 追加同类参数（x86_64 为
   `-ffixed-r14 -ffixed-r15` 等），不支持的架构在 recipe 求值期报错。PHP 7.4–8.5
   的 `php_lto_prepare(ctx)` 还会在 LTO 开启时修补源码 `build/ltmain.sh`，给旧版
   libtool 1.5 的共享链接透传列表加入 `-flto*` / `-ffixed-*` / `-fno-lto`（供
   shared opcache、共享扩展和 phpize 生成的 libtool 使用）。两种方式都保持 Zend
-  HYBRID VM 的 GCC 全局寄存器开启并让其参与 LTO。
+  HYBRID VM 的 GCC 全局寄存器开启并让其参与 LTO。Clang 下 Zend 不用全局寄存器（configure 检测为 no），x86_64 的 clang
+  也不认 `-ffixed-r14`，所以只注入 Clang 的 thin LTO 配方，不加 `-ffixed-*`。Clang 开 LTO
+  时 PHP profile 还设置 `ax_cv_have_func_attribute_ifunc=no`：Clang 19 / 21 的 LTO 在
+  链接“同一单元里被取地址的 ifunc”（mbstring UTF-16 过滤器）时段错误，关掉 ifunc 后
+  PHP 在 MINIT 里按 CPU 选函数指针。
 - `ctx["lto"]` 进入声明缓存键；LTO 策略变化会重新求值声明。元数据阶段在策略解析前按
   false 求值，之后的目标解析使用带两个作用域实际策略的声明缓存。
+- `ctx["compiler"]` 是本次目标节点的编译器族名（`gcc` / `clang`），所有角色都有；
+  未显式选择编译器时为 `gcc`。它按请求的首选族求值；Bundle 回退最终选中别的族时，
+  phprt 按实际族重新求值一次声明，不用一个族的声明构建另一个族。它进入声明缓存键。
+  只用于构建参数（如 PHP 的 `-ffixed-*`），兼容性仍用 `compiler_conflicts` /
+  `toolchain(...)` 档位声明。
 - 启用的 Product 配方注入产品、组件、扩展的 `CFLAGS` / `CXXFLAGS` 与 `LDFLAGS`；
   启用的 Build Environment 配方注入 Dep 的同类环境；`lto = "self"` 的节点不注入。
   其余节点按配方设置 `AR=<archive_tool>`，`ranlib_tool` 非空时设置

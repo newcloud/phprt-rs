@@ -111,10 +111,11 @@ TOOLCHAIN = toolchain(
     gxx = [toolchain_range(min = "9")],
 )
 
-TARGET = product(
+def target(ctx):
+  return product(
     toolchain = TOOLCHAIN,
     lto = "on",
-    profile = PROFILE,
+    profile = php_profile(ctx),
     prepare = EXT_FOLD_PREPARE,
     bundled_disable = BUILTIN_DISABLE,
     build = autoconf(
@@ -146,3 +147,5 @@ TARGET = product(
     },
     desc = "PHP 8.6 本体",
 )
+
+TARGET = target

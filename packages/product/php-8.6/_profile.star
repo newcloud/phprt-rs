@@ -87,3 +87,17 @@ PROFILE = product_profile(
     },
     audit = "php-config-m4",
 )
+
+# Clang 的 LTO（thin / full，bfd+LLVMgold 与 lld 都一样）在链接期遇到“同一单元里又被取
+# 地址的 ifunc”会在 computeDeadSymbols 里段错误（Clang 19 / 21 实测，最小复现见
+# tests/ci/history/20261225-0100-clang-lto/）。PHP 的 mbstring utf16 过滤器正是这种写法。
+# Clang 开 LTO 时让 configure 认为不支持 ifunc：PHP 改为在 MINIT 里按 CPU 选函数指针，
+# 仍然按运行时 CPU 选用 AVX2 实现。
+CLANG_LTO_ENV = {"ax_cv_have_func_attribute_ifunc": "no"}
+
+
+def php_profile(ctx):
+    # 8.6 的 GCC 固定寄存器由上游 Zend.m4 处理；这里只处理 Clang LTO 的 ifunc。
+    if ctx["lto"] and ctx["compiler"] == "clang":
+        return extend_profile(PROFILE, env = CLANG_LTO_ENV)
+    return PROFILE

@@ -6,7 +6,9 @@ Bundle `compiler` / `compiler_fallback`、宿主探测与冒烟测试、`CC` / `
 编译器注入、状态与 scheme 导出），现行行为见 [USER.md](../manual/USER.md)；
 `llvm` binutils 组（`AR` / `RANLIB` / `NM` 注入）与 `llvm` Strip 分组、recipe 的
 `toolchain(clang = [...])` 档位和 `compiler_conflicts` 冲突声明（含 Bundle 回退跳过与
-`audit` 展示）也已落地；受管 LLVM 工具链下载和任务 3（Clang LTO）仍未实现。任务 1 方案与验收记录见
+`audit` 展示）也已落地；任务 3 的 Clang thin LTO 配方、LLVMgold.so 探测与冒烟测试、
+`ctx["compiler"]`（PHP 只在 GCC 下加 `-ffixed-*`）已落地，GreatSQL 保持 `lto = "self"`；
+受管 LLVM 工具链下载和 Ubuntu 构建实例（见 [OCI-UBUNTU-ROOTLESS](OCI-UBUNTU-ROOTLESS.md)）仍未实现。任务 1 方案与验收记录见
 [GCC-LTO.md](../history/completed/GCC-LTO.md)。
 
 现有机制见 [DESIGN.md](../design/DESIGN.md)、[CONTRACT.md](../design/CONTRACT.md) 和
@@ -435,6 +437,9 @@ LTO。本任务包含完整的编译器选择、声明校验、工具链配套�
   用声明在 CI 矩阵暴露，不靠猜测放行。
 
 ### 任务 3：添加 Clang LTO
+
+状态：配方、插件探测和 PHP / GreatSQL 处理已实现（nginx（Debian 13 实例）、PHP 8.5（Fedora 43，含 ifunc 绕过）、GreatSQL（Fedora 43）
+验证见 `tests/ci/history/20261225-0100-clang-lto/`）；`lld`、LTO 专用 strip 仍待做。
 
 目标：给任务 2 选中的 Clang 增加 Fedora 43 方式的 LTO；不改变任务 1 的开关、state、
 回退或平台默认，只补 Clang 配方、Linker/插件校验和配套处理。

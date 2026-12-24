@@ -412,7 +412,7 @@ fn invalid_recipe_lto_value_is_rejected() {
 }
 
 #[test]
-fn non_gcc_default_compiler_has_no_lto_recipe() {
+fn default_clang_without_llvmgold_cannot_enable_lto() {
     let f = fixture("clang-default", true, "", false);
     let wrapper = f.root.join("clang-wrapper");
     fs::write(
@@ -426,13 +426,13 @@ fn non_gcc_default_compiler_has_no_lto_recipe() {
     let out = f.run_env(&["plan", "demo@1.0"], &[("CC", path.as_str())]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("没有 LTO 配方"), "{err}");
+    assert!(err.contains("LLVMgold.so"), "{err}");
     assert!(err.contains("--no-lto"), "{err}");
-    // 只关产品作用域仍会因 Build Environment LTO 报缺配方。
+    // 只关产品作用域仍会因 Build Environment LTO 报缺插件。
     let out = f.run_env(&["plan", "demo@1.0", "--no-lto"], &[("CC", path.as_str())]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("没有 LTO 配方"), "{err}");
+    assert!(err.contains("LLVMgold.so"), "{err}");
     assert!(err.contains("--no-lto-build-environment"), "{err}");
     let out = f.run_env(
         &["plan", "demo@1.0", "--no-lto", "--no-lto-build-environment"],

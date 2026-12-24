@@ -92,8 +92,22 @@ PROFILE = product_profile(
 # PHP 7.4–8.5 的 Zend.m4 还没有 PHP 8.6 的 LTO 修复：LTO 链接时需要
 # 把 Zend 全局寄存器使用的寄存器固定住（x86_64 为 r14/r15 等），否则 GCC 报
 # "global register variable follows a function definition"。
+# Clang 的 LTO（thin / full，bfd+LLVMgold 与 lld 都一样）在链接期遇到“同一单元里又被取
+# 地址的 ifunc”会在 computeDeadSymbols 里段错误（Clang 19 / 21 实测，最小复现见
+# tests/ci/history/20261225-0100-clang-lto/）。PHP 的 mbstring utf16 过滤器正是这种写法。
+# Clang 开 LTO 时让 configure 认为不支持 ifunc：PHP 改为在 MINIT 里按 CPU 选函数指针，
+# 仍然按运行时 CPU 选用 AVX2 实现。
+CLANG_LTO_ENV = {"ax_cv_have_func_attribute_ifunc": "no"}
+
 def php_lto_profile(ctx):
+    # 固定寄存器只给 GCC：Zend 在 GCC 下用 r14/r15 等全局寄存器变量，LTO 跨单元
+    # 优化时必须禁止其他代码占用它们。Clang 下 configure 检测全局寄存器为 no，
+    # x86_64 的 clang 也不认 -ffixed-r14；Clang 只用 phprt 注入的 thin LTO 参数。
     if not ctx["lto"]:
+        return PROFILE
+    if ctx["compiler"] == "clang":
+        return extend_profile(PROFILE, env = CLANG_LTO_ENV)
+    if ctx["compiler"] != "gcc":
         return PROFILE
     arch = ctx["platform"]["triple"].split("-")[0]
     fixed = {

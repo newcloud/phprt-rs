@@ -68,3 +68,17 @@ archive_tool   = "gcc-ar"
 ranlib_tool    = "gcc-ranlib"
 allowed_linkers = ["system", "bfd", "mold"]
 excluded_arches = ["riscv64"]
+
+# Clang：Fedora 的 %_clang_lto_cflags 是 "-flto=thin -ffat-lto-objects"。
+# 与 GCC 不同，最终链接必须再传 -flto=thin，否则驱动不加载 LLVMgold：纯 thin 对象
+# 报 file format not recognized，fat 对象会静默退回原生代码（Fedora 43 实测）。
+# 默认 bfd 通过 LLVMgold.so（llvm-libs 提供）消费 bitcode。lld 还不在 [linkers]
+# 能力表里、mold 消费 LLVM bitcode 未验证，都不在名单里。
+[compilers.clang.lto]
+compile        = ["-flto=thin", "-ffat-lto-objects"]
+link           = ["-flto=thin", "-ffat-lto-objects"]
+archive_tool   = "llvm-ar"
+ranlib_tool    = "llvm-ranlib"
+allowed_linkers = ["system", "bfd"]
+excluded_arches = ["riscv64"]
+

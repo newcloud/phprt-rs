@@ -450,7 +450,8 @@ phprt install php@8.5 --linker system
 - Strip 按选中族的 binutils 组选工具和参数分组：`llvm` 组用 `llvm-strip` 和 Bundle 的 `[*.strip.llvm]` 参数，`gnu` 组和未显式选择时用 GNU `strip` 和 `[*.strip.gnu]` 参数；工具节点始终用 GNU 分组。
 - recipe 只声明兼容性，不选编译器：产品的 `toolchain(clang = [...])` 档位只在选中 Clang 时生效（`gcc` / `gxx` 档位只在选中 GCC 时生效），选中族的版本不在任何档位里时报错；产品、依赖、组件可用 `compiler_conflicts = [compiler_conflict("clang", min = "", max = "", reason = "...")]` 声明不兼容的族或版本区间。`--toolchain` 或 state 选中的族命中任一冲突时解析期报错，指出节点和原因；Bundle 的 `compiler` / `compiler_fallback` 会跳过冲突的候选并继续下一个，全部不成立时汇总报错。`phprt audit` 的 `compilers` 段列出所有节点的档位和冲突声明。
 - 实际选中的编译器身份写入 `state.compiler`，`scheme` 对其导出 `--toolchain <族>`；`plan` / `show` 的 toolchain 段显示族与来源。`add` 在目标未安装或方案已存在时也会校验并记录本次编译器选择，不会静默丢弃 `--toolchain`。宿主缺 `clang` / `clang++` 时进入统一的 `host commands` 缺失清单，OCI 构建实例会自动安装 `clang` 包后重试；若此时任一 LTO 作用域已开启，解析错误会保留缺失命令或冒烟测试失败原因，并提示关闭对应作用域的 `--no-lto` / `--no-lto-build-environment`。
-- 当前首期只支持宿主探测，不下载受管 LLVM 工具链，也未实现 `[compilers.clang.lto]` 配方；因此使用 `--toolchain clang` 时若任一 LTO 作用域有效开启，解析期明确报“族 clang 没有 LTO 配方”，需加 `--no-lto` / `--no-lto-build-environment`。工具节点仍按宿主工具链构建，其签名与 `build.json` 记录宿主实际编译器，不跟随显式选择的编译器族；因此显式选择编译器且构建顺序里有要从源码编译的工具时，宿主默认编译器（`CC`，缺省 `gcc`）也必须存在，缺失时和 clang 一样进入 `host commands` 缺失清单（OCI 构建实例自动装包）。Clang LTO、LLVMgold / lld 校验尚未接入（见 [../plan/CLANG-LTO.md](../plan/CLANG-LTO.md)）。
+- 当前只支持宿主探测，不下载受管 LLVM 工具链（宿主缺 clang 时提示安装命令，OCI 构建实例自动装包）。Clang 的 LTO 配方在 `[compilers.clang.lto]`：编译和链接都注入 `-flto=thin -ffat-lto-objects`（Clang 的最终链接必须带 LTO 参数），归档工具 `llvm-ar` / `llvm-ranlib`，Linker 只允许 `system` / `bfd`。启用时用 `clang -print-file-name=LLVMgold.so` 找 bfd 插件，并做一次 thin LTO 编译链接冒烟测试；找不到插件或冒烟失败时解析期报错，提示安装提供 `LLVMgold.so` 的包或加 `--no-lto` / `--no-lto-build-environment`。插件内容摘要进 LTO 身份。工具节点仍按宿主工具链构建，其签名与 `build.json` 记录宿主实际编译器，不跟随显式选择的编译器族；因此显式选择编译器且构建顺序里有要从源码编译的工具时，宿主默认编译器（`CC`，缺省 `gcc`）也必须存在，缺失时和 clang 一样进入 `host commands` 缺失清单（OCI 构建实例自动装包）。
+- `lto = "self"` 的产品（GreatSQL）在 Clang 下仍由上游 CMake 控制 LTO：`WITH_LTO=ON` 时上游加 `-flto`（Clang 下为 full LTO），phprt 不注入 thin 配方。PHP 在 Clang 下开 `--lto` 只注入 Clang 配方，不加 GCC 的 `-ffixed-*` 固定寄存器参数。同时让 configure 不使用 ifunc（`ax_cv_have_func_attribute_ifunc=no`），绕开 Clang LTO 链接 PHP ifunc 时的段错误；AVX2 等实现仍在运行时按 CPU 选用。
 
 `--php-path` 只对声明了这个输入的 FrankenPHP 生效：相对路径按 `--root` 解析，写进 state 时存绝对路径；路径含空格或 `~` 直接报错。`--php-path=` 不能用来清空必填输入。
 
@@ -665,7 +666,7 @@ allowed_linkers = ["system", "bfd", "mold"]
 excluded_arches = ["riscv64"]
 ```
 
-`[toolchain.lto]` 只给 Build Environment LTO 提供 Platform 默认；`[product_build.lto]` 只给 Product LTO 提供 Product Bundle 默认，不写时按关闭，Platform 的 `[toolchain.lto]` 不会自动启用 Product LTO。两个开关分别解析、分别写入 `state.lto.product.enabled` / `state.lto.build_environment.enabled`，`scheme` 始终导出 `--lto`/`--no-lto` 与 `--lto-build-environment`/`--no-lto-build-environment` 两组显式开关。非 CLI 默认启用落在配方排除架构上时关闭并在 `plan` 文本输出 `reason`（JSON 字段 `note`），显式开启对应作用域报错；GCC 启用时探测 `liblto_plugin.so` 并把内容摘要记入身份。
+`[toolchain.lto]` 只给 Build Environment LTO 提供 Platform 默认；`[product_build.lto]` 只给 Product LTO 提供 Product Bundle 默认，不写时按关闭，Platform 的 `[toolchain.lto]` 不会自动启用 Product LTO。两个开关分别解析、分别写入 `state.lto.product.enabled` / `state.lto.build_environment.enabled`，`scheme` 始终导出 `--lto`/`--no-lto` 与 `--lto-build-environment`/`--no-lto-build-environment` 两组显式开关。非 CLI 默认启用落在配方排除架构上时关闭并在 `plan` 文本输出 `reason`（JSON 字段 `note`），显式开启对应作用域报错；GCC 启用时探测 `liblto_plugin.so`、Clang 启用时探测 `LLVMgold.so`，并把插件内容摘要记入身份。
 
 recipe 顶层 `lto` 只用于 Product / Dep：`"on"`（默认）由 phprt 按族配方注入；`"off"` 让节点不参与 LTO（Product 开启时拒绝 Product LTO，Dep 只跳过该节点，如 libaio）；`"self"` 由 recipe 自己用 `ctx["lto"]` 控制上游开关，phprt 不注入统一参数和 AR/RANLIB，如 GreatSQL 的 `WITH_LTO`。PHP 7.4–8.6 使用 `"on"`：8.6 由上游 `Zend.m4` 自动补固定寄存器链接参数，7.4–8.5 由 recipe 用 `ctx["lto"]` 按架构把固定寄存器参数加入动态 profile 的 `LDFLAGS`。完整规则见 [../design/CONTRACT.md](../design/CONTRACT.md) 的 LTO 策略。
 

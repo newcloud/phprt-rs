@@ -607,10 +607,10 @@ fn activate(
             candidates.join(" -> ")
         );
     }
-    let (plugin, plugin_path) = if family == "gcc" {
-        gcc_lto_plugin(&compiler.cc, disable_flag)?
-    } else {
-        (String::new(), String::new())
+    let (plugin, plugin_path) = match family.as_str() {
+        "gcc" => gcc_lto_plugin(&compiler.cc, disable_flag)?,
+        "clang" => clang_lto_plugin(&compiler.cc, disable_flag)?,
+        _ => (String::new(), String::new()),
     };
     Ok(Effective {
         enabled: true,
@@ -654,6 +654,68 @@ fn gcc_lto_plugin(cc: &str, disable_flag: &str) -> Result<(String, String)> {
         "{cc} 找不到 LTO 插件 liblto_plugin.so（-print-file-name / -print-prog-name 返回 {last:?}）；\
          本次不能启用 LTO，请加 {disable_flag}"
     )
+}
+
+/// Clang 用 bfd / 系统 Linker 消费 bitcode 需要 LLVMgold.so：先找插件，再用一次
+/// thin LTO 编译加链接确认 Linker 真能加载它；插件内容摘要进缓存身份。
+fn clang_lto_plugin(cc: &str, disable_flag: &str) -> Result<(String, String)> {
+    let output = std::process::Command::new(cc)
+        .arg("-print-file-name=LLVMgold.so")
+        .output()
+        .with_context(|| format!("运行 {cc} -print-file-name=LLVMgold.so 失败"))?;
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success() || path.is_empty() || !std::path::Path::new(&path).is_file() {
+        bail!(
+            "{cc} 找不到 LTO 插件 LLVMgold.so（-print-file-name 返回 {path:?}）；\
+             bfd 需要它才能链接 Clang 的 LTO 对象，请安装提供 LLVMgold.so 的包\
+             （Fedora 为 llvm-libs，Debian 为 llvm），或加 {disable_flag}"
+        );
+    }
+    clang_lto_smoke(cc, disable_flag)?;
+    let bytes = fs::read(&path).with_context(|| format!("读不到 LTO 插件 {path}"))?;
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(&bytes);
+    let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok((format!("LLVMgold.so#{hash}"), path))
+}
+
+/// 用 thin LTO 编译两个单元并链接，确认插件链路可用；失败时带上编译器输出。
+fn clang_lto_smoke(cc: &str, disable_flag: &str) -> Result<()> {
+    let dir = std::env::temp_dir().join(format!(
+        "phprt-clang-lto-smoke-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
+    let a = dir.join("a.c");
+    let m = dir.join("m.c");
+    fs::write(&a, "int phprt_lto_f(int x) { return x * 2; }\n")?;
+    fs::write(&m, "int phprt_lto_f(int);\nint main(void) { return phprt_lto_f(0); }\n")?;
+    let out = dir.join("a.out");
+    let result = std::process::Command::new(cc)
+        .args(["-flto=thin", "-O1"])
+        .arg(&a)
+        .arg(&m)
+        .arg("-o")
+        .arg(&out)
+        .output();
+    let detail = match result {
+        Ok(output) if output.status.success() && out.is_file() => None,
+        Ok(output) => Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+        Err(err) => Some(err.to_string()),
+    };
+    let _ = fs::remove_dir_all(&dir);
+    if let Some(detail) = detail {
+        bail!(
+            "{cc} -flto=thin 的编译链接冒烟测试失败（Linker 不能加载 LLVMgold.so？）：{detail}；\
+             请改 --linker 或加 {disable_flag}"
+        );
+    }
+    Ok(())
 }
 
 fn linker_candidates(resolved: &linker::Resolved, disable_flag: &str) -> Result<Vec<String>> {

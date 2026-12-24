@@ -1684,6 +1684,8 @@ struct DeclarationKey {
     sha256: String,
     /// Product / Dep recipe 的 `ctx["lto"]`；进入缓存键，切换 LTO 策略不复用旧声明。
     lto: Option<bool>,
+    /// `ctx["compiler"]`：本次目标节点的编译器族；进入缓存键。
+    compiler: String,
 }
 
 /// 迁移包 Recipe 声明结果缓存：同一目标固定事实只求值一次。
@@ -1696,6 +1698,8 @@ pub struct DeclarationCache {
     entries: std::cell::RefCell<BTreeMap<DeclarationKey, BuildDefinition>>,
     lto_product: bool,
     lto_build_environment: bool,
+    /// `ctx["compiler"]` 的取值；空表示未设置，按 `gcc` 提供。
+    compiler: String,
 }
 
 impl DeclarationCache {
@@ -1703,6 +1707,19 @@ impl DeclarationCache {
     pub fn set_lto(&mut self, product: bool, build_environment: bool) {
         self.lto_product = product;
         self.lto_build_environment = build_environment;
+    }
+
+    /// 设置声明上下文里的编译器族（`ctx["compiler"]`）；缓存键带它，换族不复用旧声明。
+    pub fn set_compiler(&mut self, family: &str) {
+        self.compiler = family.to_owned();
+    }
+
+    fn compiler(&self) -> &str {
+        if self.compiler.is_empty() {
+            "gcc"
+        } else {
+            &self.compiler
+        }
     }
 
     fn lto_for(&self, role: RecipeRole) -> Option<bool> {
@@ -4108,6 +4125,7 @@ fn declaration_ctx(
     host: &serde_json::Value,
     platform: &PlatformContext,
     lto: Option<bool>,
+    compiler: &str,
 ) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     map.insert("role".into(), serde_json::json!(role.as_str()));
@@ -4147,6 +4165,7 @@ fn declaration_ctx(
     if let Some(lto) = lto {
         map.insert("lto".into(), serde_json::json!(lto));
     }
+    map.insert("compiler".into(), serde_json::json!(compiler));
     serde_json::Value::Object(map)
 }
 
@@ -4306,6 +4325,7 @@ fn package_declaration(
         url: record_str("url"),
         sha256: record_str("sha256"),
         lto,
+        compiler: declarations.compiler().to_owned(),
     };
     if let Some(definition) = declarations.get(&key) {
         return Ok(definition);
@@ -4324,6 +4344,7 @@ fn package_declaration(
         host,
         platform,
         lto,
+        declarations.compiler(),
     );
     let globals = Globals::standard();
     let dialect = Dialect::Standard;
@@ -5914,6 +5935,7 @@ mod tests {
             &host,
             &platform,
             Some(true),
+            "clang",
         );
         let mut keys: Vec<&str> = ctx
             .as_object()
@@ -5925,6 +5947,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "compiler",
                 "host",
                 "lto",
                 "name",
@@ -5969,7 +5992,10 @@ mod tests {
             &host,
             &platform,
             Some(false),
+            "gcc",
         );
+        assert_eq!(ctx["compiler"], "clang");
+        assert_eq!(dep_ctx["compiler"], "gcc");
         assert_eq!(dep_ctx["role"], "dep");
         assert_eq!(dep_ctx["lto"], false);
         assert!(dep_ctx.get("product").is_none());

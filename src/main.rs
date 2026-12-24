@@ -839,6 +839,12 @@ fn run() -> Result<()> {
         match run_body(&cli, &config, &resources_root, allow_online)? {
             RunOutcome::Done => return Ok(()),
             RunOutcome::Retry => allow_online = false,
+            RunOutcome::RedeclareCompiler(family) => {
+                if DECLARED_COMPILER.get().is_some() {
+                    bail!("编译器族声明重算后仍不一致（{family}）");
+                }
+                let _ = DECLARED_COMPILER.set(family);
+            }
         }
     }
 }
@@ -846,7 +852,12 @@ fn run() -> Result<()> {
 enum RunOutcome {
     Done,
     Retry,
+    /// Bundle 回退选中了与 recipe 声明时不同的编译器族：按实际族重新求值一次。
+    RedeclareCompiler(String),
 }
+
+/// 重新求值时 `ctx["compiler"]` 使用的编译器族（只设置一次）。
+static DECLARED_COMPILER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 struct PackageRepository {
     resources: package::Resources,
@@ -2061,6 +2072,15 @@ fn run_body(
         &bundle.compiler_fallback,
         reset,
     )?;
+    // recipe 声明阶段的 ctx["compiler"]：取请求的首选族，未显式选择时为 gcc。
+    // Bundle 回退若最终选中别的族，按实际族重新求值一次（RunOutcome::RedeclareCompiler）。
+    let declared_compiler = DECLARED_COMPILER.get().cloned().unwrap_or_else(|| {
+        compiler_request
+            .as_ref()
+            .and_then(|request| request.candidates.first().cloned())
+            .unwrap_or_else(|| "gcc".to_owned())
+    });
+    repo.declarations.set_compiler(&declared_compiler);
     // 静态意向：命令行 `--static` 或 state 记住的上次意向；只声明主 link unit。
     // state 参与是为了 add / remove 等增量命令不把上次的静态构建悄悄翻回动态。
     let static_intent = requested_static(&cli.cmd) || project.default_static;
@@ -2948,6 +2968,9 @@ fn run_body(
                 &order,
             )?;
             let selected_compiler = compiler_res.selected();
+            if let Some(family) = redeclare_compiler(&compiler_res, &declared_compiler) {
+                return Ok(RunOutcome::RedeclareCompiler(family));
+            }
             if let Some(message) = compiler_lto_unavailable_message(
                 &reg,
                 &compiler_res,
@@ -3093,6 +3116,9 @@ fn run_body(
             let product_strip = product_strip.with_tool(binutils);
             let build_environment_strip = build_environment_strip.with_tool(binutils);
             let selected_compiler = compiler_res.selected();
+            if let Some(family) = redeclare_compiler(&compiler_res, &declared_compiler) {
+                return Ok(RunOutcome::RedeclareCompiler(family));
+            }
             if let Some(message) = compiler_lto_unavailable_message(
                 &reg,
                 &compiler_res,
@@ -4048,6 +4074,9 @@ fn run_body(
             let product_strip = product_strip.with_tool(binutils);
             let build_environment_strip = build_environment_strip.with_tool(binutils);
             let selected_compiler = compiler_res.selected();
+            if let Some(family) = redeclare_compiler(&compiler_res, &declared_compiler) {
+                return Ok(RunOutcome::RedeclareCompiler(family));
+            }
             if let Some(message) = compiler_lto_unavailable_message(
                 &reg,
                 &compiler_res,
@@ -4295,6 +4324,15 @@ fn compiler_failure_details(reg: &Registry, compiler_res: &compiler::Resolved) -
 }
 
 /// 显式编译器不可用且要启用 LTO 时，不能吞掉缺失/探测失败原因。
+/// recipe 的 `ctx["compiler"]` 按首选族求值；Bundle 回退选中别的族时返回实际族，
+/// 由调用方按它重新求值，不用一个族的声明去构建另一个族。
+fn redeclare_compiler(resolved: &compiler::Resolved, declared: &str) -> Option<String> {
+    resolved
+        .selected()
+        .filter(|selected| selected.family != declared)
+        .map(|selected| selected.family.clone())
+}
+
 fn compiler_lto_unavailable_message(
     reg: &Registry,
     compiler_res: &compiler::Resolved,

@@ -111,6 +111,7 @@ TARGET = product(
             "printf '%s' \"$CXX\" > {prefix}/cxx",
             "printf '%s' \"$CFLAGS\" > {prefix}/cflags",
             "printf '%s' \"$AR $RANLIB $NM\" > {prefix}/binutils",
+            "printf '%s' \"$LDFLAGS\" > {prefix}/ldflags",
             "touch {prefix}/bin/demo",
         ],
     ),
@@ -281,16 +282,53 @@ fn bundle_compiler_preference_and_host_missing_report() {
 }
 
 #[test]
-fn clang_lto_without_recipe_is_rejected() {
+fn clang_lto_without_llvmgold_is_rejected() {
     let f = fixture("lto", "", true);
     let err = f.fail(&["plan", "demo@1.0", "--toolchain", "clang"]);
-    assert!(
-        err.contains("族 clang") && err.contains("没有 LTO 配方"),
-        "{err}"
-    );
+    assert!(err.contains("LLVMgold.so"), "{err}");
     assert!(err.contains("--no-lto-build-environment"), "{err}");
     let plan = f.plan_json(&["--toolchain", "clang", "--no-lto-build-environment"]);
     assert_eq!(plan["toolchain"]["family"], "clang", "{plan}");
+}
+
+#[test]
+fn clang_lto_injects_thin_flags_into_compile_and_link() {
+    let f = fixture("clang-lto", "", true);
+    // 假 clang 能给出 LLVMgold.so 路径；冒烟测试由脚本的 -o 分支产出文件。
+    let plugin = f.root.join("LLVMgold.so");
+    fs::write(&plugin, "plugin").unwrap();
+    let clang = f.root.join("bin/clang");
+    let text = fs::read_to_string(&clang).unwrap();
+    fs::write(
+        &clang,
+        text.replace(
+            "  -dumpmachine)",
+            &format!(
+                "  -print-file-name=LLVMgold.so) echo \"{}\"; exit 0 ;;\n  -dumpmachine)",
+                plugin.display()
+            ),
+        ),
+    )
+    .unwrap();
+    let plan = f.plan_json(&["--toolchain", "clang", "--lto"]);
+    let lto = &plan["lto"]["product"];
+    assert_eq!(lto["family"], "clang", "{plan}");
+    assert!(lto["plugin"].as_str().unwrap().starts_with("LLVMgold.so#"), "{plan}");
+    f.ok(&[
+        "install",
+        "demo@1.0",
+        "--offline",
+        "--ui",
+        "plain",
+        "--toolchain",
+        "clang",
+        "--lto",
+    ]);
+    let cflags = f.artifact("cflags");
+    assert!(cflags.contains("-flto=thin"), "{cflags}");
+    let ldflags = f.artifact("ldflags");
+    assert!(ldflags.contains("-flto=thin"), "{ldflags}");
+    assert_eq!(f.artifact("binutils"), "llvm-ar llvm-ranlib llvm-nm");
 }
 
 #[test]
@@ -543,4 +581,40 @@ fn tool_build_without_host_gcc_is_reported_as_missing() {
     let plan: Value = serde_json::from_str(&text).unwrap();
     let missing = plan["host_commands"]["missing"].as_array().unwrap();
     assert!(missing.iter().any(|item| item == "gcc"), "{plan}");
+}
+
+#[test]
+fn recipe_ctx_compiler_follows_selected_family_and_bundle_fallback() {
+    let decl = r#"profile = extend_profile(PROFILE, env = {"CFLAGS": "-DCTX_" + ctx["compiler"].upper()}),"#;
+    let f = fixture_with("ctx-compiler", "", false, decl);
+    let star = f.root.join("packages/product/demo-1-0/demo.star");
+    let text = fs::read_to_string(&star).unwrap();
+    // fixture 的 TARGET 是常量；改成 target(ctx) 才能读 ctx，同时去掉重复的 profile。
+    let text = text
+        .replace("TARGET = product(", "def target(ctx):\n  return product(")
+        .replace("    profile = PROFILE,\n", "")
+        + "TARGET = target\n";
+    fs::write(&star, text).unwrap();
+    f.install(&["--toolchain", "clang"]);
+    assert!(f.artifact("cflags").contains("-DCTX_CLANG"), "{}", f.artifact("cflags"));
+    f.install(&["--toolchain", "gcc", "--reinstall"]);
+    assert!(f.artifact("cflags").contains("-DCTX_GCC"), "{}", f.artifact("cflags"));
+
+    // Bundle 首选 clang 与冲突声明冲突，回退到 gcc：recipe 按实际族 gcc 重新求值。
+    let b = fixture_with(
+        "ctx-compiler-fallback",
+        "compiler = \"clang\"\ncompiler_fallback = [\"gcc\"]\n",
+        false,
+        &format!(r#"{decl} compiler_conflicts = [compiler_conflict("clang", reason = "fixture")],"#),
+    );
+    let star = b.root.join("packages/product/demo-1-0/demo.star");
+    let text = fs::read_to_string(&star).unwrap();
+    let text = text
+        .replace("TARGET = product(", "def target(ctx):\n  return product(")
+        .replace("    profile = PROFILE,\n", "")
+        + "TARGET = target\n";
+    fs::write(&star, text).unwrap();
+    b.install(&[]);
+    assert!(b.artifact("cflags").contains("-DCTX_GCC"), "{}", b.artifact("cflags"));
+    assert_eq!(b.state()["compiler"]["family"], "gcc");
 }
