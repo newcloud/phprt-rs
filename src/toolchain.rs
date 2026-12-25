@@ -94,34 +94,6 @@ pub fn probe(product: &Target, with_cxx: bool) -> Result<Facts> {
     })
 }
 
-/// 产品声明了 toolchain 就选档；没声明返回 None（不检查、不加参数）。
-pub fn resolve(product: &Target) -> Result<Option<Resolved>> {
-    let Some(toolchain) = &product.toolchain else {
-        return Ok(None);
-    };
-    let facts = probe(product, !toolchain.gxx.is_empty())?;
-
-    let (gcc_band, cflags) = if toolchain.gcc.is_empty() {
-        (String::new(), String::new())
-    } else {
-        let band = pick(&toolchain.gcc, &facts.gcc, "gcc", &product.name)?;
-        (describe(band), band.cflags.trim().to_owned())
-    };
-    let (gxx_band, cxxflags) = if toolchain.gxx.is_empty() {
-        (String::new(), String::new())
-    } else {
-        let band = pick(&toolchain.gxx, &facts.gxx, "gxx", &product.name)?;
-        (describe(band), band.cxxflags.trim().to_owned())
-    };
-
-    Ok(Some(Resolved {
-        facts,
-        cflags,
-        cxxflags,
-        gcc_band,
-        gxx_band,
-    }))
-}
 
 /// 显式选择的编译器族已由 compiler::resolve_with 验证命令与冒烟测试；
 /// 这里把它的探测事实套入产品 toolchain 档位。
@@ -171,41 +143,7 @@ pub fn check_selected(product: &Target, selected: &crate::compiler::Selected) ->
     })
 }
 
-/// 产品声明了 toolchain 就检查；命令缺失时不探测，返回缺失清单。
-///
-/// 命令存在但版本不在任何档位里仍然报错：装包不一定能解决，不降级成提示。
-pub fn check(product: &Target) -> Result<Checked> {
-    let missing = missing_commands(product);
-    if !missing.is_empty() {
-        return Ok(Checked {
-            resolved: None,
-            missing,
-        });
-    }
-    Ok(Checked {
-        resolved: resolve(product)?,
-        missing: Vec::new(),
-    })
-}
 
-/// 只检查命令是否存在，不探测版本；返回实际命令名（`CC` / `CXX`）。
-pub fn missing_commands(product: &Target) -> Vec<String> {
-    let Some(toolchain) = &product.toolchain else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let cc = cc_name(product);
-    if !tools::on_path(&cc) {
-        out.push(cc);
-    }
-    if !toolchain.gxx.is_empty() {
-        let cxx = cxx_name(product);
-        if !out.contains(&cxx) && !tools::on_path(&cxx) {
-            out.push(cxx);
-        }
-    }
-    out
-}
 
 /// 依赖 / 工具节点声明的编译器要求：只检查存在和版本，不选档、不产生 flags。
 ///
@@ -263,10 +201,6 @@ pub fn check_nodes(
         };
         let id = node.id();
         match compiler {
-            crate::compiler::Resolved::Implicit => {
-                need(&host_cc, &toolchain.gcc, "gcc", &id, &mut missing)?;
-                need(&host_cxx, &toolchain.gxx, "gxx", &id, &mut missing)?;
-            }
             crate::compiler::Resolved::Selected(selected) => match selected.family.as_str() {
                 "gcc" => {
                     if !toolchain.gcc.is_empty() {
@@ -282,7 +216,7 @@ pub fn check_nodes(
                 }
                 _ => {}
             },
-            // 显式选择的编译器不可用：缺失命令已经并入宿主提示。
+            // 选中的编译器不可用：缺失命令已经并入宿主提示。
             crate::compiler::Resolved::Unavailable { .. } => {}
         }
     }
@@ -303,29 +237,6 @@ fn check_range(ranges: &[ToolchainRange], version: &str, item: &str, node: &str)
     )
 }
 
-/// 探测当前默认编译器族（首期只识别 GCC / Clang 名称）并返回探测事实。
-pub fn family(product: &Target) -> Result<(String, Facts)> {
-    let facts = probe(product, false)?;
-    let output = tools::run_program(&facts.cc, &["--version"])
-        .with_context(|| format!("读取编译器 {} 的版本输出失败", facts.cc))?;
-    let lower = output.to_ascii_lowercase();
-    let family = if lower.contains("clang") {
-        "clang"
-    } else if lower.contains("gcc")
-        || lower.contains("gnu compiler collection")
-        || lower.contains("free software foundation")
-    {
-        "gcc"
-    } else {
-        let first = output.lines().next().unwrap_or("").trim();
-        anyhow::bail!(
-            "无法识别编译器 {} 的族（--version 输出：{}）；没有该族 LTO 配方",
-            facts.cc,
-            first
-        );
-    };
-    Ok((family.to_owned(), facts))
-}
 
 /// 记录用的架构：`uname -m` 优先，取不到时用编译期常量。
 pub fn arch() -> String {
@@ -430,59 +341,59 @@ mod tests {
         path
     }
 
-    #[test]
-    fn dep_gxx_reports_missing_command() {
-        let product = product_with_cxx("/nonexistent/phprt-fake-g++");
-        let dep = node(crate::recipe::Kind::Dep, "watcher", gxx("10"));
-        let missing =
-            check_nodes(&product, &[&dep], &[], &crate::compiler::Resolved::Implicit).unwrap();
-        assert_eq!(missing, ["/nonexistent/phprt-fake-g++"]);
+    fn selected(family: &str, version: &str, cxx_version: &str) -> crate::compiler::Resolved {
+        crate::compiler::Resolved::Selected(Box::new(crate::compiler::Selected {
+            family: family.to_owned(),
+            cc: String::new(),
+            cxx: String::new(),
+            version: version.to_owned(),
+            cxx_version: cxx_version.to_owned(),
+            triple: String::new(),
+            arch: String::new(),
+            binutils: String::new(),
+            ar: String::new(),
+            ranlib: String::new(),
+            nm: String::new(),
+            strip: String::new(),
+            source: "default".to_owned(),
+            note: String::new(),
+        }))
     }
 
     #[test]
     fn dep_gxx_version_out_of_range_names_the_node() {
-        let cxx = fake_compiler("g++", "9.5.0");
-        let product = product_with_cxx(cxx.to_str().unwrap());
+        let product = product_with_cxx("g++");
         let dep = node(crate::recipe::Kind::Dep, "watcher", gxx("10"));
-        let err = check_nodes(&product, &[&dep], &[], &crate::compiler::Resolved::Implicit)
+        let gcc9 = selected("gcc", "9.5.0", "9.5.0");
+        let err = check_nodes(&product, &[&dep], &[], &gcc9)
             .unwrap_err()
             .to_string();
         assert!(err.contains("dep:watcher"), "{err}");
         let ok = node(crate::recipe::Kind::Dep, "ok", gxx("9"));
-        assert!(
-            check_nodes(&product, &[&ok], &[], &crate::compiler::Resolved::Implicit)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(check_nodes(&product, &[&ok], &[], &gcc9).unwrap().is_empty());
     }
 
     #[test]
-    fn tool_gxx_is_checked_and_undeclared_nodes_are_skipped() {
+    fn tool_gxx_uses_host_compiler_and_undeclared_nodes_are_skipped() {
+        let gcc = selected("gcc", "15.0", "15.0");
         let product = product_with_cxx("/nonexistent/phprt-fake-g++");
         let tool = node(crate::recipe::Kind::Tool, "patchelf", gxx("7"));
-        let missing = check_nodes(
-            &product,
-            &[],
-            &[&tool],
-            &crate::compiler::Resolved::Implicit,
-        )
-        .unwrap();
+        let missing = check_nodes(&product, &[], &[&tool], &gcc).unwrap();
         assert_eq!(missing, ["/nonexistent/phprt-fake-g++"]);
+
+        let cxx = fake_compiler("g++", "6.5.0");
+        let product = product_with_cxx(cxx.to_str().unwrap());
+        let err = check_nodes(&product, &[], &[&tool], &gcc)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("tool:patchelf"), "{err}");
+
         let plain = Target {
             kind: crate::recipe::Kind::Dep,
             name: "zlib".to_owned(),
             ..Default::default()
         };
-        assert!(
-            check_nodes(
-                &product,
-                &[&plain],
-                &[],
-                &crate::compiler::Resolved::Implicit
-            )
-            .unwrap()
-            .is_empty()
-        );
+        assert!(check_nodes(&product, &[&plain], &[], &gcc).unwrap().is_empty());
     }
 
     #[test]

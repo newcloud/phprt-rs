@@ -414,32 +414,57 @@ fn invalid_recipe_lto_value_is_rejected() {
 }
 
 #[test]
-fn default_clang_without_llvmgold_cannot_enable_lto() {
-    let f = fixture("clang-default", true, "", false);
-    let wrapper = f.root.join("clang-wrapper");
+fn clang_without_llvmgold_cannot_enable_lto() {
+    // 编译器族由选择决定（这里 --toolchain clang），不再从环境 CC 猜。
+    // 包装真实 clang，只让 LLVMgold.so 查不到；宿主没有 clang 时跳过。
+    if Command::new("clang").arg("--version").output().is_err() {
+        eprintln!("跳过：宿主没有 clang");
+        return;
+    }
+    let f = fixture("clang-no-llvmgold", true, "", false);
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v clang"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let real = real.trim().to_owned();
+    let bin = f.root.join("wrap-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let wrapper = bin.join("clang");
     fs::write(
         &wrapper,
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'clang version 21.1.8'; exit 0; fi\nif [ \"$1\" = \"-dumpmachine\" ]; then echo 'x86_64-unknown-linux-gnu'; exit 0; fi\nexit 1\n",
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"-print-file-name=LLVMgold.so\" ]; then echo LLVMgold.so; exit 0; fi\nexec {real} \"$@\"\n"
+        ),
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    let path = wrapper.display().to_string();
-    let out = f.run_env(&["plan", "demo@1.0"], &[("CC", path.as_str())]);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let run = |args: &[&str]| f.run_env(args, &[("PATH", path.as_str())]);
+
+    let out = run(&["plan", "demo@1.0", "--toolchain", "clang"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("LLVMgold.so"), "{err}");
     assert!(err.contains("--no-lto"), "{err}");
     // 只关产品作用域仍会因 Build Environment LTO 报缺插件。
-    let out = f.run_env(&["plan", "demo@1.0", "--no-lto"], &[("CC", path.as_str())]);
+    let out = run(&["plan", "demo@1.0", "--toolchain", "clang", "--no-lto"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("LLVMgold.so"), "{err}");
     assert!(err.contains("--no-lto-build-environment"), "{err}");
-    let out = f.run_env(
-        &["plan", "demo@1.0", "--no-lto", "--no-lto-build-environment"],
-        &[("CC", path.as_str())],
-    );
+    let out = run(&[
+        "plan",
+        "demo@1.0",
+        "--toolchain",
+        "clang",
+        "--no-lto",
+        "--no-lto-build-environment",
+    ]);
     assert!(
         out.status.success(),
         "{}",

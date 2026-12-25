@@ -2080,9 +2080,10 @@ fn run_body(
     // Bundle 回退若最终选中别的族，按实际族重新求值一次（RunOutcome::RedeclareCompiler）。
     let declared_compiler = DECLARED_COMPILER.get().cloned().unwrap_or_else(|| {
         compiler_request
-            .as_ref()
-            .and_then(|request| request.candidates.first().cloned())
-            .unwrap_or_else(|| "gcc".to_owned())
+            .candidates
+            .first()
+            .cloned()
+            .unwrap_or_else(|| compiler::DEFAULT_FAMILY.to_owned())
     });
     repo.declarations.set_compiler(&declared_compiler);
     // 静态意向：命令行 `--static` 或 state 记住的上次意向；只声明主 link unit。
@@ -2966,7 +2967,7 @@ fn run_body(
             let compiler_res =
                 resolve_compiler(
                 &compiler_table,
-                compiler_request.as_ref(),
+                &compiler_request,
                 &reg,
                 false,
                 &order,
@@ -2993,7 +2994,6 @@ fn run_body(
             let build_environment_lto = lto::activate_build_environment(
                 &lto_table,
                 &build_environment_lto_policy,
-                reg.product_any()?,
                 &resolved,
                 selected_compiler,
             )?;
@@ -3112,7 +3112,7 @@ fn run_body(
             let probe = resolved.probe();
             let compiler_res = resolve_compiler(
                 &compiler_table,
-                compiler_request.as_ref(),
+                &compiler_request,
                 &reg,
                 buildenv::in_container() && !download.offline && !download.downloads,
                 &order,
@@ -3148,7 +3148,6 @@ fn run_body(
             let build_environment_lto = lto::activate_build_environment(
                 &lto_table,
                 &build_environment_lto_policy,
-                reg.product_any()?,
                 &resolved,
                 selected_compiler,
             )?;
@@ -3591,7 +3590,7 @@ fn run_body(
                 manage::mode_for_add(&reg, &product, &series, &component, explicit, static_intent)?;
             let compiler_res = resolve_compiler(
                 &compiler_table,
-                compiler_request.as_ref(),
+                &compiler_request,
                 &reg,
                 buildenv::in_container() && !download.offline && !download.downloads,
                 &[],
@@ -3802,7 +3801,6 @@ fn run_body(
             let build_environment_lto = lto::activate_build_environment(
                 &lto_table,
                 &build_environment_lto_policy,
-                reg.product_any()?,
                 &resolved,
                 selected_compiler,
             )?;
@@ -4072,7 +4070,7 @@ fn run_body(
             let probe = resolved.probe();
             let compiler_res = resolve_compiler(
                 &compiler_table,
-                compiler_request.as_ref(),
+                &compiler_request,
                 &reg,
                 rebuilt && buildenv::in_container() && !download.offline && !download.downloads,
                 &order,
@@ -4108,7 +4106,6 @@ fn run_body(
             let build_environment_lto = lto::activate_build_environment(
                 &lto_table,
                 &build_environment_lto_policy,
-                reg.product_any()?,
                 &resolved,
                 selected_compiler,
             )?;
@@ -4268,14 +4265,11 @@ fn run_body(
 /// 解析显式选择的编译器族；容器里缺命令时按宿主提示装包后重试。
 fn resolve_compiler(
     table: &compiler::Table,
-    request: Option<&compiler::Request>,
+    request: &compiler::Request,
     reg: &Registry,
     auto_install: bool,
     nodes: &[&Target],
 ) -> Result<compiler::Resolved> {
-    let Some(request) = request else {
-        return Ok(compiler::Resolved::Implicit);
-    };
     let reject = |selected: &compiler::Selected| compiler::conflict_reason(nodes, selected);
     let mut auto = auto_install;
     loop {
@@ -4352,6 +4346,13 @@ fn compiler_lto_unavailable_message(
     }
     if !(product_lto || build_environment_lto) {
         return None;
+    }
+    // 缺的是编译器命令：报缺命令和安装方法，不是 LTO 的问题，不提示关 LTO。
+    let missing = compiler_res.missing();
+    if !missing.is_empty()
+        && let Some(report) = reg.host.report(missing, &[], BTreeMap::new(), Vec::new())
+    {
+        return Some(report.error_message());
     }
     let mut disable = Vec::new();
     if product_lto {
@@ -4466,10 +4467,8 @@ fn prepare_order<'a>(
         toolchain::Checked::default()
     } else if let Some(selected) = compiler_res.selected() {
         toolchain::check_selected(product, selected)?
-    } else if matches!(compiler_res, compiler::Resolved::Implicit) {
-        toolchain::check(product)?
     } else {
-        // 显式选择的编译器当前不可用：缺失命令并入宿主提示，不能再探测默认 gcc。
+        // 选中的编译器当前不可用：缺失命令并入宿主提示，不能再探测默认 gcc。
         toolchain::Checked::default()
     };
 

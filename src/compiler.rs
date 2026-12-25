@@ -148,7 +148,7 @@ fn check_command_name(command: &str, path: &Path, label: &str) -> Result<()> {
     Ok(())
 }
 
-/// 本次的编译器选择请求；没有显式请求时为 Implicit，保持现有 CC / CXX 行为。
+/// 本次的编译器选择请求；CLI / state / Bundle 都没给时是默认族 gcc（source = default）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub candidates: Vec<String>,
@@ -169,22 +169,22 @@ pub fn request(
     bundle_compiler: Option<&str>,
     bundle_fallback: &[String],
     reset: bool,
-) -> Result<Option<Request>> {
+) -> Result<Request> {
     if let Some(name) = cli {
         let name = name.trim();
         if name.is_empty() {
             bail!("--toolchain 不能为空");
         }
-        return Ok(Some(Request {
+        return Ok(Request {
             candidates: vec![name.to_owned()],
             source: "cli".to_owned(),
-        }));
+        });
     }
     if !reset && let Some(name) = state.map(str::trim).filter(|name| !name.is_empty()) {
-        return Ok(Some(Request {
+        return Ok(Request {
             candidates: vec![name.to_owned()],
             source: "state".to_owned(),
-        }));
+        });
     }
     if let Some(name) = bundle_compiler
         .map(str::trim)
@@ -200,13 +200,19 @@ pub fn request(
                 candidates.push(item.to_owned());
             }
         }
-        return Ok(Some(Request {
+        return Ok(Request {
             candidates,
             source: "bundle".to_owned(),
-        }));
+        });
     }
-    Ok(None)
+    Ok(Request {
+        candidates: vec![DEFAULT_FAMILY.to_owned()],
+        source: "default".to_owned(),
+    })
 }
+
+/// CLI、state、Platform Bundle 都没选时的编译器族。
+pub const DEFAULT_FAMILY: &str = "gcc";
 
 /// 实际选中的编译器。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -304,8 +310,6 @@ impl From<&Selected> for CompilerState {
 /// 宿主解析结果。
 #[derive(Debug, Clone)]
 pub enum Resolved {
-    /// 没有显式选择；保持现有 CC / CXX 行为。
-    Implicit,
     Selected(Box<Selected>),
     /// 显式选择的候选不可用；保留缺失命令给统一宿主提示 / 容器自动装包。
     Unavailable {

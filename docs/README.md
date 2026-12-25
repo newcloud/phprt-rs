@@ -65,6 +65,7 @@
 | [版本升级开发流程](plan/版本升级开发流程.md) | 随版本升级开发持续修订的流程草案：源码回填、声明与默认线、单线最小构建、矩阵验收、失败处理和记录字段 |
 | [运行镜像（OCI 产出）剩余方案](plan/RUNTIME-IMAGE.md) | 已落地部分见 [manual/RUNTIME-IMAGE.md](manual/RUNTIME-IMAGE.md)；剩余 target 入口、其余产品、compose、`plan --json` 和 base 自动拉取 |
 | [OCI 构建实例支持 Ubuntu](plan/OCI-UBUNTU-ROOTLESS.md) | Ubuntu 24.04 rootless 实例里 `fontconfig-config` 的 postinst `chown root:staff` 因 gid 无映射失败，导致自动装 clang 失败；比较完整 uid/gid 映射与家族级跳过等做法 |
+| [编译器族选择统一](plan/编译器族选择统一.md) | 阶段一：总能选出编译器族（CLI > state > Platform Bundle > 默认 gcc），删掉 Implicit 与 LTO 猜族，新增 `fedora43clang` Platform Bundle；阶段二：`--toolchain` 作为意图，按节点约束换族 |
 | [OCI 构建实例自动准备 CA 证书方案](plan/OCI-CA-CERTIFICATES.md) | 保持 `copy_ca_bundle` 复制到安装树的方式；OCI 实例缺系统 CA 时在实例内自动安装 `ca-certificates` 再复制，离线缺失报错，宿主行为不变 |
 
 ## 目录含义

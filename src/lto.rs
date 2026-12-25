@@ -542,7 +542,6 @@ pub fn activate_product(
     let effective = activate(
         table,
         policy,
-        product,
         resolved_linker,
         "--no-lto",
         selected_compiler,
@@ -554,14 +553,12 @@ pub fn activate_product(
 pub fn activate_build_environment(
     table: &Table,
     policy: &Policy,
-    product: &Target,
     resolved_linker: &linker::Resolved,
     selected_compiler: Option<&crate::compiler::Selected>,
 ) -> Result<Effective> {
     activate(
         table,
         policy,
-        product,
         resolved_linker,
         "--no-lto-build-environment",
         selected_compiler,
@@ -571,7 +568,6 @@ pub fn activate_build_environment(
 fn activate(
     table: &Table,
     policy: &Policy,
-    product: &Target,
     resolved_linker: &linker::Resolved,
     disable_flag: &str,
     selected_compiler: Option<&crate::compiler::Selected>,
@@ -582,12 +578,12 @@ fn activate(
             ..Effective::disabled(policy.source)
         });
     }
-    let (family, compiler) = if let Some(selected) = selected_compiler {
-        (selected.family.clone(), selected.facts())
-    } else {
-        crate::toolchain::family(product)
-            .map_err(|err| anyhow!("{err}；本次不能启用 LTO，请加 {disable_flag}"))?
+    // 编译器族在 LTO 之前已经确定（CLI > state > Platform Bundle > 默认 gcc）；
+    // 不可用时调用方已报缺命令，走不到这里。
+    let Some(selected) = selected_compiler else {
+        bail!("编译器不可用，本次不能启用 LTO；请先准备编译器，或加 {disable_flag}");
     };
+    let (family, compiler) = (selected.family.clone(), selected.facts());
     let Some(recipe) = table.recipe_for(&family) else {
         bail!(
             "编译器 {}（{}，族 {}）没有 LTO 配方（packages/toolchain.toml 的 [compilers.<族>.lto]；可用配方：{}）；\

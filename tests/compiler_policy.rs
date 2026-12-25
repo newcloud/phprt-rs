@@ -373,7 +373,7 @@ fn missing_clang_commands_are_reported_for_install_hint() {
 }
 
 #[test]
-fn missing_clang_with_lto_keeps_missing_command_and_disable_guidance() {
+fn missing_clang_with_lto_reports_missing_command_not_disable_guidance() {
     let f = fixture("missing-lto", "", true);
     let path = f.root.join("packages/toolchain.toml");
     let text = fs::read_to_string(&path).unwrap();
@@ -383,11 +383,12 @@ fn missing_clang_with_lto_keeps_missing_command_and_disable_guidance() {
             .replace("cxx      = \"clang++\"", "cxx      = \"missing-clangxx\""),
     )
     .unwrap();
+    // 缺的是编译器命令：报缺命令，不提示关 LTO。
     let err = f.fail(&["plan", "demo@1.0", "--toolchain", "clang"]);
-    assert!(err.contains("选定编译器当前不可用"), "{err}");
+    assert!(err.contains("宿主缺少构建命令"), "{err}");
     assert!(err.contains("missing-clang"), "{err}");
     assert!(err.contains("missing-clangxx"), "{err}");
-    assert!(err.contains("--no-lto-build-environment"), "{err}");
+    assert!(!err.contains("--no-lto"), "{err}");
 }
 
 #[test]

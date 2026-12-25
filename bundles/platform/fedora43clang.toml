@@ -1,0 +1,68 @@
+# Fedora 43 + Clang Platform Bundle：内容同 fedora43.toml，只把默认编译器族换成 clang。
+# 用 --platform-bundle fedora43clang 选择；--toolchain 仍可覆盖。
+name = "fedora43clang"
+default = false
+
+[toolchain]
+compiler = "clang"
+linker = "system"
+
+[toolchain.lto]
+enabled = true
+
+# 默认开启 Build Environment Strip；同时作为 Product Strip 的默认值。
+[build_environment.strip]
+enabled = true
+
+[build_environment.strip.gnu]
+executable_args = "--strip-unneeded"
+shared_library_args = "--strip-unneeded"
+static_library_args = "--strip-debug"
+
+# clang 用 llvm binutils 组（llvm-strip），参数同 gnu 组。
+[build_environment.strip.llvm]
+executable_args = "--strip-unneeded"
+shared_library_args = "--strip-unneeded"
+static_library_args = "--strip-debug"
+
+# 跨产品共享的依赖默认线；只在该产品依赖图需要这个槽时生效。
+[deps]
+zlib = "zlib-ng-compat@2.3"
+jpeg = "libjpeg-turbo@3.1"
+bzip2 = "bzip2@1.0"
+xz = "xz@5.8"
+zstd = "zstd@1.6"
+# libcurl 的集成后端；只在该产品的依赖图需要这些槽时生效。
+libunistring = "1.5"
+libidn2 = "2.3"
+libpsl = "0.23"
+libssh = "0.11"
+krb5 = "1.22"
+openldap = "2.6"
+
+# libzip 的 bzip2 / lzma / zstd 后端一起开，和 Fedora 的 libzip.spec 一致。
+[dep_options.libzip."libzip@1.12"]
+features = ["bzip2", "lzma", "zstd"]
+# libcurl 只默认开 Fedora common 段的开关；其它后端留给组件显式打开。
+[dep_options.libcurl."libcurl@7.88"]
+features = ["ssl", "nghttp2", "zlib", "libidn2"]
+[dep_options.libcurl."libcurl@8.23"]
+features = ["ssl", "nghttp2", "zlib", "libidn2"]
+[dep_options.libcurl."libcurl@8.24"]
+features = ["ssl", "nghttp2", "zlib", "libidn2"]
+# libxml2 的 zlib / iconv 默认开。2.15 上游已移除 LZMA 支持（认为压缩输入是
+# zip bomb 等攻击面，2.14 起还要求显式 XML_PARSE_UNZIP）；2.11 虽仍支持 lzma，
+# 但同样有压缩输入的安全风险（zip bomb / 解压路径历史漏洞），而且用 LZMA 压缩
+# XML 的场景很少，所以默认关，需要时用 --dep 显式开启。
+[dep_options.libxml2."libxml2@2.15"]
+features = ["zlib", "iconv"]
+[dep_options.libxml2."libxml2@2.11"]
+features = ["zlib", "iconv"]
+# libtiff 的压缩后端和 Fedora 的 libtiff.spec 一致；libdeflate 只是 Deflate
+# 的加速后端，Fedora 也不开，这里留给显式选择。
+[dep_options.libtiff."libtiff@4.7"]
+features = ["webp", "zstd", "lzma", "jbig", "lerc"]
+
+# libjpeg-turbo 的 SIMD 只在 x86_64 开启：需要 nasm，缺命令时全局默认只提示并跳过。
+[target.'cfg(target_arch = "x86_64")'.dep_options.jpeg."libjpeg-turbo@3.1"]
+features = ["simd"]
