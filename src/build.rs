@@ -981,7 +981,11 @@ pub fn run(
             backup: opts.backup,
         },
     )?;
-    crate::strip::run_with(&tree, &opts.product_strip, opts.product_lto.static_strip())?;
+    let notes = crate::strip::run_with(&tree, &opts.product_strip, opts.product_lto.static_strip())?;
+    append_log_lines(
+        &step_log(&paths.build_dir, &opts.target.target, product, product, None),
+        &notes,
+    )?;
     verify(reg, product, &tree)?;
     let target = format!("{}@{}", opts.target.target, opts.target.series);
     write_entry(&root, product, &opts.target.target, &target)?;
@@ -1360,6 +1364,23 @@ fn plan_dep_variant(
 
 /// 一个节点日志的位置；工具、依赖和源码节点共用一套命名。
 ///
+/// 把安装后步骤的说明追加到节点构建日志末尾；没有说明时不动日志。
+fn append_log_lines(log: &Path, lines: &[String]) -> Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .with_context(|| format!("写不了构建日志 {}", log.display()))?;
+    for line in lines {
+        writeln!(file, "{line}")?;
+    }
+    Ok(())
+}
+
 /// 依赖日志额外带 `short8`：`dep-<name>-<version>[-variant]-<short8>.log`。
 fn step_log(
     build_dir: &Path,
@@ -2748,11 +2769,12 @@ impl Handler for DepHandler<'_> {
                 .get(&active.key)
                 .with_context(|| format!("构建计划里缺少依赖 {}", step.tag))?;
             let finish = (|| -> Result<()> {
-                crate::strip::run_with(
+                let notes = crate::strip::run_with(
                     &planned.entry.prefix,
                     self.strip,
                     planned.static_strip,
                 )?;
+                append_log_lines(&planned.log, &notes)?;
                 write_dep_record(&planned.entry)?;
                 Ok(())
             })();

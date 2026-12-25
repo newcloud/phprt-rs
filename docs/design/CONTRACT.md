@@ -381,8 +381,9 @@ LTO 和 Strip 一样按作用域拆开，两个开关相互独立，具体参数
 - LTO 开启时静态库按成员格式 Strip，不区分编译器族、`lto` 方式或位置：Strip 前只读
   ar 成员头和内容开头 4 字节；成员都是 ELF（普通对象、GCC / Clang 的 fat 或 slim
   对象）时 `--strip-debug`，保留 `.gnu.lto_*` / `.llvm.lto`；有 LLVM bitcode 成员
-  （文件头 `BC\xC0\xDE`，如 GreatSQL 在 Clang 下只加 `-flto`）时整个归档跳过，stderr
-  输出 `注意: <路径> 有 N 个 LLVM bitcode 成员，不是 ELF，跳过 Strip（保留 LTO 内容）`。
+  （文件头 `BC\xC0\xDE`，如 GreatSQL 在 Clang 下只加 `-flto`）时整个归档跳过，不打印到终端，
+  在该节点构建日志（`build/logs/<节点>.log`）末尾追加
+  `strip: <路径> 有 N 个 LLVM bitcode 成员，不是 ELF，跳过（保留 LTO 内容）`。
   LTO 关闭时出现 bitcode 成员报错。其他 Strip 失败照样报错。可执行文件和共享库照常按
   配置 Strip。
 - PHP 7.4–8.6 的产品 recipe 声明 `lto = "on"`，PHP 的 Product Bundle 不配置

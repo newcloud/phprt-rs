@@ -267,7 +267,7 @@ enum FileKind {
 
 /// 对安装前缀执行 Strip；未启用时直接返回。
 pub fn run(prefix: &Path, policy: &StripConfig) -> Result<()> {
-    run_with(prefix, policy, StaticMode::Configured)
+    run_with(prefix, policy, StaticMode::Configured).map(|_| ())
 }
 
 /// 静态库归档的 Strip 方式，由节点的有效 LTO 是否开启推出（[`crate::lto::Effective::static_strip`]）。
@@ -276,7 +276,7 @@ pub enum StaticMode {
     /// LTO 关闭：按配置的 `static_library_args`；归档里出现 LLVM bitcode 成员时报错。
     Configured,
     /// LTO 开启：只用 [`LTO_STATIC_ARGS`]，保留 LTO 段；含 LLVM bitcode 成员的归档
-    /// 不是 ELF，Strip 工具处理不了，整个归档跳过并提示。
+    /// 不是 ELF，Strip 工具处理不了，整个归档跳过，原因作为说明返回给调用方写日志。
     LtoKeep,
 }
 
@@ -287,9 +287,10 @@ pub const LTO_STATIC_ARGS: &str = "--strip-debug";
 
 /// `lto` 决定静态库归档怎么处理（见 [`StaticMode`]）；
 /// 可执行文件和共享库链完已是原生代码，照常按配置处理。
-pub fn run_with(prefix: &Path, policy: &StripConfig, lto: StaticMode) -> Result<()> {
+/// 返回跳过的归档说明（每个一行），由调用方写进节点的构建日志，不打印到终端。
+pub fn run_with(prefix: &Path, policy: &StripConfig, lto: StaticMode) -> Result<Vec<String>> {
     if !policy.enabled {
-        return Ok(());
+        return Ok(Vec::new());
     }
     policy.validate("strip")?;
     validate_prefix(prefix)?;
@@ -303,7 +304,9 @@ pub fn run_with(prefix: &Path, policy: &StripConfig, lto: StaticMode) -> Result<
     } else {
         find_gnu_strip()?
     };
-    scan_dir(prefix, &strip, policy, lto)
+    let mut notes = Vec::new();
+    scan_dir(prefix, &strip, policy, lto, &mut notes)?;
+    Ok(notes)
 }
 
 fn validate_prefix(prefix: &Path) -> Result<()> {
@@ -426,7 +429,13 @@ fn parse_gnu_version(text: &str) -> Option<(u32, u32)> {
     None
 }
 
-fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig, lto: StaticMode) -> Result<()> {
+fn scan_dir(
+    dir: &Path,
+    strip: &Path,
+    policy: &StripConfig,
+    lto: StaticMode,
+    notes: &mut Vec<String>,
+) -> Result<()> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .with_context(|| format!("读不到目录 {}", dir.display()))?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -439,7 +448,7 @@ fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig, lto: StaticMode) -> 
             continue;
         }
         if meta.is_dir() {
-            scan_dir(&path, strip, policy, lto)?;
+            scan_dir(&path, strip, policy, lto, notes)?;
             continue;
         }
         if !meta.is_file() {
@@ -462,10 +471,10 @@ fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig, lto: StaticMode) -> 
                     ),
                     StaticMode::Configured => params.static_library_args.as_str(),
                     StaticMode::LtoKeep if bitcode > 0 => {
-                        eprintln!(
-                            "注意: {} 有 {bitcode} 个 LLVM bitcode 成员，不是 ELF，跳过 Strip（保留 LTO 内容）",
+                        notes.push(format!(
+                            "strip: {} 有 {bitcode} 个 LLVM bitcode 成员，不是 ELF，跳过（保留 LTO 内容）",
                             path.display()
-                        );
+                        ));
                         continue;
                     }
                     StaticMode::LtoKeep => LTO_STATIC_ARGS,
@@ -939,8 +948,10 @@ mod tests {
         }
         .with_tool(Some(LLVM_TOOL));
         let before = (fs::read(&lib).unwrap(), fs::read(&mixed).unwrap());
-        run_with(&dir, &policy, StaticMode::LtoKeep).unwrap();
+        let notes = run_with(&dir, &policy, StaticMode::LtoKeep).unwrap();
         assert_eq!((fs::read(&lib).unwrap(), fs::read(&mixed).unwrap()), before);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes.iter().all(|note| note.contains("LLVM bitcode")), "{notes:?}");
         assert!(!has_section(&plain, ".debug_info"), "纯 ELF 归档照常 --strip-debug");
         let err = run_with(&dir, &policy, StaticMode::Configured).unwrap_err().to_string();
         assert!(err.contains("LLVM bitcode") && err.contains("没有启用 LTO"), "{err}");

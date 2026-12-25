@@ -80,7 +80,7 @@ phprt 不报错、也不替上游补 `-ffat-lto-objects`。
 | B | `self_static_strip`：编译器族能力表声明 `lto = "self"` 时能否 Strip（`feb97ad`） | recipe `lto` 声明 × 编译器族 | clang 跳过，安装成功 | 用编译器族猜成员格式：Clang 上游带 fat 时白白跳过；GCC slim 能 Strip 但库不能非 LTO 链接；新增编译器族要先猜一个值 | 判断依据错，撤掉 |
 | C | 按位置：依赖前缀保留 LTO 段，产品树删除 LTO 段（Fedora / Gentoo 发包做法），并要求上游 fat | 文件所在位置 | 需要 recipe 补 `-ffat-lto-objects` | 用户显式 `--lto`，产品树 `.a` 删掉 LTO 段后使用方不能再做跨库 LTO，与意图相反 | 否决 |
 | D | 保留 LTO 段，要求 LTO 产物必须 fat，纯 bitcode / slim 报错 | 成员格式 | 报错，除非 recipe 补 fat 参数 | 纯 bitcode 本身是合格的 LTO 产物，报错与要 LTO 的意图冲突；还要改上游构建 | 否决 |
-| E | 保留 LTO 内容，按成员格式处理：ELF 成员 `--strip-debug`，含 bitcode 成员的归档跳过并提示 | 成员格式（构建产物事实） | 跳过 bitcode 归档，安装成功，LTO 内容保留 | 混合归档的 ELF 成员保留调试信息；纯 bitcode `.a` 只能被同版本或更新的 LLVM 做 LTO 链接 | **采用** |
+| E | 保留 LTO 内容，按成员格式处理：ELF 成员 `--strip-debug`，含 bitcode 成员的归档跳过，原因写进节点构建日志 | 成员格式（构建产物事实） | 跳过 bitcode 归档，安装成功，LTO 内容保留 | 混合归档的 ELF 成员保留调试信息；纯 bitcode `.a` 只能被同版本或更新的 LLVM 做 LTO 链接 | **采用** |
 
 E 与外部做法的关系见下一节：“先判断格式再交给 Strip”与 Fedora 一致；“保留 LTO 段”
 是 phprt 按用户意图的取舍；“只跳过认出的 bitcode、其他失败照样报错”比 Nix 的

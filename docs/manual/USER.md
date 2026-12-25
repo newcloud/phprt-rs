@@ -324,7 +324,7 @@ LTO 也是安装实例的持久策略，和 Strip 一样分成两个独立作用
 - nginx 和 GreatSQL 的 Product Bundle 写 `[product_build.lto] enabled = true`，Product LTO 默认开启；PHP 的 Product Bundle 不配置该表，Product LTO 默认关闭。
 - PHP 7.4–8.6 的 recipe 顶层 `lto = "on"`，但 PHP 的 Product Bundle 不配置 `[product_build.lto]`，默认关闭；显式加 `--lto` 才开启，`--no-lto` 关闭，依赖仍按 Build Environment LTO 构建。PHP 8.6 由 php-src 的 `Zend.m4` 在检测到 `-flto` 时自动给 `LDFLAGS` 追加当前架构的 `-ffixed-*`（x86_64 为 `-ffixed-r14 -ffixed-r15`）；PHP 7.4–8.5 的 recipe 通过 `ctx["lto"]` 在 LTO 开启时用动态 profile 给 `LDFLAGS` 追加同类固定寄存器参数，并用 `php_lto_prepare` 修补旧版 libtool 的 `build/ltmain.sh` 让共享链接透传 `-flto` / `-ffixed-*` / `-fno-lto`；不支持该架构映射时解析期报错。这样 Zend HYBRID VM 的全局寄存器保持开启且参与 LTO。
 - Product LTO 开启时产品、组件、扩展按当前编译器族配方注入 CFLAGS/CXXFLAGS 和链接参数；Build Environment LTO 开启时依赖注入同类参数；构建工具不注入。未实现的编译器族或 Linker 组合在解析期报错，提示改 `--linker` 或关对应作用域。
-- 对应作用域的 LTO 开启且 Strip 开启时，产品树 / 依赖前缀里的 `.a` 静态库固定用 `--strip-debug`（GNU `strip` 或 `llvm-strip`，按编译器族），忽略配置的 `static_library_args`：只去调试信息，保留 fat 对象里的 LTO 段（`.gnu.lto_*` / `.llvm.lto`），这些库之后被链接时仍能参与跨库 LTO；`--strip-unneeded` / `--strip-all` 会删掉 LTO 链接需要的符号，LTO 时不用。归档里有 LLVM bitcode 成员（如 GreatSQL 在 Clang 下上游只加 `-flto`）时，Strip 工具处理不了，整个归档跳过并提示，LTO 内容原样保留；LTO 关闭时出现 bitcode 成员报错。可执行文件和共享库仍按各自有效 Strip 策略处理。
+- 对应作用域的 LTO 开启且 Strip 开启时，产品树 / 依赖前缀里的 `.a` 静态库固定用 `--strip-debug`（GNU `strip` 或 `llvm-strip`，按编译器族），忽略配置的 `static_library_args`：只去调试信息，保留 fat 对象里的 LTO 段（`.gnu.lto_*` / `.llvm.lto`），这些库之后被链接时仍能参与跨库 LTO；`--strip-unneeded` / `--strip-all` 会删掉 LTO 链接需要的符号，LTO 时不用。归档里有 LLVM bitcode 成员（如 GreatSQL 在 Clang 下上游只加 `-flto`）时，Strip 工具处理不了，整个归档跳过，LTO 内容原样保留，原因写在该节点构建日志末尾（`strip: … 跳过（保留 LTO 内容）`），不打印到终端；LTO 关闭时出现 bitcode 成员报错。可执行文件和共享库仍按各自有效 Strip 策略处理。
 - 不支持 LTO 的依赖在 recipe 里写 `dep(..., lto = "off")`（如 libaio 的 `.symver` 内联汇编）；只跳过该节点的 LTO 注入和身份记录，其他依赖仍按 Build Environment LTO。
 - 使用上游原生 LTO 开关的 recipe 写 `lto = "self"`，通过 `ctx["lto"]` 读取当前作用域开关（Product Recipe 读 Product LTO，Dep Recipe 读 Build Environment LTO）；phprt 不注入统一 LTO 参数和 AR/RANLIB，但仍按开启处理 Strip 与身份，`build.json` 的 `lto` 记录带 `mode: "self"`。GreatSQL 用该模式按 `ctx["lto"]` 动态传 `-DWITH_LTO=ON/OFF`。
 
@@ -637,7 +637,7 @@ static_library_args = "--strip-debug"
 用哪一组由本次编译器族的 binutils 组决定，不在 Bundle 里选。Recipe 不声明
 Strip；Strip 在安装收尾按文件事实处理 ELF 可执行文件（含 PIE）、共享库和非 thin
 静态库，跳过普通文件、符号链接、`ET_REL` 和 thin archive。完整规则和失败恢复见
-[../design/CONTRACT.md](../design/CONTRACT.md)。对应作用域的 LTO 开启时，静态库归档只做 `--strip-debug`，保留 LTO 段；归档里有 LLVM bitcode 成员（如 GreatSQL 在 Clang 下产出的 `.a`）时整个归档跳过并提示 `注意: … 跳过 Strip（保留 LTO 内容）`，LTO 关闭时出现 bitcode 成员报错（见上文 LTO 说明）。
+[../design/CONTRACT.md](../design/CONTRACT.md)。对应作用域的 LTO 开启时，静态库归档只做 `--strip-debug`，保留 LTO 段；归档里有 LLVM bitcode 成员（如 GreatSQL 在 Clang 下产出的 `.a`）时整个归档跳过，原因写进节点构建日志，LTO 关闭时出现 bitcode 成员报错（见上文 LTO 说明）。
 
 ### LTO 配置（Bundle）
 
