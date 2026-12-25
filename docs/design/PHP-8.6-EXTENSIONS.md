@@ -290,11 +290,11 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   `tests/ci/history/20261223-1801-ext-lz4/` 与命名作用域修正的验证记录
   `tests/ci/history/20261223-2130-dep-scope/`。
 
-### 3.11 C2 余下四项（2026-12-23 接入代码）
+### 3.11 C2 余下四项（2026-12-23 接入，2026-12-25 完整矩阵）
 
-本轮按《static-php-cli 剩余扩展接入方案》C2 接入四个外部扩展（代码与 bundle
-默认线已完成；已做 PHP 8.5 / 8.6 手工最小构建和基础功能检查，完整系列矩阵与
-`audit` 待恢复测试后补跑）：
+按《static-php-cli 剩余扩展接入方案》C2 接入四个外部扩展，代码与 bundle 默认线
+于 2026-12-23 完成；2026-12-25 补完系列矩阵、feature 组合与 `audit` 验证（记录见
+`tests/ci/history/20261225-1812-ext-c2-matrix/`）：
 
 - **`xz` 1.2.2**（`codemasher/php-ext-xz`）：
   - 组件 `packages/components/php/xz/`，`modes = ["static", "shared"]`，
@@ -323,17 +323,40 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   - compat 8.2～8.6，写入 8.2～8.6 PHP 系列及 full-ext bundle，full-ext 默认组件加入
     两个插件；`php@8.2..8.6` 与 `php-zts-embed@8.6` 的 `[deps]` 补 `libsodium = "1.0"`。
 
-验证进度：四组件在对应系列和 `php-full-ext@8.6` 的 CLI plan 都解析为
-`component:*` + 所需 `dep:*`。已实际完成的最小验证：
-- PHP 8.5：`xz` shared 与 xz + fastchart 的 `--static` static fold 编译安装，`xz` 模块
-  加载和 `xzencode` / `xzdecode` 往返通过；`fastchart` 默认 shared（编码库全关）和
-  `feature:[png,jpeg,webp]` shared 均编译加载，默认 SVG 渲染通过，开启 feature 后
-  `--ri` 显示树内 libpng / libjpeg-turbo / libwebp；`mysqlnd_ed25519` /
-  `mysqlnd_parsec` shared 均编译加载通过。
-- PHP 8.6：两个 mysqlnd 插件 shared 同时编译安装、加载通过（验证 `session_options`
-  回调兼容补丁）；`--ri` 正确显示插件版本。
-- 待补：7.4～8.4 / 8.1～8.6 等完整系列矩阵、static 组合全系列、插件真实 MariaDB
-  认证联调、`audit` 和集成回归（用户要求已停止测试进程）。
+验证结果：
+- 合并安装矩阵：同系列同模式把兼容组件放入一次安装，`xz` 覆盖 7.4～8.6，
+  `fastchart` 覆盖 8.1～8.6，两个 mysqlnd 插件覆盖 8.2～8.6，每系列 shared 与
+  `--static` 各一次，共 16 个用例全部通过。状态断言确认组件版本、mode（`--static`
+  时 `xz` / `fastchart` 折叠为 static，mysqlnd 插件仍为 shared `.so`）、
+  `default_static`、依赖变体；`xz` 烟测覆盖 `xzencode` / `xzdecode` 与
+  `xzopen` / `xzwrite` / `xzpassthru` 流式往返，mysqlnd 烟测确认 `mysqli` /
+  `mysqlnd` / 两个插件加载且 `mysqli_get_client_info()` 可用。
+- `fastchart=feature:[png,jpeg,webp]` 8 个用例通过：shared 8.1～8.6 与 `--static`
+  8.5 / 8.6。默认未开 feature 时 `--ri` 的 libpng / libjpeg / libwebp 均为
+  `(not compiled in)`，SVG 渲染通过且 `renderPng()` / `renderJpeg()` /
+  `renderWebp()` 抛 `\Error`；feature 模式 `--ri` 显示树内 libpng 1.6.59 /
+  libjpeg 3.1.4.1 (turbo) / libwebp 1.6.0，并实际产出 PNG / JPEG / WebP 签名正确
+  的图像。
+- 产物与加载：shared 生成 `20-xz.ini` / `20-fastchart.ini` / `20-mysqlnd_*.ini`；
+  `xz.so` 的 liblzma 解析到树内 `lib/phprt` 的 5.8.5；默认 `fastchart.so` 解析到
+  树内 freetype 2.13.3，feature `fastchart.so` 另解析到树内 libpng / libjpeg /
+  libwebp；两个 mysqlnd 插件 `.so` 解析到树内 libsodium 1.0.23 与 openssl
+  3.5.10。`--static` 下 `xz` / `fastchart` 无独立 ini / `.so`，`bin/php -n -m`
+  含两者且不动态链接 liblzma / freetype / libpng / libjpeg / libwebp；两个
+  mysqlnd 插件仍通过 conf.d 加载 shared `.so`。
+- `audit php@8.5` / `php@8.6`：`component:xz` 的 `--with-xz`、`component:fastchart`
+  的 `--enable-fastchart`、两个 mysqlnd 组件的配置开关均为 configure；
+  `--with-fastchart-libpng|libjpeg|libwebp` 为默认关闭的 feature
+  （`available=true`、`default_on=false`）；`--enable-fastchart-dev` /
+  `--with-fastchart-static-codecs` / `--with-pdfio` 为 ignored；四个组件
+  `stale` 均为空、`note` 为空。
+- 观察 / 边界：shared PHP 8.2～8.6 安装存在 `bin/php` 需树内 `libz.so.1` 的
+  非致命声明闭包警告（`mysqli` / `mysqlnd` 路径带入，未改 PHP recipe）；
+  `mysqlnd_ed25519` 的 `--ri` 显示 `Version => 1.0.1`（上游源码内版本号），
+  包 / 组件状态版本为 1.0.2。未跑上游 PHPT（`xz` 上游
+  `xzencode_error_php8.phpt` 在 PHP 8.2 因测试自身引用未定义常量 `FORCE_DEFLATE`
+  失败；`fastchart` 529 项耗时过大；mysqlnd 插件需真实服务器）；未做真实 MariaDB
+  认证联调、ZTS、`php-full-ext@8.6` 完整静态安装和集成回归。
 
 ### 3.12 C3 uuid（2026-12-24）
 

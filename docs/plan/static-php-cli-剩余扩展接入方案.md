@@ -7,13 +7,11 @@
 对比后尚未接入的 PHP 扩展，以及此前扩展方案里遗留的版本补线和 PIE 候选。
 `raphf` 2.0.2 / `http` 4.3.1 已于 2026-12-23 接入；本方案不重复处理已完成项。
 
-当前进行项：C3 `yac` 已完成接入，7.4～8.6 shared / `--static` 最小安装矩阵、
-上游 PHPT 与 8.5 / 8.6 `audit` 检查通过；C3 的 `uuid`、`decimal`、`xlswriter`、
-`simdjson`、`maxminddb`、`snappy`、`uv` 也已完成，C3 全部完成。C2 余下四项（`xz`、
-`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`）代码、依赖声明与 Bundle 默认线已接入，
-并完成 PHP 8.5 / 8.6 手工最小验证；完整系列矩阵按用户要求暂不补跑，保持 `[ ]`。
-下一项：C2 余下四项完整矩阵（按用户要求暂停，待确认恢复）；若继续新扩展，则按 P1
-内置 `dba` 开始。
+当前进行项：C2 余下四项（`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`）
+已完成 7.4～8.6 / 8.1～8.6 / 8.2～8.6 对应声明系列的合并安装矩阵、fastchart
+PNG/JPEG/WebP feature 组合与 8.5 / 8.6 `audit` 检查，均通过。C3 的 `uuid`、
+`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac` 也已完成，
+C3 全部完成；C2、C3 均已完成。下一项：按 P1 内置 `dba` 开始。
 `xlswriter` 子计划见 [xlswriter-接入子计划](xlswriter-接入子计划.md)。
 
 ## 1. 对比基线与现状
@@ -22,7 +20,7 @@
 | --- | --- | --- |
 | 内置扩展清单 | `builtin-extensions.yml` 56 项 | 49 个内置 Recipe + 11 个核心组件 |
 | 外部扩展 | 62 个 `ext-*.yml` | 44 个 `packages/components/php/*` |
-| 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4`；C3 的 `uuid` / `decimal` / `xlswriter` / `simdjson` / `maxminddb` / `snappy` / `uv` / `yac`；`mailparse` 为 phprt 额外外部组件；C2 余下四项已接入代码，待构建验证 |
+| 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4` / `xz` / `fastchart` / `mysqlnd_ed25519` / `mysqlnd_parsec`；C3 的 `uuid` / `decimal` / `xlswriter` / `simdjson` / `maxminddb` / `snappy` / `uv` / `yac`；`mailparse` 为 phprt 额外外部组件 |
 
 口径说明：
 
@@ -72,17 +70,17 @@
 
 ## 3. 待接入清单与当前进度
 
-### 3.1 外部扩展（16 个待接入 / 按需 + 6 个不做）
+### 3.1 外部扩展（12 个待接入 / 按需 + 6 个不做）
 
 #### C2 复用现有依赖（5 个，P0）
 
 | 状态 | 扩展 | 接入要点 |
 | --- | --- | --- |
 | [x] | `lz4` | 0.8.2（`kjdev/php-ext-lz4`）；依赖槽保持 `lz4`，组件不手写 id，内部键/源码段按 `(php, lz4)` 生成 `php-lz4`；7.4～8.6 shared / `--static` 通过，记录见 §5 |
-| [ ] | `xz` | 代码已接入；8.5 shared / `--static` 验证通过，完整矩阵待补：1.2.2（`codemasher/php-ext-xz`）；依赖槽保持 `xz`，组件按作用域生成 `php-xz`；`--with-xz` 通过树内 xz 的 pkg-config 链接 liblzma；compat 7.4～8.6；不把 dep 改成 `libxz` |
-| [ ] | `fastchart` | 代码已接入；8.5 shared（默认编码 feature 全关）/ 开启 PNG+JPEG+WebP / `--static` 验证通过，完整矩阵待补：1.9.0（`iliaal/fastchart`）；复用 `freetype`；PNG/JPEG/WebP 是默认关闭的组件 feature，分别用 `--with/--without-fastchart-lib*` 控制自动探测；compat 8.1～8.6 |
-| [ ] | `mysqlnd_ed25519` | 代码已接入；8.5 / 8.6 shared 编译加载通过，完整矩阵待补：1.0.2（`mariadb-corporation/mysqlnd_ed25519`）；仅 shared；依赖 libsodium / openssl，并通过 `component("mysqli")` 隐式启用 PHP `mysqlnd`（不登记 mysqlnd 组件）；PHP 8.6 auth callback 参数兼容补丁；compat 8.2～8.6 |
-| [ ] | `mysqlnd_parsec` | 代码已接入；8.5 / 8.6 shared 编译加载通过，完整矩阵待补：1.0.2（`mariadb-corporation/mysqlnd_parsec`）；仅 shared；依赖 libsodium / openssl，并通过 `component("mysqli")` 隐式启用 PHP `mysqlnd`；PHP 8.6 auth callback 参数兼容补丁；compat 8.2～8.6 |
+| [x] | `xz` | 1.2.2（`codemasher/php-ext-xz`）；依赖槽保持 `xz`，组件按作用域生成 `php-xz`；`--with-xz` 通过树内 xz 的 pkg-config 链接 liblzma；compat 7.4～8.6；7.4～8.6 shared / `--static`、烟测与 `audit` 通过，记录见 §5；不把 dep 改成 `libxz` |
+| [x] | `fastchart` | 1.9.0（`iliaal/fastchart`）；复用 `freetype`；PNG/JPEG/WebP 是默认关闭的组件 feature，分别用 `--with/--without-fastchart-lib*` 控制自动探测；compat 8.1～8.6；8.1～8.6 shared / `--static`、feature 组合、烟测与 `audit` 通过，记录见 §5 |
+| [x] | `mysqlnd_ed25519` | 1.0.2（`mariadb-corporation/mysqlnd_ed25519`）；依赖 libsodium / openssl，并通过 `component("mysqli")` 隐式启用 PHP `mysqlnd`（不登记 mysqlnd 组件）；PHP 8.6 auth callback 参数兼容补丁；compat 8.2～8.6；8.2～8.6 shared 与 PHP `--static` 组合（插件仍以 shared `.so` 加载）、烟测与 `audit` 通过，记录见 §5 |
+| [x] | `mysqlnd_parsec` | 1.0.2（`mariadb-corporation/mysqlnd_parsec`）；依赖 libsodium / openssl，并通过 `component("mysqli")` 隐式启用 PHP `mysqlnd`；PHP 8.6 auth callback 参数兼容补丁；compat 8.2～8.6；8.2～8.6 shared 与 PHP `--static` 组合（插件仍以 shared `.so` 加载）、烟测与 `audit` 通过，记录见 §5 |
 
 #### C3 小型依赖（8 个，P1）
 
@@ -195,9 +193,9 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 
 ## 4. 接入顺序与批次
 
-1. **第一批（P0）**：C2 余下 4 个（`lz4` 已完成）；优先解决 `xz` dep 改名和
-   `fastchart` / `mysqlnd_*` 复用依赖。每个扩展单独或小批完成，不把“待测系列”
-   留到最后。
+1. **第一批（P0，已完成）**：C2 的 `lz4` 与余下 4 个（`xz` / `fastchart` /
+   `mysqlnd_ed25519` / `mysqlnd_parsec`）；`xz` 保持 dep 原名，`fastchart` /
+   `mysqlnd_*` 复用现有依赖，全部完成系列验证。
 2. **第二批（P1）**：C3 的 8 个外部扩展 + 内置 `dba`；其中 `uv` 只在实测通过的
    PHP 系列写 compat，`dba` 不进入任何默认组件集。
 3. **第三批（P2，按需求）**：C4 的重型 / 按需扩展，逐项评估依赖链和构建成本；
@@ -224,6 +222,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | 2026-12-23 | C2 部分：`xz` / `fastchart` / `mysqlnd_ed25519` / `mysqlnd_parsec` | `xz` 1.2.2、`fastchart` 1.9.0、两个 mysqlnd 插件 1.0.2 | `xz`：8.5 shared 与 static fold；`fastchart`：8.5 shared（默认关闭 PNG/JPEG/WebP）、开启三个编码 feature 的 shared、static fold；两个 mysqlnd 插件：8.5 / 8.6 shared（PHP 8.6 auth callback 补丁） | 待补 | 已验证 CLI plan、模块加载和基础功能（xz 编解码、fastchart SVG）；完整 7.4～8.6 矩阵、`audit`、真实 MariaDB 认证和多系列静态安装待恢复测试后补 |
 | 2026-12-25 | `uv`（C3） | `uv` 0.3 / 0.3.1；`libuv` 1.53 / 1.53.0 | 8.0～8.6 最小安装 shared + `--static`；`uv_async` / `uv_timer`、`Socket` 经 `uv_tcp_open` 读写、stream 资源 `uv_poll` 烟测；各系列上游 57 个 PHPT 54 PASS / 2 SKIP / 1 无 tty 环境失败（`800-uv_tty.phpt` pty 下 PASS）；`audit` 8.5 / 8.6 的 `component:uv` | `tests/ci/history/20261225-0850-ext-uv/` | 未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体；`uv_poll_init` 在 PHP 8 只接受 stream 资源，`Socket` 对象仅经 `uv_tcp_open` / `uv_udp_open`（上游既有行为） |
 | 2026-12-25 | `yac`（C3） | `yac` 3.0 / 3.0.3 | 7.4～8.6 最小安装 shared + `--static`；`set`/`get`/`add`/`delete`、多键/前缀、数组/对象/二进制往返、压缩与 flush 烟测；各系列上游 70 个 PHPT 61 PASS / 9 SKIP / 0 FAIL；`audit` 8.5 / 8.6 的 `component:yac`；另验证 PHP 8.5.14 NTS + clang 21.1.8 + LTO 的 shared / `--static` 最小安装与 smoke | `tests/ci/history/20261225-1800-ext-yac/` | 未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体；3.0 起随包 LZ4，旧计划的 fastlz dep / igbinary feature 已不适用 |
+| 2026-12-25 | C2 余下四项（合并批）：`xz` / `fastchart` / `mysqlnd_ed25519` / `mysqlnd_parsec` | `xz` 1.2 / 1.2.2；`fastchart` 1.9 / 1.9.0；两个 mysqlnd 插件 1.0 / 1.0.2；依赖 `xz` 5.8.5、`freetype` 2.13.3、`libpng` 1.6.59、`zlib-ng-compat` 2.3.3、`libsodium` 1.0.23、`openssl` 3.5.10，feature 组合另带 `libjpeg-turbo` 3.1.4.1、`webp` 1.6.0 | 合并安装矩阵 24/24 通过：16 个按系列/模式合并的默认用例（`xz` 7.4～8.6、`fastchart` 8.1～8.6、两个 mysqlnd 插件 8.2～8.6；每系列 shared / `--static` 各一次）+ 8 个 `fastchart=feature:[png,jpeg,webp]` 用例（shared 8.1～8.6，`--static` 8.5 / 8.6）；状态、树内库解析、`--ri` 与各扩展烟测通过；8.5 / 8.6 `audit` 的四个目标组件选项全部处置 | `tests/ci/history/20261225-1812-ext-c2-matrix/` | 未跑上游 PHPT（`xz` 上游 `xzencode_error_php8.phpt` 在 PHP 8.2 因测试自身引用未定义常量 `FORCE_DEFLATE` 失败；`fastchart` 529 项耗时过大；mysqlnd 插件需真实服务器）；未做真实 MariaDB 认证、ZTS、`php-full-ext@8.6` 完整静态安装；shared PHP 8.2～8.6 安装存在 `bin/php` 需树内 `libz.so.1` 的非致命声明闭包警告；`mysqlnd_ed25519` `--ri` 显示源码内 1.0.1，包版本为 1.0.2 |
 
 记录约定：
 
