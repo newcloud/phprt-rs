@@ -120,9 +120,9 @@ struct PlannedDep {
     commands: Vec<Cmd>,
     /// 执行前的环境（不含宿主 PATH / CFLAGS、sccache、GOPROXY）。
     env: BTreeMap<String, String>,
-    /// 该 dep 的有效 LTO 是否开启（recipe `lto = "off"` 会关闭本节点；
-    /// `lto = "self"` 保持开启但不注入统一配方）。
-    lto_enabled: bool,
+    /// 该 dep 静态库的 Strip 方式，由有效 LTO 推出（recipe `lto = "off"` 关闭本节点；
+    /// `lto = "self"` 按编译器族的 `self_static_strip`）。
+    static_strip: crate::strip::StaticMode,
 }
 
 /// 一个工具的判定结果；签名在这里算一次，执行阶段直接复用。
@@ -982,7 +982,7 @@ pub fn run(
             backup: opts.backup,
         },
     )?;
-    crate::strip::run_with(&tree, &opts.product_strip, opts.product_lto.enabled)?;
+    crate::strip::run_with(&tree, &opts.product_strip, opts.product_lto.static_strip())?;
     verify(reg, product, &tree)?;
     let target = format!("{}@{}", opts.target.target, opts.target.series);
     write_entry(&root, product, &opts.target.target, &target)?;
@@ -1354,7 +1354,7 @@ fn plan_dep_variant(
             labels,
             commands,
             env: env.into_vars(),
-            lto_enabled: dep_lto.enabled,
+            static_strip: dep_lto.static_strip(),
         },
     ))
 }
@@ -2752,7 +2752,7 @@ impl Handler for DepHandler<'_> {
                 crate::strip::run_with(
                     &planned.entry.prefix,
                     self.strip,
-                    planned.lto_enabled,
+                    planned.static_strip,
                 )?;
                 write_dep_record(&planned.entry)?;
                 Ok(())

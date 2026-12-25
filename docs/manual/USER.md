@@ -637,7 +637,7 @@ static_library_args = "--strip-debug"
 用哪一组由本次编译器族的 binutils 组决定，不在 Bundle 里选。Recipe 不声明
 Strip；Strip 在安装收尾按文件事实处理 ELF 可执行文件（含 PIE）、共享库和非 thin
 静态库，跳过普通文件、符号链接、`ET_REL` 和 thin archive。完整规则和失败恢复见
-[../design/CONTRACT.md](../design/CONTRACT.md)。对应作用域的 LTO 开启时，静态库归档只做 `--strip-debug`，保留 LTO 段（见上文 LTO 说明）。
+[../design/CONTRACT.md](../design/CONTRACT.md)。对应作用域的 LTO 开启时，静态库归档只做 `--strip-debug`，保留 LTO 段；`lto = "self"` 且 clang 时不处理静态库（见上文 LTO 说明）。
 
 ### LTO 配置（Bundle）
 
@@ -665,11 +665,12 @@ archive_tool = "gcc-ar"
 ranlib_tool = "gcc-ranlib"
 allowed_linkers = ["system", "bfd", "mold"]
 excluded_arches = ["riscv64"]
+self_static_strip = true
 ```
 
 `[toolchain.lto]` 只给 Build Environment LTO 提供 Platform 默认；`[product_build.lto]` 只给 Product LTO 提供 Product Bundle 默认，不写时按关闭，Platform 的 `[toolchain.lto]` 不会自动启用 Product LTO。两个开关分别解析、分别写入 `state.lto.product.enabled` / `state.lto.build_environment.enabled`，`scheme` 始终导出 `--lto`/`--no-lto` 与 `--lto-build-environment`/`--no-lto-build-environment` 两组显式开关。非 CLI 默认启用落在配方排除架构上时关闭并在 `plan` 文本输出 `reason`（JSON 字段 `note`），显式开启对应作用域报错；GCC 启用时探测 `liblto_plugin.so`、Clang 启用时探测 `LLVMgold.so`，并把插件内容摘要记入身份。
 
-recipe 顶层 `lto` 只用于 Product / Dep：`"on"`（默认）由 phprt 按族配方注入；`"off"` 让节点不参与 LTO（Product 开启时拒绝 Product LTO，Dep 只跳过该节点，如 libaio）；`"self"` 由 recipe 自己用 `ctx["lto"]` 控制上游开关，phprt 不注入统一参数和 AR/RANLIB，如 GreatSQL 的 `WITH_LTO`。PHP 7.4–8.6 使用 `"on"`：8.6 由上游 `Zend.m4` 自动补固定寄存器链接参数，7.4–8.5 由 recipe 用 `ctx["lto"]` 按架构把固定寄存器参数加入动态 profile 的 `LDFLAGS`。完整规则见 [../design/CONTRACT.md](../design/CONTRACT.md) 的 LTO 策略。
+recipe 顶层 `lto` 只用于 Product / Dep：`"on"`（默认）由 phprt 按族配方注入；`"off"` 让节点不参与 LTO（Product 开启时拒绝 Product LTO，Dep 只跳过该节点，如 libaio）；`"self"` 由 recipe 自己用 `ctx["lto"]` 控制上游开关，phprt 不注入统一参数和 AR/RANLIB，如 GreatSQL 的 `WITH_LTO`；这时静态库是否 `--strip-debug` 看族配方的 `self_static_strip`：gcc 照常，clang 不处理 `.a`（上游可能产出纯 bitcode），`plan` 在该节点显示 `strip      静态库不 Strip（…）`。PHP 7.4–8.6 使用 `"on"`：8.6 由上游 `Zend.m4` 自动补固定寄存器链接参数，7.4–8.5 由 recipe 用 `ctx["lto"]` 按架构把固定寄存器参数加入动态 profile 的 `LDFLAGS`。完整规则见 [../design/CONTRACT.md](../design/CONTRACT.md) 的 LTO 策略。
 
 ### 3.5 构建方案
 

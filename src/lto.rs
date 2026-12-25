@@ -118,6 +118,9 @@ pub struct Recipe {
     pub allowed_linkers: Vec<String>,
     /// 明确不支持的架构（如 Fedora 的 riscv64）；平台默认在该架构上自动关闭。
     pub excluded_arches: Vec<String>,
+    /// recipe 声明 `lto = "self"` 时静态库能否 `--strip-debug`：上游自管 LTO 时
+    /// phprt 不知道是否带 fat 参数，只有对象一定是 ELF 的族（gcc）才为 true。
+    pub self_static_strip: bool,
 }
 
 /// 整个 `[compilers.*.lto]` 能力表。
@@ -162,6 +165,18 @@ impl Effective {
         Self::for_node(target, configured)
     }
 
+    /// 本节点静态库的 Strip 方式，见 `docs/design/CONTRACT.md` 的 `lto` 字段。
+    pub fn static_strip(&self) -> crate::strip::StaticMode {
+        use crate::strip::StaticMode;
+        if !self.enabled {
+            return StaticMode::Configured;
+        }
+        match &self.recipe {
+            Some(recipe) if self.self_managed && !recipe.self_static_strip => StaticMode::Skip,
+            _ => StaticMode::LtoKeep,
+        }
+    }
+
     fn for_node(target: &Target, configured: &Effective) -> Effective {
         match target.lto {
             Some(RecipeLto::Off) => Effective::disabled(configured.source),
@@ -181,7 +196,10 @@ impl Effective {
         let recipe = self.recipe.as_ref().expect("启用 LTO 时一定有配方");
         let mut text = String::from("lto=on\n");
         if self.self_managed {
-            text.push_str("mode=self\n");
+            text.push_str(&format!(
+                "mode=self\nself_static_strip={}\n",
+                recipe.self_static_strip
+            ));
         }
         if let Some(facts) = &self.compiler {
             text.push_str(&format!(
@@ -350,9 +368,10 @@ fn parse_recipe(value: &toml::Value, path: &Path, family: &str) -> Result<Recipe
                 | "ranlib_tool"
                 | "allowed_linkers"
                 | "excluded_arches"
+                | "self_static_strip"
         ) {
             bail!(
-                "{} 的 {field} 里未知字段 {key}（只允许 compile、link、archive_tool、ranlib_tool、allowed_linkers、excluded_arches）",
+                "{} 的 {field} 里未知字段 {key}（只允许 compile、link、archive_tool、ranlib_tool、allowed_linkers、excluded_arches、self_static_strip）",
                 path.display()
             );
         }
@@ -405,6 +424,16 @@ fn parse_recipe(value: &toml::Value, path: &Path, family: &str) -> Result<Recipe
     };
     let allowed_linkers = string_array("allowed_linkers", true)?;
     let excluded_arches = string_array("excluded_arches", false)?;
+    let self_static_strip = table
+        .get("self_static_strip")
+        .ok_or_else(|| anyhow!("{} 的 {field} 缺少 self_static_strip", path.display()))?
+        .as_bool()
+        .ok_or_else(|| {
+            anyhow!(
+                "{} 的 {field}.self_static_strip 必须是 bool",
+                path.display()
+            )
+        })?;
     Ok(Recipe {
         compile,
         link,
@@ -412,6 +441,7 @@ fn parse_recipe(value: &toml::Value, path: &Path, family: &str) -> Result<Recipe
         ranlib_tool,
         allowed_linkers,
         excluded_arches,
+        self_static_strip,
     })
 }
 
@@ -699,7 +729,10 @@ fn clang_lto_smoke(cc: &str, extra: &[&str], disable_flag: &str) -> Result<()> {
     let a = dir.join("a.c");
     let m = dir.join("m.c");
     fs::write(&a, "int phprt_lto_f(int x) { return x * 2; }\n")?;
-    fs::write(&m, "int phprt_lto_f(int);\nint main(void) { return phprt_lto_f(0); }\n")?;
+    fs::write(
+        &m,
+        "int phprt_lto_f(int);\nint main(void) { return phprt_lto_f(0); }\n",
+    )?;
     let out = dir.join("a.out");
     let result = std::process::Command::new(cc)
         .args(["-flto=thin", "-O1"])
@@ -757,6 +790,7 @@ compile = ["-flto=auto", "-ffat-lto-objects"]
 link = []
 archive_tool = "gcc-ar"
 allowed_linkers = ["system", "bfd"]
+self_static_strip = true
 "#,
         )
         .unwrap();
@@ -765,6 +799,19 @@ allowed_linkers = ["system", "bfd"]
         assert!(recipe.link.is_empty());
         assert_eq!(recipe.archive_tool, "gcc-ar");
         assert_eq!(recipe.allowed_linkers, vec!["system", "bfd"]);
+        assert!(recipe.self_static_strip);
+
+        let err = parse(
+            r#"
+[compilers.gcc.lto]
+compile = ["-flto"]
+archive_tool = "gcc-ar"
+allowed_linkers = ["bfd"]
+"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("缺少 self_static_strip"), "{err}");
 
         let err = parse(
             r#"
@@ -773,12 +820,41 @@ compile = ["-flto"]
 link = []
 archive_tool = "gcc-ar"
 allowed_linkers = ["bfd"]
+self_static_strip = true
 unknown = 1
 "#,
         )
         .unwrap_err()
         .to_string();
         assert!(err.contains("未知字段 unknown"), "{err}");
+    }
+
+    #[test]
+    fn static_strip_follows_lto_mode_and_family() {
+        use crate::strip::StaticMode;
+        let with = |self_managed: bool, self_static_strip: bool| Effective {
+            enabled: true,
+            self_managed,
+            recipe: Some(Recipe {
+                self_static_strip,
+                ..Recipe::default()
+            }),
+            ..Effective::default()
+        };
+        assert_eq!(Effective::default().static_strip(), StaticMode::Configured);
+        assert_eq!(with(false, false).static_strip(), StaticMode::LtoKeep);
+        assert_eq!(with(true, true).static_strip(), StaticMode::LtoKeep);
+        assert_eq!(with(true, false).static_strip(), StaticMode::Skip);
+        assert!(
+            with(true, false)
+                .identity_text()
+                .contains("self_static_strip=false")
+        );
+        assert!(
+            !with(false, false)
+                .identity_text()
+                .contains("self_static_strip")
+        );
     }
 
     #[test]
@@ -882,6 +958,7 @@ unknown = 1
                 ranlib_tool: "gcc-ranlib".into(),
                 allowed_linkers: vec!["system".into(), "bfd".into()],
                 excluded_arches: vec!["riscv64".into()],
+                self_static_strip: true,
             }),
             compiler: Some(Facts {
                 cc: "gcc".into(),

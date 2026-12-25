@@ -313,7 +313,10 @@ fn clang_lto_injects_thin_flags_into_compile_and_link() {
     let plan = f.plan_json(&["--toolchain", "clang", "--lto"]);
     let lto = &plan["lto"]["product"];
     assert_eq!(lto["family"], "clang", "{plan}");
-    assert!(lto["plugin"].as_str().unwrap().starts_with("LLVMgold.so#"), "{plan}");
+    assert!(
+        lto["plugin"].as_str().unwrap().starts_with("LLVMgold.so#"),
+        "{plan}"
+    );
     f.ok(&[
         "install",
         "demo@1.0",
@@ -485,7 +488,8 @@ fn clang_band_outside_range_is_rejected() {
 
 #[test]
 fn compiler_conflict_rejects_cli_and_skips_bundle_candidate() {
-    let decl = r#"compiler_conflicts = [compiler_conflict("clang", reason = "上游只用 GCC 验证")],"#;
+    let decl =
+        r#"compiler_conflicts = [compiler_conflict("clang", reason = "上游只用 GCC 验证")],"#;
     let f = fixture_with("conflict-cli", "", false, decl);
     let err = f.fail(&["plan", "demo@1.0", "--toolchain", "clang"]);
     assert!(err.contains("product:demo"), "{err}");
@@ -552,13 +556,24 @@ fn tool_build_without_host_gcc_is_reported_as_missing() {
     );
     let star = f.root.join("packages/product/demo-1-0/demo.star");
     let text = fs::read_to_string(&star).unwrap();
-    fs::write(&star, text.replace("tools = [\"sh\"],", "tools = [\"sh\", \"demotool\"],")).unwrap();
+    fs::write(
+        &star,
+        text.replace("tools = [\"sh\"],", "tools = [\"sh\", \"demotool\"],"),
+    )
+    .unwrap();
     // 只保留 sh 等基础命令，去掉 fixture 的 gcc / g++，模拟只装了 clang 的构建环境。
     fs::remove_file(f.root.join("bin/gcc")).unwrap();
     fs::remove_file(f.root.join("bin/g++")).unwrap();
     let sys = f.root.join("sysbin");
     fs::create_dir_all(&sys).unwrap();
-    for name in ["sh", "uname", "llvm-ar", "llvm-ranlib", "llvm-nm", "llvm-strip"] {
+    for name in [
+        "sh",
+        "uname",
+        "llvm-ar",
+        "llvm-ranlib",
+        "llvm-nm",
+        "llvm-strip",
+    ] {
         for dir in ["/usr/bin", "/bin"] {
             let src = Path::new(dir).join(name);
             if src.exists() {
@@ -577,7 +592,11 @@ fn tool_build_without_host_gcc_is_reported_as_missing() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let plan: Value = serde_json::from_str(&text).unwrap();
     let missing = plan["host_commands"]["missing"].as_array().unwrap();
     assert!(missing.iter().any(|item| item == "gcc"), "{plan}");
@@ -596,16 +615,26 @@ fn recipe_ctx_compiler_follows_selected_family_and_bundle_fallback() {
         + "TARGET = target\n";
     fs::write(&star, text).unwrap();
     f.install(&["--toolchain", "clang"]);
-    assert!(f.artifact("cflags").contains("-DCTX_CLANG"), "{}", f.artifact("cflags"));
+    assert!(
+        f.artifact("cflags").contains("-DCTX_CLANG"),
+        "{}",
+        f.artifact("cflags")
+    );
     f.install(&["--toolchain", "gcc", "--reinstall"]);
-    assert!(f.artifact("cflags").contains("-DCTX_GCC"), "{}", f.artifact("cflags"));
+    assert!(
+        f.artifact("cflags").contains("-DCTX_GCC"),
+        "{}",
+        f.artifact("cflags")
+    );
 
     // Bundle 首选 clang 与冲突声明冲突，回退到 gcc：recipe 按实际族 gcc 重新求值。
     let b = fixture_with(
         "ctx-compiler-fallback",
         "compiler = \"clang\"\ncompiler_fallback = [\"gcc\"]\n",
         false,
-        &format!(r#"{decl} compiler_conflicts = [compiler_conflict("clang", reason = "fixture")],"#),
+        &format!(
+            r#"{decl} compiler_conflicts = [compiler_conflict("clang", reason = "fixture")],"#
+        ),
     );
     let star = b.root.join("packages/product/demo-1-0/demo.star");
     let text = fs::read_to_string(&star).unwrap();
@@ -615,7 +644,11 @@ fn recipe_ctx_compiler_follows_selected_family_and_bundle_fallback() {
         + "TARGET = target\n";
     fs::write(&star, text).unwrap();
     b.install(&[]);
-    assert!(b.artifact("cflags").contains("-DCTX_GCC"), "{}", b.artifact("cflags"));
+    assert!(
+        b.artifact("cflags").contains("-DCTX_GCC"),
+        "{}",
+        b.artifact("cflags")
+    );
     assert_eq!(b.state()["compiler"]["family"], "gcc");
 }
 
@@ -624,7 +657,11 @@ fn clang_lto_with_lld_does_not_need_llvmgold() {
     let f = fixture("clang-lto-lld", "", true);
     // 假 ld.lld：只需要存在且能跑 --version；假 clang 不提供 LLVMgold.so。
     let lld = f.root.join("bin/ld.lld");
-    fs::write(&lld, "#!/bin/sh\necho 'LLD 21.1.8 (compatible with GNU linkers)'\n").unwrap();
+    fs::write(
+        &lld,
+        "#!/bin/sh\necho 'LLD 21.1.8 (compatible with GNU linkers)'\n",
+    )
+    .unwrap();
     fs::set_permissions(&lld, fs::Permissions::from_mode(0o755)).unwrap();
     let plan = f.plan_json(&["--toolchain", "clang", "--linker", "lld", "--lto"]);
     assert_eq!(plan["lto"]["product"]["family"], "clang", "{plan}");
@@ -648,4 +685,49 @@ fn clang_lto_with_lld_does_not_need_llvmgold() {
     let g = fixture("clang-lto-nolld", "", true);
     let err = g.fail(&["plan", "demo@1.0", "--toolchain", "clang", "--lto"]);
     assert!(err.contains("LLVMgold.so"), "{err}");
+}
+
+#[test]
+fn self_lto_skips_static_strip_only_for_clang() {
+    let f = fixture_with("self-strip", "", true, r#"lto = "self","#);
+    let ld = f.root.join("bin/ld.lld");
+    fs::write(
+        &ld,
+        "#!/bin/sh\necho 'LLD 21.1.8 (compatible with GNU linkers)'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&ld, fs::Permissions::from_mode(0o755)).unwrap();
+    let product = |plan: &Value| {
+        plan["order"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"].as_str().unwrap().starts_with("product:"))
+            .cloned()
+            .unwrap()
+    };
+    let clang = f.plan_json(&["--toolchain", "clang", "--linker", "lld", "--lto"]);
+    let reason = product(&clang)["static_strip"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    assert!(reason.contains("静态库不 Strip"), "{clang}");
+    // 假 gcc 给出 LTO 插件路径，GCC LTO 才能启用。
+    let plugin = f.root.join("liblto_plugin.so");
+    fs::write(&plugin, "plugin").unwrap();
+    let gcc_bin = f.root.join("bin/gcc");
+    let text = fs::read_to_string(&gcc_bin).unwrap();
+    fs::write(
+        &gcc_bin,
+        text.replace(
+            "  -dumpmachine)",
+            &format!(
+                "  -print-file-name=liblto_plugin.so|-print-prog-name=liblto_plugin.so) echo \"{}\"; exit 0 ;;\n  -dumpmachine)",
+                plugin.display()
+            ),
+        ),
+    )
+    .unwrap();
+    let gcc = f.plan_json(&["--toolchain", "gcc", "--lto"]);
+    assert!(product(&gcc).get("static_strip").is_none(), "{gcc}");
 }

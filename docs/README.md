@@ -28,6 +28,7 @@
 | 看 Package 布局与加载流程 | [design/PACKAGE-MIGRATION.md](design/PACKAGE-MIGRATION.md) |
 | 复制一个改 recipes 的完整流程 | [agents/EXAMPLES.md](agents/EXAMPLES.md) |
 | Product Bundle 索引与独立实例（已完成设计） | [history/completed/Product Bundle 索引与独立安装实例.md](<history/completed/Product Bundle 索引与独立安装实例.md>) |
+| 上游自管 LTO 时静态库的 Strip（已完成设计） | [history/completed/LTO-SELF-STRIP.md](history/completed/LTO-SELF-STRIP.md) |
 | Swoole 按版本线分 Recipe（已完成设计） | [history/completed/SWOOLE-PER-LINE-RECIPES.md](history/completed/SWOOLE-PER-LINE-RECIPES.md) |
 | Platform Bundle CLI 选择（已完成设计） | [history/completed/BUNDLE-CLI.md](history/completed/BUNDLE-CLI.md) |
 | Bundle 统一选择范围选项 DSL（已完成设计） | [history/completed/BUNDLE-LINE-SCOPED-OPTIONS.md](history/completed/BUNDLE-LINE-SCOPED-OPTIONS.md) |

@@ -18,7 +18,9 @@ TOOLCHAIN = toolchain(
 def target(ctx):
     # GreatSQL 的 CMake 自己有 WITH_LTO：开启时追加 -flto / -flto=<nproc> 并切到
     # gcc-ar/gcc-ranlib。recipe 按 Product LTO 动态传上游开关，phprt 不再重复注入
-    # 统一 LTO 参数；关闭时显式传 OFF。
+    # 统一 LTO 参数；关闭时显式传 OFF。Clang 下上游只加 -flto（不带
+    # -ffat-lto-objects），.a 里是纯 bitcode：按 clang 配方 self_static_strip = false，
+    # phprt 不 Strip 静态库。
     lto = "-DWITH_LTO=ON" if ctx["lto"] else "-DWITH_LTO=OFF"
     return product(
         toolchain = TOOLCHAIN,

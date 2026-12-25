@@ -267,7 +267,18 @@ enum FileKind {
 
 /// 对安装前缀执行 Strip；未启用时直接返回。
 pub fn run(prefix: &Path, policy: &StripConfig) -> Result<()> {
-    run_with(prefix, policy, false)
+    run_with(prefix, policy, StaticMode::Configured)
+}
+
+/// 静态库归档的 Strip 方式，由节点的有效 LTO 推出（[`crate::lto::Effective::static_strip`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaticMode {
+    /// LTO 关闭：按配置的 `static_library_args`。
+    Configured,
+    /// LTO 开启且对象一定是 ELF：只用 [`LTO_STATIC_ARGS`]，保留 LTO 段。
+    LtoKeep,
+    /// 上游自管 LTO 且该编译器族的对象可能是纯 bitcode：不处理 `.a`。
+    Skip,
 }
 
 /// LTO 时静态库固定用的参数：只去调试信息，保留 LTO 段（`.gnu.lto_*` / `.llvm.lto`），
@@ -275,9 +286,9 @@ pub fn run(prefix: &Path, policy: &StripConfig) -> Result<()> {
 /// 会删掉 LTO 链接需要的符号，LTO 时不能用。
 pub const LTO_STATIC_ARGS: &str = "--strip-debug";
 
-/// `lto` 为 true 时静态库归档改用 [`LTO_STATIC_ARGS`]，忽略配置的 `static_library_args`；
+/// `lto` 决定静态库归档怎么处理（见 [`StaticMode`]）；
 /// 可执行文件和共享库链完已是原生代码，照常按配置处理。
-pub fn run_with(prefix: &Path, policy: &StripConfig, lto: bool) -> Result<()> {
+pub fn run_with(prefix: &Path, policy: &StripConfig, lto: StaticMode) -> Result<()> {
     if !policy.enabled {
         return Ok(());
     }
@@ -345,11 +356,7 @@ fn find_llvm_strip() -> Result<PathBuf> {
     let version = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() || !version.to_ascii_lowercase().contains("llvm") {
         let first = version.lines().next().unwrap_or("").trim();
-        bail!(
-            "{} 不是 llvm-strip（版本输出：{}）",
-            found.display(),
-            first
-        );
+        bail!("{} 不是 llvm-strip（版本输出：{}）", found.display(), first);
     }
     Ok(found)
 }
@@ -420,7 +427,7 @@ fn parse_gnu_version(text: &str) -> Option<(u32, u32)> {
     None
 }
 
-fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig, lto: bool) -> Result<()> {
+fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig, lto: StaticMode) -> Result<()> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .with_context(|| format!("读不到目录 {}", dir.display()))?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -446,8 +453,11 @@ fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig, lto: bool) -> Result
         let args = match kind {
             FileKind::Executable => params.executable_args.as_str(),
             FileKind::SharedLibrary => params.shared_library_args.as_str(),
-            FileKind::StaticArchive if lto => LTO_STATIC_ARGS,
-            FileKind::StaticArchive => params.static_library_args.as_str(),
+            FileKind::StaticArchive => match lto {
+                StaticMode::Configured => params.static_library_args.as_str(),
+                StaticMode::LtoKeep => LTO_STATIC_ARGS,
+                StaticMode::Skip => continue,
+            },
         };
         let output = Command::new(strip)
             .args(args.split_whitespace())
@@ -743,7 +753,11 @@ mod tests {
     }
 
     fn has_section(path: &Path, needle: &str) -> bool {
-        let out = Command::new("readelf").arg("-S").arg(path).output().unwrap();
+        let out = Command::new("readelf")
+            .arg("-S")
+            .arg(path)
+            .output()
+            .unwrap();
         String::from_utf8_lossy(&out.stdout).contains(needle)
     }
 
@@ -751,18 +765,32 @@ mod tests {
         if find_on_path(cc).is_none() || find_on_path(ar).is_none() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!(
-            "phprt-strip-lto-{cc}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("phprt-strip-lto-{cc}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let src = dir.join("a.c");
         fs::write(&src, "int phprt_f(int x) { return x * 3; }\n").unwrap();
         let obj = dir.join("a.o");
-        assert!(Command::new(cc).args(flags).args(["-g", "-O2", "-c", "-o"]).arg(&obj).arg(&src).status().unwrap().success());
+        assert!(
+            Command::new(cc)
+                .args(flags)
+                .args(["-g", "-O2", "-c", "-o"])
+                .arg(&obj)
+                .arg(&src)
+                .status()
+                .unwrap()
+                .success()
+        );
         let lib = dir.join("liba.a");
-        assert!(Command::new(ar).arg("rcs").arg(&lib).arg(&obj).status().unwrap().success());
+        assert!(
+            Command::new(ar)
+                .arg("rcs")
+                .arg(&lib)
+                .arg(&obj)
+                .status()
+                .unwrap()
+                .success()
+        );
         assert!(has_section(&lib, lto_section) && has_section(&lib, ".debug_info"));
         // 配置写了 --strip-all，LTO 时也只做 --strip-debug。
         let mut policy = StripConfig {
@@ -772,12 +800,16 @@ mod tests {
         .with_tool(tool);
         policy.gnu.static_library_args = "--strip-all".to_owned();
         policy.llvm.static_library_args = "--strip-all".to_owned();
-        run_with(&dir, &policy, true).unwrap();
+        run_with(&dir, &policy, StaticMode::LtoKeep).unwrap();
         assert!(has_section(&lib, lto_section), "LTO 段必须保留");
         assert!(!has_section(&lib, ".debug_info"), "调试信息应去掉");
         // 剥过的库仍能参与 LTO 链接。
         let main = dir.join("m.c");
-        fs::write(&main, "int phprt_f(int);\nint main(void) { return phprt_f(0); }\n").unwrap();
+        fs::write(
+            &main,
+            "int phprt_f(int);\nint main(void) { return phprt_f(0); }\n",
+        )
+        .unwrap();
         let exe = dir.join("t");
         let ok = Command::new(cc)
             .args(flags)
@@ -794,7 +826,13 @@ mod tests {
 
     #[test]
     fn lto_static_archives_keep_lto_sections_and_drop_debug() {
-        lto_archive_case("gcc", "gcc-ar", &["-flto=auto", "-ffat-lto-objects"], ".gnu.lto_", None);
+        lto_archive_case(
+            "gcc",
+            "gcc-ar",
+            &["-flto=auto", "-ffat-lto-objects"],
+            ".gnu.lto_",
+            None,
+        );
         lto_archive_case(
             "clang",
             "llvm-ar",
@@ -802,5 +840,52 @@ mod tests {
             ".llvm.lto",
             Some(LLVM_TOOL),
         );
+    }
+
+    /// Clang 非 fat LTO 对象是纯 bitcode：llvm-strip 处理不了（self_static_strip = false
+    /// 的依据），Skip 时 .a 原样保留。
+    #[test]
+    fn clang_bitcode_archive_is_skipped() {
+        if find_on_path("clang").is_none() || find_on_path("llvm-ar").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("phprt-strip-bitcode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("a.c");
+        fs::write(&src, "int phprt_f(int x) { return x * 3; }\n").unwrap();
+        let obj = dir.join("a.o");
+        assert!(
+            Command::new("clang")
+                .args(["-flto=thin", "-g", "-O2", "-c", "-o"])
+                .arg(&obj)
+                .arg(&src)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let lib = dir.join("liba.a");
+        assert!(
+            Command::new("llvm-ar")
+                .arg("rcs")
+                .arg(&lib)
+                .arg(&obj)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let policy = StripConfig {
+            enabled: true,
+            ..Default::default()
+        }
+        .with_tool(Some(LLVM_TOOL));
+        let err = run_with(&dir, &policy, StaticMode::LtoKeep)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("liba.a"), "{err}");
+        let before = fs::read(&lib).unwrap();
+        run_with(&dir, &policy, StaticMode::Skip).unwrap();
+        assert_eq!(fs::read(&lib).unwrap(), before);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

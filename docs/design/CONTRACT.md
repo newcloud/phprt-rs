@@ -357,7 +357,8 @@ LTO 和 Strip 一样按作用域拆开，两个开关相互独立，具体参数
   `lto` 的已安装实例两个作用域都按关闭处理；v15 的单一 `lto.enabled` 迁移为两个作用域
   都取旧值。`scheme` / `scheme --lock` 导出两组显式开关。
 - 当前只有 `[compilers.gcc.lto]`：`compile`、`link`、`archive_tool`、`ranlib_tool`（可选）、
-  `allowed_linkers`、`excluded_arches`（可选）；`compile` 非空，字段缺失、空值或未知字段
+  `allowed_linkers`、`excluded_arches`（可选）、`self_static_strip`（必填 bool，见下文
+  `"self"`）；`compile` 非空，字段缺失、空值或未知字段
   报错。首期配方为 `compile = ["-flto=auto", "-ffat-lto-objects"]`、`link = []`、
   `archive_tool = "gcc-ar"`、`ranlib_tool = "gcc-ranlib"`、
   `allowed_linkers = ["system", "bfd", "mold"]`、`excluded_arches = ["riscv64"]`。平台默认
@@ -375,8 +376,12 @@ LTO 和 Strip 一样按作用域拆开，两个开关相互独立，具体参数
   - `"self"` 声明 recipe 管理上游 LTO 开关：recipe 通过 `ctx["lto"]` 读取当前作用域
     策略（Product Recipe 为 Product LTO，Dep Recipe 为 Build Environment LTO），
     组件和工具没有 `ctx["lto"]`。phprt 不向该节点注入 LTO 的 CFLAGS / CXXFLAGS /
-    LDFLAGS 或 `AR` / `RANLIB`，但仍按开启记录有效 LTO、跳过对应 `.a` 普通 Strip，
-    并校验编译器族 / Linker / 插件。GreatSQL 用 `lto = "self"` 按 `ctx["lto"]` 传
+    LDFLAGS 或 `AR` / `RANLIB`，但仍按开启记录有效 LTO，并校验编译器族 / Linker / 插件。
+    `.a` 的 Strip 由编译器族配方的 `self_static_strip` 决定：`true`（gcc，LTO 对象始终
+    是 ELF）照常 `--strip-debug`；`false`（clang，上游不加 `-ffat-lto-objects` 时 `.o`
+    是纯 bitcode，`llvm-strip` 不认）不处理 `.a`，`plan` 在该节点显示 `strip` 行
+    （JSON 字段 `static_strip`）。该值进入 `self` 节点的 LTO 身份。可执行文件和共享库
+    照常 Strip。GreatSQL 用 `lto = "self"` 按 `ctx["lto"]` 传
     `-DWITH_LTO=ON/OFF`。
 - PHP 7.4–8.6 的产品 recipe 声明 `lto = "on"`，PHP 的 Product Bundle 不配置
   `[product_build.lto]`，Product LTO 默认关闭，显式 `--lto` 才启用。
