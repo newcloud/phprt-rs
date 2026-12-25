@@ -324,7 +324,7 @@ LTO 也是安装实例的持久策略，和 Strip 一样分成两个独立作用
 - nginx 和 GreatSQL 的 Product Bundle 写 `[product_build.lto] enabled = true`，Product LTO 默认开启；PHP 的 Product Bundle 不配置该表，Product LTO 默认关闭。
 - PHP 7.4–8.6 的 recipe 顶层 `lto = "on"`，但 PHP 的 Product Bundle 不配置 `[product_build.lto]`，默认关闭；显式加 `--lto` 才开启，`--no-lto` 关闭，依赖仍按 Build Environment LTO 构建。PHP 8.6 由 php-src 的 `Zend.m4` 在检测到 `-flto` 时自动给 `LDFLAGS` 追加当前架构的 `-ffixed-*`（x86_64 为 `-ffixed-r14 -ffixed-r15`）；PHP 7.4–8.5 的 recipe 通过 `ctx["lto"]` 在 LTO 开启时用动态 profile 给 `LDFLAGS` 追加同类固定寄存器参数，并用 `php_lto_prepare` 修补旧版 libtool 的 `build/ltmain.sh` 让共享链接透传 `-flto` / `-ffixed-*` / `-fno-lto`；不支持该架构映射时解析期报错。这样 Zend HYBRID VM 的全局寄存器保持开启且参与 LTO。
 - Product LTO 开启时产品、组件、扩展按当前编译器族配方注入 CFLAGS/CXXFLAGS 和链接参数；Build Environment LTO 开启时依赖注入同类参数；构建工具不注入。未实现的编译器族或 Linker 组合在解析期报错，提示改 `--linker` 或关对应作用域。
-- 对应作用域的 LTO 开启且 Strip 开启时，产品树 / 依赖前缀里的 `.a` 静态库固定用 `--strip-debug`（GNU `strip` 或 `llvm-strip`，按编译器族），忽略配置的 `static_library_args`：只去调试信息，保留 fat 对象里的 LTO 段（`.gnu.lto_*` / `.llvm.lto`），这些库之后被链接时仍能参与跨库 LTO；`--strip-unneeded` / `--strip-all` 会删掉 LTO 链接需要的符号，LTO 时不用；可执行文件和共享库仍按各自有效 Strip 策略处理。
+- 对应作用域的 LTO 开启且 Strip 开启时，产品树 / 依赖前缀里的 `.a` 静态库固定用 `--strip-debug`（GNU `strip` 或 `llvm-strip`，按编译器族），忽略配置的 `static_library_args`：只去调试信息，保留 fat 对象里的 LTO 段（`.gnu.lto_*` / `.llvm.lto`），这些库之后被链接时仍能参与跨库 LTO；`--strip-unneeded` / `--strip-all` 会删掉 LTO 链接需要的符号，LTO 时不用。归档里有 LLVM bitcode 成员（如 GreatSQL 在 Clang 下上游只加 `-flto`）时，Strip 工具处理不了，整个归档跳过并提示，LTO 内容原样保留；LTO 关闭时出现 bitcode 成员报错。可执行文件和共享库仍按各自有效 Strip 策略处理。
 - 不支持 LTO 的依赖在 recipe 里写 `dep(..., lto = "off")`（如 libaio 的 `.symver` 内联汇编）；只跳过该节点的 LTO 注入和身份记录，其他依赖仍按 Build Environment LTO。
 - 使用上游原生 LTO 开关的 recipe 写 `lto = "self"`，通过 `ctx["lto"]` 读取当前作用域开关（Product Recipe 读 Product LTO，Dep Recipe 读 Build Environment LTO）；phprt 不注入统一 LTO 参数和 AR/RANLIB，但仍按开启处理 Strip 与身份，`build.json` 的 `lto` 记录带 `mode: "self"`。GreatSQL 用该模式按 `ctx["lto"]` 动态传 `-DWITH_LTO=ON/OFF`。
 
@@ -637,7 +637,7 @@ static_library_args = "--strip-debug"
 用哪一组由本次编译器族的 binutils 组决定，不在 Bundle 里选。Recipe 不声明
 Strip；Strip 在安装收尾按文件事实处理 ELF 可执行文件（含 PIE）、共享库和非 thin
 静态库，跳过普通文件、符号链接、`ET_REL` 和 thin archive。完整规则和失败恢复见
-[../design/CONTRACT.md](../design/CONTRACT.md)。对应作用域的 LTO 开启时，静态库归档只做 `--strip-debug`，保留 LTO 段；`lto = "self"` 且 clang 时不处理静态库（见上文 LTO 说明）。
+[../design/CONTRACT.md](../design/CONTRACT.md)。对应作用域的 LTO 开启时，静态库归档只做 `--strip-debug`，保留 LTO 段；归档里有 LLVM bitcode 成员（如 GreatSQL 在 Clang 下产出的 `.a`）时整个归档跳过并提示 `注意: … 跳过 Strip（保留 LTO 内容）`，LTO 关闭时出现 bitcode 成员报错（见上文 LTO 说明）。
 
 ### LTO 配置（Bundle）
 
@@ -665,12 +665,11 @@ archive_tool = "gcc-ar"
 ranlib_tool = "gcc-ranlib"
 allowed_linkers = ["system", "bfd", "mold"]
 excluded_arches = ["riscv64"]
-self_static_strip = true
 ```
 
 `[toolchain.lto]` 只给 Build Environment LTO 提供 Platform 默认；`[product_build.lto]` 只给 Product LTO 提供 Product Bundle 默认，不写时按关闭，Platform 的 `[toolchain.lto]` 不会自动启用 Product LTO。两个开关分别解析、分别写入 `state.lto.product.enabled` / `state.lto.build_environment.enabled`，`scheme` 始终导出 `--lto`/`--no-lto` 与 `--lto-build-environment`/`--no-lto-build-environment` 两组显式开关。非 CLI 默认启用落在配方排除架构上时关闭并在 `plan` 文本输出 `reason`（JSON 字段 `note`），显式开启对应作用域报错；GCC 启用时探测 `liblto_plugin.so`、Clang 启用时探测 `LLVMgold.so`，并把插件内容摘要记入身份。
 
-recipe 顶层 `lto` 只用于 Product / Dep：`"on"`（默认）由 phprt 按族配方注入；`"off"` 让节点不参与 LTO（Product 开启时拒绝 Product LTO，Dep 只跳过该节点，如 libaio）；`"self"` 由 recipe 自己用 `ctx["lto"]` 控制上游开关，phprt 不注入统一参数和 AR/RANLIB，如 GreatSQL 的 `WITH_LTO`；这时静态库是否 `--strip-debug` 看族配方的 `self_static_strip`：gcc 照常，clang 不处理 `.a`（上游可能产出纯 bitcode），`plan` 在该节点显示 `strip      静态库不 Strip（…）`。PHP 7.4–8.6 使用 `"on"`：8.6 由上游 `Zend.m4` 自动补固定寄存器链接参数，7.4–8.5 由 recipe 用 `ctx["lto"]` 按架构把固定寄存器参数加入动态 profile 的 `LDFLAGS`。完整规则见 [../design/CONTRACT.md](../design/CONTRACT.md) 的 LTO 策略。
+recipe 顶层 `lto` 只用于 Product / Dep：`"on"`（默认）由 phprt 按族配方注入；`"off"` 让节点不参与 LTO（Product 开启时拒绝 Product LTO，Dep 只跳过该节点，如 libaio）；`"self"` 由 recipe 自己用 `ctx["lto"]` 控制上游开关，phprt 不注入统一参数和 AR/RANLIB，如 GreatSQL 的 `WITH_LTO`。PHP 7.4–8.6 使用 `"on"`：8.6 由上游 `Zend.m4` 自动补固定寄存器链接参数，7.4–8.5 由 recipe 用 `ctx["lto"]` 按架构把固定寄存器参数加入动态 profile 的 `LDFLAGS`。完整规则见 [../design/CONTRACT.md](../design/CONTRACT.md) 的 LTO 策略。
 
 ### 3.5 构建方案
 

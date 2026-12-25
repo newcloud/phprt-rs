@@ -120,8 +120,7 @@ struct PlannedDep {
     commands: Vec<Cmd>,
     /// 执行前的环境（不含宿主 PATH / CFLAGS、sccache、GOPROXY）。
     env: BTreeMap<String, String>,
-    /// 该 dep 静态库的 Strip 方式，由有效 LTO 推出（recipe `lto = "off"` 关闭本节点；
-    /// `lto = "self"` 按编译器族的 `self_static_strip`）。
+    /// 该 dep 静态库的 Strip 方式，由有效 LTO 是否开启推出（recipe `lto = "off"` 关闭本节点）。
     static_strip: crate::strip::StaticMode,
 }
 

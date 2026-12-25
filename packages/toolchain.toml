@@ -74,9 +74,6 @@ archive_tool   = "gcc-ar"
 ranlib_tool    = "gcc-ranlib"
 allowed_linkers = ["system", "bfd", "mold"]
 excluded_arches = ["riscv64"]
-# GCC 的 LTO 对象不管 fat 还是 slim 都是 ELF：上游自管 LTO（lto = "self"）时
-# 静态库仍可 --strip-debug。
-self_static_strip = true
 
 # Clang：Fedora 的 %_clang_lto_cflags 是 "-flto=thin -ffat-lto-objects"。
 # 与 GCC 不同，最终链接必须再传 -flto=thin，否则驱动不加载 LLVMgold：纯 thin 对象
@@ -90,7 +87,4 @@ archive_tool   = "llvm-ar"
 ranlib_tool    = "llvm-ranlib"
 allowed_linkers = ["system", "bfd", "lld"]
 excluded_arches = ["riscv64"]
-# 上游自管 LTO 时不一定加 -ffat-lto-objects，.o 可能是纯 bitcode（GreatSQL 只加
-# -flto），llvm-strip 不认：这时不 Strip 静态库。
-self_static_strip = false
 

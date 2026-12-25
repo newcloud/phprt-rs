@@ -271,10 +271,6 @@ pub struct Node {
     /// 该节点实际采用的 Linker 注入方式；`system` / 工具节点为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linker: Option<String>,
-    /// 静态库不 Strip 的原因：只在节点上游自管 LTO（`lto = "self"`）且该编译器族
-    /// `self_static_strip = false` 时出现。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub static_strip: String,
     /// 产品输入：输入名 -> 绝对路径；非产品节点为空。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, String>,
@@ -285,10 +281,6 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "is_false")]
     pub for_all: bool,
 }
-
-/// plan 里静态库不 Strip 时的说明。
-pub(crate) const STATIC_STRIP_SKIP_REASON: &str =
-    "静态库不 Strip（上游自管 LTO，该编译器族的对象可能是纯 bitcode）";
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -757,22 +749,6 @@ pub fn build(
             ini_lines,
             source_path: t.source_path.clone(),
             linker: linker_usage.as_ref().map(|usage| usage.label()),
-            static_strip: {
-                let lto = match t.kind {
-                    Kind::Product => {
-                        Some(crate::lto::Effective::for_product(t, &prepared.product_lto))
-                    }
-                    Kind::Dep => Some(crate::lto::Effective::for_dep(
-                        t,
-                        &prepared.build_environment_lto,
-                    )),
-                    _ => None,
-                };
-                match lto.map(|lto| lto.static_strip()) {
-                    Some(crate::strip::StaticMode::Skip) => STATIC_STRIP_SKIP_REASON.to_owned(),
-                    _ => String::new(),
-                }
-            },
             inputs: if t.kind == Kind::Product {
                 t.inputs.clone()
             } else {
@@ -1741,9 +1717,6 @@ pub fn to_text(sim: &Sim) -> String {
         }
         if let Some(linker) = &n.linker {
             out.push_str(&format!("  linker     {linker}\n"));
-        }
-        if !n.static_strip.is_empty() {
-            out.push_str(&format!("  strip      {}\n", n.static_strip));
         }
         if !n.needs.is_empty() {
             out.push_str(&format!("  needs      {}\n", n.needs.join(", ")));

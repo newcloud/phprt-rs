@@ -28,7 +28,7 @@
 | 看 Package 布局与加载流程 | [design/PACKAGE-MIGRATION.md](design/PACKAGE-MIGRATION.md) |
 | 复制一个改 recipes 的完整流程 | [agents/EXAMPLES.md](agents/EXAMPLES.md) |
 | Product Bundle 索引与独立实例（已完成设计） | [history/completed/Product Bundle 索引与独立安装实例.md](<history/completed/Product Bundle 索引与独立安装实例.md>) |
-| 上游自管 LTO 时静态库的 Strip（已完成设计） | [history/completed/LTO-SELF-STRIP.md](history/completed/LTO-SELF-STRIP.md) |
+| LTO 产物的 Strip：按成员格式处理（已完成设计） | [history/completed/LTO-STRIP-ARTIFACTS.md](history/completed/LTO-STRIP-ARTIFACTS.md) |
 | phprt 安装期工具（patchelf）与内嵌 rpath 后端验证 | [history/completed/RPATH.md](history/completed/RPATH.md) |
 | 依赖和工具声明自己的编译器要求 | [history/completed/依赖和工具声明自己的编译器要求.md](<history/completed/依赖和工具声明自己的编译器要求.md>) |
 | Swoole 按版本线分 Recipe（已完成设计） | [history/completed/SWOOLE-PER-LINE-RECIPES.md](history/completed/SWOOLE-PER-LINE-RECIPES.md) |

@@ -544,7 +544,7 @@ TARGET = product(
   `[toolchain.lto]`），state 和 CLI `--lto` / `--no-lto` 决定本次启用，作用于 Product、
   组件和扩展。具体参数只写在 `packages/toolchain.toml`
   的 `[compilers.<族>.lto]`（`compile` / `link` / `archive_tool` / `ranlib_tool` /
-  `allowed_linkers` / `excluded_arches` / `self_static_strip`）；GCC 另探测 `liblto_plugin.so` 内容摘要。
+  `allowed_linkers` / `excluded_arches`）；GCC 另探测 `liblto_plugin.so` 内容摘要。
   当前只有 GCC 配方：`-flto=auto -ffat-lto-objects`；启用时对应目标节点注入 CFLAGS /
   CXXFLAGS / LDFLAGS 与 `AR=gcc-ar` / `RANLIB=gcc-ranlib`，工具节点不注入。recipe
   顶层 `lto` 可取 `"on"`（默认）/ `"off"` / `"self"`：Product `"off"` 拒绝 Product

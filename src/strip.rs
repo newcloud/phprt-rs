@@ -270,15 +270,14 @@ pub fn run(prefix: &Path, policy: &StripConfig) -> Result<()> {
     run_with(prefix, policy, StaticMode::Configured)
 }
 
-/// 静态库归档的 Strip 方式，由节点的有效 LTO 推出（[`crate::lto::Effective::static_strip`]）。
+/// 静态库归档的 Strip 方式，由节点的有效 LTO 是否开启推出（[`crate::lto::Effective::static_strip`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaticMode {
-    /// LTO 关闭：按配置的 `static_library_args`。
+    /// LTO 关闭：按配置的 `static_library_args`；归档里出现 LLVM bitcode 成员时报错。
     Configured,
-    /// LTO 开启且对象一定是 ELF：只用 [`LTO_STATIC_ARGS`]，保留 LTO 段。
+    /// LTO 开启：只用 [`LTO_STATIC_ARGS`]，保留 LTO 段；含 LLVM bitcode 成员的归档
+    /// 不是 ELF，Strip 工具处理不了，整个归档跳过并提示。
     LtoKeep,
-    /// 上游自管 LTO 且该编译器族的对象可能是纯 bitcode：不处理 `.a`。
-    Skip,
 }
 
 /// LTO 时静态库固定用的参数：只去调试信息，保留 LTO 段（`.gnu.lto_*` / `.llvm.lto`），
@@ -453,11 +452,25 @@ fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig, lto: StaticMode) -> 
         let args = match kind {
             FileKind::Executable => params.executable_args.as_str(),
             FileKind::SharedLibrary => params.shared_library_args.as_str(),
-            FileKind::StaticArchive => match lto {
-                StaticMode::Configured => params.static_library_args.as_str(),
-                StaticMode::LtoKeep => LTO_STATIC_ARGS,
-                StaticMode::Skip => continue,
-            },
+            FileKind::StaticArchive => {
+                let bitcode = archive_bitcode_members(&path)?;
+                match lto {
+                    StaticMode::Configured if bitcode > 0 => bail!(
+                        "{} 有 {bitcode} 个 LLVM bitcode 成员，但本节点没有启用 LTO；\
+                         检查上游是否自己加了 -flto",
+                        path.display()
+                    ),
+                    StaticMode::Configured => params.static_library_args.as_str(),
+                    StaticMode::LtoKeep if bitcode > 0 => {
+                        eprintln!(
+                            "注意: {} 有 {bitcode} 个 LLVM bitcode 成员，不是 ELF，跳过 Strip（保留 LTO 内容）",
+                            path.display()
+                        );
+                        continue;
+                    }
+                    StaticMode::LtoKeep => LTO_STATIC_ARGS,
+                }
+            }
         };
         let output = Command::new(strip)
             .args(args.split_whitespace())
@@ -478,6 +491,51 @@ fn scan_dir(dir: &Path, strip: &Path, policy: &StripConfig, lto: StaticMode) -> 
         let _ = fs::set_permissions(&path, meta.permissions());
     }
     Ok(())
+}
+
+/// 统计 ar 归档里 LLVM bitcode 成员（文件头 `BC\xC0\xDE`）的个数。
+///
+/// 只读每个成员 60 字节的头和内容开头 4 字节，按头里的 size 跳到下一个成员，
+/// 不读成员内容。跳过符号表（`/`、`/SYM64/`、`__.SYMDEF*`）和 GNU 长文件名表（`//`）；
+/// BSD 长文件名（`#1/<len>`）的名字放在内容前面，先跳过名字再读文件头。
+fn archive_bitcode_members(path: &Path) -> Result<usize> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = fs::File::open(path).with_context(|| format!("读不到 {}", path.display()))?;
+    let len = file.metadata()?.len();
+    let mut offset = 8u64;
+    let mut count = 0;
+    while offset + 60 <= len {
+        file.seek(SeekFrom::Start(offset))?;
+        let mut header = [0u8; 60];
+        file.read_exact(&mut header)
+            .with_context(|| format!("读不到 {} 的归档成员头", path.display()))?;
+        if &header[58..60] != b"`\n" {
+            bail!("{} 的归档成员头损坏（偏移 {offset}）", path.display());
+        }
+        let size: u64 = std::str::from_utf8(&header[48..58])
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .with_context(|| format!("{} 的归档成员大小无法解析（偏移 {offset}）", path.display()))?;
+        let name = std::str::from_utf8(&header[..16]).unwrap_or("").trim_end();
+        let data = offset + 60;
+        let special = matches!(name, "/" | "//" | "/SYM64/") || name.starts_with("__.SYMDEF");
+        if !special {
+            let skip = name
+                .strip_prefix("#1/")
+                .and_then(|n| n.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            if size >= skip + 4 {
+                file.seek(SeekFrom::Start(data + skip))?;
+                let mut magic = [0u8; 4];
+                file.read_exact(&mut magic)?;
+                if &magic == b"BC\xC0\xDE" {
+                    count += 1;
+                }
+            }
+        }
+        offset = data + size + (size & 1);
+    }
+    Ok(count)
 }
 
 fn classify(path: &Path) -> Result<Option<FileKind>> {
@@ -842,10 +900,10 @@ mod tests {
         );
     }
 
-    /// Clang 非 fat LTO 对象是纯 bitcode：llvm-strip 处理不了（self_static_strip = false
-    /// 的依据），Skip 时 .a 原样保留。
+    /// Clang 非 fat LTO 对象是纯 bitcode：LTO 开启时整个归档跳过、原样保留；
+    /// LTO 关闭时报错。混合归档（bitcode + ELF）同样整体跳过。
     #[test]
-    fn clang_bitcode_archive_is_skipped() {
+    fn bitcode_archives_are_detected_and_skipped() {
         if find_on_path("clang").is_none() || find_on_path("llvm-ar").is_none() {
             return;
         }
@@ -854,38 +912,57 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let src = dir.join("a.c");
         fs::write(&src, "int phprt_f(int x) { return x * 3; }\n").unwrap();
-        let obj = dir.join("a.o");
-        assert!(
-            Command::new("clang")
-                .args(["-flto=thin", "-g", "-O2", "-c", "-o"])
-                .arg(&obj)
-                .arg(&src)
-                .status()
-                .unwrap()
-                .success()
-        );
+        let bc = dir.join("a.o");
+        let elf = dir.join("b.o");
+        let cc = |flags: &[&str], out: &Path| {
+            assert!(Command::new("clang").args(flags).args(["-g", "-O2", "-c", "-o"]).arg(out).arg(&src).status().unwrap().success());
+        };
+        cc(&["-flto=thin"], &bc);
+        cc(&[], &elf);
         let lib = dir.join("liba.a");
-        assert!(
-            Command::new("llvm-ar")
-                .arg("rcs")
-                .arg(&lib)
-                .arg(&obj)
-                .status()
-                .unwrap()
-                .success()
-        );
+        let mixed = dir.join("libmixed.a");
+        let plain = dir.join("libplain.a");
+        let ar = |out: &Path, objs: &[&Path]| {
+            assert!(Command::new("llvm-ar").arg("rcs").arg(out).args(objs).status().unwrap().success());
+        };
+        ar(&lib, &[&bc]);
+        ar(&mixed, &[&bc, &elf]);
+        ar(&plain, &[&elf]);
+        fs::remove_file(&bc).unwrap();
+        fs::remove_file(&elf).unwrap();
+        assert_eq!(archive_bitcode_members(&lib).unwrap(), 1);
+        assert_eq!(archive_bitcode_members(&mixed).unwrap(), 1);
+        assert_eq!(archive_bitcode_members(&plain).unwrap(), 0);
         let policy = StripConfig {
             enabled: true,
             ..Default::default()
         }
         .with_tool(Some(LLVM_TOOL));
-        let err = run_with(&dir, &policy, StaticMode::LtoKeep)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("liba.a"), "{err}");
-        let before = fs::read(&lib).unwrap();
-        run_with(&dir, &policy, StaticMode::Skip).unwrap();
-        assert_eq!(fs::read(&lib).unwrap(), before);
+        let before = (fs::read(&lib).unwrap(), fs::read(&mixed).unwrap());
+        run_with(&dir, &policy, StaticMode::LtoKeep).unwrap();
+        assert_eq!((fs::read(&lib).unwrap(), fs::read(&mixed).unwrap()), before);
+        assert!(!has_section(&plain, ".debug_info"), "纯 ELF 归档照常 --strip-debug");
+        let err = run_with(&dir, &policy, StaticMode::Configured).unwrap_err().to_string();
+        assert!(err.contains("LLVM bitcode") && err.contains("没有启用 LTO"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// gcc-ar 生成的 GNU 归档（含 `//` 长文件名表）不误判。
+    #[test]
+    fn gnu_archive_with_long_names_has_no_bitcode() {
+        if find_on_path("gcc").is_none() || find_on_path("ar").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("phprt-strip-gnu-ar-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("a_very_long_object_file_name_for_gnu_ar.c");
+        fs::write(&src, "int phprt_g(void) { return 1; }\n").unwrap();
+        let obj = dir.join("a_very_long_object_file_name_for_gnu_ar.o");
+        assert!(Command::new("gcc").args(["-flto=auto", "-ffat-lto-objects", "-c", "-o"]).arg(&obj).arg(&src).status().unwrap().success());
+        let lib = dir.join("libg.a");
+        assert!(Command::new("ar").arg("rcs").arg(&lib).arg(&obj).status().unwrap().success());
+        assert_eq!(archive_bitcode_members(&lib).unwrap(), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }
