@@ -40,6 +40,7 @@ xlswriter = "3.0"
 simdjson = "4.0"
 maxminddb = "1.15"
 snappy = "0.2"
+yac = "3.0"
 
 [component_options.ffi."7.4"]
 mode = "shared"
@@ -195,6 +196,7 @@ xlswriter = {}
 simdjson = {}
 maxminddb = {}
 snappy = {}
+yac = {}
 
 # 原 core 内置扩展：默认静态编译，保持默认构建结果不变。
 bcmath = {}

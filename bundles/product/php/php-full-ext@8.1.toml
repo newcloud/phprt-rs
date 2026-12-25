@@ -46,6 +46,7 @@ simdjson = "4.0"
 maxminddb = "1.15"
 snappy = "0.2"
 uv = "0.3"
+yac = "3.0"
 
 [component_options.ffi."8.1"]
 mode = "shared"
@@ -202,6 +203,7 @@ simdjson = {}
 maxminddb = {}
 snappy = {}
 uv = {}
+yac = {}
 fastchart = {}
 
 # 原 core 内置扩展：默认静态编译，保持默认构建结果不变。

@@ -41,6 +41,7 @@ xlswriter = "3.0"
 simdjson = "4.0"
 maxminddb = "1.15"
 snappy = "0.2"
+yac = "3.0"
 
 [component_options.ffi."7.4"]
 mode = "shared"

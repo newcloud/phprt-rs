@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv,yac}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -44,7 +44,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
-  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`parallel`、
+  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac`、`parallel`、
   `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
   `deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
@@ -55,7 +55,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 28 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 30 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -538,7 +538,7 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
     的 `Z_PARAM_RESOURCE` 只接受 stream 资源，属于上游既有行为。
   - 写入 8.0～8.6 `php@` / `php-full-ext@` 顶层线和各 Bundle
     `[deps] libuv = "1.53"`，full-ext `[default_components]` 加入 `uv`；
-    `php-zts-embed@8.6` 同步；`php-full-ext@8.6` 默认 78 个扩展、29 个外部扩展。
+    `php-zts-embed@8.6` 同步。
 - 验证：8.0～8.6 最小安装 shared / `--static` 14/14 通过；烟测覆盖 `uv_async`、
   `uv_timer`、`Socket` 对象经 `uv_tcp_open` + `uv_read_start` 读写与 stream 资源
   经 `uv_poll_init` 轮询；上游 57 个 PHPT 每系列每模式 54 PASS / 2 SKIP /
@@ -547,6 +547,51 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   `libuv.so.1` 解析到树内 `lib/phprt`，static `bin/php` 不动态链接 `libuv`；
   `--ri` 显示 0.3.1 与 1.53。记录见
   `tests/ci/history/20261225-0850-ext-uv/`。
+
+### 3.19 C3 yac（2026-12-25）
+
+接入 PECL `yac` 3.0.3：
+
+- **版本与来源**
+  - 3.0.3 的 `package.xml` 最低要求 PHP 7.0.0；按项目系列 compat `3.0` 覆盖
+    PHP 7.4、8.0～8.6。
+  - `source.toml` 使用 `https://pecl.php.net/get/yac-3.0.3.tgz`，sha256
+    `6a821950d00b65b9473fd3dfd79d2fc88d21a537f92dcbd4f375867e475bc7a4`；
+    upstream 取 `https://pecl.php.net/rest/r/yac/allreleases.xml` 的 stable。
+- **上游变化与配置**
+  - 3.0.3 默认编译随包 `compressor/lz4/lz4.c`，已移除 FastLZ 与 JSON /
+    MsgPack / igbinary serializer；因此旧计划中的 `fastlz` dep 与 `igbinary`
+    feature 均不适用，组件没有外部依赖与可选 feature，各 Bundle 不新增
+    `[deps]`。
+  - `config.m4` 的选项只有 `--enable-yac`、`--enable-debug`、
+    `--with-system-lz4`：recipe 固定 `--enable-yac`，后两项记 `ignored`。
+  - 默认 `yac.enable_cli=0`；CLI 下未带 `-d yac.enable_cli=1` 时 `new Yac()`
+    抛 `Exception: Yac is not enabled`。
+- **recipe 与 static fold**
+  - 组件 `packages/components/php/yac/`，`modes = ["static", "shared"]`、
+    `modules = ["yac"]`、`tools = [tool("autoconf", min = "2.68")]`、
+    ini `20-yac.ini`。
+  - 静态折叠不定义 `HAVE_CONFIG_H`，也没有 phpize 的 `config.h`；`yac` 的底层
+    storage 源码因而看不到 PHP 顶层 `php_config.h` 的 `HAVE_SHM_MMAP_ANON` /
+    `HAVE_SSE_CRC32`，报 `#error(no builtin shared memory supported)`。`prepare`
+    在 `yac.c`、`serializer/yac_serializer.c`、`storage/yac_storage.c`、
+    `storage/yac_storage.h`、`storage/yac_atomic.h`、
+    `storage/allocator/yac_allocator.h`、`storage/crc/yac_crc32.c` 的
+    `#ifdef HAVE_CONFIG_H` 分支后补 `#else #include "php_config.h" #endif`，
+    以 `grep -q 'phprt: php_config.h' storage/yac_storage.c` 保证幂等；shared
+    分支不变，工作区残留 shared `config.h` 也不影响静态构建。
+  - 写入 7.4～8.6 `php@` / `php-full-ext@` 顶层线与
+    `php-zts-embed@8.6`，full-ext `[default_components]` 加入 `yac`；
+    `php-full-ext@8.6` 默认 79 个扩展、30 个外部扩展。
+- 验证：7.4～8.6 最小安装 shared / `--static` 16/16 通过；烟测覆盖版本/常量、
+  `set`/`get`/`add`/`delete`、多键/前缀、`has`/`info`/`dump`、数组 / 对象 /
+  二进制往返、压缩阈值大文本、替换、`flush` 与超长前缀异常；上游 70 个 PHPT
+  每系列每模式 61 PASS / 9 SKIP / 0 FAIL（skip 为缺 `pcntl`、serializer 未启用、
+  functional API 未启用与仅 debug 构建）；shared `yac.so` 仅依赖 `libc`，static
+  `bin/php` 不链接 `liblz4`；`--ri yac` 显示 3.0.3 与 `mmap`；8.5 / 8.6 `audit`
+  的 `component:yac` 选项全部处置；另验证 PHP 8.5.14 NTS + clang 21.1.8 + LTO
+  的 shared / `--static` 最小安装与 smoke。记录见
+  `tests/ci/history/20261225-1800-ext-yac/`。
 
 ## 4. 本轮变更
 

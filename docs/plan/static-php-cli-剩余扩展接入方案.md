@@ -7,11 +7,13 @@
 对比后尚未接入的 PHP 扩展，以及此前扩展方案里遗留的版本补线和 PIE 候选。
 `raphf` 2.0.2 / `http` 4.3.1 已于 2026-12-23 接入；本方案不重复处理已完成项。
 
-当前进行项：C3 `uv` 已完成接入，8.0～8.6 shared / `--static` 最小安装矩阵与
-8.5 / 8.6 `audit` 检查通过；此前 C3 的 `snappy`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb` 也已完成。C2 余下四项（`xz`、
+当前进行项：C3 `yac` 已完成接入，7.4～8.6 shared / `--static` 最小安装矩阵、
+上游 PHPT 与 8.5 / 8.6 `audit` 检查通过；C3 的 `uuid`、`decimal`、`xlswriter`、
+`simdjson`、`maxminddb`、`snappy`、`uv` 也已完成，C3 全部完成。C2 余下四项（`xz`、
 `fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`）代码、依赖声明与 Bundle 默认线已接入，
 并完成 PHP 8.5 / 8.6 手工最小验证；完整系列矩阵按用户要求暂不补跑，保持 `[ ]`。
-下一项：C3 `yac`（新增 `fastlz` dep，可选 `igbinary` feature；确认 static/shared 最小补丁）。
+下一项：C2 余下四项完整矩阵（按用户要求暂停，待确认恢复）；若继续新扩展，则按 P1
+内置 `dba` 开始。
 `xlswriter` 子计划见 [xlswriter-接入子计划](xlswriter-接入子计划.md)。
 
 ## 1. 对比基线与现状
@@ -19,8 +21,8 @@
 | 类别 | static-php-cli | 当前 phprt |
 | --- | --- | --- |
 | 内置扩展清单 | `builtin-extensions.yml` 56 项 | 49 个内置 Recipe + 11 个核心组件 |
-| 外部扩展 | 62 个 `ext-*.yml` | 43 个 `packages/components/php/*` |
-| 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4`；C3 的 `uuid` / `decimal` / `xlswriter` / `simdjson` / `maxminddb` / `snappy` / `uv`；`mailparse` 为 phprt 额外外部组件；C2 余下四项已接入代码，待构建验证 |
+| 外部扩展 | 62 个 `ext-*.yml` | 44 个 `packages/components/php/*` |
+| 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4`；C3 的 `uuid` / `decimal` / `xlswriter` / `simdjson` / `maxminddb` / `snappy` / `uv` / `yac`；`mailparse` 为 phprt 额外外部组件；C2 余下四项已接入代码，待构建验证 |
 
 口径说明：
 
@@ -70,7 +72,7 @@
 
 ## 3. 待接入清单与当前进度
 
-### 3.1 外部扩展（22 个待接入 / 按需 + 6 个不做）
+### 3.1 外部扩展（16 个待接入 / 按需 + 6 个不做）
 
 #### C2 复用现有依赖（5 个，P0）
 
@@ -93,7 +95,7 @@
 | [x] | `maxminddb` | 1.15.0（PECL `maxminddb`）；新增 `libmaxminddb` 1.14 / 1.14.1（CMake shared/static），configure `--with-maxminddb`；`prepare` 展平 PECL 1.15 的 `ext/` 源码布局；`--with-maxminddb-bundled` / `--enable-maxminddb-debug` 记 ignored；compat 7.4～8.6，shared / `--static`、上游 3 PHPT、官方 IPv4/IPv6 `.mmdb` 烟测与 `audit` 通过，记录见 §5 |
 | [x] | `snappy` | 0.2.3（`kjdev/php-ext-snappy` GitHub tag，PECL 无包）；新增 `snappy` 1.3 / 1.3.1 C++ dep（CMake shared/static，SONAME `libsnappy.so.1`）；`--enable-snappy --with-snappy-includedir={dep:snappy}` 走外部库分支，组件 `env = {"LIBS": "-lstdc++"}` 供 static 链接；compat 7.4～8.6，shared / `--static`、上游 6 个有效 PHPT 与 `audit` 通过，记录见 §5 |
 | [x] | `uv` | 0.3.1（`amphp/ext-uv` GitHub tag，PHP License 3.01）；新增 `libuv` 1.53 / 1.53.0 dep（CMake shared/static），硬依赖内置 `sockets`（`component("sockets")`）；`--with-uv={dep:libuv}` 走显式目录分支，组件 `env = {"LIBS": "-lpthread -ldl -lrt -lm"}` 供 static 链接 libuv.a；无需 prepare 补丁；compat 8.0～8.6，shared / `--static`、烟测、上游 PHPT 与 `audit` 通过，记录见 §5 |
-| [ ] | `yac` | 新增 `fastlz` dep，可选 `igbinary` feature；确认 static/shared 最小补丁 |
+| [x] | `yac` | 3.0.3（PECL `yac`）；3.0 起随包 LZ4，无外部依赖，不新增 fastlz dep 或 igbinary feature；`--enable-yac`，`--enable-debug` / `--with-system-lz4` 记 ignored；`prepare` 在 7 个底层文件补 `php_config.h` 包含供 static fold 读取 `HAVE_SHM_MMAP_ANON` / `HAVE_SSE_CRC32`；compat 7.4～8.6，shared / `--static`、烟测、上游 PHPT 与 `audit` 通过，记录见 §5 |
 
 #### C4 重型 / 按需（12 个，P2）
 
@@ -221,6 +223,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | 2026-12-24 | `uuid`（C3） | `uuid` 1.3 / 1.3.0；`libuuid` 1.0 / 1.0.3-5f76e50 | 7.4～8.6 最小安装 shared + `--static`；`uuid_create` / `uuid_is_valid` / `uuid_compare` / `uuid_is_null` / `uuid_type` / `uuid_variant` / `uuid_parse` / `uuid_unparse` / `uuid_time`；`audit` 8.5 / 8.6 | `tests/ci/history/20261224-1105-ext-uuid/` | fork 不含可选 `uuid_generate_md5` / `uuid_generate_sha1` / `uuid_time64` / v6/v7（对应 PECL 用例 skip）；未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体 |
 | 2026-12-23 | C2 部分：`xz` / `fastchart` / `mysqlnd_ed25519` / `mysqlnd_parsec` | `xz` 1.2.2、`fastchart` 1.9.0、两个 mysqlnd 插件 1.0.2 | `xz`：8.5 shared 与 static fold；`fastchart`：8.5 shared（默认关闭 PNG/JPEG/WebP）、开启三个编码 feature 的 shared、static fold；两个 mysqlnd 插件：8.5 / 8.6 shared（PHP 8.6 auth callback 补丁） | 待补 | 已验证 CLI plan、模块加载和基础功能（xz 编解码、fastchart SVG）；完整 7.4～8.6 矩阵、`audit`、真实 MariaDB 认证和多系列静态安装待恢复测试后补 |
 | 2026-12-25 | `uv`（C3） | `uv` 0.3 / 0.3.1；`libuv` 1.53 / 1.53.0 | 8.0～8.6 最小安装 shared + `--static`；`uv_async` / `uv_timer`、`Socket` 经 `uv_tcp_open` 读写、stream 资源 `uv_poll` 烟测；各系列上游 57 个 PHPT 54 PASS / 2 SKIP / 1 无 tty 环境失败（`800-uv_tty.phpt` pty 下 PASS）；`audit` 8.5 / 8.6 的 `component:uv` | `tests/ci/history/20261225-0850-ext-uv/` | 未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体；`uv_poll_init` 在 PHP 8 只接受 stream 资源，`Socket` 对象仅经 `uv_tcp_open` / `uv_udp_open`（上游既有行为） |
+| 2026-12-25 | `yac`（C3） | `yac` 3.0 / 3.0.3 | 7.4～8.6 最小安装 shared + `--static`；`set`/`get`/`add`/`delete`、多键/前缀、数组/对象/二进制往返、压缩与 flush 烟测；各系列上游 70 个 PHPT 61 PASS / 9 SKIP / 0 FAIL；`audit` 8.5 / 8.6 的 `component:yac`；另验证 PHP 8.5.14 NTS + clang 21.1.8 + LTO 的 shared / `--static` 最小安装与 smoke | `tests/ci/history/20261225-1800-ext-yac/` | 未跑 `php-full-ext@8.6` 完整静态安装和 ZTS 变体；3.0 起随包 LZ4，旧计划的 fastlz dep / igbinary feature 已不适用 |
 
 记录约定：
 

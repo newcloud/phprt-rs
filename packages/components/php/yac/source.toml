@@ -1,0 +1,10 @@
+[versions."3.0"]
+artifacts = [
+  { version = "3.0.3", url = "https://pecl.php.net/get/yac-3.0.3.tgz", sha256 = "6a821950d00b65b9473fd3dfd79d2fc88d21a537f92dcbd4f375867e475bc7a4" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/yac/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/yac-{link}.tgz"

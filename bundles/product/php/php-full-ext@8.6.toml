@@ -42,6 +42,7 @@ simdjson = "4.0"
 maxminddb = "1.15"
 snappy = "0.2"
 uv = "0.3"
+yac = "3.0"
 
 [component_options.ffi."8.6"]
 mode = "shared"
@@ -202,3 +203,4 @@ simdjson = {}
 maxminddb = {}
 snappy = {}
 uv = {}
+yac = {}
