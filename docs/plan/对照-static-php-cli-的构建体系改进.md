@@ -22,7 +22,7 @@
 
 | 点 | static-php-cli | phprtv3 现状 | 差距 |
 | --- | --- | --- | --- |
-| 扩展间依赖 | 扩展包声明 `depends` / `suggests`；如 `swoole` 依赖 `ext-openssl`、`ext-curl`，`redis` 按解析到的 `igbinary` / `msgpack` / `session` / `zstd` / `liblz4` 动态拼 configure 参数；解析时把传递依赖扩展标为 static | 组件 `needs` 只指向 dep 槽；`redis` 的 igbinary / msgpack / lz4 / zstd 等写进 `ignored` | 组件不能依赖另一个组件，也不能根据另一个组件是否选中追加参数 |
+| 扩展间依赖 | 扩展包声明 `depends` / `suggests`；如 `swoole` 依赖 `ext-openssl`、`ext-curl`，`redis` 按解析到的 `igbinary` / `msgpack` / `session` / `zstd` / `lz4` 动态拼 configure 参数；解析时把传递依赖扩展标为 static | 组件 `needs` 只指向 dep 槽；`redis` 的 igbinary / msgpack / lz4 / zstd 等写进 `ignored` | 组件不能依赖另一个组件，也不能根据另一个组件是否选中追加参数 |
 | 构建后验证 | 每个扩展跑 `php -n --ri <name>`，再跑 `src/globals/ext-tests/<ext>.php`；共享扩展自动加载依赖 | 只有 `verify_modules` 检查 `php -m` 的模块名 | 缺少按扩展的 `--ri` 和功能冒烟 |
 | PHP 源码处理 | buildconf 前把外部扩展源码同步到 `php-src/ext/<name>`；集中处理 PHP 8.6 的 `XtOffsetOf -> offsetof` 和已移除宏 | `fold` 时复制组件源码到 `ext/<name>` 并触发 `buildconf --force`；`openssl` / `sqlite3` / `zlib` 各自在 `prepare` 里复制 `config0.m4` | 公共兼容处理分散在各 recipe；部分 8.6 扩展仍因公共 Zend API 变化失败 |
 | shared 构建隔离 | phpize 构建执行 `make distclean`，避免 `.lo` / `.libs` 残留污染后续 static in-tree 构建；传递 re2c 变量 | standalone 与 fold 用不同路径，需要确认不会复用带 phpize 残留的源码目录 | 缺少明确的清理或隔离约束，扩展同时声明 static / shared 时有踩坑风险 |

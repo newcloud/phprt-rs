@@ -45,6 +45,8 @@
 
 | 方案 | 说明 |
 | --- | --- |
+| [PHP 领域代码优化方案](<plan/PHP 领域代码优化方案.md>) | 项目锁、按命令拆分 `run_body`、命令语义修正、PHP 专属行为移入 recipe、plan 可解释性与失败报告 |
+| [PHP 领域 Package 与 Bundle 优化方案](<plan/PHP 领域 Package 与 Bundle 优化方案.md>) | 内置扩展 recipe 跨系列共享加覆盖、Bundle 继承、full-ext 列表 audit 检查、新增系列固定步骤 |
 | [固定范式基础重构](plan/固定范式基础重构.md) | 当前基础重构的执行方案：固定范式、单一 Plan、执行边界和分阶段验收 |
 | [Package 与 Bundle 声明模型梳理及渐进式重构](<plan/Package 与 Bundle 声明模型梳理及渐进式重构.md>) | Product Package 声明形态已被已完成的 Product Package 声明精简方案取代；本页保留其他方向的讨论，不修改 Bundle 和 Component Package |
 | [构建产物契约与运行时依赖解析重构](plan/构建产物契约与运行时依赖解析重构.md) | 把产物声明、产物消费、运行时加载拆成三个层次；产物 type、ELF 读取均已定。运行时部署已由 [DEPENDENCY-LAYOUT](history/completed/DEPENDENCY-LAYOUT.md) 落地，本方案余下产物契约 M1/M2 |
@@ -56,6 +58,7 @@
 | [Clang 支持、编译器选择与 LTO](plan/CLANG-LTO.md) | 任务 2（添加 Clang）与任务 3（Clang LTO）方案；任务 1（GCC LTO）已完成，见 [GCC-LTO](history/completed/GCC-LTO.md) |
 | [对照 static-php-cli 的构建体系改进](<plan/对照-static-php-cli-的构建体系改进.md>) | 在扩展静态编译、第三方库静态化和产物裁剪/可复现三方面对照 static-php-cli，列出 P0-2～P2 改进项和验收方式 |
 | [构建后验证与组件测试方案](plan/构建后验证与组件测试方案.md) | 对照 static-php-cli 的 `--ri`、ext-tests 和 SAPI 烟测，定义安装后结构验证、组件功能烟测、SAPI 与版本升级测试分层；当前只写方案，不新增 PHP 功能测试代码 |
+| [补丁回写可配置与按版本回放](plan/补丁本地源与可信复用.md) | `[catalog] write_back` 默认不回写 `source.toml`；`--lock` 回放时 `source.toml` 之外的版本先按导出的 `{项名}/{文件名}` 命中缓存，没缓存再从上游列表按版本找到并下载 |
 | [版本升级开发流程](plan/版本升级开发流程.md) | 随版本升级开发持续修订的流程草案：源码回填、声明与默认线、单线最小构建、矩阵验收、失败处理和记录字段 |
 | [运行镜像（OCI 产出）剩余方案](plan/RUNTIME-IMAGE.md) | 已落地部分见 [manual/RUNTIME-IMAGE.md](manual/RUNTIME-IMAGE.md)；剩余 target 入口、其余产品、compose、`plan --json` 和 base 自动拉取 |
 | [OCI 构建实例支持 Ubuntu](plan/OCI-UBUNTU-ROOTLESS.md) | Ubuntu 24.04 rootless 实例里 `fontconfig-config` 的 postinst `chown root:staff` 因 gid 无映射失败，导致自动装 clang 失败；比较完整 uid/gid 映射与家族级跳过等做法 |
