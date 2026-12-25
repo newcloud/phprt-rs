@@ -27,6 +27,7 @@
   - [9.1 为什么 Debian / Ubuntu 需要 apt_sandbox = "root"](#91-为什么-debian--ubuntu-需要-apt_sandbox--root)
   - [9.2 设置写在哪里](#92-设置写在哪里)
   - [9.3 输出](#93-输出)
+  - [9.4 为什么 Ubuntu 需要 chown_unmapped = "ignore"](#94-为什么-ubuntu-需要-chown_unmapped--ignore)
 - [10. 限制](#10-限制)
   - [10.1 构建镜像决定产物的运行库](#101-构建镜像决定产物的运行库)
 - [11. 故障排查](#11-故障排查)
@@ -389,8 +390,15 @@ apt 默认降权到 _apt(42) / nogroup(65534) 做下载沙箱，这两个 id 在
 没有映射，setgroups / setegid / seteuid 全部失败，apt-get update 直接报错退出。
 把 APT::Sandbox::User 设成 root 后 apt 不再降权，下载和装包才能进行；
 容器本身仍是 rootless，命令只在用户命名空间内以 uid 0 运行。
+
+同一原因，维护脚本 chown 到其他 uid/gid 会返回 EINVAL。
+Ubuntu 24.04 的 fontconfig-config postinst 执行 chown root:staff（gid 50）且用 set -e，
+失败后 dpkg 把包标成未配置，apt-get install clang 整体失败。
+chown_unmapped = "ignore" 在实例里放 /usr/local/sbin/chown、chgrp 包装，
+只把 EINVAL 当成功并打印提示；构建实例里的属主只在容器内有意义。
 """
 apt_sandbox = "root"
+chown_unmapped = "ignore"
 ```
 
 - `pm`：`apt` 或 `dnf`，必须和镜像里的包管理器一致。
@@ -398,6 +406,7 @@ apt_sandbox = "root"
   表示只按 `pm` 匹配。大小写不敏感。
 - `reason`：有设置时必填，写在配置里；`buildimages add` / `use` 会原样显示。
 - `apt_sandbox`：目前只接受 `"root"`。
+- `chown_unmapped`：目前只接受 `"ignore"`，见 [9.4](#94-为什么-ubuntu-需要-chown_unmapped--ignore)。
 
 家族匹配和 Bundle 的 `distro` / `distro_version` / `distro_like` 条件共用
 `platform::OsRelease` 解析器，但读取对象不同：家族读镜像 rootfs，Bundle 条件读当前
@@ -474,6 +483,37 @@ family 显示 `-`。
 
 `phprt plan` 在文本输出第一行显示命中的家族和设置；`--json` 不输出这一行，
 保持 JSON 可解析。
+
+### 9.4 为什么 Ubuntu 需要 chown_unmapped = "ignore"
+
+Ubuntu 24.04 里 `apt-get install -y clang llvm` 会拉入 `fontconfig-config`，它的
+postinst 用 `set -e` 执行 `chown root:staff /usr/local/share/fonts`。`staff`（gid 50）
+在命名空间里没有映射，`chown` 返回 `EINVAL`，dpkg 把包标成未配置，整次装包失败：
+
+```text
+chown: changing ownership of '/usr/local/share/fonts': Invalid argument
+dpkg: error processing package fontconfig-config (--configure):
+```
+
+Debian 13 的同名脚本不把这一步当错误，所以 Debian 不受影响；换包源镜像也解决不了。
+
+命中带 `chown_unmapped = "ignore"` 的家族时，phprt 在实例 rootfs 写两个包装：
+
+```text
+<实例 rootfs>/usr/local/sbin/chown
+<实例 rootfs>/usr/local/sbin/chgrp
+```
+
+apt 调 dpkg 时会用 `DPkg::Path` 重置 PATH（默认不含 `/usr/local/sbin`），所以 apt 家族还写
+`<实例 rootfs>/etc/apt/apt.conf.d/99phprt-chown-unmapped`，内容为
+`DPkg::Path "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";`，让维护脚本先找到包装。包装调用 `/usr/bin/chown`（或 `chgrp`），
+只有错误信息是 `Invalid argument` 时当作成功，并在 stderr 打印
+`phprt: 忽略无映射 id 的 chown 失败：…`；其他错误原样返回。构建实例里的属主只在容器内
+有意义，不影响产物。和 `apt_sandbox` 一样只写实例 rootfs，重复写结果相同。
+
+**没有采用** subuid/subgid 完整映射：容器里属于子 id 的文件在宿主上 `z` 删不掉，
+`buildimages rm-instance` 和清理实例目录都要改成进命名空间再删，改动范围大，且没有
+subuid 的宿主仍要这一层。
 
 ## 10. 限制
 

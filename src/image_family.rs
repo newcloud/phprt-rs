@@ -29,6 +29,33 @@ use crate::platform::OsRelease;
 pub const APT_SANDBOX_FILE: &str = "etc/apt/apt.conf.d/99phprt-rootless-sandbox";
 const APT_SANDBOX_CONTENT: &str = "APT::Sandbox::User \"root\";\n";
 
+/// `chown_unmapped = "ignore"` 写进实例 rootfs 的包装。
+pub const CHOWN_WRAPPERS: [&str; 2] = ["usr/local/sbin/chown", "usr/local/sbin/chgrp"];
+/// apt 调 dpkg 时用 `DPkg::Path` 重置 PATH（默认不含 `/usr/local/sbin`），
+/// 要把包装目录放到最前，维护脚本才会用到包装。
+pub const DPKG_PATH_FILE: &str = "etc/apt/apt.conf.d/99phprt-chown-unmapped";
+const DPKG_PATH_CONTENT: &str =
+    "DPkg::Path \"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\";\n";
+
+fn chown_wrapper(tool: &str) -> String {
+    format!(
+        r#"#!/bin/sh
+# phprt 写入（镜像家族 chown_unmapped = "ignore"）：rootless 构建实例只映射了 uid/gid 0，
+# 改成其他 id 会返回 EINVAL。只把这一种失败当成功，其他错误原样返回。
+{{ err=$(LC_ALL=C /usr/bin/{tool} "$@" 2>&1 1>&3); }} 3>&1
+rc=$?
+[ "$rc" -eq 0 ] && exit 0
+case "$err" in
+  *"Invalid argument"*)
+    printf 'phprt: 忽略无映射 id 的 {tool} 失败：%s\n' "$err" >&2
+    exit 0 ;;
+esac
+printf '%s\n' "$err" >&2
+exit "$rc"
+"#
+    )
+}
+
 /// 一个镜像家族。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Family {
@@ -41,6 +68,8 @@ pub struct Family {
     pub reason: String,
     /// apt 沙箱用户；目前只支持 `root`。
     pub apt_sandbox: Option<String>,
+    /// 无映射 id 的 chown / chgrp 失败怎么处理；目前只支持 `ignore`。
+    pub chown_unmapped: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,6 +82,8 @@ struct RawFamily {
     reason: String,
     #[serde(default)]
     apt_sandbox: Option<String>,
+    #[serde(default)]
+    chown_unmapped: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,8 +156,15 @@ fn validate(name: String, raw: RawFamily) -> Result<Family> {
             bail!("镜像家族 {name}: 不支持的 apt_sandbox = {value:?}，目前只支持 \"root\"")
         }
     };
+    let chown_unmapped = match raw.chown_unmapped {
+        None => None,
+        Some(value) if value == "ignore" => Some(value),
+        Some(value) => {
+            bail!("镜像家族 {name}: 不支持的 chown_unmapped = {value:?}，目前只支持 \"ignore\"")
+        }
+    };
     let reason = raw.reason.trim().to_string();
-    if apt_sandbox.is_some() && reason.is_empty() {
+    if (apt_sandbox.is_some() || chown_unmapped.is_some()) && reason.is_empty() {
         bail!("镜像家族 {name}: 有设置时必须写 reason，说明为什么需要它");
     }
     Ok(Family {
@@ -135,6 +173,7 @@ fn validate(name: String, raw: RawFamily) -> Result<Family> {
         id_like,
         reason,
         apt_sandbox,
+        chown_unmapped,
     })
 }
 
@@ -187,17 +226,33 @@ pub fn name_for(families: &BTreeMap<String, Family>, rootfs: &Path) -> Result<St
 
 /// 把家族设置写进实例 rootfs。重复调用结果相同。
 pub fn apply(family: &Family, rootfs: &Path) -> Result<()> {
-    if family.apt_sandbox.as_deref() != Some("root") {
-        return Ok(());
+    if family.apt_sandbox.as_deref() == Some("root") {
+        write_if_changed(&rootfs.join(APT_SANDBOX_FILE), APT_SANDBOX_CONTENT, false)?;
     }
-    let path = rootfs.join(APT_SANDBOX_FILE);
-    if fs::read_to_string(&path).ok().as_deref() == Some(APT_SANDBOX_CONTENT) {
-        return Ok(());
+    if family.chown_unmapped.as_deref() == Some("ignore") {
+        for path in CHOWN_WRAPPERS {
+            let tool = path.rsplit('/').next().unwrap_or(path);
+            write_if_changed(&rootfs.join(path), &chown_wrapper(tool), true)?;
+        }
+        if family.pm == "apt" {
+            write_if_changed(&rootfs.join(DPKG_PATH_FILE), DPKG_PATH_CONTENT, false)?;
+        }
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("创建 {}", parent.display()))?;
+    Ok(())
+}
+
+fn write_if_changed(path: &Path, content: &str, executable: bool) -> Result<()> {
+    if fs::read_to_string(path).ok().as_deref() != Some(content) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("创建 {}", parent.display()))?;
+        }
+        fs::write(path, content).with_context(|| format!("写 {}", path.display()))?;
     }
-    fs::write(&path, APT_SANDBOX_CONTENT).with_context(|| format!("写 {}", path.display()))?;
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("设置 {} 权限", path.display()))?;
+    }
     Ok(())
 }
 
@@ -206,6 +261,9 @@ pub fn settings(family: &Family) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(value) = &family.apt_sandbox {
         out.push(format!("apt_sandbox={value}"));
+    }
+    if let Some(value) = &family.chown_unmapped {
+        out.push(format!("chown_unmapped={value}"));
     }
     out
 }
@@ -450,6 +508,7 @@ id_like = ["linux"]
             id_like: vec!["debian".to_string()],
             reason: "test".to_string(),
             apt_sandbox: Some("root".to_string()),
+            chown_unmapped: None,
         };
         apply(&family, &rootfs).unwrap();
         let path = rootfs.join(APT_SANDBOX_FILE);
@@ -475,8 +534,75 @@ id_like = ["linux"]
             id_like: vec!["fedora".to_string()],
             reason: String::new(),
             apt_sandbox: None,
+            chown_unmapped: None,
         };
         apply(&family, &rootfs).unwrap();
         assert!(!rootfs.join(APT_SANDBOX_FILE).exists());
+        assert!(!rootfs.join(CHOWN_WRAPPERS[0]).exists());
+    }
+
+    #[test]
+    fn apply_writes_chown_wrappers_that_only_ignore_einval() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("chown");
+        let rootfs = dir.join("rootfs");
+        fs::create_dir_all(&rootfs).unwrap();
+        let family = Family {
+            name: "debian".to_string(),
+            pm: "apt".to_string(),
+            id_like: vec!["debian".to_string()],
+            reason: "test".to_string(),
+            apt_sandbox: None,
+            chown_unmapped: Some("ignore".to_string()),
+        };
+        apply(&family, &rootfs).unwrap();
+        apply(&family, &rootfs).unwrap();
+        for path in CHOWN_WRAPPERS {
+            let file = rootfs.join(path);
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "{path}");
+        }
+        assert!(
+            fs::read_to_string(rootfs.join(DPKG_PATH_FILE))
+                .unwrap()
+                .starts_with("DPkg::Path \"/usr/local/sbin:")
+        );
+        let wrapper = rootfs.join(CHOWN_WRAPPERS[0]);
+        // 不存在的文件：不是 EINVAL，必须原样失败。
+        let out = std::process::Command::new(&wrapper)
+            .arg("0")
+            .arg(dir.join("missing"))
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        // 改成自己的 uid：成功。
+        let target = dir.join("file");
+        fs::write(&target, "").unwrap();
+        let uid = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(&target).unwrap().uid().to_string()
+        };
+        let out = std::process::Command::new(&wrapper)
+            .arg(&uid)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn load_rejects_unknown_chown_unmapped() {
+        let dir = temp("chown-value");
+        let file = write_families(
+            &dir,
+            r#"
+[families.debian]
+pm = "apt"
+reason = "x"
+chown_unmapped = "force"
+"#,
+        );
+        let err = load(&file).unwrap_err().to_string();
+        assert!(err.contains("不支持的 chown_unmapped"), "{err}");
     }
 }

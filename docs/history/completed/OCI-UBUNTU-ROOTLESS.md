@@ -1,8 +1,8 @@
 # OCI 构建实例支持 Ubuntu（rootless 下 postinst chown 失败）
 
-状态：方案，未实现。
+状态：已完成（2026-12-25，做法 B）。现行行为见 `docs/manual/OCI.md` §9.4；本文仅作实施记录。
 
-落地后同步：[../manual/OCI.md](../manual/OCI.md) §9 镜像家族、`packages/images.toml`
+落地后同步：[../manual/OCI.md](../../manual/OCI.md) §9 镜像家族、`packages/images.toml`
 的 `[families.*]`、`tests/ci/history/` 下补一条 Ubuntu 24.04 的 nginx 验证记录；本页
 移到 `history/completed/`。
 
@@ -26,7 +26,7 @@ E: Sub-process /usr/bin/dpkg returned an error code (1)
 ## 2. 原因
 
 - phprt 的构建实例是 rootless 容器：用户命名空间只把容器内 uid/gid 0 映射到宿主
-  当前用户，其他 uid/gid 没有映射（与 [OCI.md](../manual/OCI.md) §9.1 的
+  当前用户，其他 uid/gid 没有映射（与 [OCI.md](../../manual/OCI.md) §9.1 的
   `apt_sandbox = "root"` 同一个根源）。
 - `fontconfig-config` 的 postinst 执行 `chown root:staff /usr/local/share/fonts`。
   `staff` 是 gid 50，在命名空间里没有映射，`chown` 返回 `EINVAL`；postinst 用

@@ -20,8 +20,15 @@ apt 默认降权到 _apt(42) / nogroup(65534) 做下载沙箱，这两个 id 在
 没有映射，setgroups / setegid / seteuid 全部失败，apt-get update 直接报错退出。
 把 APT::Sandbox::User 设成 root 后 apt 不再降权，下载和装包才能进行；
 容器本身仍是 rootless，命令只在用户命名空间内以 uid 0 运行。
+
+同一原因，维护脚本 chown 到其他 uid/gid 会返回 EINVAL。Ubuntu 24.04 的
+fontconfig-config postinst 执行 chown root:staff（gid 50）且用 set -e，
+失败后 dpkg 把包标成未配置，apt-get install clang 整体失败。
+chown_unmapped = "ignore" 在实例里放 /usr/local/sbin/chown、chgrp 包装，
+只把 EINVAL 当成功并打印提示；构建实例里的属主只在容器内有意义。
 """
 apt_sandbox = "root"
+chown_unmapped = "ignore"
 
 # ---- 包名映射 ----
 # 命令名 -> 发行版包名，按包管理器分组。

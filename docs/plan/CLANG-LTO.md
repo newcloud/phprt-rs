@@ -8,7 +8,7 @@ Bundle `compiler` / `compiler_fallback`、宿主探测与冒烟测试、`CC` / `
 `toolchain(clang = [...])` 档位和 `compiler_conflicts` 冲突声明（含 Bundle 回退跳过与
 `audit` 展示）也已落地；任务 3 的 Clang thin LTO 配方、LLVMgold.so 探测与冒烟测试、
 `ctx["compiler"]`（PHP 只在 GCC 下加 `-ffixed-*`）已落地，GreatSQL 保持 `lto = "self"`；
-受管 LLVM 工具链下载和 Ubuntu 构建实例（见 [OCI-UBUNTU-ROOTLESS](OCI-UBUNTU-ROOTLESS.md)）仍未实现。任务 1 方案与验收记录见
+受管 LLVM 工具链下载仍未实现；Ubuntu 构建实例已完成（见 [OCI-UBUNTU-ROOTLESS](../history/completed/OCI-UBUNTU-ROOTLESS.md)）。任务 1 方案与验收记录见
 [GCC-LTO.md](../history/completed/GCC-LTO.md)。
 
 现有机制见 [DESIGN.md](../design/DESIGN.md)、[CONTRACT.md](../design/CONTRACT.md) 和
