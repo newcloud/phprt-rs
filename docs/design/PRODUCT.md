@@ -52,7 +52,6 @@ PROFILE = product_profile(
         "ar",
         "ranlib",
         tool("pkg-config", min = "0.29"),
-        tool("patchelf", min = "0.13"),
         tool("perl", min = "5.20"),
         tool("m4", min = "1.4"),
         "sh",
@@ -182,7 +181,7 @@ toolchain 档位里。
 tool(name, min = "", max = "", probe = ["--version"], feature_checks = [])
 ```
 
-- 字符串缩写表示只检查存在：`"patchelf"`。
+- 字符串缩写表示只检查存在：`"sh"`。
 - `min` / `max` 是版本区间，数字点分：`"11"`、`"4.2"`。
 - 按写出的段数比较：`min = "14"` 接受 14.0.1，`max = "13"` 接受 13.9.9、
   拒绝 14.0；空表示不限。
@@ -578,7 +577,7 @@ OCI 运行镜像。`build` 命令从已安装树按 ELF `DT_NEEDED` / 生效的 
 | 挂载方式、rpath、验证命令 | 执行步骤、patchelf、日志、签名 |
 
 Rust 中不再出现 `php.ini`、`00-ssl.ini`、CA 候选列表、`myphp` 模板、`gcc` /
-`patchelf` / `nasm` 固定名单。
+`nasm` 固定名单；phprt 安装期自己用的 patchelf 声明在 `packages/install-tools.toml`。
 
 ## 8. nginx 示例
 
@@ -590,7 +589,6 @@ PROFILE = product_profile(
         "ar",
         "ranlib",
         tool("perl", min = "5.20"),
-        tool("patchelf", min = "0.13"),
         "sh",
     ],
     modes = {

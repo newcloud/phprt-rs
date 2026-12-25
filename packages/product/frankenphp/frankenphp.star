@@ -51,8 +51,6 @@ MAKE = [
 
 TOOLCHAIN = toolchain(
     gcc = [toolchain_range(min = "9")],
-    # patchelf 是 C++ 写的，干净镜像里只装 gcc 会在它 configure 时失败。
-    gxx = [toolchain_range(min = "9")],
 )
 
 TARGET = product(

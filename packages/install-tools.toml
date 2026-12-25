@@ -1,0 +1,9 @@
+# phprt 安装阶段自己使用的工具，不属于任何产品，package 里不再声明。
+# 解析规则和产品 profile 的 tool(...) 相同：先用宿主，宿主不满足时用 packages/tools/ 自建。
+# 每个工具的字段：name（必填）、min、max、probe（默认 ["--version"]）。
+
+# 改写安装树 ELF 的 rpath：patchelf --set-rpath --force-rpath / --remove-rpath。
+# 0.13 起这两个选项行为稳定。
+tools = [
+  { name = "patchelf", min = "0.13" },
+]

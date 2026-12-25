@@ -1374,6 +1374,9 @@ TARGETS = {
   `cflags`，`gxx` 档位只写 `cxxflags`，`clang` 档位（C / C++ 共用一个版本）可写两者。
   档位只在选中对应族时生效：显式选 Clang 时只看 `clang`，选 GCC 或未显式选择时只看
   `gcc` / `gxx`。详见 [TOOLS.md](TOOLS.md) §4。
+  dep 和 tool（`dep(toolchain = ...)` / `tool_target(toolchain = ...)`）也可以声明
+  `toolchain`，但只写版本范围，只做存在性和版本检查，不选档、不加参数、不进签名；
+  组件不允许。见 [TOOLS.md](TOOLS.md) §1.1。
 - `compiler_conflicts`（product / dep / component 可写，tool 不允许）是
   `[compiler_conflict(family, min = "", max = "", reason = "...")]` 列表，声明节点与某族
   （可限定版本区间）不兼容；`reason` 必填。只参与校验：CLI / state 选中的族命中时解析期
@@ -1386,7 +1389,7 @@ TARGETS = {
 
   ```python
   PROFILE = product_profile(
-      tools = [tool("make", min = "4.0"), tool("patchelf", min = "0.13"), "sh"],
+      tools = [tool("make", min = "4.0"), "sh"],
       modes = {
           "static": mode(strategy="fold"),
           "shared": mode(
@@ -1499,7 +1502,7 @@ TARGETS = {
    `feature.component_needs` 指向的组件必须在 Registry 中存在、属于当前产品且当前
    系列 compat 可用；依赖成环报错；未激活组件的声明不做运行时解析。
 5. `tools` 每项名字非空，且不能是编译器（`gcc` / `g++` / `gxx` / `cc` / `c++`）；
-   编译器只属于产品 `toolchain`。工具在解析阶段按 catalog 选择版本，不要求 registry
+   编译器只属于 `toolchain`。工具在解析阶段按 catalog 选择版本，不要求 registry
    里已有同名目标。`packages/tools/` 也不允许编译器名。
 6. `features.*.needs` 指向的 `dep:*` 在 managed 时必须存在。
 7. `dep_configure` 的 key 在 `needs` 或某个 feature 的 `needs` 里；`component_configure`
@@ -1511,6 +1514,7 @@ TARGETS = {
    SONAME（非空且不含 `/`），理由非空。
 8. product 的 `toolchain` 至少要声明 `gcc` / `gxx` 之一；每个档位必须有 min 或 max，
    同一项里的档位不能重叠，`gcc` 档位不能写 `cxxflags`、`gxx` 档位不能写 `cflags`。
+   dep / tool 的 `toolchain` 同样校验，且任何档位都不能写 `cflags` / `cxxflags`。
 8.1 product 的 `features` 名非空，`needs` 每项非空；`need()` 的 `sources` 只能
    是 managed / bundled / system。`disable` / `requires` 支持，其中
    `requires.dep` 的 key 必须在 `needs` 里，`requires` 里的系列 / 命令 / 线非空；

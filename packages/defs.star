@@ -170,6 +170,7 @@ def dep(
         rebuild = "incremental",
         lto = None,
         compiler_conflicts = [],
+        toolchain = None,
         desc = ""):
     """声明一个依赖包的构建能力、需求和行为模板。
 
@@ -182,6 +183,8 @@ def dep(
     lto = "off" 声明这个包不参与 LTO（例如 libaio 的 .symver 内联汇编）；
     lto = "self" 声明由 recipe 通过 ctx["lto"] 控制上游 LTO 开关，phprt 不注入
     统一 LTO 参数；不写等价于 "on"，继承 Build Environment LTO 策略。
+    toolchain 声明编译这个依赖需要的编译器（如 C++ 依赖写 gxx），只写版本范围；
+    只用于宿主检查和自动装包，不选档、不加 flags。
     """
     if not (rebuild == "incremental" or rebuild == "fresh"):
         fail('dep(...) 的 rebuild 只能是 "incremental" 或 "fresh"')
@@ -198,6 +201,8 @@ def dep(
     }
     if compiler_conflicts:
         out["compiler_conflicts"] = compiler_conflicts
+    if toolchain != None:
+        out["toolchain"] = toolchain
     if lto != None:
         out["lto"] = lto
     return out
@@ -210,14 +215,16 @@ def tool_target(
         desc = "",
         feature_checks = {},
         prebuilt = False,
-        env = {}):
+        env = {},
+        toolchain = None):
     """声明一个构建期工具的构建能力和行为模板。
 
     工具身份、版本线和源码由 Package/Source Index 决定；没有 source.toml 的
     工具只由系统提供，通过 feature_checks 声明具名检查。prebuilt = True 表示
-    来源是预编译包，只解压到安装前缀。
+    来源是预编译包，只解压到安装前缀。toolchain 声明自建时需要的编译器，
+    只写版本范围；只在要自建时检查。
     """
-    return {
+    out = {
         "tools": tools,
         "build": build,
         "artifacts": artifacts,
@@ -226,6 +233,9 @@ def tool_target(
         "prebuilt": prebuilt,
         "env": env,
     }
+    if toolchain != None:
+        out["toolchain"] = toolchain
+    return out
 
 
 def feature_check(run, on_fail):
@@ -312,7 +322,9 @@ def toolchain_range(min = "", max = "", cflags = "", cxxflags = ""):
 
 
 def toolchain(gcc = [], gxx = [], clang = []):
-    """产品的编译器档位表：gcc / gxx 只在选中 GCC 族时生效，clang 只在选中 Clang 族时生效。
+    """产品、依赖或工具的编译器档位表。依赖和工具只写版本范围（不写 cflags / cxxflags）。
+
+    产品的编译器档位表：gcc / gxx 只在选中 GCC 族时生效，clang 只在选中 Clang 族时生效。
 
     每项的档位不能重叠；gcc 档位只写 cflags，gxx 档位只写 cxxflags；
     clang 档位 C 与 C++ 共用一个版本，可同时写 cflags 和 cxxflags。

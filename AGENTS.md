@@ -175,7 +175,9 @@
   （cmake、nasm、perl）写在该 dep 的 `tools`。解析宿主优先，宿主不满足时
   复用 `.phprt/build/tools`，再否则从 `packages/tools/<名字>/<名字>.star` 构建；同名工具允许
   多版本并存。gcc / g++ 不写在 `tools` 里，由产品系列 recipe 的
-  `toolchain = TOOLCHAIN` 声明档位。详见 `docs/design/TOOLS.md`。
+  `toolchain = TOOLCHAIN` 声明档位；dep / tool 需要 C++ 等编译器时在自己的 recipe 里写
+  `toolchain(gxx = [...])`，只写版本范围（只做检查），产品不替依赖声明。phprt 安装阶段自己用的
+  工具（patchelf）写在 `packages/install-tools.toml`，不写进产品 profile。详见 `docs/design/TOOLS.md`。
 - 安装后行为写在产品 profile 的 `post_install`：`ensure_dir` / `write_file` /
   `copy_ca_bundle` / `write_component_ini`。不往 Rust 里加产品专用分支，也不使用
   任意 shell；需要改上游源码的命令仍写在组件的 `prepare`。组件 ini 的目录由

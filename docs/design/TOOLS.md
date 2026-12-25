@@ -44,7 +44,7 @@
 
 Toolchain 方面，现状是：
 
-- gcc / g++ / make / perl / m4 / pkg-config / patchelf 都写在产品 profile 的 `tools`
+- gcc / g++ / make / perl / m4 / pkg-config 都写在产品 profile 的 `tools`
   里，只检查最低版本；
 - 编译器太新带来的兼容参数写在系列 recipe 的 `env.CFLAGS` 里，**无条件应用**；
 - 没有按编译器版本分档的机制；glibc 只影响运行，不影响构建，不需要声明；
@@ -63,6 +63,37 @@ env = {
 
 ---
 
+## 1.1 phprt 安装期工具与依赖 / 工具的编译器要求
+
+**安装期工具**：phprt 安装阶段自己需要的工具（目前只有改写 rpath 的 patchelf）不属于任何产品，
+不写在 package 里，统一声明在 `packages/install-tools.toml`：
+
+```toml
+tools = [
+  { name = "patchelf", min = "0.13" },
+]
+```
+
+- 字段只允许 `name`（必填）、`min`、`max`、`probe`，和 `tool(...)` 相同；未知字段报错；
+  不能写编译器；文件缺失或缺 `tools` 报错。
+- 只并入产品节点的工具要求（`tools::requirements` 的产品分支），dep / tool / 组件不加。
+  之后的宿主优先、自建、state 记录、`--lock` 都沿用现有工具机制。
+
+**依赖和工具的编译器要求**：dep 和 tool recipe 可以写 `toolchain(...)`，表示"编译它需要哪些
+编译器、什么版本"。和产品的 toolchain 不同，它**只做存在性和版本检查**：
+
+- 档位里写 `cflags` / `cxxflags` 报错：`{kind}:{name} 的 toolchain 只能写版本范围，不能写 cflags / cxxflags`；
+  组件 recipe 不允许 `toolchain`；
+- 不选档、不注入 flags、不进签名；
+- 检查范围：本次闭包里的全部 dep（构建前还不知道哪些命中缓存）和本次要自建的 tool；
+- dep 按当前编译器族检查：隐式 / 显式 GCC 检查 `gcc` / `gxx` 档位；显式 Clang 检查 `clang` 档位，
+  只声明 `gxx` 时不查版本（C++ 编译器由选择时的冒烟测试保证）；
+- tool 按宿主默认编译器（产品 profile / 环境的 `CC` / `CXX`，缺省 gcc / g++）检查，不跟随 `--toolchain`；
+- 命令缺失并入统一的缺命令报告（宿主提示 / OCI 自动装包）；版本不满足报错，报错里带 `dep:{name}` / `tool:{name}`。
+
+产品只声明自己编译需要的编译器。例如 FrankenPHP、nginx 只声明 `gcc`；C++ 的 `watcher`
+（`gxx >= 10` / `clang >= 10`）和 `patchelf`（`gxx >= 7`）各自声明。
+
 ## 2. 概念边界
 
 | 概念 | 典型成员 | 归谁 | 是否编译 | 是否部署 |
@@ -70,7 +101,7 @@ env = {
 | 库依赖（dep） | openssl、libxml2、libzip | `packages/dep/` | 是 | 随产品收库 |
 | 组件（component） | PHP 扩展、nginx 模块 | `packages/components/` | 是 | 是 |
 | **Tool** | autoconf、cmake、nasm、patchelf | `packages/tools/` | 宿主不满足时编译 | 否 |
-| **Toolchain** | gcc、g++ | 产品 `toolchain(...)` | 不编译 | 否 |
+| **Toolchain** | gcc、g++ | 产品、依赖或工具的 `toolchain(...)` | 不编译 | 否 |
 
 判定规则：
 
@@ -198,7 +229,6 @@ TARGET = tool_target(
 # 产品 profile
 tools = [
     tool("make", min = "4.0"),
-    tool("patchelf", min = "0.13"),
     "ar",
 ]
 
@@ -212,7 +242,7 @@ tools = [tool("nasm", min = "2.13"), "cmake"]
 - 每个依赖固定带 `make`、`ar`、`ranlib`、`sh` 基线，由 `defs.star` 的 `dep()`
   自动加进 `tools`，recipe 不用重复写；依赖自己的 `tools` 只写基线之外的命令
   （cmake、nasm、perl……）。产品 profile 的 `tools` 不下发到依赖，见 §3.5。
-- gcc / g++ 不写在这里，由产品的 `toolchain(...)` 声明；它们也永远不会从
+- gcc / g++ 不写在这里，由 `toolchain(...)` 声明（见 §4.3 和下文"依赖和工具的编译器要求"）；它们也永远不会从
   Tool catalog 解析，避免出现“下载 gcc”的第二条路径。加载时校验：`tools` 里出现
   `gcc` / `g++` / `gxx` / `cc` / `c++` 直接报错；`packages/tools/` 也不允许这些名字。
 - `tool(name, min = "", max = "", probe = ["--version"], feature_checks = [])`：`max` 是
@@ -778,6 +808,8 @@ phprt audit php@8.5
 - host 工具版本是否需要 `--lock` 固定：当前建议不固定，host 工具属于环境，换机器
   重新探测。
 - Tool store 是否提供清理命令：当前不做 `phprt clean`，用户删 `.phprt/build` 即可。
-- patchelf 的源码 recipe：本次不写；等 rpath 后端确定后再决定是否需要。
+- patchelf：phprt 安装阶段的工具，声明在 `packages/install-tools.toml`，源码 recipe 在
+  `packages/tools/patchelf`。内嵌 Rust 实现（oxipatch 0.1.0、arwen 0.0.5）验证不可用，
+  见 [history/completed/RPATH.md](../history/completed/RPATH.md)。
 - 包名映射会随发行版漂移：只维护验证过的条目，映射错了由工具检查兜底，详见
   [HOST-COMMANDS.md](../manual/USER.md) 和 [BUILD-IMAGES.md](../manual/OCI.md) §6.1。

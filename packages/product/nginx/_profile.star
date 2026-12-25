@@ -9,7 +9,6 @@ PROFILE = product_profile(
         "ar",
         "ranlib",
         tool("perl", min = "5.20"),
-        tool("patchelf", min = "0.13"),
         "sh",
     ],
     modes = {

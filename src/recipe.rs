@@ -600,6 +600,17 @@ pub struct ToolchainRange {
 }
 
 impl Toolchain {
+    /// Dep / Tool 的声明只做存在性和版本检查，不选档、不产生 flags。
+    fn validate_check_only(&self, at: &str, node: &str) -> Result<()> {
+        self.validate(at)?;
+        for range in self.gcc.iter().chain(&self.gxx).chain(&self.clang) {
+            if !range.cflags.trim().is_empty() || !range.cxxflags.trim().is_empty() {
+                bail!("{at}: {node} 的 toolchain 只能写版本范围，不能写 cflags / cxxflags");
+            }
+        }
+        Ok(())
+    }
+
     fn validate(&self, at: &str) -> Result<()> {
         if self.gcc.is_empty() && self.gxx.is_empty() && self.clang.is_empty() {
             bail!("{at}: toolchain 至少要声明 gcc、gxx 或 clang 中的一项");
@@ -892,6 +903,11 @@ fn validate_needs(needs: &[Need], at: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `tools` 声明的通用校验；`install_tools` 也复用。
+pub(crate) fn validate_tool_specs(tools: &[ToolSpec], at: &str) -> Result<()> {
+    validate_tools(tools, at)
 }
 
 fn validate_tools(tools: &[ToolSpec], at: &str) -> Result<()> {
@@ -1437,9 +1453,13 @@ impl BuildDefinition {
         if role != RecipeRole::Product && self.domain.is_some() {
             bail!("{at}: {role_name} 不允许 domain（只用于 Product Recipe）");
         }
-        // 顶层 toolchain：Product 专属。
-        if role != RecipeRole::Product && self.toolchain.is_some() {
-            bail!("{at}: {role_name} 不允许 toolchain（只用于 Product Recipe）");
+        // 顶层 toolchain：Product 选档；Dep / Tool 只声明版本范围（只做检查）；组件不允许。
+        if matches!(
+            role,
+            RecipeRole::BuiltinComponent | RecipeRole::ExternalComponent
+        ) && self.toolchain.is_some()
+        {
+            bail!("{at}: {role_name} 不允许 toolchain（只用于 Product / Dep / Tool Recipe）");
         }
 
         // 其余顶层字段按角色归属校验；空值/default 不算声明。
@@ -1487,7 +1507,6 @@ impl BuildDefinition {
             }
             RecipeRole::Dep => {
                 for (name, present) in [
-                    ("toolchain", self.toolchain.is_some()),
                     ("component_needs", !self.component_needs.is_empty()),
                     ("bundled", !self.bundled.is_empty()),
                     ("bundled_disable", !self.bundled_disable.is_empty()),
@@ -1518,7 +1537,6 @@ impl BuildDefinition {
                 for (name, present) in [
                     ("needs", !self.needs.is_empty()),
                     ("component_needs", !self.component_needs.is_empty()),
-                    ("toolchain", self.toolchain.is_some()),
                     ("bundled", !self.bundled.is_empty()),
                     ("bundled_disable", !self.bundled_disable.is_empty()),
                     ("deps", !self.deps.is_empty()),
@@ -2764,11 +2782,8 @@ impl ResolvedTarget {
                 self.name
             );
         }
-        if self.toolchain.is_some() {
-            bail!(
-                "{at}: {kind}:{} 不允许 toolchain（只写在产品 recipe）",
-                self.name
-            );
+        if let Some(toolchain) = &self.toolchain {
+            toolchain.validate_check_only(&at.to_string(), &format!("{kind}:{}", self.name))?;
         }
         Ok(())
     }
@@ -6133,10 +6148,39 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("不允许 domain"), "{err}");
-        let err = parse(RecipeRole::Dep, serde_json::json!({"toolchain": {}}))
+        let err = parse(
+            RecipeRole::ExternalComponent,
+            serde_json::json!({"modes": ["static"], "toolchain": {}}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("不允许 toolchain"), "{err}");
+        // Dep / Tool 可以声明 toolchain，只写版本范围。
+        let gxx =
+            serde_json::json!({"gxx": [{"min": "10", "max": "", "cflags": "", "cxxflags": ""}]});
+        parse(
+            RecipeRole::Dep,
+            serde_json::json!({"toolchain": gxx.clone()}),
+        )
+        .unwrap();
+        parse(RecipeRole::Tool, serde_json::json!({"toolchain": gxx})).unwrap();
+        let flagged = Toolchain {
+            gxx: vec![ToolchainRange {
+                min: "10".to_owned(),
+                max: String::new(),
+                cflags: String::new(),
+                cxxflags: "-std=c++20".to_owned(),
+            }],
+            ..Default::default()
+        };
+        let err = flagged
+            .validate_check_only("x.star", "dep:watcher")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("不允许 toolchain"), "{err}");
+        assert!(
+            err.contains("dep:watcher 的 toolchain 只能写版本范围"),
+            "{err}"
+        );
 
         // Feature 字段权限。
         let err = parse(
@@ -7232,7 +7276,8 @@ mod build_type_tests {
         assert_eq!(product.artifacts, ["bin/frankenphp"]);
         assert!(product.build.is_some());
         assert!(product.domain.as_ref().unwrap().get("php_path").is_some());
-        assert!(product.toolchain.as_ref().unwrap().gxx.len() == 1);
+        // C++ 要求由依赖 watcher 自己声明，产品只声明 gcc。
+        assert!(product.toolchain.as_ref().unwrap().gxx.is_empty());
         assert!(
             product
                 .profile

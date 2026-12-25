@@ -2814,9 +2814,11 @@ configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CM
    `-Wl,--disable-new-dtags,-rpath,<dep>/lib`（CMake 走 `CMAKE_*_LINKER_FLAGS`，
    其余走 `LDFLAGS`）。构建系统忽略链接参数时，安装期用 `patchelf --force-rpath` 补。
 
-   patchelf 也是构建期工具：本产品解析到 built 版本时用
-   `.phprt/build/tools/patchelf-<版本>/bin/patchelf`，宿主满足时用宿主 PATH 里的
-   `patchelf`。
+   patchelf 是 phprt 安装阶段自己使用的工具，不由 package 声明，写在
+   `packages/install-tools.toml`（字段同 `tool(...)`：`name` / `min` / `max` / `probe`）。
+   它只挂在产品节点上，解析规则和其他工具相同：宿主满足时用宿主 PATH 里的 `patchelf`，
+   否则用 `.phprt/build/tools/patchelf-<版本>/bin/patchelf`（从 `packages/tools/patchelf`
+   自建，自建需要 g++，见下文"依赖和工具的编译器要求"）。
 3. 安装后审计（默认开启）：读入口产物的真实 `DT_NEEDED`，和声明闭包双向对照；
    清空 `LD_LIBRARY_PATH` 跑 `ldd`，要求非系统依赖都解析到 `lib/phprt`（product-local）
    或 opt 前缀（shared-opt）。解析失败或落到系统目录时报错；声明闭包与 `DT_NEEDED`

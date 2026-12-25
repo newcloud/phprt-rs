@@ -16,6 +16,7 @@ mod flow;
 mod host_commands;
 mod image;
 mod image_family;
+mod install_tools;
 mod layout;
 mod linker;
 mod lock;
@@ -1953,6 +1954,9 @@ fn run_body(
     let linker_table = linker::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let lto_table = lto::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let compiler_table = compiler::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
+    let install_tools_table =
+        install_tools::Table::load(&repo.resources.packages_root.join(install_tools::FILE_NAME))?;
+    let install_tools = install_tools_table.tools;
     let explicit_patch = requested != series;
     let selected_package_id = Some(repo.product_package_id.as_str());
     let product_meta = metas
@@ -3009,6 +3013,7 @@ fn run_body(
                 product_lto,
                 build_environment_lto,
                 &compiler_res,
+                &install_tools,
             )?;
             let mut sim = render::build(
                 &reg,
@@ -3181,6 +3186,7 @@ fn run_body(
                 product_lto.clone(),
                 build_environment_lto.clone(),
                 &compiler_res,
+                &install_tools,
             )?;
 
             let sapi_scheme = sections::scheme_args("sapi", &selected_sapi);
@@ -3816,6 +3822,7 @@ fn run_body(
                 product_lto.clone(),
                 build_environment_lto.clone(),
                 &compiler_res,
+                &install_tools,
             )?;
             let build_features =
                 plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
@@ -4123,6 +4130,7 @@ fn run_body(
                     product_lto.clone(),
                     build_environment_lto.clone(),
                     &compiler_res,
+                    &install_tools,
                 )?;
                 let build_features =
                     plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
@@ -4424,6 +4432,7 @@ fn prepare_order<'a>(
     product_lto: lto::Effective,
     build_environment_lto: lto::Effective,
     compiler_res: &compiler::Resolved,
+    install_tools: &[recipe::ToolSpec],
 ) -> Result<Prepared<'a>> {
     let product = reg.product_any()?;
     let locked = if lock {
@@ -4442,6 +4451,7 @@ fn prepare_order<'a>(
             lock,
             lenient: true,
             goruntime,
+            install_tools,
         },
     )?;
     let mut full: Vec<&Target> = Vec::new();
@@ -4465,6 +4475,25 @@ fn prepare_order<'a>(
 
     // 缺命令用命令名；feature_check 的 need_packages 用它给的键，和缺命令同一条聚合。
     let mut missing: Vec<String> = compiler_res.missing().to_vec();
+    // 依赖 / 自建工具自己声明的编译器要求（如 C++ 依赖的 gxx）：只查存在和版本。
+    // 构建前还不知道哪些 dep 会命中缓存，所以检查本次闭包里全部 dep。
+    if check_host {
+        let deps: Vec<&Target> = order
+            .iter()
+            .copied()
+            .filter(|node| node.kind == Kind::Dep)
+            .collect();
+        let built_tools: Vec<&Target> = full
+            .iter()
+            .copied()
+            .filter(|node| node.kind == Kind::Tool && !node.prebuilt)
+            .collect();
+        for name in toolchain::check_nodes(product, &deps, &built_tools, compiler_res)? {
+            if !missing.contains(&name) {
+                missing.push(name);
+            }
+        }
+    }
     // 工具节点按宿主默认编译器（CC，缺省 gcc）构建，不跟随显式选择的编译器族；
     // 显式选择时宿主默认编译器可能不存在，要并入缺失清单，而不是在构建期探测失败。
     if check_host && compiler_res.selected().is_some() {
@@ -4560,6 +4589,7 @@ fn prepare_order<'a>(
                     product_lto,
                     build_environment_lto,
                     compiler_res,
+                    install_tools,
                 );
             }
             bail!("{}", report.error_message());

@@ -10,6 +10,7 @@
 packages/
 ├── defs.star                    # Recipe 公共构造函数
 ├── toolchain.toml               # Linker 能力表
+├── install-tools.toml           # phprt 安装阶段自己用的工具（patchelf）
 ├── images.toml                  # 镜像家族与包名映射
 ├── product/<产品>/              # 产品包（每个系列一个包，如 php-8.5）
 │   ├── package.toml             # 身份、组件清单、依赖线约束
@@ -45,6 +46,7 @@ old_recipes/                     # 旧布局本机归档，Git 忽略，不参�
 | `packages/**/package.toml` | TOML | 包身份、入口、角色、组件清单、依赖约束、`[provides]`、`[compat]` | Package 索引与声明加载 |
 | `packages/**/source.toml` | TOML | 源码段版本线 → 补丁数组；每个补丁写 `version`、`url`、`sha256`；`[upstream]` 写默认查询规则，`[upstreams.<名字>]` + 线内 `upstream` 写按线规则 | 版本号、下载地址、`catalog update` |
 | `packages/toolchain.toml` | TOML | `[linkers.*]` 声明具名 Linker、探测命令和平台；`[flow.*.linker]` 声明注入方式 | Bundle `[toolchain]` / `--linker` |
+| `packages/install-tools.toml` | TOML | `tools = [{ name, min, max, probe }]`：phprt 安装阶段自己用的工具（patchelf） | 工具解析（只挂在产品节点） |
 | `packages/images.toml` | TOML | 构建镜像家族和 `[package_maps.*]` 命令 → 包名 | 宿主缺命令提示、容器自动装包 |
 | `bundles/platform/fedora43.toml` | TOML | 默认 Platform Bundle（`default = true`）：跨产品共享的 `[deps]` / `[dep_sources]` / `[dep_options]` / `[target...]` / `[toolchain]` | 未指定 `--platform-bundle` 且 state 无记录时使用 |
 | `bundles/platform/debian13.toml` | TOML | 非默认 Platform Bundle 示例（`name = "debian13"`，`default = false`） | `--platform-bundle debian13` 显式选择；选中后写入 state 供后续命令沿用 |

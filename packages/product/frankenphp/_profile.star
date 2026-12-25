@@ -9,7 +9,6 @@ PROFILE = product_profile(
         tool("go", min = "1.27", probe = ["version"]),
         tool("xcaddy", min = "0.4.7", probe = ["version"]),
         tool("pkg-config", min = "0.29"),
-        tool("patchelf", min = "0.13"),
         "sh",
     ],
     runtime = runtime(

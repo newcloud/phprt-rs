@@ -68,6 +68,8 @@ fn fixture_with(name: &str, toolchain: &str, platform_lto: bool, decl: &str) -> 
         )
         .unwrap();
     }
+    // 这些用例只测编译器 / LTO，不测 rpath：安装期工具为空，不要求宿主有 patchelf。
+    write(&root, "packages/install-tools.toml", "tools = []\n");
     write(
         &root,
         "bundles/platform/fedora43.toml",

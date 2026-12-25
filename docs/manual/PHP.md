@@ -486,16 +486,15 @@ version = "1.14.0"
   `$ORIGIN` 相对路径。
 - Brotli 走 `#cgo pkg-config: libbrotlicommon libbrotlidec libbrotlienc`；
   `PKG_CONFIG_PATH` 由依赖自动注入。
-- `toolchain` 声明 `gcc` 和 `gxx` 两个档位：watcher 的 C++ 和 C++ 写的 patchelf
-  都要 g++，干净镜像里只装 gcc 会在 patchelf 的 configure 阶段失败。
-- profile 的 `tools` 是宿主命令和 patchelf：
+- `toolchain` 只声明 `gcc`：需要 C++ 的是依赖 watcher 和自建的 patchelf，它们在自己的
+  recipe 里声明 `gxx`（见 [TOOLS.md](../design/TOOLS.md) §1.1）。
+- profile 的 `tools` 是宿主命令；patchelf 是 phprt 安装期工具，写在 `packages/install-tools.toml`：
 
   ```python
   tools = [
       "go",
       "xcaddy",
       tool("pkg-config", min = "0.29"),
-      tool("patchelf", min = "0.13"),
       "sh",
   ]
   ```

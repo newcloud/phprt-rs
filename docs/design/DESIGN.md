@@ -382,7 +382,8 @@ src/
 ├── audit.rs      上游选项盘点
 ├── state.rs      state.json
 ├── tools.rs      构建期工具解析（宿主 / .phprt/build/tools / catalog）、版本探测
-├── toolchain.rs  编译器探测、档位选择、CFLAGS 合并
+├── install_tools.rs  读 packages/install-tools.toml：phprt 安装期工具，只挂在产品节点
+├── toolchain.rs  编译器探测、档位选择、CFLAGS 合并；dep / tool 编译器要求的检查
 ├── linker.rs     Toolchain 能力表（packages/toolchain.toml）、Linker 选择与三种注入 method
 ├── host_commands.rs  宿主包管理器 / 缺命令提示；接收 PlatformContext 的 OsEnvironment，不重复读 os-release
 ├── buildenv.rs   构建环境调度：镜像选型、实例创建 / 复用 / 锁、命令转发进容器（BUILD-IMAGES.md）；不提前 seed 默认组件

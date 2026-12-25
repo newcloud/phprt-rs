@@ -265,7 +265,9 @@ TARGET = product(
 
 工具分两类：
 
-- 宿主机命令（make / perl / patchelf / m4 / cmake / nasm）：直接用 `tool(...)` 声明，
+- 依赖或工具要编译 C++ 时，在自己的 recipe 里写 `toolchain = toolchain(gxx = [toolchain_range(min = "...")])`，
+  最低版本按上游要求的 C++ 标准定并在注释里写依据；不要让产品替它声明 `gxx`。
+- 宿主机命令（make / perl / m4 / cmake / nasm）：直接用 `tool(...)` 声明，
   不需要 catalog 记录；
 - 可从源码构建的工具：在 `packages/tools/<名字>/<名字>.star` 写 `tool_target(...)`，
   并在同目录 `source.toml` 给版本线。

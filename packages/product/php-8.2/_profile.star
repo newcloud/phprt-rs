@@ -36,7 +36,6 @@ PROFILE = product_profile(
         "ar",
         "ranlib",
         tool("pkg-config", min = "0.29"),
-        tool("patchelf", min = "0.13"),
         tool("perl", min = "5.20"),
         tool("m4", min = "1.4"),
         "sh",

@@ -161,6 +161,8 @@ pub struct Options<'a> {
     pub lenient: bool,
     /// `goruntime`：Go 的来源策略；其它工具不受影响。
     pub goruntime: crate::config::GoRuntime,
+    /// phprt 安装阶段自己使用的工具（`packages/install-tools.toml`），只加到产品节点。
+    pub install_tools: &'a [ToolSpec],
 }
 
 /// 解析整条构建顺序里的工具。
@@ -174,7 +176,7 @@ pub fn resolve(order: &[&Target], opts: &Options<'_>) -> Result<Resolution> {
         seen: BTreeSet::new(),
     };
     for node in order {
-        let specs = requirements(opts.reg, opts.sel, opts.product, node)?;
+        let specs = requirements(opts.reg, opts.sel, opts.product, node, opts.install_tools)?;
         if specs.is_empty() {
             continue;
         }
@@ -216,11 +218,15 @@ fn requirements(
     sel: &Selection,
     product: &Target,
     node: &Target,
+    install_tools: &[ToolSpec],
 ) -> Result<Vec<ToolSpec>> {
     let mut out = Vec::new();
     match node.kind {
         Kind::Product => {
             out.extend(product.profile.tools.iter().cloned());
+            // phprt 安装阶段自己的工具（如改写 rpath 的 patchelf）不属于产品，
+            // 由 packages/install-tools.toml 声明，只挂在产品节点上。
+            out.extend(install_tools.iter().cloned());
             // fold 的外部组件不单独建节点，它声明的工具（如 buildconf 用的
             // autoconf）要在产品节点解析；只对 fold 的外部组件生效，内置组件
             // 的 autoconf 仍只用于 shared phpize，不给默认 static 构建添加要求。
@@ -954,6 +960,7 @@ mod resolve_tests {
                 lock,
                 lenient: false,
                 goruntime: crate::config::GoRuntime::Auto,
+                install_tools: &[],
             },
         )
     }
@@ -1030,6 +1037,7 @@ mod resolve_tests {
                 lock: true,
                 lenient: false,
                 goruntime: crate::config::GoRuntime::System,
+                install_tools: &[],
             },
         )
         .unwrap_err();
@@ -1062,15 +1070,15 @@ mod resolve_tests {
     /// profile 不同的产品下必须得到同一组工具，否则 build_id 会跟产品走。
     #[test]
     fn dependency_tools_do_not_inherit_the_product_profile() {
-        let php = product(vec![named("m4"), named("pkg-config"), named("patchelf")]);
-        let nginx = product(vec![named("patchelf")]);
+        let php = product(vec![named("m4"), named("pkg-config")]);
+        let nginx = product(vec![named("make")]);
         let dep = dep_node("zlib-ng-compat", vec![named("cmake"), named("make")]);
         // 一个 Registry 只装一个产品；依赖的要求不读 Registry，另一个产品只当参数。
         let reg = registry(vec![php.clone(), dep.clone()]);
         let sel = Selection::default();
 
         let names = |product: &Target| -> Vec<String> {
-            requirements(&reg, &sel, product, &dep)
+            requirements(&reg, &sel, product, &dep, &[])
                 .unwrap()
                 .into_iter()
                 .map(|tool| tool.name)
@@ -1078,6 +1086,25 @@ mod resolve_tests {
         };
         assert_eq!(names(&php), vec!["cmake", "make"]);
         assert_eq!(names(&php), names(&nginx));
+    }
+
+    /// phprt 安装期工具（install-tools.toml）只挂在产品节点，不进依赖。
+    #[test]
+    fn install_tools_apply_to_the_product_only() {
+        let php = product(vec![named("m4")]);
+        let dep = dep_node("zlib", vec![named("make")]);
+        let reg = registry(vec![php.clone(), dep.clone()]);
+        let sel = Selection::default();
+        let install = vec![named("patchelf")];
+        let names = |node: &Target| -> Vec<String> {
+            requirements(&reg, &sel, &php, node, &install)
+                .unwrap()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect()
+        };
+        assert_eq!(names(&php), vec!["m4", "patchelf"]);
+        assert_eq!(names(&dep), vec!["make"]);
     }
 
     #[test]
@@ -1105,6 +1132,7 @@ mod resolve_tests {
                 lock: false,
                 lenient: false,
                 goruntime: crate::config::GoRuntime::Auto,
+                install_tools: &[],
             },
         )
         .unwrap();
@@ -1177,6 +1205,7 @@ mod resolve_tests {
                 lock: false,
                 lenient: true,
                 goruntime: crate::config::GoRuntime::Auto,
+                install_tools: &[],
             },
         )
         .unwrap();
@@ -1220,6 +1249,7 @@ mod resolve_tests {
                 lock: false,
                 lenient: true,
                 goruntime: crate::config::GoRuntime::Auto,
+                install_tools: &[],
             },
         )
         .unwrap();
