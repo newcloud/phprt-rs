@@ -285,7 +285,7 @@ features = {
 | openssl `--with-system-ciphers` | 少用 | ignored |
 | openssl `--with-kerberos`（8.0 ~ 8.3） | 少用，需要系统 krb5 | ignored |
 | openssl `--with-openssl-argon2` / `--with-openssl-legacy-provider` | 8.4 起才有 | feature，requires php 8.4+ |
-| pdo_mysql `--with-zlib-dir`（7.4～8.3，8.4 起上游删除） | 少用，mysqlnd 压缩固定使用 `zlib` 依赖槽 | ignored |
+| pdo_mysql `--with-zlib-dir`（7.4～8.3，8.4 起上游删除） | 无作用：7.4 只用于 libmysqlclient，8.0～8.3 只声明不使用；mysqlnd 的 zlib 由 `needs` 提供 | ignored |
 | mysqli / pdo_mysql 的 mysqlnd 压缩依赖 | 常用（mysqlnd 压缩协议默认开启，上游 configure 独立探测并链接 zlib） | 组件 `needs = ["zlib"]`，`[components.mysqli.deps]` / `[components.pdo_mysql.deps]` 允许 `zlib = ["1.3"]`；不暴露 `--disable-mysqlnd-compression-support` |
 | swoole `--enable-cares` | 常用（异步 DNS） | feature + `needs=["c-ares"]`，默认关 |
 | swoole `--enable-brotli` / `--enable-zstd` | 6.3 有一定需求，依赖已有 brotli / zstd | 6.3 feature `brotli` / `zstd`（`needs=["brotli"]` / `["zstd"]`，默认关）；其它线 `ignored` |
