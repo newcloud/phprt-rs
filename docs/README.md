@@ -40,6 +40,7 @@
 | PHP 扩展 http / raphf 接入（已完成设计） | [history/completed/http-raphf接入.md](<history/completed/http-raphf接入.md>) |
 | 包级 LTO 声明与原生开关（已完成设计） | [history/completed/LTO-PACKAGE-MODES.md](history/completed/LTO-PACKAGE-MODES.md) |
 | PHP 产品的 GCC LTO 接入与 Zend 兼容（已完成设计） | [history/completed/PHP-LTO.md](history/completed/PHP-LTO.md) |
+| 构建期运行时库隔离（已完成设计） | [history/completed/构建期运行时库隔离.md](<history/completed/构建期运行时库隔离.md>) |
 | 组件与依赖命名作用域修正（已完成设计） | [history/completed/组件与依赖命名作用域修正方案.md](<history/completed/组件与依赖命名作用域修正方案.md>) |
 
 ## 未实现方案
@@ -52,7 +53,6 @@
 | [Package 与 Bundle 声明模型梳理及渐进式重构](<plan/Package 与 Bundle 声明模型梳理及渐进式重构.md>) | Product Package 声明形态已被已完成的 Product Package 声明精简方案取代；本页保留其他方向的讨论，不修改 Bundle 和 Component Package |
 | [构建产物契约与运行时依赖解析重构](plan/构建产物契约与运行时依赖解析重构.md) | 把产物声明、产物消费、运行时加载拆成三个层次；产物 type、ELF 读取均已定。运行时部署已由 [DEPENDENCY-LAYOUT](history/completed/DEPENDENCY-LAYOUT.md) 落地，本方案余下产物契约 M1/M2 |
 | [lua-resty 运行时库的落盘与查找](plan/LUA-RESTY-LIBS.md) | `lua-resty-core` / `lua-resty-lrucache` 改为装进自己的 opt 前缀，安装阶段复制到产品树 `share/lua/5.1`，nginx 通过包装脚本或 `lua_package_path` 读取 |
-| [构建期运行时库隔离](plan/构建期运行时库隔离.md) | 去掉构建环境的全局 `LD_LIBRARY_PATH` 污染，改为构建期产物自身 rpath；系统 `cmake` 加载 phprt libcurl 的 warning 保留作验证信号 |
 | [扩展与依赖主线版本升级方案](plan/扩展与依赖主线版本升级方案.md) | 汇总上游扫描发现的主线 / 补丁候选，约定旧线保留、按 PHP 系列实测兼容后写 Bundle 默认线，并覆盖 PHP、nginx、GreatSQL 的测试矩阵 |
 | [static-php-cli 剩余扩展接入方案](<plan/static-php-cli-剩余扩展接入方案.md>) | 汇总 static-php-cli 对比下的剩余外部/内置扩展、C2 余项、C3、C4、内置 `dba` / `odbc`、PIE 候选和版本补线；按项接入，每项测试通过后更新本页进度记录，作为剩余扩展接入的统一入口 |
 | [Clang 支持、编译器选择与 LTO](plan/CLANG-LTO.md) | 任务 2（添加 Clang）与任务 3（Clang LTO）方案；任务 1（GCC LTO）已完成，见 [GCC-LTO](history/completed/GCC-LTO.md) |

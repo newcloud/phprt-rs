@@ -582,20 +582,33 @@ pub fn run(
         let tool_prefixes: Vec<PathBuf> = opts.tools.prefixes(&target.id());
 
         let mut env = if target.kind == Kind::Tool {
-            tool_build_env(&tool_prefixes)
+            BuildEnv::from_vars(tool_build_env(&tool_prefixes))
         } else {
-            build_env(
-                &tree,
-                &product.profile.runtime.lib_dir,
-                &link_prefixes,
-                &tool_prefixes,
-            )
+            build_env(&tree, &link_prefixes, &tool_prefixes)
         };
         // 产品输入只给产品和组件；依赖编译与产品无关，不带产品指定的目录。
         if matches!(target.kind, Kind::Product | Kind::Component) {
             let bins = crate::domain::for_product(product)?.input_bins(product);
             prepend_input_bins(&mut env, &bins);
         }
+        if target.kind == Kind::Component {
+            // 组件步骤会运行产品自己的可执行文件（phpize / php）。产品可能已经
+            // 链接了折叠组件的共享依赖（例如 libzip），这些依赖的传递运行时库
+            // 不在本组件的 link_closure 里；缺了它们，php 会在加载阶段失败。
+            let runtime_prefixes: Vec<PathBuf> = link_closure(reg, sel, features, product)?
+                .iter()
+                .filter_map(|name| {
+                    let actual = variant::resolve(requests, name, Some(main))?;
+                    dep_builds
+                        .get(&(name.clone(), actual))
+                        .map(|entry| entry.prefix.clone())
+                })
+                .collect();
+            append_runtime_rpath(&mut env, &runtime_prefixes);
+        }
+        // 构建期 rpath 目录在 profile / recipe 追加之前已经定下；CMake flow 要单独
+        // 把它写进三个 linker flags 变量（CMake 只看第一次 configure 的环境 LDFLAGS）。
+        let build_rpath_flags = rpath_link_flags(&env.rpath_dirs);
         let node_ctx = ctx(
             &tree,
             &opts.target.target,
@@ -625,19 +638,6 @@ pub fn run(
         }
         if target.kind == Kind::Component {
             env.extend(component_env(reg, target, &node_ctx)?);
-            // 组件步骤会运行产品自己的可执行文件（phpize / php）。产品可能已经
-            // 链接了折叠组件的共享依赖（例如 libzip），这些依赖的传递运行时库
-            // 不在本组件的 link_closure 里；缺了它们，php 会在加载阶段失败。
-            let runtime_prefixes: Vec<PathBuf> = link_closure(reg, sel, features, product)?
-                .iter()
-                .filter_map(|name| {
-                    let actual = variant::resolve(requests, name, Some(main))?;
-                    dep_builds
-                        .get(&(name.clone(), actual))
-                        .map(|entry| entry.prefix.clone())
-                })
-                .collect();
-            append_runtime_libs(&mut env, &runtime_prefixes);
         }
         if target.kind == Kind::Product {
             for name in &target.components {
@@ -722,13 +722,13 @@ pub fn run(
             })
             .map(|(_, _, prefix)| prefix.join("lib").display().to_string())
             .collect();
-        let rpath_flags = rpath_link_flags(&runtime_rpath_dirs);
+        let entry_rpath_flags = rpath_link_flags(&runtime_rpath_dirs);
         let inject_rpath = opts.dependency_layout == DependencyLayout::SharedOpt
             && matches!(target.kind, Kind::Product | Kind::Component)
             && node_variant == Some(Variant::Shared)
             && !runtime_rpath_dirs.is_empty();
         if inject_rpath {
-            append_env(&mut env, "LDFLAGS", &rpath_flags);
+            append_env(&mut env, "LDFLAGS", &entry_rpath_flags);
         }
 
         let (mut commands, artifacts) = match target.kind {
@@ -744,9 +744,12 @@ pub fn run(
                     crate::linker::apply_to_plan(usage, &mut plan)?;
                 }
                 // CMake 不读环境 LDFLAGS，要单独追加到三个 linker flags 变量。
-                // 其他 Flow 走 LDFLAGS；构建系统忽略链接参数时由安装期 fallback 补。
-                if inject_rpath && matches!(target.build, Some(crate::flow::BuildFlow::Cmake(_))) {
-                    append_cmake_linker_flags(&mut plan, &rpath_flags)?;
+                // 构建期 rpath 先追加，shared-opt 的入口 rpath 再追加在后。
+                if matches!(target.build, Some(crate::flow::BuildFlow::Cmake(_))) {
+                    append_cmake_linker_flags(&mut plan, &build_rpath_flags)?;
+                    if inject_rpath {
+                        append_cmake_linker_flags(&mut plan, &entry_rpath_flags)?;
+                    }
                 }
                 plan.dedupe_configure_args();
                 let flowed = flow_commands(plan);
@@ -891,7 +894,7 @@ pub fn run(
             copy_from,
             commands,
             labels: Vec::new(),
-            env,
+            env: env.into_vars(),
             artifacts,
             sig,
             log: step_log(&paths.build_dir, &opts.target.target, product, target, None),
@@ -967,6 +970,7 @@ pub fn run(
         opts.dependency_layout,
         &self_managed,
         &entry_specs,
+        &paths.opt,
     )?;
     actions::run(
         reg,
@@ -1201,12 +1205,8 @@ fn plan_dep_variant(
         .map(|entry| entry.prefix.clone())
         .collect();
     let tool_prefixes = opts.tools.prefixes(&target.id());
-    let mut env = build_env(
-        &paths.tree_display,
-        &product.profile.runtime.lib_dir,
-        &link_prefixes,
-        &tool_prefixes,
-    );
+    let mut env = build_env(&paths.tree_display, &link_prefixes, &tool_prefixes);
+    let build_rpath_flags = rpath_link_flags(&env.rpath_dirs);
     // 产品输入（如 FrankenPHP 的 php_path）只给产品和组件；依赖的
     // 编译与产品无关，PATH 里也不该出现产品指定的目录。
     let node_ctx = ctx(
@@ -1249,6 +1249,7 @@ fn plan_dep_variant(
         &node_ctx,
         linker_usage.as_ref(),
         opts.compiler,
+        &build_rpath_flags,
     )?;
     let artifacts = artifacts_expanded(&target.dep_artifacts(), target);
     let provisional_artifacts: Vec<PathBuf> =
@@ -1313,6 +1314,7 @@ fn plan_dep_variant(
             &real_ctx,
             linker_usage.as_ref(),
             opts.compiler,
+            &build_rpath_flags,
         )?;
         (commands, labels)
     };
@@ -1351,7 +1353,7 @@ fn plan_dep_variant(
             log,
             labels,
             commands,
-            env,
+            env: env.into_vars(),
             lto_enabled: dep_lto.enabled,
         },
     ))
@@ -1902,7 +1904,7 @@ fn signature(reg: &Registry, target: &Target, inputs: &SigInputs<'_>) -> Result<
 
 /// 工具节点的签名：只算和工具产物有关的输入。
 ///
-/// 不进签名：PATH、PKG_CONFIG_PATH、LD_LIBRARY_PATH、MAKEFLAGS、
+/// 不进签名：PATH、PKG_CONFIG_PATH、MAKEFLAGS、
 /// CMAKE_BUILD_PARALLEL_LEVEL，以及执行时才追加的宿主 CFLAGS / CPPFLAGS / LDFLAGS。
 /// 编译器版本进签名：工具目录跨产品共享，换编译器要重编。
 #[allow(clippy::too_many_arguments)]
@@ -2210,6 +2212,7 @@ fn dep_build_commands(
     ctx: &Ctx<'_>,
     usage: Option<&crate::linker::Usage>,
     compiler: Option<&crate::compiler::Selected>,
+    build_rpath_flags: &str,
 ) -> Result<(Vec<Cmd>, Vec<String>)> {
     let extra = render::dep_configure(reg, target, features.get(&target.name), ctx)?;
     let flow = target
@@ -2225,6 +2228,9 @@ fn dep_build_commands(
     apply_compiler_to_plan(&mut plan, compiler);
     if let Some(usage) = usage {
         crate::linker::apply_to_plan(usage, &mut plan)?;
+    }
+    if matches!(target.build, Some(crate::flow::BuildFlow::Cmake(_))) {
+        append_cmake_linker_flags(&mut plan, build_rpath_flags)?;
     }
     render::append_dep_feature_make(reg, target, features.get(&target.name), ctx, &mut plan)?;
     let mut commands = flow_commands(plan);
@@ -3086,66 +3092,117 @@ fn prepend_pkgconfig(env: &mut BTreeMap<String, String>, dir: &Path) {
     env.insert("PKG_CONFIG".to_owned(), format!("{dir}/pkg-config"));
 }
 
-/// 把产品依赖的运行时库目录追加到组件的 `LD_LIBRARY_PATH`。
-///
-/// 只影响运行时搜索路径，不把依赖的 `-I` / `-L` 混进组件自己的编译参数。
-fn append_runtime_libs(env: &mut BTreeMap<String, String>, prefixes: &[PathBuf]) {
-    let mut parts: Vec<String> = env
-        .get("LD_LIBRARY_PATH")
-        .map(|value| {
-            value
-                .split(':')
-                .filter(|part| !part.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+/// 前缀列表 → 构建期 rpath 目录：每个前缀先 `lib` 后 `lib64`，按首次出现去重。
+fn build_rpath_dirs(prefixes: &[PathBuf]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     for prefix in prefixes {
         for dir in [prefix.join("lib"), prefix.join("lib64")] {
             let dir = dir.display().to_string();
-            if !parts.contains(&dir) {
-                parts.push(dir);
+            if !out.contains(&dir) {
+                out.push(dir);
             }
         }
     }
-    env.insert("LD_LIBRARY_PATH".to_owned(), parts.join(":"));
+    out
 }
 
-fn build_env(
-    tree: &str,
-    runtime_lib_dir: &str,
-    deps: &[PathBuf],
-    tools: &[PathBuf],
-) -> BTreeMap<String, String> {
-    let mut env = BTreeMap::new();
+/// 把产品依赖闭包的库目录并入组件的构建期 rpath。
+///
+/// 只影响链接期写进产物的 rpath，不把依赖的 `-I` / `-L` 混进组件自己的编译参数。
+fn append_runtime_rpath(env: &mut BuildEnv, prefixes: &[PathBuf]) {
+    for dir in build_rpath_dirs(prefixes) {
+        if !env.rpath_dirs.contains(&dir) {
+            env.rpath_dirs.push(dir);
+        }
+    }
+    env.refresh_ldflags();
+}
+
+/// 一个节点的构建环境变量，加上生成 `LDFLAGS` 里构建期 `-rpath` 的目录列表。
+///
+/// rpath 目录列表不进环境变量：组件节点可以在 `build_env` 之后继续追加产品依赖闭包，
+/// 再整体重新生成 `LDFLAGS` 的构建期 rpath 段（见 `append_runtime_rpath`）。
+struct BuildEnv {
+    vars: BTreeMap<String, String>,
+    /// `LDFLAGS` 里构建期 rpath 之前的部分（`-L` 列表）。
+    ld_base: String,
+    rpath_dirs: Vec<String>,
+}
+
+impl BuildEnv {
+    fn new(vars: BTreeMap<String, String>, ld_base: String, rpath_dirs: Vec<String>) -> Self {
+        let mut env = Self {
+            vars,
+            ld_base,
+            rpath_dirs,
+        };
+        env.refresh_ldflags();
+        env
+    }
+
+    /// 工具节点的环境不需要构建期 rpath。
+    fn from_vars(vars: BTreeMap<String, String>) -> Self {
+        Self {
+            vars,
+            ld_base: String::new(),
+            rpath_dirs: Vec::new(),
+        }
+    }
+
+    fn into_vars(self) -> BTreeMap<String, String> {
+        self.vars
+    }
+
+    fn refresh_ldflags(&mut self) {
+        let flags = rpath_link_flags(&self.rpath_dirs);
+        let value = match (self.ld_base.is_empty(), flags.is_empty()) {
+            (true, true) => String::new(),
+            (true, false) => flags,
+            (false, true) => self.ld_base.clone(),
+            (false, false) => format!("{} {flags}", self.ld_base),
+        };
+        self.vars.insert("LDFLAGS".to_owned(), value);
+    }
+}
+
+impl std::ops::Deref for BuildEnv {
+    type Target = BTreeMap<String, String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.vars
+    }
+}
+
+impl std::ops::DerefMut for BuildEnv {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.vars
+    }
+}
+
+fn build_env(tree: &str, deps: &[PathBuf], tools: &[PathBuf]) -> BuildEnv {
+    let mut vars = BTreeMap::new();
     let mut cpp = String::new();
     let mut ld = String::new();
     let mut pc: Vec<String> = Vec::new();
-    let mut lib_path: Vec<String> = Vec::new();
-    if !runtime_lib_dir.is_empty() {
-        lib_path.push(Path::new(tree).join(runtime_lib_dir).display().to_string());
-    }
     for dep in deps {
         cpp.push_str(&format!("-I{}/include ", dep.display()));
         ld.push_str(&format!("-L{}/lib ", dep.display()));
         pc.push(format!("{}/lib/pkgconfig", dep.display()));
         pc.push(format!("{}/share/pkgconfig", dep.display()));
-        lib_path.push(format!("{}/lib", dep.display()));
-        lib_path.push(format!("{}/lib64", dep.display()));
     }
     let mut path: Vec<String> = vec![format!("{tree}/bin")];
     for tool in tools {
         path.push(absolute_tool_prefix(tool).join("bin").display().to_string());
     }
 
-    env.insert("CPPFLAGS".to_owned(), cpp.trim_end().to_owned());
-    env.insert("LDFLAGS".to_owned(), ld.trim_end().to_owned());
-    env.insert("PKG_CONFIG_PATH".to_owned(), pc.join(":"));
-    env.insert("LD_LIBRARY_PATH".to_owned(), lib_path.join(":"));
-    env.insert("PATH".to_owned(), path.join(":"));
-    env.insert("CFLAGS".to_owned(), "-O2".to_owned());
-    env.insert("CXXFLAGS".to_owned(), "-O2".to_owned());
-    env
+    vars.insert("CPPFLAGS".to_owned(), cpp.trim_end().to_owned());
+    let ld_base = ld.trim_end().to_owned();
+    vars.insert("LDFLAGS".to_owned(), ld_base.clone());
+    vars.insert("PKG_CONFIG_PATH".to_owned(), pc.join(":"));
+    vars.insert("PATH".to_owned(), path.join(":"));
+    vars.insert("CFLAGS".to_owned(), "-O2".to_owned());
+    vars.insert("CXXFLAGS".to_owned(), "-O2".to_owned());
+    BuildEnv::new(vars, ld_base, build_rpath_dirs(deps))
 }
 
 /// 宿主环境里会被接进构建环境的部分。执行时才追加，
@@ -3462,6 +3519,7 @@ fn deploy_libs(
     layout: DependencyLayout,
     self_managed: &BTreeSet<String>,
     entries: &[EntrySpec],
+    opt: &Path,
 ) -> Result<()> {
     let lib_dir = &product.profile.runtime.lib_dir;
     let flat = if lib_dir.is_empty() {
@@ -3585,6 +3643,7 @@ fn deploy_libs(
         &runtime_deps,
         deps,
         self_managed,
+        opt,
     )
 }
 
@@ -3829,7 +3888,39 @@ fn audit_runtime(
     runtime_deps: &[RuntimeDep],
     deps: &BTreeMap<DepKey, DepEntry>,
     self_managed: &BTreeSet<String>,
+    opt: &Path,
 ) -> Result<()> {
+    // product-local 不允许安装树残留指向本次构建 opt 的绝对 rpath：构建期 rpath
+    // 只应在链接期存在，入口产物由 patch_artifacts 改写成 $ORIGIN 相对路径。
+    // 范围是整个安装树（含 lib/private、lib/plugin 这类产品自管目录），不只入口。
+    if layout == DependencyLayout::ProductLocal {
+        let mut errors: Vec<String> = Vec::new();
+        let mut files: Vec<PathBuf> = Vec::new();
+        collect_elf_files(tree, &mut files)?;
+        let opt_root = opt.display().to_string();
+        let opt_root = opt_root.trim_end_matches('/');
+        let opt_prefix = format!("{opt_root}/");
+        for path in &files {
+            let Some(info) = elf::read(path) else {
+                continue;
+            };
+            for item in info.rpath.iter().chain(info.runpath.iter()) {
+                if item == opt_root || item.starts_with(&opt_prefix) {
+                    errors.push(format!(
+                        "{} 残留指向 opt 的 rpath {item}",
+                        display(tree, path)
+                    ));
+                }
+            }
+        }
+        if !errors.is_empty() {
+            let layout = layout.as_str();
+            bail!(
+                "运行时审计失败（dependency_layout = {layout}）：\n  {}",
+                errors.join("\n  ")
+            );
+        }
+    }
     let mut artifacts: Vec<PathBuf> = Vec::new();
     for spec in entries {
         for pattern in &spec.patterns {
@@ -3993,6 +4084,28 @@ fn spec_prefixes(entries: &[EntrySpec], tree: &Path, path: &Path) -> BTreeSet<Pa
 
 fn display(tree: &Path, path: &Path) -> String {
     relative_to(tree, path)
+}
+
+/// 递归收集目录下所有非符号链接的 ELF 文件（不跟随目录软链接）。
+fn collect_elf_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_elf_files(&path, out)?;
+        } else if meta.is_file() && elf::is_elf(&path) {
+            out.push(path);
+        }
+    }
+    Ok(())
 }
 
 /// 清空 `LD_LIBRARY_PATH` 跑 ldd；返回 None 表示没有 ldd 或不是动态可执行文件。
@@ -4856,35 +4969,60 @@ mod tests {
     }
 
     #[test]
-    fn build_env_uses_profile_runtime_lib_dir() {
-        let env = build_env("/tree", "lib/custom", &[], &[]);
-        assert_eq!(
-            env["LD_LIBRARY_PATH"].split(':').next(),
-            Some("/tree/lib/custom")
-        );
+    fn build_env_has_no_ld_library_path() {
+        let env = build_env("/tree", &[], &[]);
+        assert!(!env.contains_key("LD_LIBRARY_PATH"));
         assert!(!env.contains_key("PHP_AUTOCONF"));
         assert!(!env.contains_key("PHP_AUTOHEADER"));
-
-        let deps = vec![PathBuf::from("/deps/zlib")];
-        let env = build_env("/tree", "", &deps, &[]);
-        assert!(!env["LD_LIBRARY_PATH"].contains("/tree/"));
-        assert!(env["LD_LIBRARY_PATH"].starts_with("/deps/zlib/lib"));
+        assert_eq!(env["LDFLAGS"], "");
     }
 
     #[test]
-    fn component_runtime_libs_append_without_duplicates() {
-        let mut env = build_env("/tree", "lib/phprt", &[PathBuf::from("/deps/libffi")], &[]);
-        append_runtime_libs(&mut env, &[PathBuf::from("/deps/libffi")]);
-        append_runtime_libs(&mut env, &[PathBuf::from("/deps/bzip2")]);
-        let parts: Vec<&str> = env["LD_LIBRARY_PATH"].split(':').collect();
+    fn component_runtime_rpath_append_without_duplicates() {
+        let mut env = build_env("/tree", &[PathBuf::from("/deps/libffi")], &[]);
+        append_runtime_rpath(&mut env, &[PathBuf::from("/deps/libffi")]);
+        append_runtime_rpath(&mut env, &[PathBuf::from("/deps/bzip2")]);
+        let ldflags = &env["LDFLAGS"];
+        assert_eq!(ldflags.matches("-rpath").count(), 1, "{ldflags}");
         assert_eq!(
-            parts,
-            [
-                "/tree/lib/phprt",
-                "/deps/libffi/lib",
-                "/deps/libffi/lib64",
-                "/deps/bzip2/lib",
-                "/deps/bzip2/lib64",
+            ldflags,
+            "-L/deps/libffi/lib -Wl,--disable-new-dtags,-rpath,\
+             /deps/libffi/lib:/deps/libffi/lib64:/deps/bzip2/lib:/deps/bzip2/lib64"
+        );
+    }
+
+    #[test]
+    fn build_env_rpath_follows_link_dirs() {
+        let deps = vec![PathBuf::from("/deps/zlib"), PathBuf::from("/deps/openssl")];
+        let env = build_env("/tree", &deps, &[]);
+        assert_eq!(
+            env["LDFLAGS"],
+            "-L/deps/zlib/lib -L/deps/openssl/lib \
+             -Wl,--disable-new-dtags,-rpath,\
+             /deps/zlib/lib:/deps/zlib/lib64:/deps/openssl/lib:/deps/openssl/lib64"
+        );
+    }
+
+    #[test]
+    fn cmake_linker_flags_keep_recipe_value() {
+        let flags = "-Wl,--disable-new-dtags,-rpath,/deps/zlib/lib";
+        let mut plan = crate::flow::FlowPlan {
+            configure: Some(Cmd::Program {
+                program: "cmake".to_owned(),
+                args: vec!["-DCMAKE_EXE_LINKER_FLAGS=-L/x".to_owned()],
+            }),
+            commands: Vec::new(),
+        };
+        append_cmake_linker_flags(&mut plan, flags).unwrap();
+        let Some(Cmd::Program { args, .. }) = &plan.configure else {
+            panic!("expected cmake configure");
+        };
+        assert_eq!(
+            args,
+            &[
+                format!("-DCMAKE_EXE_LINKER_FLAGS=-L/x {flags}"),
+                format!("-DCMAKE_SHARED_LINKER_FLAGS={flags}"),
+                format!("-DCMAKE_MODULE_LINKER_FLAGS={flags}"),
             ]
         );
     }
@@ -4894,7 +5032,7 @@ mod tests {
         // `--root` 默认是 `.`，解析出的工具前缀是相对的；子进程在解压目录里跑，
         // PATH 里必须是绝对路径，否则 phpize 找不到 autoconf。
         let tools = vec![PathBuf::from("./build/tools/autoconf-2.72")];
-        let env = build_env("/tree", "", &[], &tools);
+        let env = build_env("/tree", &[], &tools);
         let entries: Vec<&str> = env["PATH"].split(':').collect();
         assert_eq!(entries[0], "/tree/bin");
         let autoconf = &entries[1];
@@ -4913,7 +5051,7 @@ mod tests {
 
     #[test]
     fn signature_env_has_no_host_values() {
-        let env = build_env("/tree", "", &[], &[]);
+        let env = build_env("/tree", &[], &[]);
         assert_eq!(env["PATH"], "/tree/bin");
         assert_eq!(env["CFLAGS"], "-O2");
         assert_eq!(env["CXXFLAGS"], "-O2");
@@ -4926,12 +5064,12 @@ mod tests {
 
     #[test]
     fn static_deps_compile_with_pic() {
-        let mut env = build_env("/tree", "", &[], &[]);
+        let mut env = build_env("/tree", &[], &[]);
         add_static_pic(&mut env, Variant::Static);
         assert_eq!(env["CFLAGS"], "-O2 -fPIC");
         assert_eq!(env["CXXFLAGS"], "-O2 -fPIC");
 
-        let mut env = build_env("/tree", "", &[], &[]);
+        let mut env = build_env("/tree", &[], &[]);
         add_static_pic(&mut env, Variant::Shared);
         assert_eq!(env["CFLAGS"], "-O2");
         assert_eq!(env["CXXFLAGS"], "-O2");
@@ -4939,7 +5077,7 @@ mod tests {
 
     #[test]
     fn host_env_is_added_for_execution_only() {
-        let mut env = build_env("/tree", "", &[], &[]);
+        let mut env = build_env("/tree", &[], &[]);
         let host = HostEnv {
             path: Some("/host/bin".into()),
             cflags: Some("-march=native".into()),
@@ -4957,14 +5095,14 @@ mod tests {
         assert_eq!(env["PATH"], "/tree/bin:/host/bin");
 
         let deps = vec![PathBuf::from("/deps/zlib")];
-        let mut env = build_env("/tree", "", &deps, &[]);
+        let mut env = build_env("/tree", &deps, &[]);
         add_host_env(&mut env, &host, 4);
         assert_eq!(env["CPPFLAGS"], "-I/deps/zlib/include -DHOST");
     }
 
     #[test]
     fn sccache_wraps_cc_and_cxx_only_for_execution() {
-        let mut env = build_env("/tree", "", &[], &[]);
+        let mut env = build_env("/tree", &[], &[]);
         let before = env.clone();
         Sccache {
             cc: "gcc".to_owned(),
@@ -4973,7 +5111,7 @@ mod tests {
         .apply(&mut env);
         assert_eq!(env["CC"], "sccache gcc");
         assert_eq!(env["CXX"], "sccache g++");
-        for (key, value) in &before {
+        for (key, value) in before.iter() {
             if key == "CC" || key == "CXX" {
                 continue;
             }
@@ -5237,6 +5375,7 @@ mod tests {
             DependencyLayout::ProductLocal,
             &BTreeSet::new(),
             &[],
+            &opt,
         )
         .unwrap();
 
@@ -5278,6 +5417,7 @@ mod tests {
             DependencyLayout::ProductLocal,
             &BTreeSet::from(["demo".to_owned()]),
             &[],
+            &opt,
         )
         .unwrap();
         assert!(flat.is_dir());
@@ -5297,6 +5437,7 @@ mod tests {
             DependencyLayout::SharedOpt,
             &BTreeSet::new(),
             &[],
+            &opt,
         )
         .unwrap();
         assert!(!flat.exists());
@@ -5414,6 +5555,7 @@ mod tests {
             &runtime_deps,
             &deps,
             &BTreeSet::new(),
+            &root.join("opt"),
         )
         .unwrap_err()
         .to_string();
@@ -5432,9 +5574,75 @@ mod tests {
             &runtime_deps,
             &deps,
             &BTreeSet::new(),
+            &root.join("opt"),
         )
         .unwrap();
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn product_local_audit_rejects_opt_rpath() {
+        let root =
+            std::env::temp_dir().join(format!("phprt-audit-opt-rpath-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let tree = root.join("tree");
+        let opt = root.join("opt");
+        let plugin_dir = tree.join("lib/plugin");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        let source = root.join("plugin.c");
+        fs::write(&source, "int plugin(void){return 0;}\n").unwrap();
+        let elf = plugin_dir.join("demo.so");
+        let opt_lib = opt.join("demo-1/demo-id/lib");
+        let status = Command::new("cc")
+            .args(["-shared", "-fPIC", "-Wl,--disable-new-dtags"])
+            .arg(format!("-Wl,-rpath,{}", opt_lib.display()))
+            .arg("-o")
+            .arg(&elf)
+            .arg(&source)
+            .status();
+        let Ok(status) = status else {
+            return;
+        };
+        if !status.success() {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        let product = {
+            let mut product = product(&[]);
+            product.profile.runtime.lib_dir = "lib/phprt".into();
+            product
+        };
+        let error = audit_runtime(
+            &product,
+            &[],
+            &tree,
+            &[],
+            DependencyLayout::ProductLocal,
+            &[],
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &opt,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("lib/plugin/demo.so"), "{error}");
+        assert!(error.contains(&opt_lib.display().to_string()), "{error}");
+
+        // shared-opt 的入口 rpath 本来就指向 opt，不做这项检查。
+        audit_runtime(
+            &product,
+            &[],
+            &tree,
+            &[],
+            DependencyLayout::SharedOpt,
+            &[],
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &opt,
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -5630,7 +5838,7 @@ mod tests {
             let commands = vec![Cmd::Shell(format!(
                 "./configure --prefix={provisional} && make -C {work} install"
             ))];
-            let env = build_env(&tree, "lib/phprt", &[], &[]);
+            let env = build_env(&tree, &[], &[]);
             let artifacts = vec![Path::new(&format!("{provisional}/lib/libzstd.a")).to_path_buf()];
             let norm = dep_normalizer(
                 Path::new(&provisional),
@@ -5734,7 +5942,7 @@ mod tests {
         let build = |enabled: Vec<String>| {
             let features = BTreeMap::from([("libcurl".to_owned(), enabled)]);
             let (commands, labels) =
-                dep_build_commands(&reg, &target, &features, &ctx, None, None).unwrap();
+                dep_build_commands(&reg, &target, &features, &ctx, None, None, "").unwrap();
             let lines: Vec<String> = commands.iter().map(Cmd::display).collect();
             let record = dep_record(
                 &target,

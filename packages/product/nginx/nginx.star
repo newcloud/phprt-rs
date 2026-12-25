@@ -35,6 +35,7 @@ def target(ctx):
                 configure_options = {
                     "--with-ld-opt": [
                         "-L{dep:libxcrypt}/lib",
+                        "-Wl,-rpath,{dep:libxcrypt}/lib",
                     ],
                 },
             ),
@@ -65,9 +66,9 @@ def target(ctx):
                 "-I{dep:zlib}/include",
             ],
             "--with-ld-opt": [
-                "-L{dep:openssl}/lib",
-                "-L{dep:pcre2}/lib",
-                "-L{dep:zlib}/lib",
+                "-L{dep:openssl}/lib", "-Wl,-rpath,{dep:openssl}/lib",
+                "-L{dep:pcre2}/lib", "-Wl,-rpath,{dep:pcre2}/lib",
+                "-L{dep:zlib}/lib", "-Wl,-rpath,{dep:zlib}/lib",
             ],
         },
         artifacts = ["sbin/nginx"],

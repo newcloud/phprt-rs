@@ -1413,7 +1413,7 @@ TARGETS = {
 | `modes` | 挂载方式 → `mode(strategy, steps, artifacts, configure)` |
 | `defaults` | 组件来源（bundled / external）→ 默认挂载方式 |
 | `bundled_path` | bundled 组件的默认源码相对路径，支持 `{name}` |
-| `runtime.lib_dir` | `product-local` 的依赖库统一运行目录，相对安装树；同时作为构建时 `LD_LIBRARY_PATH` 的首项；空表示不收集依赖库 |
+| `runtime.lib_dir` | `product-local` 的依赖库统一运行目录，相对安装树；空表示不收集依赖库。不进入构建期搜索路径（构建期用依赖目录的 rpath） |
 | `runtime.rpath` | 产品自己的额外 rpath：安装树内相对 glob → rpath；指向 `lib_dir` 的条目由布局自动生成，不再写在这里 |
 | `runtime.self_managed` | 由产品自己装进产品树目录、不由 phprt 复制或写 rpath 的依赖槽名单；必须显式声明 |
 | `register` | 挂载方式 → 登记动作名；要和 `post_install` 里 `write_component_ini` 的 `register` 一致 |

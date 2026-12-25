@@ -251,7 +251,7 @@ default_answer = "y"
 | `shared-opt` | 不复制；入口产物链接时写指向 `opt/<包名>-<版本>-<build_id>/lib` 的绝对 `DT_RPATH`；产品树依赖 opt 存活 |
 
 - 复制按声明图求上界，不按真实 `DT_NEEDED` 精确裁剪；读 ELF 只用于安装后的双源对照诊断。
-- 安装后会跑审计：清空 `LD_LIBRARY_PATH` 用 `ldd` 验证每个入口产物的非系统依赖都解析到预期目录；声明闭包和实际 `DT_NEEDED` 不一致时告警，解析失败或库落到系统目录时报错。组件 recipe 可以用 `runtime_ignore`（SONAME -> 理由）按版本线跳过“由宿主进程加载、未在声明闭包里”的告警；复制与解析检查不变。
+- 安装后会跑审计：清空 `LD_LIBRARY_PATH` 用 `ldd` 验证每个入口产物的非系统依赖都解析到预期目录；`product-local` 安装树里所有非符号链接 ELF 不允许残留指向本次构建 opt 的绝对 `RPATH` / `RUNPATH`（`shared-opt` 的入口 rpath 本来就指向 opt，不做这项检查）。声明闭包和实际 `DT_NEEDED` 不一致时告警，解析失败、库落到系统目录或残留 opt 绝对 rpath 时报错。组件 recipe 可以用 `runtime_ignore`（SONAME -> 理由）按版本线跳过“由宿主进程加载、未在声明闭包里”的告警；复制与解析检查不变。
 - `dependency_layout` 和解析后的 opt 根都进构建身份：切换布局或改 shared-opt 的 opt 根会触发重建。
 - `shared-opt` + `--global` 要求 opt 目录是绝对路径（默认 `~/phprtopt` 满足）。
 - 产品把某个依赖自己装进产品树目录时，用产品 profile 的 `runtime.self_managed` 声明，phprt 不复制、也不写它的 opt rpath；见 [PRODUCT.md](../design/PRODUCT.md)。
@@ -2664,9 +2664,8 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | 变量 | 内容 |
 | --- | --- |
 | `CPPFLAGS` | 当前节点依赖闭包的 `-I<dep>/include` |
-| `LDFLAGS` | 当前节点依赖闭包的 `-L<dep>/lib` |
+| `LDFLAGS` | 当前节点依赖闭包的 `-L<dep>/lib`，之后追加构建期 rpath（`-Wl,--disable-new-dtags,-rpath,<dep>/lib:<dep>/lib64:...`，见下） |
 | `PKG_CONFIG_PATH` | 依赖的 `lib/pkgconfig` 和 `share/pkgconfig` |
-| `LD_LIBRARY_PATH` | 产品 profile 的 `runtime.lib_dir`（非空时）和当前节点依赖的 `lib` / `lib64`；组件节点再追加产品依赖闭包的 `lib` / `lib64`（组件步骤会运行已链接折叠组件依赖的产品可执行文件） |
 | `PATH` | `{tree}/bin`、本节点解析到的 built 工具 `bin`，再接原有 PATH；产品和组件另有产品输入的 `bin`（`bin = True` 时），依赖没有 |
 | `CFLAGS` / `CXXFLAGS` | `-O2`，再接 recipe / env，最后追加选中的 toolchain 档位参数 |
 | `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml` |
@@ -2675,6 +2674,14 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 依赖前缀指向 opt 条目的真实前缀（`<opt>/<包名>-<版本>-<8 位 build_id>`）：static 变体里
 只有 `.a`，shared 变体里只有 `.so`，pkg-config 读同一目录的 `.pc`。条目的
 `build.json` 用 `{prefix}` / `{dep:名字}` 占位，不写死路径。
+
+构建期运行时库位置通过 rpath 传下去，不设置 `LD_LIBRARY_PATH`：`LDFLAGS` 的 `-L`
+列表之后追加 `-Wl,--disable-new-dtags,-rpath,<dep>/lib:<dep>/lib64:...`。目录按依赖
+前缀传入顺序（每个前缀先 `lib` 后 `lib64`）去重，不含产品 profile 的
+`runtime.lib_dir`；组件节点再并入产品依赖闭包的前缀。CMake flow 的 dep / product
+把同一组 rpath 追加进 `CMAKE_EXE_LINKER_FLAGS` / `CMAKE_SHARED_LINKER_FLAGS` /
+`CMAKE_MODULE_LINKER_FLAGS`（保留 recipe 原值）；不读环境 `LDFLAGS` 的 nginx 在
+`--with-ld-opt` 里给每个 `-L` 补同目录 rpath。工具节点不注入 rpath。
 
 “再接原有 PATH”只发生在执行时；宿主的 `CFLAGS` / `CXXFLAGS` 也在执行时前置到工具
 生成的值前面，保证 toolchain 档位参数最后生效。宿主 `PATH` / `CPPFLAGS` / `LDFLAGS` /
@@ -2702,7 +2709,7 @@ phprt 把它写成 `MAKEFLAGS` 和 `CMAKE_BUILD_PARALLEL_LEVEL` 传给子进程�
 
 选中的 toolchain 档位把 `cflags` / `cxxflags` 追加进产品、依赖、组件节点的
 `CFLAGS` / `CXXFLAGS`；不作用于 tool 节点。工具节点只带 `{tool}` 依赖的 `bin`，不带
-产品树、`PKG_CONFIG_PATH` 和 `LD_LIBRARY_PATH`。
+产品树和 `PKG_CONFIG_PATH`。
 
 构建阶段使用绝对路径；`plan` 的输出仍然用相对项目根的路径。`--root` 默认是 `.`，
 解析出的工具前缀和 `{tool:NAME}` 在注入子进程环境前会换成绝对路径：子进程的工作目录
@@ -2730,13 +2737,18 @@ state 里有 `build`（OCI 实例）时，上面这些命令在实例里执行�
 
 工具的签名 `tool-sig` 是单独一份：节点 id、版本、url / sha256、实际编译器的
 `cc + 版本 + triple`、configure / make 程序与参数、编译相关环境白名单，以及依赖工具的
-签名。`PATH` / `PKG_CONFIG_PATH` / `LD_LIBRARY_PATH` / `MAKEFLAGS` /
+签名。`PATH` / `PKG_CONFIG_PATH` / `MAKEFLAGS` /
 `CMAKE_BUILD_PARALLEL_LEVEL` 和宿主执行时追加的值不进 `tool-sig`。工具签名变化只重编
 实际使用它的节点；工具不是版本解析的一部分，不进 `resolution=` 和方案指纹。
 
 依赖签名只按实际依赖闭包（`needs` / 已启用 feature 的 `needs`）计算，不把整个
 Registry 的 recipe 塞进签名；未选中的 feature 不进签名。签名不含时间戳、临时目录和
 随机数。
+
+- **构建环境变化后首次会全部重编**：构建期 rpath 写进 `LDFLAGS`，`LDFLAGS` 进签名，
+  所有非工具节点的签名和 dep `build_id` 都会变；升级后第一次 `install` 会重建全部 dep
+  和产品，不保留旧缓存兼容。构建环境不再包含 `LD_LIBRARY_PATH`；宿主环境自己设置的
+  值仍按原样继承，phprt 不写也不清除。
 
 签名一致且产物齐全时跳过。非 dep 节点签名变化时不再执行 recipe 清理命令：删除该
 节点的源码/构建工作目录并重新准备源码（有源码包的从下载缓存重新解压，bundled 组件

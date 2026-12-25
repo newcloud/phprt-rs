@@ -158,9 +158,9 @@ TARGET = product(
 | `modes` / `defaults` / `runtime` / `register` / `post_install` / `verify` / `verify_modules` / `entry` / `entry_template` / `audit` / `bundled_path` / `image` | 传了才替换，没传沿用 base |
 
 系列里的 `env` 会覆盖 profile 的 `env`，所以可以在共享 `CC` / `CXX` 的基础上
-只加该系列需要的变量。`runtime.lib_dir` 同时作为构建时 `LD_LIBRARY_PATH` 的首项
-和 `product-local` 的运行时收库目录；指向 `lib_dir` 的 `$ORIGIN` rpath 由布局
-自动生成，recipe 只写产品自己的额外路径。
+只加该系列需要的变量。`runtime.lib_dir` 是 `product-local` 的运行时收库目录，
+不再是构建期搜索路径（构建期依赖目录走链接 flags 里的 rpath）；指向 `lib_dir` 的
+`$ORIGIN` rpath 由布局自动生成，recipe 只写产品自己的额外路径。
 
 `runtime.self_managed` 声明由产品自己装进产品树目录的依赖槽（如 GreatSQL 的
 `lib/private` 里的 OpenSSL）：`product-local` 不复制到 `lib_dir`，`shared-opt`
