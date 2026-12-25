@@ -28,6 +28,7 @@ bcmath = "ext/bcmath.star"
 bz2 = "ext/bz2.star"
 calendar = "ext/calendar.star"
 ctype = "ext/ctype.star"
+dba = "ext/dba.star"
 curl = "ext/curl.star"
 dom = "ext/dom.star"
 exif = "ext/exif.star"
@@ -76,6 +77,11 @@ zlib = "ext/zlib.star"
 
 [components.bz2.deps]
 bzip2 = ["1.0"]
+
+[components.dba.deps]
+berkeley-db = ["5.3"]
+qdbm = ["1.8"]
+lmdb = ["0.9", "1.0"]
 
 [components.curl.deps]
 libcurl = ["7.88"]

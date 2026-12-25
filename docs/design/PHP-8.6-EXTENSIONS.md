@@ -619,6 +619,35 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   的 shared / `--static` 最小安装与 smoke。记录见
   `tests/ci/history/20261225-1800-ext-yac/`。
 
+### 3.20 内置扩展 dba（2026-12-25，7.4～8.6）
+
+- **组件**：各系列 `ext/dba.star`，`--enable-dba`，`modes = ["static", "shared"]`；
+  7.4～8.6 上游 `ext/dba/config.m4` 的选项相同，8 份 recipe 内容一致。不写
+  `BUILTIN_DISABLE`（上游默认不编 dba），不进 `[default_components]`。
+- **handler feature**：`cdb` / `inifile` / `flatfile` 随源码附带，未选中时显式传
+  `--without-cdb` / `--disable-inifile` / `--disable-flatfile`（上游开启 dba 时这三个默认开）；
+  `db4` / `qdbm` / `lmdb` 分别 `needs` `berkeley-db` / `qdbm` / `lmdb`。`php@` bundle
+  的 `[component_options.dba."<系列>"]` 默认打开 `cdb` / `inifile` / `flatfile`。
+  gdbm、ndbm、dbm、db1～db3、tcadb 记 ignored。
+- **新增依赖**
+  - `berkeley-db` 5.3（5.3.28，Sleepycat 许可证的最后一条线）：GCC 14+ 把 configure
+    探测程序的 `main() {` 当错误，mutex 探测失败会退到已删除的 FCNTL mutex 而报错，
+    configure 加 `-std=gnu17 -Wno-error=implicit-int -Wno-error=implicit-function-declaration`；
+    `src/dbinc/atomic.h` 的 `__atomic_compare_exchange` 与 GCC 内建同名，按 Fedora
+    libdb 补丁用 sed 改名；只编 `libdb-5.3.la` / `libdb.a`。
+  - `qdbm` 1.8（1.8.78，上游已停维护；fallabs.com 已失效，改用 dbmx.net）：上游
+    Makefile 把 `-L$HOME/lib -L/usr/local/lib` 和 `LD_RUN_PATH` 写进链接命令，构建时
+    覆盖 `LIBLDFLAGS` / `LDENV`，只编库。
+  - `lmdb` 0.9（0.9.36）/ 1.0（1.0.2）：上游只有 `libraries/liblmdb/Makefile`；0.9 的
+    `liblmdb.so` 无 SONAME、不生成 `lmdb.pc`，recipe 手写一份；1.0 的 SONAME 是
+    `liblmdb.so.1`。两条线在 7.4～8.6 都通过，bundle 默认 `lmdb = "1.0"`。
+- **验证**：36/36 通过、无警告。8 个系列 × 产品 shared / `--static` × lmdb 0.9 / 1.0
+  的 32 个六 handler 用例；7.4 / 8.5 / 8.6 的 `dba=mode:shared`（`dba.so`）3 个；8.5
+  只用 bundle 默认 feature 1 个。烟测 `tests/php-ext/dba.php` 覆盖每个 handler 的写、读、
+  替换、删除、遍历、二进制值（inifile 只测文本值）和重开读取；shared 用例三个库都解析到
+  树内 `lib/phprt`，static 用例不动态链接它们；7.4 / 8.5 / 8.6 `audit` 的
+  `component:dba` 选项全部处置。记录见 `tests/ci/history/20261225-2300-ext-dba/`。
+
 ## 4. 本轮变更
 
 - `crates/upstream/src/version.rs`：预发布后缀排在正式版之前，补丁字母保持不变；单测覆盖 `8.6.0RC3 < 8.6.0`。

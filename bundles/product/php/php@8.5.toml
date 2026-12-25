@@ -59,7 +59,13 @@ yac = "3.0"
 [component_options.ffi."8.5"]
 mode = "shared"
 
+[component_options.dba."8.5"]
+features = ["cdb", "inifile", "flatfile"]
+
 [deps]
+berkeley-db = "5.3"
+qdbm = "1.8"
+lmdb = "1.0"
 sqlite = "3.55"
 zstd = "1.6"
 brotli = "1.2"

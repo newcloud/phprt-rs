@@ -1,0 +1,5 @@
+# QDBM 1.8.78：上游最后一个版本（2010），已停止维护；原 fallabs.com 地址失效，用作者新站点。
+[versions."1.8"]
+artifacts = [
+  { version = "1.8.78", url = "https://dbmx.net/qdbm/qdbm-1.8.78.tar.gz", sha256 = "b466fe730d751e4bfc5900d1f37b0fb955f2826ac456e70012785e012cdcb73e" },
+]

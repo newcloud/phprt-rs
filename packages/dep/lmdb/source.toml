@@ -1,0 +1,16 @@
+# LMDB：0.9 是长期稳定线，1.0 是新主线（SONAME liblmdb.so.1）。
+[versions."1.0"]
+artifacts = [
+  { version = "1.0.2", url = "https://github.com/LMDB/lmdb/archive/refs/tags/LMDB_1.0.2.tar.gz", sha256 = "17e4cb8e80874fccc1ff6f7d5fdb62f029624967d001ff40c47c0fb7a5b42d7d" },
+]
+
+[versions."0.9"]
+artifacts = [
+  { version = "0.9.36", url = "https://github.com/LMDB/lmdb/archive/refs/tags/LMDB_0.9.36.tar.gz", sha256 = "7d55c3cbc1ef55f9b0076d3ddb16d0d9996d05b9caa7ca889ce10430ac677b90" },
+]
+
+[upstream]
+url = "https://github.com/LMDB/lmdb.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>LMDB_[0-9][0-9.]*)\\n"
+version = "^LMDB_(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/LMDB/lmdb/archive/refs/tags/{link}.tar.gz"

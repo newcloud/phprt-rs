@@ -868,6 +868,14 @@ PHP 默认不编它们。依赖库在 catalog 里的版本线：
 | `xml` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xml`（`--with-expat` 记 ignored；自动带入依赖组件 `libxml`） |
 | `xmlreader` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xmlreader`（自动带入依赖组件 `libxml`） |
 | `xmlwriter` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xmlwriter`（自动带入依赖组件 `libxml`） |
+| `dba` | `berkeley-db` / `qdbm` / `lmdb`（按 feature） | 5.3（5.3.28）/ 1.8（1.8.78）/ 1.0（1.0.2，另有 0.9 线 0.9.36） | `--enable-dba`；handler 见下文 |
+
+`dba` 的六个 handler 都是 feature：`cdb`、`inifile`、`flatfile` 随 PHP 源码附带，不需要
+外部库；`db4`（Berkeley DB 5.3）、`qdbm`、`lmdb` 各引入对应依赖。7.4～8.6 的 `php@` bundle
+用 `[component_options.dba]` 默认打开 `cdb`、`inifile`、`flatfile`；未选中的附带 handler
+显式关闭。`lmdb` 的 0.9 / 1.0 两条线在 7.4～8.6 都实测通过，bundle 默认 1.0，可用
+`--dep lmdb=0.9` 改选。gdbm（GPL，且不能与 qdbm 同时开）、ndbm、dbm、db1～db3、tcadb
+记为 ignored。`dba` 不进 `[default_components]`，也未加入 `php-full-ext` bundle。
 
 ```bash
 phprt add php@8.5 gmp
@@ -886,6 +894,8 @@ phprt add php@8.5 simplexml
 phprt add php@8.5 xml
 phprt add php@8.5 xmlreader
 phprt add php@8.5 xmlwriter
+phprt add php@8.5 dba                  # 默认 cdb / inifile / flatfile
+phprt add php@8.5 "dba=feature:[cdb,inifile,flatfile,db4,qdbm,lmdb]"
 phprt add php@8.5 zstd                 # 外部扩展，shared；使用树内 zstd
 phprt add php@8.5 brotli               # 外部扩展，shared；使用树内 brotli
 phprt add php@8.5 lz4                  # 外部扩展，shared；使用树内 lz4

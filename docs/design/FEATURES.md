@@ -287,6 +287,9 @@ features = {
 | openssl `--with-openssl-argon2` / `--with-openssl-legacy-provider` | 8.4 起才有 | feature，requires php 8.4+ |
 | pdo_mysql `--with-zlib-dir`（7.4～8.3，8.4 起上游删除） | 无作用：7.4 只用于 libmysqlclient，8.0～8.3 只声明不使用；mysqlnd 的 zlib 由 `needs` 提供 | ignored |
 | mysqli / pdo_mysql 的 mysqlnd 压缩依赖 | 常用（mysqlnd 压缩协议默认开启，上游 configure 独立探测并链接 zlib） | 组件 `needs = ["zlib"]`，`[components.mysqli.deps]` / `[components.pdo_mysql.deps]` 允许 `zlib = ["1.3"]`；不暴露 `--disable-mysqlnd-compression-support` |
+| dba `--with-cdb` / `--enable-inifile` / `--enable-flatfile` | 常用，随源码附带、无外部依赖；上游开启 dba 时默认开 | feature，`php@` bundle 默认开；未选中时用 `disable` 传 `--without-cdb` / `--disable-inifile` / `--disable-flatfile` |
+| dba `--with-db4` / `--with-qdbm` / `--with-lmdb` | 有需求（Debian 默认开启这三个） | feature，分别 `needs=["berkeley-db"]` / `["qdbm"]` / `["lmdb"]`，默认关 |
+| dba `--with-gdbm` / `--with-ndbm` / `--with-dbm` / `--with-db1`～`--with-db3` / `--with-tcadb` | 少用：gdbm 为 GPL 且不能与 qdbm 同开；其余为旧接口或已停维护的库 | ignored |
 | swoole `--enable-cares` | 常用（异步 DNS） | feature + `needs=["c-ares"]`，默认关 |
 | swoole `--enable-brotli` / `--enable-zstd` | 6.3 有一定需求，依赖已有 brotli / zstd | 6.3 feature `brotli` / `zstd`（`needs=["brotli"]` / `["zstd"]`，默认关）；其它线 `ignored` |
 | libxml2 `--with-zlib` / `--with-iconv` | 常用（压缩读取与字符编码转换），Fedora / Debian 的 libxml2 均开启 | dep feature `zlib`（`needs=["zlib"]`） / `iconv`，默认开（`[dep_options.libxml2."libxml2@2.15"]` / `"libxml2@2.11"`） |
