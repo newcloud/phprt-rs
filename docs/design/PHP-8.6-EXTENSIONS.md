@@ -352,6 +352,9 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   `stale` 均为空、`note` 为空。
 - 观察 / 边界：shared PHP 8.2～8.6 安装存在 `bin/php` 需树内 `libz.so.1` 的
   非致命声明闭包警告（`mysqli` / `mysqlnd` 路径带入，未改 PHP recipe）；
+  2026-12-25 后续已在 `mysqli` / `pdo_mysql` recipe 声明 `needs = ["zlib"]`、
+  在 `package.toml` 允许 `zlib = ["1.3"]` 修复，见
+  `tests/ci/history/20261225-2013-ext-mysqli-zlib/`。
   `mysqlnd_ed25519` 的 `--ri` 显示 `Version => 1.0.1`（上游源码内版本号），
   包 / 组件状态版本为 1.0.2。未跑上游 PHPT（`xz` 上游
   `xzencode_error_php8.phpt` 在 PHP 8.2 因测试自身引用未定义常量 `FORCE_DEFLATE`

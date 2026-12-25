@@ -842,7 +842,7 @@ phprt 把组件源码复制进 PHP 源码树 `ext/<name>`、解析其声明的 `
 或用 `--component <名>=mode:shared` 改为共享模块。只想保留少数几个时用
 `--disable-default-component all --component "curl,mysqli,pdo_mysql"` 先清空再按需加。
 不用数据库时需同时关闭 `pdo` 及其驱动（`pdo_sqlite` / `pdo_mysql` / `mysqli` 等）；
-`mysqlnd` 不单独登记，随 `mysqli` / `pdo_mysql` 隐式构建。
+`mysqlnd` 不单独登记，随 `mysqli` / `pdo_mysql` 隐式构建；两者在 7.4～8.6 都依赖 `zlib`。
 
 内置扩展 `simplexml`、`xml`、`xmlreader`、`xmlwriter`、`gmp`、`tidy`、`pgsql`、
 `pdo_pgsql`、`readline`、`bz2`、`ldap`、`ftp`、`soap`、`snmp`、`xsl`（以及 `xsl` 的

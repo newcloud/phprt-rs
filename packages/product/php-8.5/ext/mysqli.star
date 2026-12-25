@@ -6,6 +6,8 @@ def target(ctx):
         modes = ["static", "shared"],
         # shared 走 standalone / phpize，需要 autoconf；static 只用不到。
         tools = [tool("autoconf", min = "2.68")],
+        # mysqlnd 压缩协议默认开启，上游 configure 独立探测 zlib。
+        needs = ["zlib"],
         configure = ["--with-mysqli=mysqlnd"],
         ignored = {
             # mysqlnd 模式下 socket 路径用编译期默认值，不需要指定。

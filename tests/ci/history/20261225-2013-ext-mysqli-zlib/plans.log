@@ -1,0 +1,16 @@
+PASS 7.4 mysqli: 3. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 7.4 pdo_mysql: 4. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.0 mysqli: 3. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.0 pdo_mysql: 4. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.1 mysqli: 3. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.1 pdo_mysql: 4. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.2 mysqli: 2. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.2 pdo_mysql: 3. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.3 mysqli: 2. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.3 pdo_mysql: 3. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.4 mysqli: 2. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.4 pdo_mysql: 3. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.5 mysqli: 2. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.5 pdo_mysql: 3. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.6 mysqli: 2. dep:zlib                  2.3.3  shared  package zlib-ng-compat
+PASS 8.6 pdo_mysql: 3. dep:zlib                  2.3.3  shared  package zlib-ng-compat

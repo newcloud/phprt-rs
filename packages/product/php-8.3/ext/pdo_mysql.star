@@ -1,16 +1,17 @@
 def target(ctx):
     self = ctx["self"]
 
-    ignored = {}
-    # 7.4 ~ 8.3 有 --with-zlib-dir，8.4 起上游已删除；它只在链接 libmysqlclient
-    # 时用来指定 libz 路径，我们固定 mysqlnd，不暴露。
-    if ctx["product_series"] in ("7.4", "8.0", "8.1", "8.2", "8.3"):
-        ignored["--with-zlib-dir"] = "少用：mysqlnd 压缩走 PHP 的 zlib，不单独指定库路径"
+    # 上游 --with-zlib-dir 只在链接 libmysqlclient 时指定 libz 路径；
+    # 固定 mysqlnd（由 zlib 依赖槽提供），不暴露。
+    ignored = {
+        "--with-zlib-dir": "少用：mysqlnd 压缩固定使用 zlib 依赖槽，不单独指定库路径",
+    }
 
     return component(
         modules = ["pdo_mysql"],
         modes = ["static", "shared"],
-        needs = [component("pdo")],
+        # mysqlnd 压缩协议默认开启，上游 configure 独立探测 zlib。
+        needs = ["zlib", component("pdo")],
         # shared 走 standalone / phpize，需要 autoconf；static 只用不到。
         tools = [tool("autoconf", min = "2.68")],
         ignored = ignored,
