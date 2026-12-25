@@ -1,0 +1,14 @@
+schema = 1
+
+kind = "component"
+name = "uv"
+product = "php"
+
+recipe = "uv.star"
+
+# 0.3.1 的 package.xml 要求 PHP >= 8.0.0；8.0～8.6 全部验证。
+[compat."0.3"]
+series = ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
+
+[compat."0.3".deps]
+libuv = ["1.53"]

@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson,maxminddb,snappy}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -44,7 +44,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 只有预发布版本能编过的扩展（redis、xdebug），等稳定版再写线和默认值。
 - `opcache` 从 PHP 8.5 起由上游强制静态编入，phprt 只做默认登记和 `php -m` 校验。
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
-  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`parallel`、
+  `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`parallel`、
   `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
   `deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
@@ -510,6 +510,43 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   `libsnappy.so.1` 解析到树内 `lib/phprt`，static `bin/php` 不动态链接
   `libsnappy`，`ldd` 仅剩系统基础库（含 `libstdc++` / `libgcc_s`）；`--ri` 显示
   0.2.3 与 1.3.1。记录见 `tests/ci/history/20261224-2240-ext-snappy/`。
+
+### 3.18 C3 uv（2026-12-25）
+
+接入 `amphp/ext-uv` 0.3.1 与树内 `libuv` 1.53.0：
+
+- **`libuv` 1.53 / 1.53.0**
+  - 组件 `packages/dep/libuv/`，CMake 构建；关闭 `LIBUV_BUILD_TESTS` /
+    `LIBUV_BUILD_BENCH`，`CMAKE_POSITION_INDEPENDENT_CODE=ON`、
+    `CMAKE_BUILD_TYPE=Release`、`CMAKE_INSTALL_LIBDIR=lib`；shared / static 各用
+    独立构建目录 `libuv-build-{variant}`，分别设 `LIBUV_BUILD_SHARED=ON` 与
+    `LIBUV_BUILD_SHARED=OFF`（static 用 `on` 列表显式追加）。
+  - shared 运行时 artifacts 只写 `lib/libuv.so`（产品树部署为 `libuv.so.1`），
+    不把 `libuv.pc` 等非 ELF 文件放入运行时部署清单；公共 artifacts 包含
+    `include/uv.h`、`include/uv/*.h` 与 `lib/pkgconfig/libuv-static.pc`。
+- **`uv` 0.3.1**
+  - 组件 `packages/components/php/uv/`，`modes = ["static", "shared"]`、
+    `needs = ["libuv", component("sockets")]`、configure
+    `--with-uv={dep:libuv}`、ini `21-uv.ini`；compat 0.3 / 8.0～8.6，
+    依赖约束 `libuv = ["1.53"]`。
+  - 上游 `PHP_ADD_EXTENSION_DEP(uv, sockets, true)` 对应硬依赖内置 `sockets`；
+    显式传 `--with-uv` 目录进入非 pkg-config 分支，避免共享 / 静态 libuv 的
+    pkg-config 文件名差异。
+  - `env = {"LIBS": "-lpthread -ldl -lrt -lm"}` 供 static fold 链接 `libuv.a`
+    时补齐依赖；Linux / PHP 8.6 下无需 prepare 补丁，`uv_tcp_open` /
+    `uv_udp_open` 可直接接收 `sockets` 的 `Socket` 对象；`uv_poll_init` 在 PHP 8
+    的 `Z_PARAM_RESOURCE` 只接受 stream 资源，属于上游既有行为。
+  - 写入 8.0～8.6 `php@` / `php-full-ext@` 顶层线和各 Bundle
+    `[deps] libuv = "1.53"`，full-ext `[default_components]` 加入 `uv`；
+    `php-zts-embed@8.6` 同步；`php-full-ext@8.6` 默认 78 个扩展、29 个外部扩展。
+- 验证：8.0～8.6 最小安装 shared / `--static` 14/14 通过；烟测覆盖 `uv_async`、
+  `uv_timer`、`Socket` 对象经 `uv_tcp_open` + `uv_read_start` 读写与 stream 资源
+  经 `uv_poll_init` 轮询；上游 57 个 PHPT 每系列每模式 54 PASS / 2 SKIP /
+  1 无 tty 环境失败（`800-uv_tty.phpt` 在 pty 下单跑 PASS）；8.5 / 8.6 `audit`
+  的 `component:uv` 选项全部处置为 configure / ignored；shared `uv.so` 的
+  `libuv.so.1` 解析到树内 `lib/phprt`，static `bin/php` 不动态链接 `libuv`；
+  `--ri` 显示 0.3.1 与 1.53。记录见
+  `tests/ci/history/20261225-0850-ext-uv/`。
 
 ## 4. 本轮变更
 
