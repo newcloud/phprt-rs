@@ -2646,6 +2646,11 @@ feature、依赖转授、版本线、绑定），以及每个组件在这棵树�
 | external standalone 组件 | `.phprt/build/build-<安装目标>@<系列>/<名字>/<补丁>` | profile 的 steps |
 | fold 组件 | 不单独建节点 | 只贡献源码路径和 configure 参数；external 组件的 `prepare` 在产品 `./configure` 之前于组件源码目录执行 |
 
+工具前缀跨产品、跨项目共用（`local_build_dir` 指向共享目录时也一样），按已发布产物对待：
+构建、Build Environment Strip 和写 `.phprt-installed` 都在工具锁
+（`<build-dir>/.locks/tool-<名字>-<版本>.lock`）内、且只在本次实际构建时做一次；拿到锁后先复核
+完成标记，已建好就复用。复用的工具不做 Strip、不改任何文件，另一个安装正在运行同一个工具时不会冲突。
+
 表格里的路径相对项目根；本地默认构建目录是 `.phprt/build`（跟随 `local_internal_dir`），
 全局模式是 `~/phprtbuild`。产品和组件放在 `<构建目录>/build-<安装目标>@<系列>/` 下，
 不同产品系列互不共用；依赖和工具跨产品共享，分别在 `<构建目录>/deps/src/` 和

@@ -437,6 +437,8 @@ pub fn run(
     }
 
     let mut steps = Vec::new();
+    // 工具步骤的收尾信息：按步骤 tag 查。Strip 和完成标记在工具锁内、本次实际构建时做。
+    let mut tool_finish: BTreeMap<String, ToolFinish> = BTreeMap::new();
     let mut component_artifacts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // 运行时布局要用的信息：产品自管的依赖槽，以及每个入口节点的产物模式和闭包。
     let self_managed: BTreeSet<String> = product
@@ -491,6 +493,18 @@ pub fn run(
                 fs::create_dir_all(&planned.work)
                     .with_context(|| format!("建不了构建目录 {}", planned.work.display()))?;
             }
+            tool_finish.insert(
+                step_tag(target),
+                ToolFinish {
+                    prefix: prefix.clone(),
+                    sig: tool_sigs
+                        .get(&(target.name.clone(), target.version.clone()))
+                        .cloned()
+                        .unwrap_or_default(),
+                    artifacts: artifacts.clone(),
+                    lock: layout::tool_lock_path(&root, &target.name, &target.version),
+                },
+            );
             steps.push(Step {
                 tag: step_tag(target),
                 dep: None,
@@ -927,6 +941,8 @@ pub fn run(
         deps: &plan.deps,
         active: RefCell::new(None),
         strip: &opts.build_environment_strip,
+        tools: &tool_finish,
+        active_tool: RefCell::new(None),
     };
     phprt_build::run_with(
         &steps,
@@ -936,15 +952,6 @@ pub fn run(
     // 产品对 opt 条目的本地引用，供 GC 和增量重建使用；和 state / scheme 无关。
     write_dep_relations(&tree_path, &dep_builds)?;
 
-    // 工具前缀里的安装标记：只是可重建缓存的清单，不进产品 marker / state 的产品身份。
-    for target in order.iter().filter(|node| node.kind == Kind::Tool) {
-        let prefix = layout::tool_prefix(&tools_dir, &target.name, &target.version);
-        let sig = tool_sigs
-            .get(&(target.name.clone(), target.version.clone()))
-            .map(String::as_str)
-            .unwrap_or("");
-        finish_tool(&prefix, sig, &opts.build_environment_strip)?;
-    }
 
     let tree = PathBuf::from(&tree);
     // rpath 用本产品解析到的 patchelf：宿主满足就用宿主，否则用 build/tools 里
@@ -2481,7 +2488,8 @@ fn path_exists(path: &Path) -> bool {
     !found.is_empty()
 }
 
-/// 对一个 Tool 前缀执行 Build Environment Strip；Strip 成功后才写 `.phprt-installed`。
+/// 本次实际构建的 Tool 前缀：执行 Build Environment Strip，成功后才写 `.phprt-installed`。
+/// 调用方持有工具锁；复用的工具不调用。
 /// 工具节点按宿主工具链构建，Strip 始终用 GNU 分组，不跟随显式选择的编译器族。
 fn finish_tool(prefix: &Path, sig: &str, strip: &crate::strip::StripConfig) -> Result<()> {
     let strip = &strip.with_tool(None);
@@ -2528,10 +2536,45 @@ struct DepHandler<'a> {
     deps: &'a BTreeMap<DepKey, PlannedDep>,
     active: RefCell<Option<ActiveDep>>,
     strip: &'a crate::strip::StripConfig,
+    /// 工具步骤 tag -> 收尾信息。
+    tools: &'a BTreeMap<String, ToolFinish>,
+    /// 正在构建的工具持有的锁；完成或失败时释放。
+    active_tool: RefCell<Option<fs::File>>,
+}
+
+/// 一个工具前缀的收尾：锁、签名、产物。
+///
+/// 工具前缀是多个产品、多个项目共用的已发布产物：只在本次实际构建时 Strip 和写
+/// `.phprt-installed`，并且在工具锁内做；复用时不改动任何文件（运行中的可执行文件
+/// 被改写会报 ETXTBSY）。
+struct ToolFinish {
+    prefix: PathBuf,
+    sig: String,
+    artifacts: Vec<PathBuf>,
+    lock: PathBuf,
+}
+
+impl ToolFinish {
+    fn installed(&self) -> bool {
+        let marker = fs::read_to_string(self.prefix.join(".phprt-installed")).unwrap_or_default();
+        marker.trim() == self.sig
+            && !self.artifacts.is_empty()
+            && self.artifacts.iter().all(|path| path.exists())
+    }
 }
 
 impl Handler for DepHandler<'_> {
     fn prepare(&self, step: &Step) -> Result<Action> {
+        if let Some(tool) = self.tools.get(&step.tag) {
+            let lock = crate::filelock::lock(&tool.lock)?;
+            // 等锁期间另一个进程可能已经建好：在锁内复核，建好就复用，不再碰文件。
+            if tool.installed() {
+                drop(lock);
+                return Ok(Action::Reuse("已复用".to_owned()));
+            }
+            *self.active_tool.borrow_mut() = Some(lock);
+            return Ok(Action::Run { start: 0 });
+        }
         let Some(key_text) = &step.dep else {
             return Ok(Action::Run { start: 0 });
         };
@@ -2756,6 +2799,14 @@ impl Handler for DepHandler<'_> {
     }
 
     fn complete(&self, step: &Step, reused: bool) -> Result<()> {
+        if let Some(tool) = self.tools.get(&step.tag) {
+            let lock = self.active_tool.borrow_mut().take();
+            if !reused {
+                finish_tool(&tool.prefix, &tool.sig, self.strip)?;
+            }
+            drop(lock);
+            return Ok(());
+        }
         if step.dep.is_none() {
             return Ok(());
         }
@@ -2790,6 +2841,7 @@ impl Handler for DepHandler<'_> {
     }
 
     fn fail(&self, step: &Step) -> Result<()> {
+        self.active_tool.borrow_mut().take();
         if step.dep.is_none() {
             return Ok(());
         }
@@ -6379,6 +6431,8 @@ mod tests {
             deps: &first.deps,
             active: RefCell::new(None),
             strip: test_strip(),
+            tools: &BTreeMap::new(),
+            active_tool: RefCell::new(None),
         };
         let result = phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -6419,6 +6473,8 @@ mod tests {
             deps: &first.deps,
             active: RefCell::new(None),
             strip: test_strip(),
+            tools: &BTreeMap::new(),
+            active_tool: RefCell::new(None),
         };
         phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -6509,6 +6565,8 @@ mod tests {
                 session: initial,
             })),
             strip: &opts.build_environment_strip,
+            tools: &BTreeMap::new(),
+            active_tool: RefCell::new(None),
         };
         let err = <DepHandler as Handler>::complete(&handler, &step, false).unwrap_err();
         assert!(err.to_string().contains("strip"), "{err:#}");
@@ -6546,6 +6604,76 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// 已装好的共享工具在锁内复核后复用，不 Strip、不改写任何文件（运行中改写会 ETXTBSY）；
+    /// 本次实际构建的工具在锁内 Strip 后写标记。
+    #[test]
+    fn reused_tool_is_left_untouched_and_built_tool_is_stripped_once() {
+        let root =
+            std::env::temp_dir().join(format!("phprt-tool-finish-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let prefix = root.join("tools/demo-1");
+        fs::create_dir_all(prefix.join("bin")).unwrap();
+        let bin = prefix.join("bin/demo");
+        fs::copy("/bin/true", &bin).unwrap();
+        fs::write(prefix.join(".phprt-installed"), "sig-1\n").unwrap();
+        let before = fs::metadata(&bin).unwrap().modified().unwrap();
+
+        let tag = "[tools] demo 1".to_owned();
+        let mut tools = BTreeMap::new();
+        tools.insert(
+            tag.clone(),
+            ToolFinish {
+                prefix: prefix.clone(),
+                sig: "sig-1".to_owned(),
+                artifacts: vec![bin.clone()],
+                lock: root.join("locks/tool-demo-1.lock"),
+            },
+        );
+        let strip = enabled_test_strip();
+        let deps = BTreeMap::new();
+        let handler = DepHandler {
+            root: &root,
+            ui: Mode::Plain,
+            deps: &deps,
+            active: RefCell::new(None),
+            strip: &strip,
+            tools: &tools,
+            active_tool: RefCell::new(None),
+        };
+        let mut step = reset_step(&tag, root.join("work"), "x", None);
+        step.dep = None;
+        let action = <DepHandler as Handler>::prepare(&handler, &step).unwrap();
+        assert!(matches!(action, phprt_build::Action::Reuse(_)));
+        <DepHandler as Handler>::complete(&handler, &step, true).unwrap();
+        assert_eq!(fs::metadata(&bin).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(prefix.join(".phprt-installed")).unwrap(),
+            "sig-1\n"
+        );
+
+        // 签名变了：本次要构建，完成后在锁内写新标记。
+        tools.get_mut(&tag).unwrap().sig = "sig-2".to_owned();
+        let handler = DepHandler {
+            root: &root,
+            ui: Mode::Plain,
+            deps: &deps,
+            active: RefCell::new(None),
+            strip: test_strip(),
+            tools: &tools,
+            active_tool: RefCell::new(None),
+        };
+        let action = <DepHandler as Handler>::prepare(&handler, &step).unwrap();
+        assert!(matches!(action, phprt_build::Action::Run { .. }));
+        assert!(handler.active_tool.borrow().is_some(), "构建期间持有工具锁");
+        <DepHandler as Handler>::complete(&handler, &step, false).unwrap();
+        assert!(handler.active_tool.borrow().is_none(), "完成后释放工具锁");
+        assert_eq!(
+            fs::read_to_string(prefix.join(".phprt-installed")).unwrap(),
+            "sig-2\n"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn damaged_session_recreates_workspace_and_mismatched_id_refuses() {
         // 会话缺失/损坏：删除旧工作区重新创建，不把旧源码当可恢复。
@@ -6573,6 +6701,8 @@ mod tests {
             deps: &planned_plan.deps,
             active: RefCell::new(None),
             strip: test_strip(),
+            tools: &BTreeMap::new(),
+            active_tool: RefCell::new(None),
         };
         let err = phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -6618,6 +6748,8 @@ mod tests {
             deps: &planned_plan.deps,
             active: RefCell::new(None),
             strip: test_strip(),
+            tools: &BTreeMap::new(),
+            active_tool: RefCell::new(None),
         };
         let err = phprt_build::run_with(
             std::slice::from_ref(&step),
@@ -6671,6 +6803,8 @@ mod tests {
             deps: &planned_plan.deps,
             active: RefCell::new(None),
             strip: test_strip(),
+            tools: &BTreeMap::new(),
+            active_tool: RefCell::new(None),
         };
         let _ = phprt_build::run_with(
             std::slice::from_ref(&step),

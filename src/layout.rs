@@ -317,6 +317,11 @@ pub fn dep_lock_path(root: &Path, package: &str, version: &str, build_id: &str) 
     ))
 }
 
+/// 工具前缀的构建锁：构建、Strip、写完成标记都在锁内。
+pub fn tool_lock_path(root: &Path, name: &str, version: &str) -> PathBuf {
+    locks_dir(root).join(format!("tool-{name}-{version}.lock"))
+}
+
 /// 构建期工具的源码根：`<build-dir>/tools/src`。
 /// 放在 tools 下，构建目录顶层只留产品构建根和 logs。
 pub fn tools_src_dir() -> String {
