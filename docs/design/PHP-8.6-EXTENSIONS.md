@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、49 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv,yac}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、52 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv,yac}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -647,6 +647,50 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   替换、删除、遍历、二进制值（inifile 只测文本值）和重开读取；shared 用例三个库都解析到
   树内 `lib/phprt`，static 用例不动态链接它们；7.4 / 8.5 / 8.6 `audit` 的
   `component:dba` 选项全部处置。记录见 `tests/ci/history/20261225-2300-ext-dba/`。
+
+### 3.21 内置扩展 odbc / pdo_odbc（2026-12-26，7.4～8.6）
+
+- **组件**：各系列 `ext/odbc.star`、`ext/pdo_odbc.star`，`modes = ["static", "shared"]`；不写
+  `BUILTIN_DISABLE`（上游默认不编这两个扩展），不进 `[default_components]`，也未加入
+  `php-full-ext`。`pdo_odbc` 的 `needs` 还包含组件 `pdo`，选择它会自动带入 `pdo`。
+- **依赖 `unixodbc` 2.3（2.3.14）**：上游只提供源码；统一只保留 `libodbc` / `libodbcinst`、
+  public 头文件和 `odbc.pc` / `odbcinst.pc`，删除 `isql` / `odbcinst` 等命令、man、
+  示例 ini 和 `libodbccr`。`libltdl` 以 convenience 库编进库；configure 生成的 pc 把
+  `Libs.private` 写成构建目录的 `$(top_build_prefix)libltdl/libltdlc.la`，安装后改为
+  `-lpthread`，静态 `bin/php` 才能链接 `libodbc.a`。shared 的 `libodbc.so.2` /
+  `libodbcinst.so.2`、static 的 `libodbc.a` / `libodbcinst.a` 都实测通过。
+- **odbc 选项**：7.4～8.4 的 `ext/odbc/config.m4` 还有 Adabas D、SAP DB、Solid、Empress、
+  Empress BCS、custom ODBC、Easysoft OOB、DBMaker、`--with-odbcver`；8.5 / 8.6 删除了
+  这些旧 flavour，只剩 IBM DB2、custom ODBC、iODBC、unixODBC。固定用
+  `--with-unixODBC`（pkg-config `odbc`），其余全部 `ignored`。`odbc` 的 shared 独立构建
+  另有 phpize 行为：这些 `PHP_ARG_WITH` 没有显式默认值（第 4/5 参数），phpize 的
+  `PHP_ALWAYS_SHARED` 会把它们强制成 `shared/yes`，只传 `--without-*` 也会被改回
+  `yes`，于是第一个 IBM DB2 分支报缺 `/home/db2inst1/sqllib/include/sqlcli1.h`。
+  `odbc` 的 `prepare` 用幂等的 `perl -0pi` 给非 unixODBC 选项补 `[no], [no]`（带
+  `phprt: odbc unixodbc only` 标记），并在 configure 固定传对应 `--without-*`；static
+  fold 走产品 configure，不受 phpize 的强制 shared 行为影响。
+- **pdo_odbc 选项**：7.4～8.3 的 `config.m4` 没有 pkg-config 分支，`unixODBC` flavour 必须带
+  第二个 `DIR` 字段，recipe 传 `--with-pdo-odbc=unixODBC,{dep:unixodbc}`；8.4 起上游改走
+  pkg-config `odbc`，传 `--with-pdo-odbc=unixODBC`。两个阶段都声明 `needs` 里的
+  `unixodbc` 与 `pdo`。
+- **验证**：19/19 通过、无 `警告:`。8 个系列 × 产品 shared / `--static` 运行 `odbc` +
+  `pdo_odbc` 16 个最小安装用例；7.4 / 8.4 / 8.6 的 `odbc=mode:shared` +
+  `pdo_odbc=mode:shared` 3 个用例（`odbc.so` / `pdo_odbc.so`、对应 ini）。每个用例检查
+  `-m`、`--ri`（产品级 `ODBC library => unixODBC`；7.4 / 8.4 shared module 的该字段
+  来自 PHP 本体的 `main/build-defs.h`、显示为空，其余检查与烟测正常）、shared 树内
+  `libodbc.so.2` 解析、static 不动态链接 `libodbc`，并跑 `tests/php-ext/odbc.php`、
+  `tests/php-ext/pdo_odbc.php`：SQLite3 与
+  GreatSQL 两条连接串（直连 DSN 与 `odbc.ini` 别名），覆盖建表、增删改查、预编译参数、
+  取行方式、元数据、事务回滚 / 提交和错误路径。`audit` 对 7.4～8.6 的 `component:odbc`
+  / `component:pdo_odbc` 选项全部处置（`odbc` 7.4～8.4 有 11 项、8.5/8.6 有 3 项 ignored，
+  `pdo_odbc` 的 `--with-pdo-odbc` 为 configure）。夹具是 `sqliteodbc` 0.99991（内嵌 SQLite
+  3.55.0；GCC 15 下夹具编译传 `-std=gnu17 -Wno-error=incompatible-pointer-types` 等）与
+  MariaDB Connector/ODBC 3.2.11（Connector/C 3.4.12），连本脚本启动的临时
+  GreatSQL 8.4.4-5 实例（端口 33999）；驱动只是测试夹具，不进产品依赖。记录见
+  `tests/ci/history/20261226-1932-ext-odbc/`。
+- **未测**：上游 `ext/odbc/tests` / `ext/pdo_odbc/tests` PHPT 的 MySQL 类子集（需要把
+  驱动/DSN 环境变量套到全部用例，本次只跑自写烟测与 SQLite3 相关路径）、ZTS、
+  `php-full-ext@8.6` 完整静态安装；PHP 本身不带 ODBC 驱动，运行时还需用户安装数据库驱动。
 
 ## 4. 本轮变更
 

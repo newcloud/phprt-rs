@@ -290,6 +290,10 @@ features = {
 | dba `--with-cdb` / `--enable-inifile` / `--enable-flatfile` | 常用，随源码附带、无外部依赖；上游开启 dba 时默认开 | feature，`php@` bundle 默认开；未选中时用 `disable` 传 `--without-cdb` / `--disable-inifile` / `--disable-flatfile` |
 | dba `--with-db4` / `--with-qdbm` / `--with-lmdb` | 有需求（Debian 默认开启这三个） | feature，分别 `needs=["berkeley-db"]` / `["qdbm"]` / `["lmdb"]`，默认关 |
 | dba `--with-gdbm` / `--with-ndbm` / `--with-dbm` / `--with-db1`～`--with-db3` / `--with-tcadb` | 少用：gdbm 为 GPL 且不能与 qdbm 同开；其余为旧接口或已停维护的库 | ignored |
+| odbc `--with-unixODBC` | 常用（Linux 标准 ODBC 驱动管理器，pkg-config `odbc`） | 固定 configure，依赖 `unixodbc`；shared 独立构建额外传 `--without-*` 并 `prepare` 给非 unixODBC 的 `PHP_ARG_WITH` 补 `[no],[no]` |
+| odbc `--with-ibm-db2` / `--with-custom-odbc` / `--with-iodbc`（8.5/8.6 仍有；7.4～8.4 也有） | 少用：IBM DB2 专有客户端、自定义客户端或另一套驱动管理器 | ignored |
+| odbc 7.4～8.4 `--with-adabas` / `--with-sapdb` / `--with-solid` / `--with-empress` / `--with-empress-bcs` / `--with-esoob` / `--with-dbmaker` / `--with-odbcver` | 少用：已停止维护或专有客户端、旧 ODBC 版本兼容开关；8.5 起上游删除 | ignored（7.4～8.4） |
+| pdo_odbc `--with-pdo-odbc=unixODBC` | 常用（PDO ODBC 驱动） | 固定 configure，依赖 `unixodbc` 与组件 `pdo` |
 | swoole `--enable-cares` | 常用（异步 DNS） | feature + `needs=["c-ares"]`，默认关 |
 | swoole `--enable-brotli` / `--enable-zstd` | 6.3 有一定需求，依赖已有 brotli / zstd | 6.3 feature `brotli` / `zstd`（`needs=["brotli"]` / `["zstd"]`，默认关）；其它线 `ignored` |
 | libxml2 `--with-zlib` / `--with-iconv` | 常用（压缩读取与字符编码转换），Fedora / Debian 的 libxml2 均开启 | dep feature `zlib`（`needs=["zlib"]`） / `iconv`，默认开（`[dep_options.libxml2."libxml2@2.15"]` / `"libxml2@2.11"`） |
@@ -297,7 +301,7 @@ features = {
 | libxml2 `--with-icu` / `--with-readline` / `--with-python` | PHP 的 libxml 用不到 | 固定关闭，避免探测系统库 |
 | swoole iouring / liburing / uring-socket | 6.3 性能向，依赖内核与 liburing | 6.3 feature `iouring` / `uring-socket`（`needs=["liburing"]`，requires Linux，默认关）；`--with-liburing-dir` ignored（走 pkg-config）；其它线 ignored |
 | swoole mysqlnd / sockets / sqlite / pgsql / ssh2 / ftp | 6.3 可独立选择，依赖已有 sqlite / libpq / libssh2 | 6.3 feature `mysqlnd` / `sockets` / `sqlite` / `pgsql` / `ssh2` / `ftp`，默认关；ssh2 / ftp 与同名 PHP 扩展冲突；其它线 ignored |
-| swoole odbc / oracle / firebird | 缺少 unixODBC / Oracle / Firebird 依赖 | `ignored`（缺依赖或专有客户端） |
+| swoole odbc / oracle / firebird | swoole 的 ODBC 集成未排期（unixODBC 已有依赖）；Oracle / Firebird 缺少专有客户端库 | `ignored` |
 | swoole `--enable-swoole-thread` / `--enable-swoole-coro-time` | 6.3 可选能力 | 6.3 feature `thread`（requires `thread_safety=zts`）/ `coro-time`，默认关；其它线 ignored |
 | swoole asan / debug / debug-log / trace-log / coverage / dev / thread-context | 调试或开发用 | `ignored`（调试用途） |
 | xdebug `--with-xdebug-compression` | 少用 | 缺依赖（未排期）：zlib |

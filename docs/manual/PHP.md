@@ -869,6 +869,8 @@ PHP 默认不编它们。依赖库在 catalog 里的版本线：
 | `xmlreader` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xmlreader`（自动带入依赖组件 `libxml`） |
 | `xmlwriter` | `libxml2` | 2.11 / 2.15（跟随 PHP 系列） | `--enable-xmlwriter`（自动带入依赖组件 `libxml`） |
 | `dba` | `berkeley-db` / `qdbm` / `lmdb`（按 feature） | 5.3（5.3.28）/ 1.8（1.8.78）/ 1.0（1.0.2，另有 0.9 线 0.9.36） | `--enable-dba`；handler 见下文 |
+| `odbc` | `unixodbc` | 2.3（2.3.14） | `--with-unixODBC`（pkg-config 模块 `odbc`） |
+| `pdo_odbc` | `unixodbc` | 2.3（2.3.14） | `--with-pdo-odbc=unixODBC`（自动带入组件 `pdo`） |
 
 `dba` 的六个 handler 都是 feature：`cdb`、`inifile`、`flatfile` 随 PHP 源码附带，不需要
 外部库；`db4`（Berkeley DB 5.3）、`qdbm`、`lmdb` 各引入对应依赖。7.4～8.6 的 `php@` bundle
@@ -876,6 +878,16 @@ PHP 默认不编它们。依赖库在 catalog 里的版本线：
 显式关闭。`lmdb` 的 0.9 / 1.0 两条线在 7.4～8.6 都实测通过，bundle 默认 1.0，可用
 `--dep lmdb=0.9` 改选。gdbm（GPL，且不能与 qdbm 同时开）、ndbm、dbm、db1～db3、tcadb
 记为 ignored。`dba` 不进 `[default_components]`，也未加入 `php-full-ext` bundle。
+
+`odbc` 和 `pdo_odbc` 在 7.4～8.6 都注册为组件，默认不启用，也未加入
+`[default_components]` / `php-full-ext`；两者依赖 unixODBC 2.3（pkg-config 模块 `odbc`），
+`pdo_odbc` 还需要内置组件 `pdo`。PHP 扩展只链接驱动管理器，不附带数据库驱动；
+运行时需按需安装并配置具体 ODBC 驱动（`odbcinst.ini` / `odbc.ini`）。
+7.4～8.4 的其它 flavour（IBM DB2、iODBC、Adabas D、SAP DB、Solid、Empress、
+custom ODBC、Easysoft OOB、DBMaker、旧 ODBC 版本开关）和 8.5/8.6 剩余的
+IBM DB2 / custom ODBC / iODBC 都记为 ignored；8.5 起上游删除了旧的 flavour。`odbc`
+的 shared 独立构建由 `prepare` 给非 unixODBC 选项补 `[no],[no]`，避免 phpize 把它们
+强设开启，并显式传 `--without-*`。
 
 ```bash
 phprt add php@8.5 gmp
@@ -896,6 +908,8 @@ phprt add php@8.5 xmlreader
 phprt add php@8.5 xmlwriter
 phprt add php@8.5 dba                  # 默认 cdb / inifile / flatfile
 phprt add php@8.5 "dba=feature:[cdb,inifile,flatfile,db4,qdbm,lmdb]"
+phprt add php@8.5 odbc
+phprt add php@8.5 pdo_odbc             # 自动带入组件 pdo
 phprt add php@8.5 zstd                 # 外部扩展，shared；使用树内 zstd
 phprt add php@8.5 brotli               # 外部扩展，shared；使用树内 brotli
 phprt add php@8.5 lz4                  # 外部扩展，shared；使用树内 lz4

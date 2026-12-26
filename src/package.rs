@@ -1648,17 +1648,21 @@ recipe = "recipe.star"
         let php = index.product_named_series("php", "8.6").unwrap();
         assert_eq!(php.name, "php");
         assert_eq!(php.series, ["8.6"]);
-        assert_eq!(php.components.len(), 61);
+        assert_eq!(php.components.len(), 63);
         assert_eq!(
             php.components
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            50
+            52
         );
         assert!(php.components["openssl"].recipe.is_some());
         assert!(php.components["bcmath"].recipe.is_some());
         assert!(php.components["date"].recipe.is_none());
+        assert!(php.components["odbc"].recipe.is_some());
+        assert!(php.components["pdo_odbc"].recipe.is_some());
+        assert_eq!(php.components["odbc"].deps["8.6"]["unixodbc"], ["2.3"]);
+        assert_eq!(php.components["pdo_odbc"].deps["8.6"]["unixodbc"], ["2.3"]);
         assert_eq!(
             php.components["openssl"].deps["8.6"]["openssl"],
             ["1.1.1", "3.0", "3.5", "4.0"]
@@ -1871,17 +1875,21 @@ recipe = "recipe.star"
         let php = index.product_named_series("php", "8.5").unwrap();
         assert_eq!(php.name, "php");
         assert_eq!(php.series, ["8.5"]);
-        assert_eq!(php.components.len(), 61);
+        assert_eq!(php.components.len(), 63);
         assert_eq!(
             php.components
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            50
+            52
         );
         assert!(php.components["openssl"].recipe.is_some());
         assert!(php.components["bcmath"].recipe.is_some());
         assert!(php.components["date"].recipe.is_none());
+        assert!(php.components["odbc"].recipe.is_some());
+        assert!(php.components["pdo_odbc"].recipe.is_some());
+        assert_eq!(php.components["odbc"].deps["8.5"]["unixodbc"], ["2.3"]);
+        assert_eq!(php.components["pdo_odbc"].deps["8.5"]["unixodbc"], ["2.3"]);
         assert_eq!(
             php.components["openssl"].deps["8.5"]["openssl"],
             ["1.1.1", "3.0", "3.5", "4.0"]
@@ -1903,13 +1911,13 @@ recipe = "recipe.star"
         for (series, components, version, patches, openssl) in [
             (
                 "8.4",
-                59usize,
+                61usize,
                 "8.4.29",
                 6usize,
                 vec!["1.1.1", "3.0", "3.5"],
             ),
-            ("8.3", 59, "8.3.38", 3, vec!["1.1.1", "3.0", "3.5"]),
-            ("8.2", 59, "8.2.37", 3, vec!["1.1.1", "3.0", "3.5"]),
+            ("8.3", 61, "8.3.38", 3, vec!["1.1.1", "3.0", "3.5"]),
+            ("8.2", 61, "8.2.37", 3, vec!["1.1.1", "3.0", "3.5"]),
         ] {
             let php = index.product_named_series("php", series).unwrap();
             assert_eq!(php.name, "php", "{series}");
@@ -1920,7 +1928,7 @@ recipe = "recipe.star"
                     .values()
                     .filter(|entry| entry.recipe.is_some())
                     .count(),
-                50,
+                52,
                 "{series}"
             );
             assert!(php.components["openssl"].recipe.is_some(), "{series}");
@@ -1953,6 +1961,18 @@ recipe = "recipe.star"
             );
             assert!(!php.components.contains_key("imap"), "{series}");
             assert!(php.components["dba"].recipe.is_some(), "{series}");
+            assert_eq!(
+                php.components["odbc"].deps[series]["unixodbc"],
+                ["2.3"],
+                "{series}"
+            );
+            assert_eq!(
+                php.components["pdo_odbc"].deps[series]["unixodbc"],
+                ["2.3"],
+                "{series}"
+            );
+            assert!(php.components["odbc"].recipe.is_some(), "{series}");
+            assert!(php.components["pdo_odbc"].recipe.is_some(), "{series}");
             assert!(php.components.contains_key("date"), "{series}");
             if series == "8.2" {
                 assert!(php.components.contains_key("random"), "{series}");
@@ -1969,7 +1989,7 @@ recipe = "recipe.star"
         for (series, components, version, openssl, libcurl, libxml2, icu, random) in [
             (
                 "8.1",
-                58usize,
+                60usize,
                 "8.1.34",
                 vec!["1.1.1", "3.0", "3.5"],
                 vec!["8.23", "8.24"],
@@ -1979,7 +1999,7 @@ recipe = "recipe.star"
             ),
             (
                 "8.0",
-                58usize,
+                60usize,
                 "8.0.30",
                 vec!["1.1.1"],
                 vec!["7.88"],
@@ -1997,7 +2017,7 @@ recipe = "recipe.star"
                     .values()
                     .filter(|entry| entry.recipe.is_some())
                     .count(),
-                50,
+                52,
                 "{series}"
             );
             assert!(php.components["openssl"].recipe.is_some(), "{series}");
@@ -2016,6 +2036,18 @@ recipe = "recipe.star"
                 "{series}"
             );
             assert_eq!(php.components["intl"].deps[series]["icu"], icu, "{series}");
+            assert_eq!(
+                php.components["odbc"].deps[series]["unixodbc"],
+                ["2.3"],
+                "{series}"
+            );
+            assert_eq!(
+                php.components["pdo_odbc"].deps[series]["unixodbc"],
+                ["2.3"],
+                "{series}"
+            );
+            assert!(php.components["odbc"].recipe.is_some(), "{series}");
+            assert!(php.components["pdo_odbc"].recipe.is_some(), "{series}");
             assert_eq!(php.deps[series]["libxcrypt"], ["4.5"], "{series}");
             assert!(!php.components.contains_key("dl_test"), "{series}");
             assert!(!php.components.contains_key("imap"), "{series}");
@@ -2037,17 +2069,21 @@ recipe = "recipe.star"
         let php = index.product_named_series("php", "7.4").unwrap();
         assert_eq!(php.name, "php");
         assert_eq!(php.series, ["7.4"]);
-        assert_eq!(php.components.len(), 58);
+        assert_eq!(php.components.len(), 60);
         assert_eq!(
             php.components
                 .values()
                 .filter(|entry| entry.recipe.is_some())
                 .count(),
-            50
+            52
         );
         assert!(php.components["openssl"].recipe.is_some());
         assert!(php.components["bcmath"].recipe.is_some());
         assert!(php.components["date"].recipe.is_none());
+        assert!(php.components["odbc"].recipe.is_some());
+        assert!(php.components["pdo_odbc"].recipe.is_some());
+        assert_eq!(php.components["odbc"].deps["7.4"]["unixodbc"], ["2.3"]);
+        assert_eq!(php.components["pdo_odbc"].deps["7.4"]["unixodbc"], ["2.3"]);
         assert!(!php.components.contains_key("xmlrpc"));
         assert!(!php.components.contains_key("dl_test"));
         assert!(!php.components.contains_key("random"));

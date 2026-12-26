@@ -11,7 +11,7 @@
 已完成 7.4～8.6 / 8.1～8.6 / 8.2～8.6 对应声明系列的合并安装矩阵、fastchart
 PNG/JPEG/WebP feature 组合与 8.5 / 8.6 `audit` 检查，均通过。C3 的 `uuid`、
 `decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac` 也已完成，
-C3 全部完成；C2、C3 均已完成。P1 内置 `dba` 已完成（2026-12-25）。下一项：内置 `odbc` / `pdo_odbc`（需先分析 unixODBC）。
+C3 全部完成；C2、C3 均已完成。P1 内置 `dba` 已完成（2026-12-25），内置 `odbc` / `pdo_odbc` 已完成（2026-12-26）。下一项：§3.2 列出的非 static-php-cli 内置候选（`enchant` / `pspell` / `pdo_dblib` / `pdo_firebird` / `xmlrpc`）按需评估；PIE 候选另按需求评估。
 `xlswriter` 子计划见 [xlswriter-接入子计划](xlswriter-接入子计划.md)。
 
 ## 1. 对比基线与现状
@@ -134,8 +134,8 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | 状态 | 扩展 | 接入要点 |
 | --- | --- | --- |
 | [x] | `dba` | 7.4～8.6；六个 handler 都是 feature，`php@` bundle 默认开 `cdb` / `inifile` / `flatfile`；新增 `berkeley-db` 5.3、`qdbm` 1.8、`lmdb` 0.9 / 1.0（默认 1.0）；不进 `[default_components]`；记录见 §5 |
-| [ ] | `odbc` | 7.4～8.6；依赖 unixODBC，先分析 static/shared 构建 |
-| [ ] | `pdo_odbc` | 7.4～8.6；依赖 unixODBC，先分析 static/shared 构建 |
+| [x] | `odbc` | 7.4～8.6；新增 `unixodbc` 2.3（2.3.14），`--with-unixODBC`（pkg-config `odbc`）；7.4～8.4 旧 flavour 与 8.5/8.6 剩余 flavour 记 ignored；shared 独立构建由 `prepare` 补 `[no],[no]`；不进 `[default_components]` / `php-full-ext`；记录见 §5 |
+| [x] | `pdo_odbc` | 7.4～8.6；依赖 `unixodbc` 与组件 `pdo`；7.4～8.3 传 `--with-pdo-odbc=unixODBC,{dep:unixodbc}`，8.4～8.6 走 pkg-config；不进默认组件集；记录见 §5 |
 
 非扩展缺口（`[-]`）：
 
@@ -225,6 +225,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | 2026-12-25 | C2 余下四项（合并批）：`xz` / `fastchart` / `mysqlnd_ed25519` / `mysqlnd_parsec` | `xz` 1.2 / 1.2.2；`fastchart` 1.9 / 1.9.0；两个 mysqlnd 插件 1.0 / 1.0.2；依赖 `xz` 5.8.5、`freetype` 2.13.3、`libpng` 1.6.59、`zlib-ng-compat` 2.3.3、`libsodium` 1.0.23、`openssl` 3.5.10，feature 组合另带 `libjpeg-turbo` 3.1.4.1、`webp` 1.6.0 | 合并安装矩阵 24/24 通过：16 个按系列/模式合并的默认用例（`xz` 7.4～8.6、`fastchart` 8.1～8.6、两个 mysqlnd 插件 8.2～8.6；每系列 shared / `--static` 各一次）+ 8 个 `fastchart=feature:[png,jpeg,webp]` 用例（shared 8.1～8.6，`--static` 8.5 / 8.6）；状态、树内库解析、`--ri` 与各扩展烟测通过；8.5 / 8.6 `audit` 的四个目标组件选项全部处置 | `tests/ci/history/20261225-1812-ext-c2-matrix/` | 未跑上游 PHPT（`xz` 上游 `xzencode_error_php8.phpt` 在 PHP 8.2 因测试自身引用未定义常量 `FORCE_DEFLATE` 失败；`fastchart` 529 项耗时过大；mysqlnd 插件需真实服务器）；未做真实 MariaDB 认证、ZTS、`php-full-ext@8.6` 完整静态安装；shared PHP 8.2～8.6 安装存在 `bin/php` 需树内 `libz.so.1` 的非致命声明闭包警告；`mysqlnd_ed25519` `--ri` 显示源码内 1.0.1，包版本为 1.0.2 |
 | 2026-12-25 | `mysqli` / `pdo_mysql` 补 `zlib` 依赖（修复 C2 观察到的声明闭包警告） | `zlib` 1.3（解析 `zlib-ng-compat` 2.3 / 2.3.3） | 7.4～8.6 共 16 个只读 `plan` 均带入 `dep:zlib`；实装 `php@8.2` shared 合并 `xz` / `fastchart` / 两个 mysqlnd 插件、`php@8.6` shared 仅 `pdo_mysql`、`php@7.4` `--static` 仅 `pdo_mysql` 均成功且无警告；shared 的 `bin/php` 将 `libz.so.1` 解析到树内 `lib/phprt`，static 不动态链接 `libz` | `tests/ci/history/20261225-2013-ext-mysqli-zlib/` | 未重跑完整 C2 24 用例矩阵、上游 PHPT、`audit`、真实 MariaDB 认证、ZTS 和 `php-full-ext@8.6` 完整静态安装 |
 | 2026-12-25 | `dba`（P1 内置） | `berkeley-db` 5.3 / 5.3.28；`qdbm` 1.8 / 1.8.78；`lmdb` 0.9 / 0.9.36、1.0 / 1.0.2 | 36/36 通过、无警告：7.4～8.6 × 产品 shared / `--static` × lmdb 0.9 / 1.0 的 32 个六 handler 用例，7.4 / 8.5 / 8.6 的 `dba.so` 3 个，8.5 bundle 默认 feature 1 个；六个 handler 读写 / 替换 / 删除 / 遍历 / 重开烟测；shared 树内库解析、static 不动态链接；7.4 / 8.5 / 8.6 `audit` 的 `component:dba` 选项全部处置 | `tests/ci/history/20261225-2300-ext-dba/` | 未跑上游 PHPT、ZTS；未加入 `php-full-ext` bundle；`berkeley-db` 未打补丁时有 250 条 `-Wbuiltin-declaration-mismatch` 警告，改名补丁后抽查重编 `bt_compare.c` 为 0 条，未对整库重新统计 |
+| 2026-12-26 | `odbc` / `pdo_odbc`（内置） | `unixodbc` 2.3 / 2.3.14 | 19/19 通过、无警告：7.4～8.6 × 产品 shared / `--static` 的 16 个最小安装（`odbc` + `pdo_odbc`），7.4 / 8.4 / 8.6 的 shared module（`odbc.so` / `pdo_odbc.so`）3 个；SQLite3 与临时 GreatSQL 8.4.4-5 两套 DSN（直连 + 别名）烟测建表 / 增删改查 / 预处理 / 元数据 / 事务 / 错误；shared 树内 `libodbc.so.2` 解析、static 不动态链接 `libodbc`；7.4～8.6 `audit` 的 `component:odbc` / `component:pdo_odbc` 选项全部处置 | `tests/ci/history/20261226-1932-ext-odbc/` | 未跑上游 PHPT 的 MySQL 类子集、ZTS、`php-full-ext@8.6` 完整静态安装；驱动只作测试夹具，不带进产品；7.4～8.4 的 shared module `--ri odbc` 的 `ODBC library` 因上游 `build-defs.h` 为空（功能与链接正常） |
 
 记录约定：
 
