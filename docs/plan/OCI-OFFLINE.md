@@ -32,6 +32,14 @@ phprt 只提供几个**互相独立、各自完整**的功能，特定场景由�
 - **离线包是否适用由用户判断**。`add-repo` 按实例的系统和版本决定配置方式，并假设离线包
   就是这个系统的；不比对 manifest，不校验包内容和仓库元数据。离线包能不能满足之后的
   `install`，也不归 phprt 管：用户知道这个离线包是为哪个产品配置生成的。
+- **给用户的 agent 用**：技术人员越来越多让 agent 出方案。phprt 交付的不只是命令，还有 agent
+  短时间内证明不了的事实（哪些镜像实测通过、为什么失败、某套产品配置要哪些系统包、DVD 里有
+  什么）。agent 可能拿这些结论拼出一个完全不用 phprt 的方案，这也算 phprt 起了作用。所以：
+  - 产物和文档区分验证状态：「实测」「待实测」「未核实」写清楚，原因附依据（源码文件和行号、
+    官方清单地址）；
+  - 只读的查询单独可用（如 3.4 的包清单），不强制和下载、配置绑在一起；
+  - 结论可复现：测试脚本和记录放 `tests/ci/history/`，agent 能在自己的环境里重跑确认；
+  - 文档写事实和约束，不规定流程；第 7 节只是举例。
 - **不按场景加特例**：遇到某个场景走不通时，先看能不能由现有功能组合完成，组合不了再考虑
   加一个新的独立功能，而不是给某个功能加场景分支。
 - **phprt 只保证自己的步骤成功**：解包、写仓库文件、改原有源这几步失败时报错；包装不装得上
@@ -134,6 +142,20 @@ ISO 只用来提供**基线信息**：这个点版本发布（GA）时各个包�
 - 不在 DVD 上的包（CRB、EPEL）：ISO 机器本来就没有，从同一点版本的 vault 取；取不到报错。
   vault 是否保留全部 GA 版本，尚未核实。
 - 生成后是否做仓库自洽检查（dnf `repoclosure` 等），尚未实测。
+
+### 3.4 只输出包清单
+
+```text
+phprt export-repo <产品@系列> [install 的参数] --list [--json]
+```
+
+- 只做 3.3 的第 1、2 步：解析产品配置，按 `[package_maps]` 映射出系统包名，输出清单后退出。
+  不建实例、不下载、不生成仓库，也不需要 `--image` / `--from` / `--baseline`。
+- 清单按包管理器分组（apt / dnf），每项写清来源：哪个命令需要它（如 `clang++ → clang`）、
+  属于编译器族 / 构建期工具 / 安装期工具。映射不到包名的命令列出来并说明，不静默丢掉。
+- 用途：用户或用户的 agent 拿到清单，自己决定怎么装（`dnf install`、写进 Dockerfile、从 DVD
+  装）；这是 phprt 独有的知识，单独可用。
+- `--json` 给 agent 解析；字段在实现时定，写进手册。
 
 ## 4. 功能 B：实例导出成镜像
 
@@ -240,7 +262,8 @@ phprt buildimages import phpalma94.tar --name phpalma94      # C
 phprt install php@8.5 ... --image phpalma94 --instance-name phpalma94 --offline
 ```
 
-实现顺序：C → A（`--from`）→ D → 本节写进手册 → B → A（`--baseline`）。`--baseline` 依赖的
+实现顺序：A（`--list`）→ C → A（`--from`）→ D → 本节写进手册 → B → A（`--baseline`）。
+`--list` 不建实例、不下载，最简单，也最先能给 agent 用。`--baseline` 依赖的
 EL GA 版本锁定、vault 完整性、Debian snapshot 都未实测，放最后。
 
 ## 8. 和现有功能的关系
@@ -252,6 +275,9 @@ EL GA 版本锁定、vault 完整性、Debian snapshot 都未实测，放最后�
 - `packages/images.toml` 的 `[support_oci.*]` 不参与：phprt 不读它。
 
 ## 9. 验收
+
+- A `--list`：`php@8.5 --toolchain clang --lto` 在 apt / dnf 下输出的包名与 `[package_maps]`
+  一致；`--json` 可被解析；映射不到的命令有说明。
 
 - A：`--baseline debian-13.5`、`--baseline almalinux-9.4` 各生成一个 `php@8.5 --toolchain clang`
   的离线包；离线包里没有比 GA 新的包；manifest 包清单与 `[package_maps]` 映射一致。
