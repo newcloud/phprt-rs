@@ -245,8 +245,15 @@ pub fn default_parallel() -> usize {
 pub struct PackageMirrorConfig {
     #[serde(default)]
     pub apt: String,
+    /// Fedora 仓库（`fedora*.repo`）。
     #[serde(default)]
     pub dnf: String,
+    /// openEuler 仓库（`openEuler.repo`）。
+    #[serde(default)]
+    pub openeuler: String,
+    /// AlmaLinux 仓库（`almalinux-*.repo`）。
+    #[serde(default)]
+    pub almalinux: String,
 }
 
 fn default_proxy_urls() -> Vec<String> {
@@ -487,30 +494,39 @@ impl Config {
         let enabled = match self.package_mirror_enable.trim() {
             "enable" => true,
             "disable" => false,
-            other => bail!(
-                "{FILE_NAME}: package_mirror_enable 只能是 enable 或 disable，实际是 {other}"
-            ),
+            other => {
+                bail!("{FILE_NAME}: package_mirror_enable 只能是 enable 或 disable，实际是 {other}")
+            }
         };
         if !enabled {
             return Ok(None);
         }
         let mirror = &self.package_mirror;
-        if mirror.apt.trim().is_empty() && mirror.dnf.trim().is_empty() {
+        let keys = [
+            ("apt", &mirror.apt),
+            ("dnf", &mirror.dnf),
+            ("openeuler", &mirror.openeuler),
+            ("almalinux", &mirror.almalinux),
+        ];
+        if keys.iter().all(|(_, value)| value.trim().is_empty()) {
             bail!(
-                "{FILE_NAME}: package_mirror_enable = \"enable\" 时 [package_mirror] 至少要写 apt 或 dnf"
+                "{FILE_NAME}: package_mirror_enable = \"enable\" 时 [package_mirror] 至少要写 apt、dnf、openeuler、almalinux 中的一项"
             );
         }
-        for (key, value) in [("apt", &mirror.apt), ("dnf", &mirror.dnf)] {
+        for (key, value) in keys {
             let value = value.trim();
-            if !value.is_empty()
-                && !(value.starts_with("https://") || value.starts_with("http://"))
+            if !value.is_empty() && !(value.starts_with("https://") || value.starts_with("http://"))
             {
-                bail!("{FILE_NAME}: package_mirror.{key} 必须以 http:// 或 https:// 开头，实际是 {value}");
+                bail!(
+                    "{FILE_NAME}: package_mirror.{key} 必须以 http:// 或 https:// 开头，实际是 {value}"
+                );
             }
         }
         Ok(Some(PackageMirrorConfig {
             apt: mirror.apt.trim().trim_end_matches('/').to_owned(),
             dnf: mirror.dnf.trim().trim_end_matches('/').to_owned(),
+            openeuler: mirror.openeuler.trim().trim_end_matches('/').to_owned(),
+            almalinux: mirror.almalinux.trim().trim_end_matches('/').to_owned(),
         }))
     }
 

@@ -30,6 +30,20 @@ chown_unmapped = "ignore" 在实例里放 /usr/local/sbin/chown、chgrp 包装�
 apt_sandbox = "root"
 chown_unmapped = "ignore"
 
+[families.el]
+pm = "dnf"
+id_like = ["rhel"]
+reason = """
+rootless 用户命名空间只映射了 uid/gid 0。rpm 以 root 解包时对每个文件调用 chown()
+（rpm 4.16 lib/fsm.c:740 fsmChown），属组是没映射的 gid 就失败，整个包装不上。
+EL9 的 clang 依赖链会拉入 gcc-toolset-15-runtime，其中
+/opt/rh/gcc-toolset-15/root/var/spool/mail 属组为 mail（gid 12），dnf install clang 失败。
+从实例的 /etc/group、/etc/gshadow 删掉 mail 组后，rpm 查不到组名会改用 root
+（lib/rpmfi.c:804 rpmfilesStat，打印 "group mail does not exist - using root"），
+chown 到 gid 0 成功。构建实例里的属主只在容器内有意义。
+"""
+drop_groups = ["mail"]
+
 # ---- 包名映射 ----
 # 命令名 -> 发行版包名，按包管理器分组。
 # 宿主安装提示和镜像自动安装共用；没写的名字不安装，只提示用户自行确认。
@@ -99,3 +113,34 @@ bison      = "bison"
 flex       = "flex"
 diff       = "diffutils"
 cmp        = "diffutils"
+
+# ---- 已测试的构建镜像（phprt 不读取，仅供查阅）----
+# 表名是发行版 + 版本；image 是测试时实际拉取的地址；remark 只写已知限制。
+# 用法（以 fedora43 为例；fedora43 是镜像别名，phpfedora43 是实例名）：
+#   phprt buildimages add quay.io/fedora/fedora:43 --name fedora43     # 拉取镜像，起别名
+#   phprt install php@8.5 --image fedora43 --instance-name phpfedora43 # 用该镜像建实例并安装；之后沿用
+#   phprt buildimages use php@8.5 --instance phpfedora43               # 切到已有实例，不安装
+#   phprt buildimages use php@8.5 --host                               # 回到宿主构建
+#   phprt buildimages list                                             # 查看镜像和实例
+#   phprt buildimages rm-instance phpfedora43                          # 删除实例（被 state 引用时加 --force）
+#   phprt buildimages rm fedora43                                      # 删除镜像缓存（先删用它的实例）
+# 测试记录：tests/ci/history/ 下的 *-oci 目录。跑完 OCI 测试同步更新这里。
+
+[support_oci.debian13]
+image = "docker.m.daocloud.io/library/debian:13"
+
+[support_oci.ubuntu2404]
+image = "docker.m.daocloud.io/library/ubuntu:24.04"
+
+[support_oci.fedora43]
+image = "quay.io/fedora/fedora:43"
+
+[support_oci.openeuler2403]
+image = "docker.m.daocloud.io/openeuler/openeuler:24.03-lts-sp4"
+
+[support_oci.almalinux10]
+image = "docker.m.daocloud.io/library/almalinux:10"
+
+[support_oci.almalinux9]
+image = "docker.m.daocloud.io/library/almalinux:9"
+remark = "--toolchain clang 装 gcc-toolset-15-runtime 时 postinst 的 semanage 报 SELinux ValueError（容器无策略存储），包已装上，不影响构建"

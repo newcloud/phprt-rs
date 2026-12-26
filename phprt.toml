@@ -96,8 +96,11 @@ gocache = "local"
 # package_mirror_enable = "enable" 时生效。只写镜像站根地址，phprt 按发行版补路径：
 # apt 把 Debian 的 deb.debian.org / security.debian.org、Ubuntu 的 archive / security.ubuntu.com
 # 换成它（/debian、/debian-security、/ubuntu）；
-# dnf 关掉 Fedora 的 metalink，改用 <地址>/fedora/...。
-# 每项保留一行不加 #，其余注释掉；不写某一项表示该包管理器不换源。
+# dnf 关掉 Fedora 的 metalink，改用 <地址>/fedora/...；
+# openeuler 把 repo.openeuler.org 换成 <地址>/openeuler；
+# almalinux 关掉 mirrorlist，改用 <地址>/almalinux/...（清华、中科大没有 almalinux 目录）。
+# RHEL UBI 的包源是红帽 CDN，没有第三方镜像，不换。
+# 每项保留一行不加 #，其余注释掉；不写某一项表示该发行版不换源。
 [package_mirror]
 apt = "https://mirrors.tuna.tsinghua.edu.cn"     # 清华 TUNA
 # apt = "https://mirrors.ustc.edu.cn"            # 中科大 USTC
@@ -109,3 +112,8 @@ dnf = "https://mirrors.tuna.tsinghua.edu.cn"     # 清华 TUNA
 # dnf = "https://mirrors.aliyun.com"             # 阿里云
 # dnf = "https://mirrors.huaweicloud.com"        # 华为云
 # dnf = "https://mirrors.tencent.com"            # 腾讯云
+openeuler = "https://mirrors.tuna.tsinghua.edu.cn"   # 清华 TUNA
+# openeuler = "https://mirrors.ustc.edu.cn"          # 中科大 USTC
+# openeuler = "https://mirrors.huaweicloud.com"      # 华为云
+almalinux = "https://mirrors.aliyun.com"             # 阿里云
+# almalinux = "https://mirrors.nju.edu.cn"           # 南京大学

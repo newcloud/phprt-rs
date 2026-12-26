@@ -70,6 +70,8 @@ pub struct Family {
     pub apt_sandbox: Option<String>,
     /// 无映射 id 的 chown / chgrp 失败怎么处理；目前只支持 `ignore`。
     pub chown_unmapped: Option<String>,
+    /// 从实例的 `/etc/group`、`/etc/gshadow` 删掉的组名。
+    pub drop_groups: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,6 +86,8 @@ struct RawFamily {
     apt_sandbox: Option<String>,
     #[serde(default)]
     chown_unmapped: Option<String>,
+    #[serde(default)]
+    drop_groups: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,8 +167,24 @@ fn validate(name: String, raw: RawFamily) -> Result<Family> {
             bail!("镜像家族 {name}: 不支持的 chown_unmapped = {value:?}，目前只支持 \"ignore\"")
         }
     };
+    let mut drop_groups: Vec<String> = Vec::new();
+    for group in raw.drop_groups {
+        let group = group.trim().to_string();
+        if group.is_empty() || group.contains(':') || group.contains(char::is_whitespace) {
+            bail!("镜像家族 {name}: drop_groups 里有不合法的组名 {group:?}");
+        }
+        if group == "root" {
+            bail!("镜像家族 {name}: drop_groups 不能包含 root");
+        }
+        if drop_groups.contains(&group) {
+            bail!("镜像家族 {name}: drop_groups 重复 {group}");
+        }
+        drop_groups.push(group);
+    }
     let reason = raw.reason.trim().to_string();
-    if (apt_sandbox.is_some() || chown_unmapped.is_some()) && reason.is_empty() {
+    if (apt_sandbox.is_some() || chown_unmapped.is_some() || !drop_groups.is_empty())
+        && reason.is_empty()
+    {
         bail!("镜像家族 {name}: 有设置时必须写 reason，说明为什么需要它");
     }
     Ok(Family {
@@ -174,6 +194,7 @@ fn validate(name: String, raw: RawFamily) -> Result<Family> {
         reason,
         apt_sandbox,
         chown_unmapped,
+        drop_groups,
     })
 }
 
@@ -238,6 +259,32 @@ pub fn apply(family: &Family, rootfs: &Path) -> Result<()> {
             write_if_changed(&rootfs.join(DPKG_PATH_FILE), DPKG_PATH_CONTENT, false)?;
         }
     }
+    if !family.drop_groups.is_empty() {
+        for file in GROUP_FILES {
+            drop_group_lines(&rootfs.join(file), &family.drop_groups)?;
+        }
+    }
+    Ok(())
+}
+
+/// `drop_groups` 改写的文件；不存在的跳过。
+pub const GROUP_FILES: [&str; 2] = ["etc/group", "etc/gshadow"];
+
+/// 删掉 `name:` 开头的行；没有要删的行时不写文件。
+fn drop_group_lines(path: &Path, groups: &[String]) -> Result<()> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let kept: String = text
+        .split_inclusive('\n')
+        .filter(|line| {
+            let name = line.split(':').next().unwrap_or("");
+            !groups.iter().any(|group| group == name)
+        })
+        .collect();
+    if kept != text {
+        fs::write(path, kept).with_context(|| format!("写 {}", path.display()))?;
+    }
     Ok(())
 }
 
@@ -264,6 +311,9 @@ pub fn settings(family: &Family) -> Vec<String> {
     }
     if let Some(value) = &family.chown_unmapped {
         out.push(format!("chown_unmapped={value}"));
+    }
+    if !family.drop_groups.is_empty() {
+        out.push(format!("drop_groups={}", family.drop_groups.join(",")));
     }
     out
 }
@@ -509,6 +559,7 @@ id_like = ["linux"]
             reason: "test".to_string(),
             apt_sandbox: Some("root".to_string()),
             chown_unmapped: None,
+            drop_groups: Vec::new(),
         };
         apply(&family, &rootfs).unwrap();
         let path = rootfs.join(APT_SANDBOX_FILE);
@@ -535,6 +586,7 @@ id_like = ["linux"]
             reason: String::new(),
             apt_sandbox: None,
             chown_unmapped: None,
+            drop_groups: Vec::new(),
         };
         apply(&family, &rootfs).unwrap();
         assert!(!rootfs.join(APT_SANDBOX_FILE).exists());
@@ -554,6 +606,7 @@ id_like = ["linux"]
             reason: "test".to_string(),
             apt_sandbox: None,
             chown_unmapped: Some("ignore".to_string()),
+            drop_groups: Vec::new(),
         };
         apply(&family, &rootfs).unwrap();
         apply(&family, &rootfs).unwrap();
@@ -604,5 +657,54 @@ chown_unmapped = "force"
         );
         let err = load(&file).unwrap_err().to_string();
         assert!(err.contains("不支持的 chown_unmapped"), "{err}");
+    }
+
+    #[test]
+    fn apply_drops_listed_groups_idempotently() {
+        let dir = temp("drop-groups");
+        let rootfs = dir.join("rootfs");
+        fs::create_dir_all(rootfs.join("etc")).unwrap();
+        fs::write(
+            rootfs.join("etc/group"),
+            "root:x:0:\nmail:x:12:\nmailx:x:13:\n",
+        )
+        .unwrap();
+        fs::write(rootfs.join("etc/gshadow"), "root:::\nmail:::\n").unwrap();
+        let family = Family {
+            name: "el".to_string(),
+            pm: "dnf".to_string(),
+            id_like: vec!["rhel".to_string()],
+            reason: "test".to_string(),
+            apt_sandbox: None,
+            chown_unmapped: None,
+            drop_groups: vec!["mail".to_string()],
+        };
+        apply(&family, &rootfs).unwrap();
+        apply(&family, &rootfs).unwrap();
+        assert_eq!(
+            fs::read_to_string(rootfs.join("etc/group")).unwrap(),
+            "root:x:0:\nmailx:x:13:\n"
+        );
+        assert_eq!(
+            fs::read_to_string(rootfs.join("etc/gshadow")).unwrap(),
+            "root:::\n"
+        );
+        assert_eq!(summary(&family), "el（drop_groups=mail）");
+    }
+
+    #[test]
+    fn load_rejects_root_in_drop_groups() {
+        let dir = temp("drop-root");
+        let file = write_families(
+            &dir,
+            r#"
+[families.el]
+pm = "dnf"
+reason = "x"
+drop_groups = ["root"]
+"#,
+        );
+        let err = load(&file).unwrap_err().to_string();
+        assert!(err.contains("不能包含 root"), "{err}");
     }
 }

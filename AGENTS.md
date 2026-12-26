@@ -38,6 +38,7 @@
 | PHP configure、扩展、FrankenPHP | `docs/manual/PHP.md` |
 | nginx 模块安装 / 配置 | `docs/manual/NGINX.md` |
 | 构建环境（`buildimages`）：镜像缓存、实例、锁、自动装包 | `docs/manual/OCI.md` |
+| 跑完 OCI 构建镜像测试 | `packages/images.toml` 的 `[support_oci.*]`（通过的镜像写 `image`，已知限制写 `remark`） |
 | recipe 字段、ctx、LINES、catalog/bundle | `docs/design/CONTRACT.md` |
 | recipes 四层模型和硬约束 | `docs/design/RECIPES.md` |
 | 新增/更新版本线、补丁号、catalog 下载地址、扩展默认规则 | `docs/design/ADD-RECIPE.md` |

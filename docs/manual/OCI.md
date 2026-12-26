@@ -28,6 +28,7 @@
   - [9.2 设置写在哪里](#92-设置写在哪里)
   - [9.3 输出](#93-输出)
   - [9.4 为什么 Ubuntu 需要 chown_unmapped = "ignore"](#94-为什么-ubuntu-需要-chown_unmapped--ignore)
+  - [9.5 为什么 EL 需要 drop_groups = ["mail"]](#95-为什么-el-需要-drop_groups--mail)
 - [10. 限制](#10-限制)
   - [10.1 构建镜像决定产物的运行库](#101-构建镜像决定产物的运行库)
 - [11. 故障排查](#11-故障排查)
@@ -54,8 +55,8 @@ OCI 构建环境把工具装进一个由 phprt 自己管理的 rootless 容器�
   多数发行版无需额外配置；如果报 user namespace / id mapping 错误，确认
   `/etc/subuid`、`/etc/subgid` 有当前用户的映射，并且 `newuidmap` /
   `newgidmap` 在 PATH 上。
-- 镜像必须是 Linux、与宿主同架构，并且带 `dnf` 或 `apt-get`；已实测 Fedora 43
-  （`quay.io/fedora/fedora:43`，dnf5）和 Debian 13（`docker.io/library/debian:13`，apt）。
+- 镜像必须是 Linux、与宿主同架构，并且带 `dnf` 或 `apt-get`；已测试过的镜像列在
+  `packages/images.toml` 的 `[support_oci.*]`（phprt 不读取，仅供查阅）。
 - Debian / Ubuntu 需要 apt 沙箱设置；phprt 按镜像家族自动写进实例，见
   [§9](#9-镜像家族与-apt-沙箱)。
 - 宿主的 `phprt` 二进制要能在镜像里运行：宿主 glibc 不能比镜像新。宿主和镜像
@@ -308,7 +309,9 @@ package_mirror_enable = "enable"
 # 必须写在文件末尾（TOML 表之后的键都属于这张表）
 [package_mirror]
 apt = "https://mirrors.tuna.tsinghua.edu.cn"
-dnf = "https://mirrors.tuna.tsinghua.edu.cn"
+dnf = "https://mirrors.tuna.tsinghua.edu.cn"         # Fedora
+openeuler = "https://mirrors.tuna.tsinghua.edu.cn"   # openEuler
+almalinux = "https://mirrors.aliyun.com"             # AlmaLinux（清华、中科大没有）
 ```
 
 - 只写镜像站根地址，phprt 按发行版补路径。`phprt.toml` 末尾列了清华、中科大、
@@ -323,8 +326,16 @@ dnf = "https://mirrors.tuna.tsinghua.edu.cn"
   签名校验），并打印提示。dnf：Fedora 仓库注释掉 `metalink=`，启用
   `baseurl=<镜像>/fedora/...`；只有 metalink、没有可换 baseurl 的仓库（如
   `fedora-cisco-openh264`）保持原样。
-- 没有匹配的包源时只打印警告，继续用镜像自带的包源；不写 `apt` 或 `dnf` 表示该包
-  管理器不换源。
+- dnf 系按仓库文件分发行版，各用自己的键，同一镜像站缺某个发行版时不会连累其他发行版：
+
+  | 键 | 仓库文件 | 改写 |
+  | --- | --- | --- |
+  | `dnf` | `fedora*.repo` | 上面的 Fedora 规则 |
+  | `openeuler` | `openEuler.repo` | `https://repo.openeuler.org` 换成 `<镜像>/openeuler`（baseurl 和 gpgkey），同段 `metalink=` 注释掉 |
+  | `almalinux` | `almalinux-*.repo` | 同段 `mirrorlist=` 注释掉，`# baseurl=https://repo.almalinux.org/almalinux/...` 启用成 `baseurl=<镜像>/almalinux/...`；指向 vault 的 debug / source 段不动 |
+
+  RHEL UBI 镜像（`ubi.repo`，红帽 CDN）没有第三方镜像站，不换源。
+- 没有匹配的包源时只打印警告，继续用镜像自带的包源；不写某个键表示对应发行版不换源。
 - 换源后装包失败会报出当前使用镜像，提示改 `package_mirror_enable = "disable"`
   回到官方源，不自动回退。
 - 镜像只影响下载路径，不进构建签名、完成标记和 `scheme`。
@@ -407,6 +418,7 @@ chown_unmapped = "ignore"
 - `reason`：有设置时必填，写在配置里；`buildimages add` / `use` 会原样显示。
 - `apt_sandbox`：目前只接受 `"root"`。
 - `chown_unmapped`：目前只接受 `"ignore"`，见 [9.4](#94-为什么-ubuntu-需要-chown_unmapped--ignore)。
+- `drop_groups`：从实例组文件删掉的组名列表，见 [9.5](#95-为什么-el-需要-drop_groups--mail)。
 
 家族匹配和 Bundle 的 `distro` / `distro_version` / `distro_like` 条件共用
 `platform::OsRelease` 解析器，但读取对象不同：家族读镜像 rootfs，Bundle 条件读当前
@@ -514,6 +526,29 @@ apt 调 dpkg 时会用 `DPkg::Path` 重置 PATH（默认不含 `/usr/local/sbin`
 **没有采用** subuid/subgid 完整映射：容器里属于子 id 的文件在宿主上 `z` 删不掉，
 `buildimages rm-instance` 和清理实例目录都要改成进命名空间再删，改动范围大，且没有
 subuid 的宿主仍要这一层。
+
+### 9.5 为什么 EL 需要 drop_groups = ["mail"]
+
+AlmaLinux 9 里 `dnf install clang llvm` 会经 `clang-libs` → `gcc-toolset-15-gcc-c++`
+拉入 `gcc-toolset-15-runtime`，包里 `/opt/rh/gcc-toolset-15/root/var/spool/mail` 属组是
+`mail`（gid 12）。rpm 以 root 解包时直接调用 `chown()`（rpm 4.16 `lib/fsm.c:740`），gid 12
+在命名空间里没有映射，解包失败：
+
+```text
+error: unpacking of archive failed on file /opt/rh/gcc-toolset-15/root/var/spool/mail: cpio: chown failed - No data available
+```
+
+这里不经过 `chown` 命令，9.4 的包装不起作用。`[families.el]`（`id_like = ["rhel"]`，匹配
+AlmaLinux / Rocky / RHEL UBI；只实测了 AlmaLinux）声明 `drop_groups = ["mail"]`：建实例后从实例的 `/etc/group`、
+`/etc/gshadow` 删掉这些组。rpm 查不到组名时改用 root 并打印警告（`lib/rpmfi.c:804`）：
+
+```text
+warning: group mail does not exist - using root
+```
+
+- 只写实例 rootfs，重复执行结果相同；组名不能是 `root`，不能为空或含 `:`、空白。
+- 同一个包的 postinst 还会打印 `ValueError: SELinux policy is not managed or store cannot be accessed.`
+  （`semanage fcontext`，容器没有 SELinux 策略存储），包照常装上，不影响构建。
 
 ## 10. 限制
 
