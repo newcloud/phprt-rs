@@ -68,7 +68,6 @@
 | [运行镜像（OCI 产出）剩余方案](plan/RUNTIME-IMAGE.md) | 已落地部分见 [manual/RUNTIME-IMAGE.md](manual/RUNTIME-IMAGE.md)；剩余 target 入口、其余产品、compose、`plan --json` 和 base 自动拉取 |
 | [OCI 构建实例自动准备 CA 证书方案](plan/OCI-CA-CERTIFICATES.md) | 保持 `copy_ca_bundle` 复制到安装树的方式；OCI 实例缺系统 CA 时在实例内自动安装 `ca-certificates` 再复制，离线缺失报错，宿主行为不变 |
 | [离线构建：离线包与镜像的导出导入](plan/OCI-OFFLINE.md) | 四个互相独立的 CLI 功能，用户按场景组合：`export-repo`（从 DVD / 本地仓库或按 ISO GA 基线挑出产品需要的系统包）、`buildimages export` / `import`（实例镜像导出导入）、`buildimages add-repo`（本地仓库配置进实例）；附组合用法 |
-| [按用户意图生成：意图可能性知识](plan/USER-INTENT.md) | 主线是按用户意图生成；给 agent 的六类知识（意图字典、使用方式、验证过的事实、诊断知识、决定与否定路径、边界）；展开意图字典：按场景记识别依据、硬约束、方向、不要走的路、成功标准，例子：离线（A–E）、`--static`；只是方向想法 |
 
 ## 目录含义
 
