@@ -67,6 +67,7 @@
 | [版本升级开发流程](plan/版本升级开发流程.md) | 随版本升级开发持续修订的流程草案：源码回填、声明与默认线、单线最小构建、矩阵验收、失败处理和记录字段 |
 | [运行镜像（OCI 产出）剩余方案](plan/RUNTIME-IMAGE.md) | 已落地部分见 [manual/RUNTIME-IMAGE.md](manual/RUNTIME-IMAGE.md)；剩余 target 入口、其余产品、compose、`plan --json` 和 base 自动拉取 |
 | [OCI 构建实例自动准备 CA 证书方案](plan/OCI-CA-CERTIFICATES.md) | 保持 `copy_ca_bundle` 复制到安装树的方式；OCI 实例缺系统 CA 时在实例内自动安装 `ca-certificates` 再复制，离线缺失报错，宿主行为不变 |
+| [离线构建：离线包与镜像的导出导入](plan/OCI-OFFLINE.md) | 四个互相独立的 CLI 功能，用户按场景组合：`export-repo`（从 DVD / 本地仓库或按 ISO GA 基线挑出产品需要的系统包）、`buildimages export` / `import`（实例镜像导出导入）、`buildimages add-repo`（本地仓库配置进实例）；附组合用法 |
 
 ## 目录含义
 
