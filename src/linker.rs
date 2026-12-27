@@ -37,11 +37,12 @@ pub struct Entry {
     pub platforms: Vec<String>,
 }
 
-/// recipe 声明的三种 Build Flow；组件按 Autoconf 处理（它的 steps 里跑 configure）。
+/// recipe 声明的 Build Flow；组件按 Autoconf 处理（它的 steps 里跑 configure）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FlowKind {
     Autoconf,
     Cmake,
+    Meson,
     Script,
 }
 
@@ -50,6 +51,7 @@ impl FlowKind {
         match self {
             FlowKind::Autoconf => "autoconf",
             FlowKind::Cmake => "cmake",
+            FlowKind::Meson => "meson",
             FlowKind::Script => "script",
         }
     }
@@ -58,6 +60,7 @@ impl FlowKind {
         match text {
             "autoconf" => Some(FlowKind::Autoconf),
             "cmake" => Some(FlowKind::Cmake),
+            "meson" => Some(FlowKind::Meson),
             "script" => Some(FlowKind::Script),
             _ => None,
         }
@@ -581,7 +584,7 @@ fn parse_rule(
         "env" => {
             if kind == FlowKind::Cmake {
                 bail!(
-                    "{} 的 {label} 用了 method=env，但它只适用于 autoconf / script",
+                    "{} 的 {label} 用了 method=env，但它只适用于 autoconf / meson / script",
                     path.display()
                 );
             }
@@ -1060,6 +1063,7 @@ pub fn flow_kind(kind: Kind, flow: Option<&BuildFlow>) -> Option<FlowKind> {
         _ => match flow {
             Some(BuildFlow::Autoconf(_)) => Some(FlowKind::Autoconf),
             Some(BuildFlow::Cmake(_)) => Some(FlowKind::Cmake),
+            Some(BuildFlow::Meson(_)) => Some(FlowKind::Meson),
             Some(BuildFlow::Script(_)) => Some(FlowKind::Script),
             None => None,
         },
@@ -1620,6 +1624,7 @@ template = "-fuse-ld={linker}"
             value: "-fuse-ld=bfd".to_owned(),
         };
         let mut plan = FlowPlan {
+            prepare: Vec::new(),
             configure: Some(Cmd::Program {
                 program: "cmake".to_owned(),
                 args: vec![
@@ -1657,6 +1662,7 @@ template = "-fuse-ld={linker}"
             value: "MOLD".to_owned(),
         };
         let mut plan = FlowPlan {
+            prepare: Vec::new(),
             configure: Some(Cmd::Program {
                 program: "cmake".to_owned(),
                 args: Vec::new(),
@@ -1671,6 +1677,7 @@ template = "-fuse-ld={linker}"
         assert_eq!(args, ["-DCMAKE_LINKER_TYPE=MOLD"]);
 
         let mut other = FlowPlan {
+            prepare: Vec::new(),
             configure: Some(Cmd::Program {
                 program: "cmake".to_owned(),
                 args: vec!["-DCMAKE_LINKER_TYPE=BFD".to_owned()],

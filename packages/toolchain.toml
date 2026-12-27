@@ -32,6 +32,12 @@ method   = "env"
 name     = "LDFLAGS"
 template = "-fuse-ld={linker}"
 
+# Meson：setup 时读 LDFLAGS（之后保存在构建目录里）。
+[flow.meson.linker]
+method   = "env"
+name     = "LDFLAGS"
+template = "-fuse-ld={linker}"
+
 # CMake：3.29 起用变量，更早或版本未知时合并 flags。
 [[flow.cmake.linker.rules]]
 version  = ">=3.29"

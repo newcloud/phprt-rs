@@ -16,6 +16,7 @@ use crate::render::{self, Ctx};
 pub enum BuildFlow {
     Autoconf(AutoconfFlow),
     Cmake(CmakeFlow),
+    Meson(MesonFlow),
     Script(ScriptFlow),
 }
 
@@ -79,6 +80,37 @@ pub struct CmakeFlow {
     pub static_: Option<BuildType>,
 }
 
+/// Meson 项目：源码目录外单独建构建目录，`meson setup` / `compile` / `install`。
+///
+/// 编译和链接参数只来自环境（`CC` / `CFLAGS` / `LDFLAGS` 等，setup 时读取）：
+/// phprt 固定传 `--buildtype=plain`，Meson 不再自己加优化和调试参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MesonFlow {
+    /// Meson 构建目录，默认 `{build}/meson-build`；可以写 `{variant}`，同 CMake。
+    #[serde(default = "default_meson_build_dir")]
+    pub build_dir: String,
+    /// `meson setup` 之前在源码目录执行的命令，如裁掉不需要的 `subdir(...)`。
+    /// 必须幂等：中断续跑时会再执行一次。
+    #[serde(default)]
+    pub prepare: Vec<String>,
+    /// 额外的 setup 参数（`-D...`）。
+    #[serde(default)]
+    pub configure: Vec<String>,
+    /// `meson compile` 的目标名；空表示编译全部默认目标。
+    #[serde(default)]
+    pub targets: Vec<String>,
+    /// `meson install --tags`；空表示安装全部。
+    #[serde(default)]
+    pub install_tags: Vec<String>,
+    /// shared 库形态声明；没写表示不支持按 shared 选择。
+    #[serde(default)]
+    pub shared: Option<BuildType>,
+    /// static 库形态声明；没写表示不支持按 static 选择。
+    #[serde(default, rename = "static")]
+    pub static_: Option<BuildType>,
+}
+
 /// 不符合前两种固定骨架的项目：显式声明全部命令。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,12 +137,17 @@ fn default_cmake_build_dir() -> String {
     "{build}/cmake-build".to_owned()
 }
 
+fn default_meson_build_dir() -> String {
+    "{build}/meson-build".to_owned()
+}
+
 impl BuildFlow {
     /// 名称，用于错误信息和 plan。
     pub fn kind(&self) -> &'static str {
         match self {
             BuildFlow::Autoconf(_) => "autoconf",
             BuildFlow::Cmake(_) => "cmake",
+            BuildFlow::Meson(_) => "meson",
             BuildFlow::Script(_) => "script",
         }
     }
@@ -120,6 +157,7 @@ impl BuildFlow {
         match self {
             BuildFlow::Autoconf(flow) => &flow.configure,
             BuildFlow::Cmake(flow) => &flow.configure,
+            BuildFlow::Meson(flow) => &flow.configure,
             BuildFlow::Script(flow) => &flow.configure,
         }
     }
@@ -128,6 +166,7 @@ impl BuildFlow {
         match self {
             BuildFlow::Autoconf(flow) => &mut flow.configure,
             BuildFlow::Cmake(flow) => &mut flow.configure,
+            BuildFlow::Meson(flow) => &mut flow.configure,
             BuildFlow::Script(flow) => &mut flow.configure,
         }
     }
@@ -138,11 +177,13 @@ impl BuildFlow {
             "shared" => match self {
                 BuildFlow::Autoconf(flow) => flow.shared.as_ref(),
                 BuildFlow::Cmake(flow) => flow.shared.as_ref(),
+                BuildFlow::Meson(flow) => flow.shared.as_ref(),
                 BuildFlow::Script(flow) => flow.shared.as_ref(),
             },
             "static" => match self {
                 BuildFlow::Autoconf(flow) => flow.static_.as_ref(),
                 BuildFlow::Cmake(flow) => flow.static_.as_ref(),
+                BuildFlow::Meson(flow) => flow.static_.as_ref(),
                 BuildFlow::Script(flow) => flow.static_.as_ref(),
             },
             _ => None,
@@ -188,10 +229,12 @@ impl BuildFlow {
 
     /// 把 `build_dir` 里的 `{variant}` 换成具体变体名。
     ///
-    /// 只有 CMake 有独立构建目录；没写占位符时不变。
+    /// 只有 CMake / Meson 有独立构建目录；没写占位符时不变。
     pub fn apply_variant_build_dir(&mut self, variant: &str) {
-        if let BuildFlow::Cmake(flow) = self {
-            flow.build_dir = flow.build_dir.replace("{variant}", variant);
+        match self {
+            BuildFlow::Cmake(flow) => flow.build_dir = flow.build_dir.replace("{variant}", variant),
+            BuildFlow::Meson(flow) => flow.build_dir = flow.build_dir.replace("{variant}", variant),
+            _ => {}
         }
     }
 }
@@ -199,6 +242,8 @@ impl BuildFlow {
 /// Flow 解释后的结果：Executor 只需要这组有序命令。
 #[derive(Debug, Clone, Default)]
 pub struct FlowPlan {
+    /// configure 之前在源码目录执行的命令（Meson 的 prepare）；其他 Flow 为空。
+    pub prepare: Vec<Cmd>,
     /// configure 命令；None 表示没有 configure 阶段。
     pub configure: Option<Cmd>,
     /// configure 之后的构建 / 安装命令。
@@ -220,9 +265,13 @@ impl FlowPlan {
         }
     }
 
-    /// plan 展示用的构建命令行。
+    /// plan 展示用的构建命令行；prepare 排在最前（执行时在 configure 之前）。
     pub fn make_lines(&self) -> Vec<String> {
-        self.commands.iter().map(Cmd::display).collect()
+        self.prepare
+            .iter()
+            .chain(self.commands.iter())
+            .map(Cmd::display)
+            .collect()
     }
 
     /// 产品参数合并后去重；保持首次出现的顺序。
@@ -252,6 +301,7 @@ pub fn explain(
                 commands.push(Cmd::Shell(render::expand(line, ctx, reg)?));
             }
             Ok(FlowPlan {
+                prepare: Vec::new(),
                 configure: Some(Cmd::Program {
                     program: render::expand(&flow.script, ctx, reg)?,
                     args,
@@ -271,6 +321,7 @@ pub fn explain(
             args.extend(expand_all(&flow.configure, ctx, reg)?);
             args.extend(configure_args.iter().cloned());
             Ok(FlowPlan {
+                prepare: Vec::new(),
                 configure: Some(Cmd::Program {
                     program: "cmake".to_owned(),
                     args,
@@ -282,6 +333,43 @@ pub fn explain(
                         render::shell_quote(&build_dir)
                     )),
                 ],
+            })
+        }
+        BuildFlow::Meson(flow) => {
+            let build_dir = render::expand(&flow.build_dir, ctx, reg)?;
+            let mut prepare = Vec::with_capacity(flow.prepare.len());
+            for line in &flow.prepare {
+                prepare.push(Cmd::Shell(render::expand(line, ctx, reg)?));
+            }
+            let mut args = vec![
+                "setup".to_owned(),
+                "--reconfigure".to_owned(),
+                build_dir.clone(),
+                ctx.build.clone(),
+                format!("--prefix={}", ctx.prefix),
+                "--libdir=lib".to_owned(),
+                "--buildtype=plain".to_owned(),
+            ];
+            args.extend(expand_all(&flow.configure, ctx, reg)?);
+            args.extend(configure_args.iter().cloned());
+            let quoted = render::shell_quote(&build_dir);
+            let mut compile = format!("meson compile -C {quoted}");
+            for target in &flow.targets {
+                compile.push(' ');
+                compile.push_str(&render::shell_quote(target));
+            }
+            let mut install = format!("meson install -C {quoted} --no-rebuild");
+            if !flow.install_tags.is_empty() {
+                install.push_str(" --tags ");
+                install.push_str(&render::shell_quote(&flow.install_tags.join(",")));
+            }
+            Ok(FlowPlan {
+                prepare,
+                configure: Some(Cmd::Program {
+                    program: "meson".to_owned(),
+                    args,
+                }),
+                commands: vec![Cmd::Shell(compile), Cmd::Shell(install)],
             })
         }
         BuildFlow::Script(flow) => {
@@ -298,6 +386,7 @@ pub fn explain(
                 commands.push(Cmd::Shell(render::expand(line, ctx, reg)?));
             }
             Ok(FlowPlan {
+                prepare: Vec::new(),
                 configure,
                 commands,
             })

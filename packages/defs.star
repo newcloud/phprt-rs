@@ -144,6 +144,28 @@ def cmake(configure = [], build_dir = "{build}/cmake-build", shared = None, stat
     }
 
 
+def meson(configure = [], build_dir = "{build}/meson-build", prepare = [], targets = [], install_tags = [], shared = None, static = None):
+    """Meson 项目：meson setup / compile / install，源码目录外单独建构建目录。
+
+    phprt 固定传 --prefix、--libdir=lib、--buildtype=plain；编译和链接参数只来自
+    环境（CC / CFLAGS / LDFLAGS），由 setup 读取。configure 是额外的 -D 参数。
+    prepare 是 setup 之前在源码目录执行的命令（必须幂等），用于裁掉上游无法用
+    选项关闭的子目录。targets 是 meson compile 的目标名，空表示全部默认目标；
+    install_tags 是 meson install --tags，空表示全部。tools 里必须声明 meson 和
+    ninja。build_dir 可以写 {variant}；shared / static 结构同 autoconf(...)。
+    """
+    return {
+        "flow": "meson",
+        "configure": configure,
+        "build_dir": build_dir,
+        "prepare": prepare,
+        "targets": targets,
+        "install_tags": install_tags,
+        "shared": shared,
+        "static": static,
+    }
+
+
 def script(configure = [], make = [], shared = None, static = None):
     """不符合固定骨架的项目：显式声明全部命令。
 
@@ -178,7 +200,7 @@ def dep(
     提供，Recipe 不返回 name / version / url / sha256。
 
     tools 是构建期工具要求；dep() 自动补齐 make / ar / ranlib / sh 基线。
-    build 用 autoconf(...) / cmake(...) / script(...) 声明构建方式。
+    build 用 autoconf(...) / cmake(...) / meson(...) / script(...) 声明构建方式。
     rebuild = "fresh" 时重建会删除旧源码目录后重新解压。
     lto = "off" 声明这个包不参与 LTO（例如 libaio 的 .symver 内联汇编）；
     lto = "self" 声明由 recipe 通过 ctx["lto"] 控制上游 LTO 开关，phprt 不注入

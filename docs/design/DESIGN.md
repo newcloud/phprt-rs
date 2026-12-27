@@ -246,7 +246,7 @@ bundled 组件不单独下载，源码在产品 tarball 里。依赖不在这里
 
 按拓扑序执行 recipe / profile 生成的步骤；每个节点一份日志、一份签名（依赖的日志带
 `short8` 并追加写入，状态由 `build-session` 记录）。
-每个 Dep / Tool / Product 用 `build = autoconf(...) / cmake(...) / script(...)` 声明构建方式，
+每个 Dep / Tool / Product 用 `build = autoconf(...) / cmake(...) / meson(...) / script(...)` 声明构建方式，
 由 `src/flow/` 解释成 configure 和构建命令；Executor 不再按文件名猜清理方式，也不再
 执行 recipe 清理命令。非 dep 节点签名变化时，上层删除源码/构建工作目录并重新准备源码
 （有源码包重新解压，bundled 组件重新拷贝，无源码包建空目录），再执行命令并写新的

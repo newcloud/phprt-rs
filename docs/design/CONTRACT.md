@@ -683,18 +683,19 @@ libxml = {}
 
 ## 3.5 Build Flow
 
-Dep / Tool（非预编译）/ Product 用 `build` 声明构建方式。三个构造函数：
+Dep / Tool（非预编译）/ Product 用 `build` 声明构建方式。四个构造函数：
 
 ```python
 build = autoconf(script="./configure", configure=["--prefix={prefix}"], make=["make", "make install"])
 build = cmake(configure=["-DBUILD_SHARED_LIBS=ON"], build_dir="{build}/cmake-build")
 build = cmake(configure=[...], build_dir="{build}/libzip-build-{variant}")
+build = meson(configure=["-Dtests=false"], targets=[...], install_tags=["devel", "runtime"])
 build = script(configure=[...], make=[...])
 ```
 
 ### shared / static 声明
 
-dep 的三种 Flow 都可以额外声明库形态能力；只声明能力，不决定用户选哪种：
+dep 的各种 Flow 都可以额外声明库形态能力；只声明能力，不决定用户选哪种：
 
 ```python
 build = autoconf(
@@ -742,6 +743,7 @@ build = autoconf(
 | --- | --- |
 | `autoconf` | `script + configure + feature/组件参数`，再按顺序执行 `make` |
 | `cmake` | `cmake -S {build} -B <build_dir> -DCMAKE_INSTALL_PREFIX={prefix} + configure + 额外参数`，然后 `cmake --build` / `cmake --install` |
+| `meson` | `prepare` 命令（源码目录），`meson setup --reconfigure <build_dir> {build} --prefix={prefix} --libdir=lib --buildtype=plain + configure + 额外参数`，然后 `meson compile -C <build_dir> [targets]` / `meson install -C <build_dir> --no-rebuild [--tags ...]` |
 | `script` | 声明的 configure 程序及参数、make 命令 |
 
 - `autoconf.script` 默认 `./configure`；`configure` 不含程序名。
@@ -749,6 +751,18 @@ build = autoconf(
 - `cmake.build_dir` 默认 `{build}/cmake-build`，必须位于 `{build}` 下，不能是源码目录本身；
   同时用于 configure、build、install。`{variant}` 会展开成 `shared` / `static`，
   每个变体各用独立目录。使用 cmake flow 时 `tools` 必须声明 `"cmake"`。
+- `meson.build_dir` 默认 `{build}/meson-build`，规则同 cmake，也支持 `{variant}`。使用
+  meson flow 时 `tools` 必须声明 `"meson"` 和 `"ninja"`（Meson 是 Python 程序，上游
+  要 Python 时 recipe 自己再声明 `"python3"`）。
+  - `--buildtype=plain`：Meson 不加自己的优化 / 调试参数，编译参数只来自环境
+    `CFLAGS` / `LDFLAGS` 等（setup 时读取），和 autoconf 一致。
+  - `prepare`：setup 之前在源码目录按顺序执行的命令，用于裁掉上游没有选项能关的子目录
+    （如 GLib 的 `subdir('girepository')`）；必须幂等，中断续跑时会再执行。步骤标签是
+    `prepare`。
+  - `targets`：只编这些目标（`meson compile` 的目标名），空表示全部默认目标。
+  - `install_tags`：`meson install --tags`，空表示全部；只编部分目标时要配合使用，
+    否则 install 会找不到没编的文件。
+  - Linker 注入走 `[flow.meson.linker]`（`env` / `LDFLAGS`）。
 - Flow 和 recipe 不再声明或执行 `clean`。非 dep 节点（产品、组件、工具）签名变化时，
   上层删除该节点的源码/构建工作目录并重新准备源码：有源码包的从下载缓存重新解压，
   bundled 组件从产品源码重新拷贝，无源码包的建空工作目录；然后执行命令并写新的

@@ -1739,7 +1739,7 @@ fn component_commands(
 
 /// 把 FlowPlan 拆成 Executor 的命令列表。
 fn flow_commands(plan: crate::flow::FlowPlan) -> Vec<Cmd> {
-    let mut commands = Vec::new();
+    let mut commands = plan.prepare;
     if let Some(configure) = plan.configure {
         commands.push(configure);
     }
@@ -2252,6 +2252,7 @@ fn dep_build_commands(
         None => crate::flow::explain(flow, &extra, ctx, reg)?,
     };
     let has_configure = plan.configure.is_some();
+    let prepare_count = plan.prepare.len();
     apply_compiler_to_plan(&mut plan, compiler);
     if let Some(usage) = usage {
         crate::linker::apply_to_plan(usage, &mut plan)?;
@@ -2262,14 +2263,14 @@ fn dep_build_commands(
     render::append_dep_feature_make(reg, target, features.get(&target.name), ctx, &mut plan)?;
     let mut commands = flow_commands(plan);
     let mut labels = Vec::with_capacity(commands.len() + 1);
-    if has_configure {
-        labels.push("configure".to_owned());
-    }
     for (index, cmd) in commands.iter().enumerate() {
-        if index == 0 && has_configure {
-            continue;
+        if index < prepare_count {
+            labels.push("prepare".to_owned());
+        } else if index == prepare_count && has_configure {
+            labels.push("configure".to_owned());
+        } else {
+            labels.push(dep_cmd_label(cmd));
         }
-        labels.push(dep_cmd_label(cmd));
     }
     // 一个前缀只保留本变体的库形态。有些上游 Makefile（如 bzip2）无论开关都会
     // 同时装 .a / .so；这里在安装后清掉不属于本变体的那份，保证 -l 选择唯一。
@@ -5080,6 +5081,7 @@ mod tests {
     fn cmake_linker_flags_keep_recipe_value() {
         let flags = "-Wl,--disable-new-dtags,-rpath,/deps/zlib/lib";
         let mut plan = crate::flow::FlowPlan {
+            prepare: Vec::new(),
             configure: Some(Cmd::Program {
                 program: "cmake".to_owned(),
                 args: vec!["-DCMAKE_EXE_LINKER_FLAGS=-L/x".to_owned()],

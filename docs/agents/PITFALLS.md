@@ -180,8 +180,8 @@ external 组件有独立版本线，在 catalog 加线并写 `LINES`，需要时
 **正确做法**
 
 用 `build` 声明构建方式：`autoconf(script=..., configure=[...], make=[...])`、
-`cmake(configure=[...])` 或 `script(configure=[...], make=[...])`。
-cmake 的 `build_dir` 必须位于 `{build}` 下；三个 Flow 都不接受 `clean` 字段。
+`cmake(configure=[...])`、`meson(configure=[...])` 或 `script(configure=[...], make=[...])`。
+cmake / meson 的 `build_dir` 必须位于 `{build}` 下；所有 Flow 都不接受 `clean` 字段。
 字段契约见 [../design/CONTRACT.md](../design/CONTRACT.md) §3.5。
 
 ## 13. 为让测试通过滥用 pin

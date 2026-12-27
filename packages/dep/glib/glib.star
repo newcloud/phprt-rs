@@ -1,55 +1,57 @@
-# GLib 2.86：只构建 glib / gobject / gmodule / gio 库和 pkg-config / 头文件。
-# 上游 2.76 起只有 Meson；用宿主 ninja 和 packages/tools/meson。
-# xattr/selinux/libmount/sysprof/gtk-doc/测试全部固定关，避免探测宿主额外库；
-# pcre2、libffi、zlib 走树内依赖（glib/gobject/gio 的静态 pc 会带出它们）。
+# GLib 2.86：只构建 libenchant 需要的 glib / gobject / gmodule / gio（加 gthread，
+# gmodule / gio 的 pkg-config 会引用它）和头文件、pkg-config。
+#
+# - 上游 2.76 起只有 Meson；用 packages/tools/meson 和宿主 ninja。meson.build 第 2518 行
+#   要求 Python >= 3.7，所以 python3 也是构建期工具。
+# - girepository 和 fuzzing 没有关闭选项（introspection=disabled 只关 .gir 生成，
+#   libgirepository、gi-compile-repository 等照样编译和安装），prepare 里从顶层
+#   meson.build 删掉这两行 subdir；其余库都不依赖它们。
+# - targets 只编五个库；install_tags 只装 devel / runtime，不装 gio、gdbus 等命令。
+# - xattr / selinux / libmount / sysprof / 文档 / 测试全部固定关，避免探测宿主额外库；
+#   pcre2、libffi、zlib 走树内依赖（glib / gobject / gio 的静态 pc 会带出它们）。
 def target(ctx):
-    setup = [
-        "meson", "setup", "--reconfigure", "{build}/glib-build", ".",
-        "--prefix={prefix}",
-        "--libdir=lib",
-        "--default-library=both",
-        "-Dbuildtype=release",
-        "-Dtests=false",
-        "-Ddocumentation=false",
-        "-Dman-pages=disabled",
-        "-Dnls=disabled",
-        "-Dselinux=disabled",
-        "-Dlibmount=disabled",
-        "-Dxattr=false",
-        "-Dintrospection=disabled",
-        "-Ddtrace=disabled",
-        "-Dsystemtap=disabled",
-        "-Dsysprof=disabled",
-        "-Dlibelf=disabled",
-        "-Dglib_debug=disabled",
-    ]
     return dep(
         needs = ["pcre2", "libffi", "zlib"],
         tools = ["meson", "ninja", "python3"],
-        build = script(
-            configure = setup,
-            make = [
-                "ninja -C {build}/glib-build install",
-                # 只保留库、头文件、glibconfig.h 和 pkg-config；去掉命令、文档、
-                # girepository / gio 插件和无关 pc。
-                "rm -rf {prefix}/bin {prefix}/share {prefix}/lib/girepository-1.0 {prefix}/lib/gio",
-                "rm -f {prefix}/lib/libgirepository* {prefix}/lib/pkgconfig/girepository*",
+        build = meson(
+            build_dir = "{build}/meson-build-{variant}",
+            prepare = [
+                "sed -i \"/^subdir('girepository')$/d; /^subdir('fuzzing')$/d\" meson.build",
             ],
+            configure = [
+                "-Dtests=false",
+                "-Ddocumentation=false",
+                "-Dman-pages=disabled",
+                "-Dnls=disabled",
+                "-Dselinux=disabled",
+                "-Dlibmount=disabled",
+                "-Dxattr=false",
+                "-Dintrospection=disabled",
+                "-Ddtrace=disabled",
+                "-Dsystemtap=disabled",
+                "-Dsysprof=disabled",
+                "-Dlibelf=disabled",
+                "-Dglib_debug=disabled",
+            ],
+            targets = ["glib-2.0", "gobject-2.0", "gmodule-2.0", "gthread-2.0", "gio-2.0"],
+            install_tags = ["devel", "runtime"],
             shared = {
-                "on": [],
+                "on": ["--default-library=shared"],
                 "artifacts": [
-                    "lib/libglib-2.0.so",
-                    "lib/libgobject-2.0.so",
-                    "lib/libgmodule-2.0.so",
-                    "lib/libgio-2.0.so",
+                    "lib/libglib-2.0.so*",
+                    "lib/libgobject-2.0.so*",
+                    "lib/libgmodule-2.0.so*",
+                    "lib/libgthread-2.0.so*",
+                    "lib/libgio-2.0.so*",
                 ],
             },
             static = {
-                "on": [],
+                "on": ["--default-library=static"],
                 "artifacts": [
                     "lib/libglib-2.0.a",
                     "lib/libgobject-2.0.a",
                     "lib/libgmodule-2.0.a",
+                    "lib/libgthread-2.0.a",
                     "lib/libgio-2.0.a",
                 ],
             },
@@ -64,6 +66,7 @@ def target(ctx):
             "lib/pkgconfig/gobject-2.0.pc",
             "lib/pkgconfig/gmodule-2.0.pc",
             "lib/pkgconfig/gmodule-no-export-2.0.pc",
+            "lib/pkgconfig/gthread-2.0.pc",
             "lib/pkgconfig/gio-2.0.pc",
         ],
         desc = "GLib / GObject / GModule / GIO 库，供 libenchant 使用",

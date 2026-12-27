@@ -80,6 +80,8 @@ bison      = "bison"
 flex       = "flex"
 diff       = "diffutils"
 cmp        = "diffutils"
+python3    = "python3"
+ninja      = "ninja-build"
 
 [package_maps.dnf]
 gcc        = "gcc"
@@ -113,6 +115,8 @@ bison      = "bison"
 flex       = "flex"
 diff       = "diffutils"
 cmp        = "diffutils"
+python3    = "python3"
+ninja      = "ninja-build"
 
 # ---- 已测试的构建镜像（phprt 不读取，仅供查阅）----
 # 表名是发行版 + 版本；image 是测试时实际拉取的地址；remark 只写已知限制。

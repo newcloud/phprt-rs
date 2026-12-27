@@ -2684,7 +2684,7 @@ impl ResolvedTarget {
     fn require_build(&self, at: &std::path::Display<'_>) -> Result<()> {
         let Some(flow) = &self.build else {
             bail!(
-                "{at}: {}:{} 缺少 build；用 autoconf(...) / cmake(...) / script(...) 声明构建方式",
+                "{at}: {}:{} 缺少 build；用 autoconf(...) / cmake(...) / meson(...) / script(...) 声明构建方式",
                 self.kind.as_str(),
                 self.name
             );
@@ -2723,6 +2723,40 @@ impl ResolvedTarget {
                         self.kind.as_str(),
                         self.name
                     );
+                }
+            }
+            crate::flow::BuildFlow::Meson(flow) => {
+                if !flow.build_dir.starts_with("{build}/") {
+                    bail!(
+                        "{at}: {}:{} 的 build.meson.build_dir={} 必须位于 {{build}} 下，且不能是源码目录本身",
+                        self.kind.as_str(),
+                        self.name,
+                        flow.build_dir
+                    );
+                }
+                for tool in ["meson", "ninja"] {
+                    if !self.tools.iter().any(|item| item.name == tool)
+                        && !self.profile.tools.iter().any(|item| item.name == tool)
+                    {
+                        bail!(
+                            "{at}: {}:{} 使用 meson flow，tools 里必须声明 \"{tool}\"",
+                            self.kind.as_str(),
+                            self.name
+                        );
+                    }
+                }
+                for (field, items) in [
+                    ("prepare", &flow.prepare),
+                    ("targets", &flow.targets),
+                    ("install_tags", &flow.install_tags),
+                ] {
+                    if items.iter().any(|item| item.trim().is_empty()) {
+                        bail!(
+                            "{at}: {}:{} 的 build.meson.{field} 里有空项",
+                            self.kind.as_str(),
+                            self.name
+                        );
+                    }
                 }
             }
             crate::flow::BuildFlow::Script(_) => {}

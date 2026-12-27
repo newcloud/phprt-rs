@@ -2,6 +2,11 @@
 
 状态：**草稿，不是确定方案，暂停等待评审**。
 
+2026-12-27 已定：GLib 由 phprt 编译，改用新的 `meson(...)` 构建方式，只编 glib / gobject /
+gmodule / gthread / gio（`prepare` 删掉 girepository、fuzzing）；enchant 只支持 `shared`，
+不为它把 PHP 改成外部 pcre2，取舍见 [COMPONENT-LIMITS.md](COMPONENT-LIMITS.md)。下文第 4.3、
+5、9 节是当时的探索记录，以这一段为准。
+
 关联计划：[static-php-cli-剩余扩展接入方案](static-php-cli-剩余扩展接入方案.md) §3.2 的
 `enchant` 候选。
 

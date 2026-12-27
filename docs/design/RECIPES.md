@@ -80,7 +80,7 @@ bundles/product/<产品>/<产品>@<系列>.toml         产品系列默认方案
 8. **dep recipe 不写产品关系，也不写来源能力。** 产品与库版本的对应、能否用
    bundled / system，都写在消费组件或产品 recipe 的 `need()` 里。
 9. **Dep / Tool / Product 必须声明 `build`。** 用 `autoconf(...)` / `cmake(...)` /
-   `script(...)`；预编译 Tool 和宿主专用 Tool（没有同名 `source.toml`）例外；
+   `meson(...)` / `script(...)`；预编译 Tool 和宿主专用 Tool（没有同名 `source.toml`）例外；
    Component 不允许 `build`。
 
 ## 3. 扩展点

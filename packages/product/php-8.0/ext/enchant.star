@@ -6,9 +6,13 @@ def target(ctx):
     # libenchant 依赖同时装 enchant-2.pc 和 7.4 用的 enchant.pc 别名。
     return component(
         modules = ["enchant"],
-        modes = ["static", "shared"],
+        # 只支持 shared。--static 时 libenchant 依赖的 GLib 要求外部 libpcre2-8，
+        # 和 PHP 内置 pcre2（ext/pcre/pcre2lib）同时链进 bin/php，符号重复定义；
+        # 改用 --with-external-pcre 会让所有 PHP 的 pcre 换来源，不为这个扩展做。
+        # 取舍见 docs/plan/COMPONENT-LIMITS.md。
+        modes = ["shared"],
         needs = ["libenchant"],
-        # shared 走 standalone / phpize，需要 autoconf；static 只用不到。
+        # shared 走 standalone / phpize，需要 autoconf。
         tools = [tool("autoconf", min = "2.68")],
         configure = ["--with-enchant"],
         ini = "20-enchant.ini",
