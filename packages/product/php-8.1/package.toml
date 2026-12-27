@@ -31,6 +31,7 @@ ctype = "ext/ctype.star"
 dba = "ext/dba.star"
 curl = "ext/curl.star"
 dom = "ext/dom.star"
+enchant = "ext/enchant.star"
 exif = "ext/exif.star"
 ffi = "ext/ffi.star"
 fileinfo = "ext/fileinfo.star"
@@ -90,6 +91,9 @@ libcurl = ["8.23", "8.24"]
 
 [components.dom.deps]
 libxml2 = ["2.15"]
+
+[components.enchant.deps]
+libenchant = ["2.8"]
 
 [components.ffi.deps]
 libffi = ["3.8"]

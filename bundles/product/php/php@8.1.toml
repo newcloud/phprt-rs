@@ -93,6 +93,10 @@ libssh2 = "1.11"
 rabbitmq-c = "0.18"
 librdkafka = "2.16"
 libffi = "3.8"
+pcre2 = "10.49"
+glib = "2.86"
+libhunspell = "1.7"
+libenchant = "2.8"
 icu = "77.1"
 
 # 默认构建目标；由 --targets 覆盖。
