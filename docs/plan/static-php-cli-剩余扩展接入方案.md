@@ -149,7 +149,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 
 | 状态 | 扩展 | 说明 |
 | --- | --- | --- |
-| [ ] | `enchant` | 待评估，需要 libenchant 及后端 / pkg-config 分析 |
+| [ ] | `enchant` | 待评估，需要 libenchant 及后端 / pkg-config 分析；当前探索与待定问题见 [enchant-接入方案](enchant-接入方案.md)（草稿，未定方案） |
 | [ ] | `pdo_dblib` | 需要 FreeTDS 客户端库，待评估 |
 | [ ] | `pdo_firebird` | 需要 Firebird 客户端库，待评估 |
 | [ ] | `pspell` | 7.4～8.3；先确认官方状态与替代建议 |
