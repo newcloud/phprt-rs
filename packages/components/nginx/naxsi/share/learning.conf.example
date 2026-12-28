@@ -1,0 +1,39 @@
+# 学习模式：BLOCK 只记录不拦截，用日志生成白名单
+#
+# 上线前先跑一段时间的 LearningMode，把正常业务流量的误报收集出来，
+# 用 nxapi / nxtool 把 error.log 里的 NAXSI_FMT 行转成 whitelist 规则。
+# 日志格式：NAXSI_FMT: ip=...&config=learning&zone0=ARGS&id0=1000&...
+#           cscore0=$SQL&score0=8&var_name0=id
+#
+# 和 nginx.conf.example 的区别只有 location 里多了 LearningMode 一行。
+
+load_module modules/ngx_http_naxsi_module.so;
+
+worker_processes 1;
+events { worker_connections 16; }
+
+http {
+    access_log off;
+    error_log /var/log/nginx/error.log info;   # NAXSI_FMT 写在 error_log
+
+    include /etc/nginx/naxsi/naxsi_core.rules;
+
+    server {
+        listen 127.0.0.1:18098;
+
+        location / {
+            SecRulesEnabled;
+            LearningMode;                      # 只记录，不真的拦
+            DeniedUrl "/RequestDenied";
+            CheckRule "$SQL >= 4" BLOCK;
+            CheckRule "$XSS >= 4" BLOCK;
+            root /var/www/html;
+            index index.html;
+        }
+
+        location /RequestDenied {
+            internal;
+            return 403;
+        }
+    }
+}

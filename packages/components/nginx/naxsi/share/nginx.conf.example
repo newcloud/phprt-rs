@@ -1,0 +1,36 @@
+# 最小可用配置：naxsi 核心规则 + 拦截
+#
+# load_module 的路径相对安装树（prefix）解析；也可以写绝对路径。
+# static 方式编进 nginx 时不需要这行。
+load_module modules/ngx_http_naxsi_module.so;
+
+worker_processes 1;
+events { worker_connections 16; }
+
+http {
+    access_log off;
+
+    # naxsi_core.rules 由使用者提供（phprt 不装规则）：
+    # 从 naxsi 源码包 naxsi_rules/naxsi_core.rules 取出放到下面路径。
+    include /etc/nginx/naxsi/naxsi_core.rules;
+
+    server {
+        listen 127.0.0.1:18098;
+
+        location / {
+            SecRulesEnabled;
+            DeniedUrl "/RequestDenied";
+            # 按分数拦截：核心规则给 $SQL / $XSS 加分，达到阈值就拦
+            CheckRule "$SQL >= 4" BLOCK;
+            CheckRule "$XSS >= 4" BLOCK;
+            root /var/www/html;
+            index index.html;
+        }
+
+        # 被拦的请求内部跳到这里；必须是内部 location
+        location /RequestDenied {
+            internal;
+            return 403;
+        }
+    }
+}

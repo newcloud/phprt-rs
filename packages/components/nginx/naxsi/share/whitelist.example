@@ -1,0 +1,43 @@
+# 白名单示例
+#
+# naxsi 是正向模型：核心规则会误报正常参数，需要按站点加白名单。
+# wl:<规则id> 表示放行这些规则；mz:<匹配区域> 限定生效范围。
+# 规则 id 见 naxsi_core.rules（或日志里的 id0= / rid=）。
+
+# 全局白名单（写在 http 块里，所有 location 生效）
+# 例：放行规则 1000（sql keywords）在 BODY 的 _wp_http_referer 字段
+MainRule wl:1000,1009,1315 "mz:$BODY_VAR:_wp_http_referer";
+
+server {
+    listen 127.0.0.1:18098;
+
+    location / {
+        SecRulesEnabled;
+        DeniedUrl "/RequestDenied";
+        CheckRule "$SQL >= 4" BLOCK;
+        CheckRule "$XSS >= 4" BLOCK;
+
+        # location 内白名单：放行规则 1000 在 ARGS 区域
+        # （id 1000 是 "select|union|update|delete|..." 的 SQL 关键字规则）
+        BasicRule wl:1000 "mz:ARGS";
+
+        # 只放行某个参数名（更窄）
+        # BasicRule wl:1000 "mz:$ARGS_VAR:id";
+
+        root /var/www/html;
+        index index.html;
+    }
+
+    location /RequestDenied {
+        internal;
+        return 403;
+    }
+}
+
+# 注意：
+# - 白名单 id 1–20 是 naxsi 内部规则（含 17 libinjection_sql、18 libinjection_xss、
+#   19 no generic rules），不要把它们写进 wl，否则会关掉内置检测。
+# - 不加载任何 MainRule 时 naxsi 会按内部规则 id:19 拦掉所有请求。
+# - 开启 libinjection 时，它的命中走内部规则 17/18，不要被白名单放掉：
+#     LibInjectionSql;  CheckRule "$LIBINJECTION_SQL >= 1" BLOCK;
+#     LibInjectionXss;  CheckRule "$LIBINJECTION_XSS >= 1" BLOCK;
