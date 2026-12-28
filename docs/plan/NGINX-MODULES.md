@@ -103,7 +103,7 @@ naxsi 的 `naxsi_core.rules`）、运行时配置、数据更新调度（`geoipu
 | dep `libinjection` 构建 | 上游有 autotools 但 tarball 无 `configure`，生成它需要 automake/libtool（catalog 没有）；用 script 直接编 3 个 C 文件，装头文件、`libinjection.a/.so`、`libinjection.pc`（Version 取 artifact 版本） |
 | 模式 | `static` + `dynamic`，产物 `modules/ngx_http_naxsi_module.so` |
 | 构建要点 | 上游 `config` 在 `naxsi_src/config`，不在源码树根；组件 `prepare` 把 `config` 和 `*.c/*.h` 平铺到根，`$ngx_addon_dir` 才正确；pkg-config 能查到 `libinjection.pc` 靠 phprt 的产品环境 `PKG_CONFIG_PATH`，组件不写 `env` |
-| 运行期烟测 | `load_module` + `naxsi_core.rules`（从源码包取，phprt 不装规则）+ `SecRulesEnabled` / `DeniedUrl` / `CheckRule "$SQL >= 4" BLOCK`；正常请求 200，`?id=1 union select 1` 返回 403 |
+| 运行期烟测 | `load_module` + `naxsi_core.rules`（从源码包取，phprt 不装规则）+ `SecRulesEnabled` / `DeniedUrl` / `CheckRule "$SQL >= 4" BLOCK`；正常请求 200，`?id=1 union select 1` 返回 403。另测 `LibInjectionSql` / `LibInjectionXss`（隔离核心规则后 403）、`BasicRule wl:1000` 白名单放行、`LearningMode` 不拦且 `NAXSI_FMT` 有 learning 日志，见 `func-test.sh` |
 | 风险 | 低；libinjection 版本线 `4` 只声明了 4.0.3 |
 
 ### 3.3 `modsecurity`（ModSecurity v3 WAF）
@@ -167,7 +167,7 @@ libmodsecurity 在 1.29 / 1.30 / 1.31 任一系列编不过，先在该系列标
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-27 | 可行性预检（geoip2 / naxsi） | geoip2 3.4、naxsi `a59462b` | nginx 1.31.11 编出两个 `.so` | 未走 phprt 安装，未测运行期加载、规则、1.29/1.30 | `tests/ci/history/20261227-1300-nginx-module-feasibility/` |
 | 2026-12-27 | `ngx-geoip2`（§3.1 完成） | 3.4 | nginx 1.31.11 dynamic + static 真实安装与 `load_module` / `geoip2` 烟测；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测 `geoip2_proxy`、`auto_reload`、stream；dynamic→static 切换后旧 `.so` 残留 | `tests/ci/history/20261227-1949-nginx-geoip2/` |
-| 2026-12-28 | `naxsi`（§3.2 完成） | 1.8 + dep `libinjection` 4.0.3 | nginx 1.31.11 dynamic + static 真实安装与 `naxsi_core.rules` 烟测（正常 200、SQLi 403）；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测 `LibInjectionSql`/`LibInjectionXss`、`LearningMode`、随包 whitelist；dynamic→static 切换后旧 `.so` 残留 | `tests/ci/history/20261228-1346-nginx-naxsi/` |
+| 2026-12-28 | `naxsi`（§3.2 完成） | 1.8 + dep `libinjection` 4.0.3 | nginx 1.31.11 dynamic + static 真实安装与 `naxsi_core.rules` 烟测（正常 200、SQLi 403）；`LibInjectionSql` / `LibInjectionXss`、`wl:1000` 白名单、`LearningMode` 功能测试通过；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测随包 whitelists/blocking/crs、`nxapi`/`nxtool`、`libinjection` static 变体；dynamic→static 切换后旧 `.so` 残留 | `tests/ci/history/20261228-1346-nginx-naxsi/` |
 
 ## 5. 落地后要同步的现行文档
 
