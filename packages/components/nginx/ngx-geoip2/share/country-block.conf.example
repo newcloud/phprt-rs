@@ -1,0 +1,43 @@
+# 按国家放行 / 封禁
+#
+# 用法：把 geoip2 块（见 nginx.conf.example）和这段 map + server 里的判断
+# 合并进 nginx.conf。map 是 nginx 里做这种判断的推荐写法，不要写多个 if。
+
+http {
+    # 先取出国家码（示例；字段路径见 fields.md）
+    geoip2 /var/lib/GeoIP/GeoLite2-Country.mmdb {
+        $geoip2_data_country_code default=XX country iso_code;
+    }
+
+    # 黑名单写法：默认放行（0），要封的国家写 1
+    map $geoip2_data_country_code $geoip2_blocked {
+        default 0;
+        KP      1;
+        IR      1;
+    }
+
+    # 白名单写法（需要时用，替代上面的 map）：默认拒绝，允许的国家写 0
+    # map $geoip2_data_country_code $geoip2_blocked {
+    #     default 1;
+    #     CN      0;
+    # }
+
+    server {
+        listen 127.0.0.1:18097;
+
+        location / {
+            # 查不到数据库（如内网 IP、库外 IP）时 $geoip2_data_country_code
+            # 是 default= 的值；这里默认 XX → 命中 default 0 放行。
+            # 白名单时 XX → default 1 拒绝，这是想要的行为，注意确认。
+            if ($geoip2_blocked = 1) {
+                return 403;
+            }
+            return 200 "ok";
+        }
+    }
+}
+
+# 站点在 CDN / 代理后面时，$remote_addr 是代理 IP，要在 geoip2 块里加：
+#   geoip2_proxy <代理网段>;          # 可信地址
+#   geoip2_proxy_recursive on;         # 取 X-Forwarded-For 中最后一个非可信地址
+# 写了 source=$变量 的变量不受这两条影响。

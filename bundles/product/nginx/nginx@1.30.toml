@@ -15,6 +15,7 @@ enabled = true
 [components]
 
 lua-nginx-module = "0.10"
+ngx-geoip2 = "3"
 
 [modules]
 default = ["http_ssl", "http_v2", "http_stub_status"]
@@ -33,6 +34,7 @@ libxcrypt = "4.5"
 # luajit = { version = "2.1", pin = "2.1" }
 luajit = "2.1"
 brotli = "1.2"
+libmaxminddb = "1.14"
 
 # 默认把 libxcrypt 静态链进 nginx。
 

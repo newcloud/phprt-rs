@@ -130,7 +130,49 @@ phprt install nginx@1.29 --component ngx-brotli
 `--component` 参与本次构建，`install` / `update` 成功后随最终方案写进 `state.components`；
 只预览用 `plan --component`，不写状态。长期保留（增量构建）用 `add`。
 
-## 4. 模块产物与重编
+## 4. geoip2：`ngx-geoip2`
+
+`ngx-geoip2` 是 `leev/ngx_http_geoip2_module` 3.x（当前 3.4），提供 `geoip2`、
+`geoip2_proxy` 等指令，从 MaxMind GeoIP2 / GeoLite2 `.mmdb` 数据库查国家、城市、
+ASN 等字段。依赖仓库里的 `libmaxminddb` 1.14（bundle 的 `[deps]` 已写默认线），
+支持 `static` 和 `dynamic` 两种方式；不写 `mode` 时按 external 组件的默认值走
+`dynamic`，产物是 `modules/ngx_http_geoip2_module.so`。
+
+已经装过 nginx 时，`add` 直接写入方案并增量重编，不需要再跑 `install`：
+
+```bash
+phprt add nginx@1.31 ngx-geoip2
+```
+
+当前项目还没装过 nginx 时，`add` 只记方案，随后还要跑 `install`：
+
+```bash
+phprt add nginx@1.31 ngx-geoip2
+phprt install nginx@1.31
+```
+
+安装或升级时一起加入：
+
+```bash
+phprt install nginx@1.31 --component ngx-geoip2
+```
+
+验证：
+
+```bash
+.phprt/nginx-1.31.11/sbin/nginx -V        # 有 --add-dynamic-module=.../ngx-geoip2
+ls .phprt/nginx-1.31.11/modules/          # 有 ngx_http_geoip2_module.so
+```
+
+上游 `config` 用 `auto/feature` 检查 `-lmaxminddb`，不读 pkg-config；recipe 用
+`CPATH` / `LIBRARY_PATH` 把 `libmaxminddb` 的头文件和库目录传给 configure，没有追加
+`--with-cc-opt`。nginx 没启用 stream 时上游只编 http 模块，不生成
+`ngx_stream_geoip2_module.so`。
+
+`.mmdb` 数据库、`geoip2` 指令配置和数据更新（如 `geoipupdate`）由使用者维护；
+phprt 只负责把模块编进安装树。
+
+## 5. 模块产物与重编
 
 nginx 的 `dynamic` 模块虽然产出 `modules/*.so`，构建策略仍是 **fold**：它只给 nginx
 的 `./configure` 增加模块参数，不单独编译成独立节点。因此加或删第三方模块都要重编
@@ -154,12 +196,12 @@ phprt remove nginx@1.29 lua-nginx-module
 - nginx 不生成项目入口，也没有 PHP 那样的扩展 ini 备份；运行时配置由使用者维护。
   phprt 只负责把模块编进 nginx 或写到 `modules/`。
 
-## 5. `--modules` 和 `--component` 怎么选
+## 6. `--modules` 和 `--component` 怎么选
 
 | 想改什么 | 用什么 | 是否持久 |
 | --- | --- | --- |
 | nginx 本体自带的 `http_ssl` / `http_v2` / `http_stub_status` | `--modules` | 写进 state 的段选择 |
-| 加第三方模块（如 lua、brotli） | `add` | 写进 `state.components`，立即构建 |
+| 加第三方模块（如 lua、brotli、geoip2） | `add` | 写进 `state.components`，立即构建 |
 | 安装 / 升级时加入第三方模块 | `install --component` | 写进最终 `state.components` |
 | 只预览第三方模块 | `plan --component` | 不写状态 |
 

@@ -1,0 +1,11 @@
+# ngx_http_geoip2_module 版本线。tag 不带 v 前缀（1.0、1.1、2.0、3.0～3.4）。
+[versions."3"]
+artifacts = [
+  { version = "3.4", url = "https://github.com/leev/ngx_http_geoip2_module/archive/refs/tags/3.4.tar.gz", sha256 = "ad72fc23348d715a330994984531fab9b3606e160483236737f9a4a6957d9452" },
+]
+
+[upstream]
+url = "https://github.com/leev/ngx_http_geoip2_module.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9][0-9.]*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/leev/ngx_http_geoip2_module/archive/refs/tags/{link}.tar.gz"

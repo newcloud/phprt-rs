@@ -52,6 +52,7 @@
 
 | 方案 | 说明 |
 | --- | --- |
+| [nginx 第三方模块接入方案](plan/NGINX-MODULES.md) | 按项接入 geoip2、naxsi、ModSecurity v3（含 yajl / libmodsecurity 依赖）等第三方模块，每项通过构建与运行期烟测后更新进度 |
 | [PHP 领域代码优化方案](<plan/PHP 领域代码优化方案.md>) | 项目锁、按命令拆分 `run_body`、命令语义修正、PHP 专属行为移入 recipe、plan 可解释性与失败报告 |
 | [PHP 领域 Package 与 Bundle 优化方案](<plan/PHP 领域 Package 与 Bundle 优化方案.md>) | 内置扩展 recipe 跨系列共享加覆盖、Bundle 继承、full-ext 列表 audit 检查、新增系列固定步骤 |
 | [固定范式基础重构](plan/固定范式基础重构.md) | 当前基础重构的执行方案：固定范式、单一 Plan、执行边界和分阶段验收 |
