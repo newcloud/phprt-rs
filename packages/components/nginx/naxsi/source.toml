@@ -1,0 +1,12 @@
+# wargio/naxsi（nbs-system/naxsi 的继任维护者）版本线。tag 不带 v 前缀（1.5、1.6、
+# 1.7、1.8）。上游 release tarball 不含 libinjection 子模块，见 naxsi.star。
+[versions."1.8"]
+artifacts = [
+  { version = "1.8", url = "https://github.com/wargio/naxsi/archive/refs/tags/1.8.tar.gz", sha256 = "b1e2c4806d54e1380052d2bda123fd56c3977b4b2f6c8f8f6d86810a35a963c7" },
+]
+
+[upstream]
+url = "https://github.com/wargio/naxsi.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>[0-9][0-9.]*)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/wargio/naxsi/archive/refs/tags/{link}.tar.gz"

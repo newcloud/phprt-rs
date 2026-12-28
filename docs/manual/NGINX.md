@@ -172,7 +172,44 @@ ls .phprt/nginx-1.31.11/modules/          # 有 ngx_http_geoip2_module.so
 `.mmdb` 数据库、`geoip2` 指令配置和数据更新（如 `geoipupdate`）由使用者维护；
 phprt 只负责把模块编进安装树。
 
-## 5. 模块产物与重编
+## 5. naxsi：`naxsi`
+
+`naxsi` 是 `wargio/naxsi` 1.8（`nbs-system/naxsi` 的继任仓库）提供的 WAF 模块，
+产物是 `modules/ngx_http_naxsi_module.so`。它依赖 dep `libinjection` 4（做 SQLi /
+XSS 检测），由 recipe 的 `needs` 引入；支持 `static` 和 `dynamic`，默认 `dynamic`。
+
+已经装过 nginx 时，`add` 直接写入方案并增量重编，不需要再跑 `install`：
+
+```bash
+phprt add nginx@1.31 naxsi
+```
+
+当前项目还没装过 nginx 时，`add` 只记方案，随后还要跑 `install`：
+
+```bash
+phprt add nginx@1.31 naxsi
+phprt install nginx@1.31
+```
+
+安装或升级时一起加入：
+
+```bash
+phprt install nginx@1.31 --component naxsi
+```
+
+验证：
+
+```bash
+.phprt/nginx-1.31.11/sbin/nginx -V        # 有 --add-dynamic-module=.../naxsi
+ls .phprt/nginx-1.31.11/modules/          # 有 ngx_http_naxsi_module.so
+```
+
+上游的模块 `config` 在 `naxsi_src/config`，不在源码树根；组件 `prepare` 把它和
+`*.c` / `*.h` 平铺到根，nginx 的 `--add-dynamic-module` 才能找到。上游 release
+tarball 不含 `libinjection` 子模块，靠 pkg-config 找到 dep 里的 `libinjection.pc`。
+`naxsi_core.rules` 和站点白名单由使用者维护，phprt 只负责把模块编进安装树。
+
+## 6. 模块产物与重编
 
 nginx 的 `dynamic` 模块虽然产出 `modules/*.so`，构建策略仍是 **fold**：它只给 nginx
 的 `./configure` 增加模块参数，不单独编译成独立节点。因此加或删第三方模块都要重编
@@ -196,12 +233,12 @@ phprt remove nginx@1.29 lua-nginx-module
 - nginx 不生成项目入口，也没有 PHP 那样的扩展 ini 备份；运行时配置由使用者维护。
   phprt 只负责把模块编进 nginx 或写到 `modules/`。
 
-## 6. `--modules` 和 `--component` 怎么选
+## 7. `--modules` 和 `--component` 怎么选
 
 | 想改什么 | 用什么 | 是否持久 |
 | --- | --- | --- |
 | nginx 本体自带的 `http_ssl` / `http_v2` / `http_stub_status` | `--modules` | 写进 state 的段选择 |
-| 加第三方模块（如 lua、brotli、geoip2） | `add` | 写进 `state.components`，立即构建 |
+| 加第三方模块（如 lua、brotli、geoip2、naxsi） | `add` | 写进 `state.components`，立即构建 |
 | 安装 / 升级时加入第三方模块 | `install --component` | 写进最终 `state.components` |
 | 只预览第三方模块 | `plan --component` | 不写状态 |
 

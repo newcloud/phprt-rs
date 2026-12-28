@@ -7,14 +7,15 @@
 模块和 2 个第三方组件，用户要求补上 geoip2、naxsi、ModSecurity v3（WAF）等常用模块。
 每接入一个模块都走 §2 的循环，完成后按 §4 更新状态，不允许整批拖到最后才记录。
 
-当前进度：§3.1 `ngx-geoip2` 已完成（2026-12-27）；下一步 §3.2 `naxsi`。
+当前进度：§3.1 `ngx-geoip2` 已完成（2026-12-27），§3.2 `naxsi` 已完成（2026-12-28）；
+下一步 §3.3 `modsecurity`。
 
 ## 1. 现状
 
 | 项 | 位置 | 当前内容 |
 | --- | --- | --- |
 | 上游编译模块（`--modules` 段） | `packages/product/nginx/nginx.star` 的 `MODULES` | `http_ssl`、`http_v2`、`http_stub_status` |
-| 第三方组件 | `packages/components/nginx/` | `lua-nginx-module` 0.10、`ngx-brotli` 1.2、`ngx-geoip2` 3（本方案新增） |
+| 第三方组件 | `packages/components/nginx/` | `lua-nginx-module` 0.10、`ngx-brotli` 1.2、`ngx-geoip2` 3、`naxsi` 1.8（后两个本方案新增） |
 | 折叠方式 | `packages/product/nginx/_profile.star` | `configure = ["--add-dynamic-module={component_source}"]`，组件产物是 `modules/*.so` |
 | 系列 | `bundles/product/nginx/nginx@1.29.toml`、`@1.30`、`@1.31` | 三个系列共用同一份组件和模块声明 |
 | 已有可复用依赖 | `packages/dep/libmaxminddb` | 1.14（1.14.1），CMake，shared / static 两种变体 |
@@ -33,7 +34,7 @@
 phprt 的定位和 Spack 一样：**只负责把库和模块编译、安装出来**，安装树（或 `build`
 产出的 OCI 镜像）就是最终产物。运行时数据（geoip2 的 `.mmdb`、ModSecurity 的 CRS 规则、
 naxsi 的 `naxsi_core.rules`）、运行时配置、数据更新调度（`geoipupdate` + cron 等）
-**不纳入 phprt 的模型，由使用者维护**，与 `docs/manual/NGINX.md` 第 5 节「运行时配置
+**不纳入 phprt 的模型，由使用者维护**，与 `docs/manual/NGINX.md` 第 6 节「运行时配置
 由使用者维护」一致。
 
 原因：这些属于「使用方式」，用户意图不可知——同一份数据可以是挂载进容器、打进镜像、
@@ -91,18 +92,19 @@ naxsi 的 `naxsi_core.rules`）、运行时配置、数据更新调度（`geoipu
 
 ### 3.2 `naxsi`
 
-状态：`[ ]` 待开始
+状态：`[x]`（2026-12-28 完成，记录见 §4）
 
 | 项 | 内容 |
 | --- | --- |
-| 上游 | `nbs-system/naxsi`，`NAXSI_VERSION "1.3"` |
-| 版本线 | 线 `1.3`，补丁用 master 快照 `1.3-20231108`（commit `a59462b`） |
+| 上游 | `nbs-system/naxsi` 已归档并指向继任仓库 `wargio/naxsi`（有正式 tag 1.5～1.8）；不用归档仓库的 1.3 或 master 快照 |
+| 版本线 | 线 `1.8`，补丁 `1.8` |
 | 兼容系列 | nginx `1.29`、`1.30`、`1.31` |
-| 依赖 | 无（自带 `ext/libinjection`） |
+| 依赖 | 新增 dep `libinjection` 4（4.0.3）：wargio/naxsi 1.8 的 release tarball 不含 `libinjection` 子模块，`naxsi_src/config` 先用 pkg-config 找系统库，找不到才报子模块缺失 |
+| dep `libinjection` 构建 | 上游有 autotools 但 tarball 无 `configure`，生成它需要 automake/libtool（catalog 没有）；用 script 直接编 3 个 C 文件，装头文件、`libinjection.a/.so`、`libinjection.pc`（Version 取 artifact 版本） |
 | 模式 | `static` + `dynamic`，产物 `modules/ngx_http_naxsi_module.so` |
-| 为什么不用 1.3 tag | tag 之后 master 有 `Fixes NGINX >= v.1.23.0`（#598，2022-06-27）和 `PCRE2 compatibility`（#587）；1.3 tag 缺这两个修复，按源码判断不能用于 1.29+ |
-| 运行期烟测 | `load_module` + `SecRulesEnabled` / `DeniedUrl` 最小配置 + 一条触发规则的请求 |
-| 风险 | 中：无新 tag，版本号只能写快照；上游发布新 tag 后要换回正式版本线 |
+| 构建要点 | 上游 `config` 在 `naxsi_src/config`，不在源码树根；组件 `prepare` 把 `config` 和 `*.c/*.h` 平铺到根，`$ngx_addon_dir` 才正确；pkg-config 能查到 `libinjection.pc` 靠 phprt 的产品环境 `PKG_CONFIG_PATH`，组件不写 `env` |
+| 运行期烟测 | `load_module` + `naxsi_core.rules`（从源码包取，phprt 不装规则）+ `SecRulesEnabled` / `DeniedUrl` / `CheckRule "$SQL >= 4" BLOCK`；正常请求 200，`?id=1 union select 1` 返回 403 |
+| 风险 | 低；libinjection 版本线 `4` 只声明了 4.0.3 |
 
 ### 3.3 `modsecurity`（ModSecurity v3 WAF）
 
@@ -165,6 +167,7 @@ libmodsecurity 在 1.29 / 1.30 / 1.31 任一系列编不过，先在该系列标
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-27 | 可行性预检（geoip2 / naxsi） | geoip2 3.4、naxsi `a59462b` | nginx 1.31.11 编出两个 `.so` | 未走 phprt 安装，未测运行期加载、规则、1.29/1.30 | `tests/ci/history/20261227-1300-nginx-module-feasibility/` |
 | 2026-12-27 | `ngx-geoip2`（§3.1 完成） | 3.4 | nginx 1.31.11 dynamic + static 真实安装与 `load_module` / `geoip2` 烟测；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测 `geoip2_proxy`、`auto_reload`、stream；dynamic→static 切换后旧 `.so` 残留 | `tests/ci/history/20261227-1949-nginx-geoip2/` |
+| 2026-12-28 | `naxsi`（§3.2 完成） | 1.8 + dep `libinjection` 4.0.3 | nginx 1.31.11 dynamic + static 真实安装与 `naxsi_core.rules` 烟测（正常 200、SQLi 403）；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测 `LibInjectionSql`/`LibInjectionXss`、`LearningMode`、随包 whitelist；dynamic→static 切换后旧 `.so` 残留 | `tests/ci/history/20261228-1346-nginx-naxsi/` |
 
 ## 5. 落地后要同步的现行文档
 
