@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、52 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv,yac}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、52 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,xattr,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv,yac}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -46,7 +46,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
   `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac`、`parallel`、
   `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
-  `deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
+  `deepclone`、`xhprof`、`xattr`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
 - `parallel` 1.2.16 只支持 PHP >= 8.0 且要求 ZTS；组件 recipe 用
   `constraints = [conflicts(fact = {"unit": "parent", "thread_safety": "nts"})]`
@@ -55,7 +55,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 30 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 31 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -691,6 +691,25 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
 - **未测**：上游 `ext/odbc/tests` / `ext/pdo_odbc/tests` PHPT 的 MySQL 类子集（需要把
   驱动/DSN 环境变量套到全部用例，本次只跑自写烟测与 SQLite3 相关路径）、ZTS、
   `php-full-ext@8.6` 完整静态安装；PHP 本身不带 ODBC 驱动，运行时还需用户安装数据库驱动。
+
+### 3.22 PIE xattr（2026-12-28，7.4～8.6，仅 Linux）
+
+接入 PECL `xattr` 1.4.2：
+
+- **组件**：`packages/components/php/xattr/`，`modes = ["static", "shared"]`、
+  `modules = ["xattr"]`、`tools = [tool("autoconf", min = "2.68")]`、configure
+  `--with-xattr`、ini `20-xattr.ini`；上游 `config.m4` 只检查 glibc 的
+  `sys/xattr.h`，不链接 libattr，也没有其他外部依赖。`PLATFORM` 与 compat 均限定
+  Linux；compat `1.4` 覆盖 7.4～8.6。
+- **bundle**：7.4～8.6 `php@` / `php-full-ext@` 顶层及 `php-zts-embed@8.6` 加入
+  `xattr = "1.4"`；full-ext `[default_components]` 加入 `xattr`；无新增 `[deps]`。
+- **验证**：7.4～8.6 最小安装 shared / `--static` 16/16 通过；`tests/php-ext/xattr.php`
+  覆盖 `xattr_supported`、`set` / `get` / `list` / `remove`、`XATTR_USER` /
+  `XATTR_ALL`、`XATTR_CREATE` / `XATTR_REPLACE`、二进制值、缺失属性不告警与错误路径；
+  8.5 / 8.6 `audit` 的 `component:xattr` 选项处置为 configure；记录见
+  `tests/ci/history/20261228-1500-ext-xattr/`。
+- **未测**：上游 PHPT（`003-set-get-link.phpt` 需要 root 且预期依赖 SELinux 属性）、
+  `php-full-ext@8.6` 完整安装与 ZTS 变体。
 
 ## 4. 本轮变更
 

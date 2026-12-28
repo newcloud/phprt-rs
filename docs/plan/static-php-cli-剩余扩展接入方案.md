@@ -11,7 +11,7 @@
 已完成 7.4～8.6 / 8.1～8.6 / 8.2～8.6 对应声明系列的合并安装矩阵、fastchart
 PNG/JPEG/WebP feature 组合与 8.5 / 8.6 `audit` 检查，均通过。C3 的 `uuid`、
 `decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac` 也已完成，
-C3 全部完成；C2、C3 均已完成。P1 内置 `dba` 已完成（2026-12-25），内置 `odbc` / `pdo_odbc` 已完成（2026-12-26）。下一项：§3.2 列出的非 static-php-cli 内置候选（`enchant` / `pspell` / `pdo_dblib` / `pdo_firebird` / `xmlrpc`）按需评估；PIE 候选另按需求评估。
+C3 全部完成；C2、C3 均已完成。P1 内置 `dba` 已完成（2026-12-25），内置 `odbc` / `pdo_odbc` 已完成（2026-12-26）。PIE 候选 `xattr` 已完成（2026-12-28）。下一项：§3.2 剩余非 static-php-cli 内置候选（`pdo_firebird` / `pspell` / `xmlrpc`；`pdo_dblib` 暂不接入）与 §3.3 剩余 PIE 候选按需评估。
 `xlswriter` 子计划见 [xlswriter-接入子计划](xlswriter-接入子计划.md)。
 
 ## 1. 对比基线与现状
@@ -19,7 +19,7 @@ C3 全部完成；C2、C3 均已完成。P1 内置 `dba` 已完成（2026-12-25�
 | 类别 | static-php-cli | 当前 phprt |
 | --- | --- | --- |
 | 内置扩展清单 | `builtin-extensions.yml` 56 项 | 49 个内置 Recipe + 11 个核心组件 |
-| 外部扩展 | 62 个 `ext-*.yml` | 44 个 `packages/components/php/*` |
+| 外部扩展 | 62 个 `ext-*.yml` | 45 个 `packages/components/php/*` |
 | 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4` / `xz` / `fastchart` / `mysqlnd_ed25519` / `mysqlnd_parsec`；C3 的 `uuid` / `decimal` / `xlswriter` / `simdjson` / `maxminddb` / `snappy` / `uv` / `yac`；`mailparse` 为 phprt 额外外部组件 |
 
 口径说明：
@@ -162,7 +162,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 
 | 状态 | 候选 | 说明 |
 | --- | --- | --- |
-| [ ] | `xattr` | 无外部依赖小扩展 |
+| [x] | `xattr` | 1.4.2（PECL `xattr`）；无外部依赖（glibc `sys/xattr.h`），仅 Linux；7.4～8.6 shared / `--static`、烟测与 `audit` 通过，记录见 §5 |
 | [ ] | `apfd` | 无外部依赖小扩展 |
 | [ ] | `CSV` | 无外部依赖小扩展 |
 | [ ] | `lzf` | 无外部依赖小扩展 |
@@ -226,6 +226,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | 2026-12-25 | `mysqli` / `pdo_mysql` 补 `zlib` 依赖（修复 C2 观察到的声明闭包警告） | `zlib` 1.3（解析 `zlib-ng-compat` 2.3 / 2.3.3） | 7.4～8.6 共 16 个只读 `plan` 均带入 `dep:zlib`；实装 `php@8.2` shared 合并 `xz` / `fastchart` / 两个 mysqlnd 插件、`php@8.6` shared 仅 `pdo_mysql`、`php@7.4` `--static` 仅 `pdo_mysql` 均成功且无警告；shared 的 `bin/php` 将 `libz.so.1` 解析到树内 `lib/phprt`，static 不动态链接 `libz` | `tests/ci/history/20261225-2013-ext-mysqli-zlib/` | 未重跑完整 C2 24 用例矩阵、上游 PHPT、`audit`、真实 MariaDB 认证、ZTS 和 `php-full-ext@8.6` 完整静态安装 |
 | 2026-12-25 | `dba`（P1 内置） | `berkeley-db` 5.3 / 5.3.28；`qdbm` 1.8 / 1.8.78；`lmdb` 0.9 / 0.9.36、1.0 / 1.0.2 | 36/36 通过、无警告：7.4～8.6 × 产品 shared / `--static` × lmdb 0.9 / 1.0 的 32 个六 handler 用例，7.4 / 8.5 / 8.6 的 `dba.so` 3 个，8.5 bundle 默认 feature 1 个；六个 handler 读写 / 替换 / 删除 / 遍历 / 重开烟测；shared 树内库解析、static 不动态链接；7.4 / 8.5 / 8.6 `audit` 的 `component:dba` 选项全部处置 | `tests/ci/history/20261225-2300-ext-dba/` | 未跑上游 PHPT、ZTS；未加入 `php-full-ext` bundle；`berkeley-db` 未打补丁时有 250 条 `-Wbuiltin-declaration-mismatch` 警告，改名补丁后抽查重编 `bt_compare.c` 为 0 条，未对整库重新统计 |
 | 2026-12-26 | `odbc` / `pdo_odbc`（内置） | `unixodbc` 2.3 / 2.3.14 | 19/19 通过、无警告：7.4～8.6 × 产品 shared / `--static` 的 16 个最小安装（`odbc` + `pdo_odbc`），7.4 / 8.4 / 8.6 的 shared module（`odbc.so` / `pdo_odbc.so`）3 个；SQLite3 与临时 GreatSQL 8.4.4-5 两套 DSN（直连 + 别名）烟测建表 / 增删改查 / 预处理 / 元数据 / 事务 / 错误；shared 树内 `libodbc.so.2` 解析、static 不动态链接 `libodbc`；7.4～8.6 `audit` 的 `component:odbc` / `component:pdo_odbc` 选项全部处置 | `tests/ci/history/20261226-1932-ext-odbc/` | 未跑上游 PHPT 的 MySQL 类子集、ZTS、`php-full-ext@8.6` 完整静态安装；驱动只作测试夹具，不带进产品；7.4～8.4 的 shared module `--ri odbc` 的 `ODBC library` 因上游 `build-defs.h` 为空（功能与链接正常） |
+| 2026-12-28 | `xattr`（PIE 候选） | `xattr` 1.4 / 1.4.2 | 7.4～8.6 最小安装 shared + `--static`；16/16 通过；`tests/php-ext/xattr.php` 覆盖 `xattr_supported`、set/get/list/remove、`XATTR_USER` / `XATTR_ALL`、`XATTR_CREATE` / `XATTR_REPLACE`、二进制值与缺失属性无 warning；`audit` 8.5 / 8.6 的 `component:xattr` | `tests/ci/history/20261228-1500-ext-xattr/` | 未跑上游 PHPT（`003-set-get-link.phpt` 需 root 且预期依赖 SELinux 属性）、`php-full-ext@8.6` 完整安装和 ZTS 变体；仅 Linux；无外部依赖 |
 
 记录约定：
 

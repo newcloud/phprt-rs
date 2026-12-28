@@ -1,0 +1,10 @@
+[versions."1.4"]
+artifacts = [
+  { version = "1.4.2", url = "https://pecl.php.net/get/xattr-1.4.2.tgz", sha256 = "b9e3183e362e1a9e7977330b48111f5771b9c1417fd240c01ae22812efd172d1" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/xattr/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/xattr-{link}.tgz"

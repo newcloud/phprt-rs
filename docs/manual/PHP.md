@@ -798,6 +798,7 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 | deepclone | 0.8.14 | 8.2～8.6 编译安装、`deepclone_to_array()` / `deepclone_from_array()` 通过 | 已加入 `0.8` 线，并写入 8.2～8.6 bundle；上游最低 PHP 8.2，7.4～8.1 不声明 |
 | spx | 0.4.22 | 7.4～8.5 编译安装、`spx_profiler_start()` 通过；上游明确 `< 8.6`，不支持 8.6 | 已加入 `0.4` 线，并写入 7.4～8.5 bundle；依赖既有 `zlib` 依赖槽（`--with-zlib-dir={dep:zlib}`），不进 8.6 full-ext |
 | xhprof | 2.3.10 | 7.4～8.6 编译安装、`xhprof_enable()` / `xhprof_disable()` 通过 | 已加入 `2.3` 线，并写入 7.4～8.6 bundle；PECL 包源码在 `extension/`，recipe `prepare` 复制到根目录 |
+| xattr | 1.4.2 | 7.4～8.6 编译安装、最小安装 shared / `--static` 通过；`xattr_set()` / `xattr_get()` / `xattr_list()` / `xattr_remove()` / `xattr_supported()` 与 CREATE/REPLACE、二进制值烟测通过 | 已加入 `1.4` 线，并写入 7.4～8.6 及各 full-ext bundle；无外部依赖（glibc `sys/xattr.h`），仅 Linux；进入 `php-full-ext@8.6` 默认组件 |
 | raphf | 2.0.2 | 7.4～8.6 编译安装、最小安装 shared / `--static` 通过；`extension_loaded('raphf')` 通过 | 已加入 `2.0` 线，并写入 7.4～8.6 bundle；PHP 8.6 用 recipe `prepare` 补 `ZEND_RESULT_CODE` / `zval_dtor` 兼容宏 |
 | http | 4.3.1 | 8.0～8.6 编译安装、最小安装 shared / `--static` 通过；`http\Client` / `http\Url` 可用；7.4 由上游 4.x 不支持且 3.x 依赖 `propro` | 已加入 `4.3` 线，并写入 8.0～8.6 bundle；`needs` 用 `component("raphf")` 自动带入 `raphf`，依赖 `libcurl` / `zlib` / `brotli`，ini 为 `20-raphf.ini` / `21-http.ini`；进入 `php-full-ext@8.6` 默认组件 |
 | parallel | 1.2.16 | 在 PHP 8.6 ZTS（`php-zts-embed@8.6`）上编译通过，模块可加载；`Parallel\Runtime` / `Future` 可用；NTS 在求解阶段报 `error[parallel-zts]` | 已加入 `1.2` 线，写入 8.0～8.6 与 `php-zts-embed@8.6` bundle；recipe 用 `constraints` 声明只支持 ZTS |
@@ -817,7 +818,7 @@ NTS 在下载/构建前失败，`remove` 仍允许清理不兼容组件。
 
 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
 `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac`、`parallel`、`amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
-`deepclone`、`xhprof`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在
+`deepclone`、`xhprof`、`xattr`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在
 选线阶段，不会产出必失败的计划。`parallel` 只支持 PHP >= 8.0 且要求 ZTS：在默认
 NTS 的 `php@8.6` 上选择它会在求解阶段报错，需改用 `--thread-safety zts` 或
 `php-zts-embed@8.6`。
@@ -826,7 +827,7 @@ NTS 的 `php@8.6` 上选择它会在求解阶段报错，需改用 `--thread-saf
 PHP 8.0 实测编译、加载和 `--ri` 正常，因此保留 compat 8.0～8.6；PHP 7.4 没有
 Zend Observer / attributes，不支持。
 
-外部扩展组件共 44 个：`mysqlnd_ed25519` / `mysqlnd_parsec` 是上游 PIE 的 mysqlnd
+外部扩展组件共 45 个：`mysqlnd_ed25519` / `mysqlnd_parsec` 是上游 PIE 的 mysqlnd
 认证插件，只支持 `modes = ["shared"]`（上游 `config.m4` 用 `$ext_shared` /
 `PHP_REQUIRE_CXX` / `PHP_ADD_EXTENSION_DEP`，静态折叠不支持）；其余组件在 upstream
 `config.m4` 使用 `$ext_shared`，声明 `modes = ["static", "shared"]`（实际系列范围以各
@@ -920,6 +921,7 @@ phprt add php@8.5 excimer
 phprt add php@8.5 deepclone
 phprt add php@8.5 spx
 phprt add php@8.5 xhprof
+phprt add php@8.5 xattr
 phprt add php@8.5 raphf
 phprt add php@8.5 http                  # 自动带入组件 raphf
 phprt install php@8.5 --disable-default-component all --component 'http'
@@ -938,7 +940,7 @@ libxml2 >= 2.15.1，而 PHP 7.4 / 8.0 的 libxml2 固定在 2.11；`openldap` �
 `--with-libzstd` / `--with-libbrotli` / `--with-lz4-includedir={dep:lz4}` /
 `--with-xz` / `--enable-fastchart` / `--with-uuid={dep:libuuid}` / `--enable-decimal --with-libmpdec-path={dep:libmpdec}` / `--with-xlswriter` / `--enable-simdjson` / `--with-maxminddb` / `--enable-snappy --with-snappy-includedir={dep:snappy}` / `--with-uv={dep:libuv}` 链接树内依赖（`fastchart` 默认只用 SVG + FreeType，
 PNG / JPEG / WebP 需显式开启对应 feature；`xlswriter` 随包 libxlsx / reader / expat / minizip，`prepare` 用 pkg-config 定位树内 zlib；可选 `openssl` feature 默认关闭；`simdjson` 无外部依赖，随包 C++17 simdjson，`prepare` 兼容 static fold 的 PHP 版本探测并显式声明 `spl` 模块依赖，PHP 8.6 展开 `EMPTY_SWITCH_DEFAULT_CASE()`；`maxminddb` 依赖新增树内 `libmaxminddb` 1.14，`prepare` 展平 PECL 1.15 的 `ext/` 源码布局，PECL 归档不含 bundled 子模块；`snappy` 依赖新增树内 C++ `snappy` 1.3，`--with-snappy-includedir` 走外部库分支，组件 `LIBS=-lstdc++` 补静态链接；`uv` 依赖新增树内 `libuv` 1.53 并硬依赖内置 `sockets`，`--with-uv` 走显式目录分支，组件 `LIBS=-lpthread -ldl -lrt -lm` 补静态链接，`uv_poll_init` 在 PHP 8 只接受 stream 资源，Socket 对象可传给 `uv_tcp_open` / `uv_udp_open`）；`yac` 无外部依赖，显式使用 `--enable-yac`，3.0 起随包 LZ4，`--enable-debug` / `--with-system-lz4` 记 ignored，`prepare` 为 static fold 补充 `php_config.h` 包含。`mysqlnd_ed25519` / `mysqlnd_parsec` 是
-shared-only 的 mysqlnd 认证插件，自动带入内置 `mysqli` 以启用 PHP mysqlnd。`inotify` 仅 Linux；`dio` 在 PHP 7.4 选 `0.2` 线、8.0～8.6 选 `0.3` 线，
+shared-only 的 mysqlnd 认证插件，自动带入内置 `mysqli` 以启用 PHP mysqlnd。`inotify` 仅 Linux；`xattr` 无外部依赖（glibc `sys/xattr.h`），仅 Linux，使用 `--with-xattr`，7.4～8.6 可用；`dio` 在 PHP 7.4 选 `0.2` 线、8.0～8.6 选 `0.3` 线，
 `ev` 在 PHP 7.4 选 `1.1` 线、8.0～8.6 选 `1.3` 线；`deepclone` 上游最低要求 PHP 8.2，
 只在 8.2～8.6 可用；`spx` 0.4.22 上游明确只支持到 PHP 8.5，7.4～8.5 可用、8.6 选择
 时报未知组件，不进入 `php-full-ext@8.6`；`xhprof` PECL 包源码位于 `extension/`，
@@ -959,17 +961,17 @@ ops/alloc、stream read/write 名称的兼容处理。
 
 ### 4.1.1 全扩展 Bundle `php-full-ext@8.6`
 
-`php-full-ext@8.6` 是新装实例，默认启用当前 PHP 8.6 支持的全部 79 个扩展：
+`php-full-ext@8.6` 是新装实例，默认启用当前 PHP 8.6 支持的全部 80 个扩展：
 
 - 49 个内置组件：默认 bundle 的 31 个（含新增的 11 个常用内置扩展），加上 `gd`（打开 `jpeg`、`webp`、
   `freetype`、`avif`、`tiff`、`heif`、`imagequant`、`uhdr` 全部 8 个 feature）、
   `intl`、`simplexml`、`xml`、`xmlreader`、`xmlwriter`、`bz2`、`dom`、`ftp`、
   `gmp`、`ldap`、`pdo_pgsql`、`pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`；
-- 30 个已适配 8.6 的外部扩展：`ssh2` 1.6、`amqp` 2.3、`ast` 1.1、`mailparse` 3.2、
+- 31 个已适配 8.6 的外部扩展：`ssh2` 1.6、`amqp` 2.3、`ast` 1.1、`mailparse` 3.2、
   `zstd` 0.19、`brotli` 0.21、`lz4` 0.8、`xz` 1.2、`fastchart` 1.9、`mysqlnd_ed25519` 1.0、
   `mysqlnd_parsec` 1.0、`uuid` 1.3、`decimal` 2.0、`xlswriter` 3.0、`simdjson` 4.0、`maxminddb` 1.15、`snappy` 0.2、`uv` 0.3、`yac` 3.0、`parallel` 1.2、`opentelemetry` 1.5、`mongodb` 2.6、
   `inotify` 3.0、`dio` 0.3、`ev` 1.3、`excimer` 1.2、`deepclone` 0.8、`xhprof` 2.3、
-  `raphf` 2.0、`http` 4.3。`spx` 0.4.22 上游只支持到 PHP 8.5，不在 8.6 支持范围。
+  `xattr` 1.4、`raphf` 2.0、`http` 4.3。`spx` 0.4.22 上游只支持到 PHP 8.5，不在 8.6 支持范围。
 
 ```bash
 phprt plan php-full-ext@8.6

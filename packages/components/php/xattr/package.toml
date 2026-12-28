@@ -1,0 +1,12 @@
+schema = 1
+
+kind = "component"
+name = "xattr"
+product = "php"
+
+recipe = "xattr.star"
+
+# 1.4.2 源码 package.xml 声明 PHP >= 7.2；使用 glibc sys/xattr.h，仅 Linux。
+[compat."1.4"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
+platform = 'cfg(target_os = "linux")'
