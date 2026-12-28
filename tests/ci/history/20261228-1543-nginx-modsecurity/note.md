@@ -36,6 +36,22 @@
   `libmodsecurity.so.3` / `libyajl.so.2`，不带 `load_module` 的配置烟测
   200 / 403 通过（test.sh 未含这一步）。
 
+## 真实 nginx 配置 + OWASP CRS（`crs-test.sh`）
+
+用 `modsecurity_rules_file` 加载上游 `modsecurity.conf-recommended`（把
+`SecRuleEngine` 改成 `On` 并 Include CRS）和 OWASP CRS `4.32.0`：
+
+- 第一次 `nginx -t` 失败：`modsecurity.conf-recommended` 里
+  `SecUnicodeMapFile unicode.mapping 20127` 找不到文件
+  （`Failed to locate the unicode map file from: unicode.mapping`）。
+  把 ModSecurity 源码自带的 `unicode.mapping` 放到 nginx 启动目录（或写绝对路径）
+  后通过。
+- 结果：正常 `GET /` 200；SQLi（`?id=1' or '1'='1`）、XSS
+  （`?q=<script>alert(1)</script>`）、LFI（`?file=../../../../etc/passwd`）、
+  POST SQLi（`user=admin'--`）、`-A sqlmap` 都是 403。
+- `error.log` 命中规则 id：913100、920350、930100、930110、930120、932160、
+  941100、941110、941160、941390、942100、949110。
+
 ## 构建期处理
 
 - dep `yajl` 2.1.0：上游 CMake 在 CMake 4.3 报错（`cmake_minimum_required(2.6)`
@@ -52,6 +68,25 @@
   libtool 报 `cannot determine absolute directory name of 'lib'`。改为传
   `{prefix}/lib`、`{prefix}/include` 绝对路径。PHP maxminddb 之前没走 pkg-config，
   所以问题一直没暴露。
+
+## 编译器 / LTO / static 矩阵（`matrix-test.sh`）
+
+- **gcc + LTO**：默认构建（`[product_build.lto] enabled = true`）state 里
+  `lto.product.enabled = true`，日志里是 `-flto=auto`（libmodsecurity 和 nginx 都有）；
+  `test.sh` 的默认安装就是这个配置。
+- **clang + LTO（dynamic）**：`--toolchain clang` 安装通过；`nginx -V` 是
+  `built by clang 21.1.8`，`state.compiler.family = clang`，`lto.product.enabled = true`；
+  libmodsecurity 和 nginx 日志里是 `-flto=thin -ffat-lto-objects`；模块 `ldd` 无
+  `not found`；烟测 200 / 403。
+- **`--static`（gcc + LTO）**：第一次失败——连接器 configure 的探测链接
+  `-lmodsecurity` 时找不到 libmodsecurity.a 里的 C++ 符号（`undefined reference to
+  std::__...`、`__gxx_personality_v0`），因为静态库需要 `-lstdc++`、`-lyajl`、
+  `-lpcre2-8` 等。组件 recipe 里加 `prepare`：只在 `ngx_module_link=ADDON`（静态
+  编进本体）时给 `ngx_feature_libs` 追加 `-lstdc++ -lpcre2-8 -lm`，并设
+  `YAJL_LIB={dep:yajl}/lib`（组件 `needs` 显式写 `yajl`）；dynamic 不加这些。
+  之后通过：`-V` 是 `--add-module=.../modsecurity/v1.0.6`，`sbin/nginx` 的 `ldd`
+  只剩 libstdc++（系统 C++ 运行时），不链 libmodsecurity / libyajl / libpcre2 /
+  libssl / libcrypto；不带 `load_module` 烟测 200 / 403。
 
 ## 未测项
 

@@ -142,6 +142,13 @@ naxsi 的 `naxsi_core.rules`）、运行时配置、数据更新调度（`geoipu
 - 连接器 `config` 认 `MODSECURITY_INC` / `MODSECURITY_LIB`，组件 `env` 指向
   `libmodsecurity` 的 dep 前缀并设 `NGX_IGNORE_RPATH=YES`，rpath 由 phprt 统一写
   `$ORIGIN/../lib/phprt`。
+- static 模式：libmodsecurity 是 C++ 静态库，连接器 configure 探测和链接只写
+  `-lmodsecurity` 会缺 `std::*` / `__gxx_personality_v0`；组件 `prepare` 只在
+  `ngx_module_link=ADDON` 时给 `ngx_feature_libs` 追加 `-lstdc++ -lpcre2-8 -lm`，
+  并设 `YAJL_LIB={dep:yajl}/lib`（组件 `needs` 显式加 `yajl`）。dynamic 不加这些。
+  `--static` 安装通过：`sbin/nginx` 只动态链 libstdc++，不链 libmodsecurity 等。
+- 矩阵：默认 gcc + LTO（`-flto=auto`）、`--toolchain clang` + LTO
+  （`-flto=thin`，dynamic）、`--static`（gcc + LTO）都通过烟测 200 / 403。
 - 运行期烟测：`load_module` + `modsecurity on` + `SecRule ARGS "@rx attack"
   "id:1001,phase:2,deny,status:403"`，正常 200、命中 403；feature 构建后
   `@geoLookup` 能加载测试 `.mmdb`、`setvar:ip.counter` 生成
@@ -183,7 +190,7 @@ naxsi 的 `naxsi_core.rules`）、运行时配置、数据更新调度（`geoipu
 | 2026-12-27 | 可行性预检（geoip2 / naxsi） | geoip2 3.4、naxsi `a59462b` | nginx 1.31.11 编出两个 `.so` | 未走 phprt 安装，未测运行期加载、规则、1.29/1.30 | `tests/ci/history/20261227-1300-nginx-module-feasibility/` |
 | 2026-12-27 | `ngx-geoip2`（§3.1 完成） | 3.4 | nginx 1.31.11 dynamic + static 真实安装与 `load_module` / `geoip2` 烟测；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测 `geoip2_proxy`、`auto_reload`、stream；dynamic→static 切换后旧 `.so` 残留 | `tests/ci/history/20261227-1949-nginx-geoip2/` |
 | 2026-12-28 | `naxsi`（§3.2 完成） | 1.8 + dep `libinjection` 4.0.3 | nginx 1.31.11 dynamic + static 真实安装与 `naxsi_core.rules` 烟测（正常 200、SQLi 403）；`LibInjectionSql` / `LibInjectionXss`、`wl:1000` 白名单、`LearningMode` 功能测试通过；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测随包 whitelists/blocking/crs、`nxapi`/`nxtool`、`libinjection` static 变体；dynamic→static 切换后旧 `.so` 残留 | `tests/ci/history/20261228-1346-nginx-naxsi/` |
-| 2026-12-28 | `modsecurity`（§3.3 完成） | 连接器 1.0.6 + `libmodsecurity` 3.0.19 + dep `yajl` 2.1.0 / `ssdeep` 2.14.1 | nginx 1.31.11 默认安装与规则烟测（正常 200、命中 403，可选库全关）；6 个 feature 全开构建，`@geoLookup` 加载测试 `.mmdb`、lmdb 生成 `modsec-shared-collections`、`@fuzzyHash` 命中 403；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测 static 模式、`@validateDTD`/`SecRemoteRules`/`SecLuaEngine` 的算子级功能、OWASP CRS；顺带修了 `libmaxminddb.pc` 相对路径 | `tests/ci/history/20261228-1543-nginx-modsecurity/` |
+| 2026-12-28 | `modsecurity`（§3.3 完成） | 连接器 1.0.6 + `libmodsecurity` 3.0.19 + dep `yajl` 2.1.0 / `ssdeep` 2.14.1 | nginx 1.31.11 默认安装（gcc + LTO）与规则烟测（正常 200、命中 403，可选库全关）；6 个 feature 全开构建，`@geoLookup` 加载测试 `.mmdb`、lmdb 生成 `modsec-shared-collections`、`@fuzzyHash` 命中 403；真实 nginx 配置 + `modsecurity_rules_file` + OWASP CRS 4.32.0（SQLi/XSS/LFI/POST/UA 均 403）；clang + LTO（`-flto=thin`）与 `--static` 通过烟测；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测 `@validateDTD`/`SecRemoteRules`/`SecLuaEngine` 的算子级功能；`modsecurity.conf-recommended` 需要 `unicode.mapping`（已写进 NGINX.md）；顺带修了 `libmaxminddb.pc` 相对路径 | `tests/ci/history/20261228-1543-nginx-modsecurity/` |
 
 ## 5. 落地后要同步的现行文档
 

@@ -214,7 +214,8 @@ tarball 不含 `libinjection` 子模块，靠 pkg-config 找到 dep 里的 `libi
 `modsecurity` 是 `owasp-modsecurity/ModSecurity-nginx` 1.0.6 连接器，产物是
 `modules/ngx_http_modsecurity_module.so`；引擎库是依赖 `libmodsecurity` 3.0.19
 （`owasp-modsecurity/ModSecurity`，C++17，强制依赖 `yajl` 和 `pcre2`）。支持
-`static` 和 `dynamic`，默认 `dynamic`。
+`static` 和 `dynamic`，默认 `dynamic`；`--static` 时模块编进 nginx 本体，
+libmodsecurity 及其依赖静态链接，nginx 运行时只动态依赖系统 libstdc++。
 
 已经装过 nginx 时，`add` 直接写入方案并增量重编，不需要再跑 `install`：
 
@@ -283,7 +284,10 @@ server {
 ```
 
 规则文件（`modsecurity.conf`、OWASP CRS）由使用者维护，phprt 只负责把连接器和
-引擎库编进安装树。
+引擎库编进安装树。用上游 `modsecurity.conf-recommended` 时它里面有一行
+`SecUnicodeMapFile unicode.mapping 20127`，需要把 ModSecurity 源码自带的
+`unicode.mapping` 放到 nginx 启动目录（或写绝对路径），否则 `nginx -t` 报
+`Failed to locate the unicode map file`。
 
 ## 7. 模块产物与重编
 
