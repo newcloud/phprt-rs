@@ -7,15 +7,15 @@
 模块和 2 个第三方组件，用户要求补上 geoip2、naxsi、ModSecurity v3（WAF）等常用模块。
 每接入一个模块都走 §2 的循环，完成后按 §4 更新状态，不允许整批拖到最后才记录。
 
-当前进度：§3.1 `ngx-geoip2` 已完成（2026-12-27），§3.2 `naxsi` 已完成（2026-12-28）；
-下一步 §3.3 `modsecurity`。
+当前进度：§3.1 `ngx-geoip2`（2026-12-27）、§3.2 `naxsi`（2026-12-28）、
+§3.3 `modsecurity`（2026-12-28）已完成；下一步 §3.4 其他第三方（名单待确认）。
 
 ## 1. 现状
 
 | 项 | 位置 | 当前内容 |
 | --- | --- | --- |
 | 上游编译模块（`--modules` 段） | `packages/product/nginx/nginx.star` 的 `MODULES` | `http_ssl`、`http_v2`、`http_stub_status` |
-| 第三方组件 | `packages/components/nginx/` | `lua-nginx-module` 0.10、`ngx-brotli` 1.2、`ngx-geoip2` 3、`naxsi` 1.8（后两个本方案新增） |
+| 第三方组件 | `packages/components/nginx/` | `lua-nginx-module` 0.10、`ngx-brotli` 1.2、`ngx-geoip2` 3、`naxsi` 1.8、`modsecurity` 1.0（后三个本方案新增） |
 | 折叠方式 | `packages/product/nginx/_profile.star` | `configure = ["--add-dynamic-module={component_source}"]`，组件产物是 `modules/*.so` |
 | 系列 | `bundles/product/nginx/nginx@1.29.toml`、`@1.30`、`@1.31` | 三个系列共用同一份组件和模块声明 |
 | 已有可复用依赖 | `packages/dep/libmaxminddb` | 1.14（1.14.1），CMake，shared / static 两种变体 |
@@ -34,7 +34,7 @@
 phprt 的定位和 Spack 一样：**只负责把库和模块编译、安装出来**，安装树（或 `build`
 产出的 OCI 镜像）就是最终产物。运行时数据（geoip2 的 `.mmdb`、ModSecurity 的 CRS 规则、
 naxsi 的 `naxsi_core.rules`）、运行时配置、数据更新调度（`geoipupdate` + cron 等）
-**不纳入 phprt 的模型，由使用者维护**，与 `docs/manual/NGINX.md` 第 6 节「运行时配置
+**不纳入 phprt 的模型，由使用者维护**，与 `docs/manual/NGINX.md` 第 7 节「运行时配置
 由使用者维护」一致。
 
 原因：这些属于「使用方式」，用户意图不可知——同一份数据可以是挂载进容器、打进镜像、
@@ -108,30 +108,45 @@ naxsi 的 `naxsi_core.rules`）、运行时配置、数据更新调度（`geoipu
 
 ### 3.3 `modsecurity`（ModSecurity v3 WAF）
 
-状态：`[ ]` 待开始
+状态：`[x]`（2026-12-28 完成，记录见 §4）
 
 拆成三个包，按依赖顺序落地：
 
 | 包 | 内容 |
 | --- | --- |
-| dep `yajl` | 2.1.0（CMake）；`include/yajl/*.h`、`lib/libyajl.so`、`lib/pkgconfig/yajl.pc`；libmodsecurity 强制依赖 |
-| dep `libmodsecurity` | 3.0.19；autotools，C++17；随包 `others/libinjection`、`others/mbedtls`；必需 yajl + pcre2，可选 curl / libxml2 / lmdb / ssdeep / geoip / lua（不声明就不链） |
-| component `modsecurity` | `owasp-modsecurity/ModSecurity-nginx` 1.0.6；产物 `modules/ngx_http_modsecurity_module.so`；`needs = ["libmodsecurity"]` |
+| dep `yajl` | 2.1.0；上游只有 CMake 且 `cmake_minimum_required(2.6)` + `GET_TARGET_PROPERTY(... LOCATION)` 在 CMake 4 报错，改用 script 直接编 9 个 C 文件，装 `include/yajl/*.h`、`libyajl.so.2/.a`、`libyajl.pc`；libmodsecurity 强制依赖 |
+| dep `libmodsecurity` | 3.0.19；autotools，C++17；随包 `others/libinjection`、`others/mbedtls`；必需 yajl + pcre2；6 个可选库做成 dep feature（见下表），默认全关 |
+| component `modsecurity` | `owasp-modsecurity/ModSecurity-nginx` 1.0.6；产物 `modules/ngx_http_modsecurity_module.so`；`needs = ["libmodsecurity"]`；`dep_configure = {"libmodsecurity": []}` 允许 `modsecurity=dep:libmodsecurity[...]` 转发 feature |
 
-构建要点：
+可选库 feature（`libmodsecurity` 上，默认全关；启用时 `--with-X={dep:Y}`，关闭时
+`--without-X`，因为上游 `MSC_CHECK_LIB` 默认会扫描 `/usr` `/usr/local` `/opt`）：
 
-- 连接器 `config` 支持 `MODSECURITY_INC` / `MODSECURITY_LIB`；组件 `env` 指向 dep，
-  并设 `NGX_IGNORE_RPATH=YES`，避免把 `.phprt/opt` 路径写进模块 rpath。
-- libmodsecurity 的可选库是自动探测；recipe 只声明必需依赖，未声明的库不出现时
-  上游按缺失处理。是否补 `--without-*` 关闭探测，在实现时按 `configure --help`
-  的实际开关定。
-- 运行期烟测：`load_module` + `modsecurity on; modsecurity_rules_file ...;` +
-  一条拒绝规则，确认 403。
-- 规则集（OWASP CRS）由使用者提供，phprt 只装模块，不打包规则。
+| feature | 依赖 | configure | 能力 |
+| --- | --- | --- | --- |
+| `ssdeep` | 新增 dep `ssdeep` 2.14（2.14.1，autotools） | `--with-ssdeep` / `--without-ssdeep` | `@fuzzyHash` |
+| `lmdb` | 已有 `lmdb` 1.0 | `--with-lmdb` / `--without-lmdb` | 集合持久化后端 |
+| `lua` | 已有 `luajit` 2.1 | `--with-lua` / `--without-lua` | `SecLuaEngine`（LuaJIT 命中 `2.1*` 分支） |
+| `maxmind` | 已有 `libmaxminddb` 1.14 | `--with-maxmind` / `--without-maxmind` | `@geoLookup`（GeoIP2 `.mmdb`） |
+| `curl` | 已有 `libcurl` 8.24 | `--with-curl` / `--without-curl` | `SecRemoteRules` |
+| `libxml2` | 已有 `libxml2` 2.15 | `--with-libxml` / `--without-libxml`（flag 名是 libxml） | `@validateDTD` / `@validateSchema` |
 
-风险：高。C++17、autotools、随包子模块都要先确认能在构建环境里编过；如果
-libmodsecurity 在 1.29 / 1.30 / 1.31 任一系列编不过，先在该系列标记 `[~]`，
-不把连接器声明成全系列可用。
+- 旧 GeoIP v1（`.dat`）不做：`configure` 固定 `--without-geoip`，`--with-geoip`
+  记 ignored；`--with-pcre`（旧 PCRE1）、断言、afl-fuzz、parser-generation、
+  mutex-on-pm、regex-dollar-endonly、doxygen 各项记 ignored。
+- 修了既有 `packages/dep/libmaxminddb` 的 `libmaxminddb.pc`：CMake 把
+  `CMAKE_INSTALL_LIBDIR` / `CMAKE_INSTALL_INCLUDEDIR` 原样写进 `.pc`，原来传相对
+  `lib`/`include` 导致 pkg-config 输出 `-Llib -Iinclude`（ModSecurity 的 libtool
+  链接直接报 `cannot determine absolute directory name of 'lib'`）；改为传
+  `{prefix}/lib`、`{prefix}/include` 绝对路径。PHP maxminddb 之前没走 pkg-config，
+  所以没暴露。
+- 连接器 `config` 认 `MODSECURITY_INC` / `MODSECURITY_LIB`，组件 `env` 指向
+  `libmodsecurity` 的 dep 前缀并设 `NGX_IGNORE_RPATH=YES`，rpath 由 phprt 统一写
+  `$ORIGIN/../lib/phprt`。
+- 运行期烟测：`load_module` + `modsecurity on` + `SecRule ARGS "@rx attack"
+  "id:1001,phase:2,deny,status:403"`，正常 200、命中 403；feature 构建后
+  `@geoLookup` 能加载测试 `.mmdb`、`setvar:ip.counter` 生成
+  `modsec-shared-collections`（lmdb）、`@fuzzyHash` 命中 403（ssdeep）。
+- 规则集（OWASP CRS）和 `modsecurity.conf` 由使用者提供，phprt 只装模块。
 
 ### 3.4 其他第三方模块（名单待确认）
 
@@ -168,6 +183,7 @@ libmodsecurity 在 1.29 / 1.30 / 1.31 任一系列编不过，先在该系列标
 | 2026-12-27 | 可行性预检（geoip2 / naxsi） | geoip2 3.4、naxsi `a59462b` | nginx 1.31.11 编出两个 `.so` | 未走 phprt 安装，未测运行期加载、规则、1.29/1.30 | `tests/ci/history/20261227-1300-nginx-module-feasibility/` |
 | 2026-12-27 | `ngx-geoip2`（§3.1 完成） | 3.4 | nginx 1.31.11 dynamic + static 真实安装与 `load_module` / `geoip2` 烟测；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测 `geoip2_proxy`、`auto_reload`、stream；dynamic→static 切换后旧 `.so` 残留 | `tests/ci/history/20261227-1949-nginx-geoip2/` |
 | 2026-12-28 | `naxsi`（§3.2 完成） | 1.8 + dep `libinjection` 4.0.3 | nginx 1.31.11 dynamic + static 真实安装与 `naxsi_core.rules` 烟测（正常 200、SQLi 403）；`LibInjectionSql` / `LibInjectionXss`、`wl:1000` 白名单、`LearningMode` 功能测试通过；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测随包 whitelists/blocking/crs、`nxapi`/`nxtool`、`libinjection` static 变体；dynamic→static 切换后旧 `.so` 残留 | `tests/ci/history/20261228-1346-nginx-naxsi/` |
+| 2026-12-28 | `modsecurity`（§3.3 完成） | 连接器 1.0.6 + `libmodsecurity` 3.0.19 + dep `yajl` 2.1.0 / `ssdeep` 2.14.1 | nginx 1.31.11 默认安装与规则烟测（正常 200、命中 403，可选库全关）；6 个 feature 全开构建，`@geoLookup` 加载测试 `.mmdb`、lmdb 生成 `modsec-shared-collections`、`@fuzzyHash` 命中 403；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测 static 模式、`@validateDTD`/`SecRemoteRules`/`SecLuaEngine` 的算子级功能、OWASP CRS；顺带修了 `libmaxminddb.pc` 相对路径 | `tests/ci/history/20261228-1543-nginx-modsecurity/` |
 
 ## 5. 落地后要同步的现行文档
 

@@ -209,7 +209,83 @@ ls .phprt/nginx-1.31.11/modules/          # 有 ngx_http_naxsi_module.so
 tarball 不含 `libinjection` 子模块，靠 pkg-config 找到 dep 里的 `libinjection.pc`。
 `naxsi_core.rules` 和站点白名单由使用者维护，phprt 只负责把模块编进安装树。
 
-## 6. 模块产物与重编
+## 6. ModSecurity v3：`modsecurity`
+
+`modsecurity` 是 `owasp-modsecurity/ModSecurity-nginx` 1.0.6 连接器，产物是
+`modules/ngx_http_modsecurity_module.so`；引擎库是依赖 `libmodsecurity` 3.0.19
+（`owasp-modsecurity/ModSecurity`，C++17，强制依赖 `yajl` 和 `pcre2`）。支持
+`static` 和 `dynamic`，默认 `dynamic`。
+
+已经装过 nginx 时，`add` 直接写入方案并增量重编，不需要再跑 `install`：
+
+```bash
+phprt add nginx@1.31 modsecurity
+```
+
+当前项目还没装过 nginx 时，`add` 只记方案，随后还要跑 `install`：
+
+```bash
+phprt add nginx@1.31 modsecurity
+phprt install nginx@1.31
+```
+
+安装或升级时一起加入：
+
+```bash
+phprt install nginx@1.31 --component modsecurity
+```
+
+### 可选库 feature
+
+`libmodsecurity` 的可选库都是 dep feature，默认全部关闭；没打开时会传
+`--without-X`，避免探测到宿主系统里的同名库。打开时用 `/` 分隔写 feature 名，
+`libmodsecurity` 的 feature 通过组件转发：
+
+```bash
+phprt install nginx@1.31 \
+  --component 'modsecurity=dep:libmodsecurity[maxmind,ssdeep,lmdb,lua,curl,libxml2]'
+```
+
+也可以直接对 dep 槽写：`--dep 'libmodsecurity=feature:[maxmind,ssdeep]'`。
+
+| feature | 依赖（bundle `[deps]` 已有线） | 编译进去的能力 |
+| --- | --- | --- |
+| `ssdeep` | `ssdeep` 2.14 | `@fuzzyHash` 操作符 |
+| `lmdb` | `lmdb` 1.0 | 集合持久化后端（跨 worker、重启保留） |
+| `lua` | `luajit` 2.1 | `SecLuaEngine` / 规则中的 Lua |
+| `maxmind` | `libmaxminddb` 1.14 | `@geoLookup` 的 GeoIP2 / GeoLite2（`.mmdb`） |
+| `curl` | `libcurl` 8.24 | `SecRemoteRules` 远程规则下载 |
+| `libxml2` | `libxml2` 2.15 | `@validateDTD` / `@validateSchema` |
+
+旧的 GeoIP v1（`.dat`）不做，`configure` 里固定 `--without-geoip`。
+
+验证：
+
+```bash
+.phprt/nginx-1.31.11/sbin/nginx -V        # 有 --add-dynamic-module=.../modsecurity
+ls .phprt/nginx-1.31.11/modules/          # 有 ngx_http_modsecurity_module.so
+```
+
+最小配置：
+
+```nginx
+load_module modules/ngx_http_modsecurity_module.so;
+
+server {
+    modsecurity on;
+    modsecurity_rules '
+      SecRuleEngine On
+      SecRequestBodyAccess On
+      SecRule ARGS "@rx attack" "id:1001,phase:2,deny,status:403,log"
+    ';
+    location / { root /var/www/html; index index.html; }
+}
+```
+
+规则文件（`modsecurity.conf`、OWASP CRS）由使用者维护，phprt 只负责把连接器和
+引擎库编进安装树。
+
+## 7. 模块产物与重编
 
 nginx 的 `dynamic` 模块虽然产出 `modules/*.so`，构建策略仍是 **fold**：它只给 nginx
 的 `./configure` 增加模块参数，不单独编译成独立节点。因此加或删第三方模块都要重编
@@ -233,12 +309,12 @@ phprt remove nginx@1.29 lua-nginx-module
 - nginx 不生成项目入口，也没有 PHP 那样的扩展 ini 备份；运行时配置由使用者维护。
   phprt 只负责把模块编进 nginx 或写到 `modules/`。
 
-## 7. `--modules` 和 `--component` 怎么选
+## 8. `--modules` 和 `--component` 怎么选
 
 | 想改什么 | 用什么 | 是否持久 |
 | --- | --- | --- |
 | nginx 本体自带的 `http_ssl` / `http_v2` / `http_stub_status` | `--modules` | 写进 state 的段选择 |
-| 加第三方模块（如 lua、brotli、geoip2、naxsi） | `add` | 写进 `state.components`，立即构建 |
+| 加第三方模块（如 lua、brotli、geoip2、naxsi、modsecurity） | `add` | 写进 `state.components`，立即构建 |
 | 安装 / 升级时加入第三方模块 | `install --component` | 写进最终 `state.components` |
 | 只预览第三方模块 | `plan --component` | 不写状态 |
 

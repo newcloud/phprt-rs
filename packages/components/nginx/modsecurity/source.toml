@@ -1,0 +1,11 @@
+# ModSecurity-nginx 连接器版本线；tag 带 v 前缀。
+[versions."1.0"]
+artifacts = [
+  { version = "1.0.6", url = "https://github.com/owasp-modsecurity/ModSecurity-nginx/archive/refs/tags/v1.0.6.tar.gz", sha256 = "d9c8a6fd8b3d23a82255c53d06f2c5fac283f89058adb6ca6ffa5af9ed0c2d31" },
+]
+
+[upstream]
+url = "https://github.com/owasp-modsecurity/ModSecurity-nginx.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>v[0-9][0-9.]*)\\n"
+version = "^v(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/owasp-modsecurity/ModSecurity-nginx/archive/refs/tags/{link}.tar.gz"

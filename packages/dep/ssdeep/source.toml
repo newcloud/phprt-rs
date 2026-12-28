@@ -1,0 +1,10 @@
+# ssdeep（libfuzzy）版本线；tag 形如 release-2.14.1，tarball 在 GitHub Releases 上。
+[versions."2.14"]
+artifacts = [
+  { version = "2.14.1", url = "https://github.com/ssdeep-project/ssdeep/releases/download/release-2.14.1/ssdeep-2.14.1.tar.gz", sha256 = "ff2eabc78106f009b4fb2def2d76fb0ca9e12acf624cbbfad9b3eb390d931313" },
+]
+
+[upstream]
+url = "https://api.github.com/repos/ssdeep-project/ssdeep/releases?per_page=100"
+link = "\"browser_download_url\":\\s*\"(?P<link>https://github.com/ssdeep-project/ssdeep/releases/download/release-[0-9]+(?:\\.[0-9]+)*/ssdeep-[0-9]+(?:\\.[0-9]+)*\\.tar\\.gz)\""
+version = "ssdeep-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz"

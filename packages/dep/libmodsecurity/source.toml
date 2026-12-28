@@ -1,0 +1,11 @@
+# ModSecurity v3 引擎库（libmodsecurity）版本线；tag 带 v 前缀，tarball 在
+# GitHub Releases 上（带预生成的 SecLang parser 和 others/ 子模块源码）。
+[versions."3.0"]
+artifacts = [
+  { version = "3.0.19", url = "https://github.com/owasp-modsecurity/ModSecurity/releases/download/v3.0.19/modsecurity-v3.0.19.tar.gz", sha256 = "4e8f62b55980e8fc922750878105be7720a8f3286faafa57a2bf8c3f5a68dc81" },
+]
+
+[upstream]
+url = "https://api.github.com/repos/owasp-modsecurity/ModSecurity/releases?per_page=100"
+link = "\"browser_download_url\":\\s*\"(?P<link>https://github.com/owasp-modsecurity/ModSecurity/releases/download/v[0-9]+\\.[0-9]+\\.[0-9]+/modsecurity-v[0-9]+\\.[0-9]+\\.[0-9]+\\.tar\\.gz)\""
+version = "modsecurity-v(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz"

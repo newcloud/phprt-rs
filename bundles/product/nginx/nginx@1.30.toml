@@ -17,6 +17,7 @@ enabled = true
 lua-nginx-module = "0.10"
 ngx-geoip2 = "3"
 naxsi = "1.8"
+modsecurity = "1.0"
 
 [modules]
 default = ["http_ssl", "http_v2", "http_stub_status"]
@@ -37,6 +38,11 @@ luajit = "2.1"
 brotli = "1.2"
 libmaxminddb = "1.14"
 libinjection = "4"
+yajl = "2.1"
+ssdeep = "2.14"
+lmdb = "1.0"
+libcurl = "8.24"
+libxml2 = "2.15"
 
 # 默认把 libxcrypt 静态链进 nginx。
 
