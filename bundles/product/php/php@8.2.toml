@@ -36,6 +36,7 @@ deepclone = "0.8"
 spx = "0.4"
 xhprof = "2.3"
 xattr = "1.4"
+lzf = "1.7"
 
 # 依赖库的默认版本线，按 dep recipe 的名字索引。
 brotli = "0.21"

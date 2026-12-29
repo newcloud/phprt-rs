@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、52 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,xattr,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv,yac}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、52 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,xattr,lzf,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv,yac}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -46,7 +46,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
   `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac`、`parallel`、
   `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
-  `deepclone`、`xhprof`、`xattr`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
+  `deepclone`、`xhprof`、`xattr`、`lzf`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
 - `parallel` 1.2.16 只支持 PHP >= 8.0 且要求 ZTS；组件 recipe 用
   `constraints = [conflicts(fact = {"unit": "parent", "thread_safety": "nts"})]`
@@ -55,7 +55,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 31 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 32 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -710,6 +710,28 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   `tests/ci/history/20261228-1500-ext-xattr/`。
 - **未测**：上游 PHPT（`003-set-get-link.phpt` 需要 root 且预期依赖 SELinux 属性）、
   `php-full-ext@8.6` 完整安装与 ZTS 变体。
+
+### 3.23 PIE lzf（2026-12-29，7.4～8.6）
+
+接入 PECL `lzf` 1.7.1：
+
+- **组件**：`packages/components/php/lzf/`，`modes = ["static", "shared"]`、
+  `modules = ["lzf"]`、`tools = [tool("autoconf", min = "2.68")]`、configure
+  `--enable-lzf`、ini `20-lzf.ini`；默认编译随包 `lib/` 里的 liblzf，不新增 dep；
+  `--enable-lzf-better-compression`（压缩率优先）和 `--with-liblzf`（系统库）记
+  `ignored`。compat `1.7` 覆盖 7.4～8.6（1.7.0 起要求 PHP >= 7.2）；1.7.1 修复
+  PHP 8.6 的 `php_stream_filter_ops` seek 方法。上游归档下载名为大写的
+  `LZF-1.7.1.tgz`。
+- **bundle**：7.4～8.6 `php@` / `php-full-ext@` 顶层及 `php-zts-embed@8.6` 加入
+  `lzf = "1.7"`；full-ext `[default_components]` 加入 `lzf`；无新增 `[deps]`。
+- **验证**：7.4～8.6 最小安装 shared / `--static` 16/16 通过；`tests/php-ext/lzf.php`
+  覆盖 `lzf_compress` / `lzf_decompress` 往返、固定向量、二进制与空串、`lzf_optimized_for`、
+  `lzf.compress` 流过滤器的 `ZV` 分块 framing（小输入未压缩块、大输入压缩块）与损坏数据
+  warning；8.5 / 8.6 `audit` 的 `component:lzf` 选项处置为 configure / ignored；记录见
+  `tests/ci/history/20261229-2200-ext-lzf/`。
+- **未测**：上游 PHPT（`005.phpt` 的 `lzf.decompress` 流过滤器自 1.x 起未实现，上游标
+  XFAIL；`lzf.compress` 过滤器已验证）、`php-full-ext@8.6` 完整安装与 ZTS 变体；
+  `--enable-lzf-better-compression` 与 `--with-liblzf` 未启用。
 
 ## 4. 本轮变更
 

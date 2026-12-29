@@ -26,6 +26,7 @@ excimer = "1.2"
 deepclone = "0.8"
 xhprof = "2.3"
 xattr = "1.4"
+lzf = "1.7"
 
 brotli = "0.21"
 zstd = "0.19"
@@ -174,6 +175,7 @@ deepclone = {}
 dio = {}
 xhprof = {}
 xattr = {}
+lzf = {}
 brotli = {}
 zstd = {}
 lz4 = {}
