@@ -41,7 +41,7 @@ def target(ctx):
                 "sed -i 's|^Requires.private:.*|Requires.private: glib-2.0 gmodule-no-export-2.0 gobject-2.0 gio-2.0|' {prefix}/lib/pkgconfig/enchant-2.pc",
                 "sed 's|^Name: libenchant|Name: enchant|' {prefix}/lib/pkgconfig/enchant-2.pc > {prefix}/lib/pkgconfig/enchant.pc",
                 # static 变体：Hunspell 静态前缀里只有 .a，此时 provider 改为自包含静态链接。
-                "if [ -f {dep:libhunspell}/lib/libhunspell-1.7.a ]; then g++ -shared -o {prefix}/lib/enchant-2/enchant_hunspell.so providers/.libs/enchant_hunspell_la-enchant_hunspell.o lib/.libs/libenchant-2.a `pkg-config --static --libs glib-2.0 gmodule-no-export-2.0 gobject-2.0 gio-2.0` `pkg-config --libs hunspell` -lstdc++ -lm -ldl -pthread; fi",
+                "if [ -f {dep:libhunspell}/lib/libhunspell-1.7.a ]; then cxx=$CXX; test -n \"$cxx\" || cxx=g++; $cxx -shared -o {prefix}/lib/enchant-2/enchant_hunspell.so providers/.libs/enchant_hunspell_la-enchant_hunspell.o lib/.libs/libenchant-2.a `pkg-config --static --libs glib-2.0 gmodule-no-export-2.0 gobject-2.0 gio-2.0` `pkg-config --libs hunspell` -lstdc++ -lm -ldl -pthread; fi",
             ],
             shared = {
                 "on": [],

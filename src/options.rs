@@ -173,10 +173,10 @@ pub fn apply_features(
     let evaluated: std::collections::BTreeSet<String> = evaluated.into_iter().collect();
     current.retain(|name, _| evaluated.contains(name));
     for name in evaluated {
-        if expr.on.contains(&name) || !expr.extend || expr.empty {
+        if expr.on.contains(&name) || expr.clear {
             current.insert(name, origin.clone());
         } else {
-            // extend 只保留 base 或在 base 上新增；新增项来自本层。
+            // 从 base 继承下来的项保留原来的来源。
             current.entry(name).or_insert_with(|| origin.clone());
         }
     }

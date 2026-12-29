@@ -1243,6 +1243,19 @@ pub(crate) fn is_target_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// 产品节点上的一个 `--runtime-lib`：根库的依赖槽和值上的属性。进构建输入指纹，
+/// 改属性按「构建参数有变化」增量重建。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeLib {
+    pub slot: String,
+    /// 根库 feature 表达式（值上的 `feature:[...]`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// runtime-lib 独有依赖的形态（值上的 `deps-variant:`）；None 是 shared。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deps_variant: Option<crate::variant::Variant>,
+}
+
 /// 一个 target 配置项的声明。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1285,22 +1298,35 @@ pub struct ConstraintDecl {
     pub reason: String,
 }
 
-/// 约束的生效条件：目前只支持组件以某个 mode 挂载。
+/// 约束的生效条件。
+///
+/// - 组件：`mode`（组件以某个 mode 挂载）；
+/// - dep：`variant`（这一份 dep 的变体）和 / 或 `feature`（这一份 dep 开了的 feature），
+///   都写时同时成立才生效，至少写一个。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConstraintWhen {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub variant: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub feature: String,
 }
 
-/// 约束描述的事实：父产品主 unit 的依赖链接方式，或父产品的线程模型。
+/// 约束描述的事实。
 ///
-/// 两种事实互斥：
+/// 组件（`unit = "parent"`，父产品主 unit）两种写法互斥：
 /// - 链接事实：`dep` + `variant`；
 /// - 线程模型事实：`thread_safety`。
+///
+/// dep（`unit = "self"`，这一份 dep 自己）两种写法互斥：
+/// - 链接事实：`dep` + `variant`，它链接到的依赖槽是这种变体；
+/// - feature 事实：`feature` + `enabled`，它自己的某个 feature 开 / 没开。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConstraintFact {
-    /// 方向：目前只有 `parent`（父产品主 unit）。
+    /// 方向：组件写 `parent`，dep 写 `self`。
     pub unit: String,
     /// 依赖槽名；链接事实必填。
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1311,6 +1337,12 @@ pub struct ConstraintFact {
     /// 不允许的线程模型值，例如 PHP 的 `nts`；线程模型事实必填。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub thread_safety: String,
+    /// 本 dep 自己的 feature 名；feature 事实必填（只用于 dep）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub feature: String,
+    /// feature 事实里不允许的状态：`false` 表示「没开」不允许。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 /// Recipe 的五种角色：由 Package Index 的入口位置和 Package 类型决定，
@@ -1520,7 +1552,6 @@ impl BuildDefinition {
                     ("ini", !self.ini.is_empty()),
                     ("ini_lines", !self.ini_lines.is_empty()),
                     ("env", !self.env.is_empty()),
-                    ("constraints", !self.constraints.is_empty()),
                     ("dep_configure", !self.dep_configure.is_empty()),
                     ("component_configure", !self.component_configure.is_empty()),
                     ("prepare", !self.prepare.is_empty()),
@@ -1720,14 +1751,14 @@ pub struct DeclarationCache {
     lto_build_environment: bool,
     /// `ctx["compiler"]` 的取值；空表示未设置，按 `gcc` 提供。
     compiler: String,
-    /// 本次产品的 `--runtime-lib` 依赖槽；加载产品目标时挂到 `runtime_libs` 上。
-    product_runtime_libs: Vec<String>,
+    /// 本次产品的 `--runtime-lib`；加载产品目标时挂到 `runtime_libs` 上。
+    product_runtime_libs: Vec<RuntimeLib>,
 }
 
 impl DeclarationCache {
-    /// 设置本次产品的 `--runtime-lib` 依赖槽（CLI + state）。
-    pub fn set_product_runtime_libs(&mut self, slots: Vec<String>) {
-        self.product_runtime_libs = slots;
+    /// 设置本次产品的 `--runtime-lib`（CLI + state）。
+    pub fn set_product_runtime_libs(&mut self, libs: Vec<RuntimeLib>) {
+        self.product_runtime_libs = libs;
     }
 
     /// 更新声明上下文里的 LTO 策略；缓存键带 lto，旧策略的声明不会被误复用。
@@ -1894,9 +1925,9 @@ pub struct ResolvedTarget {
     /// 组件：运行时审计白名单（SONAME -> 理由），只跳过未声明依赖告警。
     #[serde(default)]
     pub runtime_ignore: BTreeMap<String, String>,
-    /// 产品：`--runtime-lib` 的依赖槽，固定 shared，不参与编译和链接；只进运行时布局。
+    /// 产品：`--runtime-lib`，根库固定 shared，不参与编译和链接；只进运行时布局。
     #[serde(default)]
-    pub runtime_libs: Vec<String>,
+    pub runtime_libs: Vec<RuntimeLib>,
     #[serde(default)]
     pub configure: Vec<String>,
     /// 可组合的 configure 选项：选项名 -> 参数值列表。产品的基础值在前，启用的
@@ -2040,7 +2071,7 @@ impl ResolvedTarget {
         }
         self.runtime_libs
             .iter()
-            .map(|slot| Need::from(slot.as_str()))
+            .map(|lib| Need::from(lib.slot.as_str()))
             .collect()
     }
 
@@ -2101,6 +2132,7 @@ impl ResolvedTarget {
                     );
                 }
                 self.reject_product_fields(&at)?;
+                self.validate_dep_constraints(&at)?;
                 validate_tools(&self.tools, &at.to_string())?;
                 if !self.dep_configure.is_empty() {
                     bail!("{at}: dep:{} 不允许 dep_configure", self.name);
@@ -2194,6 +2226,17 @@ impl ResolvedTarget {
                 for rule in &self.constraints {
                     if rule.id.is_empty() {
                         bail!("{at}: component:{} 的 constraints 里有空 id", self.name);
+                    }
+                    if !rule.when.variant.is_empty()
+                        || !rule.when.feature.is_empty()
+                        || !rule.fact.feature.is_empty()
+                        || rule.fact.enabled.is_some()
+                    {
+                        bail!(
+                            "{at}: component:{} 的约束 {} 写了 dep 专用的 when.variant / when.feature / fact.feature / fact.enabled",
+                            self.name,
+                            rule.id
+                        );
                     }
                     if rule.when.mode.is_empty() {
                         bail!(
@@ -2819,6 +2862,96 @@ impl ResolvedTarget {
         Ok(())
     }
 
+    /// dep 的 `constraints`：`when` 只能写自己的 variant / feature，`fact.unit` 固定 `self`。
+    fn validate_dep_constraints(&self, at: &std::path::Display<'_>) -> Result<()> {
+        let name = &self.name;
+        let mut ids = BTreeSet::new();
+        for rule in &self.constraints {
+            let id = &rule.id;
+            if id.is_empty() {
+                bail!("{at}: dep:{name} 的 constraints 里有空 id");
+            }
+            if !ids.insert(id.clone()) {
+                bail!("{at}: dep:{name} 的约束 id 重复：{id}");
+            }
+            if !rule.when.mode.is_empty() {
+                bail!(
+                    "{at}: dep:{name} 的约束 {id} 不能写 when.mode（只有组件有 mode）；dep 写 when.variant / when.feature"
+                );
+            }
+            if rule.when.variant.is_empty() && rule.when.feature.is_empty() {
+                bail!("{at}: dep:{name} 的约束 {id} 缺少 when.variant 或 when.feature");
+            }
+            if !rule.when.variant.is_empty()
+                && !matches!(rule.when.variant.as_str(), "shared" | "static")
+            {
+                bail!(
+                    "{at}: dep:{name} 的约束 {id} 的 when.variant={} 不合法，只能是 shared 或 static",
+                    rule.when.variant
+                );
+            }
+            if !rule.when.feature.is_empty() && !self.features.contains_key(&rule.when.feature) {
+                bail!(
+                    "{at}: dep:{name} 的约束 {id} 的 when.feature={} 不是它声明的 feature",
+                    rule.when.feature
+                );
+            }
+            if rule.fact.unit != "self" {
+                bail!(
+                    "{at}: dep:{name} 的约束 {id} 的 fact.unit 必须是 self（当前是 {:?}）",
+                    rule.fact.unit
+                );
+            }
+            if !rule.fact.thread_safety.is_empty() {
+                bail!(
+                    "{at}: dep:{name} 的约束 {id} 不能写 fact.thread_safety（只有组件能约束父产品线程模型）"
+                );
+            }
+            let link = !rule.fact.dep.is_empty() || !rule.fact.variant.is_empty();
+            let feature = !rule.fact.feature.is_empty() || rule.fact.enabled.is_some();
+            match (link, feature) {
+                (true, true) => bail!(
+                    "{at}: dep:{name} 的约束 {id} 的 fact 不能同时写 dep/variant 和 feature/enabled"
+                ),
+                (false, false) => bail!(
+                    "{at}: dep:{name} 的约束 {id} 的 fact 要写 dep + variant 或 feature + enabled"
+                ),
+                (true, false) => {
+                    if rule.fact.dep.is_empty()
+                        || !matches!(rule.fact.variant.as_str(), "shared" | "static")
+                    {
+                        bail!(
+                            "{at}: dep:{name} 的约束 {id} 的 fact 要同时写 dep 和 variant（shared / static）"
+                        );
+                    }
+                    let in_needs = self.needs.iter().any(|need| need.slot() == rule.fact.dep)
+                        || self
+                            .features
+                            .values()
+                            .any(|f| f.needs.iter().any(|need| need.slot() == rule.fact.dep));
+                    if !in_needs {
+                        bail!(
+                            "{at}: dep:{name} 的约束 {id} 的 fact.dep={} 不在它的 needs 或 feature needs 里",
+                            rule.fact.dep
+                        );
+                    }
+                }
+                (false, true) => {
+                    if rule.fact.feature.is_empty() || rule.fact.enabled.is_none() {
+                        bail!("{at}: dep:{name} 的约束 {id} 的 fact 要同时写 feature 和 enabled");
+                    }
+                    if !self.features.contains_key(&rule.fact.feature) {
+                        bail!(
+                            "{at}: dep:{name} 的约束 {id} 的 fact.feature={} 不是它声明的 feature",
+                            rule.fact.feature
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn reject_product_fields(&self, at: &std::path::Display<'_>) -> Result<()> {
         let kind = self.kind.as_str();
         if !self.bundled.is_empty() || !self.bundled_disable.is_empty() {
@@ -2830,7 +2963,7 @@ impl ResolvedTarget {
         if !self.modes.is_empty() || !self.source.is_empty() || !self.product.is_empty() {
             bail!("{at}: {kind}:{} 不允许组件字段", self.name);
         }
-        if !self.constraints.is_empty() {
+        if self.kind != Kind::Dep && !self.constraints.is_empty() {
             bail!("{at}: {kind}:{} 不允许 constraints", self.name);
         }
         if !self.configure_options.is_empty() {
@@ -3004,7 +3137,7 @@ pub struct ComponentSpec {
     /// Some(空) 表示显式关闭（用于关掉 bundle 默认值）。这里是求值后的集合，
     /// 供构建和 plan 使用；state / scheme 保存 `feature_expr`。
     pub features: Option<BTreeSet<String>>,
-    /// 组件 feature 的表达式；`...` 指向 bundle preset / state。
+    /// 组件 feature 的表达式；在 bundle preset / state 上加减，`-*` 替换。
     #[serde(skip)]
     pub feature_expr: Option<crate::spec::FeatureExpr>,
     /// `version:6.2` 指定的版本线；只在这里记录，绑定在加载 recipe 前完成。
@@ -3419,7 +3552,7 @@ impl Selection {
     /// 本次选择给各 dep 带来的 feature 表达式 token。
     ///
     /// 组件的 `dep:NAME[...]` 和产品 `deps` 是请求：只在 base 上加减；`--dep` /
-    /// state 是依赖自己的表达式，没有 `...` 时替换。这里先把所有组件的请求合成
+    /// state 是依赖自己的表达式，`-*` 时替换。这里先把所有组件的请求合成
     /// 一个 delta，再让 state / CLI 表达式最后合成，保证显式选择优先。
     pub fn features(&self, reg: &Registry) -> BTreeMap<String, Vec<String>> {
         let mut deltas: BTreeMap<String, crate::spec::FeatureExpr> = BTreeMap::new();
@@ -3456,7 +3589,7 @@ impl Selection {
 /// 把各组件 `component:NAME[...]` 的请求应用到目标组件的 feature 集合。
 ///
 /// 转发请求是 delta：作用于目标组件的 Bundle 默认值；目标组件自己的 State / CLI
-/// feature 表达式按现有优先级在其后合成（没有 `...` 时替换转发请求）。
+/// feature 表达式按现有优先级在其后合成（`-*` 时替换转发请求）。
 pub fn apply_component_forwarding(
     reg: &Registry,
     preset: &Selection,
@@ -6650,6 +6783,95 @@ mod tests {
         }
         assert!(!bindings.lines.contains_key("brotli"));
         assert!(!bindings.lines.contains_key("ngx-brotli"));
+    }
+
+    #[test]
+    fn dep_constraints_are_validated_at_load() {
+        fn dep_with(rule: ConstraintDecl) -> Target {
+            let mut target = Target {
+                kind: Kind::Dep,
+                name: "demo".to_owned(),
+                needs: vec![Need::from("zstd")],
+                constraints: vec![rule],
+                ..Target::default()
+            };
+            target.features.insert("x".to_owned(), Feature::default());
+            target.features.insert("y".to_owned(), Feature::default());
+            target
+        }
+        fn rule(when: (&str, &str), fact: ConstraintFact) -> ConstraintDecl {
+            ConstraintDecl {
+                id: "r".to_owned(),
+                when: ConstraintWhen {
+                    variant: when.0.to_owned(),
+                    feature: when.1.to_owned(),
+                    ..Default::default()
+                },
+                fact,
+                reason: String::new(),
+            }
+        }
+        let link = |dep: &str, variant: &str| ConstraintFact {
+            unit: "self".to_owned(),
+            dep: dep.to_owned(),
+            variant: variant.to_owned(),
+            ..Default::default()
+        };
+        let feature = |name: &str, enabled: bool| ConstraintFact {
+            unit: "self".to_owned(),
+            feature: name.to_owned(),
+            enabled: Some(enabled),
+            ..Default::default()
+        };
+        let path = std::path::Path::new("demo.star");
+        let check = |target: Target| target.validate_dep_constraints(&path.display());
+        check(dep_with(rule(("static", ""), link("zstd", "shared")))).unwrap();
+        check(dep_with(rule(("", "x"), feature("y", false)))).unwrap();
+        for (target, expected) in [
+            (
+                dep_with(rule(("", ""), link("zstd", "shared"))),
+                "缺少 when.variant 或 when.feature",
+            ),
+            (
+                dep_with(rule(("both", ""), link("zstd", "shared"))),
+                "when.variant=both 不合法",
+            ),
+            (
+                dep_with(rule(("", "nope"), feature("y", false))),
+                "when.feature=nope 不是它声明的 feature",
+            ),
+            (
+                dep_with(rule(("static", ""), link("openssl", "shared"))),
+                "fact.dep=openssl 不在它的 needs",
+            ),
+            (
+                dep_with(rule(("", "x"), feature("nope", true))),
+                "fact.feature=nope 不是它声明的 feature",
+            ),
+            (
+                dep_with(rule(
+                    ("static", ""),
+                    ConstraintFact {
+                        unit: "parent".to_owned(),
+                        ..link("zstd", "shared")
+                    },
+                )),
+                "fact.unit 必须是 self",
+            ),
+            (
+                dep_with(rule(
+                    ("static", ""),
+                    ConstraintFact {
+                        feature: "x".to_owned(),
+                        ..link("zstd", "shared")
+                    },
+                )),
+                "不能同时写 dep/variant 和 feature/enabled",
+            ),
+        ] {
+            let err = check(target).unwrap_err().to_string();
+            assert!(err.contains(expected), "{err}");
+        }
     }
 
     #[test]

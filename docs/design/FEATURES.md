@@ -64,13 +64,13 @@ component:openssl
 | --- | --- | --- | --- |
 | 归谁 | PHP 扩展自己 | 依赖库 | 另一个 PHP 扩展组件 |
 | 怎么开 | `--component 组件=feature:[名字]` | `--component 组件=dep:依赖[名字]` 或 `--dep '依赖=feature:[名字]'` | `--component 组件=component:组件[名字]` |
-| 怎么关 | `feature:[]`、`feature:[...,-名字]` 或省略 | `dep:依赖[-名字]`（delta）或 `--dep '依赖=feature:[...,-名字]'` | `component:组件[-名字]`（delta）或目标的 `feature:[...]` |
+| 怎么关 | `feature:[-名字]`，全关 `feature:[-*]` | `dep:依赖[-名字]` 或 `--dep '依赖=feature:[-名字]'` | `component:组件[-名字]` 或目标的 `feature:[-名字]` |
 | 声明位置 | component 的 `features` | dep 的 `features` | 父组件 `component_configure` + 目标组件的 `features` |
 | 例子 | openssl 的 `argon2` | libcurl 的 `ssl` / `nghttp2` | 父组件 `needs = [component("raphf")]`，`component:raphf[foo]` |
 
-三层列表都支持 `...` / `-名字` / `[]` 集合表达式，区别和组合规则见 2.3。
-组件 `dep:NAME[...]` 是 delta；`--dep 'NAME=feature:[...]'` 没有 `...` 时替换依赖的
-完整集合，需要保留默认值时写 `...`。
+三层列表都支持 `名字` / `-名字` / `-*` 集合表达式：在默认集合上加减，`-*` 先清空，组合规则
+见 2.3。组件 `dep:NAME[...]`、`--dep 'NAME=feature:[...]'` 都是同样的加减，要替换依赖的完整
+集合写 `-*,…`。
 
 依赖库的 `features.*.configure` 是该 feature 打开时给**库**的编译参数；`disable` 是没打开时给库的
 关闭参数。依赖 feature 还可以用 `make` 声明启用后追加的构建 / 安装命令（只用于 dep
@@ -148,7 +148,7 @@ features = []
 - 开关会进 `scheme` 和方案指纹：只改 feature 集合也会让 `install` 认为方案变化，
   提示用 `--reinstall` 覆盖。选择变化只重编产品，依赖按现有缓存复用。
 - 典型用途是「把上游同一个产品的可选后端 / 工具编进同一棵安装树」：GreatSQL 的
-  `rocksdb` / `router` 默认关，`--feature '...,rocksdb,router'` 在默认集合上打开，
+  `rocksdb` / `router` 默认关，`--feature rocksdb,router` 在默认集合上打开，
   产物是产品树里的插件 `.so` 和 `bin/mysqlrouter`，不需要额外装一个产品。
 - PHP 7.4 / 8.0 / 8.1 也用同名 feature `xcrypt`，但只写 `needs`：PHP 的
   configure 和 Makefile 都使用 `LDFLAGS`，构建环境已经把依赖的 `-L` 注进去，
@@ -161,13 +161,24 @@ features = []
 
 ```text
 FeatureList := Item ("," Item)*
-Item        := "..." | NAME | "-" NAME
+Item        := NAME | "-" NAME | "-*"
 ```
 
-- 有 `...`：在本层 base 上加减；没有 `...`：结果就是列出的集合（替换）。
-- `[]`：显式空集合；空表达式（不写）表示沿用 base。
-- 同一列表里 `x` / `-x` 同时出现直接报错；未知名字报错；`..` / `....` 报错。
-- 规范顺序：`...` 在最前，正项按名字排序，负项按名字排序。
+- 每一项都在本层 base（前一层的结果）上加减：`名字` 开，`-名字` 关。
+- `-*` 先去掉 base 的全部项，和它在列表里的位置无关：清空写 `[-*]`，精确集合写 `[-*,a,b]`。
+- 不写表达式：沿用 base。
+- 同一列表里 `x` / `-x` 同时出现、`-*` 写两次、未知名字都报错。
+- 旧写法 `...` 和 `[]` 报错并给出新写法（`[...,x]` → `[x]`，`[]` → `[-*]`）；bundle 里的
+  `features = []` 同样报错，清空写 `["-*"]`，不改默认就删掉这一行。
+- 规范顺序：`-*` 在最前，正项按名字排序，负项按名字排序。
+
+| 意思 | 写法 |
+| --- | --- |
+| 在默认上再开 x | `[x]` |
+| 在默认上关掉 x | `[-x]` |
+| 清空 | `[-*]` |
+| 只要 x、y | `[-*,x,y]` |
+| 回到默认 | 不写；产品 `--feature=` |
 
 | 层 | base | state 表达式 | CLI 表达式 |
 | --- | --- | --- | --- |
@@ -175,23 +186,23 @@ Item        := "..." | NAME | "-" NAME
 | 组件 | `[component_options]` 匹配作用域的 `features` | `ComponentState.features` | `component=feature:[...]` |
 | 依赖 | 匹配最终 `(槽, 包, 包线)` 的 `[dep_options]` `features` | `DepState.features` | `--dep 'x=feature:[...]'` |
 
-- 组件的 `dep:NAME[...]` 和产品 recipe 的 `deps` 是**请求**，始终按 delta 处理：
-  在 base 上加减，不会把依赖的默认值替换掉。要替换依赖的完整集合，用
-  `--dep 'NAME=feature:[...]'`。
-- 组件没有 `...` 时仍然是替换低层结果；组件 State 的 `features` 空列表表示没有显式
-  feature，`["[]"]` 表示显式空集合，Bundle `[component_options]` 只在选中组件时生效。
-- `[dep_options]` 的 `features` 按最终 Provider / 包线作用域合并，后层允许用 `-名字`
-  减掉低层默认；同名 feature 以后写的层为准。作用域格式、对象、槽 / Provider 写错直接
-  在加载 / 离选校验报错。
-- State schema 为 v17：v8 及更早的产品 / 依赖 feature 列表前补 `...`，保持旧的隐式追加
-  行为；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；
+- 组件的 `dep:NAME[...]`、产品 recipe 的 `deps` 是**请求**，和上面同一套加减规则；多个组件对
+  同一依赖的请求合并时显式关闭优先。`--dep 'NAME=feature:[...]'` / state 在请求之后合成。
+- bundle 各层同样以前一层结果为 base：Platform `[dep_options]` → Platform 条件块
+  `[target.'cfg(…)'.dep_options]` → Product Bundle `[dep_options]`；作用域格式、对象、槽 /
+  Provider 写错直接在加载 / 离选校验报错。
+- CLI 在 state 上合成：CLI 有 `-*` 时替换 state，否则加减合到 state 上，同名以 CLI 为准。
+- State schema 为 v18：v8 及更早的产品 / 依赖 feature 列表前补 `...`（v9 起的替换语义）；
+  v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；
   v11→v12 把旧 State 已解析值按当时组件线 / 包线记为 `migrated` 快照（同作用域生效、
   换线 / 换 Provider 不继承并在同步后清理，`show` 标明来源）；v12→v13 新增 `strip`；
   v13→v14 拆出组件显式线 `component_bindings`，旧 `php-<系列>` `package_name` 归一为
   自然名；v14→v15 新增 `lto`；v15→v16 把 `lto` 拆成 `product` / `build_environment` 两个作用域；
-  v16→v17 新增显式编译器选择 `compiler`。
-- `scheme` 导出 State 里的显式表达式（含 `...`、`[]`），不导出 Bundle 默认值；
-  `--feature=` 只清空产品表达式，`--feature '[]'` 才是显式空集合。
+  v16→v17 新增显式编译器选择 `compiler`；v17→v18 feature 表达式改成加减语义：带 `...` 的
+  去掉 `...`，不带 `...` 的非空列表（原来是替换）前补 `-*`，`["[]"]` 改成 `["-*"]`，组件请求
+  （`deps` / `component_deps`）里的 `[]` 改成 `-*`。
+- `scheme` 导出 State 里的显式表达式（含 `-*`），不导出 Bundle 默认值；
+  `--feature=` 只清空产品表达式，`--feature=-*` 才是显式空集合。
 
 
 #### 可组合的 configure 选项：`configure_options`
@@ -416,20 +427,20 @@ features = ["simd"]
 
 - `[dep_options]` 的 `features` 允许 `-名字` 减掉低层默认；同一名字以后写的层为准
   （系列 > 产品 > 全局）。
-- 组件的 `dep:依赖[-名字]` 是 delta，显式关闭优先于其他组件请求和默认值；
-  `--dep '依赖=feature:[...,-名字]'` 在默认 / state 上只关掉这一个，
-  `--dep '依赖=feature:[-名字]'` 没有 `...`，是精确空集合（会清掉其他默认值）。
-- 显式表达式写进 state 的 `features`；`[]` 表示显式空，构建前求值，下游只看到真正的
+- 组件的 `dep:依赖[-名字]` 显式关闭优先于其他组件请求和默认值；
+  `--dep '依赖=feature:[-名字]'` 在默认 / state 上只关掉这一个，`--dep '依赖=feature:[-*,a]'`
+  只留下 `a`（清掉其他默认值）。
+- 显式表达式写进 state 的 `features`；`-*` 表示先清空，构建前求值，下游只看到真正的
   feature 名。同一方括号里既开又关直接报错。
 
 按需开启默认关闭的依赖产物示例：
 
 ```bash
 # 在 libcurl 默认集合上额外构建并安装 curl / wcurl / curl-config
-phprt install php@8.5 --dep 'libcurl=feature:[...,bin]'
+phprt install php@8.5 --dep 'libcurl=feature:[bin]'
 
 # 在支持 apps 的 OpenSSL 线上额外构建并安装 openssl 命令行程序
-phprt install php@8.5 --dep 'openssl=feature:[...,apps]'
+phprt install php@8.5 --dep 'openssl=feature:[apps]'
 ```
 
 四条判据，从强到弱：
@@ -446,7 +457,7 @@ phprt install php@8.5 --dep 'openssl=feature:[...,apps]'
 
 补充规则：
 
-- 默认开启后用户无法直接“只关这一个”时，必须先确认 `feature:[]` 能清空（当前行为）。
+- 默认开启后用户要能“只关这一个”（`feature:[-名字]`），也能全关（`feature:[-*]`）。
 - 条件 feature 用 `requires` 声明；Bundle 默认里写了一条在当前产品系列 / 平台不满足的
   条件，告警并丢弃该 feature；显式 CLI / State 选择报错。
 - 一件事只有一种判据：不要因为“可能有人要”就默认开。

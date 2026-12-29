@@ -1,6 +1,6 @@
 # runtime-lib 和产品共用依赖
 
-状态：第 1 节已实现，第 2 节未实现
+状态：第 1、2 节已实现（`docs/manual/USER.md` §4.10），第 3 节待讨论
 
 从 [RUNTIME-LIBS.md](RUNTIME-LIBS.md) 拆出：`install php@8.5 --runtime-lib libvips@8.19` 时，
 产品和 runtime-lib 是两件没有直接关系的东西，写在同一条命令里。要讨论的是用户怎么指定，
@@ -23,7 +23,7 @@
   [MULTI-VERSION-CONFLICT.md](MULTI-VERSION-CONFLICT.md) 的「报错、列出可执行的改法、不加跳过
   参数」一致。判定条件见第 2 节。
 
-## 2. 产品命令里 runtime-lib 自己的配置（已确认，未实现）
+## 2. 产品命令里 runtime-lib 自己的配置（已确认，已实现）
 
 产品命令里 `--dep`、`--static` 属于产品，runtime-lib 根库和它闭包的配置写在 `--runtime-lib`
 的值上，和 `--component 'gd=mode:shared,dep:jpeg[simd]'` 一样：
@@ -60,9 +60,9 @@ runtime-lib 闭包共用的依赖，任一边是 static 都报错。只用 phprt
 产品用到 zlib 时它必然报错且无改法。单独装（`--type=runtime-lib`）没有产品，`--deps-variant`
 照常作用于整个闭包。
 
-产品内置（bundled）的库和 runtime-lib 闭包要 managed 的同一个库（PHP 内置 pcre2、glib 要
-pcre2），进程里同样两份，按同一条规则报错；写法是 `--dep pcre2=source:managed`（recipe 声明
-了这个来源时）或去掉这个 runtime-lib。
+产品源码自带、没有声明成依赖槽的库（如 PHP 内置的 `ext/pcre/pcre2lib`）phprt 判断不出来。
+PHP 已改用外部 pcre2（各系列 `php.star` 的 `needs = ["pcre2"]` + `--with-external-pcre`），
+pcre2 成了普通依赖槽，走上面的规则。
 
 ## 3. 待讨论
 

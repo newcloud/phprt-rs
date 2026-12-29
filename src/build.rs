@@ -199,46 +199,319 @@ pub fn variant_requests(
     };
     let main_deps = link_closure(reg, sel, features, product)?;
     record(main_deps.clone(), Some(main), "主 unit");
-    // 产品的 --runtime-lib 固定 shared，不受 --static 影响：它们只供运行时 dlopen。
-    let product_runtime = runtime_lib_closure(reg, features, product);
-    if !product_runtime.is_empty() {
-        record(product_runtime, Some(Variant::Shared), "--runtime-lib");
-    }
+    let mut linked = main_deps.clone();
     for target in order.iter().filter(|t| t.kind == Kind::Component) {
         let mode = sel.mode_of(target);
         if reg.product_mode(target, &mode)?.strategy_kind()? == Strategy::Standalone {
+            let closure = link_closure(reg, sel, features, target)?;
+            linked.extend(closure.iter().cloned());
             record(
-                link_closure(reg, sel, features, target)?,
+                closure,
                 Some(Variant::Shared),
                 &format!("组件 {}", target.name),
             );
         }
     }
-    finish_variant_requests(reg, sel, order, dep_variants, out, &main_deps, &conflicts)
+    let mut shared_with_product: BTreeMap<String, String> = BTreeMap::new();
+    // 产品的 --runtime-lib：根库和与产品共用的依赖固定 shared（dlopen 只能加载 .so，共用的
+    // 依赖进程里只能有一份）；只属于 runtime-lib 的依赖按值上的 deps-variant: 取。
+    // 别的 runtime-lib 的根库固定 shared，在这里按「deps-variant 为 shared」登记，冲突时同样报错。
+    let mut exclusive: BTreeMap<String, (Variant, String)> = product
+        .runtime_libs
+        .iter()
+        .filter(|lib| !linked.contains(&lib.slot))
+        .map(|lib| {
+            (
+                lib.slot.clone(),
+                (
+                    Variant::Shared,
+                    format!("--runtime-lib {}（根库固定 shared）", lib.slot),
+                ),
+            )
+        })
+        .collect();
+    for lib in &product.runtime_libs {
+        let mut closure = BTreeSet::new();
+        walk_dep(reg, features, &lib.slot, &mut closure);
+        let unit = format!("--runtime-lib {}", lib.slot);
+        let wanted = lib.deps_variant.unwrap_or(Variant::Shared);
+        for name in closure {
+            if linked.contains(&name) {
+                shared_with_product
+                    .entry(name.clone())
+                    .or_insert_with(|| lib.slot.clone());
+            }
+            let variant = if name == lib.slot || linked.contains(&name) {
+                Variant::Shared
+            } else {
+                if let Some((other, owner)) = exclusive.get(&name)
+                    && *other != wanted
+                {
+                    bail!(
+                        "依赖 {name} 同时在 {owner} 和 {unit} 的闭包里，要求的形态不同（{other} / {wanted}）；\
+                         一个依赖只有一种形态：把 deps-variant: 写成一样，或去掉其中一个 --runtime-lib"
+                    );
+                }
+                exclusive.insert(name.clone(), (wanted, unit.clone()));
+                wanted
+            };
+            out.entry(name)
+                .or_default()
+                .entry(Some(variant))
+                .or_insert_with(|| unit.clone());
+        }
+    }
+    let out = finish_variant_requests(reg, sel, order, dep_variants, out, &main_deps, &conflicts)?;
+    check_runtime_lib_shared(&out, &shared_with_product)?;
+    let runtime_lib_slots: BTreeSet<&str> = product
+        .runtime_libs
+        .iter()
+        .map(|lib| lib.slot.as_str())
+        .collect();
+    check_dep_constraints(
+        order,
+        features,
+        &out,
+        &|dep, item| {
+            if runtime_lib_slots.contains(dep) {
+                format!("--runtime-lib '{dep}@<线>=feature:[{item}]'")
+            } else {
+                format!("--dep '{dep}=feature:[{item}]'")
+            }
+        },
+        &|dep, variant| {
+            (!shared_with_product.contains_key(dep) && !runtime_lib_slots.contains(dep))
+                .then(|| format!("--dep {dep}=variant:{variant}"))
+        },
+    )?;
+    Ok(out)
 }
 
-/// `--type=runtime-lib` 单独构建：根 dep 和它的闭包是唯一的 link unit。形态和产品一致：
-/// `--static` 是意图（`static_link`），`--dep <槽>=variant:` 显式覆盖。
+/// dep 自己声明的 `constraints`（`fact.unit = "self"`）：按求出的变体和 feature 逐份校验。
+///
+/// 只报错，不改请求。每个 dep 的每个变体各查一次：它链接到的依赖按
+/// `variant::resolve` 取实际变体（和构建时 `plan_dep_variant` 选前缀的规则一致）。
+/// `feature_arg(dep, item)` 生成在已有选择上加减一项（`item` 如 `-cgif`、`imagequant`）的写法：
+/// 普通依赖是 `--dep`，单独安装的根库是 `--feature`，产品的运行时库写在 `--runtime-lib` 值上。
+fn check_dep_constraints(
+    order: &[&Target],
+    features: &BTreeMap<String, Vec<String>>,
+    requests: &Requests,
+    feature_arg: &dyn Fn(&str, &str) -> String,
+    variant_arg: &dyn Fn(&str, &str) -> Option<String>,
+) -> Result<()> {
+    let no_features = Vec::new();
+    for target in order.iter().filter(|t| t.kind == Kind::Dep) {
+        if target.constraints.is_empty() {
+            continue;
+        }
+        let name = &target.name;
+        let enabled = features.get(name).unwrap_or(&no_features);
+        let Some(items) = requests.get(name) else {
+            continue;
+        };
+        for (variant, unit) in items {
+            for rule in &target.constraints {
+                let own = variant.map(|v| v.as_str()).unwrap_or("-");
+                if !rule.when.variant.is_empty() && own != rule.when.variant {
+                    continue;
+                }
+                if !rule.when.feature.is_empty() && !enabled.contains(&rule.when.feature) {
+                    continue;
+                }
+                let mut when: Vec<String> = Vec::new();
+                if !rule.when.variant.is_empty() {
+                    when.push(format!("是 {}", rule.when.variant));
+                }
+                if !rule.when.feature.is_empty() {
+                    when.push(format!("开了 {}", rule.when.feature));
+                }
+                let mut fixes: Vec<String> = Vec::new();
+                if !rule.when.feature.is_empty() {
+                    fixes.push(format!(
+                        "去掉 {}：{}",
+                        rule.when.feature,
+                        feature_arg(name, &format!("-{}", rule.when.feature))
+                    ));
+                }
+                let detail = if let Some(want) = rule.fact.enabled {
+                    if enabled.contains(&rule.fact.feature) != want {
+                        continue;
+                    }
+                    let (text, verb, set) = if want {
+                        (
+                            format!("开 {}", rule.fact.feature),
+                            "去掉",
+                            format!("-{}", rule.fact.feature),
+                        )
+                    } else {
+                        (
+                            format!("不开 {}", rule.fact.feature),
+                            "加上",
+                            rule.fact.feature.clone(),
+                        )
+                    };
+                    fixes.push(format!(
+                        "{verb} {}：{}",
+                        rule.fact.feature,
+                        feature_arg(name, &set)
+                    ));
+                    text
+                } else {
+                    let Some(Some(linked)) = variant::resolve(requests, &rule.fact.dep, *variant)
+                    else {
+                        continue;
+                    };
+                    if linked.as_str() != rule.fact.variant {
+                        continue;
+                    }
+                    let other = if linked == Variant::Shared {
+                        "static"
+                    } else {
+                        "shared"
+                    };
+                    fixes.push(match variant_arg(&rule.fact.dep, other) {
+                        Some(arg) => format!("{} 改 {other}：{arg}", rule.fact.dep),
+                        None => format!(
+                            "{} 改不了 {other}：它和 --runtime-lib 共用，两边都必须是 shared",
+                            rule.fact.dep
+                        ),
+                    });
+                    if !rule.when.variant.is_empty() {
+                        let other_self = if rule.when.variant == "shared" {
+                            "static"
+                        } else {
+                            "shared"
+                        };
+                        if let Some(arg) = variant_arg(name, other_self) {
+                            fixes.push(format!("{name} 改 {other_self}：{arg}"));
+                        }
+                    }
+                    format!("链接 {} 的 {}", linked, rule.fact.dep)
+                };
+                let mut message = format!(
+                    "error[{}]: dep:{name} {} 时不能{detail}\n  本次：{name} {own}（{unit}）",
+                    rule.id,
+                    when.join("、")
+                );
+                if rule.reason.is_empty() {
+                    message.push_str(&format!("\n  规则：{}（{}）", target.recipe, rule.id));
+                } else {
+                    message.push_str(&format!("\n  原因：{}", rule.reason));
+                }
+                message.push_str("\n  改法：");
+                for fix in &fixes {
+                    message.push_str(&format!("\n    {fix}"));
+                }
+                bail!("{message}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 产品和 `--runtime-lib` 闭包共用的依赖两边都必须是 shared：任一边 static，进程里就有两份
+/// 代码（一份链进产品，一份在运行时库那边）。只看 phprt 求出的变体，不按产品实测能否共存。
+fn check_runtime_lib_shared(out: &Requests, shared: &BTreeMap<String, String>) -> Result<()> {
+    let mut bad: Vec<(&str, &str, &str)> = Vec::new();
+    for (name, lib) in shared {
+        let Some(items) = out.get(name) else {
+            continue;
+        };
+        if let Some(unit) = items.get(&Some(Variant::Static)) {
+            bad.push((name, lib, unit));
+        }
+    }
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let lines: Vec<String> = bad
+        .iter()
+        .map(|(name, lib, unit)| {
+            format!("  {name}：产品这份是 static（{unit}），--runtime-lib {lib} 也要加载它")
+        })
+        .collect();
+    let deps: Vec<String> = bad
+        .iter()
+        .map(|(name, _, _)| format!("--dep {name}=variant:shared"))
+        .collect();
+    let mut libs: Vec<&str> = bad.iter().map(|(_, lib, _)| *lib).collect();
+    libs.sort();
+    libs.dedup();
+    bail!(
+        "产品和 --runtime-lib 共用的依赖必须两边都是 shared，否则进程里会有两份：\n{}\n改法：\n  \
+         产品这份改 shared: {}\n  或去掉运行时库: {}",
+        lines.join("\n"),
+        deps.join(" "),
+        libs.iter()
+            .map(|lib| format!("不写 --runtime-lib {lib}"))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    )
+}
+
+/// `--type=runtime-lib` 单独构建：根 dep 和它的闭包是唯一的 link unit。根库按
+/// `--lib-variant`、闭包按 `--deps-variant` 取形态，`--dep <槽>=variant:` 显式覆盖闭包里的单个依赖。
+#[allow(clippy::too_many_arguments)]
 pub fn lib_variant_requests(
     reg: &Registry,
     sel: &Selection,
     features: &BTreeMap<String, Vec<String>>,
     order: &[&Target],
     root: &str,
-    static_link: bool,
+    root_variant: Variant,
+    deps_variant: Variant,
     dep_variants: &BTreeMap<String, String>,
 ) -> Result<Requests> {
     let mut closure = BTreeSet::new();
     walk_dep(reg, features, root, &mut closure);
     let unit = format!("runtime-lib {root}");
-    let main = variant::main_variant(static_link);
     let mut out: Requests = BTreeMap::new();
     for name in &closure {
+        let wanted = if name == root {
+            root_variant
+        } else {
+            deps_variant
+        };
         out.entry(name.clone())
             .or_default()
-            .insert(Some(main), unit.clone());
+            .insert(Some(wanted), unit.clone());
     }
-    finish_variant_requests(reg, sel, order, dep_variants, out, &closure, &[])
+    // 根库形态是本次的显式选择：recipe 没声明这种变体时报错，不按「只声明一种」静默换掉。
+    if let Some(target) = order
+        .iter()
+        .find(|target| target.kind == Kind::Dep && target.name == root)
+    {
+        let available = variant::declared(target);
+        if !available.is_empty() && !available.contains(&root_variant) {
+            let declared: Vec<&str> = available.iter().map(|item| item.as_str()).collect();
+            bail!(
+                "--lib-variant {root_variant}：dep:{root} 只声明 {}",
+                declared.join(" / ")
+            );
+        }
+    }
+    let out = finish_variant_requests(reg, sel, order, dep_variants, out, &closure, &[])?;
+    check_dep_constraints(
+        order,
+        features,
+        &out,
+        &|dep, item| {
+            if dep == root {
+                format!("--feature={item}")
+            } else {
+                format!("--dep '{dep}=feature:[{item}]'")
+            }
+        },
+        &|dep, variant| {
+            Some(if dep == root {
+                format!("--lib-variant {variant}")
+            } else {
+                format!("--dep {dep}=variant:{variant}")
+            })
+        },
+    )?;
+    Ok(out)
 }
 
 /// 显式 `--dep variant:`、bundle 默认变体和 recipe 声明的变体能力，按同一套规则收尾。
@@ -516,7 +789,8 @@ pub fn run(
             continue;
         }
 
-        // 工具和依赖在 build::plan 里已经算好；这里只压步骤，不再重算签名。
+        // 工具和依赖在 build::plan 里已经算好（环境见 plan_dep_variant）；这里只压步骤，
+        // 不再重算签名。下面的环境只用于产品和组件。
         if matches!(target.kind, Kind::Tool | Kind::Dep) {
             steps.push(node_step(
                 target,
@@ -1329,6 +1603,7 @@ fn lib_paths(root: &Path) -> Result<Paths> {
 }
 
 /// `--type=runtime-lib` 单独构建的只读判定：根 dep 的闭包 + 工具，没有产品。
+#[allow(clippy::too_many_arguments)]
 pub fn plan_lib(
     reg: &Registry,
     order: &[&Target],
@@ -1336,6 +1611,8 @@ pub fn plan_lib(
     features: &BTreeMap<String, Vec<String>>,
     opts: &Options<'_>,
     root_dep: &str,
+    root_variant: Variant,
+    deps_variant: Variant,
 ) -> Result<DepPlan> {
     let paths = lib_paths(opts.root)?;
     let requests = lib_variant_requests(
@@ -1344,7 +1621,8 @@ pub fn plan_lib(
         features,
         order,
         root_dep,
-        opts.static_link,
+        root_variant,
+        deps_variant,
         opts.dep_variants,
     )?;
     plan_nodes(reg, order, sel, features, opts, &paths, None, requests)
@@ -1490,6 +1768,20 @@ fn plan_dep_variant(
         })
         .map(|entry| entry.prefix.clone())
         .collect();
+    // 链接了 static 依赖（如 runtime-lib 的 deps-variant:static 把闭包编成 .a、根库是
+    // .so）时，`.a` 的传递依赖只在 Requires.private / Libs.private 里，要 pkg-config
+    // --static 才拿得到；否则 libtiff.a 缺 lzma / zstd 符号。只看实际链接的变体。
+    // 自己是 static 的节点不加：它不做最终链接，加了只会改动所有 --static 构建的 build_id。
+    // meson、CMake FindPkgConfig、autoconf PKG_CHECK_MODULES 都按空格拆开 PKG_CONFIG。
+    // 只算「选成 static」的依赖（recipe 两种都声明，本次请求了 static）：只声明 static 的依赖
+    // （如 jbigkit、libxcrypt）一直按原样链接，不因为它改动 shared 节点的 build_id。
+    let links_static = variant != Some(Variant::Static)
+        && closure.iter().any(|name| {
+            variant::resolve(requests, name, Some(preferred)) == Some(Some(Variant::Static))
+                && reg
+                    .get(&format!("dep:{name}"))
+                    .is_some_and(|dep| variant::declared(dep).len() > 1)
+        });
     let tool_prefixes = opts.tools.prefixes(&target.id());
     let linker_usage = match opts.linker {
         Some(resolved) => crate::linker::target_usage(
@@ -1514,6 +1806,9 @@ fn plan_dep_variant(
         }
         append_compiler_env(&mut env, opts.compiler);
         append_lto_env(&mut env, &dep_lto);
+        if links_static {
+            env.insert("PKG_CONFIG".to_owned(), "pkg-config --static".to_owned());
+        }
         // 静态库可能被链进共享库或 PIE，统一按 PIC 编译。
         if let Some(variant) = variant {
             add_static_pic(&mut env, variant);

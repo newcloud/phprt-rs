@@ -12,7 +12,7 @@ pub fn state_path(root: &Path, target: &str, series: &str) -> PathBuf {
 }
 
 fn state_version() -> u32 {
-    17
+    18
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -35,7 +35,7 @@ pub struct ComponentState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub component_deps: BTreeMap<String, Vec<String>>,
     /// 组件自己的 feature 表达式；空列表表示没有显式 feature，
-    /// `["[]"]` 表示显式空集合。
+    /// `["-*"]` 表示显式空集合。
     #[serde(default)]
     pub features: Vec<String>,
     /// 显式 Options 的作用域：外部组件线 / bundled 产品系列。
@@ -55,7 +55,7 @@ pub struct DepState {
     pub line: String,
     #[serde(default)]
     pub version: String,
-    /// 依赖自己的 feature 表达式；`...` 引用 bundle 默认，`[]` 是显式空。
+    /// 依赖自己的 feature 表达式；在 bundle 默认上加减，`-*` 清空。
     #[serde(default)]
     pub features: Vec<String>,
     /// 实际构建的变体：`shared` / `static`，排序去重；空表示不区分变体。
@@ -178,8 +178,8 @@ pub struct ProjectState {
     /// 产品额外 configure 参数；空表示没有。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub configure: Vec<String>,
-    /// 产品 feature 的集合表达式：`...` 引用 bundle 默认，`名字` / `-名字` 加减；
-    /// 空列表表示没写，`["[]"]` 表示显式空。bundle 默认值不写进来。
+    /// 产品 feature 的集合表达式：`名字` / `-名字` 在 bundle 默认上加减，`-*` 清空；
+    /// 空列表表示没写。bundle 默认值不写进来。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     /// 产品输入的实际值（输入名 -> 绝对路径）；空表示没有输入。
@@ -219,6 +219,12 @@ pub struct RuntimeLibState {
     pub package: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub line: String,
+    /// 值上的 `feature:[...]`：根库 feature 表达式。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// 值上的 `deps-variant:`：只作用于 runtime-lib 独有的依赖。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deps_variant: Option<crate::variant::Variant>,
 }
 
 impl Default for ProjectState {
@@ -381,6 +387,71 @@ fn migrate_features_v9(value: &mut serde_json::Value) {
                 .and_then(serde_json::Value::as_array_mut)
             {
                 prepend_base(items);
+            }
+        }
+    }
+}
+
+/// v17 -> v18：feature 表达式改成「默认在 base 上加减，`-*` 清空」。
+///
+/// - 集合表达式（产品 / 依赖 / 组件 / 运行时库的 `features`）：带 `...` 的去掉 `...`；
+///   不带 `...` 的非空列表原来是替换，前补 `-*`；`["[]"]` 改成 `["-*"]`；空列表不动。
+/// - 请求（组件的 `deps` / `component_deps`）原来就是 delta，只把 `[]` 改成 `-*`。
+fn migrate_features_v18(value: &mut serde_json::Value) {
+    fn expression(items: &mut Vec<serde_json::Value>) {
+        if items.is_empty() {
+            return;
+        }
+        let had_base = items.iter().any(|item| item.as_str() == Some("..."));
+        items.retain(|item| !matches!(item.as_str(), Some("...") | Some("[]")));
+        if !had_base {
+            items.insert(0, serde_json::Value::String("-*".into()));
+        }
+    }
+    fn request(items: &mut Vec<serde_json::Value>) {
+        if items.iter().any(|item| item.as_str() == Some("[]")) {
+            items.retain(|item| item.as_str() != Some("[]"));
+            items.insert(0, serde_json::Value::String("-*".into()));
+        }
+    }
+    fn each<'a>(
+        value: &'a mut serde_json::Value,
+        key: &str,
+    ) -> impl Iterator<Item = &'a mut serde_json::Value> {
+        value
+            .get_mut(key)
+            .and_then(serde_json::Value::as_object_mut)
+            .into_iter()
+            .flat_map(|map| map.values_mut())
+    }
+    fn list<'a>(
+        value: &'a mut serde_json::Value,
+        key: &str,
+    ) -> Option<&'a mut Vec<serde_json::Value>> {
+        value.get_mut(key).and_then(serde_json::Value::as_array_mut)
+    }
+    if let Some(items) = list(value, "features") {
+        expression(items);
+    }
+    for dep in each(value, "deps") {
+        if let Some(items) = list(dep, "features") {
+            expression(items);
+        }
+    }
+    for lib in each(value, "runtime_libs") {
+        if let Some(items) = list(lib, "features") {
+            expression(items);
+        }
+    }
+    for component in each(value, "components") {
+        if let Some(items) = list(component, "features") {
+            expression(items);
+        }
+        for key in ["deps", "component_deps"] {
+            for items in each(component, key) {
+                if let Some(items) = items.as_array_mut() {
+                    request(items);
+                }
             }
         }
     }
@@ -588,6 +659,12 @@ impl ProjectState {
             // v16 -> v17：新增 compiler 身份；旧 state 未写表示沿用默认行为。
             value["version"] = serde_json::Value::from(state_version());
         }
+        if (3..=17).contains(&version) {
+            // v17 -> v18：feature 表达式默认在 base 上加减，`-*` 清空；去掉 `...`，
+            // 替换写法补 `-*`，`[]` 改成 `-*`（见 migrate_features_v18）。
+            migrate_features_v18(&mut value);
+            value["version"] = serde_json::Value::from(state_version());
+        }
         let had_active = value.get("active").is_some();
         let mut state: Self = serde_json::from_value(value)
             .with_context(|| format!("{} 不是合法的 state.json", path.display()))?;
@@ -770,7 +847,7 @@ impl ProjectState {
                     bail!("{label} 里 component:{name} 的 dep:{dep_name} 不存在");
                 };
                 for f in feats {
-                    if f == "..." || f == "[]" {
+                    if f == "-*" {
                         continue;
                     }
                     let negative = f.starts_with('-');
@@ -828,7 +905,7 @@ impl ProjectState {
                     bail!("{label} 里 component:{name} 的 component:{target_name} 不存在");
                 };
                 for f in feats {
-                    if f == "..." || f == "[]" {
+                    if f == "-*" {
                         continue;
                     }
                     let negative = f.starts_with('-');
@@ -860,7 +937,7 @@ impl ProjectState {
             crate::spec::FeatureExpr::parse(&state.features)
                 .with_context(|| format!("{label} 里 component:{name} 的 feature 表达式不合法"))?;
             for feature in &state.features {
-                if feature == "..." || feature == "[]" {
+                if feature == "-*" {
                     continue;
                 }
                 let name_positive = feature.strip_prefix('-').unwrap_or(feature);
@@ -935,7 +1012,7 @@ impl ProjectState {
                 continue;
             }
             for f in &dep.features {
-                if f == "..." || f == "[]" {
+                if f == "-*" {
                     continue;
                 }
                 let Some(target) = target else {
@@ -970,7 +1047,7 @@ impl ProjectState {
                 .context("state.json 里产品的 feature 表达式不合法")?;
             let product = reg.product(&self.product)?;
             for item in &self.features {
-                if item == "..." || item == "[]" {
+                if item == "-*" {
                     continue;
                 }
                 let name = item.strip_prefix('-').unwrap_or(item);
@@ -1057,16 +1134,11 @@ impl ProjectState {
 
             let cli_feature_expr = match (&cli_spec.feature_expr, &cli_spec.features) {
                 (Some(expr), _) => Some(expr.clone()),
-                (None, Some(set)) => Some(if set.is_empty() {
-                    crate::spec::FeatureExpr {
-                        empty: true,
-                        ..Default::default()
-                    }
-                } else {
-                    crate::spec::FeatureExpr {
-                        on: set.clone(),
-                        ..Default::default()
-                    }
+                // 求值后的具体集合：按精确集合保存（`-*` 加上这些项）。
+                (None, Some(set)) => Some(crate::spec::FeatureExpr {
+                    clear: true,
+                    on: set.clone(),
+                    ..Default::default()
                 }),
                 (None, None) => None,
             };
@@ -1910,13 +1982,13 @@ mod tests {
         let sel = state
             .effective_selection(&reg, &cli, &Selection::default(), &names)
             .unwrap();
-        assert_eq!(sel.features(&reg)["libcurl"], vec!["...", "-ssl"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["-ssl"]);
 
         let cli = Selection::parse(&reg, &["curl=dep:libcurl[ssl]".into()]).unwrap();
         let sel = state
             .effective_selection(&reg, &cli, &Selection::default(), &names)
             .unwrap();
-        assert_eq!(sel.features(&reg)["libcurl"], vec!["...", "ssl"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["ssl"]);
     }
 
     #[test]
@@ -1939,7 +2011,7 @@ mod tests {
             .effective_selection(&reg, &cli, &Selection::default(), &names)
             .unwrap();
         assert_eq!(names, vec!["curl", "swoole"]);
-        assert_eq!(sel.features(&reg)["libcurl"], vec!["...", "nghttp2"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["nghttp2"]);
         assert_eq!(sel.mode_of(reg.component("swoole").unwrap()), "shared");
     }
 
@@ -2014,7 +2086,7 @@ mod tests {
         );
 
         // 已有 State 的显式空集合才清空 Bundle 默认值。
-        state.components.get_mut("curl").unwrap().features = vec!["[]".into()];
+        state.components.get_mut("curl").unwrap().features = vec!["-*".into()];
         let sel = state
             .effective_selection(&reg, &Selection::default(), &presets, &names)
             .unwrap();
@@ -2066,12 +2138,12 @@ mod tests {
 
         // 没写：preset。
         assert_eq!(features(&[]), ["a", "b"]);
-        // `...`：preset + c。
-        assert_eq!(features(&["curl=feature:[...,c]"]), ["a", "b", "c"]);
-        // 没有 `...`：替换 preset。
-        assert_eq!(features(&["curl=feature:[c]"]), ["c"]);
-        // 显式空。
-        assert!(features(&["curl=feature:[]"]).is_empty());
+        // 在 preset 上加减。
+        assert_eq!(features(&["curl=feature:[c]"]), ["a", "b", "c"]);
+        assert_eq!(features(&["curl=feature:[c,-a]"]), ["b", "c"]);
+        // -*：替换 preset。
+        assert_eq!(features(&["curl=feature:[-*,c]"]), ["c"]);
+        assert!(features(&["curl=feature:[-*]"]).is_empty());
     }
 
     #[test]
@@ -2347,6 +2419,7 @@ mod tests {
 
     #[test]
     fn v8_features_are_migrated_to_base_expressions() {
+        // v8 → v9 补 ...，v17 → v18 再去掉：最终仍是「在 base 上加减」。
         let path = std::env::temp_dir().join(format!("phprt-state-v8-{}.json", std::process::id()));
         std::fs::write(
             &path,
@@ -2361,10 +2434,44 @@ mod tests {
         .unwrap();
         let state = ProjectState::load(&path).unwrap();
         assert_eq!(state.version, state_version());
-        assert_eq!(state.features, ["...", "-xcrypt"]);
-        assert_eq!(state.deps["libcurl"].features, ["...", "-ssl"]);
-        // 组件本来就是替换语义，不补 ...。
-        assert_eq!(state.components["curl"].features, ["argon2"]);
+        assert_eq!(state.features, ["-xcrypt"]);
+        assert_eq!(state.deps["libcurl"].features, ["-ssl"]);
+        // 组件原来是替换语义：补 -*。
+        assert_eq!(state.components["curl"].features, ["-*", "argon2"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v17_features_are_migrated_to_delta_expressions() {
+        let path =
+            std::env::temp_dir().join(format!("phprt-state-v17-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 17, "active": true, "product": "php", "series": "8.5",
+              "installed_version": "8.5.14",
+              "features": ["...", "a", "-b"],
+              "components": {
+                "gd": {"features": ["jpeg"], "deps": {"jpeg": ["[]"], "libpng": ["x"]}},
+                "curl": {"features": ["[]"]},
+                "zip": {"features": []}
+              },
+              "deps": {"libcurl": {"features": ["ssl"]}, "zstd": {"features": []}},
+              "runtime_libs": {"libvips": {"package": "libvips", "line": "8.19", "features": ["...", "-fftw"]}}
+            }"#,
+        )
+        .unwrap();
+        let state = ProjectState::load(&path).unwrap();
+        assert_eq!(state.version, state_version());
+        assert_eq!(state.features, ["a", "-b"]);
+        assert_eq!(state.components["gd"].features, ["-*", "jpeg"]);
+        assert_eq!(state.components["gd"].deps["jpeg"], ["-*"]);
+        assert_eq!(state.components["gd"].deps["libpng"], ["x"]);
+        assert_eq!(state.components["curl"].features, ["-*"]);
+        assert!(state.components["zip"].features.is_empty());
+        assert_eq!(state.deps["libcurl"].features, ["-*", "ssl"]);
+        assert!(state.deps["zstd"].features.is_empty());
+        assert_eq!(state.runtime_libs["libvips"].features, ["-fftw"]);
         let _ = std::fs::remove_file(&path);
     }
 

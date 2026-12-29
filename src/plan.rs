@@ -48,8 +48,8 @@ pub(crate) fn warn_once(text: String) {
 
 /// 求一个依赖本次启用的 feature 集合。
 ///
-/// `raw` 是 state / CLI 保存的集合表达式；Bundle 默认是 base。没有 `...` 的表达式
-/// 直接替换 base，`[]` 是显式空集合；`...` 在 base 上加减。Bundle 默认值
+/// `raw` 是 state / CLI 保存的集合表达式；Bundle 默认是 base。表达式在 base 上加减，
+/// `-*` 先清空 base（精确集合 / 空集合）。Bundle 默认值
 /// 不区分来源层：不可用时提示并丢弃，不重新计算基础依赖闭包；显式选择在
 /// Selection / state 校验时直接报错。
 pub fn eval_dep_features(
@@ -60,8 +60,8 @@ pub fn eval_dep_features(
 ) -> Result<Vec<String>> {
     let expr = FeatureExpr::parse(raw)
         .map_err(|err| anyhow!("{} 的 feature 表达式不合法：{err}", target.id()))?;
-    // 替换 / 显式空：base 不参与，也不需要检查默认值。
-    if !expr.extend && !expr.is_unset() {
+    // `-*`：base 不参与，也不需要检查默认值。
+    if expr.clear {
         let mut out: Vec<String> = expr.on.iter().cloned().collect();
         out.sort();
         out.dedup();
@@ -476,9 +476,9 @@ pub fn with_dep_defaults(
         let enabled = eval_dep_features(reg, target, &raw, dep_defaults)?;
         out.insert(target.name.clone(), enabled);
     }
-    // 下游（render / build）只接受真正的 feature 名，`-名字` / `...` 到此为止。
+    // 下游（render / build）只接受真正的 feature 名，`-名字` / `-*` 到此为止。
     for feats in out.values_mut() {
-        feats.retain(|item| !item.starts_with('-') && item != "...");
+        feats.retain(|item| !item.starts_with('-'));
         feats.sort();
         feats.dedup();
     }
@@ -826,7 +826,7 @@ mod tests {
             ],
         );
         let features = sel.features(&reg);
-        assert_eq!(features["libcurl"], vec!["...", "nghttp2", "ssl"]);
+        assert_eq!(features["libcurl"], vec!["nghttp2", "ssl"]);
 
         let order = ids(&resolve(
             &reg,
@@ -846,7 +846,7 @@ mod tests {
     fn dep_features_can_be_explicitly_disabled() {
         let reg = fixture();
         let sel = selection(&reg, &["curl=dep:libcurl[-ssl]"]);
-        assert_eq!(sel.features(&reg)["libcurl"], vec!["...", "-ssl"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["-ssl"]);
 
         let err = Selection::parse(&reg, &["curl=dep:libcurl[ssl,-ssl]".into()])
             .unwrap_err()
@@ -859,7 +859,7 @@ mod tests {
     fn dep_feature_disable_wins_across_components() {
         let reg = fixture();
         let sel = selection(&reg, &["curl=dep:libcurl[ssl]", "swoole=dep:libcurl[-ssl]"]);
-        assert_eq!(sel.features(&reg)["libcurl"], vec!["...", "-ssl"]);
+        assert_eq!(sel.features(&reg)["libcurl"], vec!["-ssl"]);
     }
 
     /// 显式关闭的 feature 不铺默认值；build_features 里也不保留 `-名字`。
@@ -1561,14 +1561,19 @@ mod tests {
             eval_dep_features(&reg, target, &[], &defaults).unwrap(),
             ["nghttp2"]
         );
-        // 显式开启可以抵消负默认。
+        // 显式开启可以抵消负默认，其余默认值保留。
         assert_eq!(
             eval_dep_features(&reg, target, &["ssl".into()], &defaults).unwrap(),
+            ["nghttp2", "ssl"]
+        );
+        // 精确集合：-* 加上列出的项。
+        assert_eq!(
+            eval_dep_features(&reg, target, &["-*".into(), "ssl".into()], &defaults).unwrap(),
             ["ssl"]
         );
-        // 显式空集合连默认值一起清掉。
+        // -* 连默认值一起清掉。
         assert!(
-            eval_dep_features(&reg, target, &["[]".into()], &defaults)
+            eval_dep_features(&reg, target, &["-*".into()], &defaults)
                 .unwrap()
                 .is_empty()
         );

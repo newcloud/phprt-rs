@@ -300,7 +300,7 @@ default_answer = "y"
 | --- | --- |
 | `--component <SPEC>` | 选择组件；可重复。`install` / `update` 成功后写入最终方案，`plan` 只预览不写状态 |
 | `--dep <SPEC>` | 依赖槽的选择：`槽=版本线` / `槽=包@版本线` 简写，或 `槽=version:线,provider:包,source:来源,variant:形态,feature:[开关]`；可重复，也可用 `;` 写多条 |
-| `--feature <SPEC>` | 产品 feature 集合表达式：`名字` 开启，`-名字` 关闭，`...` 表示 bundle 默认集合；逗号分隔或重复。`--feature=` 清空表达式，`--feature '[]'` 是显式空集合；成功后写进 state |
+| `--feature <SPEC>` | 产品 feature 集合表达式：在 bundle 默认上加减，`名字` 开启，`-名字` 关闭，`-*` 先清空默认；逗号分隔或重复。`--feature=` 清空表达式，`--feature=-*` 是显式空集合；值以 `-` 开头时必须写成 `--feature=-名字`，否则被当成另一个参数；成功后写进 state |
 | `--disable-default-component <NAME[,NAME...]>` | 禁用该产品系列的默认组件；逗号分隔或重复，两种写法等价；`all` 清空当前基线，只能单独指定 |
 | `--static` | 静态构建意图（PHP / nginx）：能 fold 的组件选 `static` 编入产品本体；主 unit 的依赖建 static 变体；本次 CLI 显式写了 mode（`shared` / `dynamic`）的组件除外；违反组件声明的 `constraints`（`conflicts()`）时直接报错；不触发 embed SAPI |
 | `--strip` / `--no-strip` | 持久启用 / 禁用 Product Strip（Product、Builtin / External Extension 安装树）；构建成功后写入 state |
@@ -331,19 +331,19 @@ LTO 也是安装实例的持久策略，和 Strip 一样分成两个独立作用
 `--feature` 控制产品自己的布尔编译开关（如 nginx 的 `xcrypt`、GreatSQL 的 `rocksdb` / `router`）：
 
 ```bash
-phprt install nginx@1.31 --feature='...,-xcrypt'   # 在 bundle 默认集合上关掉 xcrypt
-phprt install nginx@1.31 --feature '...,xcrypt'    # 在默认集合上开 xcrypt
-phprt install nginx@1.31 --feature xcrypt          # 精确集合，只有 xcrypt
-phprt install nginx@1.31 --feature '[]'            # 显式空集合，一个都不开
+phprt install nginx@1.31 --feature=-xcrypt         # 在 bundle 默认集合上关掉 xcrypt
+phprt install nginx@1.31 --feature xcrypt          # 在默认集合上开 xcrypt
+phprt install nginx@1.31 --feature=-*,xcrypt       # 精确集合，只有 xcrypt
+phprt install nginx@1.31 --feature=-*              # 显式空集合，一个都不开
 phprt install nginx@1.31 --feature=                # 清空表达式，回到 bundle 默认
-phprt install greatsql@8.4 --feature '...,rocksdb' # 默认集合再加 RocksDB
-phprt install greatsql@8.4 --feature '...,router'  # 默认集合再加 MySQL Router
+phprt install greatsql@8.4 --feature rocksdb       # 默认集合再加 RocksDB
+phprt install greatsql@8.4 --feature router        # 默认集合再加 MySQL Router
 phprt show greatsql@8.4                            # 看每个 feature 的默认值 / 当前值 / 说明
 ```
 
-- 语法是 `...` / `名字` / `-名字`，逗号分隔，也可重复；有 `...` 就在 bundle 默认
-  集合上加减，没有 `...` 就是列出的精确集合，`[]` 是显式空集合。
-- 多个 `--feature` 按顺序合成，后一个的 `...` 指向前一个的结果；同一列表里
+- 语法是 `名字` / `-名字` / `-*`，逗号分隔，也可重复；每一项都在 bundle 默认集合上加减，
+  `-*` 先清空默认（`-*,a,b` 是精确集合）。旧写法 `...`、`[]` 报错并提示新写法。
+- 多个 `--feature` 按顺序合成，后一个在前一个的结果上加减；同一列表里
   `x` 和 `-x` 同时出现直接报错。
 - 不写 `--feature` 时按 bundle 默认值构建，默认行为不变。
 - 表达式写进 `state.json` 的 `features`；bundle 默认值不写回 state。
@@ -397,6 +397,19 @@ phprt install php@8.5 --static
 - 两种变体都不声明表示不区分变体：这类 dep 没有 `.a` / `.so`（如纯 Lua 数据包
   `lua-resty-core`），只构建一次，`plan` 里不显示变体，`build.json` 的 `variant`
   为空，`state.json` 的 `deps.<名字>.variants` 字段省略。
+- dep 也可以声明 `constraints`，约束它自己这一份：某种变体或开了某个 feature 时，不能链接
+  某种变体的依赖、或必须同时开另一个 feature（字段见 CONTRACT.md）。`plan` / `install`
+  在构建前报错，例如：
+
+  ```text
+  error[libzip-static-needs-static-zstd]: dep:libzip 是 static、开了 zstd 时不能链接 shared 的 zstd
+    本次：libzip static（主 unit）
+    原因：libzip 1.12.1 CMakeLists.txt 第 265～269 行：libzip 是 static 时固定链 zstd::libzstd_static，zstd 只有 shared 时 configure 失败
+    改法：
+      去掉 zstd：--dep 'libzip=feature:[-zstd]'
+      zstd 改不了 static：它和 --runtime-lib 共用，两边都必须是 shared
+      libzip 改 shared：--dep libzip=variant:shared
+  ```
 - 组件声明 `constraints`（由 recipe 的 `conflicts()` 构造）时，`when` 成立且父产品
   主 unit 以被禁止的链接方式构建点名的依赖就报错；`fact.thread_safety` 则是禁止
   父产品使用某个线程模型。这是声明而不是默认行为：本次 `--static` 让该依赖变成
@@ -497,10 +510,10 @@ spec := 名字 [= 属性:值 [, 属性:值 ...]]
 6. `mode:` 的取值由产品 profile 定义：PHP 是 `static` / `shared`，nginx 是 `static` / `dynamic`。不写时用组件的 `default_mode`；组件没写这个字段才按 source 取默认值（PHP：bundled→static、external→shared；nginx：bundled→static、external→dynamic）。
 7. `dep:依赖` 打开这个依赖的集成：按 recipe 的 `dep_configure` 给组件加参数，不向依赖传 feature。
 8. `dep:依赖[a,b]` 在打开集成的同时把 `a`、`b` 转给该依赖；feature 之间也可以用 `+`。组件 `dep:` 列表是 delta：只在依赖的默认集合上加减，不会把默认值替换掉。
-9. `dep:依赖[-a]` 显式关闭依赖 feature `a`，包括 bundle 里的默认值（例如关掉 x86_64 默认开的 libjpeg-turbo `simd`）。关闭项会写进 state，后续命令继续生效；再写 `dep:依赖[a]` 会重新打开。同一个方括号里同时开和关 `a` 直接报错。需要保留默认值时也写 `dep:依赖[...,a]`。
+9. `dep:依赖[-a]` 显式关闭依赖 feature `a`，包括 bundle 里的默认值（例如关掉 x86_64 默认开的 libjpeg-turbo `simd`）。关闭项会写进 state，后续命令继续生效；再写 `dep:依赖[a]` 会重新打开。同一个方括号里同时开和关 `a` 直接报错。要清掉默认值写 `dep:依赖[-*,a]`。
 10. `component:组件` 打开 PHP 组件依赖的集成：按 recipe 的 `component_configure` 给当前组件加固定参数；不把 feature 转给目标组件。目标组件由父组件 recipe 的 `needs` / `feature.needs` 自动带入方案并排在父组件前，`component:` 只影响参数和转发，不创建依赖边。
-11. `component:组件[a,b]` 在打开集成的同时把 `a`、`b` 转给目标组件；feature 之间也可以用 `+`。转发列表是 delta：只在目标组件默认 feature 集合上加减；`component:组件[-a]` 显式关闭目标 feature `a`，关闭项写进 state，再写 `component:组件[a]` 重新打开。目标组件自己的 `feature:[...]` 没有 `...` 时替换这些转发请求，有 `...` 时在其上扩展。同一个方括号里同时开和关 `a` 直接报错。
-12. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库或另一个 PHP 组件（如 `swoole=feature:[cares]` 会编 `c-ares`，redis 的 `feature:[session]` 会带入并依赖 `session` 组件）。必须带方括号；关闭全部 feature 写 `feature:[]`。组件 feature 支持 `...`：`feature:[...,a]` 在 bundle `[component_options]` / state 上追加，`feature:[a]` 是精确集合。
+11. `component:组件[a,b]` 在打开集成的同时把 `a`、`b` 转给目标组件；feature 之间也可以用 `+`。转发列表是 delta：只在目标组件默认 feature 集合上加减；`component:组件[-a]` 显式关闭目标 feature `a`，关闭项写进 state，再写 `component:组件[a]` 重新打开。目标组件自己的 `feature:[...]` 在这些转发请求上加减，写 `-*` 时替换。同一个方括号里同时开和关 `a` 直接报错。
+12. `feature:[a,b]` 打开组件自己的编译开关；开关可能在选中时额外引入一个依赖库或另一个 PHP 组件（如 `swoole=feature:[cares]` 会编 `c-ares`，redis 的 `feature:[session]` 会带入并依赖 `session` 组件）。必须带方括号；在 bundle `[component_options]` / state 上加减，关闭全部 feature 写 `feature:[-*]`，精确集合写 `feature:[-*,a]`。
 13. `feature:` 在一次 spec 里只能出现一次，多个 feature 写在同一个方括号里；重复写同一个属性会报错。
 14. 条件 feature（如 openssl 的 `argon2`、redis 的 `session`）在产品系列、依赖线或原生平台不满足时：CLI / State 显式选择直接报错并说明缺哪一条；Bundle 默认（来自 `[component_options]` / `[dep_options]`）告警并丢弃。错误文本会带上 Recipe 文件、`requires` 字段和当前平台事实。
 15. 不写 `feature:` 时，选中组件使用匹配其作用域的 bundle `[component_options.<组件>."<线或系列>"]` 默认值；写了就覆盖默认值。State 只保存显式 Options，旧 State 会迁移为 `migrated` 快照并在 `show` 中标明。
@@ -562,7 +575,7 @@ phprt install php@8.5 --dep 'openssl=version:4.0;zlib=provider:zlib-ng-compat,ve
 | `provider` | 包名 | 实际提供该依赖槽的包，如 `zlib-ng-compat`；必须和 `version:` 一起用 |
 | `source` | `managed` / `bundled` / `system` | 谁来提供这个库 |
 | `variant` | `shared` / `static` | 依赖构建成静态库还是动态库 |
-| `feature` | `[开关,...]` | 依赖自己的 feature；`-名字` 显式关闭，`...` 表示默认集合，`[]` 是显式空集合 |
+| `feature` | `[开关,...]` | 依赖自己的 feature，在默认集合上加减；`-名字` 显式关闭，`-*` 先清空默认 |
 
 - `source` 有 `managed` / `bundled` / `system` 三种。只有产品 / 组件在 recipe 的 `need()` 里为该槽声明了来源，才可以选 `source:`；没有声明的槽只能是 managed，写了会报错（例如 `component:intl 的 icu 没有声明来源`）。
 - 默认链是 CLI > state > bundle 的 `[dep_sources]`。消费边只允许一个来源且 bundle 没写默认时直接用；允许多个来源却没人选时直接报错，不猜。
@@ -570,20 +583,19 @@ phprt install php@8.5 --dep 'openssl=version:4.0;zlib=provider:zlib-ng-compat,ve
 - `managed`：phprt 独立构建，进共享 opt，可复用。`bundled`：产品源码自带。`system`：宿主提供。后两者都等价于没有这个依赖：不选线、不下载 / 解压 / 构建、不生成节点，只把消费边给的那条 configure 参数交给上游。
 - 版本线只对 `managed` 有意义。来源是 bundled / system 时写 `--dep 名字=<线>` 会报错；要 phprt 构建请写 `--dep '名字=source:managed,version:<线>'`。
 - `variant` 和组件的 `mode` 不是一回事：`mode` 说组件怎么挂，`variant` 说依赖产哪种库。优先级是 CLI `--dep variant:` > State 显式 variant（作用域匹配）> `--static` / `default_static` 静态意向 > 匹配的 Bundle `dep_options.variant` > 按 link unit 自动推导。显式 `variant:` 覆盖该 dep 的所有消费者；recipe 没声明这种变体时报错。
-- `feature` 的三层规则和产品 `--feature` 一致：没有 `...` 时是精确集合（替换 bundle
-  默认和 state），有 `...` 时在默认 / state 上加减，`[]` 是显式空集合。组件
-  `dep:依赖[...]` 不同：它始终是 delta，只在默认集合上加减。名字必须是依赖契约里
+- `feature` 的三层规则和产品 `--feature` 一致：在 bundle 默认 / state 上加减，`-*` 先清空
+  （精确集合写 `-*,a`）。组件 `dep:依赖[...]` 是同样的加减。名字必须是依赖契约里
   存在的 feature；显式开关写进 state，后续命令继续生效。
 
 ```bash
 # 关掉 gd 的 jpeg 依赖默认 SIMD（保留其他默认值；jpeg 目前只有 simd）
-phprt install php@8.6 --component gd --dep 'jpeg=feature:[...,-simd]'
+phprt install php@8.6 --component gd --dep 'jpeg=feature:[-simd]'
 
 # 在 libcurl 默认集合上追加 brotli
-phprt install php@8.5 --component curl --dep 'libcurl=feature:[...,brotli]'
+phprt install php@8.5 --component curl --dep 'libcurl=feature:[brotli]'
 
 # 在 libcurl 默认集合上追加命令行程序（curl / wcurl / curl-config）
-phprt install php@8.5 --dep 'libcurl=feature:[...,bin]'
+phprt install php@8.5 --dep 'libcurl=feature:[bin]'
 
 # 让动态 curl 扩展链接静态 libcurl
 phprt install php@8.5 --component curl=mode:shared --dep 'libcurl=variant:static'
@@ -1199,11 +1211,10 @@ phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 不用为了它去编一个产品。`--type` 默认是 `product`，不写时命令行为不变。
 
 ```bash
-phprt plan --type=runtime-lib lmdb@1.0              # 只打印计划：opt 前缀、build_id、是否复用
+phprt plan --type=runtime-lib lmdb@1.0              # 只打印计划：根库 feature、opt 前缀、build_id、是否复用
 phprt install --type=runtime-lib lmdb@0.9
 phprt install --type=runtime-lib zstd               # Platform Bundle [deps] 配了 zstd 主线
-phprt install --type=runtime-lib zstd --static
-phprt install --type=runtime-lib openssl@3.5 --static --dep 'openssl=variant:shared,feature:[apps]'
+phprt install --type=runtime-lib openssl@3.5 --feature apps,zlib
 phprt install --type=runtime-lib libvips@8.19 --dep glib=2.86  # 闭包里的其他库照常用 --dep 约束
 phprt install --type=runtime-lib libtirpc@1.3       # 写包名，不写依赖槽
 ```
@@ -1220,13 +1231,40 @@ phprt install --type=runtime-lib libtirpc@1.3       # 写包名，不写依赖�
     装 Platform 默认实现:  phprt install --type=runtime-lib zlib-ng-compat@2.3
   ```
 
+- **根库的配置**：版本写 `<包>@<线>`，feature 写 `--feature`（作用于根库自己的 feature，
+  默认值取 Platform Bundle `[dep_options]`），形态写 `--lib-variant`。`plan` / `install` 第二行
+  打印求值后的根库 feature（如 `  feature [jpeg]`），复用已有 opt 条目时用它确认参数生效。`--dep` 只写根库的
+  依赖，写根库自己时报错：
+
+  ```text
+  error: --dep openssl 写的是本次安装的库本身；根库的配置不写在 --dep 里：
+    版本:     phprt install --type=runtime-lib openssl@<线>
+    feature:  --feature <名字>[,-名字]
+    形态:     --lib-variant shared|static
+  --dep 只写 openssl 的依赖
+  ```
+
 - **闭包里的其他库**：`--dep` > Platform Bundle `[deps]` > 唯一可用线（打印
   `注意: <槽> 自动使用唯一可用线 <线>`）；有多条线又没配置时报错要求 `--dep`。
   `--dep` 写闭包里没有的库报错。
-- **根库自己**：`--dep <根>=variant:...,feature:[...]` 照常可用；版本只从 `@线` 给，
-  `--dep <根>=<线>` 报错。feature 默认值取 Platform Bundle `[dep_options]`。
-- **形态**：和产品一致。`--static` 是意图，根库和闭包里每个支持 static 的库都编 static；
-  `--dep <槽>=variant:` 显式覆盖。上面 openssl 的例子得到动态的 openssl、静态的 zlib。
+- **形态**：根库和闭包分开写，默认都是 shared：
+
+  | 参数 | 管什么 |
+  |---|---|
+  | `--lib-variant shared\|static` | 根库自己的库产物（`.so` / `.a`）；recipe 没声明这种变体时报错 |
+  | `--deps-variant shared\|static` | 闭包里的依赖；单个依赖例外用 `--dep <槽>=variant:` |
+
+  ```bash
+  phprt install --type=runtime-lib openssl@3.5 --feature zlib                                            # libssl.so，libz.so
+  phprt install --type=runtime-lib openssl@3.5 --feature zlib --lib-variant static                       # libssl.a，libz.so
+  phprt install --type=runtime-lib openssl@3.5 --feature zlib --deps-variant static                      # libssl.so，zlib 链进去
+  phprt install --type=runtime-lib openssl@3.5 --feature zlib --lib-variant static --deps-variant static # libssl.a，libz.a
+  ```
+
+  两个参数都不管 `bin`：`bin` 怎么链接自己的库由上游决定。例如 openssl 的 static 变体加
+  `no-shared`，上游只产 `.a`，`--feature apps` 的 `bin/openssl` 只能静态链接自己的库。
+  `--static` 在这里不明确（根库还是依赖），写了报错并提示这两个参数；产品写这两个参数也报错，
+  产品的静态构建用 `--static`。
 - **Strip / LTO**：`--strip` / `--lto` 作用于根库，`--strip-build-environment` /
   `--lto-build-environment` 作用于闭包里其余依赖；都按 Platform Bundle 默认加本次 CLI，
   不记录。`--toolchain`、`--linker`、`--image` / `--instance` 照常可用（构建镜像只用本次
@@ -1235,10 +1273,12 @@ phprt install --type=runtime-lib libtirpc@1.3       # 写包名，不写依赖�
   只查本次闭包；`--no-refresh` / `--offline` / 非交互环境跳过，`--refresh` 强制检查。
 - **只装进 opt**：不建安装树、不写 state / 完成标记、不生成入口脚本；构建记录就是 opt
   条目里的 `build.json`。是否复用由 build_id 决定，要重编就删掉对应的 opt 目录。
-- **报错的参数和命令**：`--sapi`、`--component`、`--disable-default-component`、`--feature`
-  （产品 feature）、`--modules`、`--configure`、`--thread-safety`、`--php-path`、
-  `--runtime-lib`，以及依赖 state 的 `--reinstall` / `--reset` / `--lock`。`show` / `remove`
-  / `scheme` / `add` / `update` 写 `--type=runtime-lib` 报「单独装的库没有 state」。
+- **参数按目标声明判断**：dep 没有 domain 段、产品输入和组件，`--sapi`、`--thread-safety`、
+  `--modules`、`--configure`、`--php-path`、`--component`、`--disable-default-component`
+  报错，写法和产品没声明时一样（如 `dep:lmdb 没有声明 sapi 段，不能使用 --sapi`）。
+  依赖 state 或安装树的 `--reinstall`、`--reset`、`--lock`、`--no-backup-php-ext-ini`、
+  `--runtime-lib` 报错。`show` / `remove` / `scheme` / `add` / `update` 写
+  `--type=runtime-lib` 报「单独装的库没有 state」。
 
 安装后检查：只查这次真正编译的条目，复用的不查。shared 条目对 `lib`、`lib64`、`bin` 下
 每个动态 ELF：
@@ -1249,7 +1289,10 @@ phprt install --type=runtime-lib libtirpc@1.3       # 写包名，不写依赖�
 4. 清空 `LD_LIBRARY_PATH` 跑 `ldd`，闭包依赖提供的库解析到它的 opt 前缀；`not found` 报错；
 5. 解析到系统目录的库逐条打印，不报错。
 
-static 条目只检查有 `.a`、没有 `.so`。1～4 有违规时命令失败（opt 条目已经写入），例如
+static 条目检查 `lib` / `lib64` 里有 `.a`、没有 `.so`；`bin` 里的动态 ELF（如
+`--feature apps` 的 `bin/openssl`）照样做 1～5。另外，闭包里 static 依赖的库名（`libz.a` →
+`libz.so*`）出现在任何产物的 `DT_NEEDED` 里时报错：说明上游没用 opt 里的 `.a`，链到了别处的
+共享库。1～4 和这一条有违规时命令失败（opt 条目已经写入），例如
 lmdb 1.0 的 `Makefile` 覆盖了 `LDFLAGS`，`.so` 没有 RPATH：
 
 ```text
@@ -1264,10 +1307,11 @@ error: runtime-lib 安装后检查发现 1 条依赖隔离违规（opt 条目已
 ### 4.10 和产品一起装运行时库（`--runtime-lib`）
 
 产品不链接、但运行时要用 `dlopen` 加载的库（如 PHP FFI 用的 libvips），用
-`--runtime-lib <包>[@线]` 和产品一起装。可以重复写。
+`--runtime-lib <包>[@线][=属性]` 和产品一起装。可以重复写。
 
 ```bash
 phprt install php@8.5 --runtime-lib libvips@8.19
+phprt install php@8.5 --runtime-lib 'libvips@8.19=feature:[...],deps-variant:static'
 phprt add php@8.5 --runtime-lib lmdb@0.9        # 已装实例上追加
 phprt remove php@8.5 --runtime-lib libvips      # 只写包名
 phprt show php@8.5                              # 组件表之后打印运行时库表
@@ -1275,24 +1319,51 @@ phprt show php@8.5                              # 组件表之后打印运行时
 
 - **值**：和 §4.9 一样只写包名（写依赖槽、产品、组件报错并提示写法）。不写线时取产品
   bundle `[deps]` > Platform `[deps]` 里这个包的线，都没有时报错。
+- **值上的属性**：产品命令里 `--dep`、`--static` 属于产品，运行时库自己的配置写在值上：
+
+  | 属性 | 作用 |
+  |---|---|
+  | `feature:[名字,-名字]` | 根库自己的 feature，在 state / Platform 默认上加减；`feature:[-*]` 清空 |
+  | `deps-variant:shared\|static` | 只作用于运行时库独有的依赖（产品不用的，如 glib、expat）；和产品共用的依赖固定 shared |
+
+  其他属性报错并说明原因：`version:`（和 `@线` 重复）、`lib-variant:` / `variant:`（根库
+  固定 shared，`dlopen` 只能加载 `.so`）、`source:`（必须由 phprt 构建）、`provider:`
+  （值本身就是包名）、`dep:`（闭包和产品一起求解，约束写 `--dep`）。`add` 再写同一个包时，
+  `feature:` 在 state 上加减（`-*` 时替换），`deps-variant:` 写了就覆盖，没写的沿用 state。两个运行时库要同一个独有依赖的形态不同时报错。
 - **和产品一起求解**：运行时库和产品在同一个进程里，同一个依赖只有一份。`--dep` 作用于
   产品闭包和运行时库闭包（产品不用 glib、libvips 用 glib 时 `--dep glib=2.86` 合法）。
-- **报错**：
+- **共用的依赖两边都必须是 shared**：任一边是 static，进程里就有两份代码。产品用
+  `--static` 时会报错并列出改法：
+
+  ```text
+  error: 产品和 --runtime-lib 共用的依赖必须两边都是 shared，否则进程里会有两份：
+    libffi：产品这份是 static（主 unit），--runtime-lib libvips 也要加载它
+    pcre2：产品这份是 static（主 unit），--runtime-lib libvips 也要加载它
+    zlib：产品这份是 static（主 unit），--runtime-lib libvips 也要加载它
+  改法：
+    产品这份改 shared: --dep libffi=variant:shared --dep pcre2=variant:shared --dep zlib=variant:shared
+    或去掉运行时库: 不写 --runtime-lib libvips
+  ```
+
+  只看 phprt 求出的形态；产品源码自带、没有声明成依赖槽的库判断不出来。
+- **其他报错**：
   - 根库的依赖槽已经被产品链接（如 `--runtime-lib zstd@1.6`、`--runtime-lib zlib@1.3`）：
     改用 `--dep`；
   - `--dep <根>=...` 写根库：版本只从 `--runtime-lib <包>@<线>` 给；
-  - `--dep <槽>=variant:...` 写在只属于运行时库闭包的槽上：运行时库闭包固定 shared。
-- **形态**：运行时库和它的闭包固定 shared，`--static` 不影响它们（`--static` 只作用于
-  链接进产品的依赖）。共用依赖的处理另见 `docs/plan/RUNTIME-LIB-SHARED-DEPS.md`（方案，未实现）。
+  - `--dep <槽>=variant:...` 写在只属于运行时库闭包的槽上：`--dep` 的形态只管产品链接的那份，
+    运行时库闭包的形态写 `deps-variant:`。
 - **布局**：`product-local` 复制进安装树的 `lib/phprt`（产品 profile 的
   `runtime.lib_dir`）；`shared-opt` 把闭包的 opt `lib` 追加到产品入口产物 `DT_RPATH` 末尾。
-- **state / scheme**：写进 state 的 `runtime_libs`（依赖槽 -> 包和线），`scheme` 导出
-  `--runtime-lib <包>@<线>`。
+  `deps-variant:static` 时独有依赖链进根库的 `.so`，`lib/phprt` 里没有它们。
+- **state / scheme**：写进 state 的 `runtime_libs`（依赖槽 -> 包、线、`features`、
+  `deps_variant`），`scheme` 原样导出，如 `--runtime-lib 'libvips@8.19=deps-variant:static'`。
+  改属性按「构建参数有变化」增量重建。
 - **add / remove**：不编产品，按增量 install 处理：产品和依赖按签名复用，只重新整理
   运行时布局；product-local 下 `remove` 后 `lib/phprt` 里只剩产品自己还在用的库。
   shared-opt 下 `remove` 只更新 state 和 scheme：产品入口 `DT_RPATH` 里已有的 opt 目录不删
   （安装期保留产物原有的 RPATH 条目），opt 条目也不删（opt 没有 GC），进程仍能 `dlopen`
-  到它；命令会打印一行说明。组件名和 `--runtime-lib` 一次只能写一种。
+  到它；命令会打印一行说明。`remove` 的值只写包名，写属性报错；组件名和 `--runtime-lib`
+  一次只能写一种。`--no-backup-php-ext-ini` 和 `--runtime-lib` 同写报错。
 - **show**：只列根库，`path` 是库文件实际位置（product-local 是安装树里的文件，
   shared-opt 是 opt 条目里的文件），没有运行时库时不打印：
 
@@ -1424,7 +1495,7 @@ phprt show php@8.5                              # 组件表之后打印运行时
 
 | 字段 | 说明 |
 | --- | --- |
-| `version` | schema 版本，当前 17；v3–v12 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；v11→v12 把旧 State 已解析值按当时作用域记为 `migrated` 快照；v12→v13 新增 `strip`，缺失按关闭读取；v13→v14 拆出 `component_bindings`、把旧 `php-<系列>` `package_name` 归一为自然名；v14→v15 新增 `lto`，缺失按关闭读取；v15→v16 把单一 `lto.enabled` 拆为 `product` / `build_environment` 两个作用域；v16→v17 新增 `compiler`，缺失表示沿用默认行为），更旧的直接报错 |
+| `version` | schema 版本，当前 18；v3–v12 文件读取时自动迁移（补 `sections` / `default_static` / 依赖 source、variant / 产品 feature 空值；v8→v9 给产品 / 依赖 feature 前补 `...`；v9→v10 新增 `target` / `tag` / `package_name`；v10→v11 新增 `platform_bundle`；v11→v12 把旧 State 已解析值按当时作用域记为 `migrated` 快照；v12→v13 新增 `strip`，缺失按关闭读取；v13→v14 拆出 `component_bindings`、把旧 `php-<系列>` `package_name` 归一为自然名；v14→v15 新增 `lto`，缺失按关闭读取；v15→v16 把单一 `lto.enabled` 拆为 `product` / `build_environment` 两个作用域；v16→v17 新增 `compiler`，缺失表示沿用默认行为；v17→v18 feature 表达式改成加减语义：去掉 `...`，原来的替换写法前补 `-*`，`[]` 改成 `-*`），更旧的直接报错 |
 | `active` | 方案是否已经初始化。false 时下次 `run_body` 按当前 EffectiveBundle seed 默认组件；写过方案（包括空方案）后 `components` 就是权威列表 |
 | `product` | 逻辑 Product（如 `php`），用于 Recipe / Component / Package 归属 |
 | `series` | 产品系列 |
@@ -1438,7 +1509,7 @@ phprt show php@8.5                              # 组件表之后打印运行时
 | `sections` | 产品段选择：段名 → 条目名 → 配置名 → 值；空/缺失表示沿用 bundle 的 `[段名] default` |
 | `thread_safety` | 产品线程模型；空/缺失表示沿用 bundle 的 `[thread_safety] default` |
 | `configure` | 追加给 PHP configure 的参数；CLI 给了就整体替换，没给沿用；空/缺失表示没有 |
-| `features` | 产品 feature 的集合表达式：`...` 引用 bundle 默认，`名字` / `-名字` 加减，`[]` 显式空；bundle 默认值不写进来 |
+| `features` | 产品 feature 的集合表达式：`名字` / `-名字` 在 bundle 默认上加减，`-*` 清空；bundle 默认值不写进来 |
 | `inputs` | 产品输入的实际值：输入名 → 绝对路径。目前只有 FrankenPHP 的 `php_path`；CLI 给了就覆盖，没给沿用；空/缺失表示没有 |
 | 旧 `targets` / `sapi` 键 | 读取时按 `sections.sapi` 处理；写回只写 `sections` |
 | `components.<名字>.line` | 实际使用的版本线，如 6.2；bundled 组件为空 |
@@ -1575,7 +1646,7 @@ State 只保存带作用域的显式 Options；Bundle 的 `[component_options]` 
 默认值不写入 State，每次求解按当前最终身份重新匹配。旧 State 升级后按当时组件线 /
 `package@package_line` 记为 `migrated` 快照（`show` 会标明来源）：同作用域生效、优先级
 低于新的显式 State / CLI、高于当前 Bundle 默认；改线 / 换 Provider 后不继承并在成功同步
-后清理。显式 `feature:[]` 保存在组件的 `features = ["[]"]`，不会被 Bundle 默认 feature
+后清理。显式 `feature:[-*]` 保存在组件的 `features = ["-*"]`，不会被 Bundle 默认 feature
 重新填充；没有显式 feature 的组件 features 为空列表。
 
 `update` 保持当前方案和每条线，只为当前闭包重新取 catalog 的最新补丁，不自动换线；
@@ -1586,17 +1657,17 @@ State 只保存带作用域的显式 Options；Bundle 的 `[component_options]` 
 
 ### 5.5 feature 规则
 
-- 产品和依赖的 `features` 保存集合表达式，不保存求值结果；`...` 引用 bundle 默认，
-  `[]` 是显式空集合。`--feature=` 只清空产品表达式。
+- 产品和依赖的 `features` 保存集合表达式，不保存求值结果；在 bundle 默认上加减，
+  `-*` 清空。`--feature=` 只清空产品表达式。
 - 组件 `dep:依赖[...]` 和产品 recipe 的 `deps` 是 delta：在默认集合上加减；多个组件
   对同一个依赖给出相反请求时，显式关闭优先。
-- `--dep '依赖=feature:[...]'` 是依赖自己的表达式：没有 `...` 时替换 state / 默认值；
+- `--dep '依赖=feature:[...]'` 是依赖自己的表达式：在 state / 默认值上加减，`-*` 时替换；
   `dep:依赖[-名字]` 是显式关闭，写进 state 后继续生效。
-- 组件自己的 `features` 以显式选择为准：CLI 写了 `feature:[...]`（包括 `feature:[]`）
-  就覆盖 State 里的表达式，没写就沿用 State 显式值（作用域匹配时）；都没有时用匹配作用域
+- 组件自己的 `features` 以显式选择为准：CLI 写了 `feature:[...]` 就在 State 表达式上
+  加减（`-*` 时替换），没写就沿用 State 显式值（作用域匹配时）；都没有时用匹配作用域
   的 `[component_options]` 默认值。
 - `remove`：按剩余组件的 dep 重新计算，允许收窄。
-- `component:组件[...]` 和 bundle `component_deps` 是组件间 feature 转发 delta；目标组件自己的显式 `feature:` 优先（没有 `...` 时替换转发请求），转发请求不写进目标组件的 state。`component_configure` 的固定参数只在 `component:组件` 被选中时生效。
+- `component:组件[...]` 和 bundle `component_deps` 是组件间 feature 转发 delta；目标组件自己的显式 `feature:` 在转发请求上加减（`-*` 时替换），转发请求不写进目标组件的 state。`component_configure` 的固定参数只在 `component:组件` 被选中时生效。
 - 状态里记录了每个组件的 `deps` / `component_deps` / `features`，所以 `add` 不会冲掉其他组件之前的选择。
 - 状态里有、recipe 里没有的组件或 feature → 报错，要求手工处理。
 - feature 的 `requires` 不满足（产品系列、依赖线或宿主机命令变了）→ 报错并提示改 state、
@@ -2345,7 +2416,7 @@ phprt update php@8.5
 
 ```bash
 phprt install php@8.5.12 \
-  'openssl=mode:static,feature:[argon2],curl=mode:static,dep:libcurl[...,ssl],swoole=mode:shared,version:6.2.5,zlib=mode:static' \
+  'openssl=mode:static,feature:[argon2],curl=mode:static,dep:libcurl[ssl],swoole=mode:shared,version:6.2.5,zlib=mode:static' \
   --dep libcurl=8.23.0 --dep openssl=3.5.9 --dep zlib=zlib-ng-compat@2.3.3
 ```
 
@@ -2393,7 +2464,8 @@ phprt install php@8.5.12 \
 规则：
 
 - 新版本直接加进数组，旧版本保留不删除；
-- 每个元素的 `url` / `sha256` 必须是该版本的真实值，不能只写版本号；
+- 每个元素的 `url` 必须是该版本的真实地址，不能只写版本号；`sha256` 可以不写（或写空串），
+  这时下载只按远端大小校验（§8），新加的线先这样写、用 `--downloads` 下好包再回填；
 - 默认取最大版本；显式安装旧版本、`--lock`、`scheme --lock` 按版本精确查找；
 - state 只记版本，不复制 `url` / `sha256`；catalog 是唯一源码来源；
 - 旧版本缺失时命令直接报错，不自动改用最大版本。

@@ -58,6 +58,20 @@ phprt plan php@8.5 --component swoole=version:6.3
 
 ### 1.3 install
 
+只改了依赖库时，用单独安装验收这个库（不建安装树、不写 state）：
+
+```bash
+phprt install --type=runtime-lib openssl@3.5 --feature zlib --no-refresh
+phprt install --type=runtime-lib openssl@3.5 --feature zlib --lib-variant static --deps-variant static --no-refresh
+```
+
+- 输出末尾的「安装后检查」必须 0 条违规：RPATH 含自己的 `lib`、没有 `DT_RUNPATH`、闭包依赖
+  解析到 opt 前缀、static 依赖没有出现在 `DT_NEEDED` 里（[USER.md](../manual/USER.md) §4.9）；
+- 只查这次真正编译的条目；要重查就删掉 `.phprt/opt/` 下对应目录；
+- 多个产品实例或构建矩阵放在空间够的目录：`/tmp` 常是内存盘（这台机器 16G tmpfs，
+  一个带 libvips 的 PHP 实例连构建目录约 3G），先 `df -h` 看剩余空间；
+- 这一步不能代替产品验收：改了组件、产品 bundle 或消费方约束时继续装产品。
+
 ```bash
 phprt install php@8.5
 phprt install nginx@1.29

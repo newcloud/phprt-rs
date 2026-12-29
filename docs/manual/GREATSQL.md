@@ -193,8 +193,8 @@ $TREE/bin/mysqld --defaults-file="$PWD/my.cnf"
 需要 MyRocks 时显式打开：
 
 ```bash
-phprt install greatsql@8.4 --feature rocksdb          # 精确集合：只开 rocksdb
-phprt install greatsql@8.4 --feature '...,rocksdb'    # 在 bundle 默认集合上追加
+phprt install greatsql@8.4 --feature rocksdb          # 在 bundle 默认集合上追加
+phprt install greatsql@8.4 --feature=-*,rocksdb       # 精确集合：只开 rocksdb
 ```
 
 选中后只生成 `-DWITH_ROCKSDB=ON`，产物 `lib/plugin/ha_rocksdb.so` 和 `bin/mysqld`
@@ -212,8 +212,8 @@ SHOW ENGINES;
 需要 MySQL Router 时显式打开：
 
 ```bash
-phprt install greatsql@8.4 --feature '...,router'
-phprt install greatsql@8.4 --feature '...,rocksdb,router'   # 和 RocksDB 一起开
+phprt install greatsql@8.4 --feature router
+phprt install greatsql@8.4 --feature rocksdb,router   # 和 RocksDB 一起开
 ```
 
 选中后只生成 `-DWITH_ROUTER=ON`，同一次构建产出 `bin/mysqlrouter`、
@@ -235,7 +235,7 @@ phprt 构建，可以用 `--dep '<槽>=source:...'` 切到 bundled 或 system；
 当前只有 `rocksdb` 和 `router` 两个产品 feature。一次命令全部打开：
 
 ```bash
-phprt install greatsql@8.4 --feature '...,rocksdb,router'
+phprt install greatsql@8.4 --feature rocksdb,router
 ```
 
 两个开关进同一轮 configure / make / install，产物落在同一棵安装树。装完直接检查：
@@ -248,7 +248,7 @@ ls "$TREE/lib/plugin/ha_rocksdb.so"
 phprt show greatsql@8.4          # rocksdb / router 的 current 都是 on
 ```
 
-`...` 是 bundle 默认集合（当前为空），也可以写精确集合 `--feature rocksdb,router`。
+`--feature` 在 bundle 默认集合（当前为空）上加减；精确集合写 `--feature=-*,rocksdb,router`。
 RocksDB 插件仍需首次 `INSTALL PLUGIN`，见本节前面；Router 的启动和配置见 MySQL
 Router 自带的文档。
 

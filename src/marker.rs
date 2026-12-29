@@ -785,6 +785,15 @@ fn feature_tokens(spec: &ComponentSpec) -> Option<Vec<String>> {
     }
 }
 
+/// 指纹用的组件 feature：表达式按 v17 写法记（[`legacy_tokens`]），求值后的集合原样记。
+fn digest_feature_tokens(spec: &ComponentSpec) -> Option<Vec<String>> {
+    match (&spec.feature_expr, &spec.features) {
+        (Some(expr), _) => Some(legacy_tokens(&expr.to_tokens())),
+        (None, Some(set)) => Some(set.iter().cloned().collect()),
+        (None, None) => None,
+    }
+}
+
 /// 方案指纹：只含用户输入——组件名、mode、feature、依赖转授、版本线、绑定。
 /// 不含补丁号、解析出的依赖线交集、configure 参数、环境变量。
 #[cfg(test)]
@@ -802,7 +811,8 @@ pub fn scheme_digest(
     }
     text.push_str(&format!("thread_safety={thread_safety}\n"));
     if !product_features.is_empty() {
-        let mut features: Vec<&String> = product_features.iter().collect();
+        let legacy = legacy_tokens(product_features);
+        let mut features: Vec<&String> = legacy.iter().collect();
         features.sort();
         features.dedup();
         for feature in features {
@@ -812,9 +822,9 @@ pub fn scheme_digest(
     for (name, spec) in &sel.per_component {
         text.push_str(&format!("component={name}\n"));
         text.push_str(&format!("mode={}\n", spec.mode.as_deref().unwrap_or("")));
-        match feature_tokens(spec) {
+        match digest_feature_tokens(spec) {
             Some(features) => {
-                // `[]` 和“没写/空集合”对构建等价，指纹不区分这两种写法。
+                // `[]`（显式空集合）和空集合对构建等价，指纹不区分这两种写法。
                 let features: Vec<String> =
                     features.into_iter().filter(|item| item != "[]").collect();
                 text.push_str("features=expression\n");
@@ -825,12 +835,14 @@ pub fn scheme_digest(
             None => text.push_str("features=default\n"),
         }
         for (dep, features) in &spec.deps {
+            let features = legacy_request(features);
             let mut features: Vec<&String> = features.iter().collect();
             features.sort();
             let joined: Vec<&str> = features.iter().map(|item| item.as_str()).collect();
             text.push_str(&format!("dep={dep}[{}]\n", joined.join(",")));
         }
         for (target, features) in &spec.component_deps {
+            let features = legacy_request(features);
             let mut features: Vec<&String> = features.iter().collect();
             features.sort();
             let joined: Vec<&str> = features.iter().map(|item| item.as_str()).collect();
@@ -852,7 +864,8 @@ pub fn scheme_digest(
         if let Some(variant) = &intent.variant {
             text.push_str(&format!("variant={variant}\n"));
         }
-        let mut features: Vec<&String> = intent.features.iter().collect();
+        let legacy = legacy_tokens(&intent.features);
+        let mut features: Vec<&String> = legacy.iter().collect();
         features.sort();
         for feature in features {
             text.push_str(&format!("dep_feature={feature}\n"));
@@ -877,7 +890,8 @@ pub fn scheme_digest_scoped(
     }
     text.push_str(&format!("thread_safety={thread_safety}\n"));
     if !product_features.is_empty() {
-        let mut features: Vec<&String> = product_features.iter().collect();
+        let legacy = legacy_tokens(product_features);
+        let mut features: Vec<&String> = legacy.iter().collect();
         features.sort();
         features.dedup();
         for feature in features {
@@ -887,8 +901,9 @@ pub fn scheme_digest_scoped(
     for (name, spec) in &sel.per_component {
         text.push_str(&format!("component={name}\n"));
         text.push_str(&format!("mode={}\n", spec.mode.as_deref().unwrap_or("")));
-        match feature_tokens(spec) {
+        match digest_feature_tokens(spec) {
             Some(features) => {
+                // `[]`（显式空集合）和空集合对构建等价，指纹不区分这两种写法。
                 let features: Vec<String> =
                     features.into_iter().filter(|item| item != "[]").collect();
                 text.push_str("features=expression\n");
@@ -899,12 +914,14 @@ pub fn scheme_digest_scoped(
             None => text.push_str("features=default\n"),
         }
         for (dep, features) in &spec.deps {
+            let features = legacy_request(features);
             let mut features: Vec<&String> = features.iter().collect();
             features.sort();
             let joined: Vec<&str> = features.iter().map(|item| item.as_str()).collect();
             text.push_str(&format!("dep={dep}[{}]\n", joined.join(",")));
         }
         for (target, features) in &spec.component_deps {
+            let features = legacy_request(features);
             let mut features: Vec<&String> = features.iter().collect();
             features.sort();
             let joined: Vec<&str> = features.iter().map(|item| item.as_str()).collect();
@@ -950,7 +967,8 @@ pub fn scheme_digest_scoped(
         if let Some(variant) = &intent.variant {
             text.push_str(&format!("variant={variant}\n"));
         }
-        let mut features: Vec<&String> = intent.features.iter().collect();
+        let legacy = legacy_tokens(&intent.features);
+        let mut features: Vec<&String> = legacy.iter().collect();
         features.sort();
         for feature in features {
             text.push_str(&format!("dep_feature={feature}\n"));
@@ -1126,6 +1144,40 @@ pub fn inputs_digest_with_linker(
         text.push_str(&format!("node={id}\n{body}\n"));
     }
     digest(&text)
+}
+
+/// 指纹里的 feature 表达式按 v17 的写法记，保证 state 从 v17 迁到 v18 后已装的树指纹不变：
+/// 加减表达式记成 `...` + 各项，`-*` 开头的精确集合记成去掉 `-*` 的各项，只有 `-*` 记成 `[]`。
+/// 产品 / 依赖 / 组件 / 运行时库的表达式都走这里；组件的 `dep:` 请求原来就是 delta，不走。
+fn legacy_tokens(tokens: &[String]) -> Vec<String> {
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    if tokens.first().map(String::as_str) == Some("-*") {
+        let rest: Vec<String> = tokens[1..].to_vec();
+        return if rest.is_empty() {
+            vec!["[]".to_owned()]
+        } else {
+            rest
+        };
+    }
+    let mut out = vec!["...".to_owned()];
+    out.extend(tokens.iter().cloned());
+    out
+}
+
+/// 组件 `dep:` / `component:` 请求：v17 里 `[]` 是清空，v18 写 `-*`。
+fn legacy_request(tokens: &[String]) -> Vec<String> {
+    tokens
+        .iter()
+        .map(|item| {
+            if item == "-*" {
+                "[]".to_owned()
+            } else {
+                item.clone()
+            }
+        })
+        .collect()
 }
 
 fn digest(text: &str) -> String {

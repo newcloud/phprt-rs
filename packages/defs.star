@@ -193,6 +193,7 @@ def dep(
         lto = None,
         compiler_conflicts = [],
         toolchain = None,
+        constraints = [],
         desc = ""):
     """声明一个依赖包的构建能力、需求和行为模板。
 
@@ -207,6 +208,9 @@ def dep(
     统一 LTO 参数；不写等价于 "on"，继承 Build Environment LTO 策略。
     toolchain 声明编译这个依赖需要的编译器（如 C++ 依赖写 gxx），只写版本范围；
     只用于宿主检查和自动装包，不选档、不加 flags。
+    constraints 是对自己这一份的约束（conflicts(...)，fact.unit = "self"）：when 写
+    variant / feature，fact 写「链接的依赖是某种变体」或「自己的某个 feature 开 / 没开」；
+    命中时 plan 阶段报错，不改请求。用来遵守上游的构建限制，不打补丁绕过。
     """
     if not (rebuild == "incremental" or rebuild == "fresh"):
         fail('dep(...) 的 rebuild 只能是 "incremental" 或 "fresh"')
@@ -227,6 +231,8 @@ def dep(
         out["toolchain"] = toolchain
     if lto != None:
         out["lto"] = lto
+    if constraints:
+        out["constraints"] = constraints
     return out
 
 
@@ -626,10 +632,11 @@ def component(
 
 
 def conflicts(id, fact, when, reason = ""):
-    """组件对父产品的冲突。
+    """组件对父产品、或 dep 对自己的冲突。
 
     id     规则标识；进报错首行和 plan，测试按它断言。
-    when   规则何时生效。目前只支持 {"mode": "<mode>"}，必须是该组件的 modes 之一。
+    when   规则何时生效。组件写 {"mode": "<mode>"}，必须是该组件的 modes 之一；
+           dep 写 {"variant": "shared"|"static"} 和 / 或 {"feature": "<自己的 feature>"}。
     fact   不允许成立的事实（两种写法二选一）：
              unit    "parent"（父产品主 unit）；其他值暂不支持。
              dep     依赖槽名；unit=parent 时必须在产品的依赖槽里。
@@ -637,6 +644,9 @@ def conflicts(id, fact, when, reason = ""):
            或：
              unit          "parent"
              thread_safety 不允许的父产品线程模型，如 PHP 的 "nts"。
+           dep 用 unit "self"（这一份 dep 自己）：
+             dep + variant      它链接到的依赖槽是这种变体（dep 在它的 needs 里）；
+             feature + enabled  自己的 feature 是开（True）/ 没开（False）。
     reason 可选，只解释原因，不覆盖报错的首行、上下文和出路；
            为空时报错改为打印声明这条规则的 recipe 与 id。
     """

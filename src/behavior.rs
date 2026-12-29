@@ -48,7 +48,7 @@ pub fn active_features(
         Kind::Dep => {
             if let Some(enabled) = dep_enabled {
                 for name in enabled {
-                    if name.starts_with('-') || name == "..." {
+                    if name.starts_with('-') {
                         continue;
                     }
                     if target.features.contains_key(name) {

@@ -51,6 +51,25 @@ phprt plan <安装目标>@<系列>
 
 ### 第 5 步：跑 install 验证
 
+只改了依赖库（`packages/dep/<名>/` 的 recipe 或 `source.toml`）时，先单独装这个库，不用为它
+编整个产品：
+
+```bash
+phprt plan    --type=runtime-lib <包>@<线>
+phprt install --type=runtime-lib <包>@<线> --no-refresh
+phprt install --type=runtime-lib <包>@<线> --lib-variant static --deps-variant static  # 改了 static 变体时
+```
+
+它只把这个库和它的依赖闭包编进 opt，装完自动做依赖隔离检查（[USER.md](../manual/USER.md)
+§4.9）。feature 默认值只取 Platform Bundle `[dep_options]`，不含产品 bundle 的默认值；
+要测某个 feature 用 `--feature`。改动涉及产品或组件（组件 recipe、产品 bundle、消费方
+`package.toml`）时，仍要装产品：
+
+- 逐个测 feature：每次只开这一个，写 `--feature=-*,<名>`（`-*` 先清空默认，得到精确集合）。
+  只写 `--feature=<名>` 是在默认上再加，默认已开时结果不变。
+- 批量跑时把每次的 build_id（输出里 `[deps] <包> ... build_id=`）列出来，确认每次都不同；
+  相同说明参数没生效，复用了同一个 opt 条目，安装后检查也不会再跑。
+
 ```bash
 phprt install <安装目标>@<系列>
 ```
@@ -108,7 +127,8 @@ bundled 组件没有独立版本线；不要在 bundle 顶层写它的版本。
 2. 确认消费方 recipe 的 `LINES` / `PRODUCT_LINES` / `PRODUCT_DEP_LINES` 允许这条线。
 3. 改 bundle 的 `[deps]` 一行。
 4. `phprt plan php@8.5`，看选中的线和补丁。
-5. `phprt install php@8.5`，再运行二进制确认库版本。
+5. 先 `phprt install --type=runtime-lib <包>@<新线>` 确认新线能编、能过隔离检查；再
+   `phprt install php@8.5`，运行二进制确认库版本。
 
 不要为了让冲突消失而删约束；冲突说明某条线本来就不该用。
 

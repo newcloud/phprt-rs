@@ -180,9 +180,10 @@ enum Cmd {
         target: String,
         #[command(flatten)]
         type_arg: TypeArg,
-        /// 和产品一起装的运行时库：<包>[@线]，可重复；编进 opt，product-local 下复制到产品的运行时库目录
-        #[arg(long = "runtime-lib", value_name = "PKG[@LINE]")]
-        runtime_lib: Vec<String>,
+        #[command(flatten)]
+        runtime_lib: RuntimeLibArgs,
+        #[command(flatten)]
+        lib_variant: LibVariantArgs,
         /// 目标，如 product:php@8.5.12 / component:curl / dep:openssl
         goal: Option<String>,
         /// 输出 JSON
@@ -238,12 +239,10 @@ enum Cmd {
         target: Vec<String>,
         #[command(flatten)]
         type_arg: TypeArg,
-        /// 和产品一起装的运行时库：<包>[@线]，可重复；编进 opt，product-local 下复制到产品的运行时库目录
-        #[arg(long = "runtime-lib", value_name = "PKG[@LINE]")]
-        runtime_lib: Vec<String>,
-        /// 内部：remove --runtime-lib 改写成增量 install 时要移除的运行时库
-        #[arg(skip)]
-        runtime_lib_remove: Vec<String>,
+        #[command(flatten)]
+        runtime_lib: RuntimeLibArgs,
+        #[command(flatten)]
+        lib_variant: LibVariantArgs,
         #[command(flatten)]
         components: ComponentArgs,
         #[command(flatten)]
@@ -337,12 +336,14 @@ enum Cmd {
         target: String,
         #[command(flatten)]
         type_arg: TypeArg,
-        /// 和产品一起装的运行时库：<包>[@线]，可重复；编进 opt，product-local 下复制到产品的运行时库目录
-        #[arg(long = "runtime-lib", value_name = "PKG[@LINE]")]
-        runtime_lib: Vec<String>,
+        #[command(flatten)]
+        runtime_lib: RuntimeLibArgs,
         /// 组件 spec，如 swoole / 'swoole=mode:shared,version:6.2'；和 --runtime-lib 二选一
-        #[arg(default_value = "")]
-        component: String,
+        #[arg(
+            required_unless_present = "runtime_lib",
+            conflicts_with = "runtime_lib"
+        )]
+        component: Option<String>,
         /// 直接绑定依赖库的版本线：NAME=[包@]线，可重复
         #[arg(long = "dep", value_name = "NAME=LINE")]
         dep: Vec<String>,
@@ -383,12 +384,14 @@ enum Cmd {
         target: String,
         #[command(flatten)]
         type_arg: TypeArg,
-        /// 和产品一起装的运行时库：<包>[@线]，可重复；编进 opt，product-local 下复制到产品的运行时库目录
-        #[arg(long = "runtime-lib", value_name = "PKG[@LINE]")]
-        runtime_lib: Vec<String>,
+        #[command(flatten)]
+        runtime_lib: RuntimeLibArgs,
         /// 组件名；和 --runtime-lib 二选一
-        #[arg(default_value = "")]
-        name: String,
+        #[arg(
+            required_unless_present = "runtime_lib",
+            conflicts_with = "runtime_lib"
+        )]
+        name: Option<String>,
         #[command(flatten)]
         download: DownloadArgs,
         /// 跳过磁盘一致性检查（缺文件时只更新方案）
@@ -534,6 +537,55 @@ enum TargetType {
     #[default]
     Product,
     RuntimeLib,
+}
+
+/// 库形态：`--lib-variant` / `--deps-variant` 的取值。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum VariantArg {
+    Shared,
+    Static,
+}
+
+impl VariantArg {
+    fn variant(self) -> variant::Variant {
+        match self {
+            VariantArg::Shared => variant::Variant::Shared,
+            VariantArg::Static => variant::Variant::Static,
+        }
+    }
+}
+
+#[derive(Args, Clone, Copy, Default)]
+struct LibVariantArgs {
+    /// 根库自己的库产物形态（.so / .a）；不管 bin，bin 怎么链接自己的库由上游决定
+    #[arg(
+        long = "lib-variant",
+        value_enum,
+        value_name = "VARIANT",
+        help_heading = "runtime-lib 专用"
+    )]
+    lib_variant: Option<VariantArg>,
+    /// 根库闭包里依赖的形态；单个依赖例外用 --dep <槽>=variant:
+    #[arg(
+        long = "deps-variant",
+        value_enum,
+        value_name = "VARIANT",
+        help_heading = "runtime-lib 专用"
+    )]
+    deps_variant: Option<VariantArg>,
+}
+
+impl LibVariantArgs {
+    fn is_set(&self) -> bool {
+        self.lib_variant.is_some() || self.deps_variant.is_some()
+    }
+}
+
+#[derive(Args, Clone, Default)]
+struct RuntimeLibArgs {
+    /// 和产品一起装的运行时库：<包>[@线]，可重复；install / plan / add 加入，remove 移除（只写包名）
+    #[arg(long = "runtime-lib", value_name = "PKG[@LINE]")]
+    runtime_lib: Vec<String>,
 }
 
 #[derive(Args, Clone, Copy, Default)]
@@ -688,7 +740,8 @@ fn main() {
 
 fn run() -> Result<()> {
     let mut cli = Cli::parse();
-    cli.cmd = runtime_lib_command(cli.cmd)?;
+    let (cmd, runtime_libs) = runtime_lib_command(cli.cmd)?;
+    cli.cmd = cmd;
     if let Cmd::ContainerExec {
         instance,
         workdir,
@@ -804,7 +857,8 @@ fn run() -> Result<()> {
         buildenv::handle_buildimages(&cli, command, &resources_root)?;
         return Ok(());
     }
-    if buildenv::maybe_forward(&cli, &resources_root)? {
+    let lib_spec = lib_target(&cli.cmd)?;
+    if buildenv::maybe_forward(&cli, &resources_root, lib_spec.as_ref())? {
         return Ok(());
     }
 
@@ -883,12 +937,19 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
-    let lib_spec = lib_target(&cli.cmd)?;
+    if lib_spec.is_none()
+        && let Cmd::Plan { lib_variant, .. } | Cmd::Install { lib_variant, .. } = &cli.cmd
+        && lib_variant.is_set()
+    {
+        bail!(
+            "--lib-variant / --deps-variant 只用于 --type=runtime-lib；产品的静态构建用 --static"
+        );
+    }
     let mut allow_online = true;
     loop {
         let outcome = match &lib_spec {
             Some(spec) => run_lib(&cli, &config, &resources_root, spec, allow_online)?,
-            None => run_body(&cli, &config, &resources_root, allow_online)?,
+            None => run_body(&cli, &config, &resources_root, &runtime_libs, allow_online)?,
         };
         match outcome {
             RunOutcome::Done => return Ok(()),
@@ -1664,6 +1725,7 @@ fn run_body(
     cli: &Cli,
     config: &config::Config,
     resources_root: &Path,
+    runtime_libs: &RuntimeLibChange,
     allow_online: bool,
 ) -> Result<RunOutcome> {
     // 最终执行环境的唯一平台上下文：Bundle 平台条件、Recipe 平台能力、
@@ -1832,7 +1894,7 @@ fn run_body(
         } => (
             target.clone(),
             ComponentArgs {
-                component: vec![component.clone()],
+                component: component.iter().cloned().collect(),
                 dep: dep.clone(),
                 ..ComponentArgs::default()
             },
@@ -2076,7 +2138,7 @@ fn run_body(
     // --runtime-lib：和产品一起装的运行时库。install / plan / add 追加到 state 记录的
     // 集合，remove 从集合里删；求解时作为产品的 runtime_libs 边进入闭包。
     let runtime_lib_removed = apply_runtime_lib_args(
-        &cli.cmd,
+        runtime_libs,
         &mut project,
         &metas,
         &repo.packages,
@@ -2085,8 +2147,17 @@ fn run_body(
         &target_name,
         &series,
     )?;
-    repo.declarations
-        .set_product_runtime_libs(project.runtime_libs.keys().cloned().collect());
+    repo.declarations.set_product_runtime_libs(
+        project
+            .runtime_libs
+            .iter()
+            .map(|(slot, lib)| recipe::RuntimeLib {
+                slot: slot.clone(),
+                features: lib.features.clone(),
+                deps_variant: lib.deps_variant,
+            })
+            .collect(),
+    );
     if !runtime_lib_removed.is_empty() && dependency_layout == config::DependencyLayout::SharedOpt {
         println!(
             "注意: shared-opt 下移除运行时库只更新方案：产品入口 DT_RPATH 里已有的 opt 目录不删，\
@@ -2346,7 +2417,10 @@ fn run_body(
 
     // add / remove 在解析绑定之前调整方案，避免给已移除的组件做校验。
     match &cli.cmd {
-        Cmd::Add { component, .. } => {
+        Cmd::Add {
+            component: Some(component),
+            ..
+        } => {
             let name = raw
                 .first()
                 .map(|item| item.name.clone())
@@ -2362,7 +2436,9 @@ fn run_body(
             }
             let _ = component;
         }
-        Cmd::Remove { name, .. } => {
+        Cmd::Remove {
+            name: Some(name), ..
+        } => {
             let state = project.components.get(name).cloned();
             let line = state
                 .as_ref()
@@ -2796,7 +2872,9 @@ fn run_body(
             bail!("--refresh 不能和 --lock 一起用");
         }
         let removed = match &cli.cmd {
-            Cmd::Remove { name, .. } => Some(name.as_str()),
+            Cmd::Remove {
+                name: Some(name), ..
+            } => Some(name.as_str()),
             _ => None,
         };
         let (_, sel) = scheme_selection(
@@ -2840,7 +2918,9 @@ fn run_body(
             }
             Cmd::Update { .. } => true,
             Cmd::Add {
-                component, force, ..
+                component: Some(component),
+                force,
+                ..
             } => {
                 let name = component.split(['=', ',']).next().unwrap_or("");
                 !matches!(
@@ -2852,7 +2932,9 @@ fn run_body(
                         .get(name)
                         .is_some_and(|state| state.installed))
             }
-            Cmd::Remove { name, .. } => remove_needs_rebuild(
+            Cmd::Remove {
+                name: Some(name), ..
+            } => remove_needs_rebuild(
                 &reg,
                 name,
                 &cli.root,
@@ -2874,7 +2956,10 @@ fn run_body(
             product: &target_name,
             series: &series,
             add_name: match &cli.cmd {
-                Cmd::Add { component, .. } => component.split(['=', ',']).next(),
+                Cmd::Add {
+                    component: Some(component),
+                    ..
+                } => component.split(['=', ',']).next(),
                 _ => None,
             },
             items: patch_items(&order, &catalog, &project, &product_name, &series, &bundle),
@@ -2922,6 +3007,12 @@ fn run_body(
         | Cmd::Buildimages { .. }
         | Cmd::ContainerExec { .. } => {
             unreachable!("无目标命令在 run_body 之前处理")
+        }
+        Cmd::Add {
+            component: None, ..
+        }
+        | Cmd::Remove { name: None, .. } => {
+            unreachable!("add / remove --runtime-lib 在 runtime_lib_command 里改写成 install")
         }
         Cmd::Show {
             installed, pending, ..
@@ -3205,7 +3296,7 @@ fn run_body(
                 product_lto_policy.enabled,
                 build_environment_lto_policy.enabled,
             );
-            append_runtime_lib_scheme(&mut scheme, &project.runtime_libs);
+            append_runtime_lib_flags(&mut scheme.command, &project.runtime_libs);
 
             // 现场判定放在下载之前：拒绝或判定无需安装时不碰网络、不写文件。
             // `--downloads` 只取源码，不算安装，所以不判定。
@@ -3874,7 +3965,7 @@ fn run_body(
                 product_lto_policy.enabled,
                 build_environment_lto_policy.enabled,
             );
-            append_runtime_lib_scheme(&mut scheme, &project.runtime_libs);
+            append_runtime_lib_flags(&mut scheme.command, &project.runtime_libs);
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
             if let Some(selected) = compiler_res.selected()
                 && let Some(reason) = compiler::conflict_reason(&order, selected)
@@ -4043,7 +4134,10 @@ fn run_body(
             println!("已写入 {}", state_file.display());
         }
         Cmd::Remove {
-            name, force, lock, ..
+            name: Some(name),
+            force,
+            lock,
+            ..
         } => {
             let download = download.expect("remove 一定带下载参数");
             let product = reg.product_any()?.clone();
@@ -4134,7 +4228,7 @@ fn run_body(
                 product_lto_policy.enabled,
                 build_environment_lto_policy.enabled,
             );
-            append_runtime_lib_scheme(&mut scheme, &project.runtime_libs);
+            append_runtime_lib_flags(&mut scheme.command, &project.runtime_libs);
 
             let tree_version = project.installed_version.clone();
             let tree = marker::tree_path(&cli.root, &target_name, &tree_version);
@@ -5389,23 +5483,20 @@ fn append_toolchain_arg(command: &mut String, compiler: Option<&compiler::Compil
 }
 
 /// 重建命令带上 `--runtime-lib`：state 里记的包和线。
+///
+/// 方案指纹不含运行时库：加 / 删运行时库靠构建输入指纹判出增量重建（`src/marker.rs`
+/// inputs 指纹序列化整个节点，含产品节点的 `runtime_libs`，见 `src/recipe.rs` 该字段），
+/// 不要求 --reinstall。
 fn append_runtime_lib_flags(command: &mut String, libs: &BTreeMap<String, state::RuntimeLibState>) {
     for lib in libs.values() {
-        if lib.line.is_empty() {
-            command.push_str(&format!(" --runtime-lib {}", lib.package));
-        } else {
-            command.push_str(&format!(" --runtime-lib {}@{}", lib.package, lib.line));
-        }
+        let value = libinstall::render_runtime_lib(
+            &lib.package,
+            &lib.line,
+            &lib.features,
+            lib.deps_variant,
+        );
+        command.push_str(&format!(" --runtime-lib {}", render::shell_quote(&value)));
     }
-}
-
-/// 方案命令带上 `--runtime-lib`。指纹不变：运行时库挂在产品目标上，进构建输入指纹，
-/// 加 / 删运行时库按「构建参数有变化」增量重建，不要求 --reinstall。
-fn append_runtime_lib_scheme(
-    scheme: &mut marker::Scheme,
-    libs: &BTreeMap<String, state::RuntimeLibState>,
-) {
-    append_runtime_lib_flags(&mut scheme.command, libs);
 }
 
 fn append_lto_flags(command: &mut String, product: bool, build_environment: bool) {
@@ -5915,7 +6006,7 @@ fn dep_sources_json(sources: &BTreeMap<String, recipe::DepSource>) -> serde_json
 
 /// 解析 `--feature`：逗号分隔、可重复；整条值为空表示清空显式选择。
 ///
-/// 多个参数按顺序合成，后一个的 `...` 指向前一个的结果。遇到空值时丢弃它之前
+/// 多个参数按顺序合成，后一个在前一个的结果上加减（`-*` 替换）。遇到空值时丢弃它之前
 /// 累积的 CLI 表达式，之后的参数重新从空开始；state 的清空由调用方完成。
 fn parse_cli_features(raw: &[String]) -> Result<(spec::FeatureExpr, bool)> {
     let mut expr = spec::FeatureExpr::default();
@@ -6001,6 +6092,26 @@ fn selection_snapshot(reg: &Registry, sel: &Selection, selected: &[String]) -> S
 fn reg_features(reg: &Registry, sel: &Selection) -> BTreeMap<String, Vec<String>> {
     let mut features = sel.features(reg);
     if let Ok(product) = reg.product_any() {
+        // --runtime-lib 值上的 feature:[...] 是根库的用户选择，和 --dep x=feature: 同一层。
+        for lib in &product.runtime_libs {
+            if lib.features.is_empty() {
+                continue;
+            }
+            let user = crate::spec::FeatureExpr::parse(&lib.features).unwrap_or_default();
+            let expr = crate::spec::FeatureExpr::parse(
+                features
+                    .get(&lib.slot)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+            )
+            .unwrap_or_default()
+            .compose(&user);
+            if expr.is_unset() {
+                features.remove(&lib.slot);
+            } else {
+                features.insert(lib.slot.clone(), expr.to_tokens());
+            }
+        }
         for (dep, deps) in &product.deps {
             let delta = crate::spec::FeatureExpr::parse(deps).unwrap_or_default();
             let mut expr = crate::spec::FeatureExpr::parse(
@@ -6171,11 +6282,35 @@ fn check_runtime_libs(
         }
     }
     let product = reg.product_any()?;
+    for lib in &product.runtime_libs {
+        let Some(dep) = reg.get(&format!("dep:{}", lib.slot)) else {
+            continue;
+        };
+        let expr = crate::spec::FeatureExpr::parse(&lib.features)
+            .map_err(|err| anyhow!("--runtime-lib {} 的 feature 不合法：{err}", lib.slot))?;
+        for feature in expr.on.iter().chain(expr.off.iter()) {
+            if !dep.features.contains_key(feature) {
+                let mut known: Vec<&str> = dep.features.keys().map(String::as_str).collect();
+                known.sort();
+                let hint = if known.is_empty() {
+                    "它没有声明任何 feature".to_owned()
+                } else {
+                    format!("可写：{}", known.join(", "))
+                };
+                bail!(
+                    "--runtime-lib {}: dep:{} 没有 feature {feature}（{hint}）",
+                    lib.slot,
+                    lib.slot
+                );
+            }
+        }
+    }
     let runtime = build::runtime_lib_closure(reg, &build_features, product);
     for spec in dep_specs {
         if spec.variant.is_some() && runtime.contains(&spec.name) && !linked.contains(&spec.name) {
             bail!(
-                "--dep {}=variant:... 不生效：{} 只在 --runtime-lib 的闭包里，运行时库闭包固定 shared",
+                "--dep {}=variant:... 不生效：{} 只在 --runtime-lib 的闭包里，--dep 的形态只管产品链接的那份；\
+                 运行时库闭包的形态写在值上，如 --runtime-lib '<包>@<线>=deps-variant:static'",
                 spec.name,
                 spec.name
             );
@@ -6184,10 +6319,17 @@ fn check_runtime_libs(
     Ok(())
 }
 
+/// 本次命令对 state 里运行时库集合的改动。
+enum RuntimeLibChange {
+    Add(Vec<String>),
+    Remove(Vec<String>),
+}
+
 /// `add` / `remove` 的 `--runtime-lib` 改写成增量 install：运行时库不编进产品，加 / 删后
 /// 产品和依赖按签名复用，只重新整理运行时布局；state 由 install 写回。
-fn runtime_lib_command(cmd: Cmd) -> Result<Cmd> {
-    match cmd {
+/// 组件名和 `--runtime-lib` 二选一由 clap 保证。
+fn runtime_lib_command(cmd: Cmd) -> Result<(Cmd, RuntimeLibChange)> {
+    let pair = match cmd {
         Cmd::Add {
             target,
             type_arg,
@@ -6203,18 +6345,17 @@ fn runtime_lib_command(cmd: Cmd) -> Result<Cmd> {
             image,
             instance,
             instance_name,
-        } if type_arg.kind == TargetType::Product && !runtime_lib.is_empty() => {
-            if !component.is_empty() {
-                bail!("add 一次只做一件事：组件名和 --runtime-lib 二选一");
+        } if type_arg.kind == TargetType::Product && !runtime_lib.runtime_lib.is_empty() => {
+            let _ = (component, force);
+            if no_backup_php_ext_ini {
+                bail!("--no-backup-php-ext-ini 只用于组件：add --runtime-lib 不改 PHP 扩展 ini");
             }
-            if force || no_backup_php_ext_ini {
-                bail!("add --runtime-lib 不接受 --force / --no-backup-php-ext-ini");
-            }
-            Ok(Cmd::Install {
+            let change = RuntimeLibChange::Add(runtime_lib.runtime_lib.clone());
+            let cmd = Cmd::Install {
                 target: vec![target],
                 type_arg,
                 runtime_lib,
-                runtime_lib_remove: Vec::new(),
+                lib_variant: LibVariantArgs::default(),
                 components: ComponentArgs {
                     dep,
                     ..ComponentArgs::default()
@@ -6233,7 +6374,8 @@ fn runtime_lib_command(cmd: Cmd) -> Result<Cmd> {
                 instance,
                 instance_name,
                 php_path: None,
-            })
+            };
+            (cmd, change)
         }
         Cmd::Remove {
             target,
@@ -6244,18 +6386,17 @@ fn runtime_lib_command(cmd: Cmd) -> Result<Cmd> {
             force,
             no_backup_php_ext_ini,
             lock,
-        } if type_arg.kind == TargetType::Product && !runtime_lib.is_empty() => {
-            if !name.is_empty() {
-                bail!("remove 一次只做一件事：组件名和 --runtime-lib 二选一");
+        } if type_arg.kind == TargetType::Product && !runtime_lib.runtime_lib.is_empty() => {
+            let _ = (name, force);
+            if no_backup_php_ext_ini {
+                bail!("--no-backup-php-ext-ini 只用于组件：remove --runtime-lib 不改 PHP 扩展 ini");
             }
-            if force || no_backup_php_ext_ini {
-                bail!("remove --runtime-lib 不接受 --force / --no-backup-php-ext-ini");
-            }
-            Ok(Cmd::Install {
+            let change = RuntimeLibChange::Remove(runtime_lib.runtime_lib);
+            let cmd = Cmd::Install {
                 target: vec![target],
                 type_arg,
-                runtime_lib: Vec::new(),
-                runtime_lib_remove: runtime_lib,
+                runtime_lib: RuntimeLibArgs::default(),
+                lib_variant: LibVariantArgs::default(),
                 components: ComponentArgs::default(),
                 domain: DomainArgs::default(),
                 strip: StripArgs::default(),
@@ -6271,16 +6412,20 @@ fn runtime_lib_command(cmd: Cmd) -> Result<Cmd> {
                 instance: None,
                 instance_name: None,
                 php_path: None,
-            })
+            };
+            (cmd, change)
         }
-        Cmd::Add { component, .. } if component.is_empty() => {
-            bail!("add 需要组件名或 --runtime-lib，例如 phprt add php@8.5 swoole")
+        other => {
+            let change = match &other {
+                Cmd::Plan { runtime_lib, .. } | Cmd::Install { runtime_lib, .. } => {
+                    RuntimeLibChange::Add(runtime_lib.runtime_lib.clone())
+                }
+                _ => RuntimeLibChange::Add(Vec::new()),
+            };
+            (other, change)
         }
-        Cmd::Remove { name, .. } if name.is_empty() => {
-            bail!("remove 需要组件名或 --runtime-lib，例如 phprt remove php@8.5 swoole")
-        }
-        other => Ok(other),
-    }
+    };
+    Ok(pair)
 }
 
 /// 把本次 `--runtime-lib` 合进 state 的集合；返回 remove 要删的依赖槽。
@@ -6289,7 +6434,7 @@ fn runtime_lib_command(cmd: Cmd) -> Result<Cmd> {
 /// `[deps]` > Platform `[deps]` 取（都没有时报错），和产品的依赖槽同一套规则。
 #[allow(clippy::too_many_arguments)]
 fn apply_runtime_lib_args(
-    cmd: &Cmd,
+    change: &RuntimeLibChange,
     project: &mut ProjectState,
     metas: &[RecipeMeta],
     packages: &package::PackageIndex,
@@ -6298,7 +6443,10 @@ fn apply_runtime_lib_args(
     target_name: &str,
     series: &str,
 ) -> Result<Vec<String>> {
-    let (values, removing) = command_runtime_libs(cmd);
+    let (values, removing) = match change {
+        RuntimeLibChange::Add(values) => (values.as_slice(), false),
+        RuntimeLibChange::Remove(values) => (values.as_slice(), true),
+    };
     if values.is_empty() {
         return Ok(Vec::new());
     }
@@ -6313,25 +6461,26 @@ fn apply_runtime_lib_args(
                 .or_else(|| Some(package.name.clone()))
         })
         .collect();
-    let command = match cmd {
-        Cmd::Plan { .. } => "plan",
-        _ => "install",
-    };
     let mut removed = Vec::new();
     let mut seen = BTreeSet::new();
     for value in values {
-        let spec =
-            libinstall::parse(value).map_err(|err| anyhow!("--runtime-lib {value}: {err}"))?;
+        let parsed =
+            libinstall::parse_runtime_lib(value).map_err(|err| anyhow!("--runtime-lib {err}"))?;
+        if removing
+            && parsed
+                != (libinstall::RuntimeLibValue {
+                    spec: parsed.spec.clone(),
+                    features: Vec::new(),
+                    deps_variant: None,
+                })
+        {
+            bail!("remove --runtime-lib {value}: 删除只写包名，不写属性");
+        }
+        let spec = parsed.spec.clone();
         if !seen.insert(spec.package.clone()) {
             bail!("--runtime-lib 里重复写了 {}", spec.package);
         }
         if removing {
-            if spec.line.is_some() {
-                bail!(
-                    "remove --runtime-lib 只写包名：--runtime-lib {}",
-                    spec.package
-                );
-            }
             let Some(slot) = project
                 .runtime_libs
                 .iter()
@@ -6357,7 +6506,7 @@ fn apply_runtime_lib_args(
             removed.push(slot);
             continue;
         }
-        libinstall::ensure_runtime_lib(metas, &products, &spec, command)?;
+        libinstall::ensure_dep(metas, &products, &spec, &libinstall::LibUsage::WithProduct)?;
         let slot = libinstall::root_slot(metas, &spec.package);
         if let Some(line) = &spec.line
             && !catalog
@@ -6403,11 +6552,27 @@ fn apply_runtime_lib_args(
                 series,
             )?;
         }
+        // 没写的属性沿用 state；feature 在 state 上加减（-* 替换），deps-variant 写了就覆盖
+        // （deps-variant:shared 回默认）。
+        let previous = project.runtime_libs.get(&slot);
+        let features = {
+            let state = spec::FeatureExpr::parse(
+                &previous.map(|lib| lib.features.clone()).unwrap_or_default(),
+            )?;
+            let cli = spec::FeatureExpr::parse(&parsed.features)?;
+            state.compose(&cli).to_tokens()
+        };
+        let deps_variant = parsed
+            .deps_variant
+            .or_else(|| previous.and_then(|lib| lib.deps_variant))
+            .filter(|variant| *variant != variant::Variant::Shared);
         project.runtime_libs.insert(
             slot,
             state::RuntimeLibState {
                 package: spec.package.clone(),
                 line,
+                features,
+                deps_variant,
             },
         );
     }
@@ -6445,22 +6610,6 @@ fn runtime_lib_default_line(
         metas,
     )?
     .line)
-}
-
-/// 本次命令的 `--runtime-lib`（install / plan / add 是要加的，remove 是要删的）。
-fn command_runtime_libs(cmd: &Cmd) -> (&[String], bool) {
-    match cmd {
-        Cmd::Install {
-            runtime_lib_remove, ..
-        } if !runtime_lib_remove.is_empty() => (runtime_lib_remove, true),
-        Cmd::Plan { runtime_lib, .. } | Cmd::Install { runtime_lib, .. } => (runtime_lib, false),
-        _ => (&[], false),
-    }
-}
-
-/// 本次命令是不是 `--type=runtime-lib`。
-pub(crate) fn is_runtime_lib(cmd: &Cmd) -> bool {
-    command_type(cmd).1 == TargetType::RuntimeLib
 }
 
 /// `--type=runtime-lib` 的目标；不是时返回 None。只有 install / plan 支持。
@@ -6501,86 +6650,108 @@ fn run_lib(
     spec: &libinstall::LibSpec,
     allow_online: bool,
 ) -> Result<RunOutcome> {
-    let (components, download, strip_args, lto_args, cli_linker, cli_toolchain, is_plan, json) =
-        match &cli.cmd {
-            Cmd::Install {
-                components,
-                domain,
-                download,
-                strip,
-                lto,
-                linker,
-                toolchain,
-                reinstall,
-                reset,
-                lock,
-                no_backup_php_ext_ini,
-                php_path,
-                ..
-            } => {
-                if *reinstall || *reset || *lock {
-                    bail!("--type=runtime-lib 没有 state，不支持 --reinstall / --reset / --lock");
-                }
-                if *no_backup_php_ext_ini || php_path.is_some() {
-                    bail!("--type=runtime-lib 不接受产品参数 --no-backup-php-ext-ini / --php-path");
-                }
-                check_lib_domain(domain)?;
-                (
-                    components.clone(),
-                    Some(download.clone()),
-                    *strip,
-                    *lto,
-                    linker.clone(),
-                    toolchain.clone(),
-                    false,
-                    false,
-                )
+    let (
+        components,
+        download,
+        strip_args,
+        lto_args,
+        cli_linker,
+        cli_toolchain,
+        is_plan,
+        lib_variant,
+    ) = match &cli.cmd {
+        Cmd::Install {
+            lib_variant,
+            runtime_lib,
+            components,
+            domain,
+            download,
+            strip,
+            lto,
+            linker,
+            toolchain,
+            reinstall,
+            reset,
+            lock,
+            no_backup_php_ext_ini,
+            php_path,
+            ..
+        } => {
+            if *reinstall
+                || *reset
+                || *lock
+                || *no_backup_php_ext_ini
+                || !runtime_lib.runtime_lib.is_empty()
+            {
+                bail!(
+                    "--type=runtime-lib 没有 state 和安装树，不支持 --reinstall / --reset / --lock / --no-backup-php-ext-ini / --runtime-lib"
+                );
             }
-            Cmd::Plan {
-                components,
-                domain,
-                strip,
-                lto,
-                linker,
-                toolchain,
-                json,
-                lock,
-                php_path,
-                ..
-            } => {
-                if *lock {
-                    bail!("--type=runtime-lib 没有 state，不支持 --lock");
-                }
-                if php_path.is_some() {
-                    bail!("--type=runtime-lib 不接受产品参数 --php-path");
-                }
-                check_lib_domain(domain)?;
-                (
-                    components.clone(),
-                    None,
-                    *strip,
-                    *lto,
-                    linker.clone(),
-                    toolchain.clone(),
-                    true,
-                    *json,
-                )
+            check_lib_undeclared(spec, domain, php_path.is_some())?;
+            (
+                components.clone(),
+                Some(download.clone()),
+                *strip,
+                *lto,
+                linker.clone(),
+                toolchain.clone(),
+                false,
+                *lib_variant,
+            )
+        }
+        Cmd::Plan {
+            lib_variant,
+            runtime_lib,
+            components,
+            domain,
+            strip,
+            lto,
+            linker,
+            toolchain,
+            lock,
+            php_path,
+            ..
+        } => {
+            if *lock || !runtime_lib.runtime_lib.is_empty() {
+                bail!("--type=runtime-lib 没有 state 和安装树，不支持 --lock / --runtime-lib");
             }
-            _ => unreachable!("lib_target 只放行 install / plan"),
-        };
-    if json {
-        bail!("plan --type=runtime-lib 暂不支持 --json");
-    }
-    if !components.component.is_empty() || !components.disable_default_component.is_empty() {
+            check_lib_undeclared(spec, domain, php_path.is_some())?;
+            (
+                components.clone(),
+                None,
+                *strip,
+                *lto,
+                linker.clone(),
+                toolchain.clone(),
+                true,
+                *lib_variant,
+            )
+        }
+        _ => unreachable!("lib_target 只放行 install / plan"),
+    };
+    if components.static_ {
         bail!(
-            "--type=runtime-lib 不接受 --component / --disable-default-component；闭包里的依赖用 --dep 约束"
+            "--static 对 runtime-lib 不明确：根库自己的形态用 --lib-variant static，依赖的形态用 --deps-variant static"
         );
     }
-    if !components.feature.is_empty() {
-        bail!(
-            "--type=runtime-lib 不接受 --feature（那是产品 feature）；根库的 feature 写 --dep '{}=feature:[...]'",
-            spec.package
-        );
+    let root_variant = lib_variant
+        .lib_variant
+        .map(VariantArg::variant)
+        .unwrap_or(variant::Variant::Shared);
+    let deps_variant = lib_variant
+        .deps_variant
+        .map(VariantArg::variant)
+        .unwrap_or(variant::Variant::Shared);
+    for (flag, set) in [
+        ("--component", !components.component.is_empty()),
+        (
+            "--disable-default-component",
+            !components.disable_default_component.is_empty(),
+        ),
+    ] {
+        if set {
+            bail!("dep:{} 没有组件，不能使用 {flag}", spec.package);
+        }
     }
 
     let platform = PlatformContext::current()?;
@@ -6613,7 +6784,12 @@ fn run_lib(
         })
         .collect();
     let command = if is_plan { "plan" } else { "install" };
-    libinstall::ensure_dep(&metas, &product_names, spec, command)?;
+    libinstall::ensure_dep(
+        &metas,
+        &product_names,
+        spec,
+        &libinstall::LibUsage::Standalone { command },
+    )?;
     let root_slot = libinstall::root_slot(&metas, &spec.package);
     let platform_index = bundle::PlatformBundleIndex::load(&resources.root)?;
     let selected_platform = platform_index.resolve(
@@ -6677,7 +6853,16 @@ fn run_lib(
     )?;
 
     // 版本求解：根用 @线 / Platform 主线；闭包槽用 --dep / Platform 主线 / 唯一可用线。
-    let dep_specs = lock::parse_dep_specs(&components.dep)?;
+    let mut dep_specs = lock::parse_dep_specs(&components.dep)?;
+    libinstall::reject_root_dep(spec, &root_slot, &dep_specs)?;
+    let root_features = libinstall::parse_features(&components.feature);
+    if !root_features.is_empty() {
+        dep_specs.push(lock::DepSpec {
+            name: root_slot.clone(),
+            features: root_features,
+            ..Default::default()
+        });
+    }
     let mut pins: BTreeMap<String, bind::SlotChoice> = BTreeMap::new();
     let mut pinned_versions: BTreeMap<String, String> = BTreeMap::new();
     for dep in &dep_specs {
@@ -6915,7 +7100,7 @@ fn run_lib(
         goproxy: goproxy.as_deref(),
         gocache,
         goruntime,
-        static_link: components.static_,
+        static_link: deps_variant == variant::Variant::Static,
         dependency_layout: config.dependency_layout()?,
         dep_variants: &dep_variants,
         build_environment_strip: build_environment_strip.clone(),
@@ -6937,6 +7122,8 @@ fn run_lib(
             &build_features,
             &build_opts,
             &root_slot,
+            root_variant,
+            deps_variant,
         )?)
     };
     print_lib_plan(
@@ -6946,6 +7133,7 @@ fn run_lib(
         &prepared,
         dep_plan.as_ref(),
         &bindings,
+        build_features.get(&root_slot).map(Vec::as_slice),
     );
     if is_plan {
         if let Some(report) = &prepared.host {
@@ -7062,15 +7250,26 @@ fn lib_patch_items(
 }
 
 /// runtime-lib 只是依赖库，产品域参数（--sapi / --modules / ...）没有意义。
-fn check_lib_domain(domain: &DomainArgs) -> Result<()> {
-    if !domain.sapi.is_empty()
-        || !domain.modules.is_empty()
-        || !domain.configure.is_empty()
-        || domain.thread_safety.is_some()
-    {
-        bail!(
-            "--type=runtime-lib 不接受产品参数 --sapi / --modules / --configure / --thread-safety"
-        );
+/// dep 没有 domain 段和产品输入：用了这些参数按「目标没有声明」报错，写法同产品。
+fn check_lib_undeclared(
+    spec: &libinstall::LibSpec,
+    domain: &DomainArgs,
+    php_path: bool,
+) -> Result<()> {
+    let id = format!("dep:{}", spec.package);
+    for (section, set) in [
+        ("sapi", !domain.sapi.is_empty()),
+        ("modules", !domain.modules.is_empty()),
+        ("configure", !domain.configure.is_empty()),
+        ("thread_safety", domain.thread_safety.is_some()),
+    ] {
+        if set {
+            let flag = section.replace('_', "-");
+            bail!("{id} 没有声明 {section} 段，不能使用 --{flag}");
+        }
+    }
+    if php_path {
+        bail!("{id} 没有声明 php_path 输入，不能使用 --php-path");
     }
     Ok(())
 }
@@ -7114,10 +7313,16 @@ fn print_lib_plan(
     prepared: &Prepared<'_>,
     plan: Option<&build::DepPlan>,
     bindings: &bind::Bindings,
+    root_features: Option<&[String]>,
 ) {
     println!(
         "runtime-lib {}  Platform Bundle {platform_bundle}",
         spec.package
+    );
+    // 求值后的根库 feature：复用的条目不会再跑安装后检查，靠这一行确认参数生效了。
+    println!(
+        "  feature [{}]",
+        root_features.unwrap_or_default().join(",")
     );
     if let Some(selected) = &prepared.compiler {
         println!("  编译器: {} {}", selected.family, selected.version);
@@ -7167,6 +7372,15 @@ fn check_lib_install(cli: &Cli, plan: &build::DepPlan) -> Result<()> {
         })
         .collect();
     let providers = libinstall::providers(&closure);
+    let static_closure: Vec<libinstall::ClosurePrefix> = entries
+        .iter()
+        .filter(|entry| entry.variant == Some(variant::Variant::Static))
+        .map(|entry| libinstall::ClosurePrefix {
+            name: entry.name.clone(),
+            prefix: entry.prefix.clone(),
+        })
+        .collect();
+    let statics = libinstall::static_sonames(&static_closure);
     let mut violations: Vec<libinstall::Violation> = Vec::new();
     println!();
     println!("安装后检查（只查本次编译的条目）：");
@@ -7178,23 +7392,26 @@ fn check_lib_install(cli: &Cli, plan: &build::DepPlan) -> Result<()> {
             prefix: entry.prefix.clone(),
         };
         let shown = relative(&cli.root, &entry.prefix);
-        if entry.variant == Some(variant::Variant::Static) {
-            let found = libinstall::check_static(&own);
-            println!(
-                "  {} (static): {}",
-                shown,
-                if found.is_empty() { "通过" } else { "违规" }
-            );
-            violations.extend(found);
-            continue;
+        let is_static = entry.variant == Some(variant::Variant::Static);
+        let mut found = Vec::new();
+        if is_static {
+            found.extend(libinstall::check_static(&own));
         }
-        let report = libinstall::check_shared(&own, &closure, &providers)?;
+        let dirs: &[&str] = if is_static {
+            &["bin"]
+        } else {
+            &["lib", "lib64", "bin"]
+        };
+        let report = libinstall::check_dynamic(&own, dirs, &closure, &providers)?;
+        found.extend(libinstall::check_static_needed(&own, &statics)?);
         println!(
-            "  {}: {} 个动态 ELF，{} 条违规",
+            "  {}{}: {} 个动态 ELF，{} 条违规",
             shown,
+            if is_static { " (static)" } else { "" },
             report.files,
-            report.violations.len()
+            report.violations.len() + found.len()
         );
+        violations.extend(found);
         for (file, libs) in &report.system {
             let names: Vec<String> = libs
                 .iter()
@@ -8020,9 +8237,16 @@ mod tests {
         assert!(parse_cli_features(&["a,,b".to_owned()]).is_err());
         assert!(parse_cli_features(&["-".to_owned()]).is_err());
 
-        // 多个参数按顺序合成；后一个的 `...` 指向前一个的结果。
-        let (expr, _) = parse_cli_features(&["...".to_owned(), "...,-router".to_owned()]).unwrap();
-        assert_eq!(expr.to_tokens(), ["...", "-router"]);
+        // 多个参数按顺序合成：后一个在前一个的结果上加减。
+        let (expr, _) = parse_cli_features(&["rocksdb".to_owned(), "-router".to_owned()]).unwrap();
+        assert_eq!(expr.to_tokens(), ["rocksdb", "-router"]);
+        let (expr, _) =
+            parse_cli_features(&["rocksdb".to_owned(), "-*,router".to_owned()]).unwrap();
+        assert_eq!(expr.to_tokens(), ["-*", "router"]);
+        let err = parse_cli_features(&["...,a".to_owned()])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("不再用 ..."), "{err}");
         // 空值之后的参数从空重新累积。
         let (expr, clear) =
             parse_cli_features(&["rocksdb".to_owned(), "".to_owned(), "router".to_owned()])
@@ -8045,9 +8269,10 @@ mod tests {
             .eval(&bundle)
         };
         assert_eq!(eval(&[]), ["xcrypt"]);
-        assert!(eval(&["...", "-xcrypt"]).is_empty());
+        assert!(eval(&["-xcrypt"]).is_empty());
         assert_eq!(eval(&["xcrypt"]), ["xcrypt"]);
-        assert_eq!(eval(&["...", "router"]), ["xcrypt", "router"]);
-        assert!(eval(&["[]"]).is_empty());
+        assert_eq!(eval(&["router"]), ["xcrypt", "router"]);
+        assert_eq!(eval(&["-*", "router"]), ["router"]);
+        assert!(eval(&["-*"]).is_empty());
     }
 }

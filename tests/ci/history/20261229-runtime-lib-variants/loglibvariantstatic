@@ -1,0 +1,25 @@
+runtime-lib openssl  Platform Bundle fedora43
+  编译器: gcc 15.3.1
+  [deps] zlib 2.3.3 (线 2.3, shared) 已复用 → /tmp/opencode/v5/.phprt/opt/zlib-ng-compat-2.3.3-79d3bfd1  build_id=79d3bfd11e170f29
+  [deps] openssl 3.5.10 (线 3.5, static) 编译 → /tmp/opencode/v5/.phprt/opt/openssl-3.5.10-c1ebe304  build_id=c1ebe304c03cdad4
+源码缓存: /home/z/testphp/downloads
+并发: 10 个文件（每站点 2），单文件分片 4（≥8 MB 才启用）
+[deps] zlib 2.3.3 ✓ 复用（跳过下载）
+[2/2] [deps] openssl 3.5.10 下载中
+[deps] openssl 3.5.10 ✓ 已存在（50.9 MB）
+下载完成: 0 个，已存在 1 个，复用 1 个
+
+编译并安装（按构建顺序，2 个）
+[deps] zlib (zlib-ng-compat) 2.3.3 (shared) ✓ 已复用
+[1/1] [deps] openssl 3.5.10 解压 openssl-3.5.10.tar.gz → .phprt/build/deps/src/openssl/openssl-3.5.10-c1ebe304-6b3c70ca/src
+[deps] openssl 3.5.10 ✓ 解压完成
+[2/2] [deps] openssl 3.5.10 (static) configure
+[2/2] [deps] openssl 3.5.10 (static) build
+[2/2] [deps] openssl 3.5.10 (static) install
+[2/2] [deps] openssl 3.5.10 (static) cleanup
+[deps] openssl 3.5.10 (static) ✓ 完成
+编译完成: 1 个，复用 1 个，已构建跳过 0 个
+
+安装后检查（只查本次编译的条目）：
+  /tmp/opencode/v5/.phprt/opt/openssl-3.5.10-c1ebe304 (static): 1 个动态 ELF，0 条违规
+    系统库 /tmp/opencode/v5/.phprt/opt/openssl-3.5.10-c1ebe304/bin/openssl: libc.so.6 => /lib64/libc.so.6

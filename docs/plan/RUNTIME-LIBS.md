@@ -90,7 +90,7 @@ FFI 要引入哪个库是用户的事，和库属于哪个产品无关；这个�
      RPATH。
    - 待定项见第 5、6 节。
 
-### 5.2 CLI（已确认；已实现的部分见 `docs/manual/USER.md` §4.9 / §4.10，§5.5 的改动未实现）
+### 5.2 CLI（已确认；已实现，见 `docs/manual/USER.md` §4.9 / §4.10）
 
 单独装到 opt 用 `install --type=runtime-lib <包>@<线>`；`--type` 默认 `product`（已确认），现有命令不变；和产品一起编用参数 `--runtime-lib`（已确认的名字），
 不写进 `--component`，也不叫 `--lib`（读起来像依赖，和 `--dep` 分不清）。
@@ -209,7 +209,7 @@ static 变体：`lib` 下有 `.a`、没有 `.so`；`bin` 里有动态 ELF 时（
 - `show --type=runtime-lib` / `list` 要不要有：没有 state，只能按 `plan` 算出的 build_id 去 opt 找
   `build.json`。
 
-### 5.5 参数归类与根库配置（已确认，未实现）
+### 5.5 参数归类与根库配置（已确认，已实现）
 
 安装目标是 product 还是 runtime-lib，只决定装到哪（product-local 复制 / 只进 opt）和有没有
 state（product 能 add / remove / update / scheme）。参数能不能用看目标自己声明了什么，

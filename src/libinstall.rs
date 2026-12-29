@@ -22,14 +22,18 @@ pub struct LibSpec {
     pub line: Option<String>,
 }
 
-/// 解析 `<包>[@线]`。形态、feature 用 `--dep <包>=...` 写，不写在值里。
+/// 解析 `<包>[@线]`（`--type=runtime-lib` 的目标）。根库的 feature、形态用 `--feature` /
+/// `--lib-variant` 写，不写在值里。
 pub fn parse(text: &str) -> Result<LibSpec> {
     if text.contains('=') || text.contains(',') {
-        let name = text.split(['@', '=', ',']).next().unwrap_or(text);
         bail!(
-            "{text} 写法不合法：值只写 <包>[@线]；形态和 feature 用 --dep '{name}=variant:...,feature:[...]'"
+            "{text} 写法不合法：值只写 <包>[@线]；根库 feature 用 --feature，形态用 --lib-variant"
         );
     }
+    parse_target(text)
+}
+
+fn parse_target(text: &str) -> Result<LibSpec> {
     let (package, line) = match text.split_once('@') {
         Some((package, line)) => {
             if line.is_empty() {
@@ -49,6 +53,114 @@ pub fn parse(text: &str) -> Result<LibSpec> {
         package: package.to_owned(),
         line,
     })
+}
+
+/// 产品命令里一条 `--runtime-lib`：`<包>[@线][=feature:[...],deps-variant:shared|static]`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeLibValue {
+    pub spec: LibSpec,
+    /// 根库 feature 表达式；空表示没写。
+    pub features: Vec<String>,
+    /// 根库闭包里 runtime-lib 独有依赖的形态；None 表示没写（默认 shared）。
+    pub deps_variant: Option<crate::variant::Variant>,
+}
+
+/// 解析产品命令的 `--runtime-lib` 值。值上只能写 `feature:` 和 `deps-variant:`，其他属性
+/// 按原因报错。
+pub fn parse_runtime_lib(text: &str) -> Result<RuntimeLibValue> {
+    let (head, attrs) = match text.split_once('=') {
+        Some((head, attrs)) => (head, Some(attrs)),
+        None => (text, None),
+    };
+    if head.contains(',') {
+        bail!("{text} 写法不合法：属性写在 = 后面，如 '<包>@<线>=feature:[...]'");
+    }
+    let spec = parse_target(head)?;
+    let mut out = RuntimeLibValue {
+        spec,
+        features: Vec::new(),
+        deps_variant: None,
+    };
+    let Some(attrs) = attrs else {
+        return Ok(out);
+    };
+    if attrs.trim().is_empty() {
+        bail!("{text} 的 = 后面没有属性");
+    }
+    let mut seen = BTreeSet::new();
+    for item in crate::recipe::split_top(attrs, ',')? {
+        let item = item.trim();
+        let (key, value) = item
+            .split_once(':')
+            .ok_or_else(|| anyhow!("{text} 的属性 {item} 写法不合法，写成 键:值"))?;
+        if !seen.insert(key.to_owned()) {
+            bail!("{text} 里重复写了 {key}:");
+        }
+        match key {
+            "feature" => {
+                let inner = value
+                    .strip_prefix('[')
+                    .and_then(|rest| rest.strip_suffix(']'))
+                    .ok_or_else(|| anyhow!("{text} 的 feature: 写成 feature:[名字,-名字]"))?;
+                let items: Vec<String> = inner
+                    .split(',')
+                    .map(|item| item.trim().to_owned())
+                    .filter(|item| !item.is_empty())
+                    .collect();
+                let expr = crate::spec::FeatureExpr::from_list(&items)
+                    .map_err(|err| anyhow!("{text} 的 feature: 不合法：{err}"))?;
+                out.features = expr.to_tokens();
+            }
+            "deps-variant" => {
+                out.deps_variant =
+                    Some(crate::variant::Variant::parse(value).ok_or_else(|| {
+                        anyhow!("{text} 的 deps-variant:{value} 不合法，只能是 shared 或 static")
+                    })?);
+            }
+            "version" => bail!(
+                "{text}: version: 和 @线 重复，版本写在 {}@<线>",
+                out.spec.package
+            ),
+            "lib-variant" | "variant" => bail!(
+                "{text}: {key}: 不能写；和产品一起装的运行时库固定 shared（dlopen 只能加载 .so）"
+            ),
+            "source" => bail!("{text}: source: 不能写；运行时库必须由 phprt 构建"),
+            "provider" => bail!("{text}: provider: 不能写；值本身就是包名"),
+            "dep" => {
+                bail!("{text}: dep: 不能写；闭包和产品一起求解，一个依赖只有一个结果，约束写 --dep")
+            }
+            other => bail!(
+                "{text}: 不认识的属性 {other}:；--runtime-lib 的值上只能写 feature: 和 deps-variant:"
+            ),
+        }
+    }
+    Ok(out)
+}
+
+/// 把 [`RuntimeLibValue`] 写回 `--runtime-lib` 的值（scheme 导出用）。
+pub fn render_runtime_lib(
+    package: &str,
+    line: &str,
+    features: &[String],
+    deps_variant: Option<crate::variant::Variant>,
+) -> String {
+    let mut out = package.to_owned();
+    if !line.is_empty() {
+        out.push('@');
+        out.push_str(line);
+    }
+    let mut attrs = Vec::new();
+    if !features.is_empty() {
+        attrs.push(format!("feature:[{}]", features.join(",")));
+    }
+    if let Some(variant) = deps_variant {
+        attrs.push(format!("deps-variant:{variant}"));
+    }
+    if !attrs.is_empty() {
+        out.push('=');
+        out.push_str(&attrs.join(","));
+    }
+    out
 }
 
 /// 包对应的依赖槽：provider 包填它声明的槽，其余就是同名槽。
@@ -126,7 +238,38 @@ pub fn root_choice(
     )
 }
 
-/// 校验 `--dep`：根包只能写形态和 feature（版本只从 `@线` 给）；指向闭包里没有的槽报错。
+/// `--dep` 只写根库的依赖；写根库自己时报错并给出根库配置的写法。
+pub fn reject_root_dep(
+    spec: &LibSpec,
+    slot: &str,
+    dep_specs: &[crate::lock::DepSpec],
+) -> Result<()> {
+    if let Some(dep) = dep_specs.iter().find(|dep| dep.name == slot) {
+        let package = &spec.package;
+        bail!(
+            "--dep {} 写的是本次安装的库本身；根库的配置不写在 --dep 里：\n  \
+             版本:     phprt install --type=runtime-lib {package}@<线>\n  \
+             feature:  --feature <名字>[,-名字]\n  \
+             形态:     --lib-variant shared|static\n\
+             --dep 只写 {package} 的依赖",
+            dep.name
+        );
+    }
+    Ok(())
+}
+
+/// `--feature` 的值：逗号分隔或重复写，空项忽略。
+pub fn parse_features(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// 校验 `--dep` 指向的槽都在闭包里。
 pub fn check_dep_specs(
     spec: &LibSpec,
     slot: &str,
@@ -135,19 +278,6 @@ pub fn check_dep_specs(
 ) -> Result<()> {
     for dep in dep_specs {
         if dep.name == slot {
-            if dep.version.is_some() || dep.provider.is_some() {
-                bail!(
-                    "--dep {} 给根包写了版本；版本只从 {}@<线> 给",
-                    dep.name,
-                    spec.package
-                );
-            }
-            if dep.source.is_some() {
-                bail!(
-                    "--dep {} 不能给根包写 source:；根包固定由 phprt 构建",
-                    dep.name
-                );
-            }
             continue;
         }
         if !closure.contains(&dep.name) {
@@ -312,7 +442,8 @@ fn prefix_of<'a>(closure: &'a [ClosurePrefix], name: &str) -> Option<&'a Path> {
         .map(|item| item.prefix.as_path())
 }
 
-/// shared 变体的检查：对前缀下 lib / lib64 / bin 的每个动态 ELF：
+/// 动态 ELF 的检查：对前缀下 `dirs`（shared 变体是 lib / lib64 / bin，static 变体只有 bin）
+/// 的每个动态 ELF：
 ///
 /// 1. `DT_RPATH` 含自己的 `lib`（有 `lib64` 时也含）；
 /// 2. 没有 `DT_RUNPATH`；
@@ -320,8 +451,9 @@ fn prefix_of<'a>(closure: &'a [ClosurePrefix], name: &str) -> Option<&'a Path> {
 /// 4. 清空 `LD_LIBRARY_PATH` 跑 ldd，闭包 dep 提供的 SONAME 解析到该 dep 前缀，
 ///    `not found` 报错；
 /// 5. 解析到系统的库只记录，不报错。
-pub fn check_shared(
+pub fn check_dynamic(
     own: &ClosurePrefix,
+    dirs: &[&str],
     closure: &[ClosurePrefix],
     providers: &BTreeMap<String, String>,
 ) -> Result<CheckReport> {
@@ -331,7 +463,7 @@ pub fn check_shared(
         .map(|dir| dir.display().to_string())
         .collect();
     let mut files = Vec::new();
-    for dir in ["lib", "lib64", "bin"] {
+    for dir in dirs {
         crate::build::collect_elf_files(&own.prefix.join(dir), &mut files)?;
     }
     for path in files {
@@ -424,7 +556,7 @@ pub fn check_shared(
     Ok(report)
 }
 
-/// static 变体的检查：前缀里有 `.a`，没有 `.so`。
+/// static 变体的检查：`lib` / `lib64` 里有 `.a`，没有 `.so`（`bin` 由 [`check_dynamic`] 查）。
 pub fn check_static(own: &ClosurePrefix) -> Vec<Violation> {
     let mut has_archive = false;
     let mut out = Vec::new();
@@ -458,12 +590,37 @@ pub fn check_static(own: &ClosurePrefix) -> Vec<Violation> {
     out
 }
 
-/// `--type=runtime-lib` 的目标必须是 dep 包；不是时按 packages 里实际有的东西给出可执行的写法。
+/// 报错里给出的写法：单独装（`phprt <命令> --type=runtime-lib`）还是和产品一起装（`--runtime-lib`）。
+pub enum LibUsage<'a> {
+    Standalone { command: &'a str },
+    WithProduct,
+}
+
+impl LibUsage<'_> {
+    fn flag(&self) -> &'static str {
+        match self {
+            LibUsage::Standalone { .. } => "--type=runtime-lib",
+            LibUsage::WithProduct => "--runtime-lib",
+        }
+    }
+
+    fn write(&self, package: &str) -> String {
+        match self {
+            LibUsage::Standalone { command } => {
+                format!("phprt {command} --type=runtime-lib {package}@<线>")
+            }
+            LibUsage::WithProduct => format!("--runtime-lib {package}@<线>"),
+        }
+    }
+}
+
+/// `--type=runtime-lib` / `--runtime-lib` 的目标必须是 dep 包；不是时按 packages 里实际有的
+/// 东西给出可执行的写法。
 pub fn ensure_dep(
     metas: &[RecipeMeta],
     products: &BTreeSet<String>,
     spec: &LibSpec,
-    command: &str,
+    usage: &LibUsage,
 ) -> Result<()> {
     let name = spec.package.as_str();
     if metas
@@ -472,12 +629,21 @@ pub fn ensure_dep(
     {
         return Ok(());
     }
+    let prefix = match usage {
+        LibUsage::Standalone { .. } => String::new(),
+        LibUsage::WithProduct => format!("--runtime-lib {name}: "),
+    };
     let shown = match &spec.line {
         Some(line) => format!("{name}@{line}"),
         None => name.to_owned(),
     };
     if products.contains(name) {
-        bail!("{name} 是产品，不是依赖库；去掉 --type=runtime-lib：phprt {command} {name}@<系列>");
+        match usage {
+            LibUsage::Standalone { command } => bail!(
+                "{name} 是产品，不是依赖库；去掉 --type=runtime-lib：phprt {command} {name}@<系列>"
+            ),
+            LibUsage::WithProduct => bail!("{prefix}{name} 是产品，产品不能作为运行时库"),
+        }
     }
     let providers: Vec<&str> = metas
         .iter()
@@ -487,10 +653,11 @@ pub fn ensure_dep(
     if !providers.is_empty() {
         let lines: Vec<String> = providers
             .iter()
-            .map(|package| format!("  phprt {command} --type=runtime-lib {package}@<线>"))
+            .map(|package| format!("  {}", usage.write(package)))
             .collect();
         bail!(
-            "{name} 是依赖槽，不是包；--type=runtime-lib 只写包名。提供 {name} 的包：\n{}",
+            "{prefix}{name} 是依赖槽，不是包；{} 只写包名。提供 {name} 的包：\n{}",
+            usage.flag(),
             lines.join("\n")
         );
     }
@@ -498,31 +665,60 @@ pub fn ensure_dep(
         .iter()
         .any(|meta| meta.kind == Kind::Component && meta.name == name)
     {
-        bail!("{name} 是组件，不是依赖库；组件用 phprt add <产品>@<系列> {name}");
+        bail!("{prefix}{name} 是组件，不是依赖库；组件用 phprt add <产品>@<系列> {name}");
     }
-    bail!("没有依赖库 {shown}（packages/dep 里没有这个包）")
+    bail!("{prefix}没有依赖库 {shown}（packages/dep 里没有这个包）")
 }
 
-/// `--runtime-lib` 的包必须是 dep 包；报错写法同 `--type=runtime-lib`，提示里给 `--runtime-lib`。
-pub fn ensure_runtime_lib(
-    metas: &[RecipeMeta],
-    products: &BTreeSet<String>,
-    spec: &LibSpec,
-    command: &str,
-) -> Result<()> {
-    ensure_dep(metas, products, spec, command).map_err(|err| {
-        anyhow!(
-            "--runtime-lib {}: {}",
-            spec.package,
-            err.to_string()
-                .replace("--type=runtime-lib 只写包名", "--runtime-lib 只写包名")
-                .replace(
-                    &format!("phprt {command} --type=runtime-lib "),
-                    "--runtime-lib "
-                )
-                .replace("去掉 --type=runtime-lib：", "产品不能作为运行时库：")
-        )
-    })
+/// 闭包里 static 依赖的归档名对应的 SONAME 前缀：`libz.a` -> `libz.so`。
+pub fn static_sonames(closure: &[ClosurePrefix]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for item in closure {
+        for dir in lib_dirs(&item.prefix) {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if let Some(stem) = name.strip_suffix(".a") {
+                    out.insert(format!("{stem}.so"), item.name.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 闭包里 static 依赖应已链进产物：它的 SONAME 出现在 `DT_NEEDED` 里说明上游绕过 opt 的
+/// `.a` 去链了别处（通常是系统）的共享库。
+pub fn check_static_needed(
+    own: &ClosurePrefix,
+    statics: &BTreeMap<String, String>,
+) -> Result<Vec<Violation>> {
+    let mut files = Vec::new();
+    for dir in ["lib", "lib64", "bin"] {
+        crate::build::collect_elf_files(&own.prefix.join(dir), &mut files)?;
+    }
+    let mut out = Vec::new();
+    for path in files {
+        let Some(info) = crate::elf::read(&path) else {
+            continue;
+        };
+        for needed in &info.needed {
+            let matched = statics
+                .iter()
+                .find(|(stem, _)| needed == *stem || needed.starts_with(&format!("{stem}.")));
+            if let Some((_, dep)) = matched {
+                out.push(Violation {
+                    file: path.clone(),
+                    message: format!(
+                        "DT_NEEDED {needed}：dep {dep} 是 static，应已链进产物，实际链了共享库"
+                    ),
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -542,6 +738,35 @@ mod tests {
     }
 
     #[test]
+    fn parses_runtime_lib_attributes() {
+        let value =
+            parse_runtime_lib("libvips@8.19=feature:[jpeg,-webp],deps-variant:static").unwrap();
+        assert_eq!(value.spec.package, "libvips");
+        assert_eq!(value.spec.line.as_deref(), Some("8.19"));
+        assert_eq!(value.features, vec!["jpeg", "-webp"]);
+        assert_eq!(value.deps_variant, Some(crate::variant::Variant::Static));
+        assert_eq!(
+            render_runtime_lib("libvips", "8.19", &value.features, value.deps_variant),
+            "libvips@8.19=feature:[jpeg,-webp],deps-variant:static"
+        );
+        assert_eq!(render_runtime_lib("lmdb", "", &[], None), "lmdb");
+        for (text, want) in [
+            ("libvips@8.19=version:8.19", "和 @线 重复"),
+            ("libvips@8.19=lib-variant:static", "固定 shared"),
+            ("libvips@8.19=variant:static", "固定 shared"),
+            ("libvips@8.19=source:system", "必须由 phprt 构建"),
+            ("libvips@8.19=provider:x", "值本身就是包名"),
+            ("libvips@8.19=dep:glib[x]", "约束写 --dep"),
+            ("libvips@8.19=deps-variant:fat", "只能是 shared 或 static"),
+            ("libvips@8.19=x:y", "不认识的属性"),
+            ("libvips@8.19=", "没有属性"),
+        ] {
+            let err = parse_runtime_lib(text).unwrap_err().to_string();
+            assert!(err.contains(want), "{text}: {err}");
+        }
+    }
+
+    #[test]
     fn rejects_bad_specs() {
         assert!(parse("").is_err());
         assert!(parse("lmdb@").is_err());
@@ -550,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn dep_specs_cannot_version_root_or_target_outside_closure() {
+    fn dep_specs_cannot_name_root_or_target_outside_closure() {
         let spec = parse("libvips@8.19").unwrap();
         let closure: BTreeSet<String> = ["libvips", "glib"].iter().map(|s| s.to_string()).collect();
         let dep = |name: &str| crate::lock::DepSpec {
@@ -558,16 +783,18 @@ mod tests {
             version: Some("1".into()),
             ..Default::default()
         };
-        let err = check_dep_specs(&spec, "libvips", &[dep("libvips")], &closure)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("版本只从 libvips@<线> 给"), "{err}");
         let variant = crate::lock::DepSpec {
             name: "libvips".into(),
             variant: Some("static".into()),
             ..Default::default()
         };
-        assert!(check_dep_specs(&spec, "libvips", &[variant], &closure).is_ok());
+        for root in [dep("libvips"), variant] {
+            let err = reject_root_dep(&spec, "libvips", &[root])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("写的是本次安装的库本身"), "{err}");
+            assert!(err.contains("--lib-variant"), "{err}");
+        }
         let err = check_dep_specs(&spec, "libvips", &[dep("openssl")], &closure)
             .unwrap_err()
             .to_string();

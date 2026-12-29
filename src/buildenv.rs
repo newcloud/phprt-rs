@@ -388,7 +388,12 @@ fn record_build_selection(
 }
 
 /// 返回 true 表示命令已经转发进容器并处理完退出码。
-pub fn maybe_forward(cli: &Cli, resources_root: &Path) -> Result<bool> {
+/// `lib_spec` 是 `--type=runtime-lib` 的目标（由调用方解析），产品命令为 None。
+pub fn maybe_forward(
+    cli: &Cli,
+    resources_root: &Path,
+    lib_spec: Option<&crate::libinstall::LibSpec>,
+) -> Result<bool> {
     if in_container() {
         return Ok(false);
     }
@@ -486,12 +491,11 @@ pub fn maybe_forward(cli: &Cli, resources_root: &Path) -> Result<bool> {
     }
     // `--type=runtime-lib` 单独构建没有 state：只按本次 --image / --instance 选构建环境，
     // 不记录、不沿用；实例名按包名取。
-    let runtime_lib = crate::is_runtime_lib(&cli.cmd);
-    let (target_name, series, state_file, project) = if runtime_lib {
-        let (package, line) = target.split_once('@').unwrap_or((target.as_str(), ""));
+    let runtime_lib = lib_spec.is_some();
+    let (target_name, series, state_file, project) = if let Some(spec) = lib_spec {
         (
-            format!("runtime-lib-{package}"),
-            line.to_owned(),
+            format!("runtime-lib-{}", spec.package),
+            spec.line.clone().unwrap_or_default(),
             None,
             ProjectState::default(),
         )

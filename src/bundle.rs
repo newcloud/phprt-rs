@@ -1739,10 +1739,10 @@ fn parse_bundle_features(
         .as_array()
         .ok_or_else(|| anyhow!("{} 的 {label}.features 必须是数组", path.display()))?;
     if list.is_empty() {
-        return Ok(crate::spec::FeatureExpr {
-            empty: true,
-            ..Default::default()
-        });
+        bail!(
+            "{} 的 {label}.features = [] 不再表示清空；清空写 [\"-*\"]，不改默认就删掉这一行",
+            path.display()
+        );
     }
     let mut items = Vec::new();
     for item in list {
@@ -4804,7 +4804,7 @@ static_library_args = "--strip-debug"
     #[test]
     fn dep_options_are_parsed_and_validated() {
         let body = format!(
-            "{}\n[deps]\nlibxcrypt = \"4.5\"\n[dep_options.libxcrypt.\"4.5\"]\nvariant = \"static\"\nfeatures = [\"...\", \"x\"]\n",
+            "{}\n[deps]\nlibxcrypt = \"4.5\"\n[dep_options.libxcrypt.\"4.5\"]\nvariant = \"static\"\nfeatures = [\"x\"]\n",
             header("nginx", "1.29")
         );
         let bundle = load_text("dep-options", &body).unwrap();
@@ -4887,7 +4887,7 @@ static_library_args = "--strip-debug"
     #[test]
     fn component_options_parse_fields_and_reject_bad_values() {
         let body = format!(
-            "{}\n[components]\nswoole = \"6.3\"\n[component_options.swoole.\"6.3\"]\nmode = \"shared\"\nfeatures = [\"...\", \"cares\", \"-pgsql\"]\ndeps = {{ liburing = [\"a\", \"b\"] }}\ncomponent_deps = {{ gd = [] }}\n",
+            "{}\n[components]\nswoole = \"6.3\"\n[component_options.swoole.\"6.3\"]\nmode = \"shared\"\nfeatures = [\"cares\", \"-pgsql\"]\ndeps = {{ liburing = [\"a\", \"b\"] }}\ncomponent_deps = {{ gd = [] }}\n",
             header("php", "8.6")
         );
         let bundle = load_text("component-options", &body).unwrap();
@@ -4908,6 +4908,8 @@ static_library_args = "--strip-debug"
         for (extra, needle) in [
             ("bogus = 1", "未知字段 bogus"),
             ("features = [\"a\", \"-a\"]", "不能同时开关"),
+            ("features = [\"...\", \"a\"]", "不再用 ..."),
+            ("features = []", "清空写 [\"-*\"]"),
             ("deps = { liburing = [\"...\"] }", "只接受 feature 名"),
             ("component_deps = { gd = [\"...\"] }", "只接受 feature 名"),
             ("mode = \"\"", "不能为空"),
@@ -5381,7 +5383,7 @@ gd = {}
         std::fs::write(
             root.join("bundles/php/8.5.toml"),
             format!(
-                "{}[component_options.gd.\"8.5\"]\nfeatures = [\"...\", \"webp\", \"-jpeg\"]\nmode = \"static\"\ndeps = {{ libzip = [\"x\"], zlib = [] }}\n[dep_options.zlib.\"1.3\"]\nfeatures = [\"...\", \"nghttp2\"]\nvariant = \"static\"\n",
+                "{}[component_options.gd.\"8.5\"]\nfeatures = [\"webp\", \"-jpeg\"]\nmode = \"static\"\ndeps = {{ libzip = [\"x\"], zlib = [] }}\n[dep_options.zlib.\"1.3\"]\nfeatures = [\"nghttp2\"]\nvariant = \"static\"\n",
                 header("php", "8.5")
             ),
         )

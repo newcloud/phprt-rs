@@ -354,8 +354,8 @@ features = ["simd"]
   消费者约束，不用于 Options 匹配。
 - 只有这个依赖以 managed 来源进入最终依赖图时才应用；换线、换 Provider 或来源为
   `bundled` / `system` 时块不生效也不报能力错误。
-- 产品系列的 Bundle 也可以写 `[dep_options]`，同作用域按层覆盖；`features` 支持
-  `...` / `-名字` / `[]` 集合表达式。
+- 产品系列的 Bundle 也可以写 `[dep_options]`，同作用域按层合成：`features` 在下层结果上
+  加减（`名字` / `-名字`），`"-*"` 先清空下层结果；`features = []` 报错。
 - 未知 feature 名始终报错；已声明但 `requires` 不满足时 Bundle 默认告警丢弃，
   CLI / State 显式选择报错。
 - 命令行用 `--component 'curl=dep:libcurl[brotli,ldap]'` 追加，`[-zlib]` 关闭默认项；
@@ -364,7 +364,7 @@ features = ["simd"]
 libcurl 的默认集对应 Fedora common 段；`brotli` / `libpsl` / `libssh` / `ldap` /
 `gssapi` 只在显式选择时打开，`zstd` 固定关闭。默认构建并安装库、头文件、pkg-config
 和 `curl-config` 脚本，不构建 `curl` / `wcurl` 可执行文件；需要命令行程序时打开默认
-关闭的 `bin` feature（例如 `--dep 'libcurl=feature:[...,bin]'`，或写进
+关闭的 `bin` feature（例如 `--dep 'libcurl=feature:[bin]'`，或写进
 `[dep_options]` 的 `features`）。7.88 线额外显式传 `--enable-ipv6`：旧 configure 的
 IPv6 探测在 GCC 15 / gnu17 下会误判，且 pecl_http 的默认 `address_scope` 选项要求
 libcurl 带 IPv6 支持；8.23 的探测正常，不强制。
@@ -447,6 +447,15 @@ phprt show php@8.5         # installed / pending / available
 - `plan` 能提前暴露约束冲突、`source.toml` 缺线、版本线不支持当前产品。
 - `install` 会下载、解压、编译；失败时看日志末尾和错误信息，不要靠改 state 绕过。
 - `show` 只反映方案和安装状态；`--installed` / `--pending` 可以只看其中一类。
+
+只改了依赖库 recipe 时，先单独装它，不用编整个产品：
+
+```bash
+phprt install --type=runtime-lib zstd@1.6 --no-refresh
+phprt install --type=runtime-lib zstd@1.6 --lib-variant static --no-refresh
+```
+
+只装进 opt，装完做依赖隔离检查；参数和检查见 [USER.md](USER.md) §4.9。
 
 只验证下载时可以加 `--downloads`；缓存齐全时可以用 `--offline`。通用参数见
 [USER.md](USER.md)。

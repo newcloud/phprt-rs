@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -99,8 +100,56 @@ def load_packages(root: Path) -> tuple[list[dict], list[str]]:
     return packages, errors
 
 
+# 写进命令 / configure 字符串里的独立编译器命令：不跟随 --toolchain / Platform 的编译器族。
+# 前面是行首、空白、引号、括号、; & | `，后面是空白或结尾；--disable-gcc-warnings 这类不算。
+HARDCODED_COMPILER = re.compile(r"""(?:^|[\s"'(;&|`])(gcc|g\+\+|clang|clang\+\+|cc|c\+\+)(?=\s|$)""")
+STRING_LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def check_hardcoded_compilers(root: Path) -> list[str]:
+    """recipe 的字符串里不能直接写编译器命令；按 ctx["compiler"] 选的写法放行。"""
+    out = []
+    for path in collect_files(root / "packages", suffix=".star"):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("#", 1)[0] if not line.lstrip().startswith("#") else ""
+            if not code or 'ctx["compiler"]' in code:
+                continue
+            for literal in STRING_LITERAL.findall(code):
+                # 只查命令 / configure 字符串：字典的 key（"gcc": …）和单独一个词的值
+                # （profile env 的 "CC": "gcc"，会被编译器选择覆盖）不算。
+                if " " not in literal.strip():
+                    continue
+                match = HARDCODED_COMPILER.search(literal)
+                if match:
+                    out.append(
+                        f"{path.relative_to(root)}:{number}: 命令里写死了编译器 {match.group(1)}；"
+                        f"用 $CC / $CXX，或按 ctx[\"compiler\"] 选"
+                    )
+    return out
+
+
+def empty_sha256(root: Path) -> list[str]:
+    """source.toml 里没填 sha256 的条目；新加的线可以先空着，回填前不要提交。"""
+    out = []
+    for path in collect_files(root / "packages", name="source.toml"):
+        try:
+            table = tomllib.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - load_packages 已报 TOML 错误
+            continue
+        for line, block in table.get("versions", {}).items():
+            for artifact in block.get("artifacts", []):
+                if not artifact.get("sha256", "").strip():
+                    out.append(f"{path.relative_to(root)}: versions.{line} {artifact.get('version')} 没有 sha256")
+    return out
+
+
 def main() -> int:
     root = Path.cwd()
+    for message in empty_sha256(root):
+        print(f"warning: {message}", file=sys.stderr)
+    compiler_errors = check_hardcoded_compilers(root)
+    for message in compiler_errors:
+        print(f"error: {message}", file=sys.stderr)
     packages, package_errors = load_packages(root)
     errors: list[tuple[Path | None, str, list[Path]]] = [
         (None, message, []) for message in package_errors
@@ -298,7 +347,7 @@ def main() -> int:
             seen_targets[target_key] = rel
 
     if not errors:
-        return 0
+        return 1 if compiler_errors else 0
 
     print("Product Bundle validation failed:", file=sys.stderr)
     for path, message, conflicting in errors:

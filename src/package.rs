@@ -1145,6 +1145,7 @@ struct SourceVersion {
 struct SourceArtifact {
     version: String,
     url: String,
+    #[serde(default)]
     sha256: String,
 }
 
@@ -1221,13 +1222,6 @@ fn parse_source(path: &Path) -> Result<Source> {
             if artifact.url.trim().is_empty() {
                 bail!(
                     "{}: versions.{line}.{} 缺少 url",
-                    path.display(),
-                    artifact.version
-                );
-            }
-            if artifact.sha256.trim().is_empty() {
-                bail!(
-                    "{}: versions.{line}.{} 缺少 sha256",
                     path.display(),
                     artifact.version
                 );
@@ -1364,6 +1358,31 @@ mod tests {
         let catalog = sources.to_catalog();
         assert_eq!(catalog.get("libpq", "18").unwrap().version, "18.7");
         assert_eq!(catalog.get("libpq", "19").unwrap().version, "19.0");
+    }
+
+    #[test]
+    fn source_artifact_without_sha256_parses_as_empty() {
+        let dir = temp_package(
+            "no-sha256",
+            "schema = 1\nkind = \"dep\"\nname = \"demo\"\nrecipe = \"recipe.star\"\n",
+        );
+        let path = dir.join("source.toml");
+        fs::write(
+            &path,
+            r#"[versions."1.0"]
+artifacts = [
+  { version = "1.0.1", url = "https://x/demo-1.0.1.tar.gz" },
+  { version = "1.0.0", url = "https://x/demo-1.0.0.tar.gz", sha256 = "" },
+]
+"#,
+        )
+        .unwrap();
+        let source = parse_source(&path).unwrap();
+        let artifacts = &source.versions["1.0"];
+        assert!(
+            artifacts.iter().all(|a| a.sha256.is_empty()),
+            "{artifacts:?}"
+        );
     }
 
     #[test]

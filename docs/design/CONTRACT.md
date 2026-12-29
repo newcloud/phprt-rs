@@ -519,8 +519,8 @@ Bundle 只声明默认值与能力约束，Recipe 只声明能力和 `requires`�
 
 - Options 不能先合并再选线。最终 Selection 固定后，按当前作用域匹配块，按
   **Platform -> Product -> State 显式 -> CLI 显式** 合并字段；`component_options` /
-  `dep_options` 的 `features` 用集合表达式在低层结果上求值（`...` 扩展、无 `...` 替换、
-  `[]` 显式空、`-name` 关闭）。容器内层之间 Product 覆盖 Platform；同层多个命中
+  `dep_options` 的 `features` 用集合表达式在低层结果上求值（`name` 开、`-name` 关、
+  `-*` 先清空低层结果）；`features = []` 报错，清空写 `["-*"]`。容器内层之间 Product 覆盖 Platform；同层多个命中
   `[target...]` 的标量冲突报错，集合叠加。
 - 旧作用域 / 旧 Provider / 非 `managed` 来源的块不生效也不告警；换线、换 Provider 后
   上层显式 State Options 不继承，成功同步后清理旧块。
@@ -540,8 +540,8 @@ Bundle 只声明默认值与能力约束，Recipe 只声明能力和 `requires`�
   managed 图时生效，不写入 state。同层后写的块 / `[target...]` 按合并顺序覆盖上一层。
 - 默认值允许 `-名字`：在后层减掉低层默认；同名 feature 以后写的层为准。
 - 默认 Feature 的未知名字始终报错；条件不满足时告警并跳过，不拉入它的 `needs`。
-- 用户 `--dep 'x=feature:[...]'` / state 是依赖自己的集合表达式：没有 `...` 时替换默认值，
-  `[]` 是显式空；组件 `dep:NAME[...]` 和产品 recipe 的 `deps` 始终是 delta。
+- 用户 `--dep 'x=feature:[...]'` / state 是依赖自己的集合表达式，组件 `dep:NAME[...]` 和产品
+  recipe 的 `deps` 是请求；都在默认值上加减，`-*` 先清空。
 
 ```toml
 # bundles/platform/fedora43.toml：跨产品共享
@@ -625,8 +625,8 @@ libxml = {}
   自己的版本线，不能写在这里。
 - `[product].features = ["名字", ...]`：默认启用的**产品 feature**；名字必须是当前产品
   recipe `features` 的键。不写就是一个都不开，和组件默认集合无关。CLI 的 `--feature`
-  和 state 是集合表达式：没有 `...` 时替换这里的默认集合，`...` 表示在默认集合上
-  加减，`[]` 是显式空；`--feature=-名字` 可以关掉这里的默认项。
+  和 state 是集合表达式：在这里的默认集合上加减，`-*` 先清空；`--feature=-名字` 可以关掉
+  这里的默认项。
 - `[deps]` 只写依赖槽，key 必须是同名 `dep/*.star` 或 provider 声明能填的槽；值是该槽
   在 catalog 里的线。bundled 组件的同名库版本写在这里，例如 `openssl = "3.5"` 指
   OpenSSL 库，不是 PHP 的 openssl 组件。
@@ -731,9 +731,15 @@ build = autoconf(
   SONAME 别名）。所以它必须覆盖该 dep 产出的**全部**运行时 `.so`：逐个写，或用
   `lib/libfoo_*.so` 这类通配。少写不会构建失败，但 `product-local` 装出来的树会
   缺库，运行时审计才会报错。
-- static 节点构建时通过 pkg-config 查询补 `--static`，拿到
-  `Requires.private` / `Libs.private` 的传递链接参数；shared 节点不补，避免把
-  静态库拉进 `.so`。由步骤环境变量 `PHPRT_PKG_STATIC=1` 触发。
+- pkg-config 的 `--static` 只给做最终链接、并且要链 `.a` 的节点，用来拿到
+  `Requires.private` / `Libs.private` 的传递链接参数：
+  - static 的产品 / 组件节点：步骤环境变量 `PHPRT_PKG_STATIC=1`，由 pkg-config 包装脚本补 `--static`；
+  - shared 的 dep 节点链接了 static 依赖时（`--type=runtime-lib --deps-variant static`、
+    `--runtime-lib '<包>=deps-variant:static'`）：步骤环境设 `PKG_CONFIG="pkg-config --static"`。
+    meson、CMake `FindPkgConfig`、autoconf `PKG_CHECK_MODULES` 都按空格拆开这个值
+    （2026-12-29 实测，CMake 4.3.2）。
+  - static 的 dep 节点不补：它只产 `.a`，不做最终链接；shared 节点链 shared 依赖时也不补，
+    避免把 `Libs.private` 里的静态库拉进 `.so`。
 - 变体物化进 `build.configure` 和 `build.json`，因此同时进入 `inputs_digest` 和
   `signature()`；换变体是另一个 opt 条目，不覆盖旧前缀。
 - 安装后清掉不属于本变体的库文件：上游不管开关同时装 `.a` / `.so` 时（如 bzip2），
@@ -820,10 +826,10 @@ TARGET = target
   bundle `[dep_sources]` 提供。详见 §3 的依赖来源说明。
 
 - `features` 由组件的 `dep:NAME[feature]` 或 `--dep 'NAME=feature:[...]'` 启用，
-  `dep:NAME[-feature]` / `--dep 'NAME=feature:[...,-feature]'` 显式关闭（也用来抵消
+  `dep:NAME[-feature]` / `--dep 'NAME=feature:[-feature]'` 显式关闭（也用来抵消
   bundle 默认值）；没启用的 feature 会应用它的 `disable` 参数（用来关掉上游的自动
-  探测），没有 `disable` 就不传。组件的 `dep:` 列表是 delta；`--dep` 的列表是依赖
-  自己的集合表达式，没有 `...` 时替换默认值，`[]` 是显式空。
+  探测），没有 `disable` 就不传。组件的 `dep:` 列表和 `--dep` 的列表都在默认值上加减，
+  `-*` 先清空。
 - dep 的 feature 可以用 `make` 声明启用后追加的构建 / 安装命令（命令列表，每项非空，
   支持现有占位符）。Flow 命令执行完后，按 feature 名顺序展开并追加这些命令，位置在
   基础 Flow 之后、变体库清理之前；展开后的命令进入 `build_id` 和 `plan` 输出。
@@ -1191,6 +1197,37 @@ TARGET = target
   `thread_safety:nts  only zts  ← parallel(shared)  [parallel-zts]`。`reason` 为空时
   报错改为打印声明这条规则的 recipe 与 id。链接事实用于产出 `.so`、从主程序解析
   符号的组件（nginx 的 pcre2）；线程模型事实用于 `parallel` 这类只支持 ZTS 的扩展。
+- dep 也可以写 `constraints`（同一个 `conflicts()`），约束的是**这一份 dep 自己**，用来
+  遵守上游的构建限制，不打补丁绕过：
+  - `when` 写 `variant`（`shared` / `static`）和 / 或 `feature`（自己声明的 feature），
+    都写时同时成立才生效；不能写 `mode`。
+  - `fact.unit` 固定 `"self"`，两种写法互斥：`dep` + `variant`（它链接到的依赖槽是这种
+    变体；`dep` 必须在它的 `needs` 或某个 feature 的 `needs` 里）；`feature` + `enabled`
+    （自己的某个 feature 开 / 没开）。不能写 `thread_safety`。
+  - `id` 在这个 dep 里唯一；`reason` 写上游的依据（文件和行号）。
+  - 变体求完之后、构建之前校验（产品 install / plan 和 `--type=runtime-lib` 都查）；
+    链接的依赖按 `variant::resolve` 取实际变体，和构建时选前缀的规则一致。命中时报错并
+    列出能执行的改法（关 feature、改依赖变体、改自己的变体）；和 `--runtime-lib` 共用、
+    只能 shared 的依赖不给「改 static」。只校验，不改请求。
+
+  ```python
+  # libzip 1.12.1 CMakeLists.txt 第 265～269 行：libzip 是 static 时固定链 zstd::libzstd_static
+  constraints = [
+      conflicts(
+          id = "libzip-static-needs-static-zstd",
+          when = {"variant": "static", "feature": "zstd"},
+          fact = {"unit": "self", "dep": "zstd", "variant": "shared"},
+          reason = "...",
+      ),
+  ]
+  # libvips 8.19 meson.build 第 296～306 行：cgif 只在找到量化库时才查
+  conflicts(
+      id = "libvips-cgif-needs-imagequant",
+      when = {"feature": "cgif"},
+      fact = {"unit": "self", "feature": "imagequant", "enabled": False},
+  )
+  ```
+
 - `configure` 是正向参数：fold 时交给产品的 configure，standalone 时交给组件自己的
   （或 profile 步骤里的）configure。
 - 关闭参数不在组件 recipe 里，来自产品 recipe 的 `bundled_disable`。
@@ -1214,7 +1251,7 @@ TARGET = target
   - 值为空列表表示“只允许转发 feature，不加参数”；
   - 组件的 `component:NAME[a,-b]` 选择 / `[component_options].component_deps` 把
     feature 表达式作为 delta 转给目标组件；目标组件自己的 CLI / State feature
-    表达式优先级更高（没有 `...` 时替换转发请求）；
+    表达式优先级更高（在转发请求上加减，`-*` 时替换）；
   - 转发目标组件未进入方案：Bundle 默认告警丢弃，CLI / State 显式报错。
 
   ```python
@@ -1389,8 +1426,8 @@ TARGETS = {
   `show`，不参与构建。`artifacts` 只支持 `{name}`，是安装树相对路径。
   `requires` 支持 product / platform / commands / dep，显式选择不满足时报错，
   bundle 默认不满足时提示并丢弃。默认启用集合只写在 bundle 的 `features`，
-  recipe 不写默认。用户用 `--feature` 写集合表达式：`...` 引用 bundle 默认，
-  `名字` / `-名字` 加减，没有 `...` 时是精确集合，`[]` 是显式空。表达式记进
+  recipe 不写默认。用户用 `--feature` 写集合表达式：`名字` / `-名字` 在 bundle 默认上加减，
+  `-*` 先清空（`-*,a` 是精确集合）。表达式记进
   `state.json` 的 `features`；本次启用集合 = 在 bundle 默认上求值 state / CLI。
   bundle 默认值不写回 state，改了 bundle 下次构建会跟着变。
 - `configure_options`：产品里「选项名 → 参数值列表」的可组合 configure 选项，只用于

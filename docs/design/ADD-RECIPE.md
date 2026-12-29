@@ -139,8 +139,9 @@ location: https://github.com/openssl/openssl/releases/download/openssl-3.5.9/ope
 有官方校验值时写入 `sha256`。没有时先用 phprt 自带的下载把包拿全，再计算：
 
 ```bash
-# 先写一条只有 version / url 的占位线，再用 phprt 自带的下载拿全
+# 先写一条只有 version / url 的占位线（不写 sha256），再用 phprt 自带的下载拿全
 cargo run -- install php@8.5 --downloads
+cargo run -- install --type=runtime-lib <dep>@<线> --downloads   # 只加了依赖库时
 tar -tzf <下载缓存>/<项名>/<包名> >/dev/null   # 确认包完整
 sha256sum <下载缓存>/<项名>/<包名>
 ```
@@ -148,7 +149,7 @@ sha256sum <下载缓存>/<项名>/<包名>
 - 不要在下载未完成时算哈希：半截文件会得到一个能写进 catalog、但每次下载都校验失败
   的错误值。先 `tar -tzf` 能完整列出，再算。
 - `sha256` 用于缓存校验，也用于下载完成后的校验。
-- 没有 `sha256` 时只能按远端大小校验，见 [DOWNLOAD.md](../manual/USER.md) 第 7 节。
+- 没有 `sha256` 时只能按远端大小校验，见 [USER.md](../manual/USER.md) 第 8 节；回填前不要提交。
 - 下载器直连失败会按 `phprt.toml` 的 `proxy_urls` 换镜像；外部下载器只作为缓存预热，
   不要用它拼 phprt 的分片缓存。
 
@@ -495,7 +496,8 @@ PKG_CONFIG_LIBDIR=$P pkg-config --print-requires-private libwebp
 
 phprt 自己也用这套机制：`build_env` 给每个 dep 前缀加 `lib/pkgconfig` 和
 `share/pkgconfig`；静态节点的包装脚本在 `PHPRT_PKG_STATIC=1` 时给查询补
-`--static`，shared 节点不补，避免把 `Libs.private` 里的静态库拉进 `.so`。
+`--static`，shared 节点不补，避免把 `Libs.private` 里的静态库拉进 `.so`；shared 的 dep
+链接了 static 依赖时例外，补 `--static`（见 CONTRACT.md 变体一节）。
 手工核对时要自己显式写 `--static`。
 
 这是**声明侧的检查**，不是运行时保证。它查不到的情况：

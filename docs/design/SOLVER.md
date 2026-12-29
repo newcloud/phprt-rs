@@ -199,7 +199,7 @@ provider 的 `self.line` 是包线（`2.3`）；`deps.<槽>` 的 key 仍然是�
 - `[default_components]` 只是默认安装集合，条目写 `name = {}`，必须是文件最后一个表；
   Options 写在 `[component_options.<组件>."<作用域>"]`，不决定组件是否默认安装。
 - 默认组件必须是当前产品系列的 component recipe：产品 `bundled` 子集，或兼容当前系列的外部组件（如 PHP 8.6 的兼容外部扩展）。外部默认组件按 profile 的 source 默认 mode 安装。
-- 选中组件时的优先级：CLI 显式 `feature:[...]`（含 `[]`） > State 显式（作用域匹配）>
+- 选中组件时的优先级：CLI 显式 `feature:[...]`（含 `-*`） > State 显式（作用域匹配）>
   `[component_options]` > 空。组件状态保存的是带作用域的显式 Options，Bundle 默认不写入
   State；旧 State 迁移为 `migrated` 快照，只在原作用域生效，换线 / 换 Provider 后不继承
   并在成功同步时清理。
@@ -320,11 +320,10 @@ build(dep) = eval(State / CLI 表达式,
 - 组件依赖的 feature 也分三层：`[component_options]` 默认 → state → CLI 显式；
   组件自己的 `feature:[...]` 优先级最高。父组件通过 `component:NAME[...]` 或
   `[component_options].component_deps` 转发的请求是 delta：只在目标的默认集合上加减；
-  目标组件自己的 State / CLI 表达式没有 `...` 时替换转发请求，有 `...` 时在其上扩展。
+  目标组件自己的 State / CLI 表达式在转发请求上加减，有 `-*` 时替换。
   基础组件依赖目标不在方案时 Bundle 默认转发告警丢弃，CLI / State 显式转发报错。
 - 组件 `dep:` / 产品 `deps` 是 delta：多个消费者的请求取并集；同一依赖同时开启和
-  关闭时关闭优先。`--dep` / state 是依赖自己的表达式：没有 `...` 时替换默认集合，
-  `[]` 是显式空。
+  关闭时关闭优先。`--dep` / state 是依赖自己的表达式：在默认集合上加减，`-*` 先清空。
 - 跨命令用 state 保存表达式；`add` / `install` / `update` 在表达式上合成，不把
   bundle 默认值烘焙进去。`-名字` 用来抵消历史选择和 bundle 默认值；后来显式写
   正向 feature 会去掉它。

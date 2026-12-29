@@ -363,7 +363,7 @@ fn enabled_features(
 ) -> BTreeSet<String> {
     let expr = crate::spec::FeatureExpr::parse(raw).unwrap_or_default();
     let mut out: BTreeSet<String> = expr.on.clone();
-    if !expr.extend && !expr.is_unset() {
+    if expr.clear {
         return out;
     }
     if let Some(defaults) = dep_defaults.get(&target.name) {
