@@ -1,0 +1,48 @@
+# API JSON 场景：Content-Type 策略 + JSON 请求体限制 + CRS
+# 占位符 @...@ 由 share/php-demo.sh 渲染；复制到生产时改成自己的绝对路径。
+#
+# 依据：
+#   - Coraza Directives：SecRequestBodyLimit / LimitAction / InMemoryLimit /
+#     SecRequestBodyJsonDepthLimit / SecArgumentsLimit
+#   - coraza.conf-recommended：200001 JSON body processor、200002 REQBODY_ERROR、
+#     200005 ARGUMENTS_LIMIT_REACHED
+#   - CRS crs-setup.conf.example 关于 JSON 以 text/plain 提交时 WAF 不启用 JSON
+#     parser 的提示：API 必须严格限制 Content-Type
+#   - 注意：SecRequestBodyInMemoryLimit 必须 <= SecRequestBodyLimit，否则 worker
+#     启动时才报 "request body limit should be at least the memory limit"；
+#     nginx -t 不会校验规则语义。
+Include @CORAZA_CONF@
+
+SecRuleEngine On
+SecRequestBodyAccess On
+
+SecRequestBodyLimit 8192
+SecRequestBodyInMemoryLimit 4096
+SecRequestBodyLimitAction Reject
+SecRequestBodyJsonDepthLimit 16
+SecArgumentsLimit 20
+
+SecDataDir @DATA_DIR@
+
+SecAuditEngine RelevantOnly
+SecAuditLog @AUDIT_LOG@
+SecAuditLogFormat JSON
+SecAuditLogParts ABIJDEFHZ
+
+Include @CRS_SETUP@
+Include @CRS_DIR@/plugins/*-config.conf
+Include @CRS_DIR@/plugins/*-before.conf
+
+# /api/items 的写请求必须带 application/json；缺失或其它类型直接拒绝（415）
+SecRule REQUEST_FILENAME "@streq /api/items" \
+    "id:30009,phase:1,deny,status:415,log,msg:'API requires Content-Type application/json',chain"
+    SecRule REQUEST_METHOD "@rx ^(?:POST|PUT|PATCH)$" "chain"
+        SecRule &REQUEST_HEADERS:Content-Type "@eq 0" "t:none"
+
+SecRule REQUEST_FILENAME "@streq /api/items" \
+    "id:30010,phase:1,deny,status:415,log,msg:'API requires application/json',chain"
+    SecRule REQUEST_METHOD "@rx ^(?:POST|PUT|PATCH)$" "chain"
+        SecRule REQUEST_HEADERS:Content-Type "!@rx ^application/json(?:[ \t]*;|[ \t]*$)" "t:none,t:lowercase"
+
+Include @CRS_DIR@/rules/*.conf
+Include @CRS_DIR@/plugins/*-after.conf

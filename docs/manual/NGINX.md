@@ -390,10 +390,14 @@ ModSecurity 的子集，部分指令不支持（例如 `SecRequestBodyNoFilesLim
 `SecUploadFileMode`），不要直接照搬 `modsecurity.conf-recommended`。
 
 `packages/components/nginx/coraza/share/` 是按官方文档、官方 demo 和实战教程整理的
-使用示例与本地 demo：`nginx.conf.example`、`coraza.conf.example`、
-`coraza-crs.conf.example`、`demo.sh`（`/tmp` 下渲染示例、启动真实 nginx 并断言 minimal /
-DetectionOnly / CRS 4.32.0 场景，dynamic 与 static 树都可用）和 `NOTES.md`（依据表、
-用法、实测结果、边界）。
+使用示例与本地 demo：`nginx.conf.example`、`nginx-proxy.conf.example`、
+`coraza.conf.example`、`coraza-crs.conf.example`、`coraza-api-json.conf.example`、
+`coraza-upload-php.conf.example`、`demo.sh`（`/tmp` 下渲染示例、启动真实 nginx 并断言
+minimal / DetectionOnly / CRS 4.32.0，dynamic 与 static 树都可用）、
+`php-demo.sh`（nginx + Coraza + 真实 PHP 8.5 后端联合测试 JSON API 策略、JSON 解析
+限制、上传/PHP2Shell 缓解，并证明被拦截请求没有到达 PHP）、
+`security-regression.sh`（CRS 4.32/4.25.3 安全回归）和 `NOTES.md`（依据表、用法、
+实测结果、边界）。PHP2Shell 等漏洞的完整修复仍是升级 PHP 运行时，WAF 规则只是缓解。
 
 ## 8. 模块产物与重编
 

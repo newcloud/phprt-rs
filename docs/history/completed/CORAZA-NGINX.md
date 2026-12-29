@@ -206,8 +206,14 @@ testdata：
   Go 模块网络边界、与 ModSecurity 配置差异）。
 - `docs/plan/NGINX-MODULES.md` §1 组件列表与 §3.4 补充 Coraza 已完成说明并链接本文。
 - `docs/README.md` 将本文从“未实现方案”移到已完成记录的“常用直达”。
-- `packages/components/nginx/coraza/share/`：后续按用户要求补充使用示例与 `demo.sh`
-  （`NOTES.md`、`nginx.conf.example`、`coraza.conf.example`、`coraza-crs.conf.example`），
-  覆盖 minimal / DetectionOnly / CRS 4.32.0，dynamic 与 static 树均实测 13 项 PASS。
+- `packages/components/nginx/coraza/share/`：后续按用户要求补充使用示例与测试脚本
+  （`NOTES.md`、`nginx.conf.example`、`nginx-proxy.conf.example`、`coraza.conf.example`、
+  `coraza-crs.conf.example`、`coraza-api-json.conf.example`、
+  `coraza-upload-php.conf.example`、`demo.sh`、`php-demo.sh`、`security-regression.sh`）：
+  - `demo.sh`：minimal / DetectionOnly / CRS 4.32.0，dynamic 与 static 树均 13 项 PASS；
+  - `security-regression.sh`：CRS 4.32 安全回归（SQLi 多参数、上传尾部 `\`/`:`、Unicode
+    文件名）10 项 PASS；
+  - `php-demo.sh`：nginx + Coraza + PHP 8.5.14 内置 server，覆盖 JSON API 策略/解析限制、
+    上传 / PHP2Shell 虚拟补丁，断言被拦截请求未到达 PHP；dynamic 与 static 树均 36 项 PASS。
 - 本文归档到 `docs/history/completed/CORAZA-NGINX.md`。
 - `tests/ci/history/20261229-1752-nginx-coraza/note.md` 记录实际验收。

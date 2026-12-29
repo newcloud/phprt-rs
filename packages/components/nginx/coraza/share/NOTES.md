@@ -9,11 +9,16 @@ phprt 只把连接器（`coraza-nginx` 0.23.0）和 `libcoraza` 1.9.0 编进安�
 
 ```text
 share/
-├── NOTES.md                  本文件：依据表、用法、场景、实测结果、边界
-├── nginx.conf.example        最小 nginx + Coraza 配置模板（@...@ 占位符）
-├── coraza.conf.example       最小自写规则（coraza_rules_file 用）
-├── coraza-crs.conf.example   coraza.conf-recommended + CRS 加载顺序模板
-└── demo.sh                   本地 /tmp 自测：渲染模板、起真实 nginx、curl 断言
+├── NOTES.md                          本文件：依据表、用法、场景、实测结果、边界
+├── nginx.conf.example                最小 nginx + Coraza 配置模板（静态 root）
+├── nginx-proxy.conf.example          nginx + Coraza 反代到本机后端（PHP demo 用）
+├── coraza.conf.example               最小自写规则（coraza_rules_file 用）
+├── coraza-crs.conf.example           coraza.conf-recommended + CRS 加载顺序模板
+├── coraza-api-json.conf.example      API JSON 策略 + JSON depth/args/body 限制
+├── coraza-upload-php.conf.example    上传 / PHP2Shell 缓解规则示例
+├── demo.sh                           本地 /tmp 自测（static root：minimal / DetectionOnly / CRS）
+├── php-demo.sh                       nginx + Coraza + 真实 PHP 后端联合测试
+└── security-regression.sh            CRS 4.32 / 4.25.3 安全回归测试
 ```
 
 ## 1. 阅读记录与依据表
@@ -79,6 +84,33 @@ coraza-nginx 0.23.0 / OWASP CRS 4.32.0）。
   - 相对路径 `Include` + glob 匹配不到文件时不报错；
   - Coraza 使用 RE2（无 lookahead/backreference）、无持久集合 / Lua；
   - 审计日志含请求头（可能有 Authorization），要按敏感数据保护。
+- OWASP CRS 4.32.0 / 4.25.3 安全发布（2026-12-22）：
+  <https://coreruleset.org/20261222/crs-versions-4.32.0-and-4.25.3-lts-released/>
+  - 修复 11 个安全问题：严重 SQLi 跨变量绕过（GHSA-xgw6-x86j-693f，942130/942131
+    等多参数隐藏，新增 942133/942134/942570）、上传扩展名尾部 `\` / `:` 绕过
+    （933110/944140/933220，`shell.php\`、`shell.php::$DATA`）、8 个
+    ReDoS/match-limit 规则（主要影响 libmodsecurity3/v2；Coraza 用 Go RE2 线性
+    时间、无 match limit，发布说明称 match-limit 绕过不适用；部分模式的 CPU 开销
+    未全部测量）；
+  - ModSecurity 临时兜底：CRS 之后检查 `TX:MSC_PCRE_LIMITS_EXCEEDED`。
+- AWS Security Blog《Using AWS WAF to apply mitigations for PHP2Shell RCE
+  vulnerabilities》（2026-10，更新至 10-29）：
+  <https://aws.amazon.com/blogs/security/using-aws-waf-to-apply-mitigations-for-php2shell-rce-vulnerabilities-cve-2026-109618-and-cve-2026-109619/>
+  - CVE-2026-109618 / CVE-2026-109619（PHP2Shell），未认证 RCE，根因在 PHP 核心
+    multipart 处理；修复版本 PHP 8.5.12 / 8.4.27 / 8.3.36 / 8.2.35，7.4/8.0/8.1
+    无官方更新、只有源码 backport；另有 CVE-2026-115560；
+  - WAF 只能部分缓解：无上传路由拦 multipart、限制请求体大小、限制 POST 频率、
+    拦截 `PHPSESSID` + `PHP_SESSION_UPLOAD_PROGRESS`；看不到 PHP worker 内存和
+    multipart 内部（头放大可绕过 body cap）；
+  - 主机侧措施：升级 PHP、`session.upload_progress.enabled=0`（PHP 8.5 还设
+    `fatal_error_backtraces=0`）、FPM `pm.max_requests=1`、内存/cgroup 限制；
+  - Bitdefender 技术公告：<https://bitdefender.com/en-us/blog/businessinsights/technical-advisory-php2shell-pre-auth-rce>。
+- Node.js 安全公告《Node.js 26.15.1 fixes a critical vulnerability in JSON.parse》
+  （2026-12-17）：
+  <https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability>
+  - CVE-2026-143945：V8 `JSON.parse()` 对深层/畸形 JSON 的内存破坏，可崩溃，
+    特定条件下可 RCE；修复版本 26.15.1；`try/catch` 不能避免；WAF 只能做
+    depth/size/Content-Type 限制，不能修复解析器本身。
 
 **本地实际读取的文件**
 
@@ -105,8 +137,11 @@ coraza-nginx 0.23.0 / OWASP CRS 4.32.0）。
 | CRS Extended Install / coraza-crs-docker `coraza-rules.conf` | `coraza.conf` → `crs-setup.conf` → plugins config/before → rules → plugins after | crs 场景 | 687 条 CRS 规则加载；正常 200；SQLi/XSS/LFI/POST SQLi/sqlmap UA 403 |
 | CRS Engine Integration Options | Coraza 通过 100% CRS v4 测试套件 | crs 场景 | 同上，实测 CRS 4.32.0 规则生效 |
 | coraza-nginx README / `src/ngx_http_coraza_dl.c` | 连接器只链接 `-ldl`，worker `init_process` 里 `dlopen("libcoraza.so")` | 全部场景 | worker 日志确认 `dynlib_open`；`libcoraza.so` 来自安装树 `lib/phprt/` |
-| 本地 `coraza.conf-recommended` 3.9.0 | `SecRequestBodyNoFilesLimit` / `SecUploadFileMode` 不支持；`SecRuleEngine DetectionOnly` 默认 | NOTES 边界、`coraza-crs.conf.example` | 不在示例中使用不支持指令；`SecRuleEngine On` 放在 Include 后覆盖 |
+| 本地 `coraza.conf-recommended` 3.9.0 | `SecRequestBodyNoFilesLimit` / `SecUploadFileMode` 不支持；`SecRuleEngine DetectionOnly` 默认；`SecRequestBodyLimit`/`InMemoryLimit` 必须满足 `Limit >= InMemoryLimit` | NOTES 边界、`coraza-api-json.conf.example` | 不在示例中使用不支持指令；`SecRuleEngine On` 放在 Include 后覆盖；`InMemoryLimit` 默认 131072 → 4096 与 Limit 8192 配套后 worker 启动成功 |
 | 社区教程（Esli） | `nginx -t` 不编译规则；相对 `Include` glob 匹配为空不报错；RE2 无 lookahead；无持久集合/Lua；审计日志敏感 | NOTES 边界 | 示例统一用绝对路径；`nginx -t` 通过后仍实际启动并请求验证 |
+| OWASP CRS 4.32/4.25.3 安全发布 + 本地 CRS 规则 | SQLi 多参数绕过（942133/942134 PL2）、上传尾部 `\`/`:`（933110）、Unicode 行分隔符文件名（921290） | `security-regression.sh` | CRS 版本检查 ≥ 4.32.0/4.25.3；PL2 多参数 SQLi 403 + 942133；`X-Filename: shell.php\` / `shell.php::$DATA` 403 + 933110；`/%E2%80%A8x` 403 + 921290 |
+| PHP2Shell 官方缓解说明 + Coraza Directives | multipart 限制、`PHPSESSID`+`PHP_SESSION_UPLOAD_PROGRESS`、body limit、`SecUploadDir` | `coraza-upload-php.conf.example`、`php-demo.sh` | 合法上传 200 且到达 PHP；`shell.php` / 尾部 `\` / `$DATA`、`/no-upload` 的 multipart、PHP2Shell 模式、超大上传均 403/413 且未到达 PHP；审计含 933110 / 30020 / 30021 |
+| 社区教程 + CRS `crs-setup` JSON 提示 | JSON 以 `text/plain` 提交会绕过 WAF JSON parser；需要严格 Content-Type + JSON depth/args/body 限制 | `coraza-api-json.conf.example`、`php-demo.sh` | 合法 JSON 200 且到达 PHP；JSON SQLi 403（942100/949110）；`text/plain`/缺 Content-Type 415；40 层嵌套 400（200002）；30 个 JSON 参数 400（200005）；16KB body 413；上述请求均未到达 PHP |
 
 ### 1.3 已核实不能照抄/需要注意的写法
 
@@ -126,6 +161,23 @@ coraza-nginx 0.23.0 / OWASP CRS 4.32.0）。
 - **上游仍是 Experimental Connector**：`coraza-nginx` 0.23.0 标注 Experimental；
   已知 #173（客户端 499 中断时事务内存不释放，报告版本 0.23.0 + libcoraza 1.8.0），
   生产前按上游版本评估。
+- **Coraza 与 ModSecurity 的规则差异**：Coraza 使用 Go RE2（无 lookahead/backreference），
+  因此 ModSecurity 的 PCRE match-limit/ReDoS 绕过（CRS 4.32 的 8 个 GHSA）不适用；
+  但 ModSecurity 仍需 CRS 4.32+ 与 `TX:MSC_PCRE_LIMITS_EXCEEDED` 兜底规则。
+- **JSON 限制参数约束**：`SecRequestBodyInMemoryLimit` 不能大于 `SecRequestBodyLimit`，
+  否则 worker 启动时报 `request body limit should be at least the memory limit`；
+  `nginx -t` 不会发现（规则在 worker fork 后编译）。
+- **PHP2Shell 只是缓解**：`coraza-upload-php.conf.example` 的规则是补丁窗口内的
+  边缘缓解，不是漏洞修复；必须升级 PHP（8.5.12/8.4.27/8.3.36/8.2.35 或更高）并配合
+  PHP 配置（`session.upload_progress.enabled=0`、`fatal_error_backtraces=0`、
+  `pm.max_requests=1`）与请求体/超时/限速；WAF 看不到 PHP worker 内存与 multipart
+  内部，不能声称完全阻断 PHP2Shell。
+- **Coraza multipart 严格解析**：带尾部反斜杠的文件名可能先被 Coraza 的 multipart
+  严格校验（200003）以 400 拒绝，未必命中 CRS 933110；演示用 `X-Filename` 头回归
+  CRS 933110 的尾部 `\` / `:` 修复，并同时验证请求未到达 PHP。
+- **JSON / 解析器漏洞不能靠 WAF 修复**：如 Node.js CVE-2026-143945、PHP 的 JSON
+  解析/内存破坏等最终需要升级后端运行时；WAF 只能限制 depth/size/Content-Type/
+  参数数量并做 API 策略。
 
 ## 2. 使用方式
 
@@ -182,24 +234,70 @@ bash demo.sh
 - `WORK` 默认 `/tmp/opencode/coraza-share-demo`，可用环境变量覆盖；脚本会清理该目录。
 - 不写仓库状态，不修改系统 nginx，不执行 `phprt install`。
 
+### 3.1 `security-regression.sh`（CRS 4.32 / 4.25.3 安全回归）
+
+```sh
+NGINX_TREE=... CRS_SRC=... CORAZA_CONF=... bash security-regression.sh
+```
+
+断言：
+
+- CRS 版本 ≥ 4.32.0，或 4.25.x ≥ 4.25.3 LTS；
+- PL1：`X-Filename: shell.php\`、`X-Filename: shell.php::$DATA`、
+  multipart `shell.php::$DATA` 均 403 且审计含 `933110`；`/%E2%80%A8x` 403 且含 `921290`；
+- PL2：`/?a=1'%20or%201=1--&b=a=b` 403 且审计含 `942133/942134`。
+- 说明：CRS 4.32 的 8 个 PCRE match-limit/ReDoS 回归主要影响 ModSecurity
+  v2/libmodsecurity3；Coraza 用 RE2（无 match limit），ModSecurity 部署需另加
+  `TX:MSC_PCRE_LIMITS_EXCEEDED` 的 after 兜底规则。
+
+### 3.2 `php-demo.sh`（nginx + Coraza + 真实 PHP 后端）
+
+```sh
+NGINX_TREE=... \
+PHP_BIN=/path/to/.phprt/php-8.5.14/bin/php \
+CRS_SRC=/path/to/coreruleset-4.32.0 \
+CORAZA_CONF=/path/to/coraza.conf-recommended \
+bash php-demo.sh
+```
+
+脚本用 PHP 内置 server 跑一个会记录到达请求 URI 的 `router.php`，nginx 反代到它：
+
+- `api-json`：`coraza-api-json.conf.example` + PHP 后端：
+  - 合法 JSON POST `/api/items` → 200 且到达 PHP；
+  - JSON 内 SQLi → 403、审计含 `942100/949110`、未到达 PHP；
+  - `text/plain` 伪装 JSON / 缺少 Content-Type → 415、未到达 PHP；
+  - 40 层嵌套 JSON → 400（`200002`）、30 个 JSON 参数 → 400（`200005`）、
+    16KB body → 413，均未到达 PHP。
+- `upload-php`：`coraza-upload-php.conf.example` + PHP 后端（PHP 启动参数带
+  `session.upload_progress.enabled=0`）：
+  - 合法 multipart 上传 → 200 且到达 PHP；
+  - `shell.php`、`X-Filename: shell.php\`、`shell.php::$DATA` → 403 且审计含 `933110`，
+    未到达 PHP；
+  - `/no-upload` 的 multipart → 403（`30020`），未到达 PHP；
+  - `PHPSESSID` + `PHP_SESSION_UPLOAD_PROGRESS` 表单 → 403（`30021`），未到达 PHP；
+  - 70KB 上传超过 64KB limit → 413，未到达 PHP。
+
 ## 4. 本地实测结果（2026-12-29）
 
-- dynamic 树（`/tmp/opencode/nginx-coraza-test/.phprt/nginx-1.31.11`）：
-  `== 汇总: PASS=13 FAIL=0`。
-- static 树（`/tmp/opencode/nginx-coraza-test/static/.phprt/nginx-1.31.11`）：
-  `== 汇总: PASS=13 FAIL=0`。
+- `demo.sh` dynamic 树：`PASS=13 FAIL=0`；static 树：`PASS=13 FAIL=0`。
+- `security-regression.sh`：`PASS=10 FAIL=0`（CRS 4.32.0）。
+- `php-demo.sh`（PHP 8.5.14 内置 server）dynamic 树：`PASS=36 FAIL=0`；
+  static 树：`PASS=36 FAIL=0`。
 - 实测环境：nginx 1.31.11 + `coraza-nginx` 0.23.0 + `libcoraza` 1.9.0（Go 1.27.5 构建）、
-  OWASP CRS 4.32.0、`coraza.conf-recommended` v3.9.0。
+  OWASP CRS 4.32.0、`coraza.conf-recommended` v3.9.0、PHP 8.5.14。
 
 ## 5. 未测项与边界
 
 - 未测 nginx 1.29 / 1.30 的真实编译（模块接入时只跑了 plan；见
   `tests/ci/history/20261229-1752-nginx-coraza/`）。
-- 未测 WebSocket / HTTP2 / HTTP3、上传/大请求体、响应体检查（`SecResponseBodyAccess`）、
+- 未测 WebSocket / HTTP2 / HTTP3、响应体检查（`SecResponseBodyAccess`）、
   `coraza_delay_response_headers off`、`coraza_transaction_id`、自定义插件。
+- 未用真实漏洞版本 PHP 执行 PHP2Shell 利用；只验证了 WAF 虚拟补丁与请求未到达 PHP，
+  以及用当前修复版 PHP 8.5.14 作为后端。实际防护必须升级 PHP。
 - 未测 `coraza-nginx` #173（499 中断时事务内存不释放）；上游仍标注 Experimental。
-- 未用 go-ftw 跑 CRS 官方全量回归；CRS 规则只做了示例中的 5 类攻击断言。
+- 未用 go-ftw 跑 CRS 官方全量回归；CRS 回归脚本只覆盖 4.32 公告中可在 Coraza 下
+  复现的 SQLi 多参数绕过、上传尾部字符和 Unicode 文件名项。
 - 示例默认不配置 `SecRequestBodyNoFilesLimit`、`SecUploadFileMode` 等 Coraza 未实现
   指令；`SecRequestBodyLimit` / `SecResponseBodyLimit` 等 body 限制由使用者按站点调整。
-- `demo.sh` 的审计 JSON 断言依赖 `python3`；示例模板里的 `@...@` 占位符只供 demo
-  渲染，复制到生产时请改成实际绝对路径。
+- `demo.sh` / `php-demo.sh` / `security-regression.sh` 的审计 JSON 断言依赖 `python3`；
+  示例模板里的 `@...@` 占位符只供脚本渲染，复制到生产时请改成实际绝对路径。
