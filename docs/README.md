@@ -18,6 +18,7 @@
 | 想做的事 | 直接看 |
 | --- | --- |
 | 安装 PHP、nginx、GreatSQL、FrankenPHP，执行命令 | [manual/USER.md](manual/USER.md) |
+| nginx + ModSecurity 使用配置包（已完成设计） | [history/completed/NGINX-MODSECURITY-SHARE.md](history/completed/NGINX-MODSECURITY-SHARE.md) |
 | 改 recipes 的默认线、组件、补丁 | [manual/RECIPES.md](manual/RECIPES.md) |
 | 加 PHP 扩展、改 `./configure` | [manual/PHP.md](manual/PHP.md) |
 | 加 nginx 模块、改编译模块 | [manual/NGINX.md](manual/NGINX.md) |
