@@ -1,0 +1,32 @@
+# 场景：crs-tuning — 误报治理：运行时排除（BEFORE）+ 配置时排除（AFTER）
+# 依据：
+#   - OWASP CRS False Positives and Tuning / REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example：
+#     ctl:ruleRemove* 必须放在 CRS 规则之前（运行时按顺序执行才生效）
+#   - 同文件 / RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf.example：
+#     SecRuleRemoveById / SecRuleUpdateTargetById 必须放在 CRS 规则之后
+#     （启动解析时要知道规则存在才能移除/改目标）
+#   - OWASP CRS Extended Install：Include 顺序
+# 占位符由 deploy.sh 从 config.env 渲染。
+Include @DEST@/modsecurity.conf
+
+SecRuleEngine @MODE@
+
+SecAuditEngine RelevantOnly
+SecAuditLogRelevantStatus "^(?:5|4(?!04))"
+SecAuditLogParts ABIJDEFHZ
+SecAuditLogFormat JSON
+SecAuditLog @AUDIT_LOG@
+
+SecTmpDir @TMP_DIR@/
+SecDataDir @TMP_DIR@/
+
+Include @CRS_DIR@/crs-setup.conf
+Include @DEST@/@SCENARIO@/setup.conf
+Include @CRS_DIR@/plugins/*-config.conf
+Include @CRS_DIR@/plugins/*-before.conf
+# 运行时排除（ctl:）放 CRS rules 之前
+Include @DEST@/@SCENARIO@/before.conf
+Include @CRS_DIR@/rules/*.conf
+Include @CRS_DIR@/plugins/*-after.conf
+# 配置时排除（SecRuleRemoveById 等）放 CRS rules 之后
+Include @DEST@/@SCENARIO@/after.conf

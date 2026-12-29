@@ -1,0 +1,10 @@
+# 场景：minimal — 自写规则最小可用（不依赖 OWASP CRS / unicode.mapping）
+# 依据：docs/manual/NGINX.md §6 最小配置；ModSecurity-nginx README
+#       (modsecurity_rules_file / modsecurity_rules)
+# 说明：自定义规则 ID 使用 1-99999 范围（CRS False Positives and Tuning）。
+SecRuleEngine @MODE@
+SecRequestBodyAccess On
+
+# 查询参数或请求体里出现 attack 就拒绝（phase:2 才能看到 ARGS/请求体）
+SecRule ARGS "@rx attack" \
+    "id:1001,phase:2,deny,status:403,log,msg:'demo rule: attack parameter'"

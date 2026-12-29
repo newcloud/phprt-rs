@@ -1,0 +1,49 @@
+# 场景：crs-sampling — CRS 基础设置（PL / 异常分数阈值）
+# 依据：OWASP CRS 4.32.0 crs-setup.conf.example 的 900000 / 900001 / 900110；
+#       CRS False Positives and Tuning（CRS 4 用 tx.blocking_paranoia_level /
+#       tx.detection_paranoia_level，不是 CRS 3 的 tx.paranoia_level）；
+#       CRS Anomaly Scoring（默认入站阈值 5 / 出站阈值 4）
+#
+# 本场景的 PL/阈值来自 config.env（默认 PL=1、阈值 5/4）；MODE 由 config.env 控制。
+SecAction \
+    "id:900000,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:tx.blocking_paranoia_level=@PL@"
+
+SecAction \
+    "id:900001,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:tx.detection_paranoia_level=@DETECTION_PL@"
+
+SecAction \
+    "id:900110,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:tx.inbound_anomaly_score_threshold=@INBOUND_THRESHOLD@,\
+    setvar:tx.outbound_anomaly_score_threshold=@OUTBOUND_THRESHOLD@"
+
+# 依据：OWASP CRS Sampling Mode（900400 tx.sampling_percentage，默认 100；
+# 低于 100 时部分请求完全跳过 CRS，0 = 全部跳过/回滚；绕过请求本应由 901450
+# 记日志，但 libmodsecurity 3.0.19 的 noauditlog 会清 SAVE_MESSAGE，详见 NOTES.md）
+SecAction \
+    "id:900400,\
+    phase:1,\
+    pass,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:tx.sampling_percentage=@SAMPLING_PERCENTAGE@"

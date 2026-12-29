@@ -1,0 +1,8 @@
+# 插件 after 阶段（在 CRS rules/*.conf 之后加载）
+SecAction "id:10012,phase:1,pass,t:none,nolog,setvar:tx.demo_trace=%{tx.demo_trace}-after"
+
+# 如果加载顺序正确，trace 应为 config-before-after
+SecRule TX:demo_trace "!@streq config-before-after" \
+    "id:10013,phase:1,deny,status:500,log,msg:'plugin order broken: %{tx.demo_trace}'"
+SecRule TX:demo_trace "@streq config-before-after" \
+    "id:10014,phase:1,pass,log,msg:'plugin order ok: %{tx.demo_trace}'"

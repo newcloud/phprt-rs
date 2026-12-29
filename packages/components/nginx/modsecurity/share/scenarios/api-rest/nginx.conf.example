@@ -1,0 +1,61 @@
+# 场景：api-rest — REST API 策略（自定义方法与 JSON 请求体检查）
+# 依据：CRS crs-setup.conf.example 900200 allowed_methods / 900220
+#       allowed_request_content_type；ModSecurity-nginx README（Accept-Encoding）；
+#       modsecurity.conf-recommended 200001 JSON body processor
+# 说明：完整独立配置，含本机后端 server 便于本地验证；生产只保留第一个
+#       server 块并替换 proxy_pass。load_module 相对 nginx prefix，
+#       static 编译时删除该行。
+load_module modules/ngx_http_modsecurity_module.so;
+
+worker_processes 1;
+error_log @ERROR_LOG@ info;
+pid @TMP_DIR@/nginx.pid;
+
+events {
+    worker_connections 64;
+}
+
+http {
+    access_log off;
+    client_body_temp_path @TMP_DIR@/client_body;
+    proxy_temp_path @TMP_DIR@/proxy;
+    fastcgi_temp_path @TMP_DIR@/fastcgi;
+    uwsgi_temp_path @TMP_DIR@/uwsgi;
+    scgi_temp_path @TMP_DIR@/scgi;
+
+    server {
+        listen 127.0.0.1:@PORT@;
+        server_name @SERVER_NAME@;
+
+        modsecurity on;
+        modsecurity_rules_file @DEST@/@SCENARIO@/main.conf;
+
+        location /static/ {
+            modsecurity off;
+            alias @ROOT@/;
+        }
+
+        location = /healthz {
+            modsecurity off;
+            return 200 "ok\n";
+        }
+
+        location / {
+            proxy_set_header Host $host;
+            proxy_set_header Accept-Encoding "";
+            proxy_set_header Range "";
+            proxy_set_header If-Range "";
+            proxy_pass http://@UPSTREAM@:@BACKEND_PORT@;
+        }
+    }
+
+    # 本机测试后端（生产删除）：任意方法都返回 JSON
+    server {
+        listen 127.0.0.1:@BACKEND_PORT@;
+        server_name _;
+        default_type application/json;
+        location / {
+            return 200 '{"ok":true}';
+        }
+    }
+}

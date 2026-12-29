@@ -1,0 +1,65 @@
+# 场景：crs-threshold — 新上线高阈值起步（900110 可配阈值）
+# 依据：ModSecurity-nginx README（modsecurity off、Accept-Encoding ""、Range、
+#       1.0.6 安全说明）；OWASP CRS Extended Install（规则加载顺序）；
+#       CRS Anomaly Scoring；libmodsecurity 3.0.19 modsecurity.conf-recommended
+# 说明：完整独立配置，含本机后端 server 便于本地验证；生产只保留第一个
+#       server 块并替换 proxy_pass。load_module 相对 nginx prefix，
+#       static 编译时删除该行。
+load_module modules/ngx_http_modsecurity_module.so;
+
+worker_processes 1;
+error_log @ERROR_LOG@ info;
+pid @TMP_DIR@/nginx.pid;
+
+events {
+    worker_connections 64;
+}
+
+http {
+    access_log off;
+    client_body_temp_path @TMP_DIR@/client_body;
+    proxy_temp_path @TMP_DIR@/proxy;
+    fastcgi_temp_path @TMP_DIR@/fastcgi;
+    uwsgi_temp_path @TMP_DIR@/uwsgi;
+    scgi_temp_path @TMP_DIR@/scgi;
+
+    server {
+        listen 127.0.0.1:@PORT@;
+        server_name @SERVER_NAME@;
+
+        modsecurity on;
+        modsecurity_rules_file @DEST@/@SCENARIO@/main.conf;
+
+        # 静态资源不经过 WAF（ModSecurity-nginx README：location 级 modsecurity off）
+        location /static/ {
+            modsecurity off;
+            alias @ROOT@/;
+        }
+
+        # 健康检查不经过 WAF
+        location = /healthz {
+            modsecurity off;
+            return 200 "ok\n";
+        }
+
+        location / {
+            proxy_set_header Host $host;
+            # 连接器不解压上游响应；禁掉后端压缩，响应体检查才拿得到明文
+            proxy_set_header Accept-Encoding "";
+            # modsecurity on 时连接器会去掉客户端 Range，且不转发给会检查响应的上游
+            proxy_set_header Range "";
+            proxy_set_header If-Range "";
+            proxy_pass http://@UPSTREAM@:@BACKEND_PORT@;
+        }
+    }
+
+    # 本机测试后端（生产删除）
+    server {
+        listen 127.0.0.1:@BACKEND_PORT@;
+        server_name _;
+        default_type text/html;
+        location / {
+            return 200 "backend ok\n";
+        }
+    }
+}

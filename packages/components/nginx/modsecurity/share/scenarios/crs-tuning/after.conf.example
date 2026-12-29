@@ -1,0 +1,5 @@
+# AFTER CRS（配置时排除，启动解析阶段生效，必须放 CRS 规则之后）
+# 依据：OWASP CRS RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf.example
+# 说明：920350 对 Host 头为 IP 地址告警；反代/内网用 IP 访问时常见误报，
+#       这里按场景整条移除。生产环境更推荐用 BEFORE 的 ctl: 按条件排除。
+SecRuleRemoveById 920350

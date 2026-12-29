@@ -1,0 +1,29 @@
+# 场景：crs-plugin — CRS 4 插件加载顺序（config -> before -> rules -> after）
+# 依据：OWASP CRS About Plugins / 4.1 Plugins（插件分 config/before/after 三类，
+#       分别随 CRS 对应阶段加载）；Extended Install（plugins 目录含 empty-*.conf）；
+#       plugins/README.md
+# 说明：@CRS_DIR@/plugins 下是 CRS 自带的 empty-*.conf 占位；场景插件放在
+#       @DEST@/@SCENARIO@/plugins/。真正使用官方排除插件时，把插件文件放进
+#       @CRS_DIR@/plugins/ 或这里，并用 WebAppID / Host 条件限定生效范围。
+Include @DEST@/modsecurity.conf
+
+SecRuleEngine @MODE@
+
+SecAuditEngine RelevantOnly
+SecAuditLogRelevantStatus "^(?:5|4(?!04))"
+SecAuditLogParts ABIJDEFHZ
+SecAuditLogFormat JSON
+SecAuditLog @AUDIT_LOG@
+
+SecTmpDir @TMP_DIR@/
+SecDataDir @TMP_DIR@/
+
+Include @CRS_DIR@/crs-setup.conf
+Include @DEST@/@SCENARIO@/setup.conf
+Include @CRS_DIR@/plugins/*-config.conf
+Include @DEST@/@SCENARIO@/plugins/*-config.conf
+Include @CRS_DIR@/plugins/*-before.conf
+Include @DEST@/@SCENARIO@/plugins/*-before.conf
+Include @CRS_DIR@/rules/*.conf
+Include @CRS_DIR@/plugins/*-after.conf
+Include @DEST@/@SCENARIO@/plugins/*-after.conf

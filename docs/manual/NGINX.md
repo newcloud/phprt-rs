@@ -304,6 +304,12 @@ server {
 `unicode.mapping` 放到 nginx 启动目录（或写绝对路径），否则 `nginx -t` 报
 `Failed to locate the unicode map file`。
 
+`packages/components/nginx/modsecurity/share/` 是按官方文档/实战教程整理的使用配置包：
+`config.env.example`、`install-crs.sh`、`deploy.sh`（使用方式示例，只渲染配置并打印
+命令，不自动部署）、`demo.sh`（`/tmp` 下逐场景自测）和 `scenarios/`（10 个可配置场景：
+自写规则、CRS 基线、DetectionOnly 观察、误报排除、阈值、PL、采样、响应体检查、
+REST API、插件加载顺序）。用法、教程依据表和实测结果见 `share/NOTES.md`。
+
 ## 7. 模块产物与重编
 
 nginx 的 `dynamic` 模块虽然产出 `modules/*.so`，构建策略仍是 **fold**：它只给 nginx

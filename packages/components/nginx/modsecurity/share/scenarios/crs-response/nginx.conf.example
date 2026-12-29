@@ -1,0 +1,65 @@
+# 场景：crs-response — 响应体泄露检查（SecResponseBodyAccess On + 出站规则）
+# 依据：ModSecurity Reference Manual（SecResponseBodyAccess/MimeType/Limit/
+#       LimitAction）；CRS Anomaly Scoring（959100 出站阻塞评估，默认阈值 4）；
+#       ModSecurity-nginx README（压缩响应不解压；phase 4 只能中止响应）
+# 说明：完整独立配置，含本机后端 server 便于本地验证；生产只保留第一个
+#       server 块并替换 proxy_pass。load_module 相对 nginx prefix，
+#       static 编译时删除该行。
+load_module modules/ngx_http_modsecurity_module.so;
+
+worker_processes 1;
+error_log @ERROR_LOG@ info;
+pid @TMP_DIR@/nginx.pid;
+
+events {
+    worker_connections 64;
+}
+
+http {
+    access_log off;
+    client_body_temp_path @TMP_DIR@/client_body;
+    proxy_temp_path @TMP_DIR@/proxy;
+    fastcgi_temp_path @TMP_DIR@/fastcgi;
+    uwsgi_temp_path @TMP_DIR@/uwsgi;
+    scgi_temp_path @TMP_DIR@/scgi;
+
+    server {
+        listen 127.0.0.1:@PORT@;
+        server_name @SERVER_NAME@;
+
+        modsecurity on;
+        modsecurity_rules_file @DEST@/@SCENARIO@/main.conf;
+
+        location /static/ {
+            modsecurity off;
+            alias @ROOT@/;
+        }
+
+        location = /healthz {
+            modsecurity off;
+            return 200 "ok\n";
+        }
+
+        location / {
+            proxy_set_header Host $host;
+            # 连接器不解压上游响应：必须让后端返回未压缩内容，响应体才能被检查
+            proxy_set_header Accept-Encoding "";
+            proxy_set_header Range "";
+            proxy_set_header If-Range "";
+            proxy_pass http://@UPSTREAM@:@BACKEND_PORT@;
+        }
+    }
+
+    # 本机测试后端（生产删除）：/leak 模拟返回数据库报错信息
+    server {
+        listen 127.0.0.1:@BACKEND_PORT@;
+        server_name _;
+        default_type text/html;
+        location = /leak {
+            return 200 "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version";
+        }
+        location / {
+            return 200 "backend ok\n";
+        }
+    }
+}

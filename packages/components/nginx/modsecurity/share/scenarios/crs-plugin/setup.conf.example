@@ -1,0 +1,37 @@
+# 场景：crs-plugin — CRS 基础设置（PL / 异常分数阈值）
+# 依据：OWASP CRS 4.32.0 crs-setup.conf.example 的 900000 / 900001 / 900110；
+#       CRS False Positives and Tuning（CRS 4 用 tx.blocking_paranoia_level /
+#       tx.detection_paranoia_level，不是 CRS 3 的 tx.paranoia_level）；
+#       CRS Anomaly Scoring（默认入站阈值 5 / 出站阈值 4）
+#
+# 插件示例见 plugins/demo-*.conf，本文件只放 PL/阈值。
+SecAction \
+    "id:900000,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:tx.blocking_paranoia_level=@PL@"
+
+SecAction \
+    "id:900001,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:tx.detection_paranoia_level=@DETECTION_PL@"
+
+SecAction \
+    "id:900110,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:tx.inbound_anomaly_score_threshold=@INBOUND_THRESHOLD@,\
+    setvar:tx.outbound_anomaly_score_threshold=@OUTBOUND_THRESHOLD@"

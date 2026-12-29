@@ -1,0 +1,2 @@
+# 插件 before 阶段（在 CRS rules/*.conf 之前加载）
+SecAction "id:10011,phase:1,pass,t:none,nolog,setvar:tx.demo_trace=%{tx.demo_trace}-before"

@@ -1,0 +1,32 @@
+# 场景：@SCENARIO@ — ModSecurity + OWASP CRS 主规则文件（nginx 的 modsecurity_rules_file）
+# 依据：
+#   - OWASP CRS Extended Install：modsecurity.conf -> crs-setup.conf ->
+#     plugins/*-config.conf -> plugins/*-before.conf -> rules/*.conf ->
+#     plugins/*-after.conf（libmodsecurity 不支持 IncludeOptional，必须用 Include）
+#   - CRS False Positives and Tuning：场景排除按位置放（见 crs-tuning）
+#   - ModSecurity Reference Manual：SecRuleEngine / SecAudit* / SecTmpDir
+# 占位符由 deploy.sh 从 config.env 渲染。
+Include @DEST@/modsecurity.conf
+
+# MODE 来自 config.env：On 拦截 / DetectionOnly 只记日志 / Off 关闭
+SecRuleEngine @MODE@
+
+# JSON 审计日志：SecAuditEngine RelevantOnly 只记规则命中或 4xx(除 404)/5xx；
+# SecAuditLogFormat JSON 每笔事务写一行 JSON（libmodsecurity 3.0.19 支持）
+SecAuditEngine RelevantOnly
+SecAuditLogRelevantStatus "^(?:5|4(?!04))"
+SecAuditLogParts ABIJDEFHZ
+SecAuditLogFormat JSON
+SecAuditLog @AUDIT_LOG@
+
+# 临时文件与持久化数据目录（目录需存在；生产不要用共享 /tmp）
+SecTmpDir @TMP_DIR@/
+SecDataDir @TMP_DIR@/
+
+# OWASP CRS 4 官方加载顺序（含 plugins 的 empty-*.conf 占位）
+Include @CRS_DIR@/crs-setup.conf
+Include @DEST@/@SCENARIO@/setup.conf
+Include @CRS_DIR@/plugins/*-config.conf
+Include @CRS_DIR@/plugins/*-before.conf
+Include @CRS_DIR@/rules/*.conf
+Include @CRS_DIR@/plugins/*-after.conf

@@ -1,0 +1,3 @@
+# 插件 config 阶段（在 CRS plugins/*-config.conf 之后、before 之前加载）
+# 用 tx.demo_trace 记录加载顺序，demo-after 里校验最终值。
+SecAction "id:10010,phase:1,pass,t:none,nolog,setvar:tx.demo_trace=config"

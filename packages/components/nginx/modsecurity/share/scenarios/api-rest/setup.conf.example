@@ -1,0 +1,62 @@
+# 场景：api-rest — CRS 基础设置（PL / 异常分数阈值）
+# 依据：OWASP CRS 4.32.0 crs-setup.conf.example 的 900000 / 900001 / 900110；
+#       CRS False Positives and Tuning（CRS 4 用 tx.blocking_paranoia_level /
+#       tx.detection_paranoia_level，不是 CRS 3 的 tx.paranoia_level）；
+#       CRS Anomaly Scoring（默认入站阈值 5 / 出站阈值 4）
+#
+# 本场景的 PL/阈值来自 config.env（默认 PL=1、阈值 5/4）；MODE 由 config.env 控制。
+SecAction \
+    "id:900000,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:tx.blocking_paranoia_level=@PL@"
+
+SecAction \
+    "id:900001,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:tx.detection_paranoia_level=@DETECTION_PL@"
+
+SecAction \
+    "id:900110,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:tx.inbound_anomaly_score_threshold=@INBOUND_THRESHOLD@,\
+    setvar:tx.outbound_anomaly_score_threshold=@OUTBOUND_THRESHOLD@"
+
+# 依据：OWASP CRS crs-setup.conf.example 900200（默认只允许
+# GET/HEAD/POST/OPTIONS；REST API 显式放开 PUT/PATCH/DELETE）
+SecAction \
+    "id:900200,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |OPTIONS| |PUT| |PATCH| |DELETE|'"
+
+# 依据：OWASP CRS crs-setup.conf.example 900220：API 只接受 JSON 请求体；
+# application/json 由 modsecurity.conf-recommended 规则 200001 启用 JSON 解析器，
+# 其它类型（如 text/plain）由 CRS 920420 拒绝，避免无解析器的绕过。
+SecAction \
+    "id:900220,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/4.32.0',\
+    setvar:'tx.allowed_request_content_type=|application/json|'"

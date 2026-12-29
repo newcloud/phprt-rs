@@ -1,0 +1,13 @@
+# BEFORE CRS（运行时排除，ctl: 必须放 CRS 规则之前才能先执行）
+# 依据：OWASP CRS REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example 示例
+#       "Removing a specific ARGS parameter from inspection for only certain attacks"
+# 说明：/editor/save 的 content 参数不做 XSS 类规则检查（富文本编辑器场景）；
+#       只作用于这个路径 + 参数名，不能写 !ARGS:/editor/save 这种无效写法
+#       （!ARGS:/regex/ 匹配的是参数名，不是 URI/参数值）。
+SecRule REQUEST_FILENAME "@streq /editor/save" \
+    "id:10001,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    ctl:ruleRemoveTargetByTag=attack-xss;ARGS:content"
