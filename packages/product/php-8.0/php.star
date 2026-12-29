@@ -114,6 +114,10 @@ TOOLCHAIN = toolchain(
 def target(ctx):
     return product(
         toolchain = TOOLCHAIN,
+        # 用 phprt 编的 pcre2，不用 PHP 内置的 ext/pcre/pcre2lib：GLib 等依赖也要 libpcre2-8，
+        # 两份同时进进程会冲突。--with-external-pcre 按 pkg-config libpcre2-8 >= 10.30 找库
+        # （ext/pcre/config0.m4 的 PHP_ARG_WITH([external-pcre]) / PKG_CHECK_MODULES，7.4～8.6 都有）。
+        needs = ["pcre2"],
         lto = "on",
         profile = php_lto_profile(ctx),
         prepare = php_lto_prepare(ctx),
@@ -131,6 +135,7 @@ def target(ctx):
                 "--without-pear",
                 "--enable-filter",
                 "--disable-phpdbg",
+                "--with-external-pcre",
             ],
             make = [
                 "make",

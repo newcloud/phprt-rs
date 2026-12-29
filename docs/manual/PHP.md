@@ -67,6 +67,9 @@ phprt install php-full-ext@8.6    # 非默认 Product Bundle：ZTS + 8.6 支持�
   `build/ltmain.sh` 让共享组件链接透传 `-flto` / `-ffixed-*`（shared opcache 和
   phpize 扩展都能正常 LTO）；全局寄存器保持开启。依赖的
   Build Environment LTO 单独用 `--lto-build-environment` / `--no-lto-build-environment`。
+- `ext/pcre` 用 phprt 编的 pcre2（依赖槽 `pcre2`，configure `--with-external-pcre`），不用
+  PHP 内置的 `ext/pcre/pcre2lib`：GLib 等依赖也要 `libpcre2-8`，两份同时进进程会冲突。
+  `dep:pcre2` 编译时带 `--enable-jit`，`pcre.jit` 和内置版一样可用。
 - `install` / `update` / `plan` / `add` / `remove` 的通用语义见 [USER.md](USER.md)。
 
 PHP 的 sapi、线程模型这类常用配置有专用参数；其余 configure 选项不需要为每个选项

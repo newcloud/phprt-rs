@@ -10,15 +10,14 @@ recipe 的 `modes` 只写「支持什么」，不写「为什么不支持别的�
 例子是 enchant（7.4～8.6）。它现在只支持 `shared`，原因是 phprt 的一个取舍，不是
 上游的限制：
 
-- libenchant 必须依赖 GLib（libenchant 2.8.21 `configure.ac:77`）。GLib 又要用外部的
-  `libpcre2-8`。
-- PHP 自带一份 pcre2（`ext/pcre/pcre2lib/`）。`--static` 时两份都要链进 `bin/php`，
-  链接报 `multiple definition of pcre2_compile_8` 等符号重复。
-- 能解决的路是 PHP 改用 `--with-external-pcre`（PHP 8.5.14 `ext/pcre/config0.m4`
-  第 3～7 行）。但这会让**所有** PHP 的 pcre 换来源。另外 phprt 现在的 pcre2 没开 JIT
-  （pcre2 10.49 `configure.ac` 第 232～235 行默认关；`packages/dep/pcre2/pcre2.star`
-  没传 `--enable-jit`），PHP 用外部 pcre2 时 JIT 会跟着关掉（`config0.m4` 第 28～55 行）。
-- 取舍：不为一个用的人很少的扩展改变所有 PHP 的 pcre，enchant 只做 `shared`。
+- 原来的原因是 GLib 要外部 `libpcre2-8`，和 PHP 内置 pcre2（`ext/pcre/pcre2lib/`）在
+  `--static` 时符号重复。PHP 现在已改用外部 pcre2（各系列 `php.star` 的
+  `--with-external-pcre`，`dep:pcre2` 带 `--enable-jit`），这条不再成立。
+- 2026-12-29 改成 `modes = ["static", "shared"]` 实测：PHP 本体链接报
+  `multiple definition of 'lock_file'`。libenchant 2.8.21 `lib/pwl.c` 导出全局函数
+  `lock_file` / `unlock_file`（Vala 生成），PHP 8.5.14 `ext/opcache/zend_shared_alloc.c`
+  第 67 行有全局变量 `int lock_file`。记录见
+  `tests/ci/history/20261229-php-external-pcre/`。enchant 仍只做 `shared`。
 
 用户这时看到的现象（2026-12-27 实测）：
 
@@ -49,12 +48,12 @@ agent 看不到原因时，容易做两件事：
 | --- | --- |
 | 不支持的方式 | `mode:static` |
 | 类型 | phprt 的取舍（不是上游限制，也不是没来得及做） |
-| 原因 | GLib 的外部 pcre2 和 PHP 内置 pcre2 在 `--static` 时符号重复 |
+| 原因 | libenchant 的全局函数 `lock_file` 和 opcache 的全局变量 `lock_file` 在 `--static` 时符号重复 |
 | 依据 | 上面第 1 节的源码位置；冲突的实测报错 |
-| 否掉的路 | PHP 全局 `--with-external-pcre`：影响所有 PHP 的 pcre，JIT 要另外处理 |
-| 什么情况下重新考虑 | 有用户真的要静态的 enchant；或 phprt 因为别的原因已经改用外部 pcre2 |
+| 否掉的路 | 未讨论（改上游符号名需要 prepare 补丁） |
+| 什么情况下重新考虑 | 有用户真的要静态的 enchant |
 | 用户能怎么做 | 用 `shared`；要单文件就不装 enchant |
-| 状态 | 冲突已实测；外部 pcre2 那条路没试过 |
+| 状态 | 冲突已实测；pcre2 冲突已由外部 pcre2 解决 |
 
 「类型」要分开写：上游限制（如 `mysqlnd_ed25519` 的 `config.m4` 用 `$ext_shared`）、
 phprt 的取舍（如 enchant）、还没做。这三种对用户和 agent 的意思不一样：上游限制不能

@@ -17,6 +17,10 @@ PHP。按构建内核的通用能力考虑，和新增 `meson` 构建方式同�
 
 ## 2. 已确认的方向
 
+已做：PHP 各系列默认用外置 pcre2（`needs = ["pcre2"]` + `--with-external-pcre`），
+`dep:pcre2` 带 `--enable-jit`；php@8.5 默认和 `--static` 已实测（`tests/ci/history/20261229-php-external-pcre/`）。
+未做：和内置同版本的旧线、内置 / 外置切换、其他系列实测、冲突报错。
+
 - 默认用外置 pcre2，默认动态链接；`--static` 时静态。
 - pcre2 默认用最新版本（10.49）；补上和各系列内置同版本的旧线，用于万一不兼容时切换。
   外置后各系列都要测试。

@@ -1,0 +1,885 @@
+phprt plan
+  root    .
+  tree    .phprt/php-8.5.14
+  layout  product-local
+  platform-bundle fedora43
+  sections sapi=cli
+
+toolchain
+  family    gcc (default)
+  cc        gcc 15.3.1 (>= 9)
+  cxx       g++ 15.3.1 (>= 9)
+  triple    x86_64-redhat-linux / x86_64
+
+linker
+  strength  preference
+  source    bundle
+  chain     system
+  value     system
+  injected  no
+
+lto
+  product
+    enabled   false
+    source    default
+  build_environment
+    enabled   true
+    source    platform_bundle
+    compiler  gcc 15.3.1 triple=x86_64-redhat-linux
+    family    gcc
+    compile   -flto=auto -ffat-lto-objects
+    archive   gcc-ar
+    plugin    liblto_plugin.so#cef75d69eac7a3e04a3fab2e2343befd41ef38cc0881d12d2a915c5240239706
+    linkers   system, bfd, mold
+
+runtime
+  product:php@8.5.14
+    mode  install-time
+    copy  0 shared libs -> {tree}/lib/phprt
+    rpath $ORIGIN/../lib/phprt
+
+tools
+  ar  (host)
+  cmake  (host)
+  m4 1.4.21 (host)
+  make 4.4.1 (host)
+  patchelf 0.19.3 (store) -> .phprt/build/tools/patchelf-0.19.3  for php
+  perl 5.42.3 (host)
+  pkg-config 2.3.0 (host)
+  ranlib  (host)
+  sh  (host)
+
+build order
+   1. tool:patchelf@0.19.3      for php
+   2. dep:pcre2                 10.49  static
+   3. component:bcmath          (bundled static)
+   4. component:calendar        (bundled static)
+   5. component:ctype           (bundled static)
+   6. dep:libunistring          1.5  static
+   7. dep:libidn2               2.3.8  static
+   8. dep:nghttp2               1.64.0  static
+   9. dep:zlib                  2.3.3  static  package zlib-ng-compat
+  10. dep:openssl               3.5.10  static
+  11. dep:libcurl               8.24.0  static
+  12. component:curl            (bundled static)
+  13. component:exif            (bundled static)
+  14. dep:libffi                3.8.3  static
+  15. component:ffi             (bundled static)
+  16. component:fileinfo        (bundled static)
+  17. component:gettext         (bundled static)
+  18. component:iconv           (bundled static)
+  19. dep:libxml2               2.15.4  static
+  20. component:libxml          (bundled static)
+  21. dep:oniguruma             6.9.10  static
+  22. component:mbstring        (bundled static)
+  23. component:mysqli          (bundled static)
+  24. component:opcache         (bundled static)
+  25. component:openssl         (bundled static, line 3.5)
+  26. component:pcntl           (bundled static)
+  27. component:pdo             (bundled static)
+  28. component:pdo_mysql       (bundled static)
+  29. dep:sqlite                3.55.0  static
+  30. component:pdo_sqlite      (bundled static)
+  31. component:phar            (bundled static)
+  32. component:posix           (bundled static)
+  33. component:session         (bundled static)
+  34. component:shmop           (bundled static)
+  35. component:sockets         (bundled static)
+  36. dep:libsodium             1.0.23  static
+  37. component:sodium          (bundled static)
+  38. component:sqlite3         (bundled static)
+  39. component:sysvmsg         (bundled static)
+  40. component:sysvsem         (bundled static)
+  41. component:sysvshm         (bundled static)
+  42. component:tokenizer       (bundled static)
+  43. dep:bzip2                 1.0.8  static
+  44. dep:xz                    5.8.5  static
+  45. dep:zstd                  1.6.0  static
+  46. dep:libzip                1.12.1  static
+  47. component:zip             (bundled static)
+  48. component:zlib            (bundled static, line 1.3)
+  49. product:php@8.5.14      
+
+[1/49] tool:patchelf@0.19.3
+  source     https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3.tar.gz
+  sha256     fac76a3c0b730e8d53ea1d10cd6015322d78c9900af91736f2cca51d5837b612
+  unpack     .phprt/build/tools/src/patchelf/patchelf-0.19.3
+  prefix     .phprt/build/tools/patchelf-0.19.3
+  for        php
+  line       0.19
+  configure  ./configure
+  configure  --prefix=.phprt/build/tools/patchelf-0.19.3
+  make       make
+  make       make install
+  outputs    bin/patchelf
+
+[2/49] dep:pcre2 10.49 (static)
+  source     https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.gz
+  sha256     929f0b20e62879252a15886b06c89f1edef61a363cbd5826fb041080a5e557ae
+  unpack     .phprt/build/deps/src/pcre2/pcre2-10.49-build_id-9fea29fe/src
+  prefix     .phprt/opt/pcre2-10.49-<build_id>
+  line       10.49
+  variant    static
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  configure  ./configure
+  configure  --prefix=.phprt/opt/pcre2-10.49-<build_id>
+  configure  --enable-pcre2-8
+  configure  --disable-pcre2-16
+  configure  --disable-pcre2-32
+  configure  --enable-jit
+  configure  --disable-shared
+  make       make
+  make       make install
+  outputs    lib/libpcre2-8.a
+
+[3/49] component:bcmath 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    bcmath
+  flag       --enable-bcmath
+
+[4/49] component:calendar 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    calendar
+  flag       --enable-calendar
+
+[5/49] component:ctype 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    ctype
+  flag       --enable-ctype
+
+[6/49] dep:libunistring 1.5 (static)
+  source     https://ftp.gnu.org/gnu/libunistring/libunistring-1.5.tar.xz
+  sha256     fe89007a8a414ae4790b816b86859e877d3ab135db3c37f06541ff7e85ac344b
+  unpack     .phprt/build/deps/src/libunistring/libunistring-1.5-build_id-9fea29fe/src
+  prefix     .phprt/opt/libunistring-1.5-<build_id>
+  line       1.5
+  variant    static
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  configure  ./configure
+  configure  --prefix=.phprt/opt/libunistring-1.5-<build_id>
+  configure  --disable-rpath
+  configure  --disable-shared
+  make       make
+  make       make install
+  outputs    lib/libunistring.a
+
+[7/49] dep:libidn2 2.3.8 (static)
+  source     https://ftp.gnu.org/gnu/libidn/libidn2-2.3.8.tar.gz
+  sha256     f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a
+  unpack     .phprt/build/deps/src/libidn2/libidn2-2.3.8-build_id-9fea29fe/src
+  prefix     .phprt/opt/libidn2-2.3.8-<build_id>
+  line       2.3
+  variant    static
+  needs      dep:libunistring
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  configure  ./configure
+  configure  --prefix=.phprt/opt/libidn2-2.3.8-<build_id>
+  configure  --disable-rpath
+  configure  --disable-nls
+  configure  --disable-doc
+  configure  --disable-shared
+  make       make
+  make       make install
+  outputs    lib/libidn2.a
+
+[8/49] dep:nghttp2 1.64.0 (static)
+  source     https://github.com/nghttp2/nghttp2/releases/download/v1.64.0/nghttp2-1.64.0.tar.gz
+  sha256     20e73f3cf9db3f05988996ac8b3a99ed529f4565ca91a49eb0550498e10621e8
+  unpack     .phprt/build/deps/src/nghttp2/nghttp2-1.64.0-build_id-9fea29fe/src
+  prefix     .phprt/opt/nghttp2-1.64.0-<build_id>
+  line       1.64
+  variant    static
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  configure  ./configure
+  configure  --prefix=.phprt/opt/nghttp2-1.64.0-<build_id>
+  configure  --enable-lib-only
+  configure  --disable-shared
+  make       make
+  make       make install
+  outputs    lib/libnghttp2.a
+
+[9/49] dep:zlib 2.3.3 (static)
+  source     https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz
+  sha256     f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1
+  unpack     .phprt/build/deps/src/zlib-ng-compat/2.3.3-build_id-9fea29fe/src
+  prefix     .phprt/opt/zlib-ng-compat-2.3.3-<build_id>
+  line       2.3
+  variant    static
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  configure  ./configure
+  configure  --zlib-compat
+  configure  --prefix=.phprt/opt/zlib-ng-compat-2.3.3-<build_id>
+  configure  --static
+  make       make
+  make       make install
+  outputs    lib/libz.a
+
+[10/49] dep:openssl 3.5.10 (static)
+  source     https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+  sha256     809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+  unpack     .phprt/build/deps/src/openssl/openssl-3.5.10-build_id-9fea29fe/src
+  prefix     .phprt/opt/openssl-3.5.10-<build_id>
+  line       3.5
+  variant    static
+  needs      dep:zlib
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host), perl 5.42.3 (host)
+  features   zlib
+  configure  ./Configure
+  configure  --prefix=.phprt/opt/openssl-3.5.10-<build_id>
+  configure  --openssldir=/etc/pki/tls
+  configure  --libdir=lib
+  configure  no-tests
+  configure  no-shared
+  configure  no-apps
+  configure  zlib
+  configure  --with-zlib-include=.phprt/opt/zlib-ng-compat-2.3.3-<build_id>/include
+  configure  --with-zlib-lib=.phprt/opt/zlib-ng-compat-2.3.3-<build_id>/lib
+  make       make
+  make       make install_sw
+  outputs    lib/libssl.a, lib/libcrypto.a
+
+[11/49] dep:libcurl 8.24.0 (static)
+  source     https://curl.se/download/curl-8.24.0.tar.xz
+  sha256     fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174
+  unpack     .phprt/build/deps/src/libcurl/curl-8.24.0-build_id-9fea29fe/src
+  prefix     .phprt/opt/libcurl-8.24.0-<build_id>
+  line       8.24
+  variant    static
+  needs      dep:libidn2, dep:nghttp2, dep:openssl, dep:zlib
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  features   libidn2, nghttp2, ssl, zlib
+  configure  ./configure
+  configure  --prefix=.phprt/opt/libcurl-8.24.0-<build_id>
+  configure  --disable-manual
+  configure  --disable-docs
+  configure  --without-zstd
+  configure  --without-libssh2
+  configure  --without-libgsasl
+  configure  --without-nghttp3
+  configure  --without-ngtcp2
+  configure  --disable-shared
+  configure  --without-brotli
+  configure  --without-gssapi
+  configure  --disable-ldap
+  configure  --disable-ldaps
+  configure  --with-libidn2=.phprt/opt/libidn2-2.3.8-<build_id>
+  configure  --without-libpsl
+  configure  --without-libssh
+  configure  --with-nghttp2=.phprt/opt/nghttp2-1.64.0-<build_id>
+  configure  --with-openssl=.phprt/opt/openssl-3.5.10-<build_id>
+  configure  --without-ca-bundle
+  configure  --without-ca-path
+  configure  --with-ca-fallback
+  configure  --with-zlib=.phprt/opt/zlib-ng-compat-2.3.3-<build_id>
+  make       make -C lib install-libLTLIBRARIES
+  make       make install-pkgconfigDATA
+  make       make install-binSCRIPTS
+  make       make -C include install
+  outputs    lib/libcurl.a
+
+[12/49] component:curl 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       ext/curl
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  needs      dep:libcurl
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    curl
+  flag       --with-curl=.phprt/opt/libcurl-8.24.0-<build_id>
+
+[13/49] component:exif 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    exif
+  flag       --enable-exif
+
+[14/49] dep:libffi 3.8.3 (static)
+  source     https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz
+  sha256     ec4eced49619165c5a18a66b00a0a501250e74eb1b0e7b6547c8beabf95a98e2
+  unpack     .phprt/build/deps/src/libffi/libffi-3.8.3-build_id-9fea29fe/src
+  prefix     .phprt/opt/libffi-3.8.3-<build_id>
+  line       3.8
+  variant    static
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  configure  ./configure
+  configure  --prefix=.phprt/opt/libffi-3.8.3-<build_id>
+  configure  --disable-multi-os-directory
+  configure  --disable-docs
+  configure  --disable-shared
+  make       make
+  make       make install
+  outputs    lib/libffi.a
+
+[15/49] component:ffi 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       ext/ffi
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  needs      dep:libffi
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    ffi
+  flag       --with-ffi
+
+[16/49] component:fileinfo 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    fileinfo
+  flag       --enable-fileinfo
+
+[17/49] component:gettext 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    gettext
+  flag       --with-gettext
+
+[18/49] component:iconv 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    iconv
+  flag       --with-iconv
+
+[19/49] dep:libxml2 2.15.4 (static)
+  source     https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz
+  sha256     98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
+  unpack     .phprt/build/deps/src/libxml2/libxml2-2.15.4-build_id-9fea29fe/src
+  prefix     .phprt/opt/libxml2-2.15.4-<build_id>
+  line       2.15
+  variant    static
+  needs      dep:zlib
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  features   iconv, zlib
+  configure  ./configure
+  configure  --prefix=.phprt/opt/libxml2-2.15.4-<build_id>
+  configure  --without-icu
+  configure  --without-readline
+  configure  --without-python
+  configure  --enable-static
+  configure  --disable-shared
+  configure  --with-iconv
+  configure  --with-zlib=.phprt/opt/zlib-ng-compat-2.3.3-<build_id>
+  make       make
+  make       make install
+  outputs    lib/libxml2.a
+
+[20/49] component:libxml 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  needs      dep:libxml2
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    libxml
+  flag       --with-libxml
+
+[21/49] dep:oniguruma 6.9.10 (static)
+  source     https://github.com/kkos/oniguruma/releases/download/v6.9.10/onig-6.9.10.tar.gz
+  sha256     2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05
+  unpack     .phprt/build/deps/src/oniguruma/onig-6.9.10-build_id-9fea29fe/src
+  prefix     .phprt/opt/oniguruma-6.9.10-<build_id>
+  line       6.9
+  variant    static
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  configure  ./configure
+  configure  --prefix=.phprt/opt/oniguruma-6.9.10-<build_id>
+  configure  --disable-shared
+  make       make
+  make       make install
+  outputs    lib/libonig.a
+
+[22/49] component:mbstring 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  needs      dep:oniguruma
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    mbstring
+  flag       --enable-mbstring
+  flag       --enable-mbregex
+
+[23/49] component:mysqli 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  needs      dep:zlib
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    mysqli
+  flag       --with-mysqli=mysqlnd
+
+[24/49] component:opcache 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       ext/opcache
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    Zend OPcache
+
+[25/49] component:openssl 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       ext/openssl
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  line       3.5
+  needs      dep:openssl
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    openssl
+  features   argon2
+  flag       --with-openssl=.phprt/opt/openssl-3.5.10-<build_id>
+  flag       --with-openssl-argon2
+
+[26/49] component:pcntl 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    pcntl
+  flag       --enable-pcntl
+
+[27/49] component:pdo 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    pdo
+  flag       --enable-pdo
+
+[28/49] component:pdo_mysql 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  needs      dep:zlib, component:pdo
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    pdo_mysql
+  flag       --with-pdo-mysql=mysqlnd
+
+[29/49] dep:sqlite 3.55.0 (static)
+  source     https://www.sqlite.org/2026/sqlite-autoconf-3550000.tar.gz
+  sha256     1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8
+  unpack     .phprt/build/deps/src/sqlite/sqlite-autoconf-3550000-build_id-9fea29fe/src
+  prefix     .phprt/opt/sqlite-3.55.0-<build_id>
+  line       3.55
+  variant    static
+  needs      dep:zlib
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  features   column_metadata
+  configure  ./configure
+  configure  --prefix=.phprt/opt/sqlite-3.55.0-<build_id>
+  configure  --disable-shared
+  configure  --column-metadata
+  make       make
+  make       make install
+  outputs    lib/libsqlite3.a
+
+[30/49] component:pdo_sqlite 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  needs      dep:sqlite, component:pdo
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    pdo_sqlite
+  dep        sqlite [column_metadata]
+  flag       --with-pdo-sqlite=.phprt/opt/sqlite-3.55.0-<build_id>
+
+[31/49] component:phar 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    phar
+  flag       --enable-phar
+
+[32/49] component:posix 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    posix
+  flag       --enable-posix
+
+[33/49] component:session 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    session
+  flag       --enable-session
+
+[34/49] component:shmop 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    shmop
+  flag       --enable-shmop
+
+[35/49] component:sockets 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    sockets
+  flag       --enable-sockets
+
+[36/49] dep:libsodium 1.0.23 (static)
+  source     https://download.libsodium.org/libsodium/releases/libsodium-1.0.23.tar.gz
+  sha256     7a43b97568d3a6b6dbfe1ccef8f13a7a0a04d8ec06499c0353014d5bfe47adf4
+  unpack     .phprt/build/deps/src/libsodium/libsodium-1.0.23-build_id-9fea29fe/src
+  prefix     .phprt/opt/libsodium-1.0.23-<build_id>
+  line       1.0
+  variant    static
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  configure  ./configure
+  configure  --prefix=.phprt/opt/libsodium-1.0.23-<build_id>
+  configure  --disable-pie
+  configure  --disable-shared
+  make       make
+  make       make install
+  outputs    lib/libsodium.a
+
+[37/49] component:sodium 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  needs      dep:libsodium
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    sodium
+  flag       --with-sodium=.phprt/opt/libsodium-1.0.23-<build_id>
+
+[38/49] component:sqlite3 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  needs      dep:sqlite
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    sqlite3
+  dep        sqlite [column_metadata]
+  flag       --with-sqlite3=.phprt/opt/sqlite-3.55.0-<build_id>
+
+[39/49] component:sysvmsg 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    sysvmsg
+  flag       --enable-sysvmsg
+
+[40/49] component:sysvsem 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    sysvsem
+  flag       --enable-sysvsem
+
+[41/49] component:sysvshm 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    sysvshm
+  flag       --enable-sysvshm
+
+[42/49] component:tokenizer 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    tokenizer
+  flag       --enable-tokenizer
+
+[43/49] dep:bzip2 1.0.8 (static)
+  source     https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
+  sha256     ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
+  unpack     .phprt/build/deps/src/bzip2/bzip2-1.0.8-build_id-9fea29fe/src
+  prefix     .phprt/opt/bzip2-1.0.8-<build_id>
+  line       1.0
+  variant    static
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  make       sed -i 's/^\t$(CC) -shared /\t$(CC) -shared $(LDFLAGS) /' Makefile-libbz2_so
+  make       make -f Makefile-libbz2_so
+  make       make libbz2.a
+  make       install -d .phprt/opt/bzip2-1.0.8-<build_id>/lib .phprt/opt/bzip2-1.0.8-<build_id>/include
+  make       install -m0644 bzlib.h .phprt/opt/bzip2-1.0.8-<build_id>/include/bzlib.h
+  make       install -m0644 libbz2.a .phprt/opt/bzip2-1.0.8-<build_id>/lib/libbz2.a
+  make       install -m0755 libbz2.so.1.0.8 .phprt/opt/bzip2-1.0.8-<build_id>/lib/libbz2.so.1.0.8
+  make       ln -sf libbz2.so.1.0.8 .phprt/opt/bzip2-1.0.8-<build_id>/lib/libbz2.so.1.0
+  make       ln -sf libbz2.so.1.0.8 .phprt/opt/bzip2-1.0.8-<build_id>/lib/libbz2.so
+  outputs    lib/libbz2.a
+
+[44/49] dep:xz 5.8.5 (static)
+  source     https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.xz
+  sha256     753b33d20371fc0765e202763ef7771000b255fcb0b73951cf8c2baa86be47d2
+  unpack     .phprt/build/deps/src/xz/xz-5.8.5-build_id-9fea29fe/src
+  prefix     .phprt/opt/xz-5.8.5-<build_id>
+  line       5.8
+  variant    static
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host)
+  configure  ./configure
+  configure  --prefix=.phprt/opt/xz-5.8.5-<build_id>
+  configure  --disable-nls
+  configure  --disable-xz
+  configure  --disable-xzdec
+  configure  --disable-lzmadec
+  configure  --disable-lzmainfo
+  configure  --disable-scripts
+  configure  --disable-doc
+  configure  --enable-static
+  configure  --with-pic
+  configure  --disable-shared
+  make       make
+  make       make install
+  outputs    lib/liblzma.a
+
+[45/49] dep:zstd 1.6.0 (static)
+  source     https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz
+  sha256     2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8
+  unpack     .phprt/build/deps/src/zstd/zstd-1.6.0-build_id-9fea29fe/src
+  prefix     .phprt/opt/zstd-1.6.0-<build_id>
+  line       1.6
+  variant    static
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host), cmake (host)
+  configure  cmake
+  configure  -S
+  configure  .phprt/build/deps/src/zstd/zstd-1.6.0-build_id-9fea29fe/src
+  configure  -B
+  configure  .phprt/build/deps/src/zstd/zstd-1.6.0-build_id-9fea29fe/src/cmake-build
+  configure  -DCMAKE_INSTALL_PREFIX=.phprt/opt/zstd-1.6.0-<build_id>
+  configure  -DCMAKE_INSTALL_LIBDIR=lib
+  configure  -DCMAKE_BUILD_TYPE=Release
+  configure  -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+  configure  -DZSTD_BUILD_PROGRAMS=OFF
+  configure  -DZSTD_BUILD_TESTS=OFF
+  configure  -DZSTD_BUILD_CONTRIB=OFF
+  configure  -DZSTD_BUILD_STATIC=ON
+  configure  -DZSTD_BUILD_SHARED=OFF
+  make       cmake --build .phprt/build/deps/src/zstd/zstd-1.6.0-build_id-9fea29fe/src/cmake-build
+  make       cmake --install .phprt/build/deps/src/zstd/zstd-1.6.0-build_id-9fea29fe/src/cmake-build
+  outputs    lib/libzstd.a
+
+[46/49] dep:libzip 1.12.1 (static)
+  source     https://libzip.org/download/libzip-1.12.1.tar.gz
+  sha256     3b66fe92cbc768d8d4d16e1427bfb7399e15d9c2795c2fc482e7b30a6332a422
+  unpack     .phprt/build/deps/src/libzip/libzip-1.12.1-build_id-9fea29fe/src
+  prefix     .phprt/opt/libzip-1.12.1-<build_id>
+  line       1.12
+  variant    static
+  needs      dep:zlib, dep:bzip2, dep:openssl, dep:xz, dep:zstd
+  tools      make 4.4.1 (host), ar (host), ranlib (host), sh (host), cmake (host)
+  features   bzip2, encryption, lzma, zstd
+  configure  cmake
+  configure  -S
+  configure  .phprt/build/deps/src/libzip/libzip-1.12.1-build_id-9fea29fe/src
+  configure  -B
+  configure  .phprt/build/deps/src/libzip/libzip-1.12.1-build_id-9fea29fe/src/libzip-build-static
+  configure  -DCMAKE_INSTALL_PREFIX=.phprt/opt/libzip-1.12.1-<build_id>
+  configure  -DCMAKE_INSTALL_LIBDIR=lib
+  configure  -DCMAKE_BUILD_TYPE=Release
+  configure  -DENABLE_GNUTLS=OFF
+  configure  -DENABLE_COMMONCRYPTO=OFF
+  configure  -DENABLE_WINDOWS_CRYPTO=OFF
+  configure  -DBUILD_TOOLS=OFF
+  configure  -DBUILD_REGRESS=OFF
+  configure  -DBUILD_EXAMPLES=OFF
+  configure  -DBUILD_DOC=OFF
+  configure  -DBUILD_OSSFUZZ=OFF
+  configure  -DCMAKE_PREFIX_PATH=.phprt/opt/zlib-ng-compat-2.3.3-<build_id>
+  configure  -DBUILD_SHARED_LIBS=OFF
+  configure  -DENABLE_BZIP2=ON
+  configure  -DBZip2_ROOT=.phprt/opt/bzip2-1.0.8-<build_id>
+  configure  -DENABLE_OPENSSL=ON
+  configure  -DOPENSSL_ROOT_DIR=.phprt/opt/openssl-3.5.10-<build_id>
+  configure  -DENABLE_LZMA=ON
+  configure  -DLibLZMA_ROOT=.phprt/opt/xz-5.8.5-<build_id>
+  configure  -DENABLE_ZSTD=ON
+  configure  -Dzstd_ROOT=.phprt/opt/zstd-1.6.0-<build_id>
+  make       cmake --build .phprt/build/deps/src/libzip/libzip-1.12.1-build_id-9fea29fe/src/libzip-build-static
+  make       cmake --install .phprt/build/deps/src/libzip/libzip-1.12.1-build_id-9fea29fe/src/libzip-build-static
+  outputs    lib/libzip.a
+
+[47/49] component:zip 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  needs      dep:libzip
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    zip
+  dep        libzip [encryption]
+  flag       --with-zip=.phprt/opt/libzip-1.12.1-<build_id>
+
+[48/49] component:zlib 8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  from       ext/zlib
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  prefix     .phprt/php-8.5.14
+  line       1.3
+  needs      dep:zlib
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host)
+  modules    zlib
+  flag       --with-zlib=.phprt/opt/zlib-ng-compat-2.3.3-<build_id>
+
+[49/49] product:php@8.5.14
+  source     https://www.php.net/distributions/php-8.5.14.tar.gz
+  sha256     d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1
+  unpack     .phprt/build/build-php@8.5/php/php-8.5.14
+  prefix     .phprt/php-8.5.14
+  line       8.5
+  needs      dep:pcre2
+  tools      make 4.4.1 (host), ar (host), ranlib (host), pkg-config 2.3.0 (host), perl 5.42.3 (host), m4 1.4.21 (host), sh (host), patchelf 0.19.3 (store)
+  configure  ./configure
+  configure  --prefix=.phprt/php-8.5.14
+  configure  --with-config-file-path=.phprt/php-8.5.14/etc
+  configure  --with-config-file-scan-dir=.phprt/php-8.5.14/etc/conf.d
+  configure  --without-pear
+  configure  --enable-filter
+  configure  --disable-phpdbg
+  configure  --with-external-pcre
+  configure  --disable-dom
+  configure  --disable-gd
+  configure  --disable-simplexml
+  configure  --disable-xml
+  configure  --disable-xmlreader
+  configure  --disable-xmlwriter
+  configure  --enable-bcmath
+  configure  --enable-calendar
+  configure  --enable-ctype
+  configure  --with-curl=.phprt/opt/libcurl-8.24.0-<build_id>
+  configure  --enable-exif
+  configure  --with-ffi
+  configure  --enable-fileinfo
+  configure  --with-gettext
+  configure  --with-iconv
+  configure  --with-libxml
+  configure  --enable-mbstring
+  configure  --enable-mbregex
+  configure  --with-mysqli=mysqlnd
+  configure  --with-openssl=.phprt/opt/openssl-3.5.10-<build_id>
+  configure  --with-openssl-argon2
+  configure  --enable-pcntl
+  configure  --enable-pdo
+  configure  --with-pdo-mysql=mysqlnd
+  configure  --with-pdo-sqlite=.phprt/opt/sqlite-3.55.0-<build_id>
+  configure  --enable-phar
+  configure  --enable-posix
+  configure  --enable-session
+  configure  --enable-shmop
+  configure  --enable-sockets
+  configure  --with-sodium=.phprt/opt/libsodium-1.0.23-<build_id>
+  configure  --with-sqlite3=.phprt/opt/sqlite-3.55.0-<build_id>
+  configure  --enable-sysvmsg
+  configure  --enable-sysvsem
+  configure  --enable-sysvshm
+  configure  --enable-tokenizer
+  configure  --with-zip=.phprt/opt/libzip-1.12.1-<build_id>
+  configure  --with-zlib=.phprt/opt/zlib-ng-compat-2.3.3-<build_id>
+  configure  --disable-cgi
+  configure  --enable-cli
+  make       make
+  make       make install
+  make       sed -i "s#^ldflags=\"#ldflags=\"$LDFLAGS #" .phprt/php-8.5.14/bin/php-config
+  outputs    bin/php
+源码缓存: /home/z/testphp/downloads
+并发: 10 个文件（每站点 2），单文件分片 4（≥8 MB 才启用）
+[1/18] [tool] patchelf 0.19.3 下载中
+[deps] pcre2 10.49 ✓ 复用（跳过下载）
+[deps] libunistring 1.5 ✓ 复用（跳过下载）
+[deps] libidn2 2.3.8 ✓ 复用（跳过下载）
+[deps] nghttp2 1.64.0 ✓ 复用（跳过下载）
+[deps] zlib 2.3.3 ✓ 复用（跳过下载）
+[deps] openssl 3.5.10 ✓ 复用（跳过下载）
+[deps] libcurl 8.24.0 ✓ 复用（跳过下载）
+[deps] libffi 3.8.3 ✓ 复用（跳过下载）
+[deps] libxml2 2.15.4 ✓ 复用（跳过下载）
+[deps] oniguruma 6.9.10 ✓ 复用（跳过下载）
+[deps] sqlite 3.55.0 ✓ 复用（跳过下载）
+[deps] libsodium 1.0.23 ✓ 复用（跳过下载）
+[deps] xz 5.8.5 ✓ 复用（跳过下载）
+[deps] zstd 1.6.0 ✓ 复用（跳过下载）
+[deps] bzip2 1.0.8 ✓ 复用（跳过下载）
+[17/18] [deps] libzip 1.12.1 下载中
+[18/18] [product] php 8.5.14 下载中
+[tool] patchelf 0.19.3 ✓ 已存在（481 KB）
+[deps] libzip 1.12.1 ✓ 已存在（1.3 MB）
+[product] php 8.5.14 ✓ 已存在（23.5 MB）
+下载完成: 0 个，已存在 3 个，复用 15 个
+
+解压源码（按构建顺序，2 个）
+[tool] patchelf 0.19.3 ✓ 已解压
+[product] php 8.5.14 ✓ 已解压
+解压完成: 0 个，已存在 2 个，复用 0 个
+
+编译并安装（按构建顺序，18 个）
+[tool] patchelf 0.19.3 ✓ 已复用
+[deps] pcre2 10.49 (static) ✓ 已复用
+[deps] libunistring 1.5 (static) ✓ 已复用
+[deps] libidn2 2.3.8 (static) ✓ 已复用
+[deps] nghttp2 1.64.0 (static) ✓ 已复用
+[deps] zlib (zlib-ng-compat) 2.3.3 (static) ✓ 已复用
+[deps] openssl 3.5.10 (static) ✓ 已复用
+[deps] libcurl 8.24.0 (static) ✓ 已复用
+[deps] libffi 3.8.3 (static) ✓ 已复用
+[deps] libxml2 2.15.4 (static) ✓ 已复用
+[deps] oniguruma 6.9.10 (static) ✓ 已复用
+[deps] sqlite 3.55.0 (static) ✓ 已复用
+[deps] libsodium 1.0.23 (static) ✓ 已复用
+[deps] bzip2 1.0.8 (static) ✓ 已复用
+[deps] xz 5.8.5 (static) ✓ 已复用
+[deps] zstd 1.6.0 (static) ✓ 已复用
+[1/1] [deps] libzip 1.12.1 解压 libzip-1.12.1.tar.gz → .phprt/build/deps/src/libzip/libzip-1.12.1-30cd15a4-f15f8f9f/src
+[deps] libzip 1.12.1 ✓ 解压完成
+[17/18] [deps] libzip 1.12.1 (static) configure
+[17/18] [deps] libzip 1.12.1 (static) build
+[17/18] [deps] libzip 1.12.1 (static) install
+[17/18] [deps] libzip 1.12.1 (static) cleanup
+[deps] libzip 1.12.1 (static) ✓ 完成
+[18/18] [product] php 8.5.14 命令
+[18/18] [product] php 8.5.14 命令
+[18/18] [product] php 8.5.14 configure
+[18/18] [product] php 8.5.14 make
+[18/18] [product] php 8.5.14 install
+[18/18] [product] php 8.5.14 命令
+[product] php 8.5.14 ✓ 完成
+编译完成: 2 个，复用 16 个，已构建跳过 0 个
+
+已写入 ./.phprt/php-8.5/state.json
+exit 0
