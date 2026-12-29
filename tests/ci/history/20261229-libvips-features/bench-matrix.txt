@@ -1,0 +1,35 @@
+== gcc-nolto
+libvips 路径: /home/z/testphp/testphplibvips-builds/gcc-nolto/.phprt/php-8.5.14/lib/phprt/libvips.so.42.21.0
+vips                 0.39     151344
+gd                   1.32     217840
+vips-thumb           0.13      54568
+gd-thumb             0.28     121944
+== gcc-lto
+libvips 路径: /home/z/testphp/testphplibvips-builds/gcc-lto/.phprt/php-8.5.14/lib/phprt/libvips.so.42.21.0
+vips                 0.39     154528
+gd                   1.32     217584
+vips-thumb           0.13      54576
+gd-thumb             0.28     121720
+== clang-nolto
+libvips 路径: /home/z/testphp/testphplibvips-builds/clang-nolto/.phprt/php-8.5.14/lib/phprt/libvips.so.42.21.0
+vips                 0.37     156676
+gd                   1.29     217304
+vips-thumb           0.13      53968
+gd-thumb             0.28     122128
+== clang-lto
+libvips 路径: /home/z/testphp/testphplibvips-builds/clang-lto/.phprt/php-8.5.14/lib/phprt/libvips.so.42.21.0
+vips                 0.39     150448
+gd                   1.28     217504
+vips-thumb           0.13      56832
+gd-thumb             0.28     122272
+== gcc-lto-static
+libvips 路径: /home/z/testphp/testphplibvips-builds/gcc-lto-static/.phprt/php-8.5.14/lib/phprt/libvips.so.42.21.0
+vips                 0.38     144992
+gd               （没有 gd）
+vips-thumb           0.13      51180
+gd-thumb         （没有 gd）
+== gcc-nolto	vips                 0.33      69764	vips-thumb           0.12      51740
+== gcc-lto	vips                 0.32      68716	vips-thumb           0.13      50832
+== clang-nolto	vips                 0.33      68704	vips-thumb           0.12      50700
+== clang-lto	vips                 0.33      68800	vips-thumb           0.12      51608
+== gcc-lto-static	vips                 0.33      66248	vips-thumb           0.13      47688

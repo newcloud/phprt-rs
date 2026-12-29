@@ -1,0 +1,12 @@
+# Little CMS 2（ICC 色彩管理），libvips 的 icc_import / icc_export / icc_transform 用它。
+
+[versions."2.20"]
+artifacts = [
+  { version = "2.20", url = "https://github.com/mm2/Little-CMS/releases/download/lcms2.20/lcms2-2.20.tar.gz", sha256 = "18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9" },
+]
+
+[upstream]
+url = "https://github.com/mm2/Little-CMS.git/info/refs?service=git-upload-pack"
+link = "refs/tags/lcms(?P<link>2\\.[0-9]+(?:\\.[0-9]+)?)\\n"
+version = "^(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/mm2/Little-CMS/releases/download/lcms{link}/lcms2-{link}.tar.gz"

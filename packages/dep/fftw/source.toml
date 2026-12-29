@@ -1,0 +1,12 @@
+# FFTW 3（快速傅里叶变换），libvips 的 fwfft / invfft / freqmult 等频域运算用它。
+
+[versions."3.3"]
+artifacts = [
+  { version = "3.3.10", url = "https://www.fftw.org/fftw-3.3.10.tar.gz", sha256 = "56c932549852cddcfafdab3820b0200c7742675be92179e59e6215b340e26467" },
+]
+
+[upstream]
+url = "https://www.fftw.org/download.html"
+link = "href=\"(?P<link>fftw-3\\.[0-9]+\\.[0-9]+\\.tar\\.gz)\""
+version = "^fftw-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz$"
+join = "https://www.fftw.org/{link}"

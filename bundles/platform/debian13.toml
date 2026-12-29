@@ -23,6 +23,12 @@ libpsl = "0.23"
 libssh = "0.11"
 krb5 = "1.22"
 openldap = "2.6"
+# libvips 的可选后端（和 Fedora 43 vips.spec 的 BuildRequires 对应）。
+highway = "1.4"
+lcms2 = "2.20"
+libexif = "0.6"
+cgif = "0.5"
+fftw = "3.3"
 
 # libzip 的 bzip2 / lzma / zstd 后端一起开，和 Debian 的 libzip 包一致。
 [dep_options.libzip."libzip@1.12"]
@@ -46,6 +52,15 @@ features = ["zlib", "iconv"]
 # 的加速后端，Fedora 也不开，这里留给显式选择。
 [dep_options.libtiff."libtiff@4.7"]
 features = ["webp", "zstd", "lzma", "jbig", "lerc"]
+# libheif 的 AV1（AVIF）编解码默认开，和 Fedora 43 libheif.spec 一致（第 56 行 BuildRequires
+# pkgconfig(aom)，第 196～199 行 -DWITH_AOM_DECODER/ENCODER=ON；Fedora 做成插件，这里直接链进）。
+[dep_options.libheif."libheif@1.23"]
+features = ["aom"]
+# libvips 的外部格式和加速库和 Fedora 43 vips.spec 的 BuildRequires 一致；
+# Fedora 另开的 openexr / matio / cfitsio / nifti / openslide / libraw / rsvg / poppler /
+# pango / jxl / openjpeg / archive 没有接入（见 packages/dep/libvips/libvips.star）。
+[dep_options.libvips."libvips@8.19"]
+features = ["jpeg", "png", "webp", "tiff", "heif", "imagequant", "zlib", "uhdr", "magick", "highway", "lcms", "exif", "cgif", "fftw"]
 
 # openssl 的 zlib 默认开；Configure 默认关，这里由 Platform Bundle 打开。
 [dep_options.openssl."openssl@1.1.1"]

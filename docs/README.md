@@ -37,6 +37,9 @@
 | OCI 构建实例支持 Ubuntu（chown_unmapped = "ignore"） | [history/completed/OCI-UBUNTU-ROOTLESS.md](<history/completed/OCI-UBUNTU-ROOTLESS.md>) |
 | Swoole 按版本线分 Recipe（已完成设计） | [history/completed/SWOOLE-PER-LINE-RECIPES.md](history/completed/SWOOLE-PER-LINE-RECIPES.md) |
 | Platform Bundle CLI 选择（已完成设计） | [history/completed/BUNDLE-CLI.md](history/completed/BUNDLE-CLI.md) |
+| feature 表达式改成加减语义、`-*` 清空（已完成设计） | [history/completed/FEATURE-EXPR.md](history/completed/FEATURE-EXPR.md) |
+| libvips 按 Fedora 43 补全 feature、PHP FFI demo（已完成） | [history/completed/LIBVIPS-FEATURES.md](history/completed/LIBVIPS-FEATURES.md) |
+| libvips 开发问题的核实与修改：dep `constraints`、lint（已完成） | [history/completed/LIBVIPS-REVIEW-FIXES.md](history/completed/LIBVIPS-REVIEW-FIXES.md) |
 | Bundle 统一选择范围选项 DSL（已完成设计） | [history/completed/BUNDLE-LINE-SCOPED-OPTIONS.md](history/completed/BUNDLE-LINE-SCOPED-OPTIONS.md) |
 | Product Package 声明精简（已完成设计） | [history/completed/Product Package 声明精简方案.md](<history/completed/Product Package 声明精简方案.md>) |
 | PHP 核心组件收敛（已完成设计） | [history/completed/PHP 核心组件收敛方案.md](<history/completed/PHP 核心组件收敛方案.md>) |

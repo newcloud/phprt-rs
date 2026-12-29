@@ -41,6 +41,14 @@ def target(ctx):
                 disable = ["-DENABLE_OPENSSL=OFF"],
             ),
         },
+        constraints = [
+            conflicts(
+                id = "libzip-static-needs-static-zstd",
+                when = {"variant": "static", "feature": "zstd"},
+                fact = {"unit": "self", "dep": "zstd", "variant": "shared"},
+                reason = "libzip 1.12.1 CMakeLists.txt 第 265～269 行：libzip 是 static 时固定链 zstd::libzstd_static，zstd 只有 shared 时 configure 失败",
+            ),
+        ],
         build = cmake(
             # shared / static 各用一个构建目录；CMake 的 BUILD_SHARED_LIBS 是单开关，
             # 同一目录切换会复用缓存，两遍构建必须分开。
@@ -55,6 +63,8 @@ def target(ctx):
                 "-DBUILD_REGRESS=OFF",
                 "-DBUILD_EXAMPLES=OFF",
                 "-DBUILD_DOC=OFF",
+                # ossfuzz 默认 ON（libzip 1.12.1 CMakeLists.txt 第 33 行），只是测试程序。
+                "-DBUILD_OSSFUZZ=OFF",
                 "-DCMAKE_PREFIX_PATH={dep:zlib}",
             ],
             shared = {

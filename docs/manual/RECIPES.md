@@ -374,6 +374,23 @@ libzip 的三个压缩后端各自是独立 feature（`bzip2` / `lzma` / `zstd`�
 libtiff 的默认集对应 Fedora 43 的 `libtiff.spec`；`libdeflate` 是 Deflate 的加速
 后端，Fedora 不开，只在显式 `dep:libtiff[libdeflate]` 时启用。
 
+libheif 的 `aom` feature 打开 AV1（AVIF）编解码，默认开，对应 Fedora 43 的
+`libheif.spec`；关掉后只剩 HEVC（HEIC）解码，gd 和 libvips 都读写不了 AVIF。
+
+libvips 的 14 个 feature 各对应一个外部库（meson 选项 `-D<名>=enabled`）：`jpeg`、
+`png`、`webp`、`tiff`、`heif`、`imagequant`、`zlib`、`uhdr`、`magick`、`highway`
+（SIMD）、`lcms`（ICC）、`exif`、`cgif`（GIF 写入）、`fftw`。默认全开，对应 Fedora 43
+`vips.spec` 的 BuildRequires；Fedora 另开的 openexr / matio / cfitsio / nifti /
+openslide / libraw / rsvg / poppler / pango / jxl / openjpeg / archive 没有接入。
+上游有两条隐含条件：`uhdr` 只在 `jpeg` 也开时生效，`cgif` 只在 `imagequant` 也开时
+生效（libvips 8.19 `meson.build` 第 296～306、330～339 行），单独开时上游不报错也不生效；
+libvips recipe 用 `constraints` 声明，单独开时 phprt 在 plan 阶段报错。
+
+libzip 是 static 且开了 zstd 时，zstd 也必须是 static（libzip 1.12.1 `CMakeLists.txt`
+第 265～269 行固定链 `zstd::libzstd_static`）。`--static` 再加一个也用 zstd 的
+`--runtime-lib`（zstd 只能 shared）时会报错，改法是关掉 libzip 的 zstd
+（`--dep 'libzip=feature:[-zstd]'`）或让 libzip 用 shared。
+
 ### 依赖库的默认变体
 
 `[dep_options.<槽>."<作用域>"] variant` 按最终依赖作用域指定默认构建成 `shared` 还是
