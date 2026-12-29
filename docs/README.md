@@ -19,6 +19,7 @@
 | --- | --- |
 | 安装 PHP、nginx、GreatSQL、FrankenPHP，执行命令 | [manual/USER.md](manual/USER.md) |
 | nginx + ModSecurity 使用配置包（已完成设计） | [history/completed/NGINX-MODSECURITY-SHARE.md](history/completed/NGINX-MODSECURITY-SHARE.md) |
+| nginx + Coraza WAF 接入（已完成设计） | [history/completed/CORAZA-NGINX.md](history/completed/CORAZA-NGINX.md) |
 | 改 recipes 的默认线、组件、补丁 | [manual/RECIPES.md](manual/RECIPES.md) |
 | 加 PHP 扩展、改 `./configure` | [manual/PHP.md](manual/PHP.md) |
 | 加 nginx 模块、改编译模块 | [manual/NGINX.md](manual/NGINX.md) |
@@ -54,7 +55,6 @@
 | 方案 | 说明 |
 | --- | --- |
 | [nginx 第三方模块接入方案](plan/NGINX-MODULES.md) | 按项接入 geoip2、naxsi、ModSecurity v3（含 yajl / libmodsecurity 依赖）等第三方模块，每项通过构建与运行期烟测后更新进度 |
-| [Coraza nginx 接入方案](plan/CORAZA-NGINX.md) | 接入 OWASP Coraza：dep `libcoraza`（Go/C 库）+ nginx 组件 `coraza`（`coraza-nginx` 连接器），复用现有 Go 工具，处理 `dlopen` 运行期库加载与静态模式 |
 | [PHP 领域代码优化方案](<plan/PHP 领域代码优化方案.md>) | 项目锁、按命令拆分 `run_body`、命令语义修正、PHP 专属行为移入 recipe、plan 可解释性与失败报告 |
 | [PHP 领域 Package 与 Bundle 优化方案](<plan/PHP 领域 Package 与 Bundle 优化方案.md>) | 内置扩展 recipe 跨系列共享加覆盖、Bundle 继承、full-ext 列表 audit 检查、新增系列固定步骤 |
 | [固定范式基础重构](plan/固定范式基础重构.md) | 当前基础重构的执行方案：固定范式、单一 Plan、执行边界和分阶段验收 |

@@ -15,7 +15,7 @@
 | 项 | 位置 | 当前内容 |
 | --- | --- | --- |
 | 上游编译模块（`--modules` 段） | `packages/product/nginx/nginx.star` 的 `MODULES` | `http_ssl`、`http_v2`、`http_stub_status` |
-| 第三方组件 | `packages/components/nginx/` | `lua-nginx-module` 0.10、`ngx-brotli` 1.2、`ngx-geoip2` 3、`naxsi` 1.8、`modsecurity` 1.0（后三个本方案新增） |
+| 第三方组件 | `packages/components/nginx/` | `lua-nginx-module` 0.10、`ngx-brotli` 1.2、`ngx-geoip2` 3、`naxsi` 1.8、`modsecurity` 1.0（后三个本方案新增）、`coraza` 0.23（独立方案新增） |
 | 折叠方式 | `packages/product/nginx/_profile.star` | `configure = ["--add-dynamic-module={component_source}"]`，组件产物是 `modules/*.so` |
 | 系列 | `bundles/product/nginx/nginx@1.29.toml`、`@1.30`、`@1.31` | 三个系列共用同一份组件和模块声明 |
 | 已有可复用依赖 | `packages/dep/libmaxminddb` | 1.14（1.14.1），CMake，shared / static 两种变体 |
@@ -187,6 +187,9 @@ libmaxminddb / libxml2 / libyajl / libpcre2-8。想换默认就显式写
 | `njs` | `nginx/njs` | 官方模块，需要 pcre2（已有 dep） |
 | `nchan` | `slact/nchan` | 自带依赖多，需先评估 |
 | `opentracing` | `opentracing-contrib/nginx-opentracing` | 需要新增 dep `opentracing-cpp` |
+
+另：`coraza`（OWASP Coraza WAF，`corazawaf/coraza-nginx` 0.23）已按独立方案完成，
+见 [CORAZA-NGINX](../history/completed/CORAZA-NGINX.md)。
 
 ### 3.5 不做
 

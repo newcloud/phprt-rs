@@ -310,7 +310,86 @@ server {
 自写规则、CRS 基线、DetectionOnly 观察、误报排除、阈值、PL、采样、响应体检查、
 REST API、插件加载顺序）。用法、教程依据表和实测结果见 `share/NOTES.md`。
 
-## 7. 模块产物与重编
+## 7. Coraza：`coraza`
+
+`coraza` 是 `corazawaf/coraza-nginx` 0.23.0 连接器（上游仍标注 Experimental
+Connector），产物是 `modules/ngx_http_coraza_module.so`；引擎库是依赖 `libcoraza`
+1.9.0（`corazawaf/libcoraza`，用 Go cgo 编成 `libcoraza.so`）。支持 `static` 和
+`dynamic`，默认 `dynamic`。
+
+Go 工具由 phprt 准备：宿主 `go` 满足 `>= 1.27` 时优先用宿主，否则下载官方预编译包；
+`libcoraza` 的 `go.mod` 要求 Go 1.26.0，现有 Go 1.27 线满足。Go 模块依赖走
+`GOPROXY`，第一次构建需要网络（边界与 [PHP.md](PHP.md) §3.9 相同；之后复用
+`gocache = "local"` 的 module cache）。
+
+已经装过 nginx 时，`add` 直接写入方案并增量重编：
+
+```bash
+phprt add nginx@1.31 coraza
+```
+
+当前项目还没装过 nginx 时，`add` 只记方案，随后还要跑 `install`：
+
+```bash
+phprt add nginx@1.31 coraza
+phprt install nginx@1.31
+```
+
+安装或升级时一起加入：
+
+```bash
+phprt install nginx@1.31 --component coraza
+```
+
+验证：
+
+```bash
+.phprt/nginx-1.31.11/sbin/nginx -V        # 有 --add-dynamic-module=.../coraza
+ls .phprt/nginx-1.31.11/modules/          # 有 ngx_http_coraza_module.so
+ls .phprt/nginx-1.31.11/lib/phprt/libcoraza.so
+```
+
+### 运行期库加载与 `--static`
+
+`coraza-nginx` 不在编译期链接 `libcoraza`：worker 在 `init_process`（fork 之后）
+用 `dlopen("libcoraza.so")` 加载它。因此：
+
+- `libcoraza` 只构建 shared 变体，phprt 把它装到安装树的 `lib/phprt/`；模块的
+  rpath `$ORIGIN/../lib/phprt` 让 `dlopen` 找到它。`modules/ngx_http_coraza_module.so`
+  的 `DT_NEEDED` 不包含 `libcoraza`。
+- `--static` 时 Coraza 模块编入 nginx 本体（`nginx -V` 显示 `--add-module=.../coraza`，
+  不再生成模块 `.so`），但运行期仍需要 `lib/phprt/libcoraza.so`；phprt 仍会构建并
+  安装它，不需要额外参数。`sbin/nginx` 本身不链接 `libcoraza`。
+- `coraza-nginx` 的 `config` 需要 `-Wno-unused-function` 才能通过 nginx 的 `-Werror`；
+  recipe 在 `prepare` 里把它加到 connector 的编译参数，并把 `libcoraza` 头文件路径
+  放进编译环境，不需要手动改 nginx 配置。
+
+最小配置（dynamic；static 编译的 nginx 去掉 `load_module` 行）：
+
+```nginx
+load_module modules/ngx_http_coraza_module.so;
+
+server {
+    coraza on;
+    coraza_rules '
+      SecRuleEngine On
+      SecRequestBodyAccess On
+      SecRule ARGS "@rx attack" "id:1001,phase:2,deny,status:403,log"
+    ';
+    location / { root /var/www/html; index index.html; }
+}
+```
+
+也可以用 `coraza_rules_file /path/to/coraza-main.conf;` 从文件加载规则；连接器的
+指令是 `coraza`、`coraza_rules_file`、`coraza_rules`、`coraza_transaction_id`、
+`coraza_delay_response_headers`，`SecRemoteRules` 在 `nginx -t` 阶段会被拒绝。
+
+规则和引擎配置由使用者维护：Coraza 使用自己的 `coraza.conf-recommended` 和 OWASP CRS
+（CRS 4.32.0 实测 SQLi/XSS/LFI/POST/参数与扫描器 UA 拦截通过）。Coraza 的 SecLang 是
+ModSecurity 的子集，部分指令不支持（例如 `SecRequestBodyNoFilesLimit`、
+`SecUploadFileMode`），不要直接照搬 `modsecurity.conf-recommended`。
+
+## 8. 模块产物与重编
 
 nginx 的 `dynamic` 模块虽然产出 `modules/*.so`，构建策略仍是 **fold**：它只给 nginx
 的 `./configure` 增加模块参数，不单独编译成独立节点。因此加或删第三方模块都要重编
@@ -334,12 +413,12 @@ phprt remove nginx@1.29 lua-nginx-module
 - nginx 不生成项目入口，也没有 PHP 那样的扩展 ini 备份；运行时配置由使用者维护。
   phprt 只负责把模块编进 nginx 或写到 `modules/`。
 
-## 8. `--modules` 和 `--component` 怎么选
+## 9. `--modules` 和 `--component` 怎么选
 
 | 想改什么 | 用什么 | 是否持久 |
 | --- | --- | --- |
 | nginx 本体自带的 `http_ssl` / `http_v2` / `http_stub_status` | `--modules` | 写进 state 的段选择 |
-| 加第三方模块（如 lua、brotli、geoip2、naxsi、modsecurity） | `add` | 写进 `state.components`，立即构建 |
+| 加第三方模块（如 lua、brotli、geoip2、naxsi、modsecurity、coraza） | `add` | 写进 `state.components`，立即构建 |
 | 安装 / 升级时加入第三方模块 | `install --component` | 写进最终 `state.components` |
 | 只预览第三方模块 | `plan --component` | 不写状态 |
 
