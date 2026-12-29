@@ -1,4 +1,4 @@
-# GLib 2.86：只构建 libenchant 需要的 glib / gobject / gmodule / gio（加 gthread，
+# GLib 2.86：只构建 libenchant / libvips 需要的 glib / gobject / gmodule / gio（加 gthread，
 # gmodule / gio 的 pkg-config 会引用它）和头文件、pkg-config。
 #
 # - 上游 2.76 起只有 Meson；用 packages/tools/meson 和宿主 ninja。meson.build 第 2518 行
@@ -17,6 +17,12 @@ def target(ctx):
             build_dir = "{build}/meson-build-{variant}",
             prepare = [
                 "sed -i \"/^subdir('girepository')$/d; /^subdir('fuzzing')$/d\" meson.build",
+                # glib-mkenums / glib-genmarshal 是 configure_file 生成的 Python 脚本
+                # （gobject/meson.build 第 81–97 行），install_tag 是 bin-devel，不在下面的
+                # install_tags 里；libvips 的 gnome.mkenums() 按 glib-2.0.pc 的
+                # glib_mkenums 变量找它，缺了 configure 直接失败。改成 devel 一起装，
+                # 不必放开 bin-devel（那会要求编译 gobject-query 等不在 targets 里的程序）。
+                "sed -i \"/^foreach tool: python_tools$/,/^endforeach$/ s/install_tag : 'bin-devel'/install_tag : 'devel'/\" gobject/meson.build",
             ],
             configure = [
                 "-Dtests=false",
@@ -69,7 +75,7 @@ def target(ctx):
             "lib/pkgconfig/gthread-2.0.pc",
             "lib/pkgconfig/gio-2.0.pc",
         ],
-        desc = "GLib / GObject / GModule / GIO 库，供 libenchant 使用",
+        desc = "GLib / GObject / GModule / GIO 库，供 libenchant / libvips 使用",
     )
 
 

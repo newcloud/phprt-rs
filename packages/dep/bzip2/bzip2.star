@@ -10,6 +10,9 @@ def target(ctx):
         # 反过来会让静态构建的 .o 被 Makefile-libbz2_so 当成最新、链接失败。
         build = script(
             make = [
+                # Makefile-libbz2_so 第 38 行的 .so 链接命令不读 LDFLAGS，phprt 的构建期
+                # rpath 进不去；补上 $(LDFLAGS)，make 从环境里取值。
+                "sed -i 's/^\\t$(CC) -shared /\\t$(CC) -shared $(LDFLAGS) /' Makefile-libbz2_so",
                 "make -f Makefile-libbz2_so",
                 "make libbz2.a",
                 "install -d {prefix}/lib {prefix}/include",

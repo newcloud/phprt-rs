@@ -2,7 +2,9 @@ def target(ctx):
     self = ctx["self"]
 
     return dep(
-        needs = [],
+        # autosetup/sqlite-config.tcl（3.55.0 第 683–692 行）只要找到 zlib.h 和 deflate
+        # 就无条件链接 -lz（SQLITE_HAVE_ZLIB），没有关闭开关；不声明时会链到宿主 libz。
+        needs = ["zlib"],
         features = {
             "column_metadata": feature(
                 configure = ["--column-metadata"],

@@ -1,0 +1,12 @@
+# libexpat 发布在 GitHub Releases；下载会临时跳转到 release-assets.githubusercontent.com
+# 的签名地址，按同一发布方的规则写稳定发布地址。
+
+[versions."2.11"]
+artifacts = [
+  { version = "2.11.0", url = "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz", sha256 = "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa" },
+]
+
+[upstream]
+url = "https://api.github.com/repos/libexpat/libexpat/releases?per_page=100"
+link = "\"browser_download_url\":\\s*\"(?P<link>https://github.com/libexpat/libexpat/releases/download/R_[0-9_]+/expat-[0-9]+(?:\\.[0-9]+)*\\.tar\\.xz)\""
+version = "expat-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.xz"

@@ -13,7 +13,7 @@ def target(ctx):
             make = [
                 "CC=\"$CC\"; [ -n \"$CC\" ] || CC=cc; $CC -O2 -fPIC -c src/libinjection_sqli.c src/libinjection_xss.c src/libinjection_html5.c",
                 "AR=\"$AR\"; [ -n \"$AR\" ] || AR=ar; $AR rcs libinjection.a libinjection_sqli.o libinjection_xss.o libinjection_html5.o",
-                "CC=\"$CC\"; [ -n \"$CC\" ] || CC=cc; $CC -O2 -fPIC -shared -o libinjection.so libinjection_sqli.o libinjection_xss.o libinjection_html5.o",
+                "CC=\"$CC\"; [ -n \"$CC\" ] || CC=cc; $CC -O2 -fPIC -shared $LDFLAGS -o libinjection.so libinjection_sqli.o libinjection_xss.o libinjection_html5.o",
                 "install -d {prefix}/lib {prefix}/include {prefix}/lib/pkgconfig",
                 "install -m 0644 src/libinjection.h src/libinjection_sqli.h src/libinjection_xss.h src/libinjection_html5.h src/libinjection_error.h {prefix}/include/",
                 "install -m 0644 libinjection.a {prefix}/lib/libinjection.a",
