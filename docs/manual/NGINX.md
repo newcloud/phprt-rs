@@ -238,8 +238,7 @@ phprt install nginx@1.31 --component modsecurity
 
 ### 可选库 feature
 
-`libmodsecurity` 的可选库都是 dep feature，默认全部关闭；没打开时会传
-`--without-X`，避免探测到宿主系统里的同名库。打开时用 `/` 分隔写 feature 名，
+`libmodsecurity` 的可选库都是 dep feature，打开时用 `/` 分隔写 feature 名，
 `libmodsecurity` 的 feature 通过组件转发：
 
 ```bash
@@ -248,6 +247,21 @@ phprt install nginx@1.31 \
 ```
 
 也可以直接对 dep 槽写：`--dep 'libmodsecurity=feature:[maxmind,ssdeep]'`。
+
+没打开的 feature 会在 configure 里传 `--without-X`，避免上游 `MSC_CHECK_LIB` 探测到
+宿主系统里的同名库悄悄编进去。
+
+**默认方案**：nginx 的三个 product bundle（`bundles/product/nginx/nginx@1.29|1.30|1.31.toml`）
+通过 `[component_options.modsecurity."1.0"]` 写死了默认 feature，取 Fedora 43 的
+`libmodsecurity` 打包（spec 里 `%configure --with-lmdb --with-pcre2 --without-pcre`，
+BuildRequires 含 ssdeep / libmaxminddb / libxml2 / lmdb / libcurl）为参考：默认
+`ssdeep` / `lmdb` / `maxmind` / `curl` / `libxml2` 打开，`lua`（`SecLuaEngine`）
+保持 opt-in（Fedora 未启用）。想换掉默认就显式写 feature 覆盖，临时关闭写 `-name`：
+
+```bash
+phprt install nginx@1.31 \
+  --component 'modsecurity=dep:libmodsecurity[-curl,-ssdeep]'
+```
 
 | feature | 依赖（bundle `[deps]` 已有线） | 编译进去的能力 |
 | --- | --- | --- |

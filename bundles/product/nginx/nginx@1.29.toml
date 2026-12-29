@@ -43,4 +43,11 @@ libxml2 = "2.15"
 [dep_options.libxcrypt."4.5"]
 variant = "static"
 
+# 参考 Fedora 43 libmodsecurity 3.0.16 spec（`%configure --with-lmdb
+# --with-pcre2 --without-pcre`，BuildRequires: ssdeep / libmaxminddb / libxml2 /
+# lmdb / libcurl），默认开启 ssdeep / lmdb / maxmind / curl / libxml2 五个功能；
+# lua（SecLuaEngine）保持 opt-in（Fedora 未启用）。临时关闭某功能写 `-name`。
+[component_options.modsecurity."1.0"]
+deps = { libmodsecurity = ["ssdeep", "lmdb", "maxmind", "curl", "libxml2"] }
+
 [default_components]

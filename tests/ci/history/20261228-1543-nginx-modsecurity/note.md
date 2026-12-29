@@ -12,9 +12,10 @@
   `-V` 有 `--add-dynamic-module=.../modsecurity/v1.0.6`；
   `modules/ngx_http_modsecurity_module.so` 存在；`ldd` 解析到树内
   `libmodsecurity.so.3` / `libyajl.so.2`，rpath `$ORIGIN/../lib/phprt`；
-  `libmodsecurity.so.3` 不链 libcurl / libxml2 / liblmdb / libfuzzy /
-  libmaxminddb / libluajit（6 个 feature 默认全关，configure 输出
-  `... disabled`）。
+  bundle 的 `[component_options.modsecurity."1.0"]` 默认打开
+  ssdeep/lmdb/maxmind/curl/libxml2，`libmodsecurity.so.3` 的 `ldd` 链
+  libcurl / libxml2 / liblmdb / libfuzzy / libmaxminddb，不链 libluajit
+  （`--without-lua`）。
 - 默认烟测：`modsecurity on` + `SecRule ARGS "@rx attack" "id:1001,phase:2,deny,status:403"`
   → `GET /` 200、`GET /?q=attack` 403。
 - feature 全开：
@@ -52,6 +53,26 @@
 - `error.log` 命中规则 id：913100、920350、930100、930110、930120、932160、
   941100、941110、941160、941390、942100、949110。
 
+## 默认 feature（bundle `component_options`）
+
+`bundles/product/nginx/nginx@1.29|1.30|1.31.toml` 里加：
+
+```toml
+[component_options.modsecurity."1.0"]
+deps = { libmodsecurity = ["ssdeep", "lmdb", "maxmind", "curl", "libxml2"] }
+```
+
+参考 Fedora 43 的 `libmodsecurity-3.0.16-1.fc43.src.rpm`（用
+`source/get_and_extract.sh` 下载）：spec 的 `%build` 是
+`%configure --libdir=%{_libdir} --with-lmdb --with-pcre2 --without-pcre`，
+BuildRequires 含 ssdeep / libmaxminddb / libxml2 / lmdb / libcurl，没有 lua；
+二进制 `rpm -qpR libmodsecurity-3.0.16-1.fc43.x86_64.rpm` 实际链
+libcurl / libfuzzy / liblmdb / libmaxminddb / libxml2 / libyajl / libpcre2-8。
+所以默认开 5 个，`lua`（`SecLuaEngine`）保持 opt-in。`phprt plan` 里
+`dep:libmodsecurity` 的 `features` 是 `curl, libxml2, lmdb, maxmind, ssdeep`，
+configure 有 `--without-lua`；显式 `--component
+'modsecurity=dep:libmodsecurity[-curl,-ssdeep]'` 能关掉默认 feature。
+
 ## 构建期处理
 
 - dep `yajl` 2.1.0：上游 CMake 在 CMake 4.3 报错（`cmake_minimum_required(2.6)`
@@ -82,20 +103,25 @@
   `-lmodsecurity` 时找不到 libmodsecurity.a 里的 C++ 符号（`undefined reference to
   std::__...`、`__gxx_personality_v0`），因为静态库需要 `-lstdc++`、`-lyajl`、
   `-lpcre2-8` 等。组件 recipe 里加 `prepare`：只在 `ngx_module_link=ADDON`（静态
-  编进本体）时给 `ngx_feature_libs` 追加 `-lstdc++ -lpcre2-8 -lm`，并设
-  `YAJL_LIB={dep:yajl}/lib`（组件 `needs` 显式写 `yajl`）；dynamic 不加这些。
+  编进本体）时给 `ngx_feature_libs` 追加
+  `$LDFLAGS -lstdc++ -lpcre2-8 -lm $(pkg-config --static --libs modsecurity)`
+  （`$LDFLAGS` 是构建环境里全部 dep 前缀的 `-L`；`Libs.private` 随 feature 变化——
+  默认开 5 个 feature 后 `--static` 还缺 libcurl / libxml2 / liblmdb / libfuzzy /
+  libmaxminddb 及传递依赖，第一次也失败在同一个探测步骤，改用 pkg-config 取
+  `Libs.private` 后通过），并设 `YAJL_LIB={dep:yajl}/lib`（组件 `needs` 显式写
+  `yajl`）；dynamic 不加这些。
   之后通过：`-V` 是 `--add-module=.../modsecurity/v1.0.6`，`sbin/nginx` 的 `ldd`
-  只剩 libstdc++（系统 C++ 运行时），不链 libmodsecurity / libyajl / libpcre2 /
-  libssl / libcrypto；不带 `load_module` 烟测 200 / 403。
+  只剩 libstdc++ / libm / libgcc_s / libc（系统运行时），不链 libmodsecurity /
+  libyajl / libpcre2 / libssl / libcrypto / libcurl / libxml2 / liblmdb / libfuzzy /
+  libmaxminddb；不带 `load_module` 烟测 200 / 403（默认 5 个 feature 开启时也一样）。
 
 ## 未测项
 
 - 1.29 / 1.30 只跑了 `plan`，没有真实编译。
-- 只测了 dynamic 默认构建和 static（手工），没有测 `--static` 让所有依赖也走
-  static 变体。
 - `@validateDTD` / `@validateSchema`、`SecRemoteRules`、`SecLuaEngine` 只验证了
   configure `found` + `ldd` 链接，没有做算子 / 指令级功能测试。
-- 没测 OWASP CRS、`modsecurity_rules_file`、`DetectionOnly` 和审计日志。
 - `libmaxminddb` 修复后没有重跑 PHP maxminddb 的测试记录（它的 build_id 会变）。
 - 测试里 `bin/ssdeep` 对 4KB 样本打印 `Did not process files large enough to
   produce meaningful results`，但仍输出 hash 行，`@fuzzyHash` 命中 403；没有调大样本。
+- 矩阵测试没覆盖 `--toolchain clang` + `--static` 的组合，也没覆盖 `lua` 打开时的
+  `SecLuaEngine` 运行期。

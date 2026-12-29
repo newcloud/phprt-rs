@@ -1,0 +1,16 @@
+# OWASP CRS 规则包装文件
+#
+# 用法：把这个文件作为 nginx.conf 里的 modsecurity_rules_file。
+# 依赖 install-crs.sh 准备的两个目录/文件：
+#   /etc/nginx/modsecurity/modsecurity.conf   （上游 modsecurity.conf-recommended，
+#                                               SecRuleEngine 已改成 On）
+#   /etc/nginx/modsecurity/crs/               （crs-setup.conf.example + rules/）
+#   /etc/nginx/modsecurity/unicode.mapping    （modsecurity.conf 里引用）
+#
+# 实测（CRS 4.32.0 + 上游 modsecurity.conf-recommended + unicode.mapping）：
+# GET / 200；?id=1' or '1'='1、<script>alert(1)</script>、../../../../etc/passwd、
+# POST user=admin'--、-A sqlmap 都是 403。
+
+Include /etc/nginx/modsecurity/modsecurity.conf
+Include /etc/nginx/modsecurity/crs/crs-setup.conf.example
+Include /etc/nginx/modsecurity/crs/rules/*.conf

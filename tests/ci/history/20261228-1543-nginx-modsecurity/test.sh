@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # ModSecurity v3（libmodsecurity 3.0.19 + ModSecurity-nginx 1.0.6）接入验证：
-# 1) 三个 nginx 系列 plan；2) 1.31 dynamic 默认安装（全部可选库关闭）+ 规则烟测；
-# 3) 打开 6 个 feature（maxmind/ssdeep/lmdb/lua/curl/libxml2）后链接检查 +
-#    maxmind @geoLookup / lmdb 集合文件 / ssdeep @fuzzyHash 运行期检查。
+# 1) 三个 nginx 系列 plan（默认 feature 来自 bundle 的 component_options）；
+# 2) 1.31 dynamic 默认安装（ssdeep/lmdb/maxmind/curl/libxml2 默认开，lua 关）+
+#    规则烟测；3) 打开全部 6 个 feature 后链接检查 + maxmind @geoLookup /
+#    lmdb 集合文件 / ssdeep @fuzzyHash 运行期检查。
 # 用法：P=/path/to/phprt bash test.sh（默认 debug 二进制）
 set -euo pipefail
 
@@ -21,20 +22,27 @@ run() {
     "$P" --root "$WORK" --download-dir "$DOWNLOADS" --build-dir "$WORK/build" "$@"
 }
 
-# 1. plan：三个系列都解析出 modsecurity + libmodsecurity + yajl。
+# 1. plan：三个系列都解析出 modsecurity + libmodsecurity + yajl，且默认 feature 是
+#    bundle 里的 5 个（ssdeep/lmdb/maxmind/curl/libxml2），lua 不在默认里。
 for s in 1.29 1.30 1.31; do
     run plan "nginx@$s" --component modsecurity --json > "$WORK/plan-$s.json"
-    python3 - "$WORK/plan-$s.json" <<'PY'
+    run plan "nginx@$s" --component modsecurity > "$WORK/plan-$s.txt"
+    python3 - "$WORK/plan-$s.json" "$WORK/plan-$s.txt" <<'PY'
 import sys
 text = open(sys.argv[1]).read()
 for want in ("component:modsecurity", "dep:libmodsecurity", "dep:yajl"):
     if want not in text:
         sys.exit(f"plan missing {want}: {sys.argv[1]}")
+txt = open(sys.argv[2]).read()
+if "features   curl, libxml2, lmdb, maxmind, ssdeep" not in txt:
+    sys.exit(f"plan missing default libmodsecurity features: {sys.argv[2]}")
+if "configure  --without-lua" not in txt:
+    sys.exit(f"plan should disable lua by default: {sys.argv[2]}")
 print("plan ok:", sys.argv[1])
 PY
 done
 
-# 2. 默认安装（6 个可选库都是关的）。
+# 2. 默认安装（bundle 默认开 5 个 feature，lua 关）。
 run install nginx@1.31 --component modsecurity --offline --parallel 8 \
     > "$WORK/install-default.log" 2>&1
 
@@ -51,11 +59,13 @@ fi
 grep -q 'libmodsecurity' "$WORK/ldd-module.txt" || { echo "FAIL ldd modsecurity" >&2; exit 1; }
 MODLIB="$TREE/lib/phprt/libmodsecurity.so.3"
 ldd "$MODLIB" > "$WORK/ldd-libmodsec-default.txt"
-for lib in libcurl libxml2 liblmdb libfuzzy libmaxminddb libluajit; do
-    if grep -q "$lib" "$WORK/ldd-libmodsec-default.txt"; then
-        echo "FAIL default build should not link $lib" >&2; exit 1
-    fi
+for lib in libcurl libxml2 liblmdb libfuzzy libmaxminddb; do
+    grep -q "$lib" "$WORK/ldd-libmodsec-default.txt" \
+        || { echo "FAIL default build missing $lib" >&2; exit 1; }
 done
+if grep -q libluajit "$WORK/ldd-libmodsec-default.txt"; then
+    echo "FAIL default build should not link libluajit" >&2; exit 1
+fi
 echo "default link ok"
 
 # 3. 默认构建的运行期烟测：modsecurity on + 一条拒规则。
