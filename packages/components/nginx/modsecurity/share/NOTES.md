@@ -169,16 +169,17 @@ nginx -s reload
   位置调整，`static` 编译进 nginx 本体时删掉该行。
 - `TMP_DIR`、`AUDIT_LOG`/`ERROR_LOG` 所在目录、`ROOT` 需要预先存在且可写/可读。
 - `install-crs.sh` 按官方 Extended Install 复制 `rules/`（含 `.data`）、`plugins/`
-  （含 `empty-*.conf`）、生成 `crs-setup.conf`、把 900/999 排除文件从 `.example`
-  改名为 `.conf`，升级时保留已有 900/999 排除文件；`MODE` 决定 `modsecurity.conf`
-  的 `SecRuleEngine`，并把 `SecUnicodeMapFile` 改成绝对路径。
+  （含 `empty-*.conf`）、首次生成 `crs-setup.conf`、把 900/999 排除文件从 `.example`
+  改名为 `.conf`；升级时保留已有 900/999 排除文件、`crs/plugins/` 下非 CRS 自带插件
+  文件和已有 `crs-setup.conf`（新版本默认值需手动合并 `crs-setup.conf.example`）。
+  `MODE` 决定 `modsecurity.conf` 的 `SecRuleEngine`，并把 `SecUnicodeMapFile` 改成绝对路径。
 
 ## 3. 场景索引
 
 | 场景 | 内容 | 断言（demo.sh 实测） |
 | --- | --- | --- |
 | minimal | 自写规则，不依赖 CRS / unicode.mapping；`SecRule ARGS "@rx attack"` → 403 | `/` 200；`/?q=attack` 403；日志含 `[id "1001"]` |
-| crs-baseline | 生产基线：`MODE=On`、完整 CRS Include 顺序、静态与 `/healthz` `modsecurity off`、`Accept-Encoding ""`、JSON 审计（RelevantOnly / RelevantStatus / Parts / Format） | 正常 200；SQLi/XSS/LFI/POST SQLi/sqlmap UA 403；默认 PUT 403(911100)；静态与 healthz 带攻击参数仍 200；Host=IP 命中 920350；error.log 有 942100/949110；审计日志是合法 JSON lines 且含 ruleId 942100 |
+| crs-baseline | 生产基线：完整 CRS Include 顺序、静态与 `/healthz` `modsecurity off`、`Accept-Encoding ""`、JSON 审计（RelevantOnly / RelevantStatus / Parts / Format）；`MODE`/`PL`/阈值均来自 `config.env`（默认 `MODE=DetectionOnly`，demo 以 `MODE=On` 验证拦截） | 正常 200；SQLi/XSS/LFI/POST SQLi/sqlmap UA 403；默认 PUT 403(911100)；静态与 healthz 带攻击参数仍 200；Host=IP 命中 920350；error.log 有 942100/949110；审计日志是合法 JSON lines 且含 ruleId 942100 |
 | crs-observe | `MODE=DetectionOnly` 灰度观察 | 正常请求 200 且无 942100/949110；SQLi 200 但日志有 942100/949110 |
 | crs-tuning | BEFORE 运行时排除（`ctl:ruleRemoveTargetByTag=attack-xss;ARGS:content` 限定 `/editor/save`）+ AFTER 配置时排除（`SecRuleRemoveById 920350`） | `/editor/save` 的 XSS 载荷 200；`/comment` 同载荷 403；Host=IP 无 920350；SQLi 仍 403 |
 | crs-threshold | 900110 阈值可配（100 起步 / 5 正式） | 100：SQLi 200、日志有 942100 无 949110；5：403、有 949110 |
@@ -202,8 +203,8 @@ nginx -s reload
 - OWASP CRS 4.32.0（`crs-setup.conf.example`、`rules/`、`plugins/`）
 - libmodsecurity 3.0.19 的 `modsecurity.conf-recommended` 与 `unicode.mapping`
 
-**结果**：`demo.sh` 共 92 项断言全部 PASS（0 FAIL），覆盖 §3 全部场景、`install-crs.sh`
-安装检查与升级保留排除文件、以及可配置项切换。场景配置全部通过真实 `nginx -t` 并
+**结果**：`demo.sh` 共 94 项断言全部 PASS（0 FAIL），覆盖 §3 全部场景、`install-crs.sh`
+安装检查与升级保留排除文件/自定义插件/crs-setup.conf、以及可配置项切换。场景配置全部通过真实 `nginx -t` 并
 实际启动后用 curl 验证。没有写 `tests/ci/history/` 记录。
 
 复现：
@@ -245,8 +246,8 @@ bash demo.sh
   日志轮转与真实生产上游的端到端测试；仅按官方文档/Advisories 在 NOTES 中提示边界。
 - 未用 go-ftw 跑 CRS 官方全量回归（文档称 ModSecurity v3 对 CRS 单测有 2–4% 不通过）。
 - 901450 日志问题见 §4，属于 libmodsecurity 3.0.19 行为，未改上游源码。
-- `demo.sh` 的审计 JSON 断言依赖 `python3`；`/tmp` 路径、端口 19000–19360 为本地默认，
-  可用环境变量覆盖。
+- `demo.sh` 的审计 JSON 断言依赖 `python3`；`/tmp` 路径可用 `WORK` 覆盖，端口基址
+  `HTTP_PORT`（默认 19000，每次 +10）可用环境变量覆盖。
 - `docs/manual/NGINX.md` §6：本目录用法入口就是本文件和 `config.env.example`。
 
 ## 6. 与 `docs/manual/NGINX.md` 的关系

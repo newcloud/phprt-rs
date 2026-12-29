@@ -4,7 +4,8 @@
 #       tx.detection_paranoia_level，不是 CRS 3 的 tx.paranoia_level）；
 #       CRS Anomaly Scoring（默认入站阈值 5 / 出站阈值 4）
 #
-# 生产基线：PL=1、阈值保持默认 5/4；MODE 由 config.env 控制（生产确认后改 On）。
+# 本场景的 PL/阈值来自 config.env（默认 PL=1、阈值 5/4）；MODE 也由 config.env 控制
+# （config.env 默认 DetectionOnly，生产确认后改 On；demo 用 MODE=On 验证拦截行为）。
 SecAction \
     "id:900000,\
     phase:1,\

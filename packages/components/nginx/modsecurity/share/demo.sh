@@ -121,10 +121,14 @@ DEST="$CHK" MODE=DetectionOnly MS_SRC="$MS_SRC" CRS_SRC="$CRS_SRC" \
     sh "$HERE/install-crs.sh" >/dev/null
 printf '# keep-me-900\n' >> "$CHK/crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf"
 printf '# keep-me-999\n' >> "$CHK/crs/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf"
+printf '# keep-plugin\n' > "$CHK/crs/plugins/custom-config.conf"
+printf '# keep-setup\n' >> "$CHK/crs/crs-setup.conf"
 DEST="$CHK" MODE=On MS_SRC="$MS_SRC" CRS_SRC="$CRS_SRC" \
     sh "$HERE/install-crs.sh" >/dev/null
 expect_contains "升级保留 900 排除文件" "$CHK/crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf" "# keep-me-900"
 expect_contains "升级保留 999 排除文件" "$CHK/crs/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf" "# keep-me-999"
+expect_contains "升级保留自定义插件" "$CHK/crs/plugins/custom-config.conf" "# keep-plugin"
+expect_contains "升级保留已有 crs-setup.conf" "$CHK/crs/crs-setup.conf" "# keep-setup"
 expect_contains "MODE=On 覆盖 SecRuleEngine" "$CHK/modsecurity.conf" "SecRuleEngine On"
 
 # ---------- 运行辅助 ----------
@@ -198,7 +202,7 @@ http_code() { # [curl 参数...]，默认带 Host: example.test
     curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
         -H 'Host: example.test' "$@"
 }
-HTTP_PORT=19000
+HTTP_PORT="${HTTP_PORT:-19000}"
 next_port() { HTTP_PORT=$((HTTP_PORT + 10)); }
 
 # ---------- 1. minimal ----------

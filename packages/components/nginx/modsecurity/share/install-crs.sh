@@ -5,9 +5,11 @@
 # 环境变量再跑，或按里面的步骤手工做。
 #
 # 按 OWASP CRS 官方 Extended Install：
-#   - crs-setup.conf.example -> crs-setup.conf
-#   - rules/、plugins/ 整个目录复制（rules 里有 .data 数据文件，plugins 里有
-#     empty-*.conf 占位）
+#   - crs-setup.conf.example -> crs-setup.conf（首次生成；升级保留已有文件，
+#     新版本默认值需手动合并 crs-setup.conf.example）
+#   - rules/ 整个目录复制（rules 里有 .data 数据文件）
+#   - plugins/ 整个目录复制（plugins 里有 empty-*.conf 占位），升级时保留
+#     用户放进该目录的自定义插件文件
 #   - REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example 和
 #     RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf.example 改名为 .conf；
 #     已存在的本地排除文件在升级时保留
@@ -69,10 +71,16 @@ do
     fi
 done
 
-rm -rf "$DEST/crs/rules" "$DEST/crs/plugins"
+rm -rf "$DEST/crs/rules"
 cp -R "$crs_root/rules" "$DEST/crs/rules"
-cp -R "$crs_root/plugins" "$DEST/crs/plugins"
-cp "$crs_root/crs-setup.conf.example" "$DEST/crs/crs-setup.conf"
+# plugins 目录不整体删除：覆盖 CRS 自带文件（empty-*.conf 等），保留自定义插件。
+mkdir -p "$DEST/crs/plugins"
+cp -R "$crs_root/plugins/." "$DEST/crs/plugins/"
+if [ -f "$DEST/crs/crs-setup.conf" ]; then
+    echo "保留已有 $DEST/crs/crs-setup.conf（新版本默认值请手动合并 $crs_root/crs-setup.conf.example）"
+else
+    cp "$crs_root/crs-setup.conf.example" "$DEST/crs/crs-setup.conf"
+fi
 
 for f in \
     REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf \
@@ -94,5 +102,5 @@ sed -i "s|^SecRuleEngine .*|SecRuleEngine $MODE|" "$DEST/modsecurity.conf"
 sed -i "s|^SecUnicodeMapFile unicode.mapping|SecUnicodeMapFile $DEST/unicode.mapping|" \
     "$DEST/modsecurity.conf"
 
-echo "已安装 CRS ${CRS_VERSION} 到 ${DEST}（SecRuleEngine ${MODE}）"
+echo "已安装 CRS 到 ${DEST}（SecRuleEngine ${MODE}）"
 echo "接下来：按场景配置 config.env，运行 deploy.sh <场景> [config.env]，再执行它打印的 nginx -t / reload 命令"
