@@ -60,11 +60,10 @@ FFI 要引入哪个库是用户的事，和库属于哪个产品无关；这个�
 - 写成类组件包：读包就能知道「这个库可以单独装进运行时」，但限制了用户只能装有包的库。
 - 不写包：任何 dep 都能装。已选这个，测试版 vips 组件已删除，dep 包里也不加声明。
 
-## 5. 讨论中的方式（未确认）
+## 5. 方式
 
 - **CLI**：和产品一起编用独立参数 `--runtime-lib`，不放进组件列表，见 §5.2。
-- **版本**：不写 `version:` 时用 bundle `[deps] libvips` 的默认线；闭包里其他库照常用
-  `--dep` 约束。
+- **版本**：见 §5.2。
 - **`--dep` 指向没人用的依赖时报错**：要做，提示改用 `--runtime-lib`，让用户区分两种用法。
 - **dep 包不声明（已确认）**：不加「适合作为 runtime-lib」之类的字段；任何有 shared 产物的
   dep 都能 `--type=runtime-lib` / `--runtime-lib` 安装。
@@ -75,7 +74,7 @@ FFI 要引入哪个库是用户的事，和库属于哪个产品无关；这个�
   `.phprt/opt/lmdb-0.9.36-1528d040/lib/liblmdb.so`（已确认）。
 - 测试版的 `vips` 组件已删除（2026-12-29）。
 
-## 5.1 两种用法（讨论中）
+## 5.1 两种用法
 
 需求分成两种，都还没定写法：
 
@@ -84,13 +83,11 @@ FFI 要引入哪个库是用户的事，和库属于哪个产品无关；这个�
      [RPATH-INJECTION.md](RPATH-INJECTION.md) 第 6 节）。dep recipe 本来就不写产品关系，
      构建工具用 `defs.star` 的 `dep()` 基线，所以单独编 dep 在内核里成立。
    - 只装进 opt，不复制，不生成入口。
-   - 待定：CLI 形式；没有产品 bundle 时版本线、feature 默认值、Platform Bundle
-     `[dep_options]` 从哪取；state 记在哪；装完的检查（自身 `ldd`，加 RPATH 含自己的
-     `lib`，否则 lmdb 1.0 这类只依赖 libc 的库查不出来）。
+   - CLI、版本、state、检查见 §5.2、§5.3、§5.5。
 2. **在一个产品里同时编一个 lib（第 5 节的 `--runtime-lib`）。**（已实现，见 `docs/manual/USER.md` §4.10）
    - 和产品一起求解、共用依赖槽，固定 shared，不参与链接。
    - product-local 下复制进 `lib/phprt`；shared-opt 下把它闭包的 opt `lib` 追加到入口
-     RPATH。测试版 `runtime_libs` 已按这个做过。
+     RPATH。
    - 待定项见第 5、6 节。
 
 ### 5.2 CLI（已确认；已实现的部分见 `docs/manual/USER.md` §4.9 / §4.10，§5.5 的改动未实现）
@@ -102,7 +99,7 @@ FFI 要引入哪个库是用户的事，和库属于哪个产品无关；这个�
 # 单独装到 opt
 phprt install --type=runtime-lib lmdb               # Platform Bundle [deps] 有主线时可省略
 phprt install --type=runtime-lib lmdb@0.9
-phprt install --type=runtime-lib lmdb@1.0 --static
+phprt install --type=runtime-lib lmdb@1.0 --lib-variant static
 phprt install --type=runtime-lib libvips --dep glib=2.86  # 闭包里的其他库照常用 --dep 约束
 phprt plan --type=runtime-lib lmdb@1.0              # 算出 opt 前缀和 build_id，不构建
 
@@ -115,7 +112,7 @@ phprt remove php@8.5 --runtime-lib libvips
 - **版本**：单独装时，不写 `@线` 用 Platform Bundle `[deps]` 的主线；Platform 没配这个
   槽又没写 `@线` 时报错，不默认取最新线。单独装要用到的 dep 都在 Platform Bundle
   `[deps]` 里配主线。bundle 的线不是强制，可以用 `@线` 指定别的线。和产品一起编时写
-  `--runtime-lib <包>@<线>`；不写线时的取法待定。
+  `--runtime-lib <包>@<线>`，不写线的取法见下文「和产品一起装不写线」。
 - **形态**：已被 §5.5 取代（`--lib-variant` / `--deps-variant`）。
 - **remove**：不删 opt（opt 没有 GC，也没有引用计数）。产品里的 `remove --runtime-lib` 只删
   product-local 下 `lib/phprt` 里因它复制进来的动态库。单独装没有 `remove`。
@@ -158,13 +155,59 @@ phprt remove php@8.5 --runtime-lib libvips
   没变。`--no-backup-php-ext-ini` 和 `--runtime-lib` 同写报错。
 - **和产品共用依赖、`--static` 是否传给 runtime-lib、冲突处理**：移到
   [RUNTIME-LIB-SHARED-DEPS.md](RUNTIME-LIB-SHARED-DEPS.md) 单独讨论。
-- **产品里写 `variant:static` 报错**：库不被链接、靠 `dlopen` 加载，静态库无法使用；
-  `variant:` 只对单独装有意义。
+- **产品里写 `variant:` / `lib-variant:` 报错**：见 §5.5 的属性表。
 - **产品里 `remove --runtime-lib` 的删除范围**：重新计算 `runtime_deps` 后，只删不再被任何闭包
   用到的文件（如 glib 仍被其他组件用到就保留），不按 lib 的闭包整个删。
 - **根库写 `--dep`**：已被 §5.5 取代（根库配置不写在 `--dep` 里）。
 - **组件 `runtime_libs` 字段**：已删除（recipe 字段、运行时库组件、`catalog = "<别的包>"`
   共用源码段）；复制进 `lib/phprt`、写 RPATH 的内部代码改给 `--runtime-lib` 用。
+
+### 5.3 安装后检查（单独装已实现；产品构建里的 dep 未接入）
+
+检查对象是 dep 的 opt 前缀本身，不是产品入口；所以它不只服务 `--type=runtime-lib`，产品构建里的每个
+dep 也同样适用（即 [RPATH-INJECTION.md](RPATH-INJECTION.md) §5.1）。只在这次真正编译
+时做；复用的 opt 条目不再检查（测试时清空 opt 即可重查）。
+
+shared 变体，对前缀下 `lib`、`lib64`、`bin` 里每个动态 ELF：
+
+1. **RPATH 含自己的 `lib`**（有 `lib64` 时也含）：读 `DT_RPATH`，不跑 `ldd`。这条专门
+   抓 lmdb 1.0：它只依赖 libc，`ldd` 永远解析得对。
+2. **不允许 `DT_RUNPATH`**：phprt 链接用 `--disable-new-dtags`，出现 RUNPATH 说明构建
+   绕过了注入；RUNPATH 不传递给间接依赖。
+3. **直接依赖的 RPATH**：`DT_NEEDED` 里由本次闭包某个 dep 提供的 SONAME，那个 dep 的
+   `lib` 必须在 RPATH 里。读 ELF 就能判断，和第 1 条一起给出缺哪个目录。
+4. **加载验证**：清空 `LD_LIBRARY_PATH` 跑 `ldd`，闭包里 dep 提供的 SONAME 必须落在该
+   dep 前缀；出现 `not found` 报错。
+5. **落到系统的库逐条列出**：不报错（libc、libm、libpthread 本来就来自系统）。
+
+static 变体：`lib` 下有 `.a`、没有 `.so`；`bin` 里有动态 ELF 时（如 `--feature apps` 的
+`bin/openssl`）照样做第 1～5 条。
+
+闭包里 static 依赖：它提供的 SONAME 不能出现在根库产物的 `DT_NEEDED` 里（见 §5.5）。
+
+查不出的情况：sqlite 那类「闭包里没有 zlib，却找到系统 `zlib.h` 偷偷链 `-lz`」。
+`ldd` 结果是 `/lib64/libz.so.1`，第 4 条只认闭包里的 dep，判不出这是违规。要查得先知道
+「哪些 SONAME 是 phprt 有 recipe 能提供的」，而 SONAME 只有编出来才知道，现在没有这份
+数据。第 5 条的列表至少让它在输出里可见。
+
+待定：
+
+- 第 1～4 条违规是报错还是告警（原则上是隔离违规，倾向报错）。
+- 第 5 条的「系统 SONAME 对照表」要不要做、怎么维护。
+- 输出：单独装没有 state，检查结果打印在安装输出里，是否另写进 opt 条目（如
+  `build.json` 旁）。
+
+### 5.4 其他待定
+
+- 现在不往 Platform Bundle 加主线；测试单独装时一律写 `@线`。
+- 以后加主线时要注意，它会影响产品求解：优先级是 Product > Platform（USER.md 第 683
+  行），产品 bundle 没写这个槽时会用 Platform 的线；这条线不在产品 / 组件允许的线里就
+  报错（`src/bind.rs` 第 1021～1028 行，SOLVER.md 第 133 行），不再走「自动使用唯一可用
+  线」。所以加线后要对所有产品系列跑 `plan` 验证（`recipe_smoke`
+  `every_product_series_plans`）。
+- 单独装时 feature 默认值取 Platform Bundle `[dep_options]`。
+- `show --type=runtime-lib` / `list` 要不要有：没有 state，只能按 `plan` 算出的 build_id 去 opt 找
+  `build.json`。
 
 ### 5.5 参数归类与根库配置（已确认，未实现）
 
@@ -245,54 +288,8 @@ update / scheme；add 和 remove 对称，都只重新整理运行时布局、�
   （`src/marker.rs` inputs 指纹序列化整个节点，含产品 `runtime_libs`）。
 - `packages/dep/libvips/libvips.star` 第 1 行注释还写着 component:vips 的 runtime_libs。
 
-### 5.3 安装后检查（单独装已实现；产品构建里的 dep 未接入）
-
-检查对象是 dep 的 opt 前缀本身，不是产品入口；所以它不只服务 `--type=runtime-lib`，产品构建里的每个
-dep 也同样适用（即 [RPATH-INJECTION.md](RPATH-INJECTION.md) §5.1）。只在这次真正编译
-时做；复用的 opt 条目不再检查（测试时清空 opt 即可重查）。
-
-shared 变体，对前缀下 `lib`、`lib64`、`bin` 里每个动态 ELF：
-
-1. **RPATH 含自己的 `lib`**（有 `lib64` 时也含）：读 `DT_RPATH`，不跑 `ldd`。这条专门
-   抓 lmdb 1.0：它只依赖 libc，`ldd` 永远解析得对。
-2. **不允许 `DT_RUNPATH`**：phprt 链接用 `--disable-new-dtags`，出现 RUNPATH 说明构建
-   绕过了注入；RUNPATH 不传递给间接依赖。
-3. **直接依赖的 RPATH**：`DT_NEEDED` 里由本次闭包某个 dep 提供的 SONAME，那个 dep 的
-   `lib` 必须在 RPATH 里。读 ELF 就能判断，和第 1 条一起给出缺哪个目录。
-4. **加载验证**：清空 `LD_LIBRARY_PATH` 跑 `ldd`，闭包里 dep 提供的 SONAME 必须落在该
-   dep 前缀；出现 `not found` 报错。
-5. **落到系统的库逐条列出**：不报错（libc、libm、libpthread 本来就来自系统）。
-
-static 变体：前缀里有 `.a`、没有 `.so`；没有可 `ldd` 的产物，第 1～5 条不做。
-
-查不出的情况：sqlite 那类「闭包里没有 zlib，却找到系统 `zlib.h` 偷偷链 `-lz`」。
-`ldd` 结果是 `/lib64/libz.so.1`，第 4 条只认闭包里的 dep，判不出这是违规。要查得先知道
-「哪些 SONAME 是 phprt 有 recipe 能提供的」，而 SONAME 只有编出来才知道，现在没有这份
-数据。第 5 条的列表至少让它在输出里可见。
-
-待定：
-
-- 第 1～4 条违规是报错还是告警（原则上是隔离违规，倾向报错）。
-- 第 5 条的「系统 SONAME 对照表」要不要做、怎么维护。
-- 输出：单独装没有 state，检查结果打印在安装输出里，是否另写进 opt 条目（如
-  `build.json` 旁）。
-
-### 5.4 其他待定
-
-- 现在不往 Platform Bundle 加主线；测试单独装时一律写 `@线`。
-- 以后加主线时要注意，它会影响产品求解：优先级是 Product > Platform（USER.md 第 683
-  行），产品 bundle 没写这个槽时会用 Platform 的线；这条线不在产品 / 组件允许的线里就
-  报错（`src/bind.rs` 第 1021～1028 行，SOLVER.md 第 133 行），不再走「自动使用唯一可用
-  线」。所以加线后要对所有产品系列跑 `plan` 验证（`recipe_smoke`
-  `every_product_series_plans`）。
-- 单独装时 feature 默认值取 Platform Bundle `[dep_options]`。
-- `show --type=runtime-lib` / `list` 要不要有：没有 state，只能按 `plan` 算出的 build_id 去 opt 找
-  `build.json`。
-
 ## 6. 待讨论
 
-- 第 5 节每一项的最终写法。
-- state 里怎么记录哪些库是根（`remove` 只删根，`scheme` 导出，`update` 保留）。
 - `list` 的展示范围。
 - 和 [MULTI-VERSION-CONFLICT.md](MULTI-VERSION-CONFLICT.md) 的关系：`--type=runtime-lib libvips` 把
   glib → pcre2 带进同一个运行时，PHP 用内置 pcre2 时就是第二个真实冲突场景。
