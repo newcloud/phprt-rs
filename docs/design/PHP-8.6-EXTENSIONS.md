@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、52 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,xattr,lzf,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv,yac}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、52 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,xattr,lzf,timezonedb,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv,yac}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -46,7 +46,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
   `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac`、`parallel`、
   `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
-  `deepclone`、`xhprof`、`xattr`、`lzf`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
+  `deepclone`、`xhprof`、`xattr`、`lzf`、`timezonedb`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
 - `parallel` 1.2.16 只支持 PHP >= 8.0 且要求 ZTS；组件 recipe 用
   `constraints = [conflicts(fact = {"unit": "parent", "thread_safety": "nts"})]`
@@ -55,7 +55,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 32 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 33 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -732,6 +732,26 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
 - **未测**：上游 PHPT（`005.phpt` 的 `lzf.decompress` 流过滤器自 1.x 起未实现，上游标
   XFAIL；`lzf.compress` 过滤器已验证）、`php-full-ext@8.6` 完整安装与 ZTS 变体；
   `--enable-lzf-better-compression` 与 `--with-liblzf` 未启用。
+
+### 3.24 PIE timezonedb（2026-12-29，7.4～8.6）
+
+接入 PECL `timezonedb` 2026.6（对应 IANA tzdata 2026f）：
+
+- **组件**：`packages/components/php/timezonedb/`，`modes = ["static", "shared"]`、
+  `modules = ["timezonedb"]`、`tools = [tool("autoconf", min = "2.68")]`、configure
+  `--enable-timezonedb`、ini `20-timezonedb.ini`；无外部依赖、无 `prepare`，只依赖
+  PHP 的 `date` 扩展头文件和 `timelib`。版本线 `2026` 按年份，artifact `2026.6`；
+  compat 覆盖 7.4～8.6。生成的 `timezonedb.h` 约 6.5MB、598 个时区；扩展没有对外函数，
+  MINIT 调用 `php_date_set_tzdb()` 注册替换数据库（`php_date_set_tzdb()` 只在扩展
+  版本高于 PHP 内置 tzdb 时生效，本矩阵各 PHP 版本内置版本更旧）。
+- **bundle**：7.4～8.6 `php@` / `php-full-ext@` 顶层及 `php-zts-embed@8.6` 加入
+  `timezonedb = "2026"`；full-ext `[default_components]` 加入 `timezonedb`；无新增 `[deps]`。
+- **验证**：7.4～8.6 最小安装 shared / `--static` 16/16 通过；`tests/php-ext/timezonedb.php`
+  断言扩展加载、`phpversion('timezonedb')` 与 `timezone_version_get()` 为 `2026.6`、
+  `DateTimeZone::listIdentifiers()`、UTC / Asia/Shanghai 偏移以及 `strtotime` / `date`
+  行为；8.5 / 8.6 `audit` 的 `component:timezonedb` 选项处置为 configure；记录见
+  `tests/ci/history/20261229-2250-ext-timezonedb/`。
+- **未测**：上游无 PHPT；`php-full-ext@8.6` 完整安装与 ZTS 变体未跑。
 
 ## 4. 本轮变更
 

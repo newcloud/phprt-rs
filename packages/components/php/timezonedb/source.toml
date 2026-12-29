@@ -1,0 +1,10 @@
+[versions."2026"]
+artifacts = [
+  { version = "2026.6", url = "https://pecl.php.net/get/timezonedb-2026.6.tgz", sha256 = "17241d407602c04083b27d469b9c3362558bdac5e62b5940ac3dfdc430686d00" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/timezonedb/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]{4}\\.[0-9]+)"
+join = "https://pecl.php.net/get/timezonedb-{link}.tgz"

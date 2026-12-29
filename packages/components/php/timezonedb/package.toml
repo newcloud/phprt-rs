@@ -1,0 +1,12 @@
+schema = 1
+
+kind = "component"
+name = "timezonedb"
+product = "php"
+
+recipe = "timezonedb.star"
+
+# 版本号是 YYYY.N（对应 IANA tzdata 年份）；2026.6 对应 tzdata 2026f。
+# 上游 package.xml 最低要求 PHP 5.4.0，兼容 7.4～8.6。
+[compat."2026"]
+series = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]

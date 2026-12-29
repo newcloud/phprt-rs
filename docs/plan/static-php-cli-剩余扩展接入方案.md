@@ -11,7 +11,7 @@
 已完成 7.4～8.6 / 8.1～8.6 / 8.2～8.6 对应声明系列的合并安装矩阵、fastchart
 PNG/JPEG/WebP feature 组合与 8.5 / 8.6 `audit` 检查，均通过。C3 的 `uuid`、
 `decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac` 也已完成，
-C3 全部完成；C2、C3 均已完成。P1 内置 `dba` 已完成（2026-12-25），内置 `odbc` / `pdo_odbc` 已完成（2026-12-26）。PIE 候选 `xattr` 已完成（2026-12-28），PIE 候选 `lzf` 已完成（2026-12-29）。下一项：§3.2 剩余非 static-php-cli 内置候选（`pdo_firebird` / `pspell` / `xmlrpc`；`pdo_dblib` 暂不接入）与 §3.3 剩余 PIE 候选按需评估。
+C3 全部完成；C2、C3 均已完成。P1 内置 `dba` 已完成（2026-12-25），内置 `odbc` / `pdo_odbc` 已完成（2026-12-26）。PIE 候选 `xattr` 已完成（2026-12-28），PIE 候选 `lzf`、`timezonedb` 已完成（2026-12-29）。下一项：§3.2 剩余非 static-php-cli 内置候选（`pdo_firebird` / `pspell` / `xmlrpc`；`pdo_dblib` 暂不接入）与 §3.3 剩余 PIE 候选按需评估。
 `xlswriter` 子计划见 [xlswriter-接入子计划](xlswriter-接入子计划.md)。
 
 ## 1. 对比基线与现状
@@ -19,7 +19,7 @@ C3 全部完成；C2、C3 均已完成。P1 内置 `dba` 已完成（2026-12-25�
 | 类别 | static-php-cli | 当前 phprt |
 | --- | --- | --- |
 | 内置扩展清单 | `builtin-extensions.yml` 56 项 | 49 个内置 Recipe + 11 个核心组件 |
-| 外部扩展 | 62 个 `ext-*.yml` | 46 个 `packages/components/php/*` |
+| 外部扩展 | 62 个 `ext-*.yml` | 47 个 `packages/components/php/*` |
 | 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4` / `xz` / `fastchart` / `mysqlnd_ed25519` / `mysqlnd_parsec`；C3 的 `uuid` / `decimal` / `xlswriter` / `simdjson` / `maxminddb` / `snappy` / `uv` / `yac`；`mailparse` 为 phprt 额外外部组件 |
 
 口径说明：
@@ -166,7 +166,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | [ ] | `apfd` | 无外部依赖小扩展 |
 | [ ] | `CSV` | 无外部依赖小扩展 |
 | [x] | `lzf` | 1.7.1（PECL `lzf`）；无外部依赖（随包 liblzf），7.4～8.6 shared / `--static`、烟测与 `audit` 通过，记录见 §5 |
-| [ ] | `timezonedb` | 无外部依赖小扩展 |
+| [x] | `timezonedb` | 2026.6（PECL `timezonedb`）；无外部依赖（随包 tzdata，替换 date 时区库）；7.4～8.6 shared / `--static`、烟测与 `audit` 通过，记录见 §5 |
 | [ ] | `translit` | 按需评估 |
 | [ ] | `jsonpath` | 按需评估 |
 | [ ] | `memprof` | 按需评估 |
@@ -228,6 +228,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | 2026-12-26 | `odbc` / `pdo_odbc`（内置） | `unixodbc` 2.3 / 2.3.14 | 19/19 通过、无警告：7.4～8.6 × 产品 shared / `--static` 的 16 个最小安装（`odbc` + `pdo_odbc`），7.4 / 8.4 / 8.6 的 shared module（`odbc.so` / `pdo_odbc.so`）3 个；SQLite3 与临时 GreatSQL 8.4.4-5 两套 DSN（直连 + 别名）烟测建表 / 增删改查 / 预处理 / 元数据 / 事务 / 错误；shared 树内 `libodbc.so.2` 解析、static 不动态链接 `libodbc`；7.4～8.6 `audit` 的 `component:odbc` / `component:pdo_odbc` 选项全部处置 | `tests/ci/history/20261226-1932-ext-odbc/` | 未跑上游 PHPT 的 MySQL 类子集、ZTS、`php-full-ext@8.6` 完整静态安装；驱动只作测试夹具，不带进产品；7.4～8.4 的 shared module `--ri odbc` 的 `ODBC library` 因上游 `build-defs.h` 为空（功能与链接正常） |
 | 2026-12-28 | `xattr`（PIE 候选） | `xattr` 1.4 / 1.4.2 | 7.4～8.6 最小安装 shared + `--static`；16/16 通过；`tests/php-ext/xattr.php` 覆盖 `xattr_supported`、set/get/list/remove、`XATTR_USER` / `XATTR_ALL`、`XATTR_CREATE` / `XATTR_REPLACE`、二进制值与缺失属性无 warning；`audit` 8.5 / 8.6 的 `component:xattr` | `tests/ci/history/20261228-1500-ext-xattr/` | 未跑上游 PHPT（`003-set-get-link.phpt` 需 root 且预期依赖 SELinux 属性）、`php-full-ext@8.6` 完整安装和 ZTS 变体；仅 Linux；无外部依赖 |
 | 2026-12-29 | `lzf`（PIE 候选） | `lzf` 1.7 / 1.7.1 | 7.4～8.6 最小安装 shared + `--static`；16/16 通过；`tests/php-ext/lzf.php` 覆盖 `lzf_compress` / `lzf_decompress` 往返、固定向量、二进制与空串、`lzf_optimized_for`、`lzf.compress` 流过滤器的 `ZV` 分块与损坏数据 warning；`audit` 8.5 / 8.6 的 `component:lzf` | `tests/ci/history/20261229-2200-ext-lzf/` | 未跑上游 PHPT（`005.phpt` 的 `lzf.decompress` 流过滤器上游未实现并标 XFAIL）、`php-full-ext@8.6` 完整安装和 ZTS 变体；`--enable-lzf-better-compression` / `--with-liblzf` 未启用 |
+| 2026-12-29 | `timezonedb`（PIE 候选） | `timezonedb` 2026 / 2026.6 | 7.4～8.6 最小安装 shared + `--static`；16/16 通过；`tests/php-ext/timezonedb.php` 断言 `timezone_version_get()` 为 `2026.6`、`DateTimeZone` / `date` 行为；`audit` 8.5 / 8.6 的 `component:timezonedb` | `tests/ci/history/20261229-2250-ext-timezonedb/` | 上游无 PHPT；`php-full-ext@8.6` 完整安装和 ZTS 变体未跑；`php_date_set_tzdb()` 只在扩展版本高于 PHP 内置 tzdb 时替换 |
 
 记录约定：
 
