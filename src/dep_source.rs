@@ -215,6 +215,9 @@ fn active_needs(
     for need in base {
         out.push(("base".to_owned(), need.clone()));
     }
+    for need in target.runtime_lib_needs() {
+        out.push(("--runtime-lib".to_owned(), need));
+    }
     // 旧路径的 Product 在加载期已把选中的 feature needs 并入 target.needs；
     // 新路径保留原始 BuildDefinition，从激活 Feature 中读取并保留归属。
     if target.definition.is_none() && target.kind == Kind::Product {

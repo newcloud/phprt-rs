@@ -1019,6 +1019,18 @@ packages/components/php/swoole/
   `package.toml`，不重复写进 Star。
 - 不需要区分版本构建逻辑的组件继续只写一个顶层 `recipe`；Bundle 始终只写组件名
   和默认线，不需要知道包内有几份 Star。
+- dep 包按版本线拆 Star 用 `[recipes]` 表（版本线 -> 包内 `.star` 相对路径），多条线
+  可指向同一个文件；写了 `[recipes]` 时顶层 `recipe` 可省略，没列出的线用顶层
+  `recipe`，两者都没有时加载那条线报错。例：
+
+  ```toml
+  # packages/dep/openssl/package.toml
+  [recipes]
+  "1.1.1" = "openssl-1.1.1.star"
+  "3.0" = "openssl-3.0.star"
+  "3.5" = "openssl-3.5+.star"
+  "4.0" = "openssl-3.5+.star"
+  ```
 
 
 ## 4.3 package.toml：Product Package 声明

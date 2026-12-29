@@ -741,6 +741,7 @@ mod tests {
             features: Default::default(),
             ignored: Default::default(),
             runtime_ignore: Default::default(),
+            runtime_libs: Default::default(),
             configure: vec![],
             configure_options: Default::default(),
             build: None,

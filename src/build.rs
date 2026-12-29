@@ -63,6 +63,9 @@ pub struct Options<'a> {
     pub build_environment_lto: crate::lto::Effective,
     /// Product LTO 有效配方（Product / 组件 / 扩展）；关闭时 enabled=false。
     pub product_lto: crate::lto::Effective,
+    /// `--type=runtime-lib` 的根依赖槽：它用产品作用域的 Strip / LTO（`--strip` / `--lto`），
+    /// 闭包里其余依赖仍用构建环境作用域。产品构建为 None。
+    pub root_dep: Option<&'a str>,
 }
 
 /// `build::plan` 和 `build::run` 共用的路径口径。
@@ -122,6 +125,8 @@ struct PlannedDep {
     env: BTreeMap<String, String>,
     /// 该 dep 静态库的 Strip 方式，由有效 LTO 是否开启推出（recipe `lto = "off"` 关闭本节点）。
     static_strip: crate::strip::StaticMode,
+    /// 该 dep 的 Strip 策略：runtime-lib 根用产品作用域，其余用构建环境作用域。
+    strip: crate::strip::StripConfig,
 }
 
 /// 一个工具的判定结果；签名在这里算一次，执行阶段直接复用。
@@ -194,6 +199,11 @@ pub fn variant_requests(
     };
     let main_deps = link_closure(reg, sel, features, product)?;
     record(main_deps.clone(), Some(main), "主 unit");
+    // 产品的 --runtime-lib 固定 shared，不受 --static 影响：它们只供运行时 dlopen。
+    let product_runtime = runtime_lib_closure(reg, features, product);
+    if !product_runtime.is_empty() {
+        record(product_runtime, Some(Variant::Shared), "--runtime-lib");
+    }
     for target in order.iter().filter(|t| t.kind == Kind::Component) {
         let mode = sel.mode_of(target);
         if reg.product_mode(target, &mode)?.strategy_kind()? == Strategy::Standalone {
@@ -204,6 +214,43 @@ pub fn variant_requests(
             );
         }
     }
+    finish_variant_requests(reg, sel, order, dep_variants, out, &main_deps, &conflicts)
+}
+
+/// `--type=runtime-lib` 单独构建：根 dep 和它的闭包是唯一的 link unit。形态和产品一致：
+/// `--static` 是意图（`static_link`），`--dep <槽>=variant:` 显式覆盖。
+pub fn lib_variant_requests(
+    reg: &Registry,
+    sel: &Selection,
+    features: &BTreeMap<String, Vec<String>>,
+    order: &[&Target],
+    root: &str,
+    static_link: bool,
+    dep_variants: &BTreeMap<String, String>,
+) -> Result<Requests> {
+    let mut closure = BTreeSet::new();
+    walk_dep(reg, features, root, &mut closure);
+    let unit = format!("runtime-lib {root}");
+    let main = variant::main_variant(static_link);
+    let mut out: Requests = BTreeMap::new();
+    for name in &closure {
+        out.entry(name.clone())
+            .or_default()
+            .insert(Some(main), unit.clone());
+    }
+    finish_variant_requests(reg, sel, order, dep_variants, out, &closure, &[])
+}
+
+/// 显式 `--dep variant:`、bundle 默认变体和 recipe 声明的变体能力，按同一套规则收尾。
+fn finish_variant_requests(
+    reg: &Registry,
+    sel: &Selection,
+    order: &[&Target],
+    dep_variants: &BTreeMap<String, String>,
+    mut out: Requests,
+    main_deps: &BTreeSet<String>,
+    conflicts: &[variant::Rule],
+) -> Result<Requests> {
     // 显式 `--dep name=variant:...` 覆盖自动推导；recipe 没声明这种变体时
     // 直接报错，不静默换成它能编的另一种。
     for (name, intent) in &sel.dep_intents {
@@ -307,7 +354,7 @@ pub fn variant_requests(
         *items = normalized;
     }
     // 约束是声明：只报第一条（按 dep、id 排序），不替用户改写变体。
-    for rule in &conflicts {
+    for rule in conflicts {
         if !main_deps.contains(&rule.dep) {
             continue;
         }
@@ -393,7 +440,7 @@ pub fn run(
     let product_build = paths.product_build.clone();
     let parallel = opts.parallel;
     let host = HostEnv::from_process();
-    let sccache = Sccache::from_process(product)?;
+    let sccache = Sccache::from_process(Some(product))?;
     let main = variant::main_variant(opts.static_link);
     let requests = &plan.requests;
     // 只要有任何 static 变体，就可能需要 pkg-config --static。
@@ -470,88 +517,25 @@ pub fn run(
         }
 
         // 工具和依赖在 build::plan 里已经算好；这里只压步骤，不再重算签名。
-        if target.kind == Kind::Tool {
-            let planned = plan
-                .tools
-                .get(&(target.name.clone(), target.version.clone()))
-                .with_context(|| format!("构建计划里缺少工具 {}", target.id()))?;
-            let prefix = layout::tool_prefix(&tools_dir, &target.name, &target.version);
-            let artifacts: Vec<PathBuf> = planned
-                .artifacts
-                .iter()
-                .map(|item| prefix.join(item))
-                .collect();
-            let mut env = planned.env.clone();
-            add_host_env(&mut env, &host, parallel);
-            if let Some(sccache) = &sccache {
-                sccache.apply(&mut env);
-            }
-            if let Some(value) = opts.goproxy {
-                env.insert("GOPROXY".to_owned(), value.to_owned());
-            }
-            if target.url.is_empty() {
-                fs::create_dir_all(&planned.work)
-                    .with_context(|| format!("建不了构建目录 {}", planned.work.display()))?;
-            }
-            tool_finish.insert(
-                step_tag(target),
-                ToolFinish {
-                    prefix: prefix.clone(),
-                    sig: tool_sigs
-                        .get(&(target.name.clone(), target.version.clone()))
-                        .cloned()
-                        .unwrap_or_default(),
-                    artifacts: artifacts.clone(),
-                    lock: layout::tool_lock_path(&root, &target.name, &target.version),
+        if matches!(target.kind, Kind::Tool | Kind::Dep) {
+            steps.push(node_step(
+                target,
+                node_variant,
+                plan,
+                &NodeStepEnv {
+                    host: &host,
+                    parallel,
+                    sccache: sccache.as_ref(),
+                    goproxy: opts.goproxy,
+                    root: &root,
+                    tools_dir: &tools_dir,
+                    tool_sigs: &tool_sigs,
+                    build_dir: &paths.build_dir,
+                    requested_target: &opts.target.target,
+                    product_name: &product.name,
                 },
-            );
-            steps.push(Step {
-                tag: step_tag(target),
-                dep: None,
-                cwd: planned.work.clone(),
-                copy_from: None,
-                commands: planned.commands.clone(),
-                labels: Vec::new(),
-                env,
-                artifacts,
-                sig: planned.sig.clone(),
-                log: step_log(&paths.build_dir, &opts.target.target, product, target, None),
-                reuse: None,
-            });
-            continue;
-        }
-        if target.kind == Kind::Dep {
-            let key = (target.name.clone(), node_variant);
-            let planned = plan.deps.get(&key).with_context(|| {
-                format!("构建计划里缺少依赖 {}", dep_key(&target.name, node_variant))
-            })?;
-            let entry = &planned.entry;
-            let artifacts_abs: Vec<PathBuf> = planned
-                .artifacts
-                .iter()
-                .map(|item| entry.prefix.join(item))
-                .collect();
-            let mut env = planned.env.clone();
-            add_host_env(&mut env, &host, parallel);
-            if let Some(sccache) = &sccache {
-                sccache.apply(&mut env);
-            }
-            if let Some(value) = opts.goproxy {
-                env.insert("GOPROXY".to_owned(), value.to_owned());
-            }
-            steps.push(Step {
-                tag: step_tag(target),
-                dep: Some(dep_key(&target.name, node_variant)),
-                cwd: planned.work.clone(),
-                copy_from: None,
-                commands: planned.commands.clone(),
-                labels: planned.labels.clone(),
-                env,
-                artifacts: artifacts_abs,
-                sig: String::new(),
-                log: planned.log.clone(),
-                reuse: None,
-            });
+                &mut tool_finish,
+            )?);
             continue;
         }
 
@@ -628,7 +612,7 @@ pub fn run(
             &root,
             &work,
             &prefix,
-            product,
+            &product.inputs,
             &ctx_deps(&dep_builds, requests, Some(preferred)),
             &opt_dir,
         );
@@ -826,9 +810,17 @@ pub fn run(
         // 入口产物：产品主二进制、libphp.so、standalone 组件 .so。运行时布局按它们
         // 逐个写 rpath；fold 组件的产物已经并进产品 artifacts，不单独记。
         if matches!(target.kind, Kind::Product | Kind::Component) {
+            // 运行时库由产品进程 dlopen：shared-opt 下把它们的 opt lib 目录追加到
+            // 产品入口产物的 DT_RPATH；组件自己的产物不加。
+            let runtime_lib_dirs = if target.kind == Kind::Product {
+                runtime_lib_dirs(reg, features, order, requests, &dep_builds, &self_managed)
+            } else {
+                Vec::new()
+            };
             entry_specs.push(EntrySpec {
                 patterns: artifacts.clone(),
                 rpath_dirs: runtime_rpath_dirs.clone(),
+                runtime_lib_dirs,
                 runtime_ignore: target.runtime_ignore.keys().cloned().collect(),
             });
         }
@@ -910,7 +902,13 @@ pub fn run(
             env: env.into_vars(),
             artifacts,
             sig,
-            log: step_log(&paths.build_dir, &opts.target.target, product, target, None),
+            log: step_log(
+                &paths.build_dir,
+                &opts.target.target,
+                &product.name,
+                target,
+                None,
+            ),
             reuse: None,
         });
     }
@@ -918,7 +916,7 @@ pub fn run(
     // 非 dep 节点签名变化时删掉旧工作目录并重新准备源码，不再执行 recipe 清理命令。
     let cache = layout::downloads_dir(&root);
     let sources = sources::collect(
-        product,
+        Some(product),
         &opts.target.target,
         order,
         &root,
@@ -951,7 +949,6 @@ pub fn run(
     )?;
     // 产品对 opt 条目的本地引用，供 GC 和增量重建使用；和 state / scheme 无关。
     write_dep_relations(&tree_path, &dep_builds)?;
-
 
     let tree = PathBuf::from(&tree);
     // rpath 用本产品解析到的 patchelf：宿主满足就用宿主，否则用 build/tools 里
@@ -988,9 +985,16 @@ pub fn run(
             backup: opts.backup,
         },
     )?;
-    let notes = crate::strip::run_with(&tree, &opts.product_strip, opts.product_lto.static_strip())?;
+    let notes =
+        crate::strip::run_with(&tree, &opts.product_strip, opts.product_lto.static_strip())?;
     append_log_lines(
-        &step_log(&paths.build_dir, &opts.target.target, product, product, None),
+        &step_log(
+            &paths.build_dir,
+            &opts.target.target,
+            &product.name,
+            product,
+            None,
+        ),
         &notes,
     )?;
     verify(reg, product, &tree)?;
@@ -1009,7 +1013,10 @@ pub fn run(
         tag: opts.target.tag.clone(),
         package_name: opts.target.package_name.clone(),
         scheme: opts.scheme.digest.clone(),
-        resolution: marker::resolution_digest(&product.version, order),
+        resolution: marker::resolution_digest(
+            &product.version,
+            &resolution_nodes(reg, sel, features, order)?,
+        ),
         inputs: marker::inputs_digest_with_linker(
             order,
             sel,
@@ -1040,6 +1047,115 @@ pub fn run(
     Ok(())
 }
 
+/// 工具 / 依赖步骤的执行期环境：宿主变量、并行度、sccache、GOPROXY。
+struct NodeStepEnv<'a> {
+    host: &'a HostEnv,
+    parallel: usize,
+    sccache: Option<&'a Sccache>,
+    goproxy: Option<&'a str>,
+    root: &'a Path,
+    tools_dir: &'a Path,
+    tool_sigs: &'a BTreeMap<(String, String), String>,
+    build_dir: &'a Path,
+    requested_target: &'a str,
+    product_name: &'a str,
+}
+
+/// 把计划里已经算好的工具 / 依赖节点压成执行步骤；不重算签名。
+fn node_step(
+    target: &Target,
+    node_variant: DepVariant,
+    plan: &DepPlan,
+    run: &NodeStepEnv<'_>,
+    tool_finish: &mut BTreeMap<String, ToolFinish>,
+) -> Result<Step> {
+    let finish_env = |env: &mut BTreeMap<String, String>| {
+        add_host_env(env, run.host, run.parallel);
+        if let Some(sccache) = run.sccache {
+            sccache.apply(env);
+        }
+        if let Some(value) = run.goproxy {
+            env.insert("GOPROXY".to_owned(), value.to_owned());
+        }
+    };
+    if target.kind == Kind::Tool {
+        let planned = plan
+            .tools
+            .get(&(target.name.clone(), target.version.clone()))
+            .with_context(|| format!("构建计划里缺少工具 {}", target.id()))?;
+        let prefix = layout::tool_prefix(run.tools_dir, &target.name, &target.version);
+        let artifacts: Vec<PathBuf> = planned
+            .artifacts
+            .iter()
+            .map(|item| prefix.join(item))
+            .collect();
+        let mut env = planned.env.clone();
+        finish_env(&mut env);
+        if target.url.is_empty() {
+            fs::create_dir_all(&planned.work)
+                .with_context(|| format!("建不了构建目录 {}", planned.work.display()))?;
+        }
+        tool_finish.insert(
+            step_tag(target),
+            ToolFinish {
+                prefix: prefix.clone(),
+                sig: run
+                    .tool_sigs
+                    .get(&(target.name.clone(), target.version.clone()))
+                    .cloned()
+                    .unwrap_or_default(),
+                artifacts: artifacts.clone(),
+                lock: layout::tool_lock_path(run.root, &target.name, &target.version),
+            },
+        );
+        return Ok(Step {
+            tag: step_tag(target),
+            dep: None,
+            cwd: planned.work.clone(),
+            copy_from: None,
+            commands: planned.commands.clone(),
+            labels: Vec::new(),
+            env,
+            artifacts,
+            sig: planned.sig.clone(),
+            log: step_log(
+                run.build_dir,
+                run.requested_target,
+                run.product_name,
+                target,
+                None,
+            ),
+            reuse: None,
+        });
+    }
+    let key = (target.name.clone(), node_variant);
+    let planned = plan
+        .deps
+        .get(&key)
+        .with_context(|| format!("构建计划里缺少依赖 {}", dep_key(&target.name, node_variant)))?;
+    let entry = &planned.entry;
+    let artifacts_abs: Vec<PathBuf> = planned
+        .artifacts
+        .iter()
+        .map(|item| entry.prefix.join(item))
+        .collect();
+    let mut env = planned.env.clone();
+    finish_env(&mut env);
+    Ok(Step {
+        tag: step_tag(target),
+        dep: Some(dep_key(&target.name, node_variant)),
+        cwd: planned.work.clone(),
+        copy_from: None,
+        commands: planned.commands.clone(),
+        labels: planned.labels.clone(),
+        env,
+        artifacts: artifacts_abs,
+        sig: String::new(),
+        log: planned.log.clone(),
+        reuse: None,
+    })
+}
+
 /// 在下载/解压之前做一次只读判定：工具签名、依赖条目和复用状态。
 ///
 /// 这里只算不写：`build.json`、静态视图、opt 目录都由 `build::run` 在执行时落盘。
@@ -1055,6 +1171,36 @@ pub fn plan(
     let paths = Paths::resolve(opts.root, product, &opts.target.target)?;
     let main = variant::main_variant(opts.static_link);
     let requests = variant_requests(reg, sel, features, order, main, opts.dep_variants)?;
+    plan_nodes(
+        reg,
+        order,
+        sel,
+        features,
+        opts,
+        &paths,
+        Some(product),
+        requests,
+    )
+}
+
+/// 工具和依赖节点的只读判定；产品构建和 `--type=runtime-lib` 单独构建共用。
+///
+/// `product` 只用来取 profile 里的 `CC` / 产品输入；runtime-lib 没有产品时为 None，
+/// 依赖的 build_id 本来就与产品无关。
+#[allow(clippy::too_many_arguments)]
+fn plan_nodes(
+    reg: &Registry,
+    order: &[&Target],
+    sel: &Selection,
+    features: &BTreeMap<String, Vec<String>>,
+    opts: &Options<'_>,
+    paths: &Paths,
+    product: Option<&Target>,
+    requests: Requests,
+) -> Result<DepPlan> {
+    let no_inputs = BTreeMap::new();
+    let inputs = product.map(|product| &product.inputs).unwrap_or(&no_inputs);
+    let main = variant::main_variant(opts.static_link);
     let mut deps: BTreeMap<DepKey, PlannedDep> = BTreeMap::new();
     let mut tools: BTreeMap<(String, String), PlannedTool> = BTreeMap::new();
     let mut dep_builds: BTreeMap<DepKey, DepEntry> = BTreeMap::new();
@@ -1082,14 +1228,7 @@ pub fn plan(
         match target.kind {
             Kind::Tool => {
                 let prefix = layout::tool_prefix(&paths.tools, &target.name, &target.version);
-                let work = work_dir(
-                    &paths.root,
-                    &opts.target.target,
-                    target,
-                    product,
-                    None,
-                    None,
-                );
+                let work = tool_work_dir(&paths.root, target);
                 let tool_prefixes = opts.tools.prefixes(&target.id());
                 let mut env = tool_build_env(&tool_prefixes);
                 let node_ctx = ctx(
@@ -1098,7 +1237,7 @@ pub fn plan(
                     &paths.root,
                     &work,
                     &prefix,
-                    product,
+                    inputs,
                     &ctx_deps(&dep_builds, &requests, Some(main)),
                     &paths.opt,
                 );
@@ -1150,8 +1289,8 @@ pub fn plan(
                         sel,
                         features,
                         opts,
-                        &paths,
-                        product,
+                        paths,
+                        inputs,
                         &dep_builds,
                         &requests,
                         &tool_sigs,
@@ -1171,6 +1310,137 @@ pub fn plan(
     })
 }
 
+/// `--type=runtime-lib` 单独构建的路径口径：没有安装树。`{tree}` 指向一个不创建的占位目录，
+/// 它和产品树一样被规范化成 `{tree}`，所以同条件下 build_id 与产品构建相同。
+fn lib_paths(root: &Path) -> Result<Paths> {
+    let root =
+        fs::canonicalize(root).with_context(|| format!("读不到项目根 {}", root.display()))?;
+    let opt = layout::opt_dir(&root);
+    let tree = layout::internal_dir(&root).join("lib");
+    Ok(Paths {
+        tree_display: tree.display().to_string(),
+        tree,
+        opt,
+        tools: layout::tools_dir(&root),
+        build_dir: root.join(layout::build_dir_name()),
+        product_build: root.join(layout::build_dir_name()),
+        root,
+    })
+}
+
+/// `--type=runtime-lib` 单独构建的只读判定：根 dep 的闭包 + 工具，没有产品。
+pub fn plan_lib(
+    reg: &Registry,
+    order: &[&Target],
+    sel: &Selection,
+    features: &BTreeMap<String, Vec<String>>,
+    opts: &Options<'_>,
+    root_dep: &str,
+) -> Result<DepPlan> {
+    let paths = lib_paths(opts.root)?;
+    let requests = lib_variant_requests(
+        reg,
+        sel,
+        features,
+        order,
+        root_dep,
+        opts.static_link,
+        opts.dep_variants,
+    )?;
+    plan_nodes(reg, order, sel, features, opts, &paths, None, requests)
+}
+
+/// 本次实际编译（不是复用）的 dep 条目：名字 + 变体 + 前缀。
+pub struct BuiltDep {
+    pub name: String,
+    pub variant: DepVariant,
+    pub prefix: PathBuf,
+    pub build_id: String,
+    pub built: bool,
+}
+
+impl DepPlan {
+    /// 计划里的全部 dep 条目；`built` 表示判定时 opt 条目不完整、要编译。
+    pub fn dep_entries(&self) -> Vec<BuiltDep> {
+        self.deps
+            .iter()
+            .map(|((name, variant), dep)| BuiltDep {
+                name: name.clone(),
+                variant: *variant,
+                prefix: dep.entry.prefix.clone(),
+                build_id: dep.entry.build_id.clone(),
+                built: !dep.ready,
+            })
+            .collect()
+    }
+}
+
+/// `--type=runtime-lib` 单独构建的执行：只跑工具和 dep 步骤，写 build.json，不建安装树、不写 marker。
+pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<()> {
+    let paths = lib_paths(opts.root)?;
+    let root = paths.root.clone();
+    let host = HostEnv::from_process();
+    let sccache = Sccache::from_process(None)?;
+    let requests = &plan.requests;
+    let tool_sigs: BTreeMap<(String, String), String> = plan
+        .tools
+        .iter()
+        .map(|(key, tool)| (key.clone(), tool.sig.clone()))
+        .collect();
+    let mut steps = Vec::new();
+    let mut tool_finish: BTreeMap<String, ToolFinish> = BTreeMap::new();
+    for target in order {
+        let variants: Vec<DepVariant> = match target.kind {
+            Kind::Dep => variant::variants_of(requests, &target.name)
+                .into_iter()
+                .collect(),
+            Kind::Tool => vec![None],
+            _ => bail!("runtime-lib 构建顺序里不应有 {}", target.id()),
+        };
+        for node_variant in variants {
+            let node = if target.kind == Kind::Dep {
+                variant::target_for_variant(target, node_variant)?
+            } else {
+                (*target).clone()
+            };
+            let step = node_step(
+                &node,
+                node_variant,
+                plan,
+                &NodeStepEnv {
+                    host: &host,
+                    parallel: opts.parallel,
+                    sccache: sccache.as_ref(),
+                    goproxy: opts.goproxy,
+                    root: &root,
+                    tools_dir: &paths.tools,
+                    tool_sigs: &tool_sigs,
+                    build_dir: &paths.build_dir,
+                    requested_target: &opts.target.target,
+                    product_name: "",
+                },
+                &mut tool_finish,
+            )?;
+            steps.push(step);
+        }
+    }
+    let handler = DepHandler {
+        root: &root,
+        ui: opts.ui,
+        deps: &plan.deps,
+        active: RefCell::new(None),
+        strip: &opts.build_environment_strip,
+        tools: &tool_finish,
+        active_tool: RefCell::new(None),
+    };
+    phprt_build::run_with(
+        &steps,
+        &phprt_build::Options { ui: opts.ui },
+        Some(&handler),
+    )?;
+    Ok(())
+}
+
 /// 判定一个 dep 变体的命令、环境和构建身份。
 #[allow(clippy::too_many_arguments)]
 fn plan_dep_variant(
@@ -1181,14 +1451,20 @@ fn plan_dep_variant(
     features: &BTreeMap<String, Vec<String>>,
     opts: &Options<'_>,
     paths: &Paths,
-    product: &Target,
+    inputs: &BTreeMap<String, String>,
     dep_builds: &BTreeMap<DepKey, DepEntry>,
     requests: &Requests,
     tool_sigs: &BTreeMap<(String, String), String>,
     dep_compiler: Option<&crate::toolchain::Facts>,
 ) -> Result<(DepEntry, PlannedDep)> {
     let target = &variant::target_for_variant(target, variant)?;
-    let dep_lto = crate::lto::Effective::for_dep(target, &opts.build_environment_lto);
+    let is_root = opts.root_dep == Some(target.name.as_str());
+    let (dep_strip, configured_lto) = if is_root {
+        (&opts.product_strip, &opts.product_lto)
+    } else {
+        (&opts.build_environment_strip, &opts.build_environment_lto)
+    };
+    let dep_lto = crate::lto::Effective::for_dep(target, configured_lto);
     // 不区分变体的 dep 没有自己的变体，依赖前缀按主 unit 取。
     let preferred = variant.unwrap_or(variant::main_variant(opts.static_link));
     // 先用占位前缀和占位工作区渲染一次，规范化后得到 build.json；
@@ -1215,30 +1491,6 @@ fn plan_dep_variant(
         .map(|entry| entry.prefix.clone())
         .collect();
     let tool_prefixes = opts.tools.prefixes(&target.id());
-    let mut env = build_env(&paths.tree_display, &link_prefixes, &tool_prefixes);
-    let build_rpath_flags = rpath_link_flags(&env.rpath_dirs);
-    // 产品输入（如 FrankenPHP 的 php_path）只给产品和组件；依赖的
-    // 编译与产品无关，PATH 里也不该出现产品指定的目录。
-    let node_ctx = ctx(
-        &paths.tree_display,
-        &opts.target.target,
-        &paths.root,
-        &provisional_work,
-        &prefix,
-        product,
-        &ctx_deps(dep_builds, requests, Some(preferred)),
-        &paths.opt,
-    );
-    if let Some(selected) = opts.toolchain {
-        append_env(&mut env, "CFLAGS", &selected.cflags);
-        append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
-    }
-    append_compiler_env(&mut env, opts.compiler);
-    append_lto_env(&mut env, &dep_lto);
-    // 静态库可能被链进共享库或 PIE，统一按 PIC 编译。
-    if let Some(variant) = variant {
-        add_static_pic(&mut env, variant);
-    }
     let linker_usage = match opts.linker {
         Some(resolved) => crate::linker::target_usage(
             resolved,
@@ -1248,9 +1500,42 @@ fn plan_dep_variant(
         )?,
         None => None,
     };
-    if let Some(usage) = &linker_usage {
-        crate::linker::append_env(&mut env, usage)?;
-    }
+    // 构建期 rpath 最前面是这个 dep 自己的 `<prefix>/lib` / `lib64`：同包的库互相
+    // 依赖（如 libgio -> libglib、libssl -> libcrypto），单独 ldd 时也要解析到自己
+    // 的前缀，不能落到系统同名库。前缀随 build_id 变化，所以环境按前缀各算一次：
+    // 占位前缀算出的环境进 build.json（规范化成 `{prefix}`），真实前缀的环境用于执行。
+    let dep_env = |prefix: &Path| -> Result<(BuildEnv, String)> {
+        let mut env = build_env(&paths.tree_display, &link_prefixes, &tool_prefixes);
+        env.prepend_rpath_prefix(prefix);
+        let build_rpath_flags = rpath_link_flags(&env.rpath_dirs);
+        if let Some(selected) = opts.toolchain {
+            append_env(&mut env, "CFLAGS", &selected.cflags);
+            append_env(&mut env, "CXXFLAGS", &selected.cxxflags);
+        }
+        append_compiler_env(&mut env, opts.compiler);
+        append_lto_env(&mut env, &dep_lto);
+        // 静态库可能被链进共享库或 PIE，统一按 PIC 编译。
+        if let Some(variant) = variant {
+            add_static_pic(&mut env, variant);
+        }
+        if let Some(usage) = &linker_usage {
+            crate::linker::append_env(&mut env, usage)?;
+        }
+        Ok((env, build_rpath_flags))
+    };
+    let (env, build_rpath_flags) = dep_env(&prefix)?;
+    // 产品输入（如 FrankenPHP 的 php_path）只给产品和组件；依赖的
+    // 编译与产品无关，PATH 里也不该出现产品指定的目录。
+    let node_ctx = ctx(
+        &paths.tree_display,
+        &opts.target.target,
+        &paths.root,
+        &provisional_work,
+        &prefix,
+        inputs,
+        &ctx_deps(dep_builds, requests, Some(preferred)),
+        &paths.opt,
+    );
 
     let (provisional_commands, _) = dep_build_commands(
         reg,
@@ -1286,7 +1571,7 @@ fn plan_dep_variant(
         opts.build,
         dep_compiler,
         &norm,
-        &opts.build_environment_strip,
+        dep_strip,
         &dep_lto,
     )?;
     let build_id = sig_hash(&record);
@@ -1304,6 +1589,7 @@ fn plan_dep_variant(
         record,
     };
     let ready = opt_entry_ready(&entry, &artifacts_abs);
+    let (env, build_rpath_flags) = dep_env(&prefix)?;
     let (commands, labels) = if ready {
         (Vec::new(), Vec::new())
     } else {
@@ -1313,7 +1599,7 @@ fn plan_dep_variant(
             &paths.root,
             &work,
             &prefix,
-            product,
+            inputs,
             &ctx_deps(dep_builds, requests, Some(preferred)),
             &paths.opt,
         );
@@ -1331,7 +1617,7 @@ fn plan_dep_variant(
     let log = step_log(
         &paths.build_dir,
         &opts.target.target,
-        product,
+        "",
         target,
         Some(layout::short_build_id(&build_id)),
     );
@@ -1365,6 +1651,7 @@ fn plan_dep_variant(
             commands,
             env: env.into_vars(),
             static_strip: dep_lto.static_strip(),
+            strip: dep_strip.clone(),
         },
     ))
 }
@@ -1392,11 +1679,11 @@ fn append_log_lines(log: &Path, lines: &[String]) -> Result<()> {
 fn step_log(
     build_dir: &Path,
     requested_target: &str,
-    product: &Target,
+    product_name: &str,
     target: &Target,
     short_id: Option<&str>,
 ) -> PathBuf {
-    let base_name = if target.kind == Kind::Product && requested_target != product.name {
+    let base_name = if target.kind == Kind::Product && requested_target != product_name {
         requested_target
     } else {
         &target.name
@@ -1406,7 +1693,7 @@ fn step_log(
     } else {
         format!("{base_name}-{}", target.version)
     };
-    if target.kind == Kind::Component && requested_target != product.name {
+    if target.kind == Kind::Component && requested_target != product_name {
         name.push_str(&format!("-{requested_target}"));
     }
     let variant = target
@@ -1562,7 +1849,7 @@ fn ctx<'a>(
     root: &Path,
     build: &Path,
     prefix: &Path,
-    product: &Target,
+    inputs: &BTreeMap<String, String>,
     deps: &BTreeMap<String, String>,
     opt: &Path,
 ) -> Ctx<'a> {
@@ -1574,7 +1861,7 @@ fn ctx<'a>(
         prefix: prefix.display().to_string(),
         deps: deps.clone(),
         deps_dir: opt.display().to_string(),
-        inputs: product.inputs.clone(),
+        inputs: inputs.clone(),
     }
 }
 
@@ -2823,7 +3110,7 @@ impl Handler for DepHandler<'_> {
             let finish = (|| -> Result<()> {
                 let notes = crate::strip::run_with(
                     &planned.entry.prefix,
-                    self.strip,
+                    &planned.strip,
                     planned.static_strip,
                 )?;
                 append_log_lines(&planned.log, &notes)?;
@@ -2936,6 +3223,15 @@ fn write_dep_relations(tree: &Path, deps: &BTreeMap<DepKey, DepEntry>) -> Result
     Ok(())
 }
 
+/// 工具节点的工作目录：预编译 / 无源码包的在安装前缀里，其余在共享的工具源码目录。
+fn tool_work_dir(root: &Path, target: &Target) -> PathBuf {
+    if target.prebuilt || target.url.is_empty() {
+        layout::tool_prefix(&layout::tools_dir(root), &target.name, &target.version)
+    } else {
+        root.join(layout::tool_build_dir(target))
+    }
+}
+
 fn work_dir(
     root: &Path,
     requested_target: &str,
@@ -2952,9 +3248,7 @@ fn work_dir(
         ),
         // 预编译包直接解压到安装前缀；没有源码包的工具（`go install` 那类）也在
         // 前缀里执行安装命令，两者都不需要单独的源码目录。
-        (Kind::Tool, _, _) if target.prebuilt || target.url.is_empty() => {
-            layout::tool_prefix(&layout::tools_dir(root), &target.name, &target.version)
-        }
+        (Kind::Tool, _, _) => tool_work_dir(root, target),
         _ => root.join(layout::build_dir_of(
             requested_target,
             product,
@@ -3227,6 +3521,16 @@ impl BuildEnv {
         self.vars
     }
 
+    /// 把一个前缀的 `lib` / `lib64` 放到构建期 rpath 最前面（已有的同名目录移到前面）。
+    fn prepend_rpath_prefix(&mut self, prefix: &Path) {
+        let own = build_rpath_dirs(&[prefix.to_path_buf()]);
+        self.rpath_dirs.retain(|dir| !own.contains(dir));
+        let mut dirs = own;
+        dirs.append(&mut self.rpath_dirs);
+        self.rpath_dirs = dirs;
+        self.refresh_ldflags();
+    }
+
     fn refresh_ldflags(&mut self) {
         let flags = rpath_link_flags(&self.rpath_dirs);
         let value = match (self.ld_base.is_empty(), flags.is_empty()) {
@@ -3379,7 +3683,7 @@ struct Sccache {
 impl Sccache {
     const TOGGLE: &'static str = "PHPRT_SCCACHE";
 
-    fn from_process(product: &Target) -> Result<Option<Self>> {
+    fn from_process(product: Option<&Target>) -> Result<Option<Self>> {
         if std::env::var(Self::TOGGLE).as_deref() != Ok("1") {
             return Ok(None);
         }
@@ -3574,6 +3878,9 @@ struct EntrySpec {
     patterns: Vec<String>,
     /// shared-opt 的链接期 rpath 目录；产品自管的依赖已经排除。
     rpath_dirs: Vec<String>,
+    /// shared-opt 下追加在 rpath 末尾的 --runtime-lib 闭包 opt lib 目录（只有产品入口有）；
+    /// 不算声明闭包，不参与“未声明依赖”对照。
+    runtime_lib_dirs: Vec<String>,
     /// 组件 recipe 的 `runtime_ignore`：这些 SONAME 允许出现在产物的 `DT_NEEDED`
     /// 里但不出现在本节点声明闭包中（宿主进程负责加载），运行时审计跳过告警。
     runtime_ignore: BTreeSet<String>,
@@ -3708,6 +4015,36 @@ fn deploy_libs(
         &self_managed_prefixes,
         patchelf,
     )?;
+    // --runtime-lib 闭包里的库由产品进程 dlopen，不是入口产物；审计时单独对它们
+    // 跑 ldd，确认各自的 DT_NEEDED 在当前布局下能解析。
+    let mut runtime_lib_slots = BTreeSet::new();
+    for target in order
+        .iter()
+        .filter(|t| matches!(t.kind, Kind::Product | Kind::Component))
+    {
+        runtime_lib_slots.extend(runtime_lib_closure(reg, features, target));
+    }
+    let mut runtime_lib_files: Vec<PathBuf> = Vec::new();
+    for dep in runtime_deps
+        .iter()
+        .filter(|dep| runtime_lib_slots.contains(&dep.slot))
+    {
+        for from in dep_files(dep)? {
+            if from.is_symlink() || !elf::is_elf(&from) {
+                continue;
+            }
+            let path = match (layout, &flat) {
+                (DependencyLayout::ProductLocal, Some(flat)) => match from.file_name() {
+                    Some(name) => flat.join(name),
+                    None => continue,
+                },
+                _ => from,
+            };
+            if !runtime_lib_files.contains(&path) {
+                runtime_lib_files.push(path);
+            }
+        }
+    }
     audit_runtime(
         product,
         order,
@@ -3718,6 +4055,7 @@ fn deploy_libs(
         deps,
         self_managed,
         opt,
+        &runtime_lib_files,
     )
 }
 
@@ -3898,6 +4236,11 @@ fn patch_artifacts(
                                 base.push(item);
                             }
                         }
+                        for item in &spec.runtime_lib_dirs {
+                            if !base.contains(item) {
+                                base.push(item.clone());
+                            }
+                        }
                         base
                     }
                 };
@@ -3963,6 +4306,7 @@ fn audit_runtime(
     deps: &BTreeMap<DepKey, DepEntry>,
     self_managed: &BTreeSet<String>,
     opt: &Path,
+    runtime_lib_files: &[PathBuf],
 ) -> Result<()> {
     // product-local 不允许安装树残留指向本次构建 opt 的绝对 rpath：构建期 rpath
     // 只应在链接期存在，入口产物由 patch_artifacts 改写成 $ORIGIN 相对路径。
@@ -4005,7 +4349,7 @@ fn audit_runtime(
             }
         }
     }
-    if artifacts.is_empty() {
+    if artifacts.is_empty() && runtime_lib_files.is_empty() {
         return Ok(());
     }
     // 没有共享闭包（纯静态）时没有可审计的运行时依赖。
@@ -4079,7 +4423,10 @@ fn audit_runtime(
 
     // 加载验证：清空 LD_LIBRARY_PATH 后逐个入口产物跑 ldd，并核对 dep 提供的库
     // 是否解析到预期目录（product-local 是 lib/phprt，shared-opt 是 dep 前缀）。
-    for path in &artifacts {
+    // --runtime-lib 的库一并检查：它们由产品进程 dlopen，各自的 DT_NEEDED 也必须能
+    // 只靠自己的 RPATH 解析，和入口产物同样清空 LD_LIBRARY_PATH。
+    let checks = artifacts.iter().chain(runtime_lib_files.iter());
+    for path in checks {
         let Some(resolved) = ldd_resolution(path)? else {
             continue;
         };
@@ -4161,7 +4508,7 @@ fn display(tree: &Path, path: &Path) -> String {
 }
 
 /// 递归收集目录下所有非符号链接的 ELF 文件（不跟随目录软链接）。
-fn collect_elf_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+pub(crate) fn collect_elf_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(_) => return Ok(()),
@@ -4185,7 +4532,7 @@ fn collect_elf_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 /// 清空 `LD_LIBRARY_PATH` 跑 ldd；返回 None 表示没有 ldd 或不是动态可执行文件。
 /// 清空 `LD_LIBRARY_PATH` 跑 ldd，返回 SONAME -> 解析路径（`not found` 原样保留）。
 /// None 表示没有 ldd 或不是动态可执行文件。
-fn ldd_resolution(path: &Path) -> Result<Option<BTreeMap<String, String>>> {
+pub(crate) fn ldd_resolution(path: &Path) -> Result<Option<BTreeMap<String, String>>> {
     let output = Command::new("ldd")
         .arg(path)
         .env("LD_LIBRARY_PATH", "")
@@ -4318,12 +4665,14 @@ fn origin_to(dir: &Path, target: &Path) -> String {
     }
 }
 
-/// `-Wl,--disable-new-dtags,-rpath,<a>:<b>`；空列表返回空串。
+/// `-Wl,--disable-new-dtags -Wl,-rpath,<a>:<b>`；空列表返回空串。
 fn rpath_link_flags(dirs: &[String]) -> String {
     if dirs.is_empty() {
         return String::new();
     }
-    format!("-Wl,--disable-new-dtags,-rpath,{}", dirs.join(":"))
+    // 拆成两个参数：meson 只把 `-Wl,-rpath` 开头的参数认作用户 rpath
+    // （mesonbuild/build.py `_rpath_regex`），合写会被当成构建期 rpath、安装时删掉。
+    format!("-Wl,--disable-new-dtags -Wl,-rpath,{}", dirs.join(":"))
 }
 
 /// 往 CMake 的三个 linker flags 变量追加参数；已有值保留。
@@ -4383,8 +4732,105 @@ fn runtime_deps(
         .filter(|t| !matches!(t.kind, Kind::Dep | Kind::Tool))
     {
         out.extend(link_closure(reg, sel, features, target)?);
+        out.extend(runtime_lib_closure(reg, features, target));
     }
     Ok(out)
+}
+
+/// 版本解析指纹用的节点：去掉只属于 `--runtime-lib` 闭包的依赖。运行时库不编进产品，
+/// 加 / 删它们按构建输入变化增量重建，不当作「解析出的版本不同」。
+pub fn resolution_nodes<'a>(
+    reg: &Registry,
+    sel: &Selection,
+    features: &BTreeMap<String, Vec<String>>,
+    order: &[&'a Target],
+) -> Result<Vec<&'a Target>> {
+    let Some(product) = order.iter().find(|t| t.kind == Kind::Product) else {
+        return Ok(order.to_vec());
+    };
+    let runtime = runtime_lib_closure(reg, features, product);
+    if runtime.is_empty() {
+        return Ok(order.to_vec());
+    }
+    let linked = product_link_slots(reg, sel, features, order)?;
+    Ok(order
+        .iter()
+        .copied()
+        .filter(|t| t.kind != Kind::Dep || !runtime.contains(&t.name) || linked.contains(&t.name))
+        .collect())
+}
+
+/// 产品自己链接用到的依赖槽：产品 + standalone 组件的链接闭包，不含运行时库。
+pub(crate) fn product_link_slots(
+    reg: &Registry,
+    sel: &Selection,
+    features: &BTreeMap<String, Vec<String>>,
+    order: &[&Target],
+) -> Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for target in order
+        .iter()
+        .filter(|t| matches!(t.kind, Kind::Product | Kind::Component))
+    {
+        if target.kind == Kind::Component {
+            let mode = sel.mode_of(target);
+            if reg.product_mode(target, &mode)?.strategy_kind()? != Strategy::Standalone {
+                continue;
+            }
+        }
+        out.extend(link_closure(reg, sel, features, target)?);
+    }
+    Ok(out)
+}
+
+/// 产品 `--runtime-lib` 的依赖闭包（沿 dep 的 needs 展开）；不参与编译和链接。
+pub(crate) fn runtime_lib_closure(
+    reg: &Registry,
+    features: &BTreeMap<String, Vec<String>>,
+    target: &Target,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for need in target.runtime_lib_needs() {
+        walk_dep(reg, features, need.slot(), &mut out);
+    }
+    out
+}
+
+/// 本次 `--runtime-lib` 闭包的 shared opt lib 目录（产品自管的除外）。
+fn runtime_lib_dirs(
+    reg: &Registry,
+    features: &BTreeMap<String, Vec<String>>,
+    order: &[&Target],
+    requests: &Requests,
+    dep_builds: &BTreeMap<DepKey, DepEntry>,
+    self_managed: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut slots = BTreeSet::new();
+    for target in order
+        .iter()
+        .filter(|t| matches!(t.kind, Kind::Product | Kind::Component))
+    {
+        slots.extend(runtime_lib_closure(reg, features, target));
+    }
+    let mut out = Vec::new();
+    for name in &slots {
+        if self_managed.contains(name) {
+            continue;
+        }
+        let Some(actual) = variant::resolve(requests, name, Some(Variant::Shared)) else {
+            continue;
+        };
+        if actual != Some(Variant::Shared) {
+            continue;
+        }
+        if let Some(entry) = dep_builds.get(&(name.clone(), actual)) {
+            let dir = entry.prefix.join("lib").display().to_string();
+            if !out.contains(&dir) {
+                out.push(dir);
+            }
+        }
+    }
+    out
 }
 
 /// 在安装树里展开 `bin/*`、`lib/php/extensions/*/*.so` 这类相对 glob。
@@ -4854,6 +5300,7 @@ mod tests {
             features: Default::default(),
             ignored: Default::default(),
             runtime_ignore: Default::default(),
+            runtime_libs: Default::default(),
             configure: vec![],
             configure_options: Default::default(),
             build: None,
@@ -5060,7 +5507,7 @@ mod tests {
         assert_eq!(ldflags.matches("-rpath").count(), 1, "{ldflags}");
         assert_eq!(
             ldflags,
-            "-L/deps/libffi/lib -Wl,--disable-new-dtags,-rpath,\
+            "-L/deps/libffi/lib -Wl,--disable-new-dtags -Wl,-rpath,\
              /deps/libffi/lib:/deps/libffi/lib64:/deps/bzip2/lib:/deps/bzip2/lib64"
         );
     }
@@ -5072,7 +5519,7 @@ mod tests {
         assert_eq!(
             env["LDFLAGS"],
             "-L/deps/zlib/lib -L/deps/openssl/lib \
-             -Wl,--disable-new-dtags,-rpath,\
+             -Wl,--disable-new-dtags -Wl,-rpath,\
              /deps/zlib/lib:/deps/zlib/lib64:/deps/openssl/lib:/deps/openssl/lib64"
         );
     }
@@ -5617,6 +6064,7 @@ mod tests {
             artifacts: vec!["lib/libdemo.so".to_owned()],
         }];
         let entries = vec![EntrySpec {
+            runtime_lib_dirs: Vec::new(),
             patterns: vec!["bin/app".to_owned()],
             rpath_dirs: vec![demo_prefix.join("lib").display().to_string()],
             runtime_ignore: BTreeSet::new(),
@@ -5631,6 +6079,7 @@ mod tests {
             &deps,
             &BTreeSet::new(),
             &root.join("opt"),
+            &[],
         )
         .unwrap_err()
         .to_string();
@@ -5650,6 +6099,7 @@ mod tests {
             &deps,
             &BTreeSet::new(),
             &root.join("opt"),
+            &[],
         )
         .unwrap();
         fs::remove_dir_all(&root).unwrap();
@@ -5698,6 +6148,7 @@ mod tests {
             &BTreeMap::new(),
             &BTreeSet::new(),
             &opt,
+            &[],
         )
         .unwrap_err()
         .to_string();
@@ -5715,6 +6166,7 @@ mod tests {
             &BTreeMap::new(),
             &BTreeSet::new(),
             &opt,
+            &[],
         )
         .unwrap();
         let _ = fs::remove_dir_all(&root);
@@ -5733,6 +6185,7 @@ mod tests {
         let other = ext_dir.join("other.so");
         fs::write(&other, b"x").unwrap();
         let entries = vec![EntrySpec {
+            runtime_lib_dirs: Vec::new(),
             patterns: vec!["lib/php/extensions/swoole.so".to_owned()],
             rpath_dirs: Vec::new(),
             runtime_ignore: BTreeSet::from([
@@ -5913,7 +6366,8 @@ mod tests {
             let commands = vec![Cmd::Shell(format!(
                 "./configure --prefix={provisional} && make -C {work} install"
             ))];
-            let env = build_env(&tree, &[], &[]);
+            let mut env = build_env(&tree, &[], &[]);
+            env.prepend_rpath_prefix(Path::new(&provisional));
             let artifacts = vec![Path::new(&format!("{provisional}/lib/libzstd.a")).to_path_buf()];
             let norm = dep_normalizer(
                 Path::new(&provisional),
@@ -5957,6 +6411,12 @@ mod tests {
         assert_eq!(php85, php86);
         // 换项目根也一样：build_id 不依赖物理位置。
         assert_eq!(php85, build("/elsewhere/proj", "8.5.13"));
+        // 自己前缀的构建期 rpath 在最前面，规范成 `{prefix}`，不留占位或物理路径。
+        assert!(
+            php85.contains("-Wl,-rpath,{prefix}/lib:{prefix}/lib64"),
+            "{php85}"
+        );
+        assert!(!php85.contains(BUILD_ID_PLACEHOLDER), "{php85}");
     }
 
     #[test]
@@ -6143,6 +6603,7 @@ mod tests {
             product_strip: crate::strip::StripConfig::default(),
             product_lto: crate::lto::Effective::default(),
             build_environment_lto: crate::lto::Effective::default(),
+            root_dep: None,
         };
         let sel = Selection::default();
         let features = BTreeMap::new();
@@ -6299,6 +6760,7 @@ mod tests {
             product_strip: crate::strip::StripConfig::default(),
             product_lto: crate::lto::Effective::default(),
             build_environment_lto: crate::lto::Effective::default(),
+            root_dep: None,
         }
     }
 
@@ -6610,8 +7072,7 @@ mod tests {
     /// 本次实际构建的工具在锁内 Strip 后写标记。
     #[test]
     fn reused_tool_is_left_untouched_and_built_tool_is_stripped_once() {
-        let root =
-            std::env::temp_dir().join(format!("phprt-tool-finish-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("phprt-tool-finish-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let prefix = root.join("tools/demo-1");
         fs::create_dir_all(prefix.join("bin")).unwrap();

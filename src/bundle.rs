@@ -309,8 +309,7 @@ impl ProductBundleIndex {
             let raw = read_toml_table(&path)?;
             let header = product_bundle_header(&raw, &path)?;
             check_product_bundle_dir(&path, &header.product)?;
-            let package = match packages
-                .product_named_series(&header.package_name, &header.series)
+            let package = match packages.product_named_series(&header.package_name, &header.series)
             {
                 Some(package) => package,
                 None => {
@@ -540,13 +539,14 @@ pub fn resolve_bundle_request<'a>(
         .filter_map(|entry| {
             let package = packages.product_named_series(&entry.package_name, &entry.series)?;
             let logical_product = package.product.as_deref().unwrap_or(&package.name);
-            let in_catalog = [logical_product, package.catalog.as_str()]
-                .into_iter()
-                .any(|section| {
-                    catalog
-                        .artifact_for(section, &entry.series, requested_version)
-                        .is_some()
-                });
+            let in_catalog =
+                [logical_product, package.catalog.as_str()]
+                    .into_iter()
+                    .any(|section| {
+                        catalog
+                            .artifact_for(section, &entry.series, requested_version)
+                            .is_some()
+                    });
             let in_recipe = metas.iter().any(|meta| {
                 meta.kind == Kind::Product
                     && meta.name == logical_product
@@ -738,6 +738,35 @@ impl BundleLayers {
         })
     }
 
+    /// 只加载 Platform Bundle：`lib:` 单独构建依赖时没有 Product Bundle，
+    /// 依赖默认线、`[dep_options]`、toolchain 偏好都只来自平台层。
+    pub fn load_platform_only(
+        platform_bundle: &PlatformBundleEntry,
+        metas: &[RecipeMeta],
+        ctx: &PlatformContext,
+    ) -> Result<Self> {
+        let path = &platform_bundle.source_file;
+        let mut raw = read_toml_table(path)?;
+        let header = platform_header(&raw, path)?;
+        if header.name != platform_bundle.name || header.default != platform_bundle.default {
+            bail!(
+                "{}: Platform Bundle Header 与索引条目不一致",
+                path.display()
+            );
+        }
+        raw.remove("name");
+        raw.remove("default");
+        let global =
+            parse_layer(path, raw, BundleLayer::Global, ctx, None, None)?.into_global(path);
+        validate_global_keys(&global, metas)?;
+        Ok(Self {
+            global,
+            product: None,
+            series: SeriesBundle::default(),
+            product_package_id: None,
+        })
+    }
+
     /// 按固定顺序合并三层，产出当前平台下的有效配置。
     pub fn effective(&self, ctx: &PlatformContext) -> Result<EffectiveBundle> {
         let mut merged = Merged::default();
@@ -799,7 +828,8 @@ impl Bundle {
 
     /// Bundle 为这个组件声明的固定补丁版本；只匹配组件默认线。
     pub fn component_pinned_version(&self, name: &str, line: &str) -> Option<&str> {
-        self.component_pins.get(name)
+        self.component_pins
+            .get(name)
             .filter(|_| {
                 self.component_lines
                     .get(name)
@@ -814,8 +844,7 @@ impl Bundle {
             .get(slot)
             .filter(|_| {
                 self.dep_lines.get(slot).is_some_and(|declared| {
-                    crate::bind::parse_slot_value(declared)
-                        .is_ok_and(|choice| choice.line == line)
+                    crate::bind::parse_slot_value(declared).is_ok_and(|choice| choice.line == line)
                 })
             })
             .map(String::as_str)
@@ -4567,7 +4596,10 @@ mod tests {
             "0.1.32"
         );
         assert_eq!(
-            catalog.get("nginx-lua-nginx-module", "0.10").unwrap().version,
+            catalog
+                .get("nginx-lua-nginx-module", "0.10")
+                .unwrap()
+                .version,
             "0.10.29"
         );
     }

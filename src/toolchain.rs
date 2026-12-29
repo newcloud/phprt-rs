@@ -39,19 +39,19 @@ pub struct Checked {
 }
 
 /// 构建实际使用的编译器：产品 profile 的 CC / CXX 优先，其次进程环境，最后 gcc / g++。
-pub fn cc_name(product: &Target) -> String {
+///
+/// 没有产品（`lib:` 单独构建依赖）时只看进程环境和默认值。
+pub fn cc_name(product: Option<&Target>) -> String {
     env_or(product, "CC", "gcc")
 }
 
-pub fn cxx_name(product: &Target) -> String {
+pub fn cxx_name(product: Option<&Target>) -> String {
     env_or(product, "CXX", "g++")
 }
 
-fn env_or(product: &Target, key: &str, fallback: &str) -> String {
+fn env_or(product: Option<&Target>, key: &str, fallback: &str) -> String {
     product
-        .profile
-        .env
-        .get(key)
+        .and_then(|product| product.profile.env.get(key))
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .or_else(|| {
@@ -65,7 +65,7 @@ fn env_or(product: &Target, key: &str, fallback: &str) -> String {
 
 /// 探测编译器版本、triple 和架构；C++ 只有声明了 gxx 才探测。
 /// 命令不存在或输出解析不出时直接报错，不猜版本。
-pub fn probe(product: &Target, with_cxx: bool) -> Result<Facts> {
+pub fn probe(product: Option<&Target>, with_cxx: bool) -> Result<Facts> {
     let cc = cc_name(product);
     let gcc = tools::probe_program(&cc, &["--version"])
         .with_context(|| format!("探测编译器 {cc} 失败"))?;
@@ -94,20 +94,24 @@ pub fn probe(product: &Target, with_cxx: bool) -> Result<Facts> {
     })
 }
 
-
 /// 显式选择的编译器族已由 compiler::resolve_with 验证命令与冒烟测试；
 /// 这里把它的探测事实套入产品 toolchain 档位。
 ///
 /// `gcc` / `gxx` 档位只作用于 GCC 族，`clang` 档位只作用于 Clang 族；异族档位
 /// 不生效。产品声明了当前族的档位而版本不在任何一档时报错。显式选择时即使
 /// 产品没有 toolchain 声明也返回编译器事实，供 plan、构建身份和构建注入使用。
-pub fn check_selected(product: &Target, selected: &crate::compiler::Selected) -> Result<Checked> {
+pub fn check_selected(
+    product: Option<&Target>,
+    selected: &crate::compiler::Selected,
+) -> Result<Checked> {
     let facts = selected.facts();
     let mut cflags = String::new();
     let mut cxxflags = String::new();
     let mut gcc_band = String::new();
     let mut gxx_band = String::new();
-    if let Some(toolchain) = &product.toolchain {
+    if let Some(product) = product
+        && let Some(toolchain) = &product.toolchain
+    {
         match selected.family.as_str() {
             "gcc" => {
                 if !toolchain.gcc.is_empty() {
@@ -143,15 +147,13 @@ pub fn check_selected(product: &Target, selected: &crate::compiler::Selected) ->
     })
 }
 
-
-
 /// 依赖 / 工具节点声明的编译器要求：只检查存在和版本，不选档、不产生 flags。
 ///
 /// `deps` 是本次要构建的 dep；`tools` 是本次要自建的 tool。tool 按宿主默认编译器
 /// （`cc_name` / `cxx_name`）构建，不跟随显式选择的编译器族。返回缺失的命令名；
 /// 版本不在声明范围里直接报错。
 pub fn check_nodes(
-    product: &Target,
+    product: Option<&Target>,
     deps: &[&Target],
     tools: &[&Target],
     compiler: &crate::compiler::Resolved,
@@ -236,7 +238,6 @@ fn check_range(ranges: &[ToolchainRange], version: &str, item: &str, node: &str)
          不下载、不安装，请换编译器"
     )
 }
-
 
 /// 记录用的架构：`uname -m` 优先，取不到时用编译期常量。
 pub fn arch() -> String {
@@ -365,12 +366,16 @@ mod tests {
         let product = product_with_cxx("g++");
         let dep = node(crate::recipe::Kind::Dep, "watcher", gxx("10"));
         let gcc9 = selected("gcc", "9.5.0", "9.5.0");
-        let err = check_nodes(&product, &[&dep], &[], &gcc9)
+        let err = check_nodes(Some(&product), &[&dep], &[], &gcc9)
             .unwrap_err()
             .to_string();
         assert!(err.contains("dep:watcher"), "{err}");
         let ok = node(crate::recipe::Kind::Dep, "ok", gxx("9"));
-        assert!(check_nodes(&product, &[&ok], &[], &gcc9).unwrap().is_empty());
+        assert!(
+            check_nodes(Some(&product), &[&ok], &[], &gcc9)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -378,12 +383,12 @@ mod tests {
         let gcc = selected("gcc", "15.0", "15.0");
         let product = product_with_cxx("/nonexistent/phprt-fake-g++");
         let tool = node(crate::recipe::Kind::Tool, "patchelf", gxx("7"));
-        let missing = check_nodes(&product, &[], &[&tool], &gcc).unwrap();
+        let missing = check_nodes(Some(&product), &[], &[&tool], &gcc).unwrap();
         assert_eq!(missing, ["/nonexistent/phprt-fake-g++"]);
 
         let cxx = fake_compiler("g++", "6.5.0");
         let product = product_with_cxx(cxx.to_str().unwrap());
-        let err = check_nodes(&product, &[], &[&tool], &gcc)
+        let err = check_nodes(Some(&product), &[], &[&tool], &gcc)
             .unwrap_err()
             .to_string();
         assert!(err.contains("tool:patchelf"), "{err}");
@@ -393,7 +398,11 @@ mod tests {
             name: "zlib".to_owned(),
             ..Default::default()
         };
-        assert!(check_nodes(&product, &[&plain], &[], &gcc).unwrap().is_empty());
+        assert!(
+            check_nodes(Some(&product), &[&plain], &[], &gcc)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -418,7 +427,7 @@ mod tests {
         };
         let resolved = crate::compiler::Resolved::Selected(Box::new(selected));
         assert!(
-            check_nodes(&product, &[&dep], &[], &resolved)
+            check_nodes(Some(&product), &[&dep], &[], &resolved)
                 .unwrap()
                 .is_empty()
         );

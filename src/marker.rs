@@ -582,9 +582,7 @@ fn render_scheme_scoped(
                 },
             });
         }
-        let pinned = exact_components
-            .and_then(|exact| exact.get(name))
-            .cloned();
+        let pinned = exact_components.and_then(|exact| exact.get(name)).cloned();
         let line = pinned.or_else(|| spec.version.clone()).or_else(|| {
             component_bindings
                 .get(name)
@@ -2140,14 +2138,10 @@ mod tests {
             .insert("lz4".into(), spec(None, None, None));
         let sections = BTreeMap::new();
         let inputs = BTreeMap::new();
-        let component_bindings = BTreeMap::from([(
-            "lz4".to_owned(),
-            crate::bind::SlotChoice::bare("0.8"),
-        )]);
-        let dep_bindings = BTreeMap::from([(
-            "lz4".to_owned(),
-            crate::bind::SlotChoice::bare("1.10"),
-        )]);
+        let component_bindings =
+            BTreeMap::from([("lz4".to_owned(), crate::bind::SlotChoice::bare("0.8"))]);
+        let dep_bindings =
+            BTreeMap::from([("lz4".to_owned(), crate::bind::SlotChoice::bare("1.10"))]);
         let command = scheme_command_scoped(
             "php",
             "8.5",
@@ -2163,26 +2157,16 @@ mod tests {
         assert!(command.contains("lz4=version:0.8"), "{command}");
         assert!(command.contains("--dep lz4=1.10"), "{command}");
 
-        let digest = scheme_digest_scoped(
-            &sel,
-            &component_bindings,
-            &dep_bindings,
-            &sections,
-            "",
-            &[],
-        );
-        let changed_component = BTreeMap::from([(
-            "lz4".to_owned(),
-            crate::bind::SlotChoice::bare("0.8.1"),
-        )]);
+        let digest =
+            scheme_digest_scoped(&sel, &component_bindings, &dep_bindings, &sections, "", &[]);
+        let changed_component =
+            BTreeMap::from([("lz4".to_owned(), crate::bind::SlotChoice::bare("0.8.1"))]);
         assert_ne!(
             digest,
             scheme_digest_scoped(&sel, &changed_component, &dep_bindings, &sections, "", &[])
         );
-        let changed_dep = BTreeMap::from([(
-            "lz4".to_owned(),
-            crate::bind::SlotChoice::bare("1.10.1"),
-        )]);
+        let changed_dep =
+            BTreeMap::from([("lz4".to_owned(), crate::bind::SlotChoice::bare("1.10.1"))]);
         assert_ne!(
             digest,
             scheme_digest_scoped(&sel, &component_bindings, &changed_dep, &sections, "", &[])

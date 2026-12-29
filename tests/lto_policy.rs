@@ -443,7 +443,11 @@ fn clang_without_llvmgold_cannot_enable_lto() {
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     let run = |args: &[&str]| f.run_env(args, &[("PATH", path.as_str())]);
 
     let out = run(&["plan", "demo@1.0", "--toolchain", "clang"]);

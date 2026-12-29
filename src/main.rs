@@ -5,8 +5,8 @@ mod bind;
 mod build;
 mod buildenv;
 mod bundle;
-mod compiler;
 mod catalog;
+mod compiler;
 mod config;
 mod dep_source;
 mod domain;
@@ -18,6 +18,7 @@ mod image;
 mod image_family;
 mod install_tools;
 mod layout;
+mod libinstall;
 mod linker;
 mod lock;
 mod lto;
@@ -136,6 +137,8 @@ enum Cmd {
     Show {
         /// 安装目标@系列，如 php@8.5
         target: String,
+        #[command(flatten)]
+        type_arg: TypeArg,
         /// 只列已安装
         #[arg(long, conflicts_with = "pending")]
         installed: bool,
@@ -175,6 +178,11 @@ enum Cmd {
     Plan {
         /// 产品@系列，如 php@8.5
         target: String,
+        #[command(flatten)]
+        type_arg: TypeArg,
+        /// 和产品一起装的运行时库：<包>[@线]，可重复；编进 opt，product-local 下复制到产品的运行时库目录
+        #[arg(long = "runtime-lib", value_name = "PKG[@LINE]")]
+        runtime_lib: Vec<String>,
         /// 目标，如 product:php@8.5.12 / component:curl / dep:openssl
         goal: Option<String>,
         /// 输出 JSON
@@ -218,6 +226,8 @@ enum Cmd {
     Scheme {
         /// 产品@系列，如 php@8.5
         target: String,
+        #[command(flatten)]
+        type_arg: TypeArg,
         /// 导出产品补丁、实际版本线和精确补丁
         #[arg(long)]
         lock: bool,
@@ -226,6 +236,14 @@ enum Cmd {
     Install {
         /// 产品@系列，如 php@8.5；后面可以再跟一份完整方案列表
         target: Vec<String>,
+        #[command(flatten)]
+        type_arg: TypeArg,
+        /// 和产品一起装的运行时库：<包>[@线]，可重复；编进 opt，product-local 下复制到产品的运行时库目录
+        #[arg(long = "runtime-lib", value_name = "PKG[@LINE]")]
+        runtime_lib: Vec<String>,
+        /// 内部：remove --runtime-lib 改写成增量 install 时要移除的运行时库
+        #[arg(skip)]
+        runtime_lib_remove: Vec<String>,
         #[command(flatten)]
         components: ComponentArgs,
         #[command(flatten)]
@@ -276,6 +294,8 @@ enum Cmd {
         /// 产品@系列，如 php@8.5
         target: Vec<String>,
         #[command(flatten)]
+        type_arg: TypeArg,
+        #[command(flatten)]
         components: ComponentArgs,
         #[command(flatten)]
         domain: DomainArgs,
@@ -315,7 +335,13 @@ enum Cmd {
     Add {
         /// 产品@系列，如 php@8.5
         target: String,
-        /// 组件 spec，如 swoole / 'swoole=mode:shared,version:6.2'
+        #[command(flatten)]
+        type_arg: TypeArg,
+        /// 和产品一起装的运行时库：<包>[@线]，可重复；编进 opt，product-local 下复制到产品的运行时库目录
+        #[arg(long = "runtime-lib", value_name = "PKG[@LINE]")]
+        runtime_lib: Vec<String>,
+        /// 组件 spec，如 swoole / 'swoole=mode:shared,version:6.2'；和 --runtime-lib 二选一
+        #[arg(default_value = "")]
         component: String,
         /// 直接绑定依赖库的版本线：NAME=[包@]线，可重复
         #[arg(long = "dep", value_name = "NAME=LINE")]
@@ -355,7 +381,13 @@ enum Cmd {
     Remove {
         /// 产品@系列，如 php@8.5
         target: String,
-        /// 组件名
+        #[command(flatten)]
+        type_arg: TypeArg,
+        /// 和产品一起装的运行时库：<包>[@线]，可重复；编进 opt，product-local 下复制到产品的运行时库目录
+        #[arg(long = "runtime-lib", value_name = "PKG[@LINE]")]
+        runtime_lib: Vec<String>,
+        /// 组件名；和 --runtime-lib 二选一
+        #[arg(default_value = "")]
         name: String,
         #[command(flatten)]
         download: DownloadArgs,
@@ -494,6 +526,21 @@ struct ComponentArgs {
     /// 静态构建：能静态构建的依赖用静态库，能 fold 的组件编进产品本体
     #[arg(long = "static")]
     static_: bool,
+}
+
+/// 目标类型：产品（默认）或单独装进 opt 的运行时库。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+enum TargetType {
+    #[default]
+    Product,
+    RuntimeLib,
+}
+
+#[derive(Args, Clone, Copy, Default)]
+struct TypeArg {
+    /// 目标类型：product（默认）或 runtime-lib（只把一个依赖库及其闭包装进 opt）
+    #[arg(long = "type", value_enum, default_value_t = TargetType::Product, value_name = "TYPE")]
+    kind: TargetType,
 }
 
 #[derive(Args, Clone, Default)]
@@ -640,7 +687,8 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    cli.cmd = runtime_lib_command(cli.cmd)?;
     if let Cmd::ContainerExec {
         instance,
         workdir,
@@ -835,9 +883,14 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
+    let lib_spec = lib_target(&cli.cmd)?;
     let mut allow_online = true;
     loop {
-        match run_body(&cli, &config, &resources_root, allow_online)? {
+        let outcome = match &lib_spec {
+            Some(spec) => run_lib(&cli, &config, &resources_root, spec, allow_online)?,
+            None => run_body(&cli, &config, &resources_root, allow_online)?,
+        };
+        match outcome {
             RunOutcome::Done => return Ok(()),
             RunOutcome::Retry => allow_online = false,
             RunOutcome::RedeclareCompiler(family) => {
@@ -905,6 +958,10 @@ fn package_base_needs(
         };
         for need in needs {
             let edge = dep_source::need_edge(&target.id(), "base", need)?;
+            edges.entry(edge.slot.clone()).or_default().push(edge);
+        }
+        for need in target.runtime_lib_needs() {
+            let edge = dep_source::need_edge(&target.id(), "--runtime-lib", &need)?;
             edges.entry(edge.slot.clone()).or_default().push(edge);
         }
     }
@@ -1203,6 +1260,10 @@ fn collect_solve_edges(
         };
         for need in base {
             let edge = dep_source::need_edge(&target.id(), "base", need)?;
+            edges.entry(edge.slot.clone()).or_default().push(edge);
+        }
+        for need in target.runtime_lib_needs() {
+            let edge = dep_source::need_edge(&target.id(), "--runtime-lib", &need)?;
             edges.entry(edge.slot.clone()).or_default().push(edge);
         }
         let mut active: Vec<String> = match target.kind {
@@ -1953,7 +2014,8 @@ fn run_body(
     // 能力表每次都加载并校验，即使这次选 system：文件坏了是仓库资源的 bug。
     let linker_table = linker::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let lto_table = lto::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
-    let compiler_table = compiler::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
+    let compiler_table =
+        compiler::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let install_tools_table =
         install_tools::Table::load(&repo.resources.packages_root.join(install_tools::FILE_NAME))?;
     let install_tools = install_tools_table.tools;
@@ -2011,6 +2073,27 @@ fn run_body(
 
     let bundle = layers.effective(&platform)?;
     bundle.check_product(&product_name)?;
+    // --runtime-lib：和产品一起装的运行时库。install / plan / add 追加到 state 记录的
+    // 集合，remove 从集合里删；求解时作为产品的 runtime_libs 边进入闭包。
+    let runtime_lib_removed = apply_runtime_lib_args(
+        &cli.cmd,
+        &mut project,
+        &metas,
+        &repo.packages,
+        &catalog,
+        &bundle,
+        &target_name,
+        &series,
+    )?;
+    repo.declarations
+        .set_product_runtime_libs(project.runtime_libs.keys().cloned().collect());
+    if !runtime_lib_removed.is_empty() && dependency_layout == config::DependencyLayout::SharedOpt {
+        println!(
+            "注意: shared-opt 下移除运行时库只更新方案：产品入口 DT_RPATH 里已有的 opt 目录不删，\
+             opt 条目也不删，进程仍能 dlopen 到它（{}）",
+            runtime_lib_removed.join(", ")
+        );
+    }
     let strip_cli = command_strip_args(&cli.cmd);
     let (product_strip, build_environment_strip) =
         resolve_strip_policies(&bundle, &project, strip_cli, reset)?;
@@ -2312,13 +2395,7 @@ fn run_body(
     let mut prelim_component_lines = project.component_bindings.clone();
     prelim_component_lines.retain(|name, choice| {
         selected.contains(name)
-            && bind::usable_component_choice(
-                &catalog,
-                &metas,
-                &product_name,
-                name,
-                &choice.line,
-            )
+            && bind::usable_component_choice(&catalog, &metas, &product_name, name, &choice.line)
     });
     for (name, pin) in &cli_pins.components {
         prelim_component_lines.insert(name.clone(), pin.choice.clone());
@@ -2330,6 +2407,35 @@ fn run_body(
     });
     for (name, pin) in &cli_pins.deps {
         prelim_dep_lines.insert(name.clone(), pin.choice.clone());
+    }
+    // --runtime-lib 的根槽固定绑定到用户点名的包和线；--dep 不能再给它写版本。
+    for (slot, lib) in &project.runtime_libs {
+        if cli_pins.deps.contains_key(slot) || dep_specs.iter().any(|spec| &spec.name == slot) {
+            bail!(
+                "--dep {slot} 指向 --runtime-lib {} 的根库；runtime-lib 根库的版本只从 --runtime-lib {}@<线> 给",
+                lib.package,
+                lib.package
+            );
+        }
+        let line = if lib.line.is_empty() {
+            runtime_lib_default_line(
+                &bundle,
+                &metas,
+                &catalog,
+                &lib.package,
+                slot,
+                &target_name,
+                &series,
+            )?
+        } else {
+            lib.line.clone()
+        };
+        let choice = if &lib.package == slot {
+            bind::SlotChoice::bare(&line)
+        } else {
+            bind::SlotChoice::named(&lib.package, &line)
+        };
+        prelim_dep_lines.insert(slot.clone(), choice);
     }
     // `--lock`：用 state 记录的实际补丁参与解析；只对本次闭包里真正绑定的
     // 槽生效，闭包外的历史依赖不会被读到。
@@ -2650,6 +2756,17 @@ fn run_body(
         &features_final,
         &dep_defaults,
     )?;
+    if !project.runtime_libs.is_empty() {
+        check_runtime_libs(
+            &reg,
+            &product_id,
+            &sel_final,
+            &features_final,
+            &dep_defaults,
+            &project,
+            &dep_specs,
+        )?;
+    }
     if uses_resolver(&cli.cmd) {
         let order = plan::resolve(
             &reg,
@@ -2813,12 +2930,20 @@ fn run_body(
             println!("platform-bundle {}", selected_platform.name);
             println!(
                 "lto product {} ({})",
-                if product_lto_policy.enabled { "on" } else { "off" },
+                if product_lto_policy.enabled {
+                    "on"
+                } else {
+                    "off"
+                },
                 product_lto_policy.source.as_str()
             );
             println!(
                 "lto build-environment {} ({})",
-                if build_environment_lto_policy.enabled { "on" } else { "off" },
+                if build_environment_lto_policy.enabled {
+                    "on"
+                } else {
+                    "off"
+                },
                 build_environment_lto_policy.source.as_str()
             );
             if let Some(compiler) = &project.compiler {
@@ -2837,6 +2962,7 @@ fn run_body(
                 "{}",
                 render::component_list_text(&reg, &project, installed, pending)
             );
+            print_runtime_libs(cli, &reg, &project, &target_name, dependency_layout);
             for (name, entry) in &project.components {
                 if entry.options_source == "migrated" {
                     println!(
@@ -2928,14 +3054,14 @@ fn run_body(
             println!("产物：{}", relative(&cli.root, &out.dir));
             println!("  image.tar");
             println!("  manifest.json");
-            println!("  清单：{} 个文件，image.tar {} 字节", out.files, out.image_size);
+            println!(
+                "  清单：{} 个文件，image.tar {} 字节",
+                out.files, out.image_size
+            );
             println!();
             println!("运行：");
             if !out.loaded {
-                println!(
-                    "  podman load -i {}",
-                    relative(&cli.root, &out.image_tar)
-                );
+                println!("  podman load -i {}", relative(&cli.root, &out.image_tar));
             }
             println!("  podman run --rm {} <参数>", out.tag);
             println!("（文件清单：{}）", relative(&cli.root, &out.manifest_path));
@@ -2965,13 +3091,7 @@ fn run_body(
             linker::check_flows(&resolved, &order)?;
             let probe = resolved.probe();
             let compiler_res =
-                resolve_compiler(
-                &compiler_table,
-                &compiler_request,
-                &reg,
-                false,
-                &order,
-            )?;
+                resolve_compiler(&compiler_table, &compiler_request, &reg, false, &order)?;
             let selected_compiler = compiler_res.selected();
             if let Some(family) = redeclare_compiler(&compiler_res, &declared_compiler) {
                 return Ok(RunOutcome::RedeclareCompiler(family));
@@ -3085,6 +3205,7 @@ fn run_body(
                 product_lto_policy.enabled,
                 build_environment_lto_policy.enabled,
             );
+            append_runtime_lib_scheme(&mut scheme, &project.runtime_libs);
 
             // 现场判定放在下载之前：拒绝或判定无需安装时不碰网络、不写文件。
             // `--downloads` 只取源码，不算安装，所以不判定。
@@ -3117,7 +3238,9 @@ fn run_body(
                 buildenv::in_container() && !download.offline && !download.downloads,
                 &order,
             )?;
-            let binutils = compiler_res.selected().map(|selected| selected.binutils.as_str());
+            let binutils = compiler_res
+                .selected()
+                .map(|selected| selected.binutils.as_str());
             let product_strip = product_strip.with_tool(binutils);
             let build_environment_strip = build_environment_strip.with_tool(binutils);
             let selected_compiler = compiler_res.selected();
@@ -3151,7 +3274,15 @@ fn run_body(
                 &resolved,
                 selected_compiler,
             )?;
-            let resolution = marker::resolution_digest(&version, &order);
+            let resolution = marker::resolution_digest(
+                &version,
+                &build::resolution_nodes(
+                    &reg,
+                    &sel,
+                    &plan::with_dep_defaults(&reg, &order, &features, &dep_defaults)?,
+                    &order,
+                )?,
+            );
             let compiler_identity = selected_compiler
                 .map(|selected| selected.identity_text())
                 .unwrap_or_default();
@@ -3292,6 +3423,7 @@ fn run_body(
                 product_strip: product_strip.clone(),
                 product_lto: product_lto.clone(),
                 build_environment_lto: build_environment_lto.clone(),
+                root_dep: None,
             };
             // 复用判定只在下载前做一次；`--downloads` 不判定，下载后直接返回。
             let dep_plan = if download.downloads {
@@ -3340,7 +3472,9 @@ fn run_body(
                     .expect("非 --downloads 一定先做过复用判定"),
             )?;
 
-            project.component_bindings.extend(pin_component_lines(&cli_pins));
+            project
+                .component_bindings
+                .extend(pin_component_lines(&cli_pins));
             project.bindings.extend(pin_dep_lines(&cli_pins));
             project.installed_version = version.clone();
             project.inputs = resolved_inputs.clone();
@@ -3389,13 +3523,8 @@ fn run_body(
                     None,
                 )?;
                 let features = reg_features(&reg, &resolved_sel);
-                let order = plan::resolve(
-                    &reg,
-                    &product_id,
-                    &resolved_sel,
-                    &features,
-                    &dep_defaults,
-                )?;
+                let order =
+                    plan::resolve(&reg, &product_id, &resolved_sel, &features, &dep_defaults)?;
                 let desired_components: BTreeSet<String> = order
                     .iter()
                     .filter(|t| t.kind == Kind::Component)
@@ -3472,6 +3601,7 @@ fn run_body(
                     product_lto_policy.enabled,
                     build_environment_lto_policy.enabled,
                 );
+                append_runtime_lib_flags(&mut command, &project.runtime_libs);
                 append_toolchain_arg(&mut command, project.compiler.as_ref());
                 print!("{}", buildenv::scheme_text(&project, command));
             } else {
@@ -3495,6 +3625,7 @@ fn run_body(
                     product_lto_policy.enabled,
                     build_environment_lto_policy.enabled,
                 );
+                append_runtime_lib_flags(&mut command, &project.runtime_libs);
                 append_toolchain_arg(&mut command, project.compiler.as_ref());
                 print!("{}", buildenv::scheme_text(&project, command));
             }
@@ -3595,7 +3726,9 @@ fn run_body(
                 buildenv::in_container() && !download.offline && !download.downloads,
                 &[],
             )?;
-            let binutils = compiler_res.selected().map(|selected| selected.binutils.as_str());
+            let binutils = compiler_res
+                .selected()
+                .map(|selected| selected.binutils.as_str());
             let product_strip = product_strip.with_tool(binutils);
             let build_environment_strip = build_environment_strip.with_tool(binutils);
             if matches!(compiler_res, compiler::Resolved::Unavailable { .. }) {
@@ -3741,6 +3874,7 @@ fn run_body(
                 product_lto_policy.enabled,
                 build_environment_lto_policy.enabled,
             );
+            append_runtime_lib_scheme(&mut scheme, &project.runtime_libs);
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
             if let Some(selected) = compiler_res.selected()
                 && let Some(reason) = compiler::conflict_reason(&order, selected)
@@ -3847,6 +3981,7 @@ fn run_body(
                 product_strip: product_strip.clone(),
                 product_lto: product_lto.clone(),
                 build_environment_lto: build_environment_lto.clone(),
+                root_dep: None,
             };
             let dep_plan = if download.downloads {
                 None
@@ -3881,7 +4016,9 @@ fn run_body(
                     .expect("非 --downloads 一定先做过复用判定"),
             )?;
 
-            project.component_bindings.extend(pin_component_lines(&cli_pins));
+            project
+                .component_bindings
+                .extend(pin_component_lines(&cli_pins));
             project.bindings.extend(pin_dep_lines(&cli_pins));
             project.installed_version = version.clone();
             project.sync_selection(&reg, &sel, &persist)?;
@@ -3957,7 +4094,9 @@ fn run_body(
             let order = plan::resolve(&reg, &product_id, &sel, &features, &dep_defaults)?;
             // remove 已经得到最终闭包：闭包外的显式线不再有语义意义。
             // 必须在生成 Scheme 之前收窄，marker 里的指纹/命令才和 state 一致。
-            project.component_bindings.extend(pin_component_lines(&cli_pins));
+            project
+                .component_bindings
+                .extend(pin_component_lines(&cli_pins));
             project.bindings.extend(pin_dep_lines(&cli_pins));
             let desired_components: BTreeSet<String> = order
                 .iter()
@@ -3995,6 +4134,7 @@ fn run_body(
                 product_lto_policy.enabled,
                 build_environment_lto_policy.enabled,
             );
+            append_runtime_lib_scheme(&mut scheme, &project.runtime_libs);
 
             let tree_version = project.installed_version.clone();
             let tree = marker::tree_path(&cli.root, &target_name, &tree_version);
@@ -4075,7 +4215,9 @@ fn run_body(
                 rebuilt && buildenv::in_container() && !download.offline && !download.downloads,
                 &order,
             )?;
-            let binutils = compiler_res.selected().map(|selected| selected.binutils.as_str());
+            let binutils = compiler_res
+                .selected()
+                .map(|selected| selected.binutils.as_str());
             let product_strip = product_strip.with_tool(binutils);
             let build_environment_strip = build_environment_strip.with_tool(binutils);
             let selected_compiler = compiler_res.selected();
@@ -4154,6 +4296,7 @@ fn run_body(
                     product_strip: product_strip.clone(),
                     product_lto: product_lto.clone(),
                     build_environment_lto: build_environment_lto.clone(),
+                    root_dep: None,
                 };
                 let dep_plan = if download.downloads {
                     None
@@ -4234,7 +4377,15 @@ fn run_body(
                 let mut record = installed.clone();
                 record.components.retain(|item| item.name != name);
                 record.scheme = scheme.digest.clone();
-                record.resolution = marker::resolution_digest(&version, &order);
+                record.resolution = marker::resolution_digest(
+                    &version,
+                    &build::resolution_nodes(
+                        &reg,
+                        &sel,
+                        &plan::with_dep_defaults(&reg, &order, &features, &dep_defaults)?,
+                        &order,
+                    )?,
+                );
                 record.inputs = marker::inputs_digest_with_linker(
                     &order,
                     &sel,
@@ -4286,7 +4437,10 @@ fn resolve_compiler(
         if missing.is_empty() {
             return Ok(resolved);
         }
-        let Some(report) = reg.host.report(missing, &[], BTreeMap::new(), blocked.clone()) else {
+        let Some(report) = reg
+            .host
+            .report(missing, &[], BTreeMap::new(), blocked.clone())
+        else {
             return Ok(resolved);
         };
         buildenv::install_missing(&report)?;
@@ -4435,7 +4589,8 @@ fn prepare_order<'a>(
     compiler_res: &compiler::Resolved,
     install_tools: &[recipe::ToolSpec],
 ) -> Result<Prepared<'a>> {
-    let product = reg.product_any()?;
+    // `lib:` 单独构建依赖时没有产品节点。
+    let product = reg.product_any().ok();
     let locked = if lock {
         project.locked_tools()
     } else {
@@ -4625,7 +4780,7 @@ fn fetch_sources(
     config: &config::Config,
 ) -> Result<bool> {
     let cache = layout::downloads_dir(root);
-    let product = reg.product_any()?;
+    let product = reg.product_any().ok();
     let sources = sources::collect(product, target_name, order, root, &cache, plan)?;
     // native / provider 可以共用同一个源码包：下载按 archive 去重，解压各做一次。
     let mut downloads = Vec::new();
@@ -5090,13 +5245,7 @@ fn pins_from_cli(
             }
             pins.components.insert(
                 component.name.clone(),
-                lock::cli_component_pin(
-                    catalog,
-                    metas,
-                    product,
-                    &component.name,
-                    version,
-                )?,
+                lock::cli_component_pin(catalog, metas, product, &component.name, version)?,
             );
         }
     }
@@ -5237,6 +5386,26 @@ fn append_toolchain_arg(command: &mut String, compiler: Option<&compiler::Compil
     {
         command.push_str(&format!(" --toolchain {}", compiler.family));
     }
+}
+
+/// 重建命令带上 `--runtime-lib`：state 里记的包和线。
+fn append_runtime_lib_flags(command: &mut String, libs: &BTreeMap<String, state::RuntimeLibState>) {
+    for lib in libs.values() {
+        if lib.line.is_empty() {
+            command.push_str(&format!(" --runtime-lib {}", lib.package));
+        } else {
+            command.push_str(&format!(" --runtime-lib {}@{}", lib.package, lib.line));
+        }
+    }
+}
+
+/// 方案命令带上 `--runtime-lib`。指纹不变：运行时库挂在产品目标上，进构建输入指纹，
+/// 加 / 删运行时库按「构建参数有变化」增量重建，不要求 --reinstall。
+fn append_runtime_lib_scheme(
+    scheme: &mut marker::Scheme,
+    libs: &BTreeMap<String, state::RuntimeLibState>,
+) {
+    append_runtime_lib_flags(&mut scheme.command, libs);
 }
 
 fn append_lto_flags(command: &mut String, product: bool, build_environment: bool) {
@@ -5880,6 +6049,1182 @@ fn plan_root(
     reg.resolve_name(goal)
 }
 
+/// 命令的 `--type`；没有这个参数的命令按 product。
+fn command_type(cmd: &Cmd) -> (Option<&'static str>, TargetType) {
+    match cmd {
+        Cmd::Show { type_arg, .. } => (Some("show"), type_arg.kind),
+        Cmd::Plan { type_arg, .. } => (Some("plan"), type_arg.kind),
+        Cmd::Scheme { type_arg, .. } => (Some("scheme"), type_arg.kind),
+        Cmd::Install { type_arg, .. } => (Some("install"), type_arg.kind),
+        Cmd::Update { type_arg, .. } => (Some("update"), type_arg.kind),
+        Cmd::Add { type_arg, .. } => (Some("add"), type_arg.kind),
+        Cmd::Remove { type_arg, .. } => (Some("remove"), type_arg.kind),
+        _ => (None, TargetType::Product),
+    }
+}
+
+/// `show` 的运行时库表：只列 `--runtime-lib` 的根库；`path` 是库文件实际所在位置
+/// （product-local 是安装树里的运行时库目录，shared-opt 是 opt 条目），没装时为 `-`。
+fn print_runtime_libs(
+    cli: &Cli,
+    reg: &Registry,
+    project: &ProjectState,
+    target_name: &str,
+    layout: config::DependencyLayout,
+) {
+    if project.runtime_libs.is_empty() {
+        return;
+    }
+    let tree = layout::tree_path(&cli.root, target_name, &project.installed_version);
+    let recorded: serde_json::Value = fs::read_to_string(tree.join(".phprt-deps.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let lib_dir = reg
+        .product_any()
+        .map(|product| product.profile.runtime.lib_dir.clone())
+        .unwrap_or_default();
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    for (slot, lib) in &project.runtime_libs {
+        let version = project
+            .deps
+            .get(slot)
+            .map(|dep| dep.version.clone())
+            .filter(|version| !version.is_empty())
+            .unwrap_or_else(|| lib.line.clone());
+        let path = runtime_lib_path(cli, reg, slot, &recorded, &tree, &lib_dir, layout)
+            .map(|path| relative(&cli.root, &path))
+            .unwrap_or_else(|| "-".to_owned());
+        rows.push((lib.package.clone(), version, path));
+    }
+    println!();
+    println!("{:<16} {:<10} path", "runtime-lib", "version");
+    for (name, version, path) in rows {
+        println!("{name:<16} {version:<10} {path}");
+    }
+}
+
+fn runtime_lib_path(
+    cli: &Cli,
+    reg: &Registry,
+    slot: &str,
+    recorded: &serde_json::Value,
+    tree: &Path,
+    lib_dir: &str,
+    layout: config::DependencyLayout,
+) -> Option<PathBuf> {
+    let entry = recorded.get(slot)?.get("shared")?;
+    let package = entry.get("package")?.as_str()?;
+    let version = entry.get("version")?.as_str()?;
+    let build_id = entry.get("build_id")?.as_str()?;
+    let prefix = layout::opt_prefix(&layout::opt_dir(&cli.root), package, version, build_id);
+    let patterns = reg
+        .get(&format!("dep:{slot}"))
+        .and_then(|target| target.build.as_ref())
+        .map(|flow| flow.artifacts_for("shared"))
+        .unwrap_or_default();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for pattern in &patterns {
+        let (dir, glob) = pattern.rsplit_once('/').unwrap_or(("", pattern.as_str()));
+        let stem = glob.trim_end_matches('*');
+        let Ok(entries) = fs::read_dir(prefix.join(dir)) else {
+            continue;
+        };
+        for item in entries.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if name.starts_with(stem) {
+                files.push(prefix.join(dir).join(name));
+            }
+        }
+    }
+    files.sort_by_key(|path| path.as_os_str().len());
+    let file = files.into_iter().next()?;
+    let path = match layout {
+        config::DependencyLayout::SharedOpt => file,
+        config::DependencyLayout::ProductLocal => tree.join(lib_dir).join(file.file_name()?),
+    };
+    path.exists().then_some(path)
+}
+
+/// `--runtime-lib` 和产品闭包的边界：
+/// - 根库的槽已经被产品链接用到时报错，改用 `--dep`；
+/// - `--dep <槽>=variant:` 写在只属于运行时库闭包的槽上报错（运行时库闭包固定 shared）。
+fn check_runtime_libs(
+    reg: &Registry,
+    product_id: &str,
+    sel: &Selection,
+    features: &BTreeMap<String, Vec<String>>,
+    dep_defaults: &plan::DepFeatureDefaults,
+    project: &ProjectState,
+    dep_specs: &[lock::DepSpec],
+) -> Result<()> {
+    let order = plan::resolve(reg, product_id, sel, features, dep_defaults)?;
+    let build_features = plan::with_dep_defaults(reg, &order, features, dep_defaults)?;
+    let linked = build::product_link_slots(reg, sel, &build_features, &order)?;
+    for (slot, lib) in &project.runtime_libs {
+        if linked.contains(slot) {
+            bail!(
+                "--runtime-lib {}: 产品已经链接了依赖槽 {slot}，不能再作为运行时库带上；\
+                 要换它的版本或包用 --dep {slot}=...",
+                lib.package
+            );
+        }
+    }
+    let product = reg.product_any()?;
+    let runtime = build::runtime_lib_closure(reg, &build_features, product);
+    for spec in dep_specs {
+        if spec.variant.is_some() && runtime.contains(&spec.name) && !linked.contains(&spec.name) {
+            bail!(
+                "--dep {}=variant:... 不生效：{} 只在 --runtime-lib 的闭包里，运行时库闭包固定 shared",
+                spec.name,
+                spec.name
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `add` / `remove` 的 `--runtime-lib` 改写成增量 install：运行时库不编进产品，加 / 删后
+/// 产品和依赖按签名复用，只重新整理运行时布局；state 由 install 写回。
+fn runtime_lib_command(cmd: Cmd) -> Result<Cmd> {
+    match cmd {
+        Cmd::Add {
+            target,
+            type_arg,
+            runtime_lib,
+            component,
+            dep,
+            download,
+            force,
+            no_backup_php_ext_ini,
+            lock,
+            linker,
+            toolchain,
+            image,
+            instance,
+            instance_name,
+        } if type_arg.kind == TargetType::Product && !runtime_lib.is_empty() => {
+            if !component.is_empty() {
+                bail!("add 一次只做一件事：组件名和 --runtime-lib 二选一");
+            }
+            if force || no_backup_php_ext_ini {
+                bail!("add --runtime-lib 不接受 --force / --no-backup-php-ext-ini");
+            }
+            Ok(Cmd::Install {
+                target: vec![target],
+                type_arg,
+                runtime_lib,
+                runtime_lib_remove: Vec::new(),
+                components: ComponentArgs {
+                    dep,
+                    ..ComponentArgs::default()
+                },
+                domain: DomainArgs::default(),
+                strip: StripArgs::default(),
+                lto: LtoArgs::default(),
+                download,
+                reinstall: false,
+                reset: false,
+                no_backup_php_ext_ini: false,
+                lock,
+                linker,
+                toolchain,
+                image,
+                instance,
+                instance_name,
+                php_path: None,
+            })
+        }
+        Cmd::Remove {
+            target,
+            type_arg,
+            runtime_lib,
+            name,
+            download,
+            force,
+            no_backup_php_ext_ini,
+            lock,
+        } if type_arg.kind == TargetType::Product && !runtime_lib.is_empty() => {
+            if !name.is_empty() {
+                bail!("remove 一次只做一件事：组件名和 --runtime-lib 二选一");
+            }
+            if force || no_backup_php_ext_ini {
+                bail!("remove --runtime-lib 不接受 --force / --no-backup-php-ext-ini");
+            }
+            Ok(Cmd::Install {
+                target: vec![target],
+                type_arg,
+                runtime_lib: Vec::new(),
+                runtime_lib_remove: runtime_lib,
+                components: ComponentArgs::default(),
+                domain: DomainArgs::default(),
+                strip: StripArgs::default(),
+                lto: LtoArgs::default(),
+                download,
+                reinstall: false,
+                reset: false,
+                no_backup_php_ext_ini: false,
+                lock,
+                linker: None,
+                toolchain: None,
+                image: None,
+                instance: None,
+                instance_name: None,
+                php_path: None,
+            })
+        }
+        Cmd::Add { component, .. } if component.is_empty() => {
+            bail!("add 需要组件名或 --runtime-lib，例如 phprt add php@8.5 swoole")
+        }
+        Cmd::Remove { name, .. } if name.is_empty() => {
+            bail!("remove 需要组件名或 --runtime-lib，例如 phprt remove php@8.5 swoole")
+        }
+        other => Ok(other),
+    }
+}
+
+/// 把本次 `--runtime-lib` 合进 state 的集合；返回 remove 要删的依赖槽。
+///
+/// 值是 `<包>[@线]`：包必须是 dep 包；线写了就校验存在，不写时求解按产品 bundle
+/// `[deps]` > Platform `[deps]` 取（都没有时报错），和产品的依赖槽同一套规则。
+#[allow(clippy::too_many_arguments)]
+fn apply_runtime_lib_args(
+    cmd: &Cmd,
+    project: &mut ProjectState,
+    metas: &[RecipeMeta],
+    packages: &package::PackageIndex,
+    catalog: &Catalog,
+    bundle: &Bundle,
+    target_name: &str,
+    series: &str,
+) -> Result<Vec<String>> {
+    let (values, removing) = command_runtime_libs(cmd);
+    if values.is_empty() {
+        return Ok(Vec::new());
+    }
+    let products: BTreeSet<String> = packages
+        .packages
+        .iter()
+        .filter(|package| package.kind == Kind::Product)
+        .filter_map(|package| {
+            package
+                .product
+                .clone()
+                .or_else(|| Some(package.name.clone()))
+        })
+        .collect();
+    let command = match cmd {
+        Cmd::Plan { .. } => "plan",
+        _ => "install",
+    };
+    let mut removed = Vec::new();
+    let mut seen = BTreeSet::new();
+    for value in values {
+        let spec =
+            libinstall::parse(value).map_err(|err| anyhow!("--runtime-lib {value}: {err}"))?;
+        if !seen.insert(spec.package.clone()) {
+            bail!("--runtime-lib 里重复写了 {}", spec.package);
+        }
+        if removing {
+            if spec.line.is_some() {
+                bail!(
+                    "remove --runtime-lib 只写包名：--runtime-lib {}",
+                    spec.package
+                );
+            }
+            let Some(slot) = project
+                .runtime_libs
+                .iter()
+                .find(|(_, state)| state.package == spec.package)
+                .map(|(slot, _)| slot.clone())
+            else {
+                let installed: Vec<&str> = project
+                    .runtime_libs
+                    .values()
+                    .map(|state| state.package.as_str())
+                    .collect();
+                bail!(
+                    "{} 不是 {target_name}@{series} 的运行时库（已有：{}）",
+                    spec.package,
+                    if installed.is_empty() {
+                        "无".to_owned()
+                    } else {
+                        installed.join(", ")
+                    }
+                );
+            };
+            project.runtime_libs.remove(&slot);
+            removed.push(slot);
+            continue;
+        }
+        libinstall::ensure_runtime_lib(metas, &products, &spec, command)?;
+        let slot = libinstall::root_slot(metas, &spec.package);
+        if let Some(line) = &spec.line
+            && !catalog
+                .lines(bind::section_of(metas, &spec.package))
+                .is_some_and(|lines| lines.contains_key(line))
+        {
+            let available: Vec<String> = catalog
+                .lines(bind::section_of(metas, &spec.package))
+                .map(|lines| lines.keys().cloned().collect())
+                .unwrap_or_default();
+            bail!(
+                "--runtime-lib {}: 没有版本线 {line}（可用：{}）",
+                spec.package,
+                available.join(", ")
+            );
+        }
+        if let Some(previous) = project.runtime_libs.get(&slot)
+            && previous.package != spec.package
+        {
+            bail!(
+                "--runtime-lib {} 和已有的 {} 都填依赖槽 {slot}；先 phprt remove {target_name}@{series} --runtime-lib {}",
+                spec.package,
+                previous.package,
+                previous.package
+            );
+        }
+        let line = match &spec.line {
+            Some(line) => line.clone(),
+            None => project
+                .runtime_libs
+                .get(&slot)
+                .map(|state| state.line.clone())
+                .unwrap_or_default(),
+        };
+        if line.is_empty() {
+            runtime_lib_default_line(
+                bundle,
+                metas,
+                catalog,
+                &spec.package,
+                &slot,
+                target_name,
+                series,
+            )?;
+        }
+        project.runtime_libs.insert(
+            slot,
+            state::RuntimeLibState {
+                package: spec.package.clone(),
+                line,
+            },
+        );
+    }
+    Ok(removed)
+}
+
+/// `--runtime-lib` 没写线时的线：合并后 bundle `[deps]`（产品 > Platform）里这个槽的线，
+/// 必须指向同一个包；没有时报错，不默认取最新线。
+fn runtime_lib_default_line(
+    bundle: &Bundle,
+    metas: &[RecipeMeta],
+    catalog: &Catalog,
+    package: &str,
+    slot: &str,
+    target_name: &str,
+    series: &str,
+) -> Result<String> {
+    let spec = libinstall::LibSpec {
+        package: package.to_owned(),
+        line: None,
+    };
+    let file = bundle
+        .dep_line_source
+        .get(slot)
+        .map(|source| source.source_file.clone())
+        .unwrap_or_else(|| PathBuf::from(format!("{target_name}@{series} 的 Bundle")));
+    let usage = format!("phprt install {target_name}@{series} --runtime-lib");
+    Ok(libinstall::root_choice(
+        &spec,
+        &usage,
+        slot,
+        &bundle.dep_lines,
+        &file,
+        catalog,
+        metas,
+    )?
+    .line)
+}
+
+/// 本次命令的 `--runtime-lib`（install / plan / add 是要加的，remove 是要删的）。
+fn command_runtime_libs(cmd: &Cmd) -> (&[String], bool) {
+    match cmd {
+        Cmd::Install {
+            runtime_lib_remove, ..
+        } if !runtime_lib_remove.is_empty() => (runtime_lib_remove, true),
+        Cmd::Plan { runtime_lib, .. } | Cmd::Install { runtime_lib, .. } => (runtime_lib, false),
+        _ => (&[], false),
+    }
+}
+
+/// 本次命令是不是 `--type=runtime-lib`。
+pub(crate) fn is_runtime_lib(cmd: &Cmd) -> bool {
+    command_type(cmd).1 == TargetType::RuntimeLib
+}
+
+/// `--type=runtime-lib` 的目标；不是时返回 None。只有 install / plan 支持。
+fn lib_target(cmd: &Cmd) -> Result<Option<libinstall::LibSpec>> {
+    let (command, kind) = command_type(cmd);
+    if kind != TargetType::RuntimeLib {
+        return Ok(None);
+    }
+    let command = command.unwrap_or_default();
+    let target = match cmd {
+        Cmd::Install { target, .. } => match target.as_slice() {
+            [one] => one.as_str(),
+            [] => bail!(
+                "install --type=runtime-lib 需要一个依赖库，例如 phprt install --type=runtime-lib lmdb@0.9"
+            ),
+            _ => bail!("install --type=runtime-lib 一次只接受一个依赖库"),
+        },
+        Cmd::Plan { target, goal, .. } => {
+            if goal.is_some() {
+                bail!("plan --type=runtime-lib 不接受第二个目标");
+            }
+            target.as_str()
+        }
+        _ => bail!(
+            "--type=runtime-lib 单独装的库没有 state，不支持 {command}；只能用于 install / plan"
+        ),
+    };
+    Ok(Some(libinstall::parse(target)?))
+}
+
+/// `install --type=runtime-lib` / `plan --type=runtime-lib`：不带产品，只构建依赖库闭包到 opt。
+///
+/// 返回 `Retry` 表示主线补丁检查写回了 catalog，调用方重跑一次。
+fn run_lib(
+    cli: &Cli,
+    config: &config::Config,
+    resources_root: &Path,
+    spec: &libinstall::LibSpec,
+    allow_online: bool,
+) -> Result<RunOutcome> {
+    let (components, download, strip_args, lto_args, cli_linker, cli_toolchain, is_plan, json) =
+        match &cli.cmd {
+            Cmd::Install {
+                components,
+                domain,
+                download,
+                strip,
+                lto,
+                linker,
+                toolchain,
+                reinstall,
+                reset,
+                lock,
+                no_backup_php_ext_ini,
+                php_path,
+                ..
+            } => {
+                if *reinstall || *reset || *lock {
+                    bail!("--type=runtime-lib 没有 state，不支持 --reinstall / --reset / --lock");
+                }
+                if *no_backup_php_ext_ini || php_path.is_some() {
+                    bail!("--type=runtime-lib 不接受产品参数 --no-backup-php-ext-ini / --php-path");
+                }
+                check_lib_domain(domain)?;
+                (
+                    components.clone(),
+                    Some(download.clone()),
+                    *strip,
+                    *lto,
+                    linker.clone(),
+                    toolchain.clone(),
+                    false,
+                    false,
+                )
+            }
+            Cmd::Plan {
+                components,
+                domain,
+                strip,
+                lto,
+                linker,
+                toolchain,
+                json,
+                lock,
+                php_path,
+                ..
+            } => {
+                if *lock {
+                    bail!("--type=runtime-lib 没有 state，不支持 --lock");
+                }
+                if php_path.is_some() {
+                    bail!("--type=runtime-lib 不接受产品参数 --php-path");
+                }
+                check_lib_domain(domain)?;
+                (
+                    components.clone(),
+                    None,
+                    *strip,
+                    *lto,
+                    linker.clone(),
+                    toolchain.clone(),
+                    true,
+                    *json,
+                )
+            }
+            _ => unreachable!("lib_target 只放行 install / plan"),
+        };
+    if json {
+        bail!("plan --type=runtime-lib 暂不支持 --json");
+    }
+    if !components.component.is_empty() || !components.disable_default_component.is_empty() {
+        bail!(
+            "--type=runtime-lib 不接受 --component / --disable-default-component；闭包里的依赖用 --dep 约束"
+        );
+    }
+    if !components.feature.is_empty() {
+        bail!(
+            "--type=runtime-lib 不接受 --feature（那是产品 feature）；根库的 feature 写 --dep '{}=feature:[...]'",
+            spec.package
+        );
+    }
+
+    let platform = PlatformContext::current()?;
+    let parallel = effective_parallel(cli.parallel, config)?;
+    let goproxy = config.goproxy()?;
+    package_mirror::set(config.package_mirror()?);
+    let goruntime = config.goruntime()?;
+    let gocache = config.gocache()?;
+
+    let resources = package::Resources::discover(resources_root)?;
+    let (packages, sources) = resources.load()?;
+    let catalog = sources.to_catalog();
+    let mut declarations = recipe::DeclarationCache::default();
+    let metas = recipe::load_package_metas(
+        &resources.packages_root,
+        &packages,
+        &catalog,
+        &declarations,
+        &platform,
+    )?;
+    let product_names: BTreeSet<String> = packages
+        .packages
+        .iter()
+        .filter(|package| package.kind == Kind::Product)
+        .filter_map(|package| {
+            package
+                .product
+                .clone()
+                .or_else(|| Some(package.name.clone()))
+        })
+        .collect();
+    let command = if is_plan { "plan" } else { "install" };
+    libinstall::ensure_dep(&metas, &product_names, spec, command)?;
+    let root_slot = libinstall::root_slot(&metas, &spec.package);
+    let platform_index = bundle::PlatformBundleIndex::load(&resources.root)?;
+    let selected_platform = platform_index.resolve(
+        cli.platform_bundle
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty()),
+    )?;
+    let layers = BundleLayers::load_platform_only(selected_platform, &metas, &platform)?;
+    let bundle = layers.effective(&platform)?;
+
+    let linker_table = linker::Table::load(&resources.packages_root.join("toolchain.toml"))?;
+    let lto_table = lto::Table::load(&resources.packages_root.join("toolchain.toml"))?;
+    let compiler_table = compiler::Table::load(&resources.packages_root.join("toolchain.toml"))?;
+
+    // Strip / LTO：没有 state，只取 Platform Bundle 默认 + 本次 CLI。根库用产品作用域
+    // （--strip / --lto），闭包里其余依赖用构建环境作用域（--*-build-environment）。
+    let empty_state = ProjectState::default();
+    let (product_strip, build_environment_strip) =
+        resolve_strip_policies(&bundle, &empty_state, strip_args, false)?;
+    let (product_lto_policy, build_environment_lto_policy) = lto::resolve(
+        &lto_table,
+        &bundle,
+        &empty_state,
+        lto::Overrides {
+            product: lto_args.product_override(),
+            build_environment: lto_args.build_environment_override(),
+        },
+        false,
+    );
+    // 声明阶段的 ctx["lto"] 按 dep 角色取构建环境作用域；根库的 LTO 注入在构建时按
+    // 产品作用域单独算（build::Options::root_dep）。
+    declarations.set_lto(false, build_environment_lto_policy.enabled);
+    let compiler_request = compiler::request(
+        cli_toolchain
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty()),
+        None,
+        bundle.compiler.as_deref(),
+        &bundle.compiler_fallback,
+        false,
+    )?;
+    if cli_toolchain
+        .as_deref()
+        .is_some_and(|name| name.trim().is_empty())
+    {
+        bail!("--toolchain 不能为空");
+    }
+    let declared_compiler = compiler_request
+        .candidates
+        .first()
+        .cloned()
+        .unwrap_or_else(|| compiler::DEFAULT_FAMILY.to_owned());
+    declarations.set_compiler(&declared_compiler);
+    let linker_request = linker::request(
+        &linker_table,
+        cli_linker.as_deref(),
+        bundle.linker.as_deref(),
+        &bundle.linker_fallback,
+    )?;
+
+    // 版本求解：根用 @线 / Platform 主线；闭包槽用 --dep / Platform 主线 / 唯一可用线。
+    let dep_specs = lock::parse_dep_specs(&components.dep)?;
+    let mut pins: BTreeMap<String, bind::SlotChoice> = BTreeMap::new();
+    let mut pinned_versions: BTreeMap<String, String> = BTreeMap::new();
+    for dep in &dep_specs {
+        if dep.needs_pin() {
+            let pin = lock::pin(&catalog, &metas, dep)?;
+            if let Some(version) = &pin.version {
+                pinned_versions.insert(dep.name.clone(), version.clone());
+            }
+            pins.insert(dep.name.clone(), pin.choice);
+        }
+    }
+    let mut dep_sources: BTreeMap<String, recipe::DepSource> = BTreeMap::new();
+    for (slot, source) in &bundle.dep_sources {
+        if let Some(source) = recipe::DepSource::parse(source) {
+            dep_sources.insert(slot.clone(), source);
+        }
+    }
+    for dep in &dep_specs {
+        if let Some(source) = dep.source.as_deref().and_then(recipe::DepSource::parse) {
+            dep_sources.insert(dep.name.clone(), source);
+        }
+    }
+    let platform_file = selected_platform.source_file.clone();
+    let root_choice = libinstall::root_choice(
+        spec,
+        "phprt install --type=runtime-lib",
+        &root_slot,
+        &bundle.dep_lines,
+        &platform_file,
+        &catalog,
+        &metas,
+    )?;
+    let mut notes: Vec<String> = Vec::new();
+    let mut bindings = bind::Bindings::default();
+    let mut known: BTreeMap<String, Target> = BTreeMap::new();
+    let mut pending: Vec<String> = vec![root_slot.clone()];
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut features: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for dep in &dep_specs {
+        if !dep.features.is_empty() {
+            features.insert(dep.name.clone(), dep.features.clone());
+        }
+    }
+    // 依赖闭包按 needs 逐层展开：每加载一个 dep recipe，就按它启用的 feature 找下一层。
+    let host = host_commands::Env::load(&resources.packages_root, &platform.os)?;
+    while let Some(slot) = pending.pop() {
+        if !seen.insert(slot.clone()) {
+            continue;
+        }
+        let choice = if slot == root_slot {
+            root_choice.clone()
+        } else {
+            libinstall::closure_choice(
+                &slot,
+                &pins,
+                &bundle.dep_lines,
+                &catalog,
+                &metas,
+                &mut notes,
+            )?
+        };
+        let pinned = if slot == root_slot {
+            bundle
+                .dep_pinned_version(&slot, &choice.line)
+                .map(str::to_owned)
+        } else {
+            pinned_versions.get(&slot).cloned().or_else(|| {
+                bundle
+                    .dep_pinned_version(&slot, &choice.line)
+                    .map(str::to_owned)
+            })
+        };
+        let (bound, artifact) =
+            libinstall::bind_choice(&slot, &choice, &catalog, &metas, pinned.as_deref())?;
+        let package = packages
+            .packages
+            .iter()
+            .find(|package| package.kind == Kind::Dep && package.name == bound.package)
+            .ok_or_else(|| anyhow!("没有 dep 包 {}", bound.package))?;
+        let target = recipe::load_package_dep_target(
+            &resources.packages_root,
+            &packages,
+            &catalog,
+            &declarations,
+            package,
+            &slot,
+            &bound.line,
+            &bound.virtual_line,
+            &artifact,
+            &metas,
+            &platform,
+        )?;
+        bindings.lines.insert(slot.clone(), bound);
+        bindings.artifacts.insert(slot.clone(), artifact);
+        let dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
+        let raw = features.get(&slot).cloned().unwrap_or_default();
+        let lookup = LibLookup {
+            platform: &platform,
+            host: &host,
+            known: &known,
+            dep_sources: &dep_sources,
+        };
+        let enabled = plan::eval_dep_features(&lookup, &target, &raw, &dep_defaults)?;
+        for next in libinstall::active_slots(&target, &enabled, &dep_sources) {
+            if !seen.contains(&next) {
+                pending.push(next);
+            }
+        }
+        known.insert(target.id(), target);
+    }
+    let closure: BTreeSet<String> = bindings.lines.keys().cloned().collect();
+    libinstall::check_dep_specs(spec, &root_slot, &dep_specs, &closure)?;
+    let dep_defaults = bind::resolve_dep_feature_defaults(&bundle, &bindings);
+    let dep_variants = bind::resolve_dep_variants(&bundle, &bindings);
+
+    let mut reg = recipe::load_lib_registry(
+        &resources.packages_root,
+        &packages,
+        &catalog,
+        &declarations,
+        &metas,
+        &platform,
+        known.into_values().collect(),
+        &dep_sources,
+    )?;
+    bundle::validate_active_dep_options(&bundle, &bindings, &reg)?;
+    let mut sel = Selection::default();
+    sel.apply_dep_specs(&reg, &dep_specs)?;
+    let features = sel.features(&reg);
+    crate::dep_source::apply_configure_full(
+        &mut reg,
+        &dep_sources,
+        Some(&sel),
+        &features,
+        &dep_defaults,
+    )?;
+    let root_id = format!("dep:{root_slot}");
+    let order = plan::resolve(&reg, &root_id, &sel, &features, &dep_defaults)?;
+    let build_features = plan::with_dep_defaults(&reg, &order, &features, &dep_defaults)?;
+
+    let offline = download.as_ref().is_some_and(|download| download.offline);
+    let only_download = download.as_ref().is_some_and(|download| download.downloads);
+    let auto_install = buildenv::in_container() && !offline && !only_download && !is_plan;
+    let resolved = resolve_linker(&linker_table, &linker_request, &reg, auto_install)?;
+    linker::check_flows(&resolved, &order)?;
+    let probe = resolved.probe();
+    let compiler_res = resolve_compiler(
+        &compiler_table,
+        &compiler_request,
+        &reg,
+        auto_install,
+        &order,
+    )?;
+    if let Some(selected) = compiler_res.selected()
+        && selected.family != declared_compiler
+    {
+        bail!(
+            "Platform Bundle 回退选中了编译器族 {}，和 recipe 声明时的 {declared_compiler} 不同；请用 --toolchain {} 显式指定",
+            selected.family,
+            selected.family
+        );
+    }
+    if let Some(message) = compiler_lto_unavailable_message(
+        &reg,
+        &compiler_res,
+        product_lto_policy.enabled,
+        build_environment_lto_policy.enabled,
+    ) {
+        bail!("{message}");
+    }
+    let selected_compiler = compiler_res.selected();
+    let binutils = selected_compiler.map(|selected| selected.binutils.as_str());
+    let build_environment_strip = build_environment_strip.with_tool(binutils);
+    let product_strip = product_strip.with_tool(binutils);
+    let build_environment_lto = lto::activate_build_environment(
+        &lto_table,
+        &build_environment_lto_policy,
+        &resolved,
+        selected_compiler,
+    )?;
+    let product_lto = lto::activate_build_environment(
+        &lto_table,
+        &product_lto_policy,
+        &resolved,
+        selected_compiler,
+    )?;
+    let install_tools: Vec<recipe::ToolSpec> = Vec::new();
+    let prepared = prepare_order(
+        &reg,
+        &sel,
+        order,
+        &cli.root,
+        &empty_state,
+        false,
+        !only_download,
+        !is_plan && !only_download,
+        auto_install,
+        goruntime,
+        resolved,
+        probe,
+        product_lto.clone(),
+        build_environment_lto.clone(),
+        &compiler_res,
+        &install_tools,
+    )?;
+
+    let label = format!("runtime-lib-{}", spec.package);
+    let build_key = buildenv::lib_build_key();
+    let identity = bundle::InstallTarget {
+        target: label.clone(),
+        product: String::new(),
+        series: String::new(),
+        tag: String::new(),
+        package_name: String::new(),
+    };
+    let scheme = marker::Scheme {
+        digest: String::new(),
+        command: String::new(),
+    };
+    let build_opts = build::Options {
+        root: &cli.root,
+        target: &identity,
+        ui: download
+            .as_ref()
+            .map(|download| download.ui)
+            .unwrap_or(Mode::Auto),
+        parallel,
+        scheme: &scheme,
+        tools: &prepared.tools,
+        toolchain: prepared.toolchain.resolved.as_ref(),
+        compiler: prepared.compiler.as_ref(),
+        linker: Some(&prepared.linker),
+        backup: false,
+        build: &build_key,
+        goproxy: goproxy.as_deref(),
+        gocache,
+        goruntime,
+        static_link: components.static_,
+        dependency_layout: config.dependency_layout()?,
+        dep_variants: &dep_variants,
+        build_environment_strip: build_environment_strip.clone(),
+        product_strip: product_strip.clone(),
+        product_lto,
+        build_environment_lto,
+        root_dep: Some(&root_slot),
+    };
+    for note in &notes {
+        eprintln!("注意: {note}");
+    }
+    let dep_plan = if only_download {
+        None
+    } else {
+        Some(build::plan_lib(
+            &reg,
+            &prepared.order,
+            &sel,
+            &build_features,
+            &build_opts,
+            &root_slot,
+        )?)
+    };
+    print_lib_plan(
+        cli,
+        spec,
+        &selected_platform.name,
+        &prepared,
+        dep_plan.as_ref(),
+        &bindings,
+    );
+    if is_plan {
+        if let Some(report) = &prepared.host {
+            println!();
+            println!("{}", report.error_message());
+        }
+        return Ok(RunOutcome::Done);
+    }
+    let download = download.expect("install 一定有下载参数");
+    // 主线补丁检查：和产品 install 一样，会编译时先问；查到新补丁就重跑一遍。
+    if allow_online {
+        let will_build = download.downloads
+            || dep_plan
+                .as_ref()
+                .is_some_and(|plan| plan.dep_entries().iter().any(|entry| entry.built));
+        let cache = layout::downloads_dir(&cli.root);
+        let backup = patch_check::backup_dir(&cli.root);
+        let files = packages
+            .source_files()
+            .into_iter()
+            .map(|(component, path)| phprt_upstream::SourceTarget { component, path })
+            .collect();
+        let items = lib_patch_items(&prepared.order, &catalog, &bundle);
+        let line = bindings
+            .lines
+            .get(&root_slot)
+            .map(|bound| bound.line.clone())
+            .unwrap_or_default();
+        let request = patch_check::Request {
+            kind: patch_check::Kind::Install,
+            product: &spec.package,
+            series: &line,
+            add_name: None,
+            items,
+            will_build,
+            enabled: config.catalog.ask_before_online_update
+                && !download.no_refresh
+                && !download.offline,
+            force: download.refresh,
+            default_yes: config.catalog_default_answer()?,
+            files,
+            cache: &cache,
+            backup_dir: &backup,
+            download: phprt_download::Options {
+                jobs: download.download_jobs,
+                host_jobs: download.download_host_jobs,
+                connections: download.connections,
+                timeout: download.timeout,
+                proxy: download.proxy.clone(),
+                github_proxy: config.github_proxy()?,
+                offline: false,
+                ui: download.ui,
+                reuse: Default::default(),
+            },
+        };
+        if patch_check::check(request)?.changed {
+            return Ok(RunOutcome::Retry);
+        }
+    }
+    if fetch_sources(
+        &cli.root,
+        &reg,
+        &label,
+        &prepared.order,
+        &download,
+        dep_plan.as_ref(),
+        config,
+    )? {
+        return Ok(RunOutcome::Done);
+    }
+    let dep_plan = dep_plan.expect("非 --downloads 一定先做过复用判定");
+    build::run_lib(&prepared.order, &build_opts, &dep_plan)?;
+    check_lib_install(cli, &dep_plan)?;
+    Ok(RunOutcome::Done)
+}
+
+/// runtime-lib 闭包里要检查上游补丁的主线：dep 节点，跳过 Bundle pin 固定的。
+fn lib_patch_items(
+    order: &[&Target],
+    catalog: &Catalog,
+    bundle: &Bundle,
+) -> Vec<patch_check::Item> {
+    let mut items = Vec::new();
+    let mut seen = BTreeSet::new();
+    for target in order.iter().filter(|target| target.kind == Kind::Dep) {
+        let section = target.catalog_key();
+        let Some(lines) = catalog.lines(section) else {
+            continue;
+        };
+        if target.line.is_empty() || !lines.contains_key(&target.line) {
+            continue;
+        }
+        if !seen.insert(target.name.clone()) {
+            continue;
+        }
+        let Some(artifact) = catalog.get(section, &target.line) else {
+            continue;
+        };
+        if bundle
+            .dep_pinned_version(&target.name, &target.line)
+            .is_some()
+        {
+            continue;
+        }
+        items.push(patch_check::Item {
+            name: section.to_owned(),
+            package: target.package.clone(),
+            line: target.line.clone(),
+            installed: String::new(),
+            local: artifact.version.clone(),
+        });
+    }
+    items
+}
+
+/// runtime-lib 只是依赖库，产品域参数（--sapi / --modules / ...）没有意义。
+fn check_lib_domain(domain: &DomainArgs) -> Result<()> {
+    if !domain.sapi.is_empty()
+        || !domain.modules.is_empty()
+        || !domain.configure.is_empty()
+        || domain.thread_safety.is_some()
+    {
+        bail!(
+            "--type=runtime-lib 不接受产品参数 --sapi / --modules / --configure / --thread-safety"
+        );
+    }
+    Ok(())
+}
+
+struct LibLookup<'a> {
+    platform: &'a PlatformContext,
+    host: &'a host_commands::Env,
+    known: &'a BTreeMap<String, Target>,
+    dep_sources: &'a BTreeMap<String, recipe::DepSource>,
+}
+
+impl recipe::FeatureLookup for LibLookup<'_> {
+    fn lookup_product(&self) -> Result<&Target> {
+        bail!("runtime-lib 没有产品；依赖 feature 不能按产品系列或线程模型限定")
+    }
+
+    fn lookup_platform(&self) -> &PlatformContext {
+        self.platform
+    }
+
+    fn lookup_host(&self) -> &host_commands::Env {
+        self.host
+    }
+
+    fn lookup_dep_source(&self, slot: &str) -> recipe::DepSource {
+        self.dep_sources
+            .get(slot)
+            .copied()
+            .unwrap_or(recipe::DepSource::Managed)
+    }
+
+    fn lookup_dep(&self, slot: &str) -> Option<&Target> {
+        self.known.get(&format!("dep:{slot}"))
+    }
+}
+
+fn print_lib_plan(
+    cli: &Cli,
+    spec: &libinstall::LibSpec,
+    platform_bundle: &str,
+    prepared: &Prepared<'_>,
+    plan: Option<&build::DepPlan>,
+    bindings: &bind::Bindings,
+) {
+    println!(
+        "runtime-lib {}  Platform Bundle {platform_bundle}",
+        spec.package
+    );
+    if let Some(selected) = &prepared.compiler {
+        println!("  编译器: {} {}", selected.family, selected.version);
+    }
+    for target in &prepared.order {
+        match target.kind {
+            Kind::Tool => println!("  [tool] {} {}", target.name, target.version),
+            Kind::Dep => {
+                let line = bindings
+                    .lines
+                    .get(&target.name)
+                    .map(|bound| bound.line.as_str())
+                    .unwrap_or_default();
+                let Some(plan) = plan else {
+                    println!("  [deps] {} {} (线 {line})", target.name, target.version);
+                    continue;
+                };
+                for entry in plan
+                    .dep_entries()
+                    .iter()
+                    .filter(|entry| entry.name == target.name)
+                {
+                    let variant = entry.variant.map(|variant| variant.as_str()).unwrap_or("-");
+                    let state = if entry.built { "编译" } else { "已复用" };
+                    println!(
+                        "  [deps] {} {} (线 {line}, {variant}) {state} → {}  build_id={}",
+                        target.name,
+                        target.version,
+                        relative(&cli.root, &entry.prefix),
+                        &entry.build_id[..entry.build_id.len().min(16)]
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 安装后检查：只查本次实际编译的条目；复用的不查。
+fn check_lib_install(cli: &Cli, plan: &build::DepPlan) -> Result<()> {
+    let entries = plan.dep_entries();
+    let closure: Vec<libinstall::ClosurePrefix> = entries
+        .iter()
+        .map(|entry| libinstall::ClosurePrefix {
+            name: entry.name.clone(),
+            prefix: entry.prefix.clone(),
+        })
+        .collect();
+    let providers = libinstall::providers(&closure);
+    let mut violations: Vec<libinstall::Violation> = Vec::new();
+    println!();
+    println!("安装后检查（只查本次编译的条目）：");
+    let mut checked = 0;
+    for entry in entries.iter().filter(|entry| entry.built) {
+        checked += 1;
+        let own = libinstall::ClosurePrefix {
+            name: entry.name.clone(),
+            prefix: entry.prefix.clone(),
+        };
+        let shown = relative(&cli.root, &entry.prefix);
+        if entry.variant == Some(variant::Variant::Static) {
+            let found = libinstall::check_static(&own);
+            println!(
+                "  {} (static): {}",
+                shown,
+                if found.is_empty() { "通过" } else { "违规" }
+            );
+            violations.extend(found);
+            continue;
+        }
+        let report = libinstall::check_shared(&own, &closure, &providers)?;
+        println!(
+            "  {}: {} 个动态 ELF，{} 条违规",
+            shown,
+            report.files,
+            report.violations.len()
+        );
+        for (file, libs) in &report.system {
+            let names: Vec<String> = libs
+                .iter()
+                .map(|(soname, path)| format!("{soname} => {path}"))
+                .collect();
+            println!(
+                "    系统库 {}: {}",
+                relative(&cli.root, file),
+                names.join(", ")
+            );
+        }
+        violations.extend(report.violations);
+    }
+    if checked == 0 {
+        println!("  全部复用，没有检查");
+    }
+    if violations.is_empty() {
+        return Ok(());
+    }
+    let lines: Vec<String> = violations
+        .iter()
+        .map(|item| format!("  {}: {}", relative(&cli.root, &item.file), item.message))
+        .collect();
+    bail!(
+        "runtime-lib 安装后检查发现 {} 条依赖隔离违规（opt 条目已写入）：\n{}",
+        violations.len(),
+        lines.join("\n")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5959,9 +7304,7 @@ mod tests {
         };
         assert_eq!(lto.product_override(), Some(true));
         assert_eq!(lto.build_environment_override(), Some(false));
-        assert!(
-            Cli::try_parse_from(["phprt", "plan", "php@8.6", "--lto", "--no-lto"]).is_err()
-        );
+        assert!(Cli::try_parse_from(["phprt", "plan", "php@8.6", "--lto", "--no-lto"]).is_err());
         assert!(
             Cli::try_parse_from([
                 "phprt",
@@ -6180,7 +7523,10 @@ mod tests {
         let pins = pins_from_cli(&catalog(), &[raw("swoole", "6.0")], &[], &metas(), "php")
             .unwrap()
             .0;
-        assert_eq!(pins.components["swoole"].choice, bind::SlotChoice::bare("6.0"));
+        assert_eq!(
+            pins.components["swoole"].choice,
+            bind::SlotChoice::bare("6.0")
+        );
 
         let err = pins_from_cli(&catalog(), &[raw("openssl", "4.0")], &[], &metas(), "php")
             .unwrap_err()
@@ -6196,9 +7542,15 @@ mod tests {
 
     #[test]
     fn dep_pin_only_accepts_dependency_recipes() {
-        let pins = pins_from_cli(&catalog(), &[], &["openssl=4.0".to_owned()], &metas(), "php")
-            .unwrap()
-            .0;
+        let pins = pins_from_cli(
+            &catalog(),
+            &[],
+            &["openssl=4.0".to_owned()],
+            &metas(),
+            "php",
+        )
+        .unwrap()
+        .0;
         assert_eq!(pins.deps["openssl"].choice, bind::SlotChoice::bare("4.0"));
 
         let err = pins_from_cli(&catalog(), &[], &["swoole=6.0".to_owned()], &metas(), "php")

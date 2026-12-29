@@ -151,7 +151,8 @@ impl Resolution {
 /// 解析时用到的上下文。
 pub struct Options<'a> {
     pub reg: &'a Registry,
-    pub product: &'a Target,
+    /// 产品节点；`lib:` 单独构建依赖时为 None（只有 dep / tool 节点）。
+    pub product: Option<&'a Target>,
     pub sel: &'a Selection,
     pub build_root: &'a Path,
     /// `--lock`：优先复用 state 里记录过的 built 工具版本。
@@ -216,13 +217,16 @@ pub fn resolve(order: &[&Target], opts: &Options<'_>) -> Result<Resolution> {
 fn requirements(
     reg: &Registry,
     sel: &Selection,
-    product: &Target,
+    product: Option<&Target>,
     node: &Target,
     install_tools: &[ToolSpec],
 ) -> Result<Vec<ToolSpec>> {
     let mut out = Vec::new();
+    let product_of =
+        || product.ok_or_else(|| anyhow::anyhow!("{} 需要产品节点才能解析工具", node.id()));
     match node.kind {
         Kind::Product => {
+            let product = product_of()?;
             out.extend(product.profile.tools.iter().cloned());
             // phprt 安装阶段自己的工具（如改写 rpath 的 patchelf）不属于产品，
             // 由 packages/install-tools.toml 声明，只挂在产品节点上。
@@ -242,6 +246,7 @@ fn requirements(
         }
         Kind::Dep | Kind::Tool => out.extend(node.tools.iter().cloned()),
         Kind::Component => {
+            let product = product_of()?;
             out.extend(product.profile.tools.iter().cloned());
             // 只有 standalone 组件需要 autoconf / phpize 这类构建工具。
             let mode = sel.mode_of(node);
@@ -953,7 +958,7 @@ mod resolve_tests {
             &[product],
             &Options {
                 reg,
-                product,
+                product: Some(product),
                 sel: &sel,
                 build_root: root,
                 locked,
@@ -1030,7 +1035,7 @@ mod resolve_tests {
             &[&product],
             &Options {
                 reg: &reg,
-                product: &product,
+                product: Some(&product),
                 sel: &sel,
                 build_root: &root,
                 locked,
@@ -1078,7 +1083,7 @@ mod resolve_tests {
         let sel = Selection::default();
 
         let names = |product: &Target| -> Vec<String> {
-            requirements(&reg, &sel, product, &dep, &[])
+            requirements(&reg, &sel, Some(product), &dep, &[])
                 .unwrap()
                 .into_iter()
                 .map(|tool| tool.name)
@@ -1097,7 +1102,7 @@ mod resolve_tests {
         let sel = Selection::default();
         let install = vec![named("patchelf")];
         let names = |node: &Target| -> Vec<String> {
-            requirements(&reg, &sel, &php, node, &install)
+            requirements(&reg, &sel, Some(&php), node, &install)
                 .unwrap()
                 .into_iter()
                 .map(|tool| tool.name)
@@ -1125,7 +1130,7 @@ mod resolve_tests {
             &order,
             &Options {
                 reg: &reg,
-                product: &product,
+                product: Some(&product),
                 sel: &sel,
                 build_root: &root,
                 locked: BTreeMap::new(),
@@ -1198,7 +1203,7 @@ mod resolve_tests {
             &[&product],
             &Options {
                 reg: &reg,
-                product: &product,
+                product: Some(&product),
                 sel: &sel,
                 build_root: &root,
                 locked: BTreeMap::new(),
@@ -1242,7 +1247,7 @@ mod resolve_tests {
             &[&product],
             &Options {
                 reg: &reg,
-                product: &product,
+                product: Some(&product),
                 sel: &sel,
                 build_root: &root,
                 locked: BTreeMap::new(),

@@ -128,9 +128,12 @@ fn built_here(reg: &Registry, need: &str) -> bool {
 
 /// 组件目标必须存在、属于当前产品；兼容性由绑定和 Registry 的可用线保证。
 fn component_child(reg: &Registry, consumer: &Target, name: &str, what: &str) -> Result<String> {
-    let component = reg
-        .component(name)
-        .map_err(|_| anyhow!("{} 的 {what} 指向不存在的组件 component:{name}", consumer.id()))?;
+    let component = reg.component(name).map_err(|_| {
+        anyhow!(
+            "{} 的 {what} 指向不存在的组件 component:{name}",
+            consumer.id()
+        )
+    })?;
     let product = reg.product_any()?;
     if component.product != product.name {
         bail!(
@@ -174,6 +177,12 @@ fn children(
             for (owner, name) in crate::behavior::component_needs_with_owner(t, Some(sel), None) {
                 out.push(component_child(reg, t, &name, &owner)?);
             }
+            // runtime_libs 只进运行时布局，但仍要构建（固定 shared 变体）。
+            for need in t.runtime_lib_needs() {
+                if built_here(reg, need.slot()) {
+                    out.push(dep_child(reg, t, need.slot(), "runtime_libs")?);
+                }
+            }
         }
         Kind::Product => {
             // 迁移包的 Feature needs 由最终选择求值；旧路径扁平 needs 已含 Feature needs。
@@ -184,6 +193,12 @@ fn children(
             }
             for (owner, name) in crate::behavior::component_needs_with_owner(t, Some(sel), None) {
                 out.push(component_child(reg, t, &name, &owner)?);
+            }
+            // --runtime-lib 只进运行时布局，但仍要构建（固定 shared 变体）。
+            for need in t.runtime_lib_needs() {
+                if built_here(reg, need.slot()) {
+                    out.push(dep_child(reg, t, need.slot(), "--runtime-lib")?);
+                }
             }
             // 只有 fold 组件进产品本体的 configure；
             // standalone 组件反过来依赖产品（在后面追加）。
@@ -356,9 +371,12 @@ fn check_thread_safety_constraints(
     sel: &Selection,
     order: &[&Target],
 ) -> Result<()> {
+    let rules = crate::variant::active_thread_safety_conflicts(sel, order);
+    if rules.is_empty() {
+        return Ok(());
+    }
     let product = reg.product_any()?;
     let current = product.selected_thread_safety.as_str();
-    let rules = crate::variant::active_thread_safety_conflicts(sel, order);
     for rule in rules {
         if rule.value != current {
             continue;
@@ -629,6 +647,7 @@ mod tests {
             features: Default::default(),
             ignored: Default::default(),
             runtime_ignore: Default::default(),
+            runtime_libs: Default::default(),
             configure: vec![],
             configure_options: Default::default(),
             build: None,

@@ -232,7 +232,7 @@ pub fn build_dir_of(
     opt: &Path,
 ) -> String {
     match target.kind {
-        Kind::Tool => build_dir_with(&tools_src_dir(), target.build_key(), &target.url),
+        Kind::Tool => tool_build_dir(target),
         Kind::Dep => dep_source_dir(target, BUILD_ID_PLACEHOLDER, opt),
         _ => build_dir_with(
             &product_build_root(requested_target, &product.series),
@@ -240,6 +240,11 @@ pub fn build_dir_of(
             &target.url,
         ),
     }
+}
+
+/// 工具源码目录，相对项目根；和产品无关，跨产品共享。
+pub fn tool_build_dir(target: &Target) -> String {
+    build_dir_with(&tools_src_dir(), target.build_key(), &target.url)
 }
 
 /// bundled standalone 组件的源码目录：从产品源码拷贝出来，名字用产品-版本，

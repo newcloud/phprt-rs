@@ -134,10 +134,9 @@ pub fn apply_component_options(
     }
     if let Some(component_deps) = &raw.component_deps {
         for (target_name, list) in component_deps {
-            target.component_deps.insert(
-                target_name.clone(),
-                (list.clone(), origin.clone()),
-            );
+            target
+                .component_deps
+                .insert(target_name.clone(), (list.clone(), origin.clone()));
         }
     }
 }

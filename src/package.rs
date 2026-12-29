@@ -54,13 +54,7 @@ impl Resources {
         }
         check_identities(&packages)?;
         let sources = SourceIndex::build(&packages)?;
-        Ok((
-            PackageIndex {
-                packages,
-                by_id,
-            },
-            sources,
-        ))
+        Ok((PackageIndex { packages, by_id }, sources))
     }
 }
 
@@ -131,6 +125,8 @@ pub struct Package {
     pub components: BTreeMap<String, ComponentEntry>,
     pub provides: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     pub compat: BTreeMap<String, Compat>,
+    /// Dep 按版本线选 Recipe：`[recipes]` 表，版本线 -> Star 文件。
+    pub line_recipes: BTreeMap<String, PathBuf>,
     /// Product 专属的最小依赖线约束表：系列 -> 依赖槽 -> 允许版本线。
     pub deps: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
@@ -147,11 +143,16 @@ impl Package {
                     .values()
                     .find_map(|compat| compat.recipe.as_deref())
             })
+            .or_else(|| self.line_recipes.values().next().map(PathBuf::as_path))
             .expect("package.toml 解析时已保证存在 recipe")
     }
 
-    /// 组件包某条版本线实际使用的 Recipe：逐线 `recipe` 优先，否则顶层默认。
+    /// 某条版本线实际使用的 Recipe：组件 `[compat.<线>].recipe` / Dep `[recipes]`
+    /// 逐线优先，否则顶层默认。
     pub fn recipe_for_line(&self, line: &str) -> Result<&std::path::Path> {
+        if let Some(recipe) = self.line_recipes.get(line) {
+            return Ok(recipe);
+        }
         if let Some(recipe) = self
             .compat
             .get(line)
@@ -207,13 +208,9 @@ impl PackageIndex {
     #[allow(dead_code)]
     pub fn product_series(&self, name: &str) -> Result<Vec<String>> {
         let mut out = BTreeSet::new();
-        for package in self
-            .packages
-            .iter()
-            .filter(|package| {
-                package.kind == Kind::Product && package.product.as_deref() == Some(name)
-            })
-        {
+        for package in self.packages.iter().filter(|package| {
+            package.kind == Kind::Product && package.product.as_deref() == Some(name)
+        }) {
             out.extend(package.series.iter().cloned());
         }
         if out.is_empty() {
@@ -581,6 +578,7 @@ fn parse_package(path: &Path) -> Result<Package> {
             Some(resolve_package_file(&root, &recipe_text, "recipe", path)?)
         }
         None if kind == Kind::Component => None,
+        None if kind == Kind::Dep && table.contains_key("recipes") => None,
         None => bail!("{at}: 缺少必填字段 recipe"),
     };
 
@@ -597,7 +595,7 @@ fn parse_package(path: &Path) -> Result<Package> {
             "version",
         ]),
         Kind::Component => allowed.extend(["product", "compat"]),
-        Kind::Dep => allowed.push("provides"),
+        Kind::Dep => allowed.extend(["provides", "recipes"]),
         Kind::Tool => allowed.push("version"),
     }
     for key in table.keys() {
@@ -616,6 +614,7 @@ fn parse_package(path: &Path) -> Result<Package> {
     let mut product = None;
     let mut components = BTreeMap::new();
     let mut provides = BTreeMap::new();
+    let mut line_recipes = BTreeMap::new();
     let mut compat = BTreeMap::new();
     let mut deps = BTreeMap::new();
 
@@ -832,6 +831,26 @@ fn parse_package(path: &Path) -> Result<Package> {
             }
         }
         Kind::Dep => {
+            if let Some(value) = table.get("recipes") {
+                let body = value
+                    .as_table()
+                    .ok_or_else(|| anyhow!("{at}: [recipes] 必须是表"))?;
+                if body.is_empty() {
+                    bail!("{at}: [recipes] 不能为空");
+                }
+                for (line, file) in body {
+                    if line.trim().is_empty() {
+                        bail!("{at}: [recipes] 里有空版本线");
+                    }
+                    let text = file
+                        .as_str()
+                        .ok_or_else(|| anyhow!("{at}: recipes.{line} 必须是字符串"))?;
+                    line_recipes.insert(
+                        line.clone(),
+                        resolve_package_file(&root, text, &format!("recipes.{line}"), path)?,
+                    );
+                }
+            }
             if let Some(value) = table.get("provides") {
                 let body = value
                     .as_table()
@@ -872,7 +891,9 @@ fn parse_package(path: &Path) -> Result<Package> {
         None if kind == Kind::Product => product.as_deref().unwrap_or(&name).to_owned(),
         None if kind == Kind::Component => format!(
             "{}-{}",
-            product.as_deref().expect("component 已在解析时要求 product"),
+            product
+                .as_deref()
+                .expect("component 已在解析时要求 product"),
             name
         ),
         None => name.clone(),
@@ -882,7 +903,9 @@ fn parse_package(path: &Path) -> Result<Package> {
         Kind::Product => format!("product:{name}:{}", series.join(",")),
         Kind::Component => format!(
             "component:{}:{name}",
-            product.as_deref().expect("component 已在解析时要求 product")
+            product
+                .as_deref()
+                .expect("component 已在解析时要求 product")
         ),
         Kind::Dep => format!("dep:{name}"),
         Kind::Tool => format!("tool:{name}"),
@@ -909,6 +932,7 @@ fn parse_package(path: &Path) -> Result<Package> {
         components,
         provides,
         compat,
+        line_recipes,
         deps,
     })
 }
@@ -1423,6 +1447,37 @@ series = ["8.5"]
             dir.join("demo-2.0.star")
         );
         assert_eq!(package.recipe_path(), dir.join("demo-1.0.star"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dep_selects_recipe_per_line() {
+        let dir = temp_package(
+            "dep-per-line",
+            r#"
+schema = 1
+kind = "dep"
+name = "demo"
+
+[recipes]
+"1.1" = "demo-1.star"
+"3.0" = "demo-3.star"
+"3.5" = "demo-3.star"
+"#,
+        );
+        fs::write(dir.join("demo-1.star"), "TARGET = {}\n").unwrap();
+        fs::write(dir.join("demo-3.star"), "TARGET = {}\n").unwrap();
+        let package = parse_package(&dir.join("package.toml")).unwrap();
+        assert!(package.recipe.is_none());
+        assert_eq!(
+            package.recipe_for_line("1.1").unwrap(),
+            dir.join("demo-1.star")
+        );
+        assert_eq!(
+            package.recipe_for_line("3.5").unwrap(),
+            dir.join("demo-3.star")
+        );
+        assert!(package.recipe_for_line("9.9").is_err());
         let _ = fs::remove_dir_all(dir);
     }
 

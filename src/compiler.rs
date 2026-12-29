@@ -415,10 +415,7 @@ pub fn resolve_with(
                 }
                 notes.push(format!("跳过编译器族 {family}：{reason}"));
                 if index + 1 == total {
-                    bail!(
-                        "Bundle 的编译器候选全部不成立：\n  {}",
-                        notes.join("\n  ")
-                    );
+                    bail!("Bundle 的编译器候选全部不成立：\n  {}", notes.join("\n  "));
                 }
             }
             Err(err) => {

@@ -371,8 +371,7 @@ pub fn effective_pins(
     // 用户显式钉过的线仍然有效；它和 state 记录一致时不会改变结果。
     for (name, choice) in &state.component_bindings {
         if desired.contains(name) && !choice.line.is_empty() {
-            pins.component_lines
-                .insert(name.clone(), choice.clone());
+            pins.component_lines.insert(name.clone(), choice.clone());
         }
     }
     for (name, choice) in &state.bindings {
@@ -515,12 +514,7 @@ pub fn exact_versions(
             .deps
             .get(name)
             .map(|dep| dep.package_name(name).to_owned())
-            .or_else(|| {
-                resolved
-                    .lines
-                    .get(name)
-                    .map(|bound| bound.package.clone())
-            })
+            .or_else(|| resolved.lines.get(name).map(|bound| bound.package.clone()))
             .unwrap_or_else(|| name.clone());
         let line = state
             .deps

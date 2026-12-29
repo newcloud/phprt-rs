@@ -524,6 +524,11 @@ pub fn build(
         for (_, name) in crate::behavior::component_needs_with_owner(t, Some(sel), None) {
             needs.push(format!("component:{name}"));
         }
+        for need in t.runtime_lib_needs() {
+            if reg.dep_source(need.slot()) == crate::recipe::DepSource::Managed {
+                needs.push(format!("dep:{}", need.slot()));
+            }
+        }
         let tools: Vec<String> = resolution
             .tools_of(&t.id())
             .iter()
@@ -847,10 +852,10 @@ pub fn build(
                 family: String::new(),
                 source: String::new(),
                 note: String::new(),
-                cc: crate::toolchain::cc_name(product),
+                cc: crate::toolchain::cc_name(Some(product)),
                 gcc: String::new(),
                 cxx: if declares_cxx {
-                    crate::toolchain::cxx_name(product)
+                    crate::toolchain::cxx_name(Some(product))
                 } else {
                     String::new()
                 },
@@ -886,7 +891,8 @@ pub fn build(
                 continue;
             }
         }
-        let slots = crate::build::link_closure(reg, sel, features, t)?;
+        let mut slots = crate::build::link_closure(reg, sel, features, t)?;
+        slots.extend(crate::build::runtime_lib_closure(reg, features, t));
         let mut dirs: Vec<String> = Vec::new();
         for name in &slots {
             if self_managed.contains(name) {
@@ -2098,6 +2104,7 @@ mod tests {
             features: Default::default(),
             ignored: Default::default(),
             runtime_ignore: Default::default(),
+            runtime_libs: Default::default(),
             configure: vec![],
             configure_options: Default::default(),
             build: None,

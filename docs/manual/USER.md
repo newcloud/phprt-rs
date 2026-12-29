@@ -1192,6 +1192,115 @@ phprt scheme php@8.5                      # 输出可直接执行的 install 命
 phprt install php@8.5 '…' --sapi 'cli' # 按导出命令重建
 ```
 
+<a id="lib-standalone"></a>
+### 4.9 单独安装依赖库（`--type=runtime-lib`）
+
+不带产品，只把一个依赖库和它的依赖闭包编进 opt。用来单独测试或预先准备某个库，
+不用为了它去编一个产品。`--type` 默认是 `product`，不写时命令行为不变。
+
+```bash
+phprt plan --type=runtime-lib lmdb@1.0              # 只打印计划：opt 前缀、build_id、是否复用
+phprt install --type=runtime-lib lmdb@0.9
+phprt install --type=runtime-lib zstd               # Platform Bundle [deps] 配了 zstd 主线
+phprt install --type=runtime-lib zstd --static
+phprt install --type=runtime-lib openssl@3.5 --static --dep 'openssl=variant:shared,feature:[apps]'
+phprt install --type=runtime-lib libvips@8.19 --dep glib=2.86  # 闭包里的其他库照常用 --dep 约束
+phprt install --type=runtime-lib libtirpc@1.3       # 写包名，不写依赖槽
+```
+
+- **值**：`<包>[@线]`，写的是哪个包就装哪个包，不按 Platform Bundle 换成别的 provider：
+  `zlib@1.3` 装 zlib 包，要 zlib-ng 写 `zlib-ng-compat@2.3`。写成依赖槽名（如 `tirpc`）、
+  产品、组件或不存在的包时报错，并列出能执行的写法。
+- **版本**：写了 `@线` 就用它；没写时用选中的 Platform Bundle `[deps]` 里这个包的线。
+  没有时报错，不默认取最新线；Platform 的这一槽指向别的包时，两种写法都列出：
+
+  ```text
+  error: .../bundles/platform/fedora43.toml 的 [deps] 里 zlib 由 zlib-ng-compat@2.3 提供，没有 zlib 包的主线
+    装 zlib 包:            phprt install --type=runtime-lib zlib@<线>（可用：1.3）
+    装 Platform 默认实现:  phprt install --type=runtime-lib zlib-ng-compat@2.3
+  ```
+
+- **闭包里的其他库**：`--dep` > Platform Bundle `[deps]` > 唯一可用线（打印
+  `注意: <槽> 自动使用唯一可用线 <线>`）；有多条线又没配置时报错要求 `--dep`。
+  `--dep` 写闭包里没有的库报错。
+- **根库自己**：`--dep <根>=variant:...,feature:[...]` 照常可用；版本只从 `@线` 给，
+  `--dep <根>=<线>` 报错。feature 默认值取 Platform Bundle `[dep_options]`。
+- **形态**：和产品一致。`--static` 是意图，根库和闭包里每个支持 static 的库都编 static；
+  `--dep <槽>=variant:` 显式覆盖。上面 openssl 的例子得到动态的 openssl、静态的 zlib。
+- **Strip / LTO**：`--strip` / `--lto` 作用于根库，`--strip-build-environment` /
+  `--lto-build-environment` 作用于闭包里其余依赖；都按 Platform Bundle 默认加本次 CLI，
+  不记录。`--toolchain`、`--linker`、`--image` / `--instance` 照常可用（构建镜像只用本次
+  参数，不沿用）。
+- **主线补丁检查**：和产品 install 一样，会编译时先询问是否检查上游补丁（§12.1），
+  只查本次闭包；`--no-refresh` / `--offline` / 非交互环境跳过，`--refresh` 强制检查。
+- **只装进 opt**：不建安装树、不写 state / 完成标记、不生成入口脚本；构建记录就是 opt
+  条目里的 `build.json`。是否复用由 build_id 决定，要重编就删掉对应的 opt 目录。
+- **报错的参数和命令**：`--sapi`、`--component`、`--disable-default-component`、`--feature`
+  （产品 feature）、`--modules`、`--configure`、`--thread-safety`、`--php-path`、
+  `--runtime-lib`，以及依赖 state 的 `--reinstall` / `--reset` / `--lock`。`show` / `remove`
+  / `scheme` / `add` / `update` 写 `--type=runtime-lib` 报「单独装的库没有 state」。
+
+安装后检查：只查这次真正编译的条目，复用的不查。shared 条目对 `lib`、`lib64`、`bin` 下
+每个动态 ELF：
+
+1. `DT_RPATH` 含自己的 `<prefix>/lib`（有 `lib64` 时也含）；
+2. 没有 `DT_RUNPATH`；
+3. `DT_NEEDED` 里由闭包某个依赖提供的库，那个依赖的 `lib` 在 `DT_RPATH` 里；
+4. 清空 `LD_LIBRARY_PATH` 跑 `ldd`，闭包依赖提供的库解析到它的 opt 前缀；`not found` 报错；
+5. 解析到系统目录的库逐条打印，不报错。
+
+static 条目只检查有 `.a`、没有 `.so`。1～4 有违规时命令失败（opt 条目已经写入），例如
+lmdb 1.0 的 `Makefile` 覆盖了 `LDFLAGS`，`.so` 没有 RPATH：
+
+```text
+error: runtime-lib 安装后检查发现 1 条依赖隔离违规（opt 条目已写入）：
+  .../opt/lmdb-1.0.2-8a1ff651/lib/liblmdb.so.1.0: DT_RPATH 缺自己的目录 .../opt/lmdb-1.0.2-8a1ff651/lib（实际：无）
+```
+
+检查查不出「闭包里没有某个库，构建却链到了系统同名库」（例如 sqlite 找到系统 `zlib.h`
+就链 `-lz`）：这类库落在第 5 条的系统库列表里，只打印。
+
+<a id="runtime-lib"></a>
+### 4.10 和产品一起装运行时库（`--runtime-lib`）
+
+产品不链接、但运行时要用 `dlopen` 加载的库（如 PHP FFI 用的 libvips），用
+`--runtime-lib <包>[@线]` 和产品一起装。可以重复写。
+
+```bash
+phprt install php@8.5 --runtime-lib libvips@8.19
+phprt add php@8.5 --runtime-lib lmdb@0.9        # 已装实例上追加
+phprt remove php@8.5 --runtime-lib libvips      # 只写包名
+phprt show php@8.5                              # 组件表之后打印运行时库表
+```
+
+- **值**：和 §4.9 一样只写包名（写依赖槽、产品、组件报错并提示写法）。不写线时取产品
+  bundle `[deps]` > Platform `[deps]` 里这个包的线，都没有时报错。
+- **和产品一起求解**：运行时库和产品在同一个进程里，同一个依赖只有一份。`--dep` 作用于
+  产品闭包和运行时库闭包（产品不用 glib、libvips 用 glib 时 `--dep glib=2.86` 合法）。
+- **报错**：
+  - 根库的依赖槽已经被产品链接（如 `--runtime-lib zstd@1.6`、`--runtime-lib zlib@1.3`）：
+    改用 `--dep`；
+  - `--dep <根>=...` 写根库：版本只从 `--runtime-lib <包>@<线>` 给；
+  - `--dep <槽>=variant:...` 写在只属于运行时库闭包的槽上：运行时库闭包固定 shared。
+- **形态**：运行时库和它的闭包固定 shared，`--static` 不影响它们（`--static` 只作用于
+  链接进产品的依赖）。共用依赖的处理另见 `docs/plan/RUNTIME-LIB-SHARED-DEPS.md`（方案，未实现）。
+- **布局**：`product-local` 复制进安装树的 `lib/phprt`（产品 profile 的
+  `runtime.lib_dir`）；`shared-opt` 把闭包的 opt `lib` 追加到产品入口产物 `DT_RPATH` 末尾。
+- **state / scheme**：写进 state 的 `runtime_libs`（依赖槽 -> 包和线），`scheme` 导出
+  `--runtime-lib <包>@<线>`。
+- **add / remove**：不编产品，按增量 install 处理：产品和依赖按签名复用，只重新整理
+  运行时布局；product-local 下 `remove` 后 `lib/phprt` 里只剩产品自己还在用的库。
+  shared-opt 下 `remove` 只更新 state 和 scheme：产品入口 `DT_RPATH` 里已有的 opt 目录不删
+  （安装期保留产物原有的 RPATH 条目），opt 条目也不删（opt 没有 GC），进程仍能 `dlopen`
+  到它；命令会打印一行说明。组件名和 `--runtime-lib` 一次只能写一种。
+- **show**：只列根库，`path` 是库文件实际位置（product-local 是安装树里的文件，
+  shared-opt 是 opt 条目里的文件），没有运行时库时不打印：
+
+  ```text
+  runtime-lib      version    path
+  libvips          8.19.0     .phprt/php-8.5.14/lib/phprt/libvips.so
+  ```
+
 <a id="state"></a>
 ## 5. 状态文件
 
@@ -2669,7 +2778,7 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | 变量 | 内容 |
 | --- | --- |
 | `CPPFLAGS` | 当前节点依赖闭包的 `-I<dep>/include` |
-| `LDFLAGS` | 当前节点依赖闭包的 `-L<dep>/lib`，之后追加构建期 rpath（`-Wl,--disable-new-dtags,-rpath,<dep>/lib:<dep>/lib64:...`，见下） |
+| `LDFLAGS` | 当前节点依赖闭包的 `-L<dep>/lib`，之后追加构建期 rpath（`-Wl,--disable-new-dtags -Wl,-rpath,<dep>/lib:<dep>/lib64:...`，见下） |
 | `PKG_CONFIG_PATH` | 依赖的 `lib/pkgconfig` 和 `share/pkgconfig` |
 | `PATH` | `{tree}/bin`、本节点解析到的 built 工具 `bin`，再接原有 PATH；产品和组件另有产品输入的 `bin`（`bin = True` 时），依赖没有 |
 | `CFLAGS` / `CXXFLAGS` | `-O2`，再接 recipe / env，最后追加选中的 toolchain 档位参数 |
@@ -2681,9 +2790,13 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 `build.json` 用 `{prefix}` / `{dep:名字}` 占位，不写死路径。
 
 构建期运行时库位置通过 rpath 传下去，不设置 `LD_LIBRARY_PATH`：`LDFLAGS` 的 `-L`
-列表之后追加 `-Wl,--disable-new-dtags,-rpath,<dep>/lib:<dep>/lib64:...`。目录按依赖
+列表之后追加 `-Wl,--disable-new-dtags -Wl,-rpath,<dep>/lib:<dep>/lib64:...`。目录按依赖
 前缀传入顺序（每个前缀先 `lib` 后 `lib64`）去重，不含产品 profile 的
-`runtime.lib_dir`；组件节点再并入产品依赖闭包的前缀。CMake flow 的 dep / product
+`runtime.lib_dir`；组件节点再并入产品依赖闭包的前缀。dep 节点在最前面加上自己的
+`<prefix>/lib:<prefix>/lib64`：同包的库互相依赖（如 `libgio` → `libglib`、`libssl` →
+`libcrypto`），opt 里任何一个 `.so` 清空 `LD_LIBRARY_PATH` 单独 `ldd`，同包和跨包的依赖
+都解析到 opt，不会落到系统同名库。`build.json` 里这一段规范成 `{prefix}/lib:{prefix}/lib64`，
+build_id 不随前缀位置变化；`product-local` 复制进 `lib_dir` 的库仍改写成 `$ORIGIN`。CMake flow 的 dep / product
 把同一组 rpath 追加进 `CMAKE_EXE_LINKER_FLAGS` / `CMAKE_SHARED_LINKER_FLAGS` /
 `CMAKE_MODULE_LINKER_FLAGS`（保留 recipe 原值）；不读环境 `LDFLAGS` 的 nginx 在
 `--with-ld-opt` 里给每个 `-L` 补同目录 rpath。工具节点不注入 rpath。
@@ -2810,13 +2923,17 @@ configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CM
    - 共享依赖按 `BuildType.shared.artifacts` 取文件，沿软链解析到真实文件，并补齐
      同目录里指向这些真实文件的 SONAME 软链；没有声明产物时才回退扫 `lib` / `lib64`。
    - `runtime.self_managed` 列出的依赖槽不复制，由产品自己装进产品树目录。
+   - `--runtime-lib` 的闭包固定用 shared 变体，也复制到这里，供产品进程按库名
+     `dlopen`（如 PHP FFI 写 `"libvips.so.42"`），见 §4.10。
    - 用 `patchelf --force-rpath` 给复制进来的真实文件写 `$ORIGIN`，给入口产物自动写
      `$ORIGIN/<到 lib_dir 的相对路径>`（PHP `bin/*`、`lib/*.so`、扩展 `.so` 和 nginx
      `sbin/nginx` / `modules/*.so` 都是同一条规则）。profile 的 `runtime.rpath` 只写
      产品自己的额外路径（如 GreatSQL 的 `lib/private`、FrankenPHP 的 `{input:php_path}`）。
 2. `shared-opt`：不复制，`lib_dir` 存在时删除；入口产物在链接期追加
-   `-Wl,--disable-new-dtags,-rpath,<dep>/lib`（CMake 走 `CMAKE_*_LINKER_FLAGS`，
+   `-Wl,--disable-new-dtags -Wl,-rpath,<dep>/lib`（CMake 走 `CMAKE_*_LINKER_FLAGS`，
    其余走 `LDFLAGS`）。构建系统忽略链接参数时，安装期用 `patchelf --force-rpath` 补。
+   `--runtime-lib` 的闭包不参与链接，安装期把它们的 `<dep>/lib` 追加到产品入口
+   产物（PHP 的 `bin/*` 等）`DT_RPATH` 末尾，组件自己的 `.so` 不加。
 
    patchelf 是 phprt 安装阶段自己使用的工具，不由 package 声明，写在
    `packages/install-tools.toml`（字段同 `tool(...)`：`name` / `min` / `max` / `probe`）。
@@ -2826,7 +2943,8 @@ configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CM
 3. 安装后审计（默认开启）：读入口产物的真实 `DT_NEEDED`，和声明闭包双向对照；
    清空 `LD_LIBRARY_PATH` 跑 `ldd`，要求非系统依赖都解析到 `lib/phprt`（product-local）
    或 opt 前缀（shared-opt）。解析失败或落到系统目录时报错；声明闭包与 `DT_NEEDED`
-   漂移时告警（组件可用 `runtime_ignore` 按版本线声明例外）。
+   漂移时告警（组件可用 `runtime_ignore` 按版本线声明例外）。`--runtime-lib`
+   闭包里的库本身也跑一遍 `ldd`，要求同样解析到预期目录。
 4. 按 profile 的 `post_install` 执行动作：`ensure_dir` / `write_file` /
    `copy_ca_bundle` / `write_component_ini`。PHP 的 `php.ini`、`00-ssl.ini`、CA 和
    shared 组件 ini 都在这里生成；动作内容见 [../design/PRODUCT.md](../design/PRODUCT.md)。

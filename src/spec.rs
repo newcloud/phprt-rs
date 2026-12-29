@@ -530,10 +530,7 @@ fn same_attribute(left: &SpecAttribute, right: &SpecAttribute) -> bool {
         return false;
     }
     match (&left.value, &right.value) {
-        (
-            SpecValue::DepFeatures { name: a, .. },
-            SpecValue::DepFeatures { name: b, .. },
-        )
+        (SpecValue::DepFeatures { name: a, .. }, SpecValue::DepFeatures { name: b, .. })
         | (
             SpecValue::ComponentFeatures { name: a, .. },
             SpecValue::ComponentFeatures { name: b, .. },

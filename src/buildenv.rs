@@ -23,6 +23,19 @@ use crate::state::{self, BuildState, ProjectState};
 use crate::{BuildimagesCmd, Cli, Cmd};
 
 pub const IN_CONTAINER: &str = "PHPRT_IN_CONTAINER";
+/// 容器里 runtime-lib 单独构建的构建环境标识（`oci:<digest>`）；产品从 state 读。
+pub const BUILD_KEY: &str = "PHPRT_BUILD_KEY";
+
+/// runtime-lib 单独构建的构建环境：容器里读转发时带的标识，宿主上是 host。
+pub fn lib_build_key() -> String {
+    if in_container()
+        && let Ok(key) = env::var(BUILD_KEY)
+        && !key.is_empty()
+    {
+        return key;
+    }
+    "host".to_owned()
+}
 pub const RUNTIME: &str = "youki";
 
 pub fn in_container() -> bool {
@@ -471,13 +484,31 @@ pub fn maybe_forward(cli: &Cli, resources_root: &Path) -> Result<bool> {
     if target.is_empty() {
         return Ok(false);
     }
-    let identity = resolve_target(&target, resources_root)?;
-    let target_name = identity.target.clone();
-    let series = identity.series.clone();
-    let state_file = state::state_path(&cli.root, &target_name, &series);
-    let mut project = ProjectState::load(&state_file)?;
-    project.check(&identity)?;
+    // `--type=runtime-lib` 单独构建没有 state：只按本次 --image / --instance 选构建环境，
+    // 不记录、不沿用；实例名按包名取。
+    let runtime_lib = crate::is_runtime_lib(&cli.cmd);
+    let (target_name, series, state_file, project) = if runtime_lib {
+        let (package, line) = target.split_once('@').unwrap_or((target.as_str(), ""));
+        (
+            format!("runtime-lib-{package}"),
+            line.to_owned(),
+            None,
+            ProjectState::default(),
+        )
+    } else {
+        let identity = resolve_target(&target, resources_root)?;
+        let state_file = state::state_path(&cli.root, &identity.target, &identity.series);
+        let mut project = ProjectState::load(&state_file)?;
+        project.check(&identity)?;
+        (
+            identity.target.clone(),
+            identity.series.clone(),
+            Some(state_file),
+            project,
+        )
+    };
 
+    let mut project = project;
     let recorded = project.build.clone().filter(|build| build.is_oci());
     if recorded.is_none()
         && cli_image.is_none()
@@ -510,7 +541,7 @@ pub fn maybe_forward(cli: &Cli, resources_root: &Path) -> Result<bool> {
 
     ensure_instance_image(&store, &choice, offline)?;
 
-    if !plan {
+    if !plan && let Some(state_file) = &state_file {
         let current = project.build.as_ref().map(BuildState::signature_key);
         let wanted = format!("oci:{}", choice.image);
         if !project.installed_version.is_empty()
@@ -526,7 +557,7 @@ pub fn maybe_forward(cli: &Cli, resources_root: &Path) -> Result<bool> {
         }
         record_build_selection(
             &mut project,
-            &state_file,
+            state_file,
             Some(BuildState {
                 mode: "oci".to_string(),
                 image: choice.image.clone(),
@@ -557,12 +588,12 @@ pub fn maybe_forward(cli: &Cli, resources_root: &Path) -> Result<bool> {
     }
     probe_instance(&instance.id, &root)?;
 
-    if !plan {
+    if !plan && let Some(state_file) = &state_file {
         let mut build = project.build.clone().unwrap_or_default();
         build.image = instance.image.clone();
         build.image_ref = instance.image_ref.clone();
         build.instance = instance.name.clone();
-        record_build_selection(&mut project, &state_file, Some(build))?;
+        record_build_selection(&mut project, state_file, Some(build))?;
     }
 
     let paths = ForwardPaths {
@@ -572,6 +603,8 @@ pub fn maybe_forward(cli: &Cli, resources_root: &Path) -> Result<bool> {
         build: resolve_dir(&root, layout::build_dir_name()),
         backup: layout::backup_dir_name().map(|name| resolve_dir(&root, name)),
         config: explicit_config_path(cli).and_then(|path| std::fs::canonicalize(path).ok()),
+        // runtime-lib 没有 state，容器里靠它知道构建环境（进 build_id）。
+        build_key: runtime_lib.then(|| format!("oci:{}", instance.image)),
     };
     let status = forward(&instance.id, &root, &paths)?;
     std::process::exit(status);
@@ -778,6 +811,7 @@ struct ForwardPaths {
     build: PathBuf,
     backup: Option<PathBuf>,
     config: Option<PathBuf>,
+    build_key: Option<String>,
 }
 
 /// 只有显式 `-c/--config` 才转发路径；默认配置由容器按 `--root` 自己读，
@@ -807,6 +841,9 @@ fn forward(instance: &str, root: &Path, paths: &ForwardPaths) -> Result<i32> {
         ))
         .arg("--env")
         .arg("HOME=/root");
+    if let Some(key) = &paths.build_key {
+        command.arg("--env").arg(format!("{BUILD_KEY}={key}"));
+    }
     command.arg("--").arg("/phprt");
     for arg in forwarded_args() {
         command.arg(arg);

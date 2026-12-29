@@ -1,0 +1,12 @@
+# libvips 发布在 GitHub Releases；下载会临时跳转到 release-assets.githubusercontent.com
+# 的签名地址，按同一发布方的规则写稳定发布地址。
+
+[versions."8.19"]
+artifacts = [
+  { version = "8.19.0", url = "https://github.com/libvips/libvips/releases/download/v8.19.0/vips-8.19.0.tar.xz", sha256 = "a2eb91459bd12bbe25c5a76e186efb410f56291bec4b8939a40f80228c153464" },
+]
+
+[upstream]
+url = "https://api.github.com/repos/libvips/libvips/releases?per_page=100"
+link = "\"browser_download_url\":\\s*\"(?P<link>https://github.com/libvips/libvips/releases/download/v[0-9]+(?:\\.[0-9]+)*/vips-[0-9]+(?:\\.[0-9]+)*\\.tar\\.xz)\""
+version = "vips-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.xz"

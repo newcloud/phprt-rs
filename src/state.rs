@@ -208,6 +208,17 @@ pub struct ProjectState {
     /// 显式选择的编译器身份；未写表示沿用默认 CC / CXX 行为。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiler: Option<crate::compiler::CompilerState>,
+    /// `--runtime-lib`：和产品一起装的运行时库，依赖槽 -> 用户点名的包和线。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub runtime_libs: BTreeMap<String, RuntimeLibState>,
+}
+
+/// 一个 `--runtime-lib`：用户写的包和线（线为空表示按 bundle 取）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeLibState {
+    pub package: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub line: String,
 }
 
 impl Default for ProjectState {
@@ -239,6 +250,7 @@ impl Default for ProjectState {
             strip: None,
             lto: None,
             compiler: None,
+            runtime_libs: BTreeMap::new(),
         }
     }
 }
@@ -688,6 +700,7 @@ impl ProjectState {
         self.strip = None;
         self.lto = None;
         self.compiler = None;
+        self.runtime_libs.clear();
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -1669,6 +1682,7 @@ mod tests {
             features: Default::default(),
             ignored: Default::default(),
             runtime_ignore: Default::default(),
+            runtime_libs: Default::default(),
             configure: vec![],
             configure_options: Default::default(),
             build: None,
@@ -2110,10 +2124,9 @@ mod tests {
         state
             .bindings
             .insert("libmemcached".into(), crate::bind::SlotChoice::bare("1.1"));
-        state.component_bindings.insert(
-            "swoole".into(),
-            crate::bind::SlotChoice::bare("6.2"),
-        );
+        state
+            .component_bindings
+            .insert("swoole".into(), crate::bind::SlotChoice::bare("6.2"));
 
         state.prune_bindings(
             &BTreeSet::from(["php".to_owned(), "swoole".to_owned()]),
@@ -2499,10 +2512,8 @@ mod tests {
 
     #[test]
     fn v13_state_splits_component_and_dep_bindings() {
-        let path = std::env::temp_dir().join(format!(
-            "phprt-state-v13-scope-{}.json",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("phprt-state-v13-scope-{}.json", std::process::id()));
         std::fs::write(
             &path,
             r#"{

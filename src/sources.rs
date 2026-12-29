@@ -11,7 +11,7 @@ use crate::recipe::Target;
 /// 从求解结果生成清单：产品本体、依赖库、外部组件。
 /// bundled 组件的源码在产品 tarball 里，不单独下载或解压。
 pub fn collect(
-    product: &Target,
+    product: Option<&Target>,
     requested_target: &str,
     order: &[&Target],
     root: &Path,
@@ -60,7 +60,13 @@ pub fn collect(
             )
             .display()
             .to_string()
+        } else if target.kind == crate::recipe::Kind::Tool {
+            layout::tool_build_dir(target)
+        } else if target.kind == crate::recipe::Kind::Dep {
+            layout::dep_source_dir(target, layout::BUILD_ID_PLACEHOLDER, &opt)
         } else {
+            let product = product
+                .ok_or_else(|| anyhow::anyhow!("{} 需要产品节点才能确定源码目录", target.id()))?;
             layout::build_dir_of(requested_target, product, target, &opt)
         };
         sources.push(Source {
@@ -117,7 +123,7 @@ mod tests {
             "https://example.com/uhdr/archive/v1.3.0.tar.gz",
         );
 
-        let sources = collect(&product(), "php", &[&avif, &uhdr], root, cache, None).unwrap();
+        let sources = collect(Some(&product()), "php", &[&avif, &uhdr], root, cache, None).unwrap();
         assert_eq!(sources[0].archive, cache.join("libavif/v1.3.0.tar.gz"));
         assert_eq!(sources[1].archive, cache.join("libultrahdr/v1.3.0.tar.gz"));
     }
@@ -134,7 +140,7 @@ mod tests {
         zlib.package = "zlib-ng-compat".into();
         zlib.catalog = "zlib-ng".into();
 
-        let sources = collect(&product(), "php", &[&zlib], root, cache, None).unwrap();
+        let sources = collect(Some(&product()), "php", &[&zlib], root, cache, None).unwrap();
         // 缓存和版本按源码段，构建目录按包，且跨产品共享。
         assert_eq!(sources[0].archive, cache.join("zlib-ng/2.3.3.tar.gz"));
         let scope = layout::opt_scope(&layout::opt_dir(root));
@@ -166,7 +172,15 @@ mod tests {
             "https://example.com/zlib/archive/v1.3.tar.gz",
         );
 
-        let sources = collect(&product(), "php", &[&fresh, &plain], root, cache, None).unwrap();
+        let sources = collect(
+            Some(&product()),
+            "php",
+            &[&fresh, &plain],
+            root,
+            cache,
+            None,
+        )
+        .unwrap();
         assert!(sources[0].rebuild_fresh);
         assert!(!sources[1].rebuild_fresh);
     }
@@ -178,7 +192,7 @@ mod tests {
         let a = target(Kind::Dep, "foo", "https://example.com/a/v1.0.tar.gz");
         let b = target(Kind::Dep, "foo", "https://example.com/b/v1.0.tar.gz");
 
-        let err = collect(&product(), "php", &[&a, &b], root, cache, None)
+        let err = collect(Some(&product()), "php", &[&a, &b], root, cache, None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("缓存文件名冲突"), "{err}");

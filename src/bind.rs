@@ -271,11 +271,7 @@ pub fn resolve_component_line(
         meta.catalog.as_str()
     };
     let Some(lines) = catalog.lines(section) else {
-        bail!(
-            "「{}」的源码段 {} 不在 catalog 里",
-            meta.name,
-            section
-        );
+        bail!("「{}」的源码段 {} 不在 catalog 里", meta.name, section);
     };
     if !lines.contains_key(line) {
         bail!(
@@ -506,8 +502,7 @@ fn resolve_inner(
     active_slots: Option<&BTreeSet<String>>,
     package_id: Option<&str>,
 ) -> Result<Bindings> {
-    let is_active_component =
-        |name: &str| active_components.is_none_or(|set| set.contains(name));
+    let is_active_component = |name: &str| active_components.is_none_or(|set| set.contains(name));
     let is_active_slot = |name: &str| active_slots.is_none_or(|set| set.contains(name));
     // 非 managed 的槽不进入选线：不读 bundle / state / CLI 的线，不产生约束。
     let managed = |slot: &str| {
@@ -1821,8 +1816,8 @@ mod tests {
         ] {
             let (catalog, bundle, metas) = setup();
             let pins = EffectivePins {
-            component_lines: BTreeMap::new(),
-            component_versions: BTreeMap::new(),
+                component_lines: BTreeMap::new(),
+                component_versions: BTreeMap::new(),
                 lines: BTreeMap::from([("jpeg".to_owned(), choice)]),
                 versions: BTreeMap::new(),
             };

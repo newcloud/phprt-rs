@@ -524,7 +524,9 @@ fn archive_bitcode_members(path: &Path) -> Result<usize> {
         let size: u64 = std::str::from_utf8(&header[48..58])
             .ok()
             .and_then(|text| text.trim().parse().ok())
-            .with_context(|| format!("{} 的归档成员大小无法解析（偏移 {offset}）", path.display()))?;
+            .with_context(|| {
+                format!("{} 的归档成员大小无法解析（偏移 {offset}）", path.display())
+            })?;
         let name = std::str::from_utf8(&header[..16]).unwrap_or("").trim_end();
         let data = offset + 60;
         let special = matches!(name, "/" | "//" | "/SYM64/") || name.starts_with("__.SYMDEF");
@@ -924,7 +926,16 @@ mod tests {
         let bc = dir.join("a.o");
         let elf = dir.join("b.o");
         let cc = |flags: &[&str], out: &Path| {
-            assert!(Command::new("clang").args(flags).args(["-g", "-O2", "-c", "-o"]).arg(out).arg(&src).status().unwrap().success());
+            assert!(
+                Command::new("clang")
+                    .args(flags)
+                    .args(["-g", "-O2", "-c", "-o"])
+                    .arg(out)
+                    .arg(&src)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         };
         cc(&["-flto=thin"], &bc);
         cc(&[], &elf);
@@ -932,7 +943,15 @@ mod tests {
         let mixed = dir.join("libmixed.a");
         let plain = dir.join("libplain.a");
         let ar = |out: &Path, objs: &[&Path]| {
-            assert!(Command::new("llvm-ar").arg("rcs").arg(out).args(objs).status().unwrap().success());
+            assert!(
+                Command::new("llvm-ar")
+                    .arg("rcs")
+                    .arg(out)
+                    .args(objs)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         };
         ar(&lib, &[&bc]);
         ar(&mixed, &[&bc, &elf]);
@@ -951,10 +970,21 @@ mod tests {
         let notes = run_with(&dir, &policy, StaticMode::LtoKeep).unwrap();
         assert_eq!((fs::read(&lib).unwrap(), fs::read(&mixed).unwrap()), before);
         assert_eq!(notes.len(), 2, "{notes:?}");
-        assert!(notes.iter().all(|note| note.contains("LLVM bitcode")), "{notes:?}");
-        assert!(!has_section(&plain, ".debug_info"), "纯 ELF 归档照常 --strip-debug");
-        let err = run_with(&dir, &policy, StaticMode::Configured).unwrap_err().to_string();
-        assert!(err.contains("LLVM bitcode") && err.contains("没有启用 LTO"), "{err}");
+        assert!(
+            notes.iter().all(|note| note.contains("LLVM bitcode")),
+            "{notes:?}"
+        );
+        assert!(
+            !has_section(&plain, ".debug_info"),
+            "纯 ELF 归档照常 --strip-debug"
+        );
+        let err = run_with(&dir, &policy, StaticMode::Configured)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("LLVM bitcode") && err.contains("没有启用 LTO"),
+            "{err}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -970,9 +1000,25 @@ mod tests {
         let src = dir.join("a_very_long_object_file_name_for_gnu_ar.c");
         fs::write(&src, "int phprt_g(void) { return 1; }\n").unwrap();
         let obj = dir.join("a_very_long_object_file_name_for_gnu_ar.o");
-        assert!(Command::new("gcc").args(["-flto=auto", "-ffat-lto-objects", "-c", "-o"]).arg(&obj).arg(&src).status().unwrap().success());
+        assert!(
+            Command::new("gcc")
+                .args(["-flto=auto", "-ffat-lto-objects", "-c", "-o"])
+                .arg(&obj)
+                .arg(&src)
+                .status()
+                .unwrap()
+                .success()
+        );
         let lib = dir.join("libg.a");
-        assert!(Command::new("ar").arg("rcs").arg(&lib).arg(&obj).status().unwrap().success());
+        assert!(
+            Command::new("ar")
+                .arg("rcs")
+                .arg(&lib)
+                .arg(&obj)
+                .status()
+                .unwrap()
+                .success()
+        );
         assert_eq!(archive_bitcode_members(&lib).unwrap(), 0);
         let _ = fs::remove_dir_all(&dir);
     }
