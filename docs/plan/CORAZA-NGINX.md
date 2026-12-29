@@ -78,9 +78,16 @@
 - 三个 nginx Product Bundle（`bundles/product/nginx/nginx@1.29.toml`、`@1.30`、`@1.31`）：
   - `[components]` 增加 `coraza = "0.23"`；
   - `[deps]` 增加 `libcoraza = "1.9"`；
-  - 增加 `[dep_options.libcoraza."libcoraza@1.9"] variant = "shared"`：连接器运行时
-    `dlopen` 需要 `libcoraza.so`，即使 nginx 以 `--static` 构建也不能只留 `.a`。
   - 不把 `coraza` 写入 `[default_components]`。
+- **不靠 bundle 的 `dep_options.variant = "shared"` 约束运行期库**：按
+  `docs/design/CONTRACT.md` 的依赖变体规则，bundle 的 `shared` 只是默认值，不会把
+  `--static` 静态意向降级；`--static` 下仍会请求 `libcoraza` 的 static 变体，导致连接器
+  运行时找不到 `libcoraza.so`。改为在 `coraza` 组件里声明 `constraints`（`dynamic` 和
+  `static` 两个 mode 各一条）：禁止父产品主 unit 以 static 变体使用 `libcoraza`。
+  理由是连接器始终 `dlopen` 共享库，不链接 `libcoraza.a`。默认（非 `--static`）请求
+  shared 天然满足；`--static` 时在求解阶段报错，提示移除 `--static`，或显式传
+  `--dep 'libcoraza=variant:shared'`（CLI 显式 variant 优先于 `--static`，可保留静态
+  nginx 本体 + 共享 `libcoraza.so`）。`--static` 的验收必须覆盖这两条路径。
 
 `libcoraza` 只提供当前上游一个版本线；`coraza-nginx` 要求 `>= 1.8.0`，因此依赖只绑
 `libcoraza 1.9`。不把这个依赖做成可切换的 `1.8` 线，除非以后需要兼容旧版本。
@@ -115,8 +122,9 @@ install -D -m0644 coraza/coraza.h {prefix}/include/coraza/coraza.h
   自己的库文件；`artifacts` 声明 `include/coraza/coraza.h`。
 - `env = go_env({"CGO_ENABLED": "1"})`，复用 phprt 的 `GOROOT`、`GOTOOLCHAIN=local`、
   `GOCACHE`、`GOMODCACHE`、`GOPATH`。`CGO_ENABLED=1` 需要 C 编译器；`libcoraza` 的
-  `toolchain` 按 C 编译需求声明，Go 工具本身由 `tools = [tool("go", min = "1.27", probe = ["version"])]`
-  提供。
+  `toolchain = toolchain(gcc = [toolchain_range(min = "8")])`（与 nginx 产品的 gcc
+  最低版本对齐），Go 工具本身由
+  `tools = [tool("go", min = "1.27", probe = ["version"])]` 提供。
 - `lto = "off"`：Go 的 `go build -buildmode=c-*` 自己驱动编译/链接，phprt 的 C/C++ LTO
   参数不能安全地注入 cgo；声明关闭，避免 LTO 参数影响 Go 外部链接或产生无效假设。
 - 不声明 `needs`：没有 phprt 管理的 C 库依赖；Go 模块依赖由 `GOPROXY` 下载，沿用
@@ -143,8 +151,9 @@ install -D -m0644 coraza/coraza.h {prefix}/include/coraza/coraza.h
 | 头文件路径 | 连接器 `config` 没有 ModSecurity 的 `MODSECURITY_INC` 环境变量；组件 `env` 设 `CPATH = "{dep:libcoraza}/include"` 让 `auto/feature` 探测和模块编译都能找到 `<coraza/coraza.h>`。不改产品的 `--with-cc-opt`（nginx 产品已占用这个单值选项） |
 | 编译警告 | 按 README 需要 `-Wno-unused-function`；用组件 `prepare` 在连接器 `config` 中追加（实施时验证能同时作用于 `auto/feature` 探测和模块编译），不改 nginx 产品全局选项 |
 | 链接 | 连接器只链接 `-ldl`，不链接 `-lcoraza`；不要伪造 `-lcoraza` 链接 |
+| 运行期库约束 | `constraints` 在 `mode = "dynamic"` 和 `mode = "static"` 下都禁止父产品主 unit 以 static 变体使用 `libcoraza`（`conflicts(... fact = {"unit": "parent", "dep": "libcoraza", "variant": "static"})`）；原因和 `--static` 的出路见 §3 |
 | 动态模块 | nginx `--add-dynamic-module=.../coraza`，加载 `modules/ngx_http_coraza_module.so`；与现有第三方组件一样由 nginx 产品在同一次 `./configure` 中折叠构建（上游 README 的独立构建示例带 `--with-compat`，phprt 不需要额外改产品参数） |
-| 静态模块 | nginx `--add-module=.../coraza`，模块编入 nginx 本体；但不改变 `libcoraza.so` 的运行期要求（见 §6） |
+| 静态模块 | nginx `--add-module=.../coraza`，模块编入 nginx 本体；但不改变 `libcoraza.so` 的运行期要求（见 §6）。`--static` 必须同时显式 `--dep 'libcoraza=variant:shared'`，否则由上面的约束在求解阶段报错。 |
 
 组件 `coraza.star` 返回 `component(...)`，`artifacts` 只声明 `.so`；`static` 模式下
 不生成 `.so` 的约定与 `modsecurity` / `naxsi` 等现有组件一致，由产品构建流程处理。
@@ -155,10 +164,11 @@ install -D -m0644 coraza/coraza.h {prefix}/include/coraza/coraza.h
 
 1. 连接器没有 `DT_NEEDED: libcoraza.so`，只有 `dlopen("libcoraza.so", ...)`（在 worker
    `init_process` 里，fork 之后执行）。
-2. 组件 `needs = ["libcoraza"]`，且 bundle 锁定 `libcoraza` 的 `variant = "shared"`；
-   按 phprt 的 `deploy_libs`，`libcoraza.so` 应复制到安装树的 `lib/phprt/`（由依赖图
-   收集共享库，不依赖 `DT_NEEDED`）。实施时确认它确实被复制，并且 `--static` nginx
-   也保留 `.so`。
+2. 组件 `needs = ["libcoraza"]`；默认（无 `--static`）主 unit 请求 shared 变体，按
+   phprt 的 `deploy_libs`，`libcoraza.so` 应复制到安装树的 `lib/phprt/`（由依赖图
+   收集共享库，不依赖 `DT_NEEDED`）。`--static` 时默认会请求 static 变体，必须按 §3 的
+   约束处理：不加 `--dep 'libcoraza=variant:shared'` 时求解阶段报错；加了之后
+   `libcoraza.so` 应仍在 `lib/phprt/`。实施时确认两种情况。
 3. 模块的 rpath 按 phprt 现有布局写成 `$ORIGIN/../lib/phprt`；需验证 `dlopen` 能从
    worker 进程找到 `lib/libcoraza.so`（用 `readelf -d`、`LD_DEBUG=libs` 和实际启动）。
    如果 glibc 的 `dlopen` 搜索路径不包含模块的 RUNPATH，需在实施中解决并写进结果，
@@ -181,9 +191,14 @@ install -D -m0644 coraza/coraza.h {prefix}/include/coraza/coraza.h
   - `nginx -V` 有 `--add-dynamic-module=.../coraza`；
   - `modules/ngx_http_coraza_module.so` 存在；
   - `lib/phprt/libcoraza.so` 存在；
-  - 模块的 `DT_NEEDED` 不含 `libcoraza`，有 `libdl`/系统运行时；
-- `--static` 构建：nginx 本体编入 Coraza 模块，确认仍生成 `lib/phprt/libcoraza.so`
-  且运行期不因缺少 `libcoraza.so` 启动失败；
+  - 动态模块的 `DT_NEEDED` 不含 `libcoraza`，有 `libdl`/系统运行时；
+- 运行期库约束：
+  - `phprt plan nginx@1.31 --static --component coraza` 应报组件约束错误（不会悄悄
+    构建 static `libcoraza` 后在运行期失败），报错信息给出 `--dep 'libcoraza=variant:shared'`
+    出路；
+  - `phprt install nginx@1.31 --static --component coraza --dep 'libcoraza=variant:shared'`
+    成功：nginx 本体编入 Coraza 模块，确认仍生成 `lib/phprt/libcoraza.so` 且运行期
+    不因缺少 `libcoraza.so` 启动失败；
 - nginx 1.29 / 1.30 至少跑 `plan`（是否真实编译按当时环境记录，不提前写成已通过）。
 
 ### 7.2 运行期烟测
@@ -222,8 +237,8 @@ install -D -m0644 coraza/coraza.h {prefix}/include/coraza/coraza.h
 - `docs/manual/NGINX.md`：新增 `## N. Coraza：coraza` 章节（版本线、`libcoraza`
   依赖、`static`/`dynamic` 模式、安装命令、`nginx -V` / `modules/` 验证、最小配置、
   `libcoraza.so` 运行期加载说明、Go 模块下载边界、与 ModSecurity 配置差异提示）。
-- `docs/plan/NGINX-MODULES.md`：如需要，在 §3.4 候选表补一行指向本方案或说明本方案
-  独立；不改变已有 §3.3 / §4 历史记录。
+- `docs/plan/NGINX-MODULES.md`：在 §3.4 候选表补一行 `coraza` 指向本方案（不改变已有
+  §3.3 / §4 历史记录）。
 - `docs/README.md`：本方案从“未实现方案”移到已完成记录（文件名
   `history/completed/CORAZA-NGINX.md`）的索引，并按 README 规则更新。
 - 本文件归档到 `docs/history/completed/CORAZA-NGINX.md`，写完成日期、commit 和现行
@@ -238,10 +253,11 @@ install -D -m0644 coraza/coraza.h {prefix}/include/coraza/coraza.h
    -buildmode=c-shared/c-archive`。
 2. 写 `packages/dep/libcoraza/` 的 `package.toml`、`source.toml`、`libcoraza.star`，
    在 `/tmp` 或项目构建树单独构建 shared/static 产物，检查头文件与 ELF。
-3. 写 `packages/components/nginx/coraza/` 三件套，并在 nginx 1.31 上跑动态模块构建与
-   `load_module` + 最小规则烟测；验证 `libcoraza.so` 加载路径。
-4. 在三个 Product Bundle 登记组件/依赖线，验证 `plan` 与 `--static` 构建；运行 CRS
-   4.32.0 烟测并记录结果。
+3. 写 `packages/components/nginx/coraza/` 三件套（含 §3 的 `constraints`），并在
+   nginx 1.31 上跑动态模块构建与 `load_module` + 最小规则烟测；验证 `libcoraza.so`
+   加载路径。
+4. 在三个 Product Bundle 登记组件/依赖线，验证 `plan` / 约束报错 / `--static` +
+   `--dep 'libcoraza=variant:shared'` 构建；运行 CRS 4.32.0 烟测并记录结果。
 5. 补 `tests/ci/history/<时间>-nginx-coraza/`、更新 `docs/manual/NGINX.md`，归档本方案
    并更新 `docs/README.md`；最后跑 `cargo test --bin phprt` 相关用例和
    `python3 scripts/check-docs.py check`。
