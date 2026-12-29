@@ -1,0 +1,11 @@
+# corazawaf/coraza-nginx 连接器版本线；tag 带 v 前缀。
+[versions."0.23"]
+artifacts = [
+  { version = "0.23.0", url = "https://github.com/corazawaf/coraza-nginx/archive/refs/tags/v0.23.0.tar.gz", sha256 = "441179127a8d8b106f591a8f310569802889b4b3e591f789bbe2ff135fd609b7" },
+]
+
+[upstream]
+url = "https://github.com/corazawaf/coraza-nginx.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>v[0-9][0-9.]*)\\n"
+version = "^v(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/corazawaf/coraza-nginx/archive/refs/tags/{link}.tar.gz"

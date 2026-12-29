@@ -462,7 +462,15 @@ fn scan_dir(
             FileKind::Executable => params.executable_args.as_str(),
             FileKind::SharedLibrary => params.shared_library_args.as_str(),
             FileKind::StaticArchive => {
-                let bitcode = archive_bitcode_members(&path)?;
+                let bitcode = match archive_bitcode_members(&path) {
+                    Ok(count) => count,
+                    Err(err) => {
+                        // 不是标准 ar 归档（Go 工具链 testdata 里有旧格式/故意损坏的 .a），
+                        // strip 也无法处理它，跳过并记录原因。
+                        notes.push(format!("strip: {} 跳过（{err}）", path.display()));
+                        continue;
+                    }
+                };
                 match lto {
                     StaticMode::Configured if bitcode > 0 => bail!(
                         "{} 有 {bitcode} 个 LLVM bitcode 成员，但本节点没有启用 LTO；\
@@ -549,6 +557,34 @@ fn archive_bitcode_members(path: &Path) -> Result<usize> {
     Ok(count)
 }
 
+fn host_elf_machine() -> Option<u16> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        Some(goblin::elf::header::EM_X86_64)
+    }
+    #[cfg(target_arch = "x86")]
+    {
+        Some(goblin::elf::header::EM_386)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        Some(goblin::elf::header::EM_AARCH64)
+    }
+    #[cfg(target_arch = "arm")]
+    {
+        Some(goblin::elf::header::EM_ARM)
+    }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
+    {
+        None
+    }
+}
+
 fn classify(path: &Path) -> Result<Option<FileKind>> {
     let mut file = fs::File::open(path).with_context(|| format!("读不到 {}", path.display()))?;
     let mut head = [0u8; 8];
@@ -569,6 +605,13 @@ fn classify(path: &Path) -> Result<Option<FileKind>> {
         Ok(elf) => elf,
         Err(_) => return Ok(None),
     };
+    // 宿主 binutils / llvm-strip 只认识本机架构的 ELF；Go 工具链等前缀里会带
+    // 其他架构的测试数据（如 riscv64），不能拿给本机 strip 处理。
+    if let Some(machine) = host_elf_machine()
+        && elf.header.e_machine != machine
+    {
+        return Ok(None);
+    }
     let kind = match elf.header.e_type {
         ET_EXEC => Some(FileKind::Executable),
         ET_DYN => {

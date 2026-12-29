@@ -1,0 +1,12 @@
+# OWASP Coraza 的 C 接口库（Go cgo 构建出 libcoraza.so / libcoraza.a）。
+# tag 带 v 前缀；GitHub archive tarball 没有预生成的 configure，构建步骤见 libcoraza.star。
+[versions."1.9"]
+artifacts = [
+  { version = "1.9.0", url = "https://github.com/corazawaf/libcoraza/archive/refs/tags/v1.9.0.tar.gz", sha256 = "dab7a3e46349ce82f688b3cea032d7c2a1efdbf7681edfa4f01988600af567b3" },
+]
+
+[upstream]
+url = "https://github.com/corazawaf/libcoraza.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>v[0-9][0-9.]*)\\n"
+version = "^v(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/corazawaf/libcoraza/archive/refs/tags/{link}.tar.gz"

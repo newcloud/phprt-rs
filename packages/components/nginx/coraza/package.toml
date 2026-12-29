@@ -1,0 +1,14 @@
+schema = 1
+
+kind = "component"
+name = "coraza"
+product = "nginx"
+
+recipe = "coraza.star"
+
+# corazawaf/coraza-nginx 版本线；连接器要求 libcoraza >= 1.8.0，1.9 线满足。
+[compat."0.23"]
+series = ["1.29", "1.30", "1.31"]
+
+[compat."0.23".deps]
+libcoraza = ["1.9"]
