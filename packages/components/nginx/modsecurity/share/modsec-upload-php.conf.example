@@ -1,0 +1,44 @@
+# 上传 / PHP2Shell 缓解场景（ModSecurity v3 + CRS 4.32）
+# 占位符 @...@ 由 share/php-demo.sh 渲染；复制到生产时改成自己的绝对路径。
+#
+# 依据：
+#   - CRS 4.32.0 933110：PHP 上传扩展名（含尾部 / \ 与 shell.php::$DATA 形式）
+#   - PHP2Shell（CVE-2026-109618 / CVE-2026-109619）临时缓解：
+#     无上传路由拦截 multipart；带 PHPSESSID + PHP_SESSION_UPLOAD_PROGRESS 的 POST
+#     拦截；限制请求体大小（nginx 层再加 limit_req 限速）
+#   - 这只是补丁窗口内的缓解，不能替代 PHP 升级、session.upload_progress.enabled=0、
+#     fatal_error_backtraces=0、pm.max_requests=1 等 PHP/服务端措施。
+Include @DEST@/modsecurity.conf
+
+SecRuleEngine On
+SecRequestBodyAccess On
+
+SecRequestBodyLimit 65536
+SecRequestBodyLimitAction Reject
+SecUploadDir @UPLOAD_DIR@
+SecUploadKeepFiles Off
+
+SecDataDir @DATA_DIR@
+
+SecAuditEngine RelevantOnly
+SecAuditLog @AUDIT_LOG@
+SecAuditLogFormat JSON
+SecAuditLogParts ABIJDEFHZ
+
+Include @DEST@/crs/crs-setup.conf
+Include @DEST@/crs/plugins/*-config.conf
+Include @DEST@/crs/plugins/*-before.conf
+
+# 不需要上传的路由：直接拒绝 multipart/form-data
+SecRule REQUEST_FILENAME "@streq /no-upload" \
+    "id:30020,phase:1,deny,status:403,log,msg:'multipart not allowed on /no-upload',chain"
+    SecRule REQUEST_HEADERS:Content-Type "@rx ^multipart/form-data" "t:none,t:lowercase"
+
+# 虚拟补丁：POST + PHPSESSID + PHP_SESSION_UPLOAD_PROGRESS 字段
+SecRule REQUEST_METHOD "@streq POST" \
+    "id:30021,phase:2,deny,status:403,log,msg:'PHP2Shell session upload progress blocked',chain"
+    SecRule REQUEST_COOKIES:PHPSESSID "!@rx ^\s*$" "chain"
+        SecRule ARGS_NAMES|FILES_NAMES "@contains PHP_SESSION_UPLOAD_PROGRESS" "t:none"
+
+Include @DEST@/crs/rules/*.conf
+Include @DEST@/crs/plugins/*-after.conf

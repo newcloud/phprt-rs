@@ -13,6 +13,11 @@ share/
 ├── install-crs.sh            安装/升级 CRS 与 modsecurity.conf（官方 Extended Install 流程）
 ├── deploy.sh                 使用方式示例：渲染指定场景到 $DEST/<场景>/，不自动部署
 ├── demo.sh                   本地自测：/tmp 下逐场景起 nginx + curl 断言
+├── security-regression.sh    CRS 4.32 / 4.25.3 安全回归（X-Filename 尾部字符 / Unicode / PL2 SQLi）
+├── php-demo.sh               nginx + ModSecurity + 真实 PHP 后端联合测试（JSON 策略 / 上传 / PHP2Shell 缓解）
+├── nginx-proxy.conf.example  php-demo 用的反代模板
+├── modsec-api-json.conf.example   API JSON 策略 + depth/args/body 限制模板
+├── modsec-upload-php.conf.example 上传 / PHP2Shell 缓解模板
 └── scenarios/
     ├── minimal/              自写规则（不依赖 CRS）
     ├── crs-baseline/         生产基线：反代 + CRS + 静态/healthz 排除 + JSON 审计
@@ -252,5 +257,47 @@ bash demo.sh
 
 ## 6. 与 `docs/manual/NGINX.md` 的关系
 
-`docs/manual/NGINX.md` §6 只说明 phprt 编出的模块产物与 feature；CRS 配置、场景模板、
+`docs/manual/NGINX.md` §6 只说明 phprt 编出的模块产物和 feature；CRS 配置、场景模板、
 自测脚本都在本目录，使用入口是 `config.env.example` + `deploy.sh`，不要改 phprt 代码。
+
+## 7. 安全回归与 PHP 联合测试（2026-12-29 追加）
+
+新增两份独立脚本（不改变原 `demo.sh` 的 94 项断言）：
+
+- `security-regression.sh`：需要 `NGINX_TREE`（带 modsecurity 的树）、`MS_SRC`、
+  `CRS_SRC`；脚本会调用 `install-crs.sh` 生成临时 `DEST`，检查 CRS 版本 ≥ 4.32.0
+  或 4.25.3 LTS，并回归 CRS 4.32 公告中的可稳定复现项：
+  - PL1：`X-Filename: shell.php\`、`X-Filename: shell.php::$DATA`、multipart
+    `shell.php::$DATA` → 403 且审计含 `933110`；`/%E2%80%A8x` → 403 且含 `921290`；
+  - PL2：`/?a=1'%20or%201=1--&b=a=b` → 403 且审计含 `942133/942134`；
+  - 实测 dynamic 树 `PASS=10 FAIL=0`。
+  - 注意：CRS 4.32 的 8 个 PCRE match-limit/ReDoS 回归影响 libmodsecurity3；脚本
+    没有构造超大 padding 负载，生产配置应在 CRS 之后加兜底规则
+    `SecRule TX:MSC_PCRE_LIMITS_EXCEEDED "!@streq 0" "id:9999005,phase:2,t:none,log,deny,status:403"`。
+- `php-demo.sh`：需要 `NGINX_TREE`、`MS_SRC`、`CRS_SRC`、`PHP_BIN`；用 PHP 内置
+  server 作为后端并记录到达的请求 URI，验证：
+  - `modsec-api-json.conf.example`：合法 JSON → 200 且到达 PHP；JSON 内 SQLi → 403
+    （`942100/949110`）；`text/plain` / 缺 Content-Type → 415；40 层嵌套 JSON →
+    400（`200002`）；30 个 JSON 参数 → 400（`200002`）；16KB body → 403；
+    被拒请求均未到达 PHP；
+  - `modsec-upload-php.conf.example`：合法 multipart → 200 且到达 PHP；`shell.php`、
+    `X-Filename: shell.php\`、`shell.php::$DATA` → 403（`933110`）；`/no-upload`
+    的 multipart → 403（`30020`）；`PHPSESSID` + `PHP_SESSION_UPLOAD_PROGRESS` →
+    403（`30021`）；70KB 上传 → 403；被拒请求均未到达 PHP；
+  - 实测 dynamic 树 `PASS=36 FAIL=0`（PHP 8.5.14，启动时带
+    `session.upload_progress.enabled=0`）。
+- 实测中确认的 ModSecurity v3 与 Coraza 差异（写入相应配置注释与脚本断言）：
+  1. ModSecurity v3 **不支持** `SecRequestBodyInMemoryLimit`（解析时报错）；Coraza 支持
+     且要求 `InMemoryLimit <= Limit`；
+  2. `SecRequestBodyLimitAction Reject`：本机 libmodsecurity 3.0.19 返回 **403**；
+     Coraza 返回 **413**；
+  3. JSON 参数数超限（`SecArgumentsLimit 20`）：ModSecurity 的 JSON 解析器置
+     `REQBODY_ERROR`，由推荐规则 200002 返回 400；Coraza 该用例由 200005 返回 400；
+  4. 审计 JSON 结构不同：ModSecurity 的消息在 `transaction.messages[].details.ruleId`，
+     Coraza 在顶层 `messages[].error_message`；脚本的 `audit_has` 同时兼容两者；
+  5. CRS 4.32 的 8 个 match-limit/ReDoS 绕过对 ModSecurity（PCRE2）适用、对 Coraza
+     （RE2 线性时间）不适用——这是新项目优先推荐 Coraza 的主要安全原因之一。
+- PHP2Shell（CVE-2026-109618 / CVE-2026-109619）说明：上传场景规则只是补丁窗口内的
+  边缘缓解；完整修复必须升级 PHP（8.5.12 / 8.4.27 / 8.3.36 / 8.2.35 或更高），并配
+  `session.upload_progress.enabled=0`、PHP 8.5 `fatal_error_backtraces=0`、FPM
+  `pm.max_requests=1`、请求体/超时/限速。`php-demo.sh` 不用漏洞版本 PHP 执行利用代码。

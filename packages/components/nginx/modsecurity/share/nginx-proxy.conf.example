@@ -1,0 +1,42 @@
+# 反代到本机后端（例如 PHP built-in server）的 nginx + ModSecurity 配置模板
+# 占位符 @...@ 由 share/php-demo.sh 渲染；复制到生产时替换成真实上游。
+@LOAD_MODULE@
+
+worker_processes 1;
+error_log @ERROR_LOG@ info;
+pid @TMP_DIR@/nginx.pid;
+
+events {
+    worker_connections 64;
+}
+
+http {
+    access_log off;
+    client_max_body_size 1m;
+
+    client_body_temp_path @TMP_DIR@/client_body;
+    proxy_temp_path @TMP_DIR@/proxy;
+    fastcgi_temp_path @TMP_DIR@/fastcgi;
+    uwsgi_temp_path @TMP_DIR@/uwsgi;
+    scgi_temp_path @TMP_DIR@/scgi;
+
+    # PHP2Shell 等突发 POST 场景建议再加 nginx 层限速（WAF 没有跨请求状态）：
+    # limit_req_zone $binary_remote_addr zone=modsec_post:10m rate=5r/s;
+
+    server {
+        listen 127.0.0.1:@PORT@;
+        server_name @SERVER_NAME@;
+
+        modsecurity on;
+        modsecurity_rules_file @RULES_FILE@;
+
+        location / {
+            # limit_req zone=modsec_post burst=10 nodelay;
+            proxy_set_header Host $host;
+            proxy_set_header Accept-Encoding "";
+            proxy_set_header Range "";
+            proxy_set_header If-Range "";
+            proxy_pass http://127.0.0.1:@BACKEND_PORT@;
+        }
+    }
+}

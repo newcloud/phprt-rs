@@ -308,7 +308,10 @@ server {
 `config.env.example`、`install-crs.sh`、`deploy.sh`（使用方式示例，只渲染配置并打印
 命令，不自动部署）、`demo.sh`（`/tmp` 下逐场景自测）和 `scenarios/`（10 个可配置场景：
 自写规则、CRS 基线、DetectionOnly 观察、误报排除、阈值、PL、采样、响应体检查、
-REST API、插件加载顺序）。用法、教程依据表和实测结果见 `share/NOTES.md`。
+REST API、插件加载顺序）。另有 `security-regression.sh`（CRS 4.32/4.25.3 安全回归）、
+`php-demo.sh`（与真实 PHP 后端的 JSON API / 上传 / PHP2Shell 缓解联合测试）及对应
+`modsec-api-json.conf.example`、`modsec-upload-php.conf.example`、`nginx-proxy.conf.example`。
+用法、教程依据表和实测结果见 `share/NOTES.md`。
 
 ## 7. Coraza：`coraza`
 

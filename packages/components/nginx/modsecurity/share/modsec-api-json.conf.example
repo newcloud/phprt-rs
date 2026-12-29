@@ -1,0 +1,43 @@
+# API JSON 场景（ModSecurity v3 + CRS 4.32）：Content-Type 策略 + JSON 请求体限制
+# 占位符 @...@ 由 share/php-demo.sh 渲染；复制到生产时改成自己的绝对路径。
+#
+# 依据：
+#   - libmodsecurity 3.0.19 modsecurity.conf-recommended：200001 JSON body processor、
+#     200002 REQBODY_ERROR、SecRequestBodyJsonDepthLimit、SecArgumentsLimit
+#   - CRS crs-setup.conf 关于 JSON 以 text/plain 提交时 WAF 不启用 JSON parser 的提示
+#   - 注意：ModSecurity v3 不支持 SecRequestBodyInMemoryLimit（解析会报错），
+#     与 Coraza 配置不能互抄；SecRequestBodyLimitAction Reject 在本机实测返回 403。
+Include @DEST@/modsecurity.conf
+
+SecRuleEngine On
+SecRequestBodyAccess On
+
+SecRequestBodyLimit 8192
+SecRequestBodyLimitAction Reject
+SecRequestBodyJsonDepthLimit 16
+SecArgumentsLimit 20
+
+SecDataDir @DATA_DIR@
+
+SecAuditEngine RelevantOnly
+SecAuditLog @AUDIT_LOG@
+SecAuditLogFormat JSON
+SecAuditLogParts ABIJDEFHZ
+
+Include @DEST@/crs/crs-setup.conf
+Include @DEST@/crs/plugins/*-config.conf
+Include @DEST@/crs/plugins/*-before.conf
+
+# /api/items 的写请求必须带 application/json；缺失或其它类型直接拒绝（415）
+SecRule REQUEST_FILENAME "@streq /api/items" \
+    "id:30009,phase:1,deny,status:415,log,msg:'API requires Content-Type application/json',chain"
+    SecRule REQUEST_METHOD "@rx ^(?:POST|PUT|PATCH)$" "chain"
+        SecRule &REQUEST_HEADERS:Content-Type "@eq 0" "t:none"
+
+SecRule REQUEST_FILENAME "@streq /api/items" \
+    "id:30010,phase:1,deny,status:415,log,msg:'API requires application/json',chain"
+    SecRule REQUEST_METHOD "@rx ^(?:POST|PUT|PATCH)$" "chain"
+        SecRule REQUEST_HEADERS:Content-Type "!@rx ^application/json(?:[ \t]*;|[ \t]*$)" "t:none,t:lowercase"
+
+Include @DEST@/crs/rules/*.conf
+Include @DEST@/crs/plugins/*-after.conf
