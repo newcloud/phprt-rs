@@ -1,0 +1,16 @@
+# 最小 Coraza 规则示例（coraza_rules_file 指向的文件）
+#
+# 参考：
+#   - coraza-nginx README 的最小示例：
+#     SecRule ARGS "@rx attack" "id:1001,phase:2,deny,status:403,log"
+#   - coraza-nginx 仓库根目录的官方示例 coraza.conf（id 10/11 的
+#     SecRule ARGS "@streq whee" "id:10,phase:2"）：那条规则只记录不拒绝，
+#     这里改成 deny 便于验收。
+#
+# 这份文件不依赖 OWASP CRS，可以单独用来验证 Coraza 是否加载和拦截。
+
+SecRuleEngine On
+SecRequestBodyAccess On
+
+SecRule ARGS "@rx attack" \
+    "id:1001,phase:2,deny,status:403,log,msg:'coraza demo: attack parameter'"

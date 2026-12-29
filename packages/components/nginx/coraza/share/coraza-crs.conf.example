@@ -1,0 +1,27 @@
+# Coraza + OWASP CRS 的规则加载示例（coraza_rules_file 指向的文件）
+# 占位符 @...@ 在本地 demo 中由 share/demo.sh 替换；复制到生产时请改成自己的绝对路径。
+#
+# 顺序参考 OWASP CRS Extended Install 与官方 coraza-crs-docker 的
+# src/templates/coraza-rules.conf：
+#   coraza.conf-recommended -> crs-setup.conf -> plugins/*-config.conf ->
+#   plugins/*-before.conf -> rules/*.conf -> plugins/*-after.conf
+# Include 路径必须是绝对路径或可靠的绝对 glob；相对 Include 的 glob 匹配不到文件时
+# Coraza 不会报错（见 share/NOTES.md 的上游行为记录）。
+Include @CORAZA_CONF@
+
+# coraza.conf-recommended 默认 SecRuleEngine DetectionOnly；这里覆盖为拦截。
+SecRuleEngine On
+SecRequestBodyAccess On
+
+SecDataDir @DATA_DIR@
+
+SecAuditEngine RelevantOnly
+SecAuditLog @AUDIT_LOG@
+SecAuditLogFormat JSON
+SecAuditLogParts ABIJDEFHZ
+
+Include @CRS_SETUP@
+Include @CRS_DIR@/plugins/*-config.conf
+Include @CRS_DIR@/plugins/*-before.conf
+Include @CRS_DIR@/rules/*.conf
+Include @CRS_DIR@/plugins/*-after.conf

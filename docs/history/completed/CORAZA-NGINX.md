@@ -26,9 +26,9 @@
 
 不做：
 
-- 不安装、不管理 OWASP CRS 规则、`coraza.conf-recommended` 或用户的 Coraza 配置；
-  运行时数据和配置由使用者维护（边界同 `NGINX-MODULES.md` §1.1）。
-- 不新增 Coraza 的 share 配置包。
+- 不把 CRS 规则或 `coraza.conf-recommended` 打进 phprt 安装树；运行时数据和配置由使用者
+  维护。`packages/components/nginx/coraza/share/` 只放使用示例与本地 demo（后续追加），
+  不改变本方案的模块边界。
 - 不替换、不默认启用 `modsecurity`；不实现 Coraza 与 ModSecurity 的配置翻译。
 - 不改动 Go 工具本身，不新增 Go 版本线：`libcoraza` 的 `go.mod` 要求 Go 1.26.0，
   现有 phprt 的 Go 1.27.4 / 1.27.5 已满足。
@@ -139,7 +139,7 @@ install -D -m0644 coraza/coraza.h {prefix}/include/coraza/coraza.h
 
 ## 7. 测试与验收
 
-测试脚本和记录：`tests/ci/history/20261229-1752-nginx-coraza/`（`test.sh`、`note.md`）。
+测试脚本和记录：`tests/ci/history/20261229-1752-nginx-coraza/`（`test.sh`、`matrix-test.sh`、`note.md`）。
 
 已实测通过：
 
@@ -156,6 +156,15 @@ install -D -m0644 coraza/coraza.h {prefix}/include/coraza/coraza.h
   POST SQLi / `sqlmap` User-Agent 均 403；JSON 审计日志含 `942100`、`949110` 等规则 id。
 - `--static` 安装与烟测：`nginx -V` 为 `--add-module=.../coraza`，无模块 `.so`，
   `lib/phprt/libcoraza.so` 存在，不链接 libcoraza 的静态 nginx 正常返回 200 / 403。
+- 编译器 / LTO 矩阵（`matrix-test.sh`）：
+  - clang 21.1.8 + LTO（dynamic）：`state.compiler.family = clang`、`binutils = llvm`、
+    LTO 开启，产品日志有 `-flto=thin`，`nginx -V` 为 `built by clang`，烟测 200 / 403；
+  - clang + LTO + `--static`：`--add-module`，无模块 `.so`，`lib/phprt/libcoraza.so`
+    存在且 `dlopen` 成功，烟测 200 / 403；
+  - gcc + `--no-lto`（dynamic）：`lto.product.enabled = false`，产品日志不含
+    `-flto`，烟测 200 / 403；
+  - 默认 gcc + LTO：断言 `compiler.family = gcc`、`lto.product.enabled = true`、
+    产品日志有 `-flto=auto`。
 - `cargo test --bin phprt strip`：22 项通过。
 
 ### 7.1 实施中顺带修复的 Strip 问题
@@ -175,7 +184,6 @@ testdata：
 ### 7.2 未测项
 
 - nginx 1.29 / 1.30 只跑 `plan`，未真实编译；
-- 未测 clang + LTO 组合；
 - 未测 `coraza-nginx` #173 的 499 内存问题；未测 WebSocket/HTTP2/HTTP3；
 - 未用 go-ftw 跑 CRS 全量回归；Coraza 的 SecLang 子集差异（如
   `SecRequestBodyNoFilesLimit`）未做逐项测试；
@@ -188,7 +196,8 @@ testdata：
 | 上游 `coraza-nginx` 仍标注 Experimental；#173 未关闭 | 方案不修改上游；生产使用前按上游版本评估 |
 | Go module 首次下载依赖网络，`--offline` 不拦截 `go` | 复用现有 `GOPROXY` / `gocache` 机制；手册写明与 FrankenPHP 相同的离线边界 |
 | `coraza.rule.no_regex_multiline` 固定构建标签 | 改变所有使用该库用户的 `@rx` 行为；当前按 CRS 目标固定开启，手册已说明 |
-| 1.29 / 1.30 未真实编译；clang / LTO 未验证 | 记录为边界；不提前声明支持矩阵以外的结果 |
+| 1.29 / 1.30 未真实编译 | 记录为边界；不提前声明支持矩阵以外的结果 |
+| clang + LTO、gcc + `--no-lto` 已实测 | dynamic 与 static 的 clang + LTO、gcc `--no-lto` 均通过 200/403 烟测，详见 `matrix-test.sh` |
 
 ## 9. 已同步的现行文档
 
@@ -197,6 +206,8 @@ testdata：
   Go 模块网络边界、与 ModSecurity 配置差异）。
 - `docs/plan/NGINX-MODULES.md` §1 组件列表与 §3.4 补充 Coraza 已完成说明并链接本文。
 - `docs/README.md` 将本文从“未实现方案”移到已完成记录的“常用直达”。
+- `packages/components/nginx/coraza/share/`：后续按用户要求补充使用示例与 `demo.sh`
+  （`NOTES.md`、`nginx.conf.example`、`coraza.conf.example`、`coraza-crs.conf.example`），
+  覆盖 minimal / DetectionOnly / CRS 4.32.0，dynamic 与 static 树均实测 13 项 PASS。
 - 本文归档到 `docs/history/completed/CORAZA-NGINX.md`。
 - `tests/ci/history/20261229-1752-nginx-coraza/note.md` 记录实际验收。
-- 不改 `packages/components/nginx/modsecurity/share/`；不为 Coraza 新增 share 配置包。

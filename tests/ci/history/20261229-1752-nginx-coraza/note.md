@@ -4,7 +4,9 @@
 # Coraza nginx 接入验证（coraza-nginx 0.23.0 + libcoraza 1.9.0）
 
 `tests/ci/history/20261229-1752-nginx-coraza/test.sh` 在临时根里跑完整流程，
-最后一次运行输出 `ALL PASS`（exit 0）。运行命令：
+最后一次运行输出 `ALL PASS`（exit 0）；
+`tests/ci/history/20261229-1752-nginx-coraza/matrix-test.sh` 跑编译器 / LTO 矩阵，
+输出 `ALL PASS`（exit 0）。运行命令：
 
 ```sh
 HTTPS_PROXY=http://127.0.0.1:10808 \
@@ -56,6 +58,18 @@ bash tests/ci/history/20261229-1752-nginx-coraza/test.sh
    日志同样确认 `dlopen libcoraza 1.9.0`。
 7. **strip 回归**：`cargo test --bin phprt strip` 22 项通过。
 
+## 编译器 / LTO 矩阵（`matrix-test.sh`）
+
+| 场景 | 状态检查 | 真实构建与烟测 |
+| --- | --- | --- |
+| A. clang + LTO dynamic | `state.compiler.family = clang`、`binutils = llvm`、`lto.product.enabled = true`；`nginx -V` 为 `built by clang 21.1.8`、`--add-dynamic-module=.../coraza`；产品日志有 `-flto=thin` | 200 / 403；模块和 `lib/phprt/libcoraza.so` 存在；日志有 `dlopen libcoraza 1.9.0` |
+| B. clang + LTO `--static` | 同上，`nginx -V` 为 `--add-module=.../coraza`，无模块 `.so`；`sbin/nginx` 不链接 libcoraza；产品日志有 `-flto=thin` | 200 / 403；`lib/phprt/libcoraza.so` 仍存在并 `dlopen` 成功 |
+| C. gcc + `--no-lto` dynamic | `compiler.family = gcc`、`lto.product.enabled = false`；产品日志不含 `-flto` | 200 / 403；模块和 `lib/phprt/libcoraza.so` 存在并 `dlopen` 成功 |
+
+`test.sh` 的默认 gcc dynamic 构建也额外断言了 `compiler.family = gcc`、
+`lto.product.enabled = true`、`lto.build_environment.enabled = true`，产品日志有
+`-flto=auto`。`--static` 时 `libcoraza` 仍按 shared 变体构建（不随 `--static` 切静态）。
+
 ## 实现要点与偏差
 
 - `libcoraza` 的 GitHub archive tarball 没有 `configure`（只有 `configure.ac` /
@@ -86,7 +100,6 @@ bash tests/ci/history/20261229-1752-nginx-coraza/test.sh
 ## 未测 / 边界
 
 - nginx 1.29 / 1.30 只跑 `plan`，未真实编译；
-- 未测 clang + LTO；
 - 未测 `coraza-nginx` #173（客户端 499 时内存不释放，报告版本 0.23.0 + libcoraza 1.8.0）；
 - 未测 WebSocket / HTTP2 / HTTP3、上传/大请求体、响应体检查、自定义插件；
 - 未用 go-ftw 跑 CRS 官方全量回归；Coraza 的 SecLang 子集差异（例如

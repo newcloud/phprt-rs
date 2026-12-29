@@ -389,6 +389,12 @@ server {
 ModSecurity 的子集，部分指令不支持（例如 `SecRequestBodyNoFilesLimit`、
 `SecUploadFileMode`），不要直接照搬 `modsecurity.conf-recommended`。
 
+`packages/components/nginx/coraza/share/` 是按官方文档、官方 demo 和实战教程整理的
+使用示例与本地 demo：`nginx.conf.example`、`coraza.conf.example`、
+`coraza-crs.conf.example`、`demo.sh`（`/tmp` 下渲染示例、启动真实 nginx 并断言 minimal /
+DetectionOnly / CRS 4.32.0 场景，dynamic 与 static 树都可用）和 `NOTES.md`（依据表、
+用法、实测结果、边界）。
+
 ## 8. 模块产物与重编
 
 nginx 的 `dynamic` 模块虽然产出 `modules/*.so`，构建策略仍是 **fold**：它只给 nginx

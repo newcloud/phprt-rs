@@ -1,0 +1,37 @@
+# 最小 nginx + Coraza 配置示例
+#
+# 占位符 @...@ 由 share/demo.sh 渲染到 /tmp 做本地自测；复制到生产时替换成自己的路径。
+# 动态模块（phprt install nginx@1.31 --component coraza）：
+#   load_module modules/ngx_http_coraza_module.so;
+# static 编译（--static，模块编进 nginx 本体）时删掉 load_module 这一行。
+@LOAD_MODULE@
+
+worker_processes 1;
+error_log @ERROR_LOG@ info;
+pid @TMP_DIR@/nginx.pid;
+
+events {
+    worker_connections 64;
+}
+
+http {
+    access_log off;
+    client_body_temp_path @TMP_DIR@/client_body;
+    proxy_temp_path @TMP_DIR@/proxy;
+    fastcgi_temp_path @TMP_DIR@/fastcgi;
+    uwsgi_temp_path @TMP_DIR@/uwsgi;
+    scgi_temp_path @TMP_DIR@/scgi;
+
+    server {
+        listen 127.0.0.1:@PORT@;
+        server_name @SERVER_NAME@;
+
+        coraza on;
+        coraza_rules_file @RULES_FILE@;
+
+        location / {
+            root @ROOT@;
+            index index.html;
+        }
+    }
+}

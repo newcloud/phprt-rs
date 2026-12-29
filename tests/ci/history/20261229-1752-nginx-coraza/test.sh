@@ -64,12 +64,22 @@ grep -q 'dep:libcoraza.*shared' "$W/plan-static.txt" || { echo "FAIL static plan
 grep -q 'component:coraza.*static' "$W/plan-static.txt" || { echo "FAIL static plan coraza not static" >&2; exit 1; }
 echo "plan ok"
 
-# 2. dynamic 安装。
+# 2. dynamic 安装（默认 gcc + LTO）。
 run "$W" install nginx@1.31 --component coraza --offline --parallel 8 \
     > "$W/install-dynamic.log" 2>&1
 T="$W/.phprt/nginx-1.31.11"
 SO="$T/modules/ngx_http_coraza_module.so"
 LIB="$T/lib/phprt/libcoraza.so"
+python3 - "$W/.phprt/nginx-1.31/state.json" "$W/build/logs/product-nginx-1.31.11.log" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["compiler"]["family"] == "gcc", s["compiler"]
+assert s["lto"]["product"]["enabled"] is True, s["lto"]
+assert s["lto"]["build_environment"]["enabled"] is True, s["lto"]
+log = open(sys.argv[2]).read()
+assert "-flto=auto" in log, "gcc LTO flag missing from product build log"
+PY
+echo "gcc + LTO state/log ok"
 [ -f "$SO" ] || { echo "FAIL missing $SO" >&2; exit 1; }
 [ -f "$LIB" ] || { echo "FAIL missing $LIB" >&2; exit 1; }
 grep -q -- '--add-dynamic-module=.*/coraza' <<<"$("$T/sbin/nginx" -V 2>&1)" \
