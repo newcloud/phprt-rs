@@ -55,6 +55,16 @@ features = ["zlib", "iconv"]
 [dep_options.libtiff."libtiff@4.7"]
 features = ["webp", "zstd", "lzma", "jbig", "lerc"]
 
+# openssl 的 zlib 默认开；Configure 默认关，这里由 Platform Bundle 打开。
+[dep_options.openssl."openssl@1.1.1"]
+features = ["zlib"]
+[dep_options.openssl."openssl@3.0"]
+features = ["zlib"]
+[dep_options.openssl."openssl@3.5"]
+features = ["zlib"]
+[dep_options.openssl."openssl@4.0"]
+features = ["zlib"]
+
 # libjpeg-turbo 的 SIMD 只在 x86_64 开启：需要 nasm，缺命令时全局默认只提示并跳过。
 [target.'cfg(target_arch = "x86_64")'.dep_options.jpeg."libjpeg-turbo@3.1"]
 features = ["simd"]
