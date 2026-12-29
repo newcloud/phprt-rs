@@ -52,8 +52,9 @@ variant = "static"
 # 参考 Fedora 43 libmodsecurity 3.0.16 spec（`%configure --with-lmdb
 # --with-pcre2 --without-pcre`，BuildRequires: ssdeep / libmaxminddb / libxml2 /
 # lmdb / libcurl），默认开启 ssdeep / lmdb / maxmind / curl / libxml2 五个功能；
-# lua（SecLuaEngine）保持 opt-in（Fedora 未启用）。临时关闭某功能写 `-name`。
-[component_options.modsecurity."1.0"]
-deps = { libmodsecurity = ["ssdeep", "lmdb", "maxmind", "curl", "libxml2"] }
+# lua（SecLuaEngine）保持 opt-in（Fedora 未启用）。默认值属于依赖 feature，写在
+# dep_options；临时关闭某功能用 `--component 'modsecurity=dep:libmodsecurity[-curl]'`。
+[dep_options.libmodsecurity."libmodsecurity@3.0"]
+features = ["ssdeep", "lmdb", "maxmind", "curl", "libxml2"]
 
 [default_components]

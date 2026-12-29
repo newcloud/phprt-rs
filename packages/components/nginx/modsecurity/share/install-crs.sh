@@ -17,12 +17,14 @@ MS_SRC="${MS_SRC:-/path/to/modsecurity-v3.0.19}"
 mkdir -p "$DEST/crs"
 
 tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' 0 1 2 15
 curl -fsSL -o "$tmp/crs.tar.gz" \
     "https://github.com/coreruleset/coreruleset/archive/refs/tags/v${CRS_VERSION}.tar.gz"
 tar xzf "$tmp/crs.tar.gz" -C "$tmp"
 cp "$tmp/coreruleset-${CRS_VERSION}/crs-setup.conf.example" "$DEST/crs/"
-cp -r "$tmp/coreruleset-${CRS_VERSION}/rules" "$DEST/crs/rules"
-rm -rf "$tmp"
+# 覆盖旧 rules/（重跑升级时不留下 rules/rules）；整个目录都要拷，.conf 引用同目录 .data
+rm -rf "$DEST/crs/rules"
+cp -R "$tmp/coreruleset-${CRS_VERSION}/rules" "$DEST/crs/rules"
 
 cp "$MS_SRC/modsecurity.conf-recommended" "$DEST/modsecurity.conf"
 cp "$MS_SRC/unicode.mapping" "$DEST/unicode.mapping"

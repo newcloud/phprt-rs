@@ -215,7 +215,8 @@ tarball 不含 `libinjection` 子模块，靠 pkg-config 找到 dep 里的 `libi
 `modules/ngx_http_modsecurity_module.so`；引擎库是依赖 `libmodsecurity` 3.0.19
 （`owasp-modsecurity/ModSecurity`，C++17，强制依赖 `yajl` 和 `pcre2`）。支持
 `static` 和 `dynamic`，默认 `dynamic`；`--static` 时模块编进 nginx 本体，
-libmodsecurity 及其依赖静态链接，nginx 运行时只动态依赖系统 libstdc++。
+libmodsecurity 及其依赖静态链接，nginx 运行时只动态依赖系统运行时库
+（libstdc++ / libm / libgcc_s / libc）。
 
 已经装过 nginx 时，`add` 直接写入方案并增量重编，不需要再跑 `install`：
 
@@ -238,7 +239,7 @@ phprt install nginx@1.31 --component modsecurity
 
 ### 可选库 feature
 
-`libmodsecurity` 的可选库都是 dep feature，打开时用 `/` 分隔写 feature 名，
+`libmodsecurity` 的可选库都是 dep feature，打开时用逗号 `,` 分隔写 feature 名，
 `libmodsecurity` 的 feature 通过组件转发：
 
 ```bash
@@ -252,7 +253,7 @@ phprt install nginx@1.31 \
 宿主系统里的同名库悄悄编进去。
 
 **默认方案**：nginx 的三个 product bundle（`bundles/product/nginx/nginx@1.29|1.30|1.31.toml`）
-通过 `[component_options.modsecurity."1.0"]` 写死了默认 feature，取 Fedora 43 的
+通过 `[dep_options.libmodsecurity."libmodsecurity@3.0"] features` 写死了默认 feature，取 Fedora 43 的
 `libmodsecurity` 打包（spec 里 `%configure --with-lmdb --with-pcre2 --without-pcre`，
 BuildRequires 含 ssdeep / libmaxminddb / libxml2 / lmdb / libcurl）为参考：默认
 `ssdeep` / `lmdb` / `maxmind` / `curl` / `libxml2` 打开，`lua`（`SecLuaEngine`）

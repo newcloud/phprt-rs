@@ -2,10 +2,12 @@ def target(ctx):
     return dep(
         # 必需依赖：YAJL（JSON 审计日志/测试）和 PCRE2（默认正则后端）。
         needs = ["yajl", "pcre2"],
-        # 7 个可选库（geoip 旧库不提供，见 ignored/configure）；全部默认关闭：
+        # 6 个可选库（geoip 旧库不做，见 configure）；recipe 默认全关：
         # 上游 MSC_CHECK_LIB 不带参数时会自动探测并扫描 /usr /usr/local /opt，
         # 宿主装了同名库就会悄悄编进去，所以每个都在关闭时显式 --without-X。
         # 打开时用 --with-X={dep:Y}（=PATH 分支：mandatory + 只在该前缀找）。
+        # nginx product bundle 通过 dep_options 默认开 ssdeep/lmdb/maxmind/
+        # curl/libxml2，lua 保持 opt-in（参考 Fedora 43 打包）。
         features = {
             "ssdeep": feature(
                 needs = ["ssdeep"],
@@ -44,23 +46,30 @@ def target(ctx):
                 desc = "@validateDTD / @validateSchema 操作符",
             ),
         },
+        # 已由 configure 固定的选项不在这里重复（--without-pcre / --without-geoip /
+        # --disable-doxygen-doc / --disable-doxygen-html / --disable-examples）。
         ignored = {
-            "--with-geoip": "遗留 GeoIP v1（.dat）后端，上游库已归档；GeoIP2 走 maxmind feature",
-            "--with-pcre": "遗留 PCRE1 后端，默认用 PCRE2",
-            "--enable-assertions": "调试用：打开断言，发布构建不需要",
-            "--enable-afl-fuzz": "模糊测试工具，发布构建不需要",
-            "--enable-parser-generation": "默认用随包预生成的 SecLang parser；重生成需要 flex/bison",
-            "--enable-mutex-on-pm": "性能调优开关（pm 操作加锁），默认保持关闭",
-            "--enable-regex-dollar-endonly": "改变 @rx 语义（DOLLAR_ENDONLY vs MULTILINE），默认保持上游行为",
-            "--enable-doxygen-doc": "文档生成，发布构建不需要",
-            "--enable-doxygen-dot": "文档生成，发布构建不需要",
-            "--enable-doxygen-man": "文档生成，发布构建不需要",
-            "--enable-doxygen-rtf": "文档生成，发布构建不需要",
-            "--enable-doxygen-xml": "文档生成，发布构建不需要",
-            "--enable-doxygen-chm": "文档生成，发布构建不需要",
-            "--enable-doxygen-chi": "文档生成，发布构建不需要",
-            "--enable-doxygen-ps": "文档生成，发布构建不需要",
-            "--enable-doxygen-pdf": "文档生成，发布构建不需要",
+            "--enable-assertions": "调试用途：打开断言，发布构建不需要",
+            "--enable-afl-fuzz": "调试用途：AFL 模糊测试入口，发布构建不需要",
+            "--enable-debug-logs": "调试用途：关闭 SecDebugLog 功能的调试开关",
+            "--enable-parser-generation": "调试用途：默认用随包预生成的 SecLang parser；重生成需要 flex/bison",
+            "--enable-valgrind": "调试用途：Valgrind 单测选项",
+            "--disable-valgrind-memcheck": "调试用途：Valgrind 单测选项",
+            "--disable-valgrind-helgrind": "调试用途：Valgrind 单测选项",
+            "--disable-valgrind-drd": "调试用途：Valgrind 单测选项",
+            "--enable-valgrind-sgcheck": "调试用途：Valgrind 单测选项",
+            "--enable-cxx-stdlib": "少用：libtool 的 C++ 标准库选择，默认由编译器决定",
+            "--enable-pic": "少用：libtool 的 PIC 优化模式，默认由 libtool 管理",
+            "--enable-mutex-on-pm": "少用：性能调优开关（pm 操作加锁），默认保持关闭",
+            "--enable-regex-dollar-endonly": "少用：改变 @rx 语义（DOLLAR_ENDONLY vs MULTILINE），保持上游默认",
+            "--enable-doxygen-dot": "调试用途：文档生成，发布构建不需要",
+            "--enable-doxygen-man": "调试用途：文档生成，发布构建不需要",
+            "--enable-doxygen-rtf": "调试用途：文档生成，发布构建不需要",
+            "--enable-doxygen-xml": "调试用途：文档生成，发布构建不需要",
+            "--enable-doxygen-chm": "调试用途：文档生成，发布构建不需要",
+            "--enable-doxygen-chi": "调试用途：文档生成，发布构建不需要",
+            "--enable-doxygen-ps": "调试用途：文档生成，发布构建不需要",
+            "--enable-doxygen-pdf": "调试用途：文档生成，发布构建不需要",
         },
         build = autoconf(
             configure = [

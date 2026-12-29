@@ -78,7 +78,9 @@ assert s["lto"]["product"]["enabled"] is True, s["lto"]
 PY
 grep -q -- '--add-dynamic-module=.*/modsecurity' <<<"$ver"
 ldd "$T/modules/ngx_http_modsecurity_module.so" > "$R/ldd.txt"
-! grep -q 'not found' "$R/ldd.txt"
+if grep -q 'not found' "$R/ldd.txt"; then
+    cat "$R/ldd.txt" >&2; exit 1
+fi
 smoke clang-lto "$T" 18104 yes
 
 # B. --static（gcc + LTO，模块编进本体，依赖全静态）
@@ -91,10 +93,20 @@ ver=$("$T/sbin/nginx" -V 2>&1)
 grep -q -- '--add-module=.*/modsecurity' <<<"$ver" \
     || { echo "FAIL static: missing --add-module" >&2; exit 1; }
 ldd "$T/sbin/nginx" > "$R/ldd.txt"
-! grep -q 'not found' "$R/ldd.txt"
-for lib in libmodsecurity libyajl libpcre2 libssl libcrypto libfuzzy liblmdb; do
+if grep -q 'not found' "$R/ldd.txt"; then
+    cat "$R/ldd.txt" >&2; exit 1
+fi
+for lib in libmodsecurity libyajl libpcre2 libssl libcrypto libfuzzy liblmdb \
+           libcurl libxml2 libmaxminddb libnghttp2 libidn2 libunistring libz; do
     if grep -q "$lib" "$R/ldd.txt"; then
         echo "FAIL static: nginx still links $lib dynamically" >&2; exit 1
+    fi
+done
+# 默认 5 个 feature 真的静态编进了 nginx（二进制已 strip，查保留的符号/常量串）
+strings "$T/sbin/nginx" > "$R/strings.txt"
+for sym in mdb_env_open fuzzy_hash_buf MMDB_open xmlReadMemory CURLOPT_XOAUTH2_BEARER; do
+    if ! grep -q "$sym" "$R/strings.txt"; then
+        echo "FAIL static: missing feature symbol $sym" >&2; exit 1
     fi
 done
 smoke static "$T" 18103 no

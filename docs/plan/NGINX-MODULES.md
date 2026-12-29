@@ -115,7 +115,7 @@ naxsi 的 `naxsi_core.rules`）、运行时配置、数据更新调度（`geoipu
 | 包 | 内容 |
 | --- | --- |
 | dep `yajl` | 2.1.0；上游只有 CMake 且 `cmake_minimum_required(2.6)` + `GET_TARGET_PROPERTY(... LOCATION)` 在 CMake 4 报错，改用 script 直接编 9 个 C 文件，装 `include/yajl/*.h`、`libyajl.so.2/.a`、`libyajl.pc`；libmodsecurity 强制依赖 |
-| dep `libmodsecurity` | 3.0.19；autotools，C++17；随包 `others/libinjection`、`others/mbedtls`；必需 yajl + pcre2；6 个可选库做成 dep feature（见下表），recipe 默认全关，nginx product bundle 通过 `component_options` 默认开 5 个（见下） |
+| dep `libmodsecurity` | 3.0.19；autotools，C++17；随包 `others/libinjection`、`others/mbedtls`；必需 yajl + pcre2；6 个可选库做成 dep feature（见下表），recipe 默认全关，nginx product bundle 通过 `dep_options` 默认开 5 个（见下） |
 | component `modsecurity` | `owasp-modsecurity/ModSecurity-nginx` 1.0.6；产物 `modules/ngx_http_modsecurity_module.so`；`needs = ["libmodsecurity"]`；`dep_configure = {"libmodsecurity": []}` 允许 `modsecurity=dep:libmodsecurity[...]` 转发 feature |
 
 可选库 feature（`libmodsecurity` 上；启用时 `--with-X={dep:Y}`，关闭时
@@ -131,8 +131,10 @@ naxsi 的 `naxsi_core.rules`）、运行时配置、数据更新调度（`geoipu
 | `libxml2` | 已有 `libxml2` 2.15 | `--with-libxml` / `--without-libxml`（flag 名是 libxml） | `@validateDTD` / `@validateSchema` |
 
 bundle 默认：`bundles/product/nginx/nginx@1.29|1.30|1.31.toml` 里
-`[component_options.modsecurity."1.0"]` 默认开启 `ssdeep` / `lmdb` / `maxmind` /
-`curl` / `libxml2`，`lua` 保持 opt-in。参考 Fedora 43 的 `libmodsecurity` 打包
+`[dep_options.libmodsecurity."libmodsecurity@3.0"] features` 默认开启 `ssdeep` /
+`lmdb` / `maxmind` / `curl` / `libxml2`，`lua` 保持 opt-in。依赖 feature 默认值
+归 dep_options（与 libxml2 / libcurl / libzip 一致），`dep:libmodsecurity[-curl]`
+才能在默认集合上做 delta；放 component_options deps 会被 CLI 的 dep: 整段替换掉。参考 Fedora 43 的 `libmodsecurity` 打包
 （`libmodsecurity-3.0.16-1.fc43.src.rpm`：spec 里 `%configure --with-lmdb
 --with-pcre2 --without-pcre`，BuildRequires 含 ssdeep / libmaxminddb / libxml2 /
 lmdb / libcurl，没有 lua）；实际二进制 `rpm -qpR` 也只链 libfuzzy / liblmdb /
@@ -159,8 +161,8 @@ libmaxminddb / libxml2 / libyajl / libpcre2-8。想换默认就显式写
   （`$LDFLAGS` 是 phprt 构建环境里全部 dep 前缀的 `-L`，`Libs.private` 随启用的
   feature 变化），并设 `YAJL_LIB={dep:yajl}/lib`（组件 `needs` 显式加 `yajl`）。
   dynamic 不加这些。`--static` 安装通过（默认 5 个 feature 也通过）：`sbin/nginx`
-  只动态链 libstdc++，不链 libmodsecurity / libcurl / libxml2 / liblmdb / libfuzzy /
-  libmaxminddb 等。
+  只动态链系统运行时（libstdc++ / libm / libgcc_s / libc），不链 libmodsecurity /
+  libcurl / libxml2 / liblmdb / libfuzzy / libmaxminddb 等。
 - 矩阵：默认 gcc + LTO（`-flto=auto`）、`--toolchain clang` + LTO
   （`-flto=thin`，dynamic）、`--static`（gcc + LTO）都通过烟测 200 / 403。
 - 运行期烟测：`load_module` + `modsecurity on` + `SecRule ARGS "@rx attack"
@@ -205,7 +207,8 @@ libmaxminddb / libxml2 / libyajl / libpcre2-8。想换默认就显式写
 | 2026-12-27 | `ngx-geoip2`（§3.1 完成） | 3.4 | nginx 1.31.11 dynamic + static 真实安装与 `load_module` / `geoip2` 烟测；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测 `geoip2_proxy`、`auto_reload`、stream；dynamic→static 切换后旧 `.so` 残留 | `tests/ci/history/20261227-1949-nginx-geoip2/` |
 | 2026-12-28 | `naxsi`（§3.2 完成） | 1.8 + dep `libinjection` 4.0.3 | nginx 1.31.11 dynamic + static 真实安装与 `naxsi_core.rules` 烟测（正常 200、SQLi 403）；`LibInjectionSql` / `LibInjectionXss`、`wl:1000` 白名单、`LearningMode` 功能测试通过；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测随包 whitelists/blocking/crs、`nxapi`/`nxtool`、`libinjection` static 变体；dynamic→static 切换后旧 `.so` 残留 | `tests/ci/history/20261228-1346-nginx-naxsi/` |
 | 2026-12-28 | `modsecurity`（§3.3 完成） | 连接器 1.0.6 + `libmodsecurity` 3.0.19 + dep `yajl` 2.1.0 / `ssdeep` 2.14.1 | nginx 1.31.11 默认安装（gcc + LTO）与规则烟测（正常 200、命中 403）；6 个 feature 全开构建，`@geoLookup` 加载测试 `.mmdb`、lmdb 生成 `modsec-shared-collections`、`@fuzzyHash` 命中 403；真实 nginx 配置 + `modsecurity_rules_file` + OWASP CRS 4.32.0（SQLi/XSS/LFI/POST/UA 均 403）；clang + LTO（`-flto=thin`）与 `--static` 通过烟测；1.29 / 1.30 只跑了 `plan` | 未编译 1.29 / 1.30；未测 `@validateDTD`/`SecRemoteRules`/`SecLuaEngine` 的算子级功能；`modsecurity.conf-recommended` 需要 `unicode.mapping`（已写进 NGINX.md）；顺带修了 `libmaxminddb.pc` 相对路径 | `tests/ci/history/20261228-1543-nginx-modsecurity/` |
-| 2026-12-29 | `modsecurity` 默认 feature | 同上 | 三份 nginx bundle 加 `[component_options.modsecurity."1.0"]`，默认开 ssdeep / lmdb / maxmind / curl / libxml2（参考 Fedora 43 spec），lua 保持 opt-in；1.31 默认安装 `ldd` 链上 5 个库、不链 libluajit；真实 nginx 配置 + CRS 复测通过；显式 `[-curl,-ssdeep]` 能关掉默认 feature | 只真实编译了 1.31；1.29 / 1.30 只跑了 `plan` | `tests/ci/history/20261228-1543-nginx-modsecurity/` |
+| 2026-12-29 | `modsecurity` 默认 feature | 同上 | 三份 nginx bundle 加 `[dep_options.libmodsecurity."libmodsecurity@3.0"]`，默认开 ssdeep / lmdb / maxmind / curl / libxml2（参考 Fedora 43 spec），lua 保持 opt-in；1.31 默认安装 `ldd` 链上 5 个库、不链 libluajit；真实 nginx 配置 + CRS 复测通过；plan 断言显式 `[-curl,-ssdeep]` 后剩 `libxml2, lmdb, maxmind` 且输出 `--without-curl` / `--without-ssdeep` | 只真实编译了 1.31；1.29 / 1.30 只跑了 `plan` | `tests/ci/history/20261228-1543-nginx-modsecurity/` |
+| 2026-12-29 | `modsecurity` review 修正 | 同上 | 默认 feature 改 `[dep_options.libmodsecurity."libmodsecurity@3.0"]`（`dep:[-curl]` 按 delta 生效）；`prepare` 幂等；补 libmodsecurity / ssdeep 的 ignored 盘点、yajl 版本参数化；`test.sh` 加 override plan 断言与 ssdeep 选择修正；`crs-test.sh` 加状态码/规则断言；`matrix-test.sh` 修 `! grep`、加静态 feature 符号检查；三个脚本 + CRS 复测全部通过 | 同上行未测项（1.29/1.30 未真实编译、算子级功能未测） | `tests/ci/history/20261228-1543-nginx-modsecurity/` |
 
 ## 5. 落地后要同步的现行文档
 

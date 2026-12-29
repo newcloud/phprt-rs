@@ -12,7 +12,7 @@
   `-V` 有 `--add-dynamic-module=.../modsecurity/v1.0.6`；
   `modules/ngx_http_modsecurity_module.so` 存在；`ldd` 解析到树内
   `libmodsecurity.so.3` / `libyajl.so.2`，rpath `$ORIGIN/../lib/phprt`；
-  bundle 的 `[component_options.modsecurity."1.0"]` 默认打开
+  bundle 的 `[dep_options.libmodsecurity."libmodsecurity@3.0"]` 默认打开
   ssdeep/lmdb/maxmind/curl/libxml2，`libmodsecurity.so.3` 的 `ldd` 链
   libcurl / libxml2 / liblmdb / libfuzzy / libmaxminddb，不链 libluajit
   （`--without-lua`）。
@@ -31,11 +31,14 @@
     进程 cwd 下出现 `modsec-shared-collections`（LMDB 单文件）。
   - `ssdeep`：用 dep 编出的 `bin/ssdeep` 给 4KB 文本生成 hash 文件，
     `SecRule REQUEST_BODY "@fuzzyHash <hashes> 50"` 对同样内容 POST 返回 403。
-- 另在 `/tmp/opencode/ngx-modsec` 树手工验证 static 模式：
-  `add nginx@1.31 'modsecurity=mode:static' --force` → `-V` 是
-  `--add-module=.../modsecurity/v1.0.6`，`sbin/nginx` 的 `ldd` 解析到树内
-  `libmodsecurity.so.3` / `libyajl.so.2`，不带 `load_module` 的配置烟测
-  200 / 403 通过（test.sh 未含这一步）。
+- static 模式由 `matrix-test.sh` 覆盖：`add nginx@1.31 'modsecurity=mode:static'
+  --force` / `install ... --static` → `-V` 是 `--add-module=.../modsecurity/v1.0.6`，
+  `sbin/nginx` 只动态链系统运行时（libstdc++ / libm / libgcc_s / libc），
+  不带 `load_module` 的配置烟测 200 / 403 通过。
+- 显式关默认 feature：`plan nginx@1.31 --component
+  'modsecurity=dep:libmodsecurity[-curl,-ssdeep]'` 输出
+  `features libxml2, lmdb, maxmind` 和 `--without-curl` / `--without-ssdeep`
+  （test.sh 里断言，未单独做真实构建）。
 
 ## 真实 nginx 配置 + OWASP CRS（`crs-test.sh`）
 
@@ -49,18 +52,23 @@
   后通过。
 - 结果：正常 `GET /` 200；SQLi（`?id=1' or '1'='1`）、XSS
   （`?q=<script>alert(1)</script>`）、LFI（`?file=../../../../etc/passwd`）、
-  POST SQLi（`user=admin'--`）、`-A sqlmap` 都是 403。
+  POST SQLi（`user=admin'--`）、`-A sqlmap` 都是 403。脚本逐个断言状态码
+  （不符合退出 1）并检查 `error.log` 至少命中 CRS 规则 `949110`。
 - `error.log` 命中规则 id：913100、920350、930100、930110、930120、932160、
   941100、941110、941160、941390、942100、949110。
 
-## 默认 feature（bundle `component_options`）
+## 默认 feature（bundle `dep_options`）
 
 `bundles/product/nginx/nginx@1.29|1.30|1.31.toml` 里加：
 
 ```toml
-[component_options.modsecurity."1.0"]
-deps = { libmodsecurity = ["ssdeep", "lmdb", "maxmind", "curl", "libxml2"] }
+[dep_options.libmodsecurity."libmodsecurity@3.0"]
+features = ["ssdeep", "lmdb", "maxmind", "curl", "libxml2"]
 ```
+
+依赖 feature 的默认值写在 dep_options（与 libxml2 / libcurl / libzip 一致）；
+放 `component_options.modsecurity.deps` 时 CLI 的 `modsecurity=dep:libmodsecurity[...]`
+会把整段请求替换掉，`[-curl]` 会变成空集合而不是保留其它默认值。
 
 参考 Fedora 43 的 `libmodsecurity-3.0.16-1.fc43.src.rpm`（用
 `source/get_and_extract.sh` 下载）：spec 的 `%build` 是
@@ -71,13 +79,15 @@ libcurl / libfuzzy / liblmdb / libmaxminddb / libxml2 / libyajl / libpcre2-8。
 所以默认开 5 个，`lua`（`SecLuaEngine`）保持 opt-in。`phprt plan` 里
 `dep:libmodsecurity` 的 `features` 是 `curl, libxml2, lmdb, maxmind, ssdeep`，
 configure 有 `--without-lua`；显式 `--component
-'modsecurity=dep:libmodsecurity[-curl,-ssdeep]'` 能关掉默认 feature。
+'modsecurity=dep:libmodsecurity[-curl,-ssdeep]'` 后 `features` 剩
+`libxml2, lmdb, maxmind`，配置输出 `--without-curl` / `--without-ssdeep`。
 
 ## 构建期处理
 
 - dep `yajl` 2.1.0：上游 CMake 在 CMake 4.3 报错（`cmake_minimum_required(2.6)`
   被拒，`GET_TARGET_PROPERTY(... LOCATION)` 也被拒），改 script 编 9 个 C 文件；
-  `yajl_version.h` 按模板生成，花括号用八进制 `printf` 生成以免被占位符解析。
+  `yajl_version.h` 按模板生成（MAJOR/MINOR/MICRO、soname 和库文件名都从
+  `self["version"]` 拆出来，不写死），花括号用八进制 `printf` 生成以免被占位符解析。
 - dep `ssdeep` 2.14.1：autotools，`make install` 顺带装 `bin/ssdeep`；没有
   pkg-config 文件，ModSecurity 的 `--with-ssdeep={dep:ssdeep}` 走手工扫描。
 - dep `libmodsecurity` 3.0.19：`--disable-examples`、`--disable-doxygen-doc`、
@@ -113,7 +123,11 @@ configure 有 `--without-lua`；显式 `--component
   之后通过：`-V` 是 `--add-module=.../modsecurity/v1.0.6`，`sbin/nginx` 的 `ldd`
   只剩 libstdc++ / libm / libgcc_s / libc（系统运行时），不链 libmodsecurity /
   libyajl / libpcre2 / libssl / libcrypto / libcurl / libxml2 / liblmdb / libfuzzy /
-  libmaxminddb；不带 `load_module` 烟测 200 / 403（默认 5 个 feature 开启时也一样）。
+  libmaxminddb / libnghttp2 / libidn2 / libunistring / libz；不带 `load_module`
+  烟测 200 / 403（默认 5 个 feature 开启时也一样）。另用 `strings` 断言静态
+  二进制保留了 5 个 feature 的符号/常量串：`mdb_env_open`、`fuzzy_hash_buf`、
+  `MMDB_open`、`xmlReadMemory`、`CURLOPT_XOAUTH2_BEARER`（`strings` 先落文件再
+  `grep`，避免 `pipefail` 下 `grep -q` 提前退出让 `strings` SIGPIPE 误判）。
 
 ## 未测项
 

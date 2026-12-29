@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ModSecurity v3（libmodsecurity 3.0.19 + ModSecurity-nginx 1.0.6）接入验证：
-# 1) 三个 nginx 系列 plan（默认 feature 来自 bundle 的 component_options）；
+# 1) 三个 nginx 系列 plan（默认 feature 来自 bundle 的 dep_options）；
 # 2) 1.31 dynamic 默认安装（ssdeep/lmdb/maxmind/curl/libxml2 默认开，lua 关）+
 #    规则烟测；3) 打开全部 6 个 feature 后链接检查 + maxmind @geoLookup /
 #    lmdb 集合文件 / ssdeep @fuzzyHash 运行期检查。
@@ -41,6 +41,17 @@ if "configure  --without-lua" not in txt:
 print("plan ok:", sys.argv[1])
 PY
 done
+
+# 1b. 显式 -name 在默认 feature 上关掉指定项（plan 解析结果）。
+run plan nginx@1.31 --component 'modsecurity=dep:libmodsecurity[-curl,-ssdeep]' \
+    > "$WORK/plan-override.txt"
+grep -q 'features   libxml2, lmdb, maxmind' "$WORK/plan-override.txt" \
+    || { echo "FAIL override features" >&2; exit 1; }
+grep -q 'configure  --without-curl' "$WORK/plan-override.txt" \
+    || { echo "FAIL override should disable curl" >&2; exit 1; }
+grep -q 'configure  --without-ssdeep' "$WORK/plan-override.txt" \
+    || { echo "FAIL override should disable ssdeep" >&2; exit 1; }
+echo "plan override ok"
 
 # 2. 默认安装（bundle 默认开 5 个 feature，lua 关）。
 run install nginx@1.31 --component modsecurity --offline --parallel 8 \
@@ -136,7 +147,11 @@ random.seed(1)
 s = "".join(random.choice(string.ascii_letters + " \n") for _ in range(4000))
 open(sys.argv[1], "w").write(s)
 PY
-SS=$(ls "$WORK"/.phprt/opt/ssdeep-*/bin/ssdeep | head -1)
+SS=""
+for f in "$WORK"/.phprt/opt/ssdeep-*/bin/ssdeep; do
+    if [ -x "$f" ]; then SS="$f"; break; fi
+done
+[ -n "$SS" ] || { echo "FAIL ssdeep binary not found" >&2; exit 1; }
 "$SS" "$WORK/known.txt" | cut -d, -f1 > "$WORK/known.hashes"
 
 cd "$WORK"

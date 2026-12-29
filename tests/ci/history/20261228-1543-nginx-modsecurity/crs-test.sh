@@ -52,14 +52,33 @@ cd "$D"
 sleep 1
 
 code() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@"; }
-echo "normal:     $(code 'http://127.0.0.1:18102/')"
-echo "sqli:       $(code "http://127.0.0.1:18102/?id=1%27%20or%20%271%27=%271")"
-echo "xss:        $(code 'http://127.0.0.1:18102/?q=%3Cscript%3Ealert(1)%3C/script%3E')"
-echo "lfi:        $(code 'http://127.0.0.1:18102/?file=../../../../etc/passwd')"
-echo "sqli-post:  $(code -d "user=admin'--" 'http://127.0.0.1:18102/')"
-echo "scanner-ua: $(code -A sqlmap 'http://127.0.0.1:18102/')"
+normal=$(code 'http://127.0.0.1:18102/')
+sqli=$(code "http://127.0.0.1:18102/?id=1%27%20or%20%271%27=%271")
+xss=$(code 'http://127.0.0.1:18102/?q=%3Cscript%3Ealert(1)%3C/script%3E')
+lfi=$(code 'http://127.0.0.1:18102/?file=../../../../etc/passwd')
+sqli_post=$(code -d "user=admin'--" 'http://127.0.0.1:18102/')
+scanner_ua=$(code -A sqlmap 'http://127.0.0.1:18102/')
 
 "$TREE/sbin/nginx" -p "$D" -c "$D/nginx.conf" -s stop
 
+failed=0
+check() {
+    local name="$1" want="$2" got="$3"
+    printf '%-12s %s\n' "$name:" "$got"
+    if [ "$got" != "$want" ]; then
+        echo "FAIL $name expected $want got $got" >&2
+        failed=1
+    fi
+}
+check normal 200 "$normal"
+check sqli 403 "$sqli"
+check xss 403 "$xss"
+check lfi 403 "$lfi"
+check sqli-post 403 "$sqli_post"
+check scanner-ua 403 "$scanner_ua"
+
 echo "rule ids:"
 grep -o 'id "[0-9]*"' "$D/error.log" | sort | uniq -c
+grep -q 'id "949110"' "$D/error.log" \
+    || { echo "FAIL no CRS rule hit in error.log" >&2; exit 1; }
+[ "$failed" = 0 ] || exit 1

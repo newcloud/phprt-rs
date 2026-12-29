@@ -23,7 +23,7 @@ def target(ctx):
             "NGX_IGNORE_RPATH": "YES",
         },
         prepare = [
-            "sed -i '/^    \\. auto\\/feature$/i\\    if [ \"$ngx_module_link\" = \"ADDON\" ]; then ngx_feature_libs=\"$ngx_feature_libs $LDFLAGS -lstdc++ -lpcre2-8 -lm $(pkg-config --static --libs modsecurity)\"; fi' config",
+            "if grep -q 'pkg-config --static --libs modsecurity' config; then :; else sed -i '/^    \\. auto\\/feature$/i\\    if [ \"$ngx_module_link\" = \"ADDON\" ]; then ngx_feature_libs=\"$ngx_feature_libs $LDFLAGS -lstdc++ -lpcre2-8 -lm $(pkg-config --static --libs modsecurity)\"; fi' config; fi; grep -q 'pkg-config --static --libs modsecurity' config",
         ],
         dep_configure = {"libmodsecurity": []},
         desc = "ModSecurity v3 nginx 连接器（ngx_http_modsecurity_module）",
