@@ -5,6 +5,12 @@ def target(ctx):
     # PHP_ADD_LIBRARY_WITH_PATH 按 $ext_shared 分流）。
     prepare = [
         "grep -q 'phprt: link zlib pkgconfig' config.m4 || perl -0pi -e 's~(    PHP_SUBST\\(XLSWRITER_SHARED_LIBADD\\)\\n)~    # phprt: link zlib pkgconfig\\n    PHP_ADD_LIBRARY_WITH_PATH(z, `pkg-config --variable=libdir zlib 2>/dev/null`, XLSWRITER_SHARED_LIBADD)\\n$1~' config.m4",
+        # 随包 minizip 的 zip.h 和 libzip 的 zip.h 同名；config.m4 把
+        # third_party/minizip 加进全局 include 后，静态折叠的 zip 扩展
+        # #include <zip.h> 会先找到 minizip 的 zip.h。去掉这条全局 -I，
+        # 只让 zip_io.c 用相对路径包含自己的 ioapi.h / unzip.h。
+        "perl -0pi -e 's~^ *PHP_ADD_INCLUDE\\(\\[PHP_EXT_SRCDIR/library/libxlsx/third_party/minizip\\]\\)\\n~~m' config.m4",
+        "perl -0pi -e 's~#include \"ioapi\\.h\"~#include \"../third_party/minizip/ioapi.h\"~; s~#include \"unzip\\.h\"~#include \"../third_party/minizip/unzip.h\"~' library/libxlsx/src/zip_io.c",
     ]
     if ctx["product_series"] == "8.6":
         # PHP 8.6 把 php_idate 从返回 int 改成 bool + 输出参数；

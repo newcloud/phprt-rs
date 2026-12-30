@@ -25,7 +25,14 @@ def target(ctx):
                 "artifacts": ["lib/libldap.so", "lib/liblber.so"],
             },
             static = {
-                "on": [],
+                "on": [
+                    # Platform Bundle 默认打开 openssl 的 zlib feature，静态
+                    # libcrypto.a 因此引用 zlib 符号（libcrypto.pc 的
+                    # Libs.private 有 -lz）。OpenLDAP configure 只做
+                    # AC_CHECK_LIB(ssl) 链接探测，不读 openssl.pc，静态构建
+                    # 时补上 -lz，否则报 Could not locate TLS/SSL package。
+                    "LIBS=-lz",
+                ],
                 "off": ["--disable-static"],
                 "artifacts": ["lib/libldap.a", "lib/liblber.a"],
             },
