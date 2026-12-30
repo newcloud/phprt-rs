@@ -1,6 +1,6 @@
 # dba 接入验证（2026-12-25）
 
-- 脚本：`test.sh`；完整日志 `/tmp/opencode/dba-matrix.log`（未入库）；结果摘要 `results.log`。
+- 脚本：`test.sh`；完整日志 `/tmp/opencode/dba-matrix.log` 只保留在本地，不随仓库提交。
 - 烟测：`tests/php-ext/dba.php <handler...>`。
 - 结果：36/36 PASS，每个用例安装阶段 0 条 `警告:`。
 

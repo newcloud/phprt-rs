@@ -1,6 +1,6 @@
 # odbc / pdo_odbc 接入验证（2026-12-26）
 
-- 脚本：`test.sh`；完整日志 `/tmp/opencode/odbc-matrix.log`（未入库）；结果摘要 `results.log`。
+- 脚本：`test.sh`；完整日志 `/tmp/opencode/odbc-matrix.log` 只保留在本地，不随仓库提交。
 - 烟测：`tests/php-ext/odbc.php`、`tests/php-ext/pdo_odbc.php`。
 - 结果：19/19 PASS；每个用例安装阶段 0 条 `警告:`；矩阵场景日志没有 PHP
   Warning / Notice / Fatal / Deprecated，也没有烟测 `FAIL` 行。

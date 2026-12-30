@@ -10,7 +10,7 @@
 - 编译器：gcc / g++ 15.3.1，x86_64
 - 测试框架：PHP 源码自带的 `run-tests.php`，跑 `ext/intl/tests`
 - 下载缓存：`/home/z/testphp/downloads`
-- 每步日志：`logs/phpt-<系列>.log.gz`（run-tests 原始输出）
+- 每步日志：run-tests 原始输出只保留在本地，不随仓库提交
 
 ## 结果总表
 
@@ -108,4 +108,4 @@ tests/ci/history/20261129-1830-intl/test.sh
 ```
 
 脚本按 `target/ci-intl-matrix/<系列>.<步骤>` 标记续跑；已完成的 plan / add /
-tests / remove 会跳过。原始 run-tests 输出在 `logs/`。
+tests / remove 会跳过。原始 run-tests 输出只保留在本地，不随仓库提交。

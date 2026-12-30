@@ -11,7 +11,7 @@
 
 验证结果：
 - 7.4～8.6 共 16 个 `plan`（`--disable-default-component all --component
-  mysqli|pdo_mysql`）全部带入 `dep:zlib`，见 `plans.log`。
+  mysqli|pdo_mysql`）全部带入 `dep:zlib`，见 `analysis.md`。
 - 实际安装 3 个用例全部成功且无声明闭包警告：
   - `php@8.2` shared 合并 `xz` / `fastchart` / `mysqlnd_ed25519` /
     `mysqlnd_parsec`：`ldd bin/php` 的 `libz.so.1` 解析到树内

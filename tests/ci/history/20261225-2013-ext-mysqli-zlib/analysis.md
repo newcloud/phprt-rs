@@ -17,8 +17,8 @@
 
 ## 计划验证
 
-`plans.log` 记录 7.4～8.6 共 16 个计划（每系列 `mysqli` / `pdo_mysql` 各一），
-命令为：
+7.4～8.6 共 16 个计划（每系列 `mysqli` / `pdo_mysql` 各一），日志只保留在本地、
+不随仓库提交，命令为：
 
 ```bash
 phprt --resources /home/z/testphp/phprtv3 plan php@<系列> \
