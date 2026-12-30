@@ -17,7 +17,7 @@ sha256 = 62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1
 
 ## 2. PHP 8.6 recipe
 
-> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、52 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,xattr,lzf,timezonedb,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv,yac}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
+> 实施说明：PHP 8.6 的 Package 迁移完成后，事实来源位于 `packages/product/php-8.6/`（产品、52 个带独立 Recipe 的内置组件、11 个固定核心组件和 `ext/` Recipe）、`packages/components/php/{ssh2,ast,mailparse,zstd,brotli,parallel,amqp,mongodb,opentelemetry,inotify,dio,ev,excimer,deepclone,xhprof,xattr,lzf,timezonedb,apfd,json_post,uuid,decimal,xlswriter,simdjson,maxminddb,snappy,uv,yac}/`、`packages/dep/` 与 `bundles/product/php/php@8.6.toml`（以及全扩展形态 `bundles/product/php/php-full-ext@8.6.toml`）；旧的迁移前文件已归档到 `old_recipes/`，不进入 Git、不再参与加载。迁移边界见 [PACKAGE-MIGRATION.md](PACKAGE-MIGRATION.md)。
 
 
 按 `php-8.6.0` 的 `ext/`、`config*.m4` 和 `configure --help` 核对：
@@ -46,7 +46,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 8.6 bundle 的顶层扩展默认线目前有 `ssh2`、`ast`、`mailparse`、`zstd`、`brotli`、
   `lz4`、`xz`、`fastchart`、`mysqlnd_ed25519`、`mysqlnd_parsec`、`uuid`、`decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac`、`parallel`、
   `amqp`、`mongodb`、`opentelemetry`、`inotify`、`dio`、`ev`、`excimer`、
-  `deepclone`、`xhprof`、`xattr`、`lzf`、`timezonedb`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
+  `deepclone`、`xhprof`、`xattr`、`lzf`、`timezonedb`、`apfd`、`json_post`、`raphf`、`http`；其余扩展没有写入 `LINES`，显式选择会停在选线阶段，不会产出
   必失败的计划。
 - `parallel` 1.2.16 只支持 PHP >= 8.0 且要求 ZTS；组件 recipe 用
   `constraints = [conflicts(fact = {"unit": "parent", "thread_safety": "nts"})]`
@@ -55,7 +55,7 @@ recipe 的功能内容不需要按正式版调整，注释与文档中的版本�
 - 全扩展形态 `php-full-ext@8.6`（`tag = "full-ext"`）默认 ZTS，入口
   `myphp-full-ext-8.6`，在 `[default_components]` 中启用全部 49 个内置组件（`gd` 打开全部
   8 个 feature，含 `intl`、XML 四件套、`bz2`、`dom`、`ftp`、`gmp`、`ldap`、`pdo_pgsql`、
-  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 33 个兼容 8.6 的外部扩展；
+  `pgsql`、`readline`、`snmp`、`soap`、`tidy`、`xsl`）和 35 个兼容 8.6 的外部扩展；
   默认依赖线补齐 `gd` 全功能、内置扩展与外部扩展的依赖，`plan` 不出现“自动使用唯一可用线”。
 
 ### 3.1 内置扩展 intl（ICU）
@@ -752,6 +752,51 @@ swoole。验证脚本和记录见 `tests/ci/history/20261220-1900-swoole-per-lin
   行为；8.5 / 8.6 `audit` 的 `component:timezonedb` 选项处置为 configure；记录见
   `tests/ci/history/20261229-2250-ext-timezonedb/`。
 - **未测**：上游无 PHPT；`php-full-ext@8.6` 完整安装与 ZTS 变体未跑。
+
+### 3.25 PIE apfd（2026-12-30，7.4～8.6）
+
+接入 PECL `apfd` 1.0.3：
+
+- **组件**：`packages/components/php/apfd/`，`modes = ["static", "shared"]`、
+  `modules = ["apfd"]`、`tools = [tool("autoconf", min = "2.68")]`、configure
+  `--enable-apfd`、ini `20-apfd.ini`；无外部依赖、无 `prepare`、无 INI / 函数 / 常量。
+  RINIT 在非 POST 请求上查找 `SG(known_post_content_types)`，调用已注册的
+  `post_reader` / `default_post_reader` / `sapi_handle_post()`，把结果写回 `$_POST` /
+  `$_FILES`；只在 Web SAPI（含 `cli-server`）生效。compat 覆盖 7.4～8.6。
+- **bundle**：7.4～8.6 `php@` / `php-full-ext@` 顶层及 `php-zts-embed@8.6` 加入
+  `apfd = "1.0"`；full-ext `[default_components]` 加入 `apfd`；无新增 `[deps]`。
+- **验证**：7.4～8.6 最小安装 shared / `--static` 与 `json_post` 合并安装 16/16 通过；
+  `tests/php-ext/apfd.php` 启动当前 PHP 的 `cli-server`，覆盖 PUT URL-encoded（含
+  charset）、PUT multipart 字段与文件上传、PATCH、POST 原生解析、空请求体，以及加载
+  `json_post` 时的 PUT/PATCH JSON 联合解析；8.5 / 8.6 `audit` 的 `component:apfd`
+  选项处置为 configure；记录见 `tests/ci/history/20261230-1540-ext-apfd-json-post/`。
+- **未测**：上游 PHPT 未跑（`001`～`003` 需 `--PUT--` SAPI 测试环境，
+  `json_post001` 需 `json_post`）；`php-full-ext@8.6` 完整安装与 ZTS 变体未跑。
+
+### 3.26 PIE json_post（2026-12-30，7.4～8.6）
+
+接入 PECL `json_post` 1.1.0：
+
+- **组件**：`packages/components/php/json_post/`，`modes = ["static", "shared"]`、
+  `modules = ["json_post"]`、`tools = [tool("autoconf", min = "2.68")]`、configure
+  `--enable-json-post`、ini `20-json_post.ini`；无外部库，硬依赖 PHP 内置 `json`
+  （`ZEND_MOD_REQUIRED("json")`）。MINIT 注册 `text/json` 与 `application/json` 的
+  SAPI POST 处理器；INI 为 `json_post.flags`、`json_post.onerror.{response,exit,warning}`；
+  解析 JSON 请求体，在结果是非空数组/对象时替换 `$_POST`，并注册运行期常量
+  `JSON_POST_ERROR`。
+- **PHP 8.6 补丁**：`prepare` 仅在 8.6 做两处兼容：`JSON_G(error_code)` →
+  `JSON_G(error_details).code`（PHP 8.6 `ext/json` 全局错误结构变化）；`zval_dtor(arg)`
+  → `zval_ptr_dtor_nogc(arg)`（PHP 8.6 删除 `zval_dtor` 宏，底层函数相同）。
+- **bundle**：7.4～8.6 `php@` / `php-full-ext@` 顶层及 `php-zts-embed@8.6` 加入
+  `json_post = "1.1"`；full-ext `[default_components]` 加入 `json_post`；无新增 `[deps]`。
+- **验证**：7.4～8.6 最小安装 shared / `--static` 与 `apfd` 合并安装 16/16 通过；
+  `tests/php-ext/json_post.php` 启动 `cli-server`，覆盖 POST `application/json` /
+  `text/json` / 带 charset、嵌套对象、空对象、根数组、标量忽略、畸形 JSON 默认行为、
+  `flags=0` 解析为 `stdClass`、`onerror.response` + warning、`onerror.exit`，以及加载
+  `apfd` 时的 PUT/PATCH JSON 联合解析；8.5 / 8.6 `audit` 的 `component:json_post`
+  选项处置为 configure；记录见 `tests/ci/history/20261230-1540-ext-apfd-json-post/`。
+- **未测**：上游 12 个 PHPT 未跑（依赖 `--POST_RAW--` CGI 环境）；`php-full-ext@8.6`
+  完整安装与 ZTS 变体未跑；`json_post.flags` 的 32 位大整数场景未单独验证（本地 64 位）。
 
 ## 4. 本轮变更
 

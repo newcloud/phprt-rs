@@ -1,0 +1,10 @@
+[versions."1.0"]
+artifacts = [
+  { version = "1.0.3", url = "https://pecl.php.net/get/apfd-1.0.3.tgz", sha256 = "de222ad4231f410d71b8232b01e3e22c9cc27a68e6d272f153b230f2b048995f" },
+]
+
+[upstream]
+url = "https://pecl.php.net/rest/r/apfd/allreleases.xml"
+link = "<r><v>(?P<link>[^<]+)</v><s>stable</s></r>"
+version = "(?P<version>[0-9]+(?:\\.[0-9]+)*[a-zA-Z]*[0-9]*)"
+join = "https://pecl.php.net/get/apfd-{link}.tgz"

@@ -36,6 +36,8 @@ xhprof = "2.3"
 xattr = "1.4"
 lzf = "1.7"
 timezonedb = "2026"
+apfd = "1.0"
+json_post = "1.1"
 opentelemetry = "1.5"
 
 # 依赖库的默认版本线，按 dep recipe 的名字索引。

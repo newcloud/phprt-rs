@@ -11,7 +11,7 @@
 已完成 7.4～8.6 / 8.1～8.6 / 8.2～8.6 对应声明系列的合并安装矩阵、fastchart
 PNG/JPEG/WebP feature 组合与 8.5 / 8.6 `audit` 检查，均通过。C3 的 `uuid`、
 `decimal`、`xlswriter`、`simdjson`、`maxminddb`、`snappy`、`uv`、`yac` 也已完成，
-C3 全部完成；C2、C3 均已完成。P1 内置 `dba` 已完成（2026-12-25），内置 `odbc` / `pdo_odbc` 已完成（2026-12-26）。PIE 候选 `xattr` 已完成（2026-12-28），PIE 候选 `lzf`、`timezonedb` 已完成（2026-12-29）。下一项：§3.2 剩余非 static-php-cli 内置候选（`pdo_firebird` / `pspell` / `xmlrpc`；`pdo_dblib` 暂不接入）与 §3.3 剩余 PIE 候选按需评估。
+C3 全部完成；C2、C3 均已完成。P1 内置 `dba` 已完成（2026-12-25），内置 `odbc` / `pdo_odbc` 已完成（2026-12-26）。PIE 候选 `xattr` 已完成（2026-12-28），PIE 候选 `lzf`、`timezonedb` 已完成（2026-12-29），PIE 候选 `apfd`、`json_post` 已完成（2026-12-30，联合测试）。下一项：§3.2 剩余非 static-php-cli 内置候选（`pdo_firebird` / `pspell` / `xmlrpc`；`pdo_dblib` 暂不接入）与 §3.3 剩余 PIE 候选按需评估。
 `xlswriter` 子计划见 [xlswriter-接入子计划](xlswriter-接入子计划.md)。
 
 ## 1. 对比基线与现状
@@ -19,7 +19,7 @@ C3 全部完成；C2、C3 均已完成。P1 内置 `dba` 已完成（2026-12-25�
 | 类别 | static-php-cli | 当前 phprt |
 | --- | --- | --- |
 | 内置扩展清单 | `builtin-extensions.yml` 56 项 | 49 个内置 Recipe + 11 个核心组件 |
-| 外部扩展 | 62 个 `ext-*.yml` | 47 个 `packages/components/php/*` |
+| 外部扩展 | 62 个 `ext-*.yml` | 49 个 `packages/components/php/*` |
 | 已完成外部批 | — | C1 的 7 个扩展；C2 的 `raphf` / `http` / `lz4` / `xz` / `fastchart` / `mysqlnd_ed25519` / `mysqlnd_parsec`；C3 的 `uuid` / `decimal` / `xlswriter` / `simdjson` / `maxminddb` / `snappy` / `uv` / `yac`；`mailparse` 为 phprt 额外外部组件 |
 
 口径说明：
@@ -163,7 +163,8 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | 状态 | 候选 | 说明 |
 | --- | --- | --- |
 | [x] | `xattr` | 1.4.2（PECL `xattr`）；无外部依赖（glibc `sys/xattr.h`），仅 Linux；7.4～8.6 shared / `--static`、烟测与 `audit` 通过，记录见 §5 |
-| [ ] | `apfd` | 无外部依赖小扩展 |
+| [x] | `apfd` | 1.0.3（PECL `apfd`）；无外部依赖；RINIT 为非 POST 请求调用已注册 SAPI 表单处理器；7.4～8.6 shared / `--static`、SAPI 烟测与 `audit` 通过，记录见 §5 |
+| [x] | `json_post` | 1.1.0（PECL `json_post`）；无外部库，依赖内置 `json`；PHP 8.6 `prepare` 适配 `error_details.code` 与 `zval_ptr_dtor_nogc`；7.4～8.6 shared / `--static`、SAPI 烟测与 `audit` 通过，记录见 §5 |
 | [ ] | `CSV` | 无外部依赖小扩展 |
 | [x] | `lzf` | 1.7.1（PECL `lzf`）；无外部依赖（随包 liblzf），7.4～8.6 shared / `--static`、烟测与 `audit` 通过，记录见 §5 |
 | [x] | `timezonedb` | 2026.6（PECL `timezonedb`）；无外部依赖（随包 tzdata，替换 date 时区库）；7.4～8.6 shared / `--static`、烟测与 `audit` 通过，记录见 §5 |
@@ -229,6 +230,7 @@ C4 只在有实际需求时逐项确认，不批量硬塞进 C2/C3 矩阵；每�
 | 2026-12-28 | `xattr`（PIE 候选） | `xattr` 1.4 / 1.4.2 | 7.4～8.6 最小安装 shared + `--static`；16/16 通过；`tests/php-ext/xattr.php` 覆盖 `xattr_supported`、set/get/list/remove、`XATTR_USER` / `XATTR_ALL`、`XATTR_CREATE` / `XATTR_REPLACE`、二进制值与缺失属性无 warning；`audit` 8.5 / 8.6 的 `component:xattr` | `tests/ci/history/20261228-1500-ext-xattr/` | 未跑上游 PHPT（`003-set-get-link.phpt` 需 root 且预期依赖 SELinux 属性）、`php-full-ext@8.6` 完整安装和 ZTS 变体；仅 Linux；无外部依赖 |
 | 2026-12-29 | `lzf`（PIE 候选） | `lzf` 1.7 / 1.7.1 | 7.4～8.6 最小安装 shared + `--static`；16/16 通过；`tests/php-ext/lzf.php` 覆盖 `lzf_compress` / `lzf_decompress` 往返、固定向量、二进制与空串、`lzf_optimized_for`、`lzf.compress` 流过滤器的 `ZV` 分块与损坏数据 warning；`audit` 8.5 / 8.6 的 `component:lzf` | `tests/ci/history/20261229-2200-ext-lzf/` | 未跑上游 PHPT（`005.phpt` 的 `lzf.decompress` 流过滤器上游未实现并标 XFAIL）、`php-full-ext@8.6` 完整安装和 ZTS 变体；`--enable-lzf-better-compression` / `--with-liblzf` 未启用 |
 | 2026-12-29 | `timezonedb`（PIE 候选） | `timezonedb` 2026 / 2026.6 | 7.4～8.6 最小安装 shared + `--static`；16/16 通过；`tests/php-ext/timezonedb.php` 断言 `timezone_version_get()` 为 `2026.6`、`DateTimeZone` / `date` 行为；`audit` 8.5 / 8.6 的 `component:timezonedb` | `tests/ci/history/20261229-2250-ext-timezonedb/` | 上游无 PHPT；`php-full-ext@8.6` 完整安装和 ZTS 变体未跑；`php_date_set_tzdb()` 只在扩展版本高于 PHP 内置 tzdb 时替换 |
+| 2026-12-30 | `apfd` + `json_post`（PIE 候选，联合） | `apfd` 1.0 / 1.0.3；`json_post` 1.1 / 1.1.0 | 7.4～8.6 最小安装 shared + `--static` 合并安装；16/16 通过；`tests/php-ext/apfd.php` 经 `cli-server` 覆盖 PUT/PATCH URL-encoded、multipart 上传、POST 原生解析与空请求体；`tests/php-ext/json_post.php` 覆盖 POST `application/json` / `text/json`、嵌套/空对象/根数组/标量、`flags=0`、`onerror.response`/`warning`/`exit`，以及两扩展同时加载的 PUT/PATCH JSON 联合解析；`audit` 8.5 / 8.6 的 `component:apfd` / `component:json_post` | `tests/ci/history/20261230-1540-ext-apfd-json-post/` | 上游 PHPT 未跑（apfd 需 `--PUT--`，json_post 需 `--POST_RAW--` CGI 环境）；`php-full-ext@8.6` 完整安装和 ZTS 变体未跑；json_post 32 位大整数 flags 场景未单独验证（本地 64 位） |
 
 记录约定：
 
