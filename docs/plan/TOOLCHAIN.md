@@ -31,7 +31,7 @@
 | --- | --- | --- |
 | 组合靠拼 | 编译器、Linker、LTO 配方、Strip 分组、sccache 各自解析；`fedora43` 的 `linker = "system"` 让 clang 落到 GNU ld，ThinLTO 下 `_tsrm_ls_cache` 报 `TLS definition ... mismatches non-TLS reference` | 已改为 Linker 跟随编译器族（gcc = bfd、clang = lld），见 `tests/ci/history/20261230-1230-clang-lld-oci/` |
 | 环境变量注入能被覆盖或忽略 | libedit recipe 写 `CPPFLAGS=` 覆盖了注入值；bzip2 / libaio / luajit 不读 `LDFLAGS`；nginx 要 `make LINK='$(CC) '"$LDFLAGS"` | 逐个 recipe 处理 |
-| 宿主头文件 / 库悄悄混入 | libedit 的 `<ncurses/ncurses_dll.h>` 落到宿主 `ncurses-devel`（6.5，phprt 的是 6.6）；net-snmp 编译命令里有 `-I/usr/include/libnl3` | 只在 OCI 镜像缺包时才暴露；libedit 已修，net-snmp 未查 |
+| 宿主头文件 / 库悄悄混入 | libedit 的 `<ncurses/ncurses_dll.h>` 落到宿主 `ncurses-devel`（6.5，phprt 的是 6.6）；net-snmp 自动探测到宿主 libnl3：`-I/usr/include/libnl3`、`libnetsnmpmibs.so` 的 DT_NEEDED 有 `libnl-3.so.200`（`tests/ci/history/20261230-1520-netsnmp-libnl-runtime-lib/`） | 只在 OCI 镜像缺包时才暴露；安装后检查对 shared 只列为「系统库」、对 static 完全看不到。libedit 补 include 根，net-snmp 加 `--without-nl` |
 | 静态传递依赖靠手写 | openldap 的 `AC_CHECK_LIB(ssl)` 不读 `openssl.pc`，缺 `-lz`；PHP ldap 的 `LIBS` | recipe 里手写 `LIBS` |
 | 编译器只能用宿主 | clang 版本由发行版决定（Fedora 43 为 21.1.8） | 无 |
 | 产物运行库由构建环境决定 | [OCI.md §10.1](../manual/OCI.md) | 无法指定目标 glibc |
@@ -129,6 +129,10 @@ dir = "local"     # local（<build>/toolcache/<工具>/）/ system
 | 泄漏审计 | 参数里出现 phprt 前缀以外的 `-I` / `-L` / `-isystem` 时记录；`audit` 只记录，`enforce` 报错（Nix `NIX_ENFORCE_PURITY`） | libedit、net-snmp 这类问题提前暴露 |
 | 强制注入 | 依赖的 `-I` / `-L` / `-rpath`、LTO、Linker、target 在 wrapper 里加，不再只靠环境变量 | recipe 覆盖 `CPPFLAGS`、构建系统不读 `LDFLAGS` |
 
+- 泄漏审计不是单独开发的功能：wrapper 本来就经手每一次编译器调用，看到参数后按
+  「允许的前缀」（opt、构建目录、工具链自身）分类就是审计，和变体（shared / static）无关。
+  net-snmp 的 `-I/usr/include/libnl3` 在 static 下安装后检查看不到，wrapper 在编译时就能
+  看到。`-l` 不带路径，需要配合 `-Wl,--trace` 才知道实际打开了哪个文件（待验证）。
 - wrapper 脚本内容和它读取的变量进入 build_id。
 - 编译器默认搜索路径（如 `/usr/include` 本身）不出现在参数里，参数审计看不到。
   补充手段待定：用 `-MD` 生成的依赖文件检查实际读取的头文件，或在 zig 显式 target

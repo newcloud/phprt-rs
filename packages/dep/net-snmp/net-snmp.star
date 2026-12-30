@@ -18,6 +18,12 @@ def target(ctx):
                 "--without-perl-modules",
                 "--without-python-modules",
                 "--without-rpm",
+                # libnl 只给 agent 的 MIB 模块取 netlink 数据（tcpTable / dot3stats /
+                # defaultrouter_linux.c），客户端库不用。configure 默认 auto 探测，
+                # 宿主装了 libnl3-devel 就把 -I/usr/include/libnl3 写进 net-snmp-config
+                # --cflags、-lnl-3 -lnl-route-3 写进 libnetsnmpmibs.so 的 DT_NEEDED，
+                # 用的是宿主库（2026-12-30 runtime-lib 实测）。显式关掉。
+                "--without-nl",
                 # SNMPv3 的认证 / 加密走树内 OpenSSL；net-snmp-config 会把它写进
                 # external libs，静态折叠时由依赖图提供对应静态库。
                 "--with-openssl={dep:openssl}",
