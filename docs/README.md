@@ -68,6 +68,7 @@
 | [扩展与依赖主线版本升级方案](plan/扩展与依赖主线版本升级方案.md) | 汇总上游扫描发现的主线 / 补丁候选，约定旧线保留、按 PHP 系列实测兼容后写 Bundle 默认线，并覆盖 PHP、nginx、GreatSQL 的测试矩阵 |
 | [static-php-cli 剩余扩展接入方案](<plan/static-php-cli-剩余扩展接入方案.md>) | 汇总 static-php-cli 对比下的剩余外部/内置扩展、C2 余项、C3、C4、内置 `dba` / `odbc`、PIE 候选和版本补线；按项接入，每项测试通过后更新本页进度记录，作为剩余扩展接入的统一入口 |
 | [Toolchain 层重构](plan/TOOLCHAIN.md) | Toolchain 作为完整单元统一声明、`goruntime` 推广为 `[runtime]`、编译器 wrapper（分发 / 日志 / 泄漏审计 / 强制注入）与 Zig 接入；先参考 Spack、Nix、static-php-cli 再讨论 |
+| [源码补丁：patch 与 prepare 并存](plan/PATCHES.md) | 讨论稿：现有 prepare 的风险统计、patch / prepare 分界、参考 Spack / Nix、patch 不单独成包、一等 patch 草案、meson 在 prepare / make 里调用 patch 的过渡做法与缺口 |
 | [对照 static-php-cli 的构建体系改进](<plan/对照-static-php-cli-的构建体系改进.md>) | 在扩展静态编译、第三方库静态化和产物裁剪/可复现三方面对照 static-php-cli，列出 P0-2～P2 改进项和验收方式 |
 | [构建后验证与组件测试方案](plan/构建后验证与组件测试方案.md) | 对照 static-php-cli 的 `--ri`、ext-tests 和 SAPI 烟测，定义安装后结构验证、组件功能烟测、SAPI 与版本升级测试分层；当前只写方案，不新增 PHP 功能测试代码 |
 | [补丁回写可配置与按版本回放](plan/补丁本地源与可信复用.md) | `[catalog] write_back` 默认不回写 `source.toml`；`--lock` 回放时 `source.toml` 之外的版本先按导出的 `{项名}/{文件名}` 命中缓存，没缓存再从上游列表按版本找到并下载 |
