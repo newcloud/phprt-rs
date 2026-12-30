@@ -21,6 +21,7 @@ artifacts = [
   { version = "6.2.5", url = "https://pecl.php.net/get/swoole-6.2.5.tgz", sha256 = "edafabbfe5eb125a2be4c83e437667a83b7d7aabc801ba410ff92724ba83e88c" },
   { version = "6.2.6", url = "https://pecl.php.net/get/swoole-6.2.6.tgz", sha256 = "5f9e31ae884013932890560db8242d39fc00f586fe642c54e9b76aba6833f013" },
   { version = "6.2.7", url = "https://pecl.php.net/get/swoole-6.2.7.tgz", sha256 = "fe9019a07cd72d7c349e1baff841a9956d3531aacb90e6515159dc73788db5d3" },
+  { version = "6.2.8", url = "https://pecl.php.net/get/swoole-6.2.8.tgz", sha256 = "a9003af0b68fc5408ef7b3547011b2dd20b94f0ea2b189fc6aa5dec46eb3424c" },
 ]
 
 [versions."6.3"]
