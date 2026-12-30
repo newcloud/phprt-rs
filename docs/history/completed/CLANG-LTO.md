@@ -1,21 +1,26 @@
 # Clang 支持、编译器选择与 LTO
 
-状态：部分实现（方案，未全部实现）。任务 1（GCC 的 LTO / Fedora 43 方式）已完成；
-首期宿主 Clang 选择已落地（`[compilers.gcc]` / `[compilers.clang]`、`--toolchain`、
-Bundle `compiler` / `compiler_fallback`、宿主探测与冒烟测试、`CC` / `CXX` 与 CMake
-编译器注入、状态与 scheme 导出），现行行为见 [USER.md](../manual/USER.md)；
-`llvm` binutils 组（`AR` / `RANLIB` / `NM` 注入）与 `llvm` Strip 分组、recipe 的
-`toolchain(clang = [...])` 档位和 `compiler_conflicts` 冲突声明（含 Bundle 回退跳过与
-`audit` 展示）也已落地；任务 3 的 Clang thin LTO 配方、LLVMgold.so 探测与冒烟测试、
-`ctx["compiler"]`（PHP 只在 GCC 下加 `-ffixed-*`）已落地，GreatSQL 保持 `lto = "self"`；
-受管 LLVM 工具链下载仍未实现；Ubuntu 构建实例已完成（见 [OCI-UBUNTU-ROOTLESS](../history/completed/OCI-UBUNTU-ROOTLESS.md)）。任务 1 方案与验收记录见
-[GCC-LTO.md](../history/completed/GCC-LTO.md)。
+状态：已完成（2026-12-30 归档）。任务 1（GCC LTO）见 [GCC-LTO.md](GCC-LTO.md)；
+任务 2（宿主 Clang 选择、探测与冒烟测试、CC / CXX / CMake 注入、`llvm` binutils 与 Strip
+分组、`toolchain(clang = [...])` 档位、`compiler_conflicts`）和任务 3（Clang thin LTO 配方、
+LLVMgold.so 探测、lld、LTO 时 `--strip-debug`、PHP ifunc 绕过、GreatSQL `lto = "self"`）
+已落地，现行行为见 [USER.md](../../manual/USER.md) 和 [TOOLS.md](../../design/TOOLS.md)。
 
-现有机制见 [DESIGN.md](../design/DESIGN.md)、[CONTRACT.md](../design/CONTRACT.md) 和
-[TOOLS.md](../design/TOOLS.md)：编译器版本档位在 recipe 的 `toolchain(...)`，Linker 在
-`packages/toolchain.toml` 的能力表加 bundle `[toolchain]` / `--linker` 选择，Strip 分
-Build Environment Strip 和 Product Strip 两组策略。本文只设计编译器族（GCC / Clang）的
-选择、声明和校验，不改变默认使用 GCC 的行为。
+宿主缺 Clang 的处理：缺命令进 `host commands` 并给出装包命令，OCI 构建实例自动装包；
+`libstdc++` 头文件、crt、`libgcc` 不逐项探测，由 C / C++（`<iostream>`）编译链接冒烟测试
+覆盖，失败时报编译器原始输出。fedora43、debian13、ubuntu24.04、openEuler 24.03、
+almalinux9 / 10 的 OCI 实例均验证通过（`tests/ci/history/20261224-1200-clang-oci-nginx/`、
+`20261225-1730-ubuntu-oci/`、`20261225-1900-el-oci/`、`20261230-1230-clang-lld-oci/`）。
+
+未实现并移出本方案：§7 的受管 LLVM 工具链下载（catalog 预编译包、clang / lld /
+llvm-ar 版本组、宿主优先、离线不可用），并入 [TOOLCHAIN.md](../../plan/TOOLCHAIN.md)。
+
+与正文不同的现行行为：Linker 不再由 bundle `[toolchain] linker` 选择，改为跟随编译器族
+（`[compilers.gcc] linker = "bfd"`、`[compilers.clang] linker = "lld"`），`--linker` 强制
+覆盖；clang + bfd（LLVMgold）只在用户显式 `--linker bfd` 时出现，ThinLTO 下有
+`_tsrm_ls_cache` TLS 链接问题（`tests/ci/history/20261230-1230-clang-lld-oci/`）。
+下文 §3.2、§6、任务 3 里关于 bundle Linker 偏好与 `allowed_linkers = ["bfd", "lld"]`
+的描述按当时设计保留，不代表现状。
 
 ## 1. 目标
 
@@ -171,9 +176,10 @@ recipe 默认不声明编译器专属信息，继承能力表里的全局基线�
 
 ## 6. 与现有机制的关系
 
-- **Linker**：仍是独立的安装级选择，由能力表和 `[toolchain]` / `--linker` 决定；编译器
-  不能改变链接器。两者组合的约束（例如 Clang LTO 需要 lld 或带 `LLVMgold.so` 的
-  bfd / gold）在解析期一起校验，且插件存在与否要实际探测。
+- **Linker**：`--toolchain` 选的是一整套工具链，Linker 是其中一项。选择顺序为
+  `--linker` > `[compilers.<族>] linker`（gcc 为 `bfd`，clang 为 `lld`），Bundle 不配置
+  Linker；工具链自带的 Linker 是硬要求，缺工具报错、不回退。`--linker` 由用户自己
+  决定，可覆盖工具链默认值。Clang LTO 搭配 bfd 时仍探测 `LLVMgold.so`。
 - **Binutils**：`ar` / `ranlib` / `nm` 随选中的编译器族一起确定；GCC 与 Clang 各用自己
   的一组（含 LTO 时对应的 `gcc-ar` / `llvm-ar`）。
 - **Strip**：`[strip]` 增加 `llvm` 分组，与现有 `gnu` 分组并列。Strip 工具按本次选中的
@@ -237,7 +243,7 @@ enabled = false       # Debian 没有稳定的默认 LTO 方案，不启用依�
 - **PHP 的 Product Bundle 不配置 `[product_build.lto]`，默认关闭 Product LTO**：Zend
   在 LTO 下曾需要专门的 GCC 全局寄存器兼容处理；PHP 8.6 由上游 `Zend.m4` 处理，
   7.4–8.5 由 recipe 动态补固定寄存器 LDFLAGS（见
-  [PHP-LTO](../history/completed/PHP-LTO.md)），显式 `--lto` 已按该方案支持。所以
+  [PHP-LTO](PHP-LTO.md)），显式 `--lto` 已按该方案支持。所以
   `fedora43` 的依赖 LTO 开启不会破坏现有 PHP 安装；nginx / GreatSQL 通过 Product
   Bundle 的 `[product_build.lto] enabled = true` 默认开启 Product LTO。本 Clang LTO
   任务不改变 PHP 的默认关闭，也不把 GCC 的固定寄存器参数套到 Clang 上。
@@ -386,7 +392,7 @@ allowed_linkers = ["bfd", "lld"]
 
 顺序固定为任务 2、任务 3：先添加 Clang（不含 Clang LTO），再加 Clang 的 LTO。
 任务 1（GCC LTO / Fedora 43 方式）已完成，见
-[GCC-LTO.md](../history/completed/GCC-LTO.md)；任务 2 复用其 LTO 策略、CLI/state/Bundle
+[GCC-LTO.md](GCC-LTO.md)；任务 2 复用其 LTO 策略、CLI/state/Bundle
 和注入通道。
 
 ### 任务 2：添加 Clang（不包含 Clang LTO）
@@ -463,7 +469,7 @@ Clang LTO，LTO 时静态库只做 `--strip-debug` 保留 LTO 段（见
 - **Strip 与身份**：按 Fedora 43 的 `brp-strip-lto` 方式处理 Clang 的 fat `.o` / `.a`
   （移除 `.llvm.lto` 等段并保留原生代码）；Clang LTO 参数、LLVM 版本和插件版本进入
   `build.json`、`build_id`、marker 和缓存键。单编译器约束不变，不引入跨族混链。
-- **PHP 不在本任务**：PHP 的 GCC LTO 已由 [PHP-LTO](../history/completed/PHP-LTO.md)
+- **PHP 不在本任务**：PHP 的 GCC LTO 已由 [PHP-LTO](PHP-LTO.md)
   单独实现，PHP Product Bundle 的 Product LTO 默认关闭保持不变（依赖的 Build
   Environment LTO 仍按平台默认）；Clang LTO 任务不自动给 PHP 启用 Clang LTO，也不
   改变 PHP 的显式 `--lto` 行为。

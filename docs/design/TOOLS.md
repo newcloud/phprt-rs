@@ -13,7 +13,7 @@
 - **Toolchain**：gcc / g++ 这类基础编译环境。产品声明版本档位，每档可以带兼容
   CFLAGS；Rust 只探测、选档、记录，不下载 gcc；执行环境由构建环境决定
   （[BUILD-IMAGES.md](../manual/OCI.md)）。glibc 不声明；Linker 由
-  `packages/toolchain.toml` 能力表和 bundle `[toolchain]` / `--linker` 选择。
+  `packages/toolchain.toml` 能力表选择：`--linker` > 选中编译器族自带的 `linker`（gcc 为 bfd，clang 为 lld）。
 
 两者都不新建一套平行的构建管线：Tool 复用现有 dep 节点的下载、解压、构建、日志、
 签名和跳过逻辑；Toolchain 只做环境探测和参数合并。
@@ -107,8 +107,8 @@ tools = [
 
 - 只要它**会被构建命令执行**、且不是链接进产物的库，就是 Tool。
 - 只要它决定**编译器**，就是 Toolchain。glibc 不声明；ld / binutils 也不在这里
-  声明——Linker 由 `packages/toolchain.toml` 的能力表 + bundle `[toolchain]` /
-  `--linker` 选择，不声明版本。
+  声明——Linker 由 `packages/toolchain.toml` 的能力表选择（`--linker` > 编译器族自带的
+  `linker`），不声明版本。
 - 不要只凭名字判断：`cmake` 是 Tool，`libcmake` 若是库则仍是 dep；`autoconf` 是
   Tool，`m4` 也是 Tool，但 `libxml2` 不是。
 - Toolchain 默认不下沉到 dep / component。产品声明的 gcc 范围覆盖整次构建；
@@ -459,7 +459,7 @@ gcc / g++ 不是 Tool：它们是**宿主机提供的编译环境**，只做版�
 - 构建镜像时要按它们核对实例里的编译器。
 
 glibc 不声明；ld / binutils 也不在这里声明——Linker 由能力表
-`packages/toolchain.toml` + bundle `[toolchain]` / `--linker` 选择，不声明版本；
+`packages/toolchain.toml` 选择（`--linker` > 编译器族自带的 `linker`），不声明版本；
 它们只影响编译出的程序能否在目标系统上运行，不影响能不能编。
 
 因此 Toolchain 现在的交付物是：
@@ -520,7 +520,7 @@ TARGET = product(
   选择）时生效，`clang` 只在 `--toolchain clang` 时生效，C / C++ 共用一个版本，可写
   `cflags` 和 `cxxflags`。没有 `glibc` / `binutils` 档位；binutils 组随编译器族在
   `packages/toolchain.toml` 的 `[compilers.<族>]` 声明（`ar` / `ranlib` / `nm` / `strip`）。Linker 由
-  `packages/toolchain.toml` 和 bundle `[toolchain]` / `--linker` 选择，不写进
+  `packages/toolchain.toml`（`--linker` > 编译器族自带的 `linker`）选择，不写进
   `toolchain(...)`。LTO 由 recipe 顶层 `lto` 声明，不写进 `toolchain(...)`。
 - `min` 包含；`max` 按写出的段数包含：`max = "13"` 允许 13.x、拒绝 14.0。
   具体比较语义和 `tool(max = ...)` 共用一份实现。
@@ -535,7 +535,7 @@ TARGET = product(
   - 与产品区间求交集；交集为空时报错，并点出节点和两条约束；
   - 只做断言，**不提供 cflags**；flags 始终只来自产品档位；
   - 修改时要写明不兼容的原因。
-- **编译器族选择（首期宿主 Clang）**：`packages/toolchain.toml` 的 `[compilers.gcc]` / `[compilers.clang]` 声明 `cc` / `cxx` 命令；`--toolchain <族>`、`state.compiler` 和 Platform Bundle `[toolchain] compiler` / `compiler_fallback` 选择编译器族。未显式选择时保持现有 `CC` / `CXX` 行为；显式选择时做版本、triple、C 与 C++ 编译链接冒烟测试，向非工具节点注入 `CC` / `CXX`，CMake 节点额外注入 `CMAKE_C_COMPILER` / `CMAKE_CXX_COMPILER`，并把编译器身份写入 state、marker、构建签名、`build.json` 和 `scheme`。显式选择时还注入该族 binutils 组的 `AR` / `RANLIB` / `NM`（CMake 不传这些变量，由 CMake 按编译器 ID 自动选同族工具），Strip 按 binutils 组选 `gnu` / `llvm` 分组；recipe 用 `toolchain(clang = [...])` 声明 Clang 档位，用 `compiler_conflicts` 声明不兼容的族，冲突在解析期报错，Bundle 回退跳过冲突候选。当前只实现宿主探测；受管 LLVM 下载和 `[compilers.clang.lto]` 配方尚未接入。详见 [../manual/USER.md](../manual/USER.md) 与 [../plan/CLANG-LTO.md](../plan/CLANG-LTO.md)。
+- **编译器族选择（首期宿主 Clang）**：`packages/toolchain.toml` 的 `[compilers.gcc]` / `[compilers.clang]` 声明 `cc` / `cxx` 命令；`--toolchain <族>`、`state.compiler` 和 Platform Bundle `[toolchain] compiler` / `compiler_fallback` 选择编译器族。未显式选择时保持现有 `CC` / `CXX` 行为；显式选择时做版本、triple、C 与 C++ 编译链接冒烟测试，向非工具节点注入 `CC` / `CXX`，CMake 节点额外注入 `CMAKE_C_COMPILER` / `CMAKE_CXX_COMPILER`，并把编译器身份写入 state、marker、构建签名、`build.json` 和 `scheme`。显式选择时还注入该族 binutils 组的 `AR` / `RANLIB` / `NM`（CMake 不传这些变量，由 CMake 按编译器 ID 自动选同族工具），Strip 按 binutils 组选 `gnu` / `llvm` 分组；recipe 用 `toolchain(clang = [...])` 声明 Clang 档位，用 `compiler_conflicts` 声明不兼容的族，冲突在解析期报错，Bundle 回退跳过冲突候选。当前只实现宿主探测；受管 LLVM 下载和 `[compilers.clang.lto]` 配方尚未接入。详见 [../manual/USER.md](../manual/USER.md) 与 [../history/completed/CLANG-LTO.md](../history/completed/CLANG-LTO.md)。
 
 - **LTO**：和 Strip 一样分两个独立作用域。Build Environment LTO 由 Platform
   `[toolchain.lto].enabled`、state 和 CLI `--lto-build-environment` /

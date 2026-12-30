@@ -71,10 +71,6 @@ pub struct Bundle {
     /// `domain` 段名 -> 段默认值，原样保存（如 `[sapi] default`、`[thread_safety] default`）。
     /// 段里怎么写由产品模块解释，通用层只按段名校验。
     pub domain: BTreeMap<String, toml::Value>,
-    /// 全局层的 Linker 偏好；None 表示不表达偏好，按 `system` 处理。
-    pub linker: Option<String>,
-    /// 全局层的 Linker 回退链；第一项是第一备选。
-    pub linker_fallback: Vec<String>,
     /// 全局层的编译器族偏好；None 表示沿用默认 CC / CXX 行为。
     pub compiler: Option<String>,
     /// 全局层的编译器族回退链；第一项是首选 compiler 之后的第一备选。
@@ -117,10 +113,6 @@ pub struct GlobalBundle {
     pub dep_sources: BTreeMap<String, String>,
     /// 依赖 / Provider Options 块。
     pub dep_options: Vec<ScopedDepBlock>,
-    /// Linker 偏好；只在全局层允许。
-    pub linker: Option<String>,
-    /// Linker 回退链；只在全局层允许。
-    pub linker_fallback: Vec<String>,
     /// 编译器族偏好；只在全局层允许，`None` 表示沿用默认行为。
     pub compiler: Option<String>,
     /// 编译器族回退链。
@@ -1182,8 +1174,6 @@ struct ParsedLayer {
     component_options: Vec<ScopedComponentBlock>,
     dep_options: Vec<ScopedDepBlock>,
     default_components: BTreeSet<String>,
-    linker: Option<String>,
-    linker_fallback: Vec<String>,
     compiler: Option<String>,
     compiler_fallback: Vec<String>,
     lto: Option<bool>,
@@ -1202,8 +1192,6 @@ impl ParsedLayer {
             dep_pins: self.dep_pins,
             dep_sources: self.dep_sources,
             dep_options: self.dep_options,
-            linker: self.linker,
-            linker_fallback: self.linker_fallback,
             compiler: self.compiler,
             compiler_fallback: self.compiler_fallback,
             lto: self.lto,
@@ -1264,8 +1252,6 @@ fn parse_layer(
                 ),
                 "toolchain" => {
                     let parsed = parse_toolchain(value, path)?;
-                    out.linker = parsed.linker;
-                    out.linker_fallback = parsed.linker_fallback;
                     out.lto = parsed.lto;
                     out.compiler = parsed.compiler;
                     out.compiler_fallback = parsed.compiler_fallback;
@@ -2055,11 +2041,9 @@ fn parse_default_components(
     Ok(out)
 }
 
-/// 全局层的 `[toolchain]`：Linker 偏好和有序回退。
+/// 全局层的 `[toolchain]`：编译器族偏好、回退和 Build Environment LTO 默认。
 #[derive(Debug, Default)]
 struct ParsedToolchain {
-    linker: Option<String>,
-    linker_fallback: Vec<String>,
     compiler: Option<String>,
     compiler_fallback: Vec<String>,
     lto: Option<bool>,
@@ -2069,48 +2053,16 @@ fn parse_toolchain(value: toml::Value, path: &Path) -> Result<ParsedToolchain> {
     let table = value
         .as_table()
         .ok_or_else(|| anyhow!("{} 的 [toolchain] 必须是表", path.display()))?;
-    let mut linker: Option<String> = None;
-    let mut fallback: Vec<String> = Vec::new();
     let mut compiler: Option<String> = None;
     let mut compiler_fallback: Vec<String> = Vec::new();
     let mut lto: Option<bool> = None;
     for (key, value) in table {
         match key.as_str() {
-            "linker" => {
-                let text = value.as_str().ok_or_else(|| {
-                    anyhow!("{} 的 toolchain.linker 必须是字符串", path.display())
-                })?;
-                if text.is_empty() {
-                    bail!(
-                        "{} 的 toolchain.linker 不能为空；要跟随系统默认写 system",
-                        path.display()
-                    );
-                }
-                linker = Some(text.to_owned());
-            }
-            "linker_fallback" => {
-                let list = value.as_array().ok_or_else(|| {
-                    anyhow!("{} 的 toolchain.linker_fallback 必须是数组", path.display())
-                })?;
-                for item in list {
-                    let text = item.as_str().ok_or_else(|| {
-                        anyhow!(
-                            "{} 的 toolchain.linker_fallback 里必须是字符串",
-                            path.display()
-                        )
-                    })?;
-                    if text.is_empty() {
-                        bail!("{} 的 toolchain.linker_fallback 里有空值", path.display());
-                    }
-                    if fallback.iter().any(|other| other == text) {
-                        bail!(
-                            "{} 的 toolchain.linker_fallback 重复指定了 {text}",
-                            path.display()
-                        );
-                    }
-                    fallback.push(text.to_owned());
-                }
-            }
+            "linker" | "linker_fallback" => bail!(
+                "{}: toolchain.{key} 已删除：Linker 跟随编译器族（packages/toolchain.toml 的 \
+                 [compilers.<族>] linker，gcc = bfd、clang = lld），要换用 --linker",
+                path.display()
+            ),
             "compiler" => {
                 let text = value.as_str().ok_or_else(|| {
                     anyhow!("{} 的 toolchain.compiler 必须是字符串", path.display())
@@ -2152,7 +2104,7 @@ fn parse_toolchain(value: toml::Value, path: &Path) -> Result<ParsedToolchain> {
                 lto = Some(parse_lto_declaration(value, path, "[toolchain.lto]")?);
             }
             other => bail!(
-                "{} 的 toolchain.{other} 不是允许的字段（允许：linker、linker_fallback、compiler、compiler_fallback、lto）",
+                "{} 的 toolchain.{other} 不是允许的字段（允许：compiler、compiler_fallback、lto）",
                 path.display()
             ),
         }
@@ -2172,37 +2124,7 @@ fn parse_toolchain(value: toml::Value, path: &Path) -> Result<ParsedToolchain> {
             );
         }
     }
-    if !fallback.is_empty() {
-        let Some(first) = &linker else {
-            bail!(
-                "{} 写了 toolchain.linker_fallback，但没有 toolchain.linker",
-                path.display()
-            );
-        };
-        if first == "system" {
-            bail!(
-                "{} 的 toolchain.linker=system 时不允许写 linker_fallback",
-                path.display()
-            );
-        }
-        if fallback.iter().any(|item| item == first) {
-            bail!(
-                "{} 的 toolchain.linker_fallback 重复了首选 {first}",
-                path.display()
-            );
-        }
-        for (index, item) in fallback.iter().enumerate() {
-            if item == "system" && index + 1 != fallback.len() {
-                bail!(
-                    "{} 的 toolchain.linker_fallback 里 system 只能放在最后一项",
-                    path.display()
-                );
-            }
-        }
-    }
     Ok(ParsedToolchain {
-        linker,
-        linker_fallback: fallback,
         compiler,
         compiler_fallback,
         lto,
@@ -2561,8 +2483,6 @@ struct Merged {
     component_options: BTreeMap<ComponentOptionKey, ResolvedComponentOptions>,
     dep_options: BTreeMap<DepOptionKey, ResolvedDepOptions>,
     domain: BTreeMap<String, toml::Value>,
-    linker: Option<String>,
-    linker_fallback: Vec<String>,
     compiler: Option<String>,
     compiler_fallback: Vec<String>,
     build_environment_lto: bool,
@@ -2655,14 +2575,6 @@ impl Merged {
         };
         self.build_environment_strip = platform_strip.clone();
         self.product_strip = platform_strip;
-        if let Some(linker) = &layer.linker {
-            self.linker = Some(linker.clone());
-            self.mark("toolchain.linker", BundleLayer::Global, file);
-        }
-        if !layer.linker_fallback.is_empty() {
-            self.linker_fallback = layer.linker_fallback.clone();
-            self.mark("toolchain.linker_fallback", BundleLayer::Global, file);
-        }
         if let Some(compiler) = &layer.compiler {
             self.compiler = Some(compiler.clone());
             self.mark("toolchain.compiler", BundleLayer::Global, file);
@@ -2811,8 +2723,6 @@ impl Merged {
             component_options: self.component_options,
             dep_options: self.dep_options,
             domain: self.domain,
-            linker: self.linker,
-            linker_fallback: self.linker_fallback,
             compiler: self.compiler,
             compiler_fallback: self.compiler_fallback,
             sources: self.sources,
@@ -5431,27 +5341,6 @@ gd = {}
     }
 
     #[test]
-    fn global_toolchain_linker_and_fallback_are_parsed() {
-        let path = dir().join("bundles/defaults.toml");
-        let ctx = ctx();
-
-        let raw: toml::Table = toml::from_str(
-            "[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"bfd\", \"system\"]\n",
-        )
-        .unwrap();
-        let layer = parse_layer(&path, raw, BundleLayer::Global, &ctx, None, None).unwrap();
-        let global = layer.into_global(&path);
-        assert_eq!(global.linker.as_deref(), Some("mold"));
-        assert_eq!(global.linker_fallback, ["bfd", "system"]);
-
-        let raw: toml::Table = toml::from_str("[toolchain]\nlinker = \"system\"\n").unwrap();
-        let layer = parse_layer(&path, raw, BundleLayer::Global, &ctx, None, None).unwrap();
-        let global = layer.into_global(&path);
-        assert_eq!(global.linker.as_deref(), Some("system"));
-        assert!(global.linker_fallback.is_empty());
-    }
-
-    #[test]
     fn global_toolchain_rejects_bad_values() {
         let path = dir().join("bundles/defaults.toml");
         let ctx = ctx();
@@ -5461,28 +5350,23 @@ gd = {}
                 .unwrap_err()
                 .to_string()
         };
-        assert!(err("[toolchain]\nlinker = \"\"\n").contains("不能为空"));
-        assert!(
-            err("[toolchain]\nlinker_fallback = [\"bfd\"]\n").contains("没有 toolchain.linker")
-        );
-        assert!(
-            err("[toolchain]\nlinker = \"system\"\nlinker_fallback = [\"bfd\"]\n")
-                .contains("不允许")
-        );
-        assert!(
-            err("[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"mold\"]\n")
-                .contains("重复了首选")
-        );
-        assert!(
-            err("[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"bfd\", \"bfd\"]\n")
-                .contains("重复指定")
-        );
-        assert!(
-            err("[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"system\", \"bfd\"]\n")
-                .contains("最后一项")
-        );
+        // Linker 跟随编译器族，bundle 不再配置。
+        for body in [
+            "[toolchain]\nlinker = \"mold\"\n",
+            "[toolchain]\nlinker = \"system\"\n",
+            "[toolchain]\nlinker_fallback = [\"bfd\"]\n",
+        ] {
+            let text = err(body);
+            assert!(
+                text.contains("已删除") && text.contains("--linker"),
+                "{text}"
+            );
+        }
 
-        let body = format!("{}[toolchain]\nlinker = \"mold\"\n", header("php", "8.5"));
+        let body = format!(
+            "{}[toolchain]\ncompiler = \"clang\"\n",
+            header("php", "8.5")
+        );
         let raw: toml::Table = toml::from_str(&body).unwrap();
         let err = parse_layer(
             &path,
@@ -5495,29 +5379,6 @@ gd = {}
         .unwrap_err()
         .to_string();
         assert!(err.contains("[toolchain]"), "{err}");
-    }
-
-    #[test]
-    fn toolchain_merges_into_effective_bundle() {
-        let root = std::env::temp_dir().join(format!("phprt-bundle-linker-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("bundles/php")).unwrap();
-        std::fs::write(
-            root.join("bundles/defaults.toml"),
-            "[toolchain]\nlinker = \"mold\"\nlinker_fallback = [\"bfd\"]\n",
-        )
-        .unwrap();
-        std::fs::write(root.join("bundles/php/8.5.toml"), header("php", "8.5")).unwrap();
-        let ctx = ctx();
-        let bundle = BundleLayers::load(&root, "php", "8.5", &[], &ctx)
-            .unwrap()
-            .effective(&ctx)
-            .unwrap();
-        assert_eq!(bundle.linker.as_deref(), Some("mold"));
-        assert_eq!(bundle.linker_fallback, ["bfd"]);
-        assert!(bundle.sources.contains_key("toolchain.linker"));
-        assert!(bundle.sources.contains_key("toolchain.linker_fallback"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn index_fixture(name: &str) -> PathBuf {

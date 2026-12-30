@@ -2,8 +2,8 @@
 
 状态：已完成（2026-12-23，任务 1）。现行行为见 [USER.md](../../manual/USER.md)、
 [CONTRACT.md](../../design/CONTRACT.md) 和 [TOOLS.md](../../design/TOOLS.md)；
-任务 2（添加 Clang）与任务 3（Clang LTO）仍见
-[CLANG-LTO.md](../../plan/CLANG-LTO.md)。
+任务 2（添加 Clang）与任务 3（Clang LTO）见
+[CLANG-LTO.md](CLANG-LTO.md)。
 
 ## 原任务 1 方案与验收记录
 

@@ -309,10 +309,10 @@ impl Table {
             for key in family_table.keys() {
                 if !matches!(
                     key.as_str(),
-                    "cc" | "cxx" | "binutils" | "ar" | "ranlib" | "nm" | "strip" | "lto"
+                    "cc" | "cxx" | "binutils" | "ar" | "ranlib" | "nm" | "strip" | "linker" | "lto"
                 ) {
                     bail!(
-                        "{} 的 compilers.{family} 里未知字段 {key}（只允许 cc、cxx、binutils、ar、ranlib、nm、strip、lto）",
+                        "{} 的 compilers.{family} 里未知字段 {key}（只允许 cc、cxx、binutils、ar、ranlib、nm、strip、linker、lto）",
                         path.display()
                     );
                 }

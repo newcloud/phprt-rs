@@ -2,9 +2,6 @@
 name = "fedora43"
 default = true
 
-[toolchain]
-linker = "system"
-
 [toolchain.lto]
 enabled = true
 

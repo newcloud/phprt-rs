@@ -1,6 +1,7 @@
 # Linker 能力表 + 三种 Build Flow 的接入声明。
 #
-# 这里不写默认值：默认值在 bundle（recipes/bundles/defaults.toml）或 --linker。
+# Linker 的选择顺序：--linker > 选中编译器族的 [compilers.<族>] linker。Bundle 不配置
+# Linker；两者都是硬要求，缺工具时报错，不回退。
 #
 # 参数怎么拼（位置、顺序、合并、冲突检测）是按 method 实现的固定机制，
 # 在 Rust 里；这里只声明用哪个 method、模板和变量名。
@@ -50,9 +51,10 @@ version  = "*"
 method   = "cmake_flags"
 template = "-fuse-ld={linker}"
 
-# 编译器族能力表：命令名、binutils 组与 LTO 配方。默认不选时保持现有 CC / CXX 行为。
+# 编译器族能力表：一个族就是一整套工具链（编译器、binutils 组、Linker、LTO 配方）。
 # 显式选中某族时注入 CC / CXX / AR / RANLIB / NM（CMake 另注入对应 CMAKE_* 变量），
 # Strip 按 binutils 组选 gnu 或 llvm 参数分组。
+# linker 是这套工具链自带的 Linker：没写 --linker 时一律用它，缺工具报错、不回退。
 [compilers.gcc]
 cc       = "gcc"
 cxx      = "g++"
@@ -61,6 +63,9 @@ ar       = "ar"
 ranlib   = "ranlib"
 nm       = "nm"
 strip    = "strip"
+# GNU 工具链：GCC + binutils 的 ld.bfd。用 bfd 而不是 system：system 跟随
+# /usr/bin/ld 的 alternatives，指向哪个 Linker 不确定，也不进构建指纹。
+linker   = "bfd"
 
 [compilers.clang]
 cc       = "clang"
@@ -70,6 +75,12 @@ ar       = "llvm-ar"
 ranlib   = "llvm-ranlib"
 nm       = "llvm-nm"
 strip    = "llvm-strip"
+# --toolchain clang 就是 LLVM 工具链：Linker 用 lld，不和 GNU ld 混用。
+# clang + GNU ld + LLVMgold 做 ThinLTO 时，后端会给只在 llvm.assume / unreachable
+# 条件里读过的 hidden TLS 变量留下 NOTYPE 未定义符号，ld.bfd 报 "TLS definition ...
+# mismatches non-TLS reference"（PHP ZTS 的 _tsrm_ls_cache，2026-12-30 实测，
+# clang 21.1.8）；lld 链接同一批对象通过。
+linker   = "lld"
 
 # 编译器族的 LTO 配方。Bundle / state / CLI 只决定是否启用；
 # 具体怎么做 LTO 只在这里声明，按选中的编译器族取。
@@ -84,8 +95,8 @@ excluded_arches = ["riscv64"]
 # Clang：Fedora 的 %_clang_lto_cflags 是 "-flto=thin -ffat-lto-objects"。
 # 与 GCC 不同，最终链接必须再传 -flto=thin，否则驱动不加载 LLVMgold：纯 thin 对象
 # 报 file format not recognized，fat 对象会静默退回原生代码（Fedora 43 实测）。
-# 默认 bfd 通过 LLVMgold.so（llvm-libs 提供）消费 bitcode；lld 自带 LTO 后端，
-# 不需要插件。mold 消费 LLVM bitcode 未验证，不在名单里。
+# 默认用 lld，自带 LTO 后端，不需要插件；用户 --linker bfd 时 bfd 通过 LLVMgold.so
+# （llvm-libs 提供）消费 bitcode。mold 消费 LLVM bitcode 未验证，不在名单里。
 [compilers.clang.lto]
 compile        = ["-flto=thin", "-ffat-lto-objects"]
 link           = ["-flto=thin", "-ffat-lto-objects"]

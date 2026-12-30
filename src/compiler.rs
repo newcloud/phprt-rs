@@ -34,6 +34,9 @@ pub struct Family {
     pub ranlib: String,
     pub nm: String,
     pub strip: String,
+    /// 这套工具链自带的 Linker（能力表 `[linkers.*]` 的名字）；None 表示不自带，
+    /// 由 bundle / `system` 决定。
+    pub linker: Option<String>,
 }
 
 impl Table {
@@ -69,10 +72,10 @@ impl Table {
             for key in family.keys() {
                 if !matches!(
                     key.as_str(),
-                    "cc" | "cxx" | "binutils" | "ar" | "ranlib" | "nm" | "strip" | "lto"
+                    "cc" | "cxx" | "binutils" | "ar" | "ranlib" | "nm" | "strip" | "linker" | "lto"
                 ) {
                     bail!(
-                        "{} 的 compilers.{name} 里未知字段 {key}（只允许 cc、cxx、binutils、ar、ranlib、nm、strip、lto）",
+                        "{} 的 compilers.{name} 里未知字段 {key}（只允许 cc、cxx、binutils、ar、ranlib、nm、strip、linker、lto）",
                         path.display()
                     );
                 }
@@ -96,6 +99,22 @@ impl Table {
                 Ok(value)
             };
             let binutils = field("binutils")?;
+            let linker = match family.get("linker") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty() && *text != "system")
+                        .ok_or_else(|| {
+                            anyhow!(
+                                "{} 的 compilers.{name}.linker 必须是 [linkers.*] 里的名字（不能为空或 system）",
+                                path.display()
+                            )
+                        })?
+                        .to_owned(),
+                ),
+            };
             if !matches!(binutils.as_str(), "gnu" | "llvm") {
                 bail!(
                     "{} 的 compilers.{name}.binutils={binutils} 不受支持（只允许 gnu、llvm）",
@@ -112,6 +131,7 @@ impl Table {
                     ranlib: field("ranlib")?,
                     nm: field("nm")?,
                     strip: field("strip")?,
+                    linker,
                 },
             );
         }

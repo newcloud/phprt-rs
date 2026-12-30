@@ -38,7 +38,7 @@ fn fixture(
         &root,
         "bundles/platform/fedora43.toml",
         &format!(
-            "name = \"fedora43\"\ndefault = true\n\n[toolchain]\nlinker = \"system\"\n\n[toolchain.lto]\nenabled = {platform_lto}\n"
+            "name = \"fedora43\"\ndefault = true\n\n[toolchain]\n\n[toolchain.lto]\nenabled = {platform_lto}\n"
         ),
     );
     write(
@@ -416,6 +416,7 @@ fn invalid_recipe_lto_value_is_rejected() {
 #[test]
 fn clang_without_llvmgold_cannot_enable_lto() {
     // 编译器族由选择决定（这里 --toolchain clang），不再从环境 CC 猜。
+    // clang 默认用 lld；只有用户显式 --linker bfd 才走 LLVMgold。
     // 包装真实 clang，只让 LLVMgold.so 查不到；宿主没有 clang 时跳过。
     if Command::new("clang").arg("--version").output().is_err() {
         eprintln!("跳过：宿主没有 clang");
@@ -450,13 +451,28 @@ fn clang_without_llvmgold_cannot_enable_lto() {
     );
     let run = |args: &[&str]| f.run_env(args, &[("PATH", path.as_str())]);
 
-    let out = run(&["plan", "demo@1.0", "--toolchain", "clang"]);
+    let out = run(&[
+        "plan",
+        "demo@1.0",
+        "--toolchain",
+        "clang",
+        "--linker",
+        "bfd",
+    ]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("LLVMgold.so"), "{err}");
     assert!(err.contains("--no-lto"), "{err}");
     // 只关产品作用域仍会因 Build Environment LTO 报缺插件。
-    let out = run(&["plan", "demo@1.0", "--toolchain", "clang", "--no-lto"]);
+    let out = run(&[
+        "plan",
+        "demo@1.0",
+        "--toolchain",
+        "clang",
+        "--linker",
+        "bfd",
+        "--no-lto",
+    ]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("LLVMgold.so"), "{err}");
@@ -466,6 +482,8 @@ fn clang_without_llvmgold_cannot_enable_lto() {
         "demo@1.0",
         "--toolchain",
         "clang",
+        "--linker",
+        "bfd",
         "--no-lto",
         "--no-lto-build-environment",
     ]);
@@ -482,7 +500,7 @@ fn lto_bundle_and_capability_validation() {
     write(
         &f.root,
         "bundles/platform/fedora43.toml",
-        "name = \"fedora43\"\ndefault = true\n\n[toolchain]\nlinker = \"system\"\n\n[toolchain.lto]\nenabled = \"yes\"\n",
+        "name = \"fedora43\"\ndefault = true\n\n[toolchain]\n\n[toolchain.lto]\nenabled = \"yes\"\n",
     );
     let err = f.fail(&["plan", "demo@1.0"]);
     assert!(err.contains("必须是布尔值"), "{err}");

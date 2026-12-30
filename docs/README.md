@@ -34,6 +34,7 @@
 | phprt 安装期工具（patchelf）与内嵌 rpath 后端验证 | [history/completed/RPATH.md](history/completed/RPATH.md) |
 | 依赖和工具声明自己的编译器要求 | [history/completed/依赖和工具声明自己的编译器要求.md](<history/completed/依赖和工具声明自己的编译器要求.md>) |
 | 编译器族选择统一（默认 gcc、fedora43clang、删掉 LTO 猜族） | [history/completed/编译器族选择统一.md](<history/completed/编译器族选择统一.md>) |
+| Clang 支持、编译器选择与 LTO（已完成设计；受管 LLVM 下载并入 Toolchain 方案） | [history/completed/CLANG-LTO.md](history/completed/CLANG-LTO.md) |
 | OCI 构建实例支持 Ubuntu（chown_unmapped = "ignore"） | [history/completed/OCI-UBUNTU-ROOTLESS.md](<history/completed/OCI-UBUNTU-ROOTLESS.md>) |
 | Swoole 按版本线分 Recipe（已完成设计） | [history/completed/SWOOLE-PER-LINE-RECIPES.md](history/completed/SWOOLE-PER-LINE-RECIPES.md) |
 | Platform Bundle CLI 选择（已完成设计） | [history/completed/BUNDLE-CLI.md](history/completed/BUNDLE-CLI.md) |
@@ -66,7 +67,7 @@
 | [lua-resty 运行时库的落盘与查找](plan/LUA-RESTY-LIBS.md) | `lua-resty-core` / `lua-resty-lrucache` 改为装进自己的 opt 前缀，安装阶段复制到产品树 `share/lua/5.1`，nginx 通过包装脚本或 `lua_package_path` 读取 |
 | [扩展与依赖主线版本升级方案](plan/扩展与依赖主线版本升级方案.md) | 汇总上游扫描发现的主线 / 补丁候选，约定旧线保留、按 PHP 系列实测兼容后写 Bundle 默认线，并覆盖 PHP、nginx、GreatSQL 的测试矩阵 |
 | [static-php-cli 剩余扩展接入方案](<plan/static-php-cli-剩余扩展接入方案.md>) | 汇总 static-php-cli 对比下的剩余外部/内置扩展、C2 余项、C3、C4、内置 `dba` / `odbc`、PIE 候选和版本补线；按项接入，每项测试通过后更新本页进度记录，作为剩余扩展接入的统一入口 |
-| [Clang 支持、编译器选择与 LTO](plan/CLANG-LTO.md) | 任务 2（添加 Clang）与任务 3（Clang LTO）方案；任务 1（GCC LTO）已完成，见 [GCC-LTO](history/completed/GCC-LTO.md) |
+| [Toolchain 层重构](plan/TOOLCHAIN.md) | Toolchain 作为完整单元统一声明、`goruntime` 推广为 `[runtime]`、编译器 wrapper（分发 / 日志 / 泄漏审计 / 强制注入）与 Zig 接入；先参考 Spack、Nix、static-php-cli 再讨论 |
 | [对照 static-php-cli 的构建体系改进](<plan/对照-static-php-cli-的构建体系改进.md>) | 在扩展静态编译、第三方库静态化和产物裁剪/可复现三方面对照 static-php-cli，列出 P0-2～P2 改进项和验收方式 |
 | [构建后验证与组件测试方案](plan/构建后验证与组件测试方案.md) | 对照 static-php-cli 的 `--ri`、ext-tests 和 SAPI 烟测，定义安装后结构验证、组件功能烟测、SAPI 与版本升级测试分层；当前只写方案，不新增 PHP 功能测试代码 |
 | [补丁回写可配置与按版本回放](plan/补丁本地源与可信复用.md) | `[catalog] write_back` 默认不回写 `source.toml`；`--lock` 回放时 `source.toml` 之外的版本先按导出的 `{项名}/{文件名}` 命中缓存，没缓存再从上游列表按版本找到并下载 |

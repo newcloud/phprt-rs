@@ -2,10 +2,6 @@
 name = "debian13"
 default = false
 
-[toolchain]
-linker = "mold"
-linker_fallback = ["system"]
-
 [toolchain.lto]
 enabled = false
 

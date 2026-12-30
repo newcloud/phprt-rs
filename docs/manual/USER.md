@@ -307,7 +307,7 @@ default_answer = "y"
 | `--strip-build-environment` / `--no-strip-build-environment` | 持久启用 / 禁用 Build Environment Strip（Dep、phprt 管理的 Tool）；构建成功后写入 state |
 | `--lto` / `--no-lto` | 持久启用 / 禁用 Product LTO（Product、组件、扩展）；只覆盖 Product 的 `enabled`，具体配方取 `packages/toolchain.toml` 的 `[compilers.<族>.lto]`；构建成功后写入 state |
 | `--lto-build-environment` / `--no-lto-build-environment` | 持久启用 / 禁用 Build Environment LTO（Dep）；只覆盖 Build Environment 的 `enabled`，具体配方取同一能力表；构建成功后写入 state |
-| `--toolchain <FAMILY>` | 本次强制选择编译器族（当前支持 `gcc` / `clang`）；只在 `install` / `update` / `plan` / `add` 接收；缺编译器时报错，不走 Bundle 回退 |
+| `--toolchain <FAMILY>` | 本次强制选择一整套工具链（当前支持 `gcc` / `clang`）：编译器、binutils 组和该族自带的 Linker（`clang` = clang + llvm-ar/nm/strip + lld）；只在 `install` / `update` / `plan` / `add` 接收；缺命令时报错，不走 Bundle 回退 |
 | `--sapi <SPEC>` | PHP 的构建目标；如 `cli`、`cli,fpm=user:www-data,group:www-data`、`cli,embed-static`。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
 | `--thread-safety <VALUE>` | PHP 的线程模型；如 `nts`、`zts` |
 | `--configure=ARG` | 追加给 PHP configure 的参数；每次一个，可重复。见 [../design/DOMAIN.md](../design/DOMAIN.md) |
@@ -428,35 +428,43 @@ phprt install php@8.5 --static
   同一个 dep 需要两个变体时会出现两个节点。
 
 Linker 由能力表 `packages/toolchain.toml` 声明（`[linkers.*]` 和 `[flow.*.linker]`），
-选择走两个入口：
+按工具链生成组合，用户可以强制指定：
+
+1. `--linker`：用户强制指定组合，用它。
+2. 没写时用选中编译器族的 `[compilers.<族>] linker`：`gcc` = `bfd`，`clang` = `lld`。
+
+Platform Bundle 不配置 Linker；`[toolchain]` 里写 `linker` / `linker_fallback` 会报错并提示
+改用 `--linker`。
 
 ```bash
-# 本次强制选择：缺工具时报错，不回落
-phprt plan php@8.5 --linker bfd
-phprt install greatsql@8.4 --linker mold
-phprt install nginx@1.31 --toolchain clang --linker lld
+# 默认组合：gcc + ld.bfd，clang（LLVM 工具链：clang + llvm-ar/nm/strip）+ lld
+phprt install php@8.5
+phprt install nginx@1.31 --toolchain clang
 
-# 覆盖 bundle 的具名偏好，回到系统默认
-phprt install php@8.5 --linker system
+# 强制指定组合：缺工具时报错，不回落
+phprt install greatsql@8.4 --linker mold
+phprt install php@8.5 --toolchain clang --linker bfd   # clang + GNU ld，走 LLVMgold
+phprt install php@8.5 --linker system                  # 跟随 /usr/bin/ld，不注入 -fuse-ld
 ```
 
-- `--linker` 是 Requirement：只尝试这一个值，不读 bundle 的 `linker_fallback`。
-- bundle 全局层可以写偏好和有序回退；`system` 表示不注入、不探测，只能显式写在链尾。
-
-  ```toml
-  [toolchain]
-  linker = "mold"
-  linker_fallback = ["bfd"]
-  ```
-
+- 两种来源都是 Requirement：只尝试这一个值，不回退。`--toolchain clang` 缺 `ld.lld` 时
+  报缺命令（宿主提示 `sudo dnf install lld` / `sudo apt-get install lld`，OCI 构建实例自动
+  装包；开着 LTO 也先报缺命令，不提示关闭 LTO），不退回 GNU ld。`plan` 的 linker 段
+  `source` 是 `cli` 或 `toolchain`。
+- `system` 只能用 `--linker system` 显式选：不注入、不探测，用哪个 Linker 取决于
+  `/usr/bin/ld` 的 alternatives，也不进构建指纹。
+- `--toolchain clang --linker bfd` 做 Clang ThinLTO 时有已知问题：只在 `__builtin_assume`
+  / `__builtin_unreachable` 条件里读过的 hidden TLS 变量会留下 `NOTYPE` 未定义符号，
+  `ld.bfd` 报 `TLS definition ... mismatches non-TLS reference`（PHP ZTS 的
+  `_tsrm_ls_cache`，clang 21.1.8 实测）；lld 链接同一批对象通过。
 - 缺工具时只在 `host_commands` 里提示；容器里先自动装包，装好后再解析一次。
 - `env` method 只保证变量在环境里，不保证 recipe 真的转发：watcher / frankenphp / nginx 已经
   显式把 `LDFLAGS` 接进各自的链接命令（nginx 用 `make LINK='$(CC) '"$LDFLAGS"`）；bzip2 / libaio / luajit 的 Makefile 不读
   `LDFLAGS`，本阶段是已知限制。
-- 解析成具名 Linker 时，`inputs_digest()` 记录解析后的名字和用到的 Flow 声明；回退到
-  `bfd` 与直接选 `bfd` 的指纹相同。`system` / 未配置不产生额外指纹。
+- 解析成具名 Linker 时，`inputs_digest()` 记录解析后的名字和用到的 Flow 声明；
+  `--linker bfd` 与 gcc 默认的 `bfd` 指纹相同。`system` 不产生额外指纹。
 
-编译器族由 `packages/toolchain.toml` 的 `[compilers.<族>]` 声明：`cc` / `cxx` 命令、`binutils` 组（`gnu` / `llvm`）和该组的 `ar` / `ranlib` / `nm` / `strip` 命令。当前 `gcc` 用 GNU 组（`ar` / `ranlib` / `nm` / `strip`），`clang` 用 LLVM 组（`llvm-ar` / `llvm-ranlib` / `llvm-nm` / `llvm-strip`）。选择和声明分开：
+编译器族由 `packages/toolchain.toml` 的 `[compilers.<族>]` 声明，一个族就是一整套工具链：`cc` / `cxx` 命令、`binutils` 组（`gnu` / `llvm`）和该组的 `ar` / `ranlib` / `nm` / `strip` 命令，以及自带的 Linker `linker`。当前 `gcc` 用 GNU 组（`ar` / `ranlib` / `nm` / `strip`）和 `linker = "bfd"`；`clang` 用 LLVM 组（`llvm-ar` / `llvm-ranlib` / `llvm-nm` / `llvm-strip`）和 `linker = "lld"`。选择和声明分开：
 
 - 每次都选出一个编译器族，优先级为 `--toolchain` > `state.compiler`（非 `--reset`）> Platform Bundle 的 `[toolchain] compiler` + `compiler_fallback`（有序回退）> 默认 `gcc`。`fedora43`、`debian13` 不写 `compiler`，即默认 gcc；`fedora43clang`（`--platform-bundle fedora43clang`）写 `compiler = "clang"`，产品默认用 clang。`plan` 的 toolchain 段 `family` 后括号里是来源（`cli` / `state` / `bundle` / `default`）。`--toolchain` 和 state 记录都是硬要求，不走回退；已安装实例切换编译器族必须加 `--reinstall` 或 `--reset`。
 - 环境变量 `CC` / `CXX` 不再决定产品和依赖用哪个编译器，改用 `--toolchain` 或 Platform Bundle；工具节点仍用宿主默认编译器（`CC`，缺省 `gcc`）。
@@ -464,7 +472,7 @@ phprt install php@8.5 --linker system
 - Strip 按选中族的 binutils 组选工具和参数分组：`llvm` 组用 `llvm-strip` 和 Bundle 的 `[*.strip.llvm]` 参数，`gnu` 组用 GNU `strip` 和 `[*.strip.gnu]` 参数；工具节点始终用 GNU 分组。
 - recipe 只声明兼容性，不选编译器：产品的 `toolchain(clang = [...])` 档位只在选中 Clang 时生效（`gcc` / `gxx` 档位只在选中 GCC 时生效），选中族的版本不在任何档位里时报错；产品、依赖、组件可用 `compiler_conflicts = [compiler_conflict("clang", min = "", max = "", reason = "...")]` 声明不兼容的族或版本区间。`--toolchain` 或 state 选中的族命中任一冲突时解析期报错，指出节点和原因；Bundle 的 `compiler` / `compiler_fallback` 会跳过冲突的候选并继续下一个，全部不成立时汇总报错。`phprt audit` 的 `compilers` 段列出所有节点的档位和冲突声明。
 - 实际选中的编译器身份写入 `state.compiler`，`scheme` 对其导出 `--toolchain <族>`；`plan` / `show` 的 toolchain 段显示族与来源。`add` 在目标未安装或方案已存在时也会校验并记录本次编译器选择，不会静默丢弃 `--toolchain`。宿主缺选中族的命令（如 `gcc` 或 `clang` / `clang++`）时进入统一的 `host commands` 缺失清单，OCI 构建实例在 LTO 激活之前自动装包后重试；宿主上报缺命令和安装方法，不提示关闭 LTO。冒烟测试失败等其他原因且 LTO 开启时，提示关闭对应作用域的 `--no-lto` / `--no-lto-build-environment`。LTO 配方只按选中的族取，不再从 `cc --version` 猜族。
-- 当前只支持宿主探测，不下载受管 LLVM 工具链（宿主缺 clang 时提示安装命令，OCI 构建实例自动装包）。Clang 的 LTO 配方在 `[compilers.clang.lto]`：编译和链接都注入 `-flto=thin -ffat-lto-objects`（Clang 的最终链接必须带 LTO 参数），归档工具 `llvm-ar` / `llvm-ranlib`，Linker 只允许 `system` / `bfd` / `lld`。Linker 是 `lld` 时用它自带的 LTO 后端，只做一次 `-fuse-ld=lld` 的 thin LTO 编译链接冒烟测试；否则用 `clang -print-file-name=LLVMgold.so` 找 bfd 插件，并做一次 thin LTO 编译链接冒烟测试；找不到插件或冒烟失败时解析期报错，提示安装提供 `LLVMgold.so` 的包或加 `--no-lto` / `--no-lto-build-environment`。插件内容摘要进 LTO 身份。工具节点仍按宿主工具链构建，其签名与 `build.json` 记录宿主实际编译器，不跟随显式选择的编译器族；因此显式选择编译器且构建顺序里有要从源码编译的工具时，宿主默认编译器（`CC`，缺省 `gcc`）也必须存在，缺失时和 clang 一样进入 `host commands` 缺失清单（OCI 构建实例自动装包）。
+- 当前只支持宿主探测，不下载受管 LLVM 工具链（宿主缺 clang 时提示安装命令，OCI 构建实例自动装包）。Clang 的 LTO 配方在 `[compilers.clang.lto]`：编译和链接都注入 `-flto=thin -ffat-lto-objects`（Clang 的最终链接必须带 LTO 参数），归档工具 `llvm-ar` / `llvm-ranlib`，Linker 只允许 `system` / `bfd` / `lld`（默认是工具链自带的 `lld`，`system` / `bfd` 只在用户 `--linker` 显式指定时出现）。Linker 是 `lld` 时用它自带的 LTO 后端，只做一次 `-fuse-ld=lld` 的 thin LTO 编译链接冒烟测试；否则用 `clang -print-file-name=LLVMgold.so` 找 bfd 插件，并做一次 thin LTO 编译链接冒烟测试；找不到插件或冒烟失败时解析期报错，提示安装提供 `LLVMgold.so` 的包或加 `--no-lto` / `--no-lto-build-environment`。插件内容摘要进 LTO 身份。工具节点仍按宿主工具链构建，其签名与 `build.json` 记录宿主实际编译器，不跟随显式选择的编译器族；因此显式选择编译器且构建顺序里有要从源码编译的工具时，宿主默认编译器（`CC`，缺省 `gcc`）也必须存在，缺失时和 clang 一样进入 `host commands` 缺失清单（OCI 构建实例自动装包）。
 - `lto = "self"` 的产品（GreatSQL）在 Clang 下仍由上游 CMake 控制 LTO：`WITH_LTO=ON` 时上游加 `-flto`（Clang 下为 full LTO），phprt 不注入 thin 配方。PHP 在 Clang 下开 `--lto` 只注入 Clang 配方，不加 GCC 的 `-ffixed-*` 固定寄存器参数。同时让 configure 不使用 ifunc（`ax_cv_have_func_attribute_ifunc=no`），绕开 Clang LTO 链接 PHP ifunc 时的段错误；AVX2 等实现仍在运行时按 CPU 选用。
 
 `--php-path` 只对声明了这个输入的 FrankenPHP 生效：相对路径按 `--root` 解析，写进 state 时存绝对路径；路径含空格或 `~` 直接报错。`--php-path=` 不能用来清空必填输入。
@@ -1809,11 +1817,11 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 
 | 字段 | 说明 |
 | --- | --- |
-| `strength` | `preference`（bundle 偏好，可回退）或 `requirement`（`--linker` 强制，不回退） |
-| `source` | `bundle` / `cli` / `implicit`（未配置按 `system`） |
-| `chain` | 候选链，如 `["mold", "bfd"]` |
+| `strength` | `requirement`（`--linker` 或工具链自带，不回退）；没有编译器族声明 Linker 时为 `preference`（按 `system`） |
+| `source` | `cli` / `toolchain`（选中编译器族自带）/ `implicit`（族没有声明 Linker，按 `system`） |
+| `chain` | 候选，只有一项，如 `["lld"]` |
+| `used_fallback` | 是否用了首选之外的候选；Linker 不回退，固定为 `false` |
 | `value` | 解析后的值 `system` / `bfd` / `mold` / `lld`；全部不可用时为 `null` |
-| `used_fallback` | 是否用了首选之外的候选 |
 | `injected` | 是否向 Build Flow 注入参数；`system` 为 false |
 | `executable` | 探测到的可执行文件；`system` 和不可用时为空 |
 | `version` | 探测到的版本；同上 |

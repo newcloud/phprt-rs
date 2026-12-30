@@ -142,16 +142,17 @@ impl VersionReq {
 /// 选择来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    Bundle,
     Cli,
+    /// 选中的工具链（`[compilers.<族>] linker`）自带的 Linker。
+    Toolchain,
     Implicit,
 }
 
 impl Source {
     pub fn as_str(self) -> &'static str {
         match self {
-            Source::Bundle => "bundle",
             Source::Cli => "cli",
+            Source::Toolchain => "toolchain",
             Source::Implicit => "implicit",
         }
     }
@@ -159,7 +160,7 @@ impl Source {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strength {
-    /// bundle 的偏好，可以按链回退。
+    /// 未选择时跟随系统默认（`system`），不探测。
     Preference,
     /// 命令行或显式选择，不允许回退。
     Requirement,
@@ -886,12 +887,15 @@ fn template_prefix(template: &str) -> String {
         .to_owned()
 }
 
-/// 由 bundle / CLI 得到本次请求；纯解析、不碰文件系统。
+/// 由 CLI / 工具链得到本次请求；纯解析、不碰文件系统。
+///
+/// 优先级：`--linker` > 选中工具链自带的 Linker（`[compilers.<族>] linker`）>
+/// `system`（能力表没有声明编译器族时）。两者都是硬要求：缺工具时报错，不回退。
+/// Platform Bundle 不配置 Linker。
 pub fn request(
     table: &Table,
     cli: Option<&str>,
-    bundle_linker: Option<&str>,
-    fallback: &[String],
+    toolchain_linker: Option<&str>,
 ) -> Result<Request> {
     if let Some(text) = cli {
         let candidate = parse_candidate(table, text)?;
@@ -901,48 +905,18 @@ pub fn request(
             chain: vec![candidate],
         });
     }
-
-    let Some(linker) = bundle_linker else {
-        if !fallback.is_empty() {
-            bail!("bundle 的 linker_fallback 需要同时写 linker");
-        }
+    if let Some(text) = toolchain_linker {
+        let candidate = parse_candidate(table, text)?;
         return Ok(Request {
-            strength: Strength::Preference,
-            source: Source::Implicit,
-            chain: vec![Candidate::System],
+            strength: Strength::Requirement,
+            source: Source::Toolchain,
+            chain: vec![candidate],
         });
-    };
-
-    let first = parse_candidate(table, linker)?;
-    if first == Candidate::System && !fallback.is_empty() {
-        bail!("bundle 的 linker=system 时不允许写 linker_fallback");
     }
-
-    let mut chain = vec![first];
-    for item in fallback {
-        if item == "system" {
-            chain.push(Candidate::System);
-            continue;
-        }
-        chain.push(parse_candidate(table, item)?);
-    }
-
-    for (index, item) in chain.iter().enumerate() {
-        if item == &Candidate::System && index + 1 != chain.len() {
-            bail!("bundle 的 linker_fallback 里 system 只能放在最后一项");
-        }
-        if chain[..index].contains(item) {
-            bail!(
-                "bundle 的 linker 与 linkersFallback 不能重复：{}",
-                item.as_str()
-            );
-        }
-    }
-
     Ok(Request {
         strength: Strength::Preference,
-        source: Source::Bundle,
-        chain,
+        source: Source::Implicit,
+        chain: vec![Candidate::System],
     })
 }
 
@@ -1464,124 +1438,76 @@ template = "-fuse-ld={linker}"
     }
 
     #[test]
-    fn request_parses_cli_and_bundle_chains() {
+    fn request_cli_beats_toolchain_and_defaults_to_system() {
         let table = table(BASE);
-        let cli = request(&table, Some("mold"), Some("bfd"), &["bfd".to_owned()]).unwrap();
+        let cli = request(&table, Some("mold"), Some("bfd")).unwrap();
         assert_eq!(cli.strength, Strength::Requirement);
         assert_eq!(cli.source, Source::Cli);
         assert_eq!(cli.chain, [Candidate::Named("mold".to_owned())]);
 
-        let bundle = request(
-            &table,
-            None,
-            Some("mold"),
-            &["bfd".to_owned(), "system".to_owned()],
-        )
-        .unwrap();
-        assert_eq!(bundle.strength, Strength::Preference);
-        assert_eq!(bundle.source, Source::Bundle);
-        assert_eq!(
-            bundle.chain,
-            [
-                Candidate::Named("mold".to_owned()),
-                Candidate::Named("bfd".to_owned()),
-                Candidate::System
-            ]
-        );
+        let toolchain = request(&table, None, Some("mold")).unwrap();
+        assert_eq!(toolchain.strength, Strength::Requirement);
+        assert_eq!(toolchain.source, Source::Toolchain);
+        assert_eq!(toolchain.chain, [Candidate::Named("mold".to_owned())]);
 
-        let implicit = request(&table, None, None, &[]).unwrap();
+        let implicit = request(&table, None, None).unwrap();
         assert_eq!(implicit.source, Source::Implicit);
         assert_eq!(implicit.chain, [Candidate::System]);
+    }
+
+    #[test]
+    fn requirement_does_not_fall_back() {
+        let table = table(BASE);
+        let present = |name: &str| name == "ld.bfd";
+        for req in [
+            request(&table, Some("mold"), None).unwrap(),
+            request(&table, None, Some("mold")).unwrap(),
+        ] {
+            assert!(matches!(
+                resolve(&table, &req, "linux", &present),
+                Resolved::Unavailable { .. }
+            ));
+        }
+        let req = request(&table, None, Some("bfd")).unwrap();
+        match resolve(&table, &req, "linux", &present) {
+            Resolved::Named {
+                name, executable, ..
+            } => {
+                assert_eq!(name, "bfd");
+                assert_eq!(executable, "ld.bfd");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
     fn request_rejects_bad_values() {
         let table = table(BASE);
         assert!(
-            request(&table, Some(""), None, &[])
+            request(&table, Some(""), None)
                 .unwrap_err()
                 .to_string()
                 .contains("不能为空")
         );
-        let err = request(&table, Some("lld"), None, &[])
-            .unwrap_err()
-            .to_string();
+        let err = request(&table, Some("lld"), None).unwrap_err().to_string();
         assert!(
             err.contains("system") && err.contains("bfd") && err.contains("mold"),
             "{err}"
         );
         assert!(
-            request(&table, Some("/usr/bin/ld"), None, &[])
+            request(&table, Some("/usr/bin/ld"), None)
                 .unwrap_err()
                 .to_string()
                 .contains("路径")
         );
-        assert!(
-            request(&table, None, Some("system"), &["bfd".to_owned()])
-                .unwrap_err()
-                .to_string()
-                .contains("system")
-        );
-        assert!(
-            request(
-                &table,
-                None,
-                Some("mold"),
-                &["system".to_owned(), "bfd".to_owned()]
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("最后")
-        );
-        assert!(
-            request(
-                &table,
-                None,
-                Some("mold"),
-                &["bfd".to_owned(), "bfd".to_owned()]
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("重复")
-        );
+        assert!(request(&table, None, Some("nope")).is_err());
     }
 
     #[test]
-    fn preference_falls_back_and_requirement_does_not() {
-        let table = table(BASE);
-        let present = |name: &str| name == "ld.bfd";
-        let preference = request(&table, None, Some("mold"), &["bfd".to_owned()]).unwrap();
-        match resolve(&table, &preference, "linux", &present) {
-            Resolved::Named {
-                name,
-                used_fallback,
-                executable,
-                ..
-            } => {
-                assert_eq!(name, "bfd");
-                assert_eq!(executable, "ld.bfd");
-                assert!(used_fallback);
-            }
-            other => panic!("{other:?}"),
-        }
-
-        let requirement = request(&table, Some("mold"), None, &[]).unwrap();
-        assert!(matches!(
-            resolve(&table, &requirement, "linux", &present),
-            Resolved::Unavailable { .. }
-        ));
-    }
-
-    #[test]
-    fn platform_mismatch_skips_to_next_candidate() {
+    fn platform_mismatch_is_unavailable() {
         let table = table(BASE);
         let present = |name: &str| name == "mold" || name == "ld.bfd";
-        let req = request(&table, None, Some("mold"), &["bfd".to_owned()]).unwrap();
-        match resolve(&table, &req, "macos", &present) {
-            Resolved::Named { name, .. } => assert_eq!(name, "bfd"),
-            other => panic!("{other:?}"),
-        }
-        let req = request(&table, Some("mold"), None, &[]).unwrap();
+        let req = request(&table, None, Some("mold")).unwrap();
         assert!(matches!(
             resolve(&table, &req, "macos", &present),
             Resolved::Unavailable { .. }
@@ -1591,7 +1517,7 @@ template = "-fuse-ld={linker}"
     #[test]
     fn system_never_probes() {
         let table = table(BASE);
-        let request = request(&table, Some("system"), Some("mold"), &[]).unwrap();
+        let request = request(&table, Some("system"), Some("mold")).unwrap();
         assert!(matches!(
             resolve(&table, &request, "linux", &|_| false),
             Resolved::System { .. }

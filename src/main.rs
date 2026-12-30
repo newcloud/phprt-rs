@@ -2193,12 +2193,6 @@ fn run_body(
     let explicit_product_features: Vec<String> =
         product_feature_expr.explicit_on().into_iter().collect();
     let product_features = product_feature_expr.eval(&bundle.features);
-    let linker_request = linker::request(
-        &linker_table,
-        cli_linker.as_deref(),
-        bundle.linker.as_deref(),
-        &bundle.linker_fallback,
-    )?;
     let cli_compiler = cli_toolchain
         .as_deref()
         .map(str::trim)
@@ -2240,6 +2234,11 @@ fn run_body(
             .unwrap_or_else(|| compiler::DEFAULT_FAMILY.to_owned())
     });
     repo.declarations.set_compiler(&declared_compiler);
+    let linker_request = linker::request(
+        &linker_table,
+        cli_linker.as_deref(),
+        toolchain_linker(&compiler_table, &declared_compiler),
+    )?;
     // 静态意向：命令行 `--static` 或 state 记住的上次意向；只声明主 link unit。
     // state 参与是为了 add / remove 等增量命令不把上次的静态构建悄悄翻回动态。
     let static_intent = requested_static(&cli.cmd) || project.default_static;
@@ -3195,6 +3194,9 @@ fn run_body(
             ) {
                 bail!("{message}");
             }
+            if let Some(message) = linker_missing_message(&reg, &resolved) {
+                bail!("{message}");
+            }
             let product_lto = lto::activate_product(
                 &lto_table,
                 &product_lto_policy,
@@ -3351,6 +3353,9 @@ fn run_body(
                     .command
                     .push_str(&format!(" --toolchain {}", selected.family));
                 project.compiler = Some(compiler::CompilerState::from(selected));
+            }
+            if let Some(message) = linker_missing_message(&reg, &resolved) {
+                bail!("{message}");
             }
             let product_lto = lto::activate_product(
                 &lto_table,
@@ -4016,6 +4021,9 @@ fn run_body(
                     .command
                     .push_str(&format!(" --toolchain {}", selected.family));
             }
+            if let Some(message) = linker_missing_message(&reg, &resolved) {
+                bail!("{message}");
+            }
             let product_lto = lto::activate_product(
                 &lto_table,
                 &product_lto_policy,
@@ -4332,6 +4340,9 @@ fn run_body(
                     .push_str(&format!(" --toolchain {}", selected.family));
                 project.compiler = Some(compiler::CompilerState::from(selected));
             }
+            if let Some(message) = linker_missing_message(&reg, &resolved) {
+                bail!("{message}");
+            }
             let product_lto = lto::activate_product(
                 &lto_table,
                 &product_lto_policy,
@@ -4614,6 +4625,36 @@ fn compiler_lto_unavailable_message(
         compiler_failure_details(reg, compiler_res),
         disable.join(" ")
     ))
+}
+
+/// 选中编译器族自带的 Linker（`[compilers.<族>] linker`）；没声明时为 None。
+fn toolchain_linker<'a>(table: &'a compiler::Table, family: &str) -> Option<&'a str> {
+    table
+        .families
+        .get(family)
+        .and_then(|entry| entry.linker.as_deref())
+}
+
+/// 选中的 Linker 缺可执行文件时，先报缺命令和安装方法（宿主 `sudo dnf install lld` 等）；
+/// 不让后面的 LTO 校验把它说成「指定 --linker 或关闭 LTO」。
+fn linker_missing_message(reg: &Registry, resolved: &linker::Resolved) -> Option<String> {
+    let linker::Resolved::Unavailable { tried, .. } = resolved else {
+        return None;
+    };
+    let (missing, reasons) = linker::missing(tried);
+    if missing.is_empty() {
+        return None;
+    }
+    // 缺可执行文件靠装包解决，不算「不能靠装包解决」；只留平台不支持这类原因。
+    let blocked = tried
+        .iter()
+        .filter(|item| !matches!(item, linker::Tried::Missing { .. }))
+        .map(|item| item.reason())
+        .collect();
+    Some(match reg.host.report(&[], &missing, reasons, blocked) {
+        Some(report) => report.error_message(),
+        None => format!("宿主缺少 Linker 命令：{}", missing.join(" ")),
+    })
 }
 
 /// 解析 Linker；容器里整条链都不可用时先装包，再按 §3.2 重新解析一次。
@@ -6848,8 +6889,7 @@ fn run_lib(
     let linker_request = linker::request(
         &linker_table,
         cli_linker.as_deref(),
-        bundle.linker.as_deref(),
-        &bundle.linker_fallback,
+        toolchain_linker(&compiler_table, &declared_compiler),
     )?;
 
     // 版本求解：根用 @线 / Platform 主线；闭包槽用 --dep / Platform 主线 / 唯一可用线。
@@ -7037,6 +7077,9 @@ fn run_lib(
     let binutils = selected_compiler.map(|selected| selected.binutils.as_str());
     let build_environment_strip = build_environment_strip.with_tool(binutils);
     let product_strip = product_strip.with_tool(binutils);
+    if let Some(message) = linker_missing_message(&reg, &resolved) {
+        bail!("{message}");
+    }
     let build_environment_lto = lto::activate_build_environment(
         &lto_table,
         &build_environment_lto_policy,

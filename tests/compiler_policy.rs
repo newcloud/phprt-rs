@@ -74,7 +74,7 @@ fn fixture_with(name: &str, toolchain: &str, platform_lto: bool, decl: &str) -> 
         &root,
         "bundles/platform/fedora43.toml",
         &format!(
-            "name = \"fedora43\"\ndefault = true\n\n[toolchain]\nlinker = \"system\"\n{toolchain}\n\n[toolchain.lto]\nenabled = {platform_lto}\n"
+            "name = \"fedora43\"\ndefault = true\n\n[toolchain]\n{toolchain}\n\n[toolchain.lto]\nenabled = {platform_lto}\n"
         ),
     );
     write(
@@ -139,6 +139,14 @@ TARGET = product(
     ] {
         fake_compiler(&bin.join(name), family);
     }
+    // --toolchain clang 自带 lld：假 ld.lld 只需能跑 --version。
+    let lld = bin.join("ld.lld");
+    fs::write(
+        &lld,
+        "#!/bin/sh\necho 'LLD 21.1.8 (compatible with GNU linkers)'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&lld, fs::Permissions::from_mode(0o755)).unwrap();
     Fixture { root }
 }
 
@@ -285,11 +293,25 @@ fn bundle_compiler_preference_and_host_missing_report() {
 
 #[test]
 fn clang_lto_without_llvmgold_is_rejected() {
+    // 用户显式选 bfd 时才走 LLVMgold；缺插件报错。
     let f = fixture("lto", "", true);
-    let err = f.fail(&["plan", "demo@1.0", "--toolchain", "clang"]);
+    let err = f.fail(&[
+        "plan",
+        "demo@1.0",
+        "--toolchain",
+        "clang",
+        "--linker",
+        "bfd",
+    ]);
     assert!(err.contains("LLVMgold.so"), "{err}");
     assert!(err.contains("--no-lto-build-environment"), "{err}");
-    let plan = f.plan_json(&["--toolchain", "clang", "--no-lto-build-environment"]);
+    let plan = f.plan_json(&[
+        "--toolchain",
+        "clang",
+        "--linker",
+        "bfd",
+        "--no-lto-build-environment",
+    ]);
     assert_eq!(plan["toolchain"]["family"], "clang", "{plan}");
 }
 
@@ -312,7 +334,7 @@ fn clang_lto_injects_thin_flags_into_compile_and_link() {
         ),
     )
     .unwrap();
-    let plan = f.plan_json(&["--toolchain", "clang", "--lto"]);
+    let plan = f.plan_json(&["--toolchain", "clang", "--linker", "bfd", "--lto"]);
     let lto = &plan["lto"]["product"];
     assert_eq!(lto["family"], "clang", "{plan}");
     assert!(
@@ -327,12 +349,15 @@ fn clang_lto_injects_thin_flags_into_compile_and_link() {
         "plain",
         "--toolchain",
         "clang",
+        "--linker",
+        "bfd",
         "--lto",
     ]);
     let cflags = f.artifact("cflags");
     assert!(cflags.contains("-flto=thin"), "{cflags}");
     let ldflags = f.artifact("ldflags");
     assert!(ldflags.contains("-flto=thin"), "{ldflags}");
+    assert!(ldflags.contains("-fuse-ld=bfd"), "{ldflags}");
     assert_eq!(f.artifact("binutils"), "llvm-ar llvm-ranlib llvm-nm");
 }
 
@@ -657,16 +682,12 @@ fn recipe_ctx_compiler_follows_selected_family_and_bundle_fallback() {
 
 #[test]
 fn clang_lto_with_lld_does_not_need_llvmgold() {
+    // --toolchain clang 不写 --linker 就用自带的 lld；假 clang 不提供 LLVMgold.so。
     let f = fixture("clang-lto-lld", "", true);
-    // 假 ld.lld：只需要存在且能跑 --version；假 clang 不提供 LLVMgold.so。
-    let lld = f.root.join("bin/ld.lld");
-    fs::write(
-        &lld,
-        "#!/bin/sh\necho 'LLD 21.1.8 (compatible with GNU linkers)'\n",
-    )
-    .unwrap();
-    fs::set_permissions(&lld, fs::Permissions::from_mode(0o755)).unwrap();
-    let plan = f.plan_json(&["--toolchain", "clang", "--linker", "lld", "--lto"]);
+    let plan = f.plan_json(&["--toolchain", "clang", "--lto"]);
+    assert_eq!(plan["linker"]["value"], "lld", "{plan}");
+    assert_eq!(plan["linker"]["source"], "toolchain", "{plan}");
+    assert_eq!(plan["linker"]["strength"], "requirement", "{plan}");
     assert_eq!(plan["lto"]["product"]["family"], "clang", "{plan}");
     assert_eq!(plan["lto"]["product"]["plugin"], "lld", "{plan}");
     f.ok(&[
@@ -677,15 +698,53 @@ fn clang_lto_with_lld_does_not_need_llvmgold() {
         "plain",
         "--toolchain",
         "clang",
-        "--linker",
-        "lld",
         "--lto",
     ]);
     let ldflags = f.artifact("ldflags");
     assert!(ldflags.contains("-fuse-ld=lld"), "{ldflags}");
     assert!(ldflags.contains("-flto=thin"), "{ldflags}");
-    // 不带 --linker lld 时仍按系统 Linker 走 LLVMgold，缺插件报错。
-    let g = fixture("clang-lto-nolld", "", true);
-    let err = g.fail(&["plan", "demo@1.0", "--toolchain", "clang", "--lto"]);
-    assert!(err.contains("LLVMgold.so"), "{err}");
+}
+
+#[test]
+fn clang_toolchain_requires_lld_and_does_not_fall_back() {
+    // bundle 偏好 system，也不能让 clang 退回 GNU ld；缺 ld.lld 报缺命令。
+    let f = fixture("clang-no-lld", "", false);
+    fs::remove_file(f.root.join("bin/ld.lld")).unwrap();
+    let err = f.fail(&[
+        "install",
+        "demo@1.0",
+        "--offline",
+        "--ui",
+        "plain",
+        "--no-lto",
+        "--no-lto-build-environment",
+        "--toolchain",
+        "clang",
+    ]);
+    assert!(err.contains("ld.lld"), "{err}");
+    // 开 LTO 时同样报缺命令和装包方法，不提示「指定 --linker / 关闭 LTO」。
+    let lto = fixture("clang-no-lld-lto", "", true);
+    fs::remove_file(lto.root.join("bin/ld.lld")).unwrap();
+    let err = lto.fail(&["plan", "demo@1.0", "--toolchain", "clang", "--lto"]);
+    assert!(err.contains("宿主缺少构建命令：ld.lld"), "{err}");
+    assert!(!err.contains("--no-lto"), "{err}");
+    // gcc 自带 bfd；--linker 可以强制换组合。
+    let plan = f.plan_json(&[
+        "--toolchain",
+        "gcc",
+        "--no-lto",
+        "--no-lto-build-environment",
+    ]);
+    assert_eq!(plan["linker"]["value"], "bfd", "{plan}");
+    assert_eq!(plan["linker"]["source"], "toolchain", "{plan}");
+    let plan = f.plan_json(&[
+        "--toolchain",
+        "gcc",
+        "--linker",
+        "system",
+        "--no-lto",
+        "--no-lto-build-environment",
+    ]);
+    assert_eq!(plan["linker"]["value"], "system", "{plan}");
+    assert_eq!(plan["linker"]["source"], "cli", "{plan}");
 }

@@ -134,7 +134,7 @@ lto = "self"  # recipe 自己读取 ctx["lto"]，通过上游选项控制
   对 Clang 追加的是 full LTO 的 `-flto`，不是任务 3 计划的 ThinLTO `-flto=thin`；
   `-flto=<N>` 探测失败后回退为普通 `-flto`；只在 GNU 分支设置 `gcc-ar` /
   `gcc-ranlib`，不会切到 `llvm-ar` / `llvm-ranlib`，也不校验 Clang 链接器插件。
-  这与 `docs/plan/CLANG-LTO.md` 的 Clang ThinLTO 配方尚未对齐，留待 Clang LTO
+  这与 `docs/history/completed/CLANG-LTO.md` 的 Clang ThinLTO 配方尚未对齐，留待 Clang LTO
   任务单独验证。
 
 ## 5. 验收
