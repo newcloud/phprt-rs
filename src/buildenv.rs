@@ -882,8 +882,10 @@ fn forwarded_args() -> Vec<String> {
 }
 
 fn filter_forward_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    // 宿主路径在容器里不存在：资源目录挂在 /packages、/bundles，容器里的 phprt 从 /phprt 同级找到。
     const PATH_FLAGS: &[&str] = &[
         "--root",
+        "--resources",
         "--download-dir",
         "--internal-dir",
         "--build-dir",
@@ -1302,6 +1304,9 @@ mod tests {
         let args = vec![
             "--root".to_string(),
             "rel".to_string(),
+            "--resources".to_string(),
+            "/home/u/phprt".to_string(),
+            "--resources=/home/u/phprt".to_string(),
             "--images=x".to_string(),
             "install".to_string(),
             "php@8.5".to_string(),
