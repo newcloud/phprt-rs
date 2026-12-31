@@ -1971,6 +1971,8 @@ fn append_log_lines(log: &Path, lines: &[String]) -> Result<()> {
 }
 
 /// 依赖日志额外带 `short8`：`dep-<name>-<version>[-variant]-<short8>.log`。
+/// 开了 `--log-batch` 时写进批次目录（`runlog::dir`），否则在 `<build-dir>/logs/`；
+/// 文件名规则相同。
 fn step_log(
     build_dir: &Path,
     requested_target: &str,
@@ -1996,10 +1998,11 @@ fn step_log(
         .map(|v| format!("-{}", v.as_str()))
         .unwrap_or_default();
     let short = short_id.map(|id| format!("-{id}")).unwrap_or_default();
-    build_dir.join("logs").join(format!(
-        "{}-{name}{variant}{short}.log",
-        target.kind.as_str()
-    ))
+    let file = format!("{}-{name}{variant}{short}.log", target.kind.as_str());
+    match crate::runlog::dir() {
+        Some(dir) => dir.join(file),
+        None => build_dir.join("logs").join(file),
+    }
 }
 
 /// 把产物模式（可含一个 `*`）展开成实际文件，相对安装树。

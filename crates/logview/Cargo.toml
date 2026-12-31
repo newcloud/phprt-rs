@@ -1,0 +1,11 @@
+[package]
+name = "phprt-logview"
+version = "0.1.0"
+license = "MIT"
+edition = "2024"
+description = "在浏览器里查看 phprt --log-batch 写出的批次日志"
+
+[dependencies]
+clap.workspace = true
+serde_json.workspace = true
+toml.workspace = true

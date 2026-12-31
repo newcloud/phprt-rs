@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/source", "crates/ui", "crates/download", "crates/extract", "crates/build", "crates/upstream", "crates/buildimages"]
+members = ["crates/source", "crates/ui", "crates/download", "crates/extract", "crates/build", "crates/upstream", "crates/buildimages", "crates/logview"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -50,6 +50,7 @@ chrono.workspace = true
 clap.workspace = true
 flate2.workspace = true
 goblin.workspace = true
+libc.workspace = true
 phprt-build.workspace = true
 phprt-buildimages.workspace = true
 phprt-download.workspace = true

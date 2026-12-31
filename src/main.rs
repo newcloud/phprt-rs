@@ -32,6 +32,7 @@ mod plan;
 mod platform;
 mod recipe;
 mod render;
+mod runlog;
 mod sections;
 mod session;
 mod sources;
@@ -111,6 +112,11 @@ struct Cli {
     /// 下载缓存目录；两种模式都可用，覆盖 phprt.toml 的 download_dir
     #[arg(long = "download-dir", global = true, value_parser = path_value)]
     download_dir: Option<PathBuf>,
+
+    /// 批次日志目录名，也是任务名；不传时任务名用命令行本身，目录名是 <命令行哈希>-<时间>。
+    /// install / build / update / add / remove 总会开一个批次，日志写进 <build-dir>/logs/<目录名>/
+    #[arg(long = "log-batch", global = true, value_name = "NAME")]
+    log_batch: Option<String>,
 
     #[command(subcommand)]
     cmd: Cmd,
@@ -726,20 +732,39 @@ struct DownloadArgs {
 }
 
 fn main() {
-    if let Err(err) = run() {
-        let text = format!("{err:#}");
-        // 带稳定句柄的错误已经自带 `error[id]` 前缀，不要再叠一层 `error:`。
-        if text.starts_with("error[") {
-            eprintln!("{text}");
-        } else {
-            eprintln!("error: {text}");
+    let code = match run() {
+        Ok(()) => 0,
+        Err(err) => {
+            let text = format!("{err:#}");
+            // 带稳定句柄的错误已经自带 `error[id]` 前缀，不要再叠一层 `error:`。
+            if text.starts_with("error[") {
+                eprintln!("{text}");
+            } else {
+                eprintln!("error: {text}");
+            }
+            1
         }
-        std::process::exit(1);
+    };
+    // 错误先打印再收尾：tee 还在，错误信息也进 console.log。
+    runlog::finish(code);
+    if code != 0 {
+        std::process::exit(code);
     }
 }
 
 fn run() -> Result<()> {
     let mut cli = Cli::parse();
+    // 会产生构建日志的命令不传 --log-batch 也开批次，任务名用命令行本身。
+    // 批次目录在 `<build-dir>/logs/` 下，等配置和布局算好后再开。
+    let builds = cli.log_batch.is_some()
+        || matches!(
+            cli.cmd,
+            Cmd::Install { .. }
+                | Cmd::Build { .. }
+                | Cmd::Update { .. }
+                | Cmd::Add { .. }
+                | Cmd::Remove { .. }
+        );
     let (cmd, runtime_libs) = runtime_lib_command(cli.cmd)?;
     cli.cmd = cmd;
     if let Cmd::ContainerExec {
@@ -849,6 +874,15 @@ fn run() -> Result<()> {
             layout::set_download_dir(dir);
         }
     }
+    if builds {
+        // 和节点构建日志同一个根：`<build-dir>/logs/`，build-dir 由 phprt.toml / --build-dir 决定。
+        let log_root = layout::resolve(&cli.root, layout::build_dir_name()).join("logs");
+        runlog::start(
+            cli.log_batch.as_deref(),
+            &std::env::args().collect::<Vec<_>>(),
+            log_root,
+        )?;
+    }
     let exe = std::env::current_exe().ok();
     let resources_root =
         effective_resources_with(cli.resources.as_deref(), &cli.root, &config, exe.as_deref())?;
@@ -930,6 +964,7 @@ fn run() -> Result<()> {
                 })?;
                 print!("{}", report.text());
                 if report.partial_failure {
+                    runlog::finish(3);
                     std::process::exit(3);
                 }
             }

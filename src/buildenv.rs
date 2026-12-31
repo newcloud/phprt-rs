@@ -611,6 +611,7 @@ pub fn maybe_forward(
         build_key: runtime_lib.then(|| format!("oci:{}", instance.image)),
     };
     let status = forward(&instance.id, &root, &paths)?;
+    crate::runlog::finish(status);
     std::process::exit(status);
 }
 
@@ -848,6 +849,16 @@ fn forward(instance: &str, root: &Path, paths: &ForwardPaths) -> Result<i32> {
     if let Some(key) = &paths.build_key {
         command.arg("--env").arg(format!("{BUILD_KEY}={key}"));
     }
+    // 批次日志：容器里的 phprt 把构建日志写进宿主挂进去的同一个批次目录。
+    // console 由宿主 tee（容器输出会流经宿主的 stderr），容器里不再 tee。
+    if let Some(dir) = crate::runlog::dir() {
+        command
+            .arg("--env")
+            .arg(format!("{}={}", crate::runlog::ENV_DIR, dir.display()));
+        command
+            .arg("--env")
+            .arg(format!("{}=0", crate::runlog::ENV_CONSOLE));
+    }
     command.arg("--").arg("/phprt");
     for arg in forwarded_args() {
         command.arg(arg);
@@ -984,6 +995,10 @@ fn mount_specs(cli: &Cli, resources_root: &Path, root: &Path) -> Vec<MountSpec> 
         && let Ok(config) = std::fs::canonicalize(config)
     {
         push(config.clone(), config, true);
+    }
+    // 批次日志目录：容器里的 phprt 把构建日志写进同一个目录。
+    if let Some(dir) = crate::runlog::dir() {
+        push(dir.to_path_buf(), dir.to_path_buf(), false);
     }
     mounts
 }

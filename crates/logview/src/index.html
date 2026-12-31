@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>phprt 批次日志</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 14px/1.45 system-ui, sans-serif; background: #0f1115; color: #d7dae0; }
+  header { padding: 8px 14px; background: #161a22; border-bottom: 1px solid #2a2f3a; display: flex; gap: 14px; align-items: baseline; }
+  header .root { color: #8a93a6; font-size: 12px; word-break: break-all; }
+  main { flex: 1; display: flex; min-height: 0; }
+  nav { width: 300px; overflow-y: auto; border-right: 1px solid #2a2f3a; background: #12151b; }
+  h2 { margin: 0; padding: 8px 12px; font-size: 12px; color: #8a93a6; letter-spacing: .04em; }
+  .batch { display: block; width: 100%; text-align: left; padding: 8px 12px; border: 0; border-bottom: 1px solid #1c2029; background: none; color: inherit; cursor: pointer; font: inherit; }
+  .batch:hover { background: #181c25; }
+  .batch.active { background: #1e2635; }
+  .batch .name { font-weight: 600; word-break: break-all; }
+  .batch .meta { color: #8a93a6; font-size: 12px; word-break: break-all; }
+  .badge { display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 11px; margin-right: 6px; font-weight: 400; vertical-align: 1px; }
+  .badge.running { background: #1f4e2a; color: #7ee787; }
+  .badge.ok { background: #1f3a5a; color: #79b8ff; }
+  .badge.failed { background: #5a1f1f; color: #ff7b72; }
+  .badge.interrupted { background: #4a3a1a; color: #e3b341; }
+  .badge.unknown { background: #2a2f3a; color: #b0b8c8; }
+  section { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .files { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 10px; border-bottom: 1px solid #2a2f3a; background: #12151b; }
+  .file { padding: 3px 10px; border-radius: 4px; border: 1px solid #2a2f3a; background: #161a22; color: #d7dae0; cursor: pointer; font-size: 13px; }
+  .file.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+  .file .size { color: #8a93a6; font-size: 11px; margin-left: 6px; }
+  .file.active .size { color: #dbe9ff; }
+  .file.growing::before { content: "●"; color: #7ee787; margin-right: 5px; }
+  .toolbar { display: flex; gap: 14px; align-items: center; padding: 6px 12px; border-bottom: 1px solid #2a2f3a; background: #12151b; font-size: 12px; color: #8a93a6; }
+  .toolbar label { cursor: pointer; }
+  .toolbar button { background: #21262f; color: #d7dae0; border: 1px solid #2a2f3a; border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+  #stat { margin-left: auto; }
+  pre { flex: 1; margin: 0; padding: 10px 12px; overflow: auto; font: 12px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; background: #0f1115; }
+  .empty { color: #8a93a6; padding: 12px; }
+</style>
+</head>
+<body>
+<header><strong>phprt 批次日志</strong><span class="root" id="root"></span></header>
+<main>
+  <nav>
+    <h2>任务</h2>
+    <div id="batches"></div>
+  </nav>
+  <section>
+    <div class="files" id="files"></div>
+    <div class="toolbar">
+      <label><input type="checkbox" id="follow" checked> 跟随</label>
+      <button id="to-end">回到末尾</button>
+      <button id="from-start">从头加载</button>
+      <span id="stat"></span>
+    </div>
+    <pre id="log"><span class="empty">左侧选择一个任务</span></pre>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const pre = $("log");
+// 一个日志一次只在浏览器里放这么多：默认是末尾这一页，往上滚再向前读一页，超出的部分丢掉。
+const PAGE = 100 * 1024;
+const MAX_BUFFER = 2 * PAGE;
+
+// start：第一行在文件里的字节偏移；end 由内容长度算出，不单独记。
+const state = { batch: null, file: null, start: null, size: null, lines: [], pending: "", pendingBytes: 0, loading: false };
+const lastSizes = {};
+
+const encoder = new TextEncoder();
+const bytes = (text) => encoder.encode(text).length;
+const totalBytes = () => state.lines.reduce((sum, line) => sum + line.bytes, 0) + state.pendingBytes;
+const end = () => state.start === null ? null : state.start + totalBytes();
+
+// 进度条 / 颜色控制码去掉；\r 后面的内容覆盖前面的（终端的行为）。
+const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]/g;
+function clean(line) {
+  line = line.replace(ANSI, "");
+  const cr = line.lastIndexOf("\r");
+  return cr >= 0 ? line.slice(cr + 1) : line;
+}
+function render() {
+  const lines = state.lines.map((line) => clean(line.raw));
+  if (state.pending) lines.push(clean(state.pending));
+  pre.textContent = lines.length ? lines.join("\n") : "（空）";
+  if ($("follow").checked) pre.scrollTop = pre.scrollHeight;
+}
+function stat() {
+  $("stat").textContent = state.size === null ? "" :
+    `文件 ${fmtSize(state.size)}，显示 ${fmtSize(totalBytes())}，${state.lines.length} 行，${new Date().toLocaleTimeString()}`;
+}
+// 往后读到的内容：和上一段没换行的尾巴拼起来，按行切开。
+function absorb(text) {
+  const parts = (state.pending + text).split("\n");
+  state.pending = parts.pop();
+  state.pendingBytes = bytes(state.pending);
+  for (const part of parts) state.lines.push({ raw: part, bytes: bytes(part) + 1 });
+  // 超出窗口就丢最旧的行。
+  while (totalBytes() > MAX_BUFFER && state.lines.length > 1) state.start += state.lines.shift().bytes;
+}
+// 往前翻到的一页：接在现有内容前面。它以换行结尾（接缝在行首），直接按行切开。
+function prepend(text, start) {
+  const raws = text.split("\n");
+  const tail = raws.pop();
+  // 正常情况接缝在行首、text 以换行结尾；万一不是，把半行并到现有第一行。
+  if (tail) {
+    if (state.lines.length) raws.push(tail + state.lines.shift().raw);
+    else { state.pending = tail + state.pending; state.pendingBytes = bytes(state.pending); }
+  }
+  state.lines = raws.map((raw) => ({ raw, bytes: bytes(raw) + 1 })).concat(state.lines);
+  state.start = start;
+  // 超出窗口就丢最新的行；尾巴没换行时不动，免得接缝错位。
+  while (totalBytes() > MAX_BUFFER && state.lines.length > 1 && !state.pending) state.lines.pop();
+}
+
+async function api(path, params) {
+  const query = new URLSearchParams(params);
+  const res = await fetch(path + "?" + query, { cache: "no-store" });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function fmtSize(n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(0) + " KB";
+  return n + " B";
+}
+const fmtTime = (sec) => (sec ? new Date(sec * 1000).toLocaleString() : "");
+
+// 读一页：{ offset } 从某处往后读；{ offset, end } 读以 end 结尾的一页。
+async function read(params) {
+  if (!state.batch || !state.file || state.loading) return;
+  state.loading = true;
+  try {
+    const t = await api("/api/read", { batch: state.batch, file: state.file, ...params });
+    if (t.error) { $("stat").textContent = t.error; return; }
+    state.size = t.size;
+    if (t.reset) { state.lines = []; state.pending = ""; state.pendingBytes = 0; state.start = t.start; }
+    if (params.end !== undefined) {
+      const before = pre.scrollHeight;
+      prepend(t.text, t.start);
+      render();
+      // 保持正在看的那一行不动。
+      pre.scrollTop += pre.scrollHeight - before;
+    } else {
+      if (state.start === null) state.start = t.start;
+      absorb(t.text);
+      render();
+    }
+    stat();
+  } catch (e) {
+    $("stat").textContent = String(e);
+  } finally {
+    state.loading = false;
+  }
+}
+function openFile() {
+  state.start = null; state.size = null; state.lines = []; state.pending = ""; state.pendingBytes = 0;
+  $("follow").checked = true;
+  pre.textContent = "";
+  read({ offset: -1 });
+}
+const atBottom = () => pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 2;
+pre.onscroll = () => {
+  if (state.loading) return;
+  if (pre.scrollTop <= 0 && state.start > 0) {
+    // 到顶：读前面一页，暂停跟随。
+    $("follow").checked = false;
+    read({ offset: state.start, end: state.start });
+  } else if (!$("follow").checked && atBottom()) {
+    if (end() < state.size) read({ offset: end() });
+    else $("follow").checked = true;
+  }
+};
+async function poll() {
+  if (!state.batch || !state.file || !$("follow").checked) return;
+  // 文件变短（被重建）就从头打开。
+  if (state.size !== null && end() > state.size) openFile();
+  else read({ offset: end() ?? -1 });
+}
+
+let list = [];
+async function loadBatches() {
+  let data;
+  try { data = await api("/api/batches", {}); } catch (e) { return; }
+  $("root").textContent = data.root;
+  list = data.batches;
+  if (!state.batch && list.length) { selectBatch(list[0].name); return; }
+  $("batches").innerHTML = list.map((b) => `
+    <button class="batch ${b.name === state.batch ? "active" : ""}" data-name="${esc(b.name)}">
+      <div class="name"><span class="badge ${esc(b.status)}">${esc(b.label)}</span>${esc(b.title)}</div>
+      <div class="meta">${esc(fmtTime(b.start))}${b.end ? " → " + esc(fmtTime(b.end)) : ""}${b.exit_code != null ? "，退出码 " + b.exit_code : ""}</div>
+      <div class="meta">${esc(b.name)}</div>
+    </button>`).join("") || `<div class="empty">还没有任务。install / build / update / add / remove 会自动开一个。</div>`;
+  for (const el of $("batches").querySelectorAll(".batch")) el.onclick = () => selectBatch(el.dataset.name);
+}
+function selectBatch(name) {
+  state.batch = name; state.file = null;
+  for (const key of Object.keys(lastSizes)) delete lastSizes[key];
+  pre.textContent = "";
+  $("stat").textContent = "";
+  loadBatches();
+  loadFiles();
+}
+async function loadFiles() {
+  if (!state.batch) return;
+  let files;
+  try { files = await api("/api/files", { batch: state.batch }); } catch (e) { return; }
+  if (!state.file || !files.some((f) => f.name === state.file)) {
+    state.file = (files.find((f) => f.name === "console.log") || files[0] || {}).name || null;
+    if (state.file) openFile();
+  }
+  // 当前文件的大小也从这里拿，暂停跟随时才知道下面还有没有新内容。
+  const current = files.find((f) => f.name === state.file);
+  if (current && state.size !== null && current.size >= end()) state.size = current.size;
+  $("files").innerHTML = files.map((f) => {
+    const growing = lastSizes[f.name] !== undefined && lastSizes[f.name] !== f.size;
+    lastSizes[f.name] = f.size;
+    return `<button class="file ${f.name === state.file ? "active" : ""} ${growing ? "growing" : ""}" data-name="${esc(f.name)}">${esc(f.name)}<span class="size">${fmtSize(f.size)}</span></button>`;
+  }).join("") || `<span class="empty">这个任务还没有日志文件</span>`;
+  for (const el of $("files").querySelectorAll(".file")) el.onclick = () => { state.file = el.dataset.name; openFile(); loadFiles(); };
+}
+
+$("to-end").onclick = openFile;
+$("from-start").onclick = () => {
+  $("follow").checked = false;
+  state.start = 0; state.lines = []; state.pending = ""; state.pendingBytes = 0;
+  read({ offset: 0 });
+};
+$("follow").onchange = () => { if ($("follow").checked) read({ offset: end() ?? -1 }); render(); };
+
+loadBatches();
+setInterval(loadBatches, 2000);
+setInterval(loadFiles, 2000);
+setInterval(poll, 1000);
+</script>
+</body>
+</html>

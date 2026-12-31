@@ -2218,6 +2218,7 @@ dependencies = [
  "clap",
  "flate2",
  "goblin",
+ "libc",
  "phprt-build",
  "phprt-buildimages",
  "phprt-download",
@@ -2290,6 +2291,15 @@ dependencies = [
  "serde_json",
  "tar",
  "zip",
+]
+
+[[package]]
+name = "phprt-logview"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

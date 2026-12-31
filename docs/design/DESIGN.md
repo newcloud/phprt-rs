@@ -386,7 +386,8 @@ src/
 ├── toolchain.rs  编译器探测、档位选择、CFLAGS 合并；dep / tool 编译器要求的检查
 ├── linker.rs     Toolchain 能力表（packages/toolchain.toml）、Linker 选择与三种注入 method
 ├── host_commands.rs  宿主包管理器 / 缺命令提示；接收 PlatformContext 的 OsEnvironment，不重复读 os-release
-├── buildenv.rs   构建环境调度：镜像选型、实例创建 / 复用 / 锁、命令转发进容器（BUILD-IMAGES.md）；不提前 seed 默认组件
+├── buildenv.rs   构建环境调度：镜像选型、实例创建 / 复用 / 锁、命令转发进容器（BUILD-IMAGES.md）；不提前 seed 默认组件；转发时把批次日志目录挂进容器
+├── runlog.rs     批次日志：一个任务一个目录，console tee、batch.json、构建日志落点（USER.md §10.5.1）
 ├── image_family.rs  按镜像 rootfs 识别发行版家族，套用构建环境设置（BUILD-IMAGES.md §9）；复用 OsRelease 解析
 ├── version.rs    版本区间比较（tool / toolchain 共用）
 ├── layout.rs     源码 / 安装路径
@@ -403,7 +404,8 @@ crates/
 ├── extract/      解压、原子目录、路径安全
 ├── build/        命令执行、签名、日志、产物检查
 ├── source/       下载清单类型
-└── ui/           进度显示
+├── ui/           进度显示
+└── logview/      批次日志查看器：只读 runlog 的根目录，浏览器里按任务列出文件并在线 tail
 
 packages/
 ├── product/<产品>/         Product Package（package.toml / source.toml / recipe / _profile）

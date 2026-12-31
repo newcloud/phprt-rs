@@ -271,6 +271,10 @@ catalog、下载、解压、编译仍然复用同一套代码。`PHPRT_IN_CONTAI
 `PLATFORM` / `LINES.platform` / `requires.platform`）也在容器里的 phprt 进程读取容器
 自己的 `/etc/os-release` 后判断；宿主平台事实不会被带进容器结果。
 
+批次日志（[USER.md §10.5.1](USER.md#10-5-1-批次日志一个任务一个目录)）在转发时只有一份：
+宿主开的批次目录挂进容器，`PHPRT_LOG_DIR` 告诉容器里的 phprt 写到哪；构建日志由容器
+写进去，`console.log` 由宿主 tee（容器的输出会流经宿主的 stderr），容器里不再 tee。
+
 宿主侧的准备（`buildimages use`、`maybe_forward`）只写构建环境和镜像家族适配，
 不初始化默认组件、不把 State 标记为 active；默认组件只在最终执行环境的 `run_body`
 按当时的 EffectiveBundle seed。

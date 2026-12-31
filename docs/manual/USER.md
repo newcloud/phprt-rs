@@ -45,6 +45,7 @@ phprt [-c <配置>] [--resources <目录>] [--platform-bundle <名字>] [--root 
 | `--opt-dir` | 无 | 覆盖 `opt_dir`（本地）/ `global_opt_dir`（全局）；依赖库的共享存储。本地默认 `<工具目录>/opt`（即 `.phprt/opt`），全局默认 `~/phprtopt` |
 | `--backup-dir` | 无 | 覆盖 `local_backup_dir`（本地）/ `global_backup_dir`（全局）；可绝对或相对 |
 | `--download-dir` | 无 | 覆盖配置文件里的 `download_dir`；两种模式都可用 |
+| `--log-batch <名字>` | 无 | 批次日志目录名，也是任务名。install / build / update / add / remove 总会开一个批次（不传时任务名是命令行本身，目录名是 `<命令行哈希前 8 位>-<时间>`），这次运行的 console 输出和全部构建日志写进 `<build-dir>/logs/<目录名>/`（build-dir 按 `phprt.toml` 的 `local_build_dir` / `global_build_dir` 或 `--build-dir` 确定，默认 `.phprt/build`）。写了它 stderr 会变成管道，进度条改为逐行输出。详见 §10.5 |
 | `--parallel` | CPU 数 - 1 | 编译并发数（`make -j` / cmake 并行度）；覆盖配置文件里的 `parallel`。所有子命令都接受。shell 里 export 的 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 不起作用 |
 | `--global` | 关 | 全局模式：产品直接装到 `--prefix`，不生成项目安装树和入口 |
 | `--prefix` | 无 | 全局模式的安装目录；`--global` 时必填，如 `/usr/local/php` |
@@ -1697,7 +1698,7 @@ State 只保存带作用域的显式 Options；Bundle 的 `[component_options]` 
    `.phprt/build/.locks/product-<安装目标>@<系列>.lock` 串行；同一依赖条目由
    `.phprt/build/.locks/dep-<包名>-<版本>-<short8>.lock` 串行，其中先完成的进程
    提交 opt 条目（`<opt>/<包名>-<版本>-<short8>`），后到的进程等待后直接复用。
-   产品安装到 `.phprt/<安装目标>-<补丁>/`。构建日志在 `.phprt/build/logs/`；默认目标
+   产品安装到 `.phprt/<安装目标>-<补丁>/`。构建日志在 `<build-dir>/logs/<批次目录>/`（见 §10.5.1）；默认目标
    沿用 `product-<安装目标>-<补丁>.log` / `component-<组件>-<补丁>.log`，非默认目标文件名
    包含安装目标以区分实例。
 6. 按产品 profile 做运行时整理和校验；PHP 再写 `myphp-<系列>`（非默认 Product Bundle
@@ -1874,7 +1875,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | Go 缓存 | `.phprt/build/goruntime/{gocache,gomodcache,gopath}`；`gocache = "system"` 时不注入，用构建环境的 |
 | bundled standalone 组件源码 | `.phprt/build/build-<安装目标>@<系列>/<产品>/<产品源码目录名>/<source_path>` |
 | bundled standalone 组件构建目录 | `.phprt/build/build-<安装目标>@<系列>/<组件名>/<产品>-<产品版本>` |
-| 构建日志 | `.phprt/build/logs/`；非默认安装目标在文件名中包含目标名，默认目标沿用旧命名 |
+| 构建日志 | `<build-dir>/logs/<批次目录>/`（默认 `.phprt/build/logs/`）；非默认安装目标在文件名中包含目标名，默认目标沿用旧命名 |
 | external 组件源码 | 下载地址最后一段，解压到产品构建根下 |
 | ini | `{tree}/etc/conf.d/<ini>` |
 | `.so`（PHP） | `lib/php/extensions/*/<name>.so` |
@@ -2985,13 +2986,51 @@ configure 步骤记录成功且生成结果仍在（autoconf 的 `Makefile`、CM
 
 ### 10.5 日志与失败
 
-- 每个节点一份日志：`.phprt/build/logs/<kind>-<name>-<version>.log`；依赖日志额外带
+- 每个节点一份日志：`<build-dir>/logs/<批次目录>/<kind>-<name>-<version>.log`；依赖日志额外带
   `-<short8>`（`dep-<name>-<version>[-variant]-<short8>.log`），同一 `build_id` 的
   重试追加写入并写分隔头（时间、依赖、`build_id`、状态），不覆盖失败日志。非默认安装
   目标的产品 / 组件日志在文件名中使用安装目标（如 `product-demo-minimal-1.0.0.log`），
   默认目标保持旧命名（如 `product-php-8.5.12.log`）。
 - 命令失败时打印日志末尾 40 行，退出 1，不写 state。
 - 已经完成的节点、依赖工作区、已解压的源码和已安装的树都会保留，重跑时按会话/签名恢复。
+
+### 10.5.1 批次日志：一个任务一个目录
+
+install / build / update / add / remove 每次运行都开一个批次，这次运行的日志全部写进
+`<build-dir>/logs/<目录名>/`。`build-dir` 按 `phprt.toml` 的 `local_build_dir`
+（全局模式 `global_build_dir`）和 `--build-dir` 确定，默认 `.phprt/build`；
+环境变量 `PHPRT_LOG_ROOT` 可覆盖这个根目录。
+
+| 文件 | 内容 |
+| --- | --- |
+| `console.log` | 本次 stdout / stderr 的 tee（子进程的输出也经过它）：plan 输出、下载进度、`日志: …` 提示、错误信息 |
+| `<kind>-<名字>-<版本>[-<变体>][-<short8>].log` | 各节点的构建日志，文件名规则同上一节，只是换了目录 |
+| `batch.json` | 任务名、命令行、pid、开始 / 结束时间、退出码；状态 `running` / `ok` / `failed`，进程被 kill 时停在 `running` |
+
+- 目录名：传 `--log-batch <名字>` 时就是 `<名字>`，任务名也是它，一个任务多次运行
+  （先 `add` 再 `install`）用同一个名字就写进同一个目录；不传时目录名是
+  `<命令行哈希前 8 位>-<YYYYmmdd-HHMMSS>`，任务名是命令行本身。
+- 传了 `--log-batch` 后任何子命令都开批次（包括 `plan`）；不传时只有上面五个命令开。
+- tee 会把 stderr 换成管道，`--ui auto` 下进度条退化为逐行输出；调用方（agent、脚本）
+  照常从自己的 stdout / stderr 拿到全部输出。
+- 依赖日志仍然追加写并带分隔头；产品 / 组件 / 工具日志每次运行覆盖。
+- 用 `--image` 时容器里的 phprt 把构建日志写进宿主开的同一个目录，`console.log` 由宿主
+  记录，见 [OCI.md](OCI.md)。
+
+在浏览器里看（在线 tail）：
+
+```bash
+cargo build --release -p phprt-logview
+./target/release/phprt-logview                         # 按当前目录的 phprt.toml 找 <build-dir>/logs
+./target/release/phprt-logview --root /www/blog        # 项目在别的目录
+./target/release/phprt-logview --listen 0.0.0.0:8099   # 从其它机器（如 Tailscale）访问
+./target/release/phprt-logview --dir /tmp/logs         # 直接指定日志根目录
+```
+
+页面是一个地址：左侧是任务列表（新的在前，运行中有标记，显示任务名、命令行、起止时间和
+退出码），点一个任务显示它的日志文件列表（`console.log` 排最前，正在增长的文件有标记），
+再点一个文件在线 tail。浏览器一次只保留文件末尾约 100 KB：「跟随」开着时自动滚到末尾；
+滚到顶再往前的 100 KB 向服务端读，超出窗口的部分丢掉；暂停跟随后滚到底会接着往后翻。
 
 ### 10.6 运行时整理
 
