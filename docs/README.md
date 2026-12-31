@@ -69,12 +69,14 @@
 | [static-php-cli 剩余扩展接入方案](<plan/static-php-cli-剩余扩展接入方案.md>) | 汇总 static-php-cli 对比下的剩余外部/内置扩展、C2 余项、C3、C4、内置 `dba` / `odbc`、PIE 候选和版本补线；按项接入，每项测试通过后更新本页进度记录，作为剩余扩展接入的统一入口 |
 | [Toolchain 层重构](plan/TOOLCHAIN.md) | Toolchain 作为完整单元统一声明、`goruntime` 推广为 `[runtime]`、编译器 wrapper（分发 / 日志 / 泄漏审计 / 强制注入）与 Zig 接入；先参考 Spack、Nix、static-php-cli 再讨论 |
 | [源码补丁：patch 与 prepare 并存](plan/PATCHES.md) | 讨论稿：现有 prepare 的风险统计、patch / prepare 分界、参考 Spack / Nix、patch 不单独成包、一等 patch 草案、meson 在 prepare / make 里调用 patch 的过渡做法与缺口 |
+| [编译器 wrapper：原型进度与实测](plan/CC-WRAPPER.md) | 研究原型（worktree `phprtv3-ccwrap`）：参数顺序、autoconf / cmake / meson 实测、glib 复现 meson 删 rpath 和补丁验证、并发与内存讨论、下一步 |
 | [对照 static-php-cli 的构建体系改进](<plan/对照-static-php-cli-的构建体系改进.md>) | 在扩展静态编译、第三方库静态化和产物裁剪/可复现三方面对照 static-php-cli，列出 P0-2～P2 改进项和验收方式 |
 | [构建后验证与组件测试方案](plan/构建后验证与组件测试方案.md) | 对照 static-php-cli 的 `--ri`、ext-tests 和 SAPI 烟测，定义安装后结构验证、组件功能烟测、SAPI 与版本升级测试分层；当前只写方案，不新增 PHP 功能测试代码 |
 | [补丁回写可配置与按版本回放](plan/补丁本地源与可信复用.md) | `[catalog] write_back` 默认不回写 `source.toml`；`--lock` 回放时 `source.toml` 之外的版本先按导出的 `{项名}/{文件名}` 命中缓存，没缓存再从上游列表按版本找到并下载 |
 | [版本升级开发流程](plan/版本升级开发流程.md) | 随版本升级开发持续修订的流程草案：源码回填、声明与默认线、单线最小构建、矩阵验收、失败处理和记录字段 |
 | [运行镜像（OCI 产出）剩余方案](plan/RUNTIME-IMAGE.md) | 已落地部分见 [manual/RUNTIME-IMAGE.md](manual/RUNTIME-IMAGE.md)；剩余 target 入口、其余产品、compose、`plan --json` 和 base 自动拉取 |
 | [OCI 构建实例自动准备 CA 证书方案](plan/OCI-CA-CERTIFICATES.md) | 保持 `copy_ca_bundle` 复制到安装树的方式；OCI 实例缺系统 CA 时在实例内自动安装 `ca-certificates` 再复制，离线缺失报错，宿主行为不变 |
+| [场景环境工具（prun）](plan/STACK.md) | 讨论稿：phprt 之上另建面向应用开发者的命令，调用 phprt 的 CLI + JSON 接口组合场景（先用现有的 php-fpm + nginx + sqlite + WAF），按片段生成项目配置，前台 / systemd --user / supervisor 启停；生成文件归用户，带锁可复现 |
 | [离线构建：离线包与镜像的导出导入](plan/OCI-OFFLINE.md) | 四个互相独立的 CLI 功能，用户按场景组合：`export-repo`（从 DVD / 本地仓库或按 ISO GA 基线挑出产品需要的系统包）、`buildimages export` / `import`（实例镜像导出导入）、`buildimages add-repo`（本地仓库配置进实例）；附组合用法 |
 
 ## 目录含义

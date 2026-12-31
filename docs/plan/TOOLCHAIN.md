@@ -139,6 +139,8 @@ dir = "local"     # local（<build>/toolcache/<工具>/）/ system
   下由编译器本身隔离。
 - 工具节点（tools）是否也走 wrapper，待定。
 
+参数顺序的核对、原型进度、实测结果和并发控制的讨论见 [CC-WRAPPER.md](CC-WRAPPER.md)。
+
 ### 3.4 Zig 的位置
 
 Zig 是这套设计的一个使用方，不是目标本身。它补上 gcc / clang 给不了的两点：

@@ -212,6 +212,21 @@ prepare 风格，失去 patch 的“对不上就报错”。
 里的 `meson-out` 等）会留在安装后的 rpath 里。用 glib、libvips、cgif 三个 meson dep 跑
 `--type=runtime-lib`，对比补丁前后 `readelf -d` 的 RPATH，再决定是否要在安装后清理。
 
+### 7.7 原型实测（2026-12-30）
+
+用户定的方向：meson 先按本节的过渡做法打补丁。已在研究分支 `ccwrap-proto` 做完并验证，
+改动和结果见 [CC-WRAPPER.md](CC-WRAPPER.md) §4.7。§7.2 的四个缺口在原型里的补法：
+
+| 缺口 | 原型 |
+| --- | --- |
+| 引用补丁文件 | `{package_dir}` 占位符 |
+| 补丁进签名 | 命令里的 `*.patch` 绝对路径按内容 hash 进签名，实测改补丁会传到用 meson 的 dep |
+| `patch` 命令 | `packages/tools/patch/` 系统工具 + `images.toml` 映射 |
+| 重复执行 | `patch -R --dry-run ... \|\| patch -N ...`，实测重跑退出码 0 |
+
+Spack 的 `rpath-0.64.patch` 不能直接用：1.13.1 的 `fix_rpath` 签名变了，上下文对不上；
+按 1.13.1 重写了同样的三行。
+
 ## 8. 现有 prepare 的迁移
 
 不一次性改，按风险分批：
