@@ -1,0 +1,305 @@
+//! 分层并发：节点按依赖并发构建，整机编译任务总数由一个共享 make jobserver 限制。
+//!
+//! - 节点就绪（`after` 全部完成）即可启动，同时最多 [`Tier::nodes`] 个；产品节点
+//!   （`exclusive`）独占：别的节点都结束才开始，它在跑时不启动别的节点。
+//! - 启动次序：本节点耗时 + 后面最长链长的先跑（关键链优先），耗时取上次记录。
+//! - 编译闸门：同时最多 [`Tier::make_slots`] 个非产品节点处在 make / build 命令里，
+//!   等待者按关键链长短排队；configure / install 等不受限。
+//! - 让核（[`Tier::serial_reserve`]）：configure / phpize 运行期间扣 1 个令牌，make 降到 nice 10。
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use phprt_ui::Tracker;
+
+use crate::{Handler, Outcome, Step, Summary, Tier, run_step};
+
+/// 没有上次记录的节点按 10 秒估。
+const DEFAULT_SECS: u64 = 10;
+
+static JOBSERVER: OnceLock<jobserver::Client> = OnceLock::new();
+
+/// 本进程的共享 jobserver；串行构建时为 None。
+pub(crate) fn jobserver() -> Option<&'static jobserver::Client> {
+    JOBSERVER.get()
+}
+
+/// 每个加入的 make 自带一个免费令牌，同时最多 `make_slots` 个 make（产品独占时只有 1 个），
+/// 所以放 `parallel - make_slots` 个令牌，总并发不超过 `parallel`。
+fn init_jobserver(parallel: usize, tier: Tier) -> Result<()> {
+    if JOBSERVER.get().is_some() {
+        return Ok(());
+    }
+    let tokens = parallel.saturating_sub(tier.make_slots).max(1);
+    let client = jobserver::Client::new(tokens).context("建不了 make jobserver")?;
+    let _ = JOBSERVER.set(client);
+    Ok(())
+}
+
+/// 关键链长度：本节点耗时 + 依赖它的节点里最长的那条。
+/// 产品独占：实际要等所有不依赖它的节点结束，按这些节点都是它的前置算。
+fn chain_rank(steps: &[Step], times: &BTreeMap<String, u64>) -> Vec<u64> {
+    let n = steps.len();
+    let dur: Vec<u64> = steps
+        .iter()
+        .map(|step| times.get(&step.tag).copied().unwrap_or(DEFAULT_SECS).max(1))
+        .collect();
+    let mut after: Vec<Vec<usize>> = steps
+        .iter()
+        .map(|step| step.after.iter().copied().filter(|&d| d < n).collect())
+        .collect();
+    for x in (0..n).filter(|&i| steps[i].exclusive) {
+        let mut below = vec![false; n];
+        below[x] = true;
+        // 依赖产品的节点在 plan 顺序里都排在产品之后。
+        for i in x + 1..n {
+            if after[i].iter().any(|&d| below[d]) {
+                below[i] = true;
+            }
+        }
+        after[x] = (0..n).filter(|&i| !below[i]).collect();
+    }
+    let mut rank = dur.clone();
+    // 反复松弛直到稳定；节点数是几百个，代价可以忽略。
+    for _ in 0..n {
+        let mut changed = false;
+        for i in 0..n {
+            for &d in &after[i] {
+                let want = dur[d] + rank[i];
+                if want > rank[d] {
+                    rank[d] = want;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    rank
+}
+
+/// 编译闸门和让核的运行期状态：一次 `run` 设置一次。
+struct Control {
+    tier: Tier,
+    rank: Vec<u64>,
+    /// 正在 make 的节点数、等待者（步骤下标）。
+    gate: Mutex<(usize, Vec<usize>)>,
+    cond: Condvar,
+}
+
+static CONTROL: Mutex<Option<Arc<Control>>> = Mutex::new(None);
+
+fn control() -> Option<Arc<Control>> {
+    CONTROL.lock().unwrap().clone()
+}
+
+/// 一条命令运行期间持有的资源：结束时让出 make 名额、还回扣下的令牌。
+pub(crate) struct CommandGuard {
+    gate: Option<Arc<Control>>,
+    reserve: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for CommandGuard {
+    fn drop(&mut self) {
+        if let Some(control) = self.gate.take() {
+            control.gate.lock().unwrap().0 -= 1;
+            control.cond.notify_all();
+        }
+        if let Some(done) = self.reserve.take() {
+            done.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn is_make(label: &str) -> bool {
+    matches!(label, "make" | "build")
+}
+
+fn is_serial(label: &str) -> bool {
+    matches!(label, "configure" | "phpize")
+}
+
+/// 命令开始前调用：接上 jobserver，按档位过编译闸门、给单线程步骤让核。
+/// 串行构建时什么都不做。
+pub(crate) fn before_command(
+    step: &Step,
+    index: usize,
+    label: &str,
+    command: &mut std::process::Command,
+) -> CommandGuard {
+    let mut guard = CommandGuard {
+        gate: None,
+        reserve: None,
+    };
+    let (Some(client), Some(control)) = (jobserver(), control()) else {
+        return guard;
+    };
+    // 覆盖 step.env 里的 MAKEFLAGS=-jN；cmake 的并行度交给 make / ninja 的 jobserver。
+    command.env_remove("CMAKE_BUILD_PARALLEL_LEVEL");
+    client.configure_make(command);
+    if is_make(label) && !step.exclusive {
+        enter_gate(&control, index);
+        guard.gate = Some(control.clone());
+    }
+    if control.tier.serial_reserve {
+        if is_make(label) {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: pre_exec 里只调用 async-signal-safe 的 setpriority。
+            unsafe {
+                command.pre_exec(|| {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                    Ok(())
+                });
+            }
+        } else if is_serial(label) {
+            guard.reserve = Some(hold_token(client));
+        }
+    }
+    guard
+}
+
+fn enter_gate(control: &Control, index: usize) {
+    let mut state = control.gate.lock().unwrap();
+    state.1.push(index);
+    loop {
+        let best = state.1.iter().copied().max_by_key(|&i| {
+            (
+                control.rank.get(i).copied().unwrap_or(0),
+                std::cmp::Reverse(i),
+            )
+        });
+        if state.0 < control.tier.make_slots && best == Some(index) {
+            state.1.retain(|&i| i != index);
+            state.0 += 1;
+            control.cond.notify_all();
+            return;
+        }
+        state = control.cond.wait(state).unwrap();
+    }
+}
+
+/// 从 jobserver 扣 1 个令牌直到 `done`。jobserver 0.1.35 对 `Client::new` 建的匿名 pipe
+/// 不支持 `try_acquire`（`unix.rs` 第 293～300 行返回 Unsupported），所以起线程阻塞地拿；
+/// 令牌都在 make 手里时要等某个编译结束才拿得到，拿到时命令已结束就立刻还回。
+fn hold_token(client: &'static jobserver::Client) -> Arc<AtomicBool> {
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = done.clone();
+    std::thread::spawn(move || {
+        if client.acquire_raw().is_err() {
+            return;
+        }
+        while !flag.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let _ = client.release_raw();
+    });
+    done
+}
+
+/// 分层并发执行。一个节点失败后不再启动新节点，等正在跑的结束后返回第一个错误。
+pub(crate) fn run(
+    steps: &[Step],
+    ui: &Tracker,
+    handler: Option<&dyn Handler>,
+    parallel: usize,
+    tier: Tier,
+    times: &BTreeMap<String, u64>,
+) -> Result<Summary> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Waiting,
+        Running,
+        Done,
+    }
+    init_jobserver(parallel, tier)?;
+    let rank = chain_rank(steps, times);
+    let mut order: Vec<usize> = (0..steps.len()).collect();
+    order.sort_by(|a, b| rank[*b].cmp(&rank[*a]).then(a.cmp(b)));
+    *CONTROL.lock().unwrap() = Some(Arc::new(Control {
+        tier,
+        rank,
+        gate: Mutex::new((0, Vec::new())),
+        cond: Condvar::new(),
+    }));
+
+    let mut state = vec![State::Waiting; steps.len()];
+    let mut started: Vec<Option<Instant>> = vec![None; steps.len()];
+    let mut summary = Summary::default();
+    let mut first_err: Option<anyhow::Error> = None;
+    let (tx, rx) = mpsc::channel::<(usize, Result<Outcome>)>();
+    std::thread::scope(|scope| {
+        let mut running = 0usize;
+        let mut exclusive_running = false;
+        loop {
+            if first_err.is_none() {
+                for &index in &order {
+                    if running >= tier.nodes || exclusive_running {
+                        break;
+                    }
+                    let step = &steps[index];
+                    if state[index] != State::Waiting
+                        || !step
+                            .after
+                            .iter()
+                            .all(|&d| state.get(d) == Some(&State::Done))
+                        || (step.exclusive && running > 0)
+                    {
+                        continue;
+                    }
+                    state[index] = State::Running;
+                    started[index] = Some(Instant::now());
+                    running += 1;
+                    exclusive_running = step.exclusive;
+                    let tx = tx.clone();
+                    scope.spawn(move || {
+                        let _ = tx.send((index, run_step(step, index, ui, handler)));
+                    });
+                }
+            }
+            if running == 0 {
+                break;
+            }
+            let Ok((index, result)) = rx.recv() else {
+                break;
+            };
+            running -= 1;
+            if steps[index].exclusive {
+                exclusive_running = false;
+            }
+            state[index] = State::Done;
+            match result {
+                Ok(Outcome::Built) => {
+                    summary.built += 1;
+                    if let Some(t0) = started[index] {
+                        summary
+                            .took
+                            .insert(steps[index].tag.clone(), t0.elapsed().as_secs());
+                    }
+                }
+                Ok(Outcome::Skipped) => summary.skipped += 1,
+                Ok(Outcome::Reused) => summary.reused += 1,
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+    });
+    *CONTROL.lock().unwrap() = None;
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+    if let Some(index) = state.iter().position(|s| *s != State::Done) {
+        bail!(
+            "{} 的前置步骤没有完成，调度卡住（依赖成环？）",
+            steps[index].tag
+        );
+    }
+    Ok(summary)
+}

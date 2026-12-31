@@ -270,11 +270,43 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 | `opt_dir` | `<local_internal_dir>/opt`（默认 `.phprt/opt`） | 依赖共享存储：`<包名>-<版本>/<build_id>/`，跨产品复用；全局默认 `~/phprtopt` |
 | `goruntime` | `auto` | 用哪个 Go：`auto` 构建环境优先，`local` 只用本地，`system` 只用构建环境的 |
 | `gocache` | `local` | Go 的三个缓存目录：`local` 放 `<build>/goruntime/`，`system` 用构建环境的，`auto` 跟随实际用的 Go |
-| `parallel` | CPU 数 - 1（最少 1） | `make -j` / cmake 并行度 |
+| `parallel` | CPU 数 - 1（最少 1） | 整机同时运行的编译任务总数 |
+| `nodes` | 按 `parallel` 自动 | 同时构建的节点数；`1` 表示逐个构建 |
 
-文件里每个键都有注释和默认值。并行度只从这里和 `--parallel` 取；shell 里的
+文件里每个键都有注释和默认值。并行度只从这里和 `--parallel` / `--nodes` 取；shell 里的
 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 不生效。完整参数见
 [docs/manual/USER.md](docs/manual/USER.md)。
+
+### 分层并发
+
+一次安装要编几十个节点（依赖库、PHP、扩展）。以前按构建顺序一个接一个编，单个库的
+configure 是单线程的，这段时间其余的核都空着。现在节点按依赖并发：
+
+- 依赖都已完成的节点就能开始，比如 zlib、pcre2、libsodium 互不依赖，同时编；
+- 产品（PHP 本体）独占，等所有依赖库编完才开始，它在编时不跑别的节点；
+- 扩展在产品之后并发；
+- 所有节点共用一个 make jobserver，同时运行的编译任务不超过 `--parallel`，每个 make
+  仍是完整的 `-j`；
+- 几个节点同时就绪时，后面依赖链长的先编（按上次这个安装目标的实测耗时，第一次按构建顺序）。
+
+实测（24 核，`--parallel 23`，完整重建）：
+
+| 安装 | 逐个构建 | 分层并发 |
+| --- | --- | --- |
+| `php-full-ext@8.5`（94 个节点） | 1100 秒 | 约 430 秒（快 2.5 倍） |
+| `php@8.5 --component gd`（4 核 8 GB） | 464 秒 | 409 秒（快 12%） |
+
+核越多快得越多；核少时 make 本身就能占满 CPU，能省的主要是 configure 那一段。
+档位（同时几个节点、几个在 make）按 `--parallel` 自动定，一般不用调：
+
+```bash
+phprt install php-full-ext@8.5                 # 自动
+phprt install php-full-ext@8.5 --nodes 1       # 逐个构建，排查问题或想看清日志时用
+phprt install php-full-ext@8.5 --parallel 8    # 整机最多 8 个编译任务（比如内存小的机器）
+```
+
+也可以写进 `phprt.toml`：`nodes = 1`、`parallel = 8`。原理和档位表见
+[docs/manual/USER.md](docs/manual/USER.md) §10.3.1。
 
 ## 目录
 

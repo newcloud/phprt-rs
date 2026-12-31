@@ -5,6 +5,8 @@ license = "MIT"
 edition = "2024"
 
 [dependencies]
+libc.workspace = true
+jobserver = "=0.1.35"
 anyhow.workspace = true
 phprt-ui.workspace = true
 sha2.workspace = true

@@ -70,9 +70,13 @@ pub struct Config {
     /// 运行时共享库布局：`product-local`（默认）或 `shared-opt`。
     #[serde(default = "default_dependency_layout")]
     pub dependency_layout: String,
-    /// 编译并发数；不写时取 CPU 数 - 1，最少 1。命令行 `--parallel` 优先。
+    /// 整机同时运行的编译任务总数；不写时取 CPU 数 - 1，最少 1。命令行 `--parallel` 优先。
     #[serde(default)]
     pub parallel: Option<usize>,
+    /// 同时构建的节点数；不写时按 `parallel` 自动定，1 表示按构建顺序逐个构建。
+    /// 命令行 `--nodes` 优先。
+    #[serde(default)]
+    pub nodes: Option<usize>,
     /// 主线补丁检查的交互开关；不记录产品、版本或组件。
     #[serde(default)]
     pub catalog: CatalogConfig,
@@ -282,6 +286,7 @@ impl Default for Config {
             global_backup_dir: String::new(),
             dependency_layout: default_dependency_layout(),
             parallel: None,
+            nodes: None,
             catalog: CatalogConfig::default(),
         }
     }
@@ -368,6 +373,7 @@ impl Config {
         self.global_opt_dir_name()?;
         self.global_backup_dir_name()?;
         self.parallel()?;
+        self.nodes()?;
         self.catalog_default_answer()?;
         Ok(())
     }
@@ -433,7 +439,16 @@ impl Config {
             .unwrap_or_else(|| "~/phprtbackup".to_owned()))
     }
 
-    /// 编译并发数：`make -j` 和 `CMAKE_BUILD_PARALLEL_LEVEL` 的值；未配置时 CPU 数 - 1，最少 1。
+    /// 同时构建的节点数；未配置时 None（按 parallel 自动定）。
+    pub fn nodes(&self) -> Result<Option<usize>> {
+        match self.nodes {
+            Some(0) => bail!("{FILE_NAME}: nodes 至少为 1"),
+            other => Ok(other),
+        }
+    }
+
+    /// 整机编译任务总数：串行时是 `make -j` / `CMAKE_BUILD_PARALLEL_LEVEL` 的值，分层并发时是
+    /// 共享 jobserver 的总并发；未配置时 CPU 数 - 1，最少 1。
     pub fn parallel(&self) -> Result<usize> {
         match self.parallel {
             None => Ok(default_parallel()),
@@ -607,6 +622,13 @@ mod tests {
         let config: Config = toml::from_str("parallel = 0\n").unwrap();
         let err = config.parallel().unwrap_err().to_string();
         assert!(err.contains("parallel"), "{err}");
+    }
+
+    #[test]
+    fn zero_nodes_is_an_error() {
+        let config: Config = toml::from_str("nodes = 0\n").unwrap();
+        let err = config.nodes().unwrap_err().to_string();
+        assert!(err.contains("nodes"), "{err}");
     }
 
     #[test]

@@ -122,6 +122,16 @@ pub fn resolve(root: &Path, value: &str) -> PathBuf {
 }
 
 /// 当前配置的工具目录名。
+/// 上次各节点的构建耗时（分层并发排关键链用），和 state 放在一起；全局模式在安装前缀里。
+pub fn node_times_file(root: &Path, target: &str, series: &str) -> PathBuf {
+    match global_prefix() {
+        Some(prefix) => prefix.join(".phprt-node-times.tsv"),
+        None => internal_dir(root)
+            .join(format!("{target}-{series}"))
+            .join("node-times.tsv"),
+    }
+}
+
 pub fn internal_dir_name() -> &'static str {
     INTERNAL_DIR
         .get()

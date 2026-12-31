@@ -39,9 +39,12 @@ global_build_dir = ""
 global_backup_dir = ""
 
 # ---------- 编译 ----------
-# 编译并发数，作为 make -j / cmake 的并行度。
+# 整机同时运行的编译任务总数；每个 make 都是完整的 -j，分层并发时共用一个 jobserver。
 # 注释掉时用 CPU 数 - 1（最少 1）；数字必须 >= 1。命令行 --parallel 优先。
 # parallel = 8
+# 同时构建的节点数；注释掉时按 parallel 自动定，1 表示按构建顺序逐个构建。
+# 数字必须 >= 1。命令行 --nodes 优先。
+# nodes = 4
 
 # ---------- 运行时布局 ----------
 # 共享依赖的运行时放置方式：product-local（默认）/ shared-opt。

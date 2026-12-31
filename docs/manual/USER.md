@@ -46,7 +46,8 @@ phprt [-c <配置>] [--resources <目录>] [--platform-bundle <名字>] [--root 
 | `--backup-dir` | 无 | 覆盖 `local_backup_dir`（本地）/ `global_backup_dir`（全局）；可绝对或相对 |
 | `--download-dir` | 无 | 覆盖配置文件里的 `download_dir`；两种模式都可用 |
 | `--log-batch <名字>` | 无 | 批次日志目录名，也是任务名。install / build / update / add / remove 总会开一个批次（不传时任务名是命令行本身，目录名是 `<命令行哈希前 8 位>-<时间>`），这次运行的 console 输出和全部构建日志写进 `<build-dir>/logs/<目录名>/`（build-dir 按 `phprt.toml` 的 `local_build_dir` / `global_build_dir` 或 `--build-dir` 确定，默认 `.phprt/build`）。写了它 stderr 会变成管道，进度条改为逐行输出。详见 §10.5 |
-| `--parallel` | CPU 数 - 1 | 编译并发数（`make -j` / cmake 并行度）；覆盖配置文件里的 `parallel`。所有子命令都接受。shell 里 export 的 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 不起作用 |
+| `--parallel` | CPU 数 - 1 | 整机同时运行的编译任务总数；覆盖配置文件里的 `parallel`。每个节点的 make 都是完整的 `-j<parallel>`，分层并发时由一个共享 make jobserver 保证总数不超过它（见 §10.3.1）。所有子命令都接受。shell 里 export 的 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 不起作用 |
+| `--nodes` | 按 `--parallel` 自动 | 同时构建的节点数；覆盖配置文件里的 `nodes`。`1` 表示按构建顺序逐个构建（见 §10.3.1） |
 | `--global` | 关 | 全局模式：产品直接装到 `--prefix`，不生成项目安装树和入口 |
 | `--prefix` | 无 | 全局模式的安装目录；`--global` 时必填，如 `/usr/local/php` |
 
@@ -206,8 +207,10 @@ global_opt_dir = ""
 global_backup_dir = ""
 
 # ---- 编译 ----
-# 编译并发数（make -j / cmake 并行度）；不写用 CPU 数 - 1，最少 1。--parallel 优先。
+# 整机同时运行的编译任务总数；不写用 CPU 数 - 1，最少 1。--parallel 优先。
 # parallel = 8
+# 同时构建的节点数；不写按 parallel 自动定，1 表示逐个构建。--nodes 优先。
+# nodes = 4
 
 # 运行时共享库布局：product-local（默认）/ shared-opt。
 #   product-local：共享依赖复制到产品树的 lib/phprt，安装后写 $ORIGIN RPATH；
@@ -241,7 +244,7 @@ ask_before_online_update = true
 default_answer = "y"
 ```
 
-并发数不进构建签名：改配置、加 `--parallel`、换一台核数不同的机器，都不会触发重编。
+并发数不进构建签名：改配置、加 `--parallel` / `--nodes`、换一台核数不同的机器，都不会触发重编。
 
 `dependency_layout` 决定运行时共享库从哪里找，两种取值共用同一份声明闭包
 （`needs` + 已启用 feature 的 `needs`）：
@@ -260,7 +263,7 @@ default_answer = "y"
 <a id="config-priority"></a>
 ### 2.3 优先级与对应关系
 
-优先级：命令行参数 > `phprt.local.toml` > `phprt.toml` > 内置默认值；用 `-c` 时这两个文件换成指定的那一个。对应关系：`--resources`/`resources`、`--internal-dir`/`local_internal_dir`、`--build-dir`/`local_build_dir`、`--opt-dir`/`opt_dir`、`--download-dir`/`download_dir`、`--backup-dir`/`local_backup_dir`、`--parallel`/`parallel`；全局模式对应 `--build-dir`/`global_build_dir`、`--opt-dir`/`global_opt_dir`、`--backup-dir`/`global_backup_dir`。本地模式的相对路径按项目根解析；全局模式的相对路径按 `$HOME` 解析。
+优先级：命令行参数 > `phprt.local.toml` > `phprt.toml` > 内置默认值；用 `-c` 时这两个文件换成指定的那一个。对应关系：`--resources`/`resources`、`--internal-dir`/`local_internal_dir`、`--build-dir`/`local_build_dir`、`--opt-dir`/`opt_dir`、`--download-dir`/`download_dir`、`--backup-dir`/`local_backup_dir`、`--parallel`/`parallel`、`--nodes`/`nodes`；全局模式对应 `--build-dir`/`global_build_dir`、`--opt-dir`/`global_opt_dir`、`--backup-dir`/`global_backup_dir`。本地模式的相对路径按项目根解析；全局模式的相对路径按 `$HOME` 解析。
 
 <a id="commands"></a>
 ## 3. 子命令与组件
@@ -2809,7 +2812,8 @@ tool（宿主不满足时） → dep → fold 组件（只贡献产品 configure
   → 完成标记 `.phprt/<安装目标>-<版本>/.phprt-installed`
 ```
 
-- 拓扑序由求解器决定，构建阶段不再排序。
+- 拓扑序由求解器决定。逐个构建时按这个顺序执行；分层并发时只要依赖完成就可以并发，
+  产品独占，见 §10.3.1。
 - fold 组件不单独执行命令。选中的 fold 组件把 recipe 的 `configure` 和 profile
   的 fold 模板交给产品的 `./configure`；没选中、或选中了 standalone 的 bundled
   组件使用产品 recipe `bundled_disable` 里的关闭参数。同一个组件只出现一组参数。
@@ -2863,7 +2867,7 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | `PKG_CONFIG_PATH` | 依赖的 `lib/pkgconfig` 和 `share/pkgconfig` |
 | `PATH` | `{tree}/bin`、本节点解析到的 built 工具 `bin`，再接原有 PATH；产品和组件另有产品输入的 `bin`（`bin = True` 时），依赖没有 |
 | `CFLAGS` / `CXXFLAGS` | `-O2`，再接 recipe / env，最后追加选中的 toolchain 档位参数 |
-| `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml` |
+| `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml`；分层并发时执行期换成共享 jobserver 参数（§10.3.1） |
 | `CMAKE_BUILD_PARALLEL_LEVEL` | 同上的并发数，给 `cmake --build` 用 |
 
 依赖前缀指向 opt 条目的真实前缀（`<opt>/<包名>-<版本>-<8 位 build_id>`）：static 变体里
@@ -2890,8 +2894,39 @@ build_id 不随前缀位置变化；`product-local` 复制进 `lib_dir` 的库�
 
 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 同样只用于执行，不进签名。并行度只有一个
 来源：`--parallel N`，或者 `phprt.toml` 的 `parallel`（CLI 优先，都没写用 CPU 数 - 1）。
-phprt 把它写成 `MAKEFLAGS` 和 `CMAKE_BUILD_PARALLEL_LEVEL` 传给子进程，所以 shell 里
-`export MAKEFLAGS=4` 不生效。`make -j1` 这类 recipe 里写死的参数仍然优先。
+逐个构建时 phprt 把它写成 `MAKEFLAGS` 和 `CMAKE_BUILD_PARALLEL_LEVEL` 传给子进程；分层并发时
+`MAKEFLAGS` 换成共享 jobserver 的参数（`-j<parallel> --jobserver-auth=…`），并去掉
+`CMAKE_BUILD_PARALLEL_LEVEL`，cmake 生成的 make / ninja 从 jobserver 拿令牌（见 §10.3.1）。
+所以 shell 里 `export MAKEFLAGS=4` 不生效。`make -j1` 这类 recipe 里写死的参数仍然优先。
+
+### 10.3.1 分层并发
+
+`--parallel` 大于 1 且节点数不是 1 时，节点按依赖并发构建，不再逐个执行：
+
+- 依赖边：dep 等自己 `tools` 里的工具节点和 needs 里的 dep；产品等所有工具和 dep
+  （fold 组件和产品是同一节点）；standalone / shared 组件等所有工具、产品，以及自己的
+  dep needs 和组件依赖。
+- 产品独占：别的节点都结束才开始，产品在跑时不启动别的节点。
+- 启动次序：几个节点同时就绪时，「本节点耗时 + 后面最长链」长的先启动。耗时取上次这个
+  安装目标实际构建的记录（`.phprt/<目标>-<系列>/node-times.tsv`，全局模式在安装前缀的
+  `.phprt-node-times.tsv`），没有记录的节点按 10 秒算；第一次构建等于按构建顺序启动。
+- 总并发：所有节点的 make / ninja 共用一个 make jobserver，同时运行的编译任务不超过
+  `--parallel`；每个 make 仍是完整的 `-j`，不平分。
+- 档位按 `--parallel` 自动定，`--nodes` 只覆盖节点数：
+
+  | `--parallel` | 同时构建的节点 | 同时在 make 的非产品节点 | configure 让核 |
+  | --- | --- | --- | --- |
+  | 2～4 | 2 | 1 | 否 |
+  | 5～11 | 4 | 2 | 否 |
+  | 12 及以上 | 8 | 3 | 是 |
+
+  「同时在 make」只限 make / build 命令，configure、install 等不受限；等待的节点按上面的
+  链长排队。「configure 让核」：configure / phpize 运行期间从 jobserver 扣 1 个令牌，make /
+  build 降到 nice 10，单线程的 configure 不被几十个编译进程挤慢；核少时让出的比例太大，不开。
+- 一个节点失败后不再启动新节点，等正在跑的结束后报第一个错误。
+- `--parallel 1` 或 `--nodes 1` 时按构建顺序逐个构建，进度标题是
+  「编译并安装（按构建顺序，N 个）」；分层并发时是「编译并安装（分层并发，同时最多 N 个
+  节点，共 M 个）」。
 
 宿主构建时，`PHPRT_SCCACHE=1` 会把每个节点的 `CC` / `CXX` 在执行期换成
 `sccache gcc` / `sccache g++`：已有值就包一层，dep / tool 节点本来没有就补上；

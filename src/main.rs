@@ -97,9 +97,13 @@ struct Cli {
     #[arg(long = "backup-dir", global = true, value_parser = path_value)]
     backup_dir: Option<PathBuf>,
 
-    /// 编译并发数；覆盖 phprt.toml 的 parallel，默认 CPU 数 - 1（最少 1）。shell 的 MAKEFLAGS 无效
+    /// 整机同时运行的编译任务总数；覆盖 phprt.toml 的 parallel，默认 CPU 数 - 1（最少 1）。shell 的 MAKEFLAGS 无效
     #[arg(long, global = true, value_name = "N")]
     parallel: Option<usize>,
+
+    /// 同时构建的节点数；覆盖 phprt.toml 的 nodes，默认按 --parallel 自动定，1 表示逐个构建
+    #[arg(long, global = true, value_name = "N")]
+    nodes: Option<usize>,
 
     /// 全局模式：把产品直接装到 --prefix，不在项目里生成安装树
     #[arg(long, global = true)]
@@ -1767,6 +1771,7 @@ fn run_body(
     // 默认组件初始化都用这一份（原生读宿主发行版，OCI 容器内读容器发行版）。
     let platform = PlatformContext::current()?;
     let parallel = effective_parallel(cli.parallel, config)?;
+    let nodes = effective_nodes(cli.nodes, config)?;
     // 构建子进程要注入的 GOPROXY；disable 时为 None。
     let goproxy = config.goproxy()?;
     // 构建实例自动装包用的包源镜像；只在容器内装包前生效。
@@ -3537,6 +3542,7 @@ fn run_body(
                 target: &identity,
                 ui: download.ui,
                 parallel,
+                nodes,
                 scheme: &scheme,
                 tools: &prepared.tools,
                 toolchain: prepared.toolchain.resolved.as_ref(),
@@ -4098,6 +4104,7 @@ fn run_body(
                 target: &identity,
                 ui: download.ui,
                 parallel,
+                nodes,
                 scheme: &scheme,
                 tools: &prepared.tools,
                 toolchain: prepared.toolchain.resolved.as_ref(),
@@ -4419,6 +4426,7 @@ fn run_body(
                     target: &identity,
                     ui: download.ui,
                     parallel,
+                    nodes,
                     scheme: &scheme,
                     tools: &prepared.tools,
                     toolchain: prepared.toolchain.resolved.as_ref(),
@@ -5120,6 +5128,15 @@ fn command_prefix(cli: &Cli) -> String {
             format!("phprt --global --prefix {}", prefix.display())
         }
         _ => "phprt".to_owned(),
+    }
+}
+
+/// 同时构建的节点数：命令行 `--nodes` 优先，其次 `phprt.toml` 的 `nodes`；都没写为 None（自动）。
+fn effective_nodes(given: Option<usize>, config: &config::Config) -> Result<Option<usize>> {
+    match given {
+        Some(0) => bail!("--nodes 至少为 1"),
+        Some(n) => Ok(Some(n)),
+        None => config.nodes(),
     }
 }
 
@@ -6832,6 +6849,7 @@ fn run_lib(
 
     let platform = PlatformContext::current()?;
     let parallel = effective_parallel(cli.parallel, config)?;
+    let nodes = effective_nodes(cli.nodes, config)?;
     let goproxy = config.goproxy()?;
     package_mirror::set(config.package_mirror()?);
     let goruntime = config.goruntime()?;
@@ -7168,6 +7186,7 @@ fn run_lib(
             .map(|download| download.ui)
             .unwrap_or(Mode::Auto),
         parallel,
+        nodes,
         scheme: &scheme,
         tools: &prepared.tools,
         toolchain: prepared.toolchain.resolved.as_ref(),
@@ -7703,6 +7722,16 @@ mod tests {
             Some("backups")
         );
         assert_eq!(effective_dir_opt(None, &None, "backup_dir").unwrap(), None);
+    }
+
+    #[test]
+    fn nodes_prefers_cli_then_config_then_auto() {
+        let mut config: config::Config = toml::from_str("nodes = 3\n").unwrap();
+        assert_eq!(effective_nodes(Some(1), &config).unwrap(), Some(1));
+        assert_eq!(effective_nodes(None, &config).unwrap(), Some(3));
+        config.nodes = None;
+        assert_eq!(effective_nodes(None, &config).unwrap(), None);
+        assert!(effective_nodes(Some(0), &config).is_err());
     }
 
     #[test]

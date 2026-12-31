@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -26,8 +25,10 @@ pub struct Options<'a> {
     /// 当前安装目标身份；Recipe / Component 仍使用逻辑 Product。
     pub target: &'a crate::bundle::InstallTarget,
     pub ui: Mode,
-    /// 编译并发数：命令行 `--parallel` > `phprt.toml` 的 `parallel` > CPU 数 - 1。
+    /// 整机同时运行的编译任务总数：命令行 `--parallel` > `phprt.toml` 的 `parallel` > CPU 数 - 1。
     pub parallel: usize,
+    /// 同时构建的节点数：命令行 `--nodes` > `phprt.toml` 的 `nodes`；None 按 `--parallel` 自动定。
+    pub nodes: Option<usize>,
     /// 方案指纹和可复制的 install 命令，写进完成标记。
     pub scheme: &'a marker::Scheme,
     /// 本次构建的工具解析结果。
@@ -769,6 +770,8 @@ pub fn run(
         .cloned()
         .collect();
     let mut entry_specs: Vec<EntrySpec> = Vec::new();
+    // 每个步骤对应的节点：给分层并发算依赖边。
+    let mut step_targets: Vec<&Target> = Vec::new();
     for target in &nodes {
         let node_variant: DepVariant = match target.kind {
             Kind::Dep => target.variant,
@@ -810,6 +813,7 @@ pub fn run(
                 },
                 &mut tool_finish,
             )?);
+            step_targets.push(target);
             continue;
         }
 
@@ -1184,8 +1188,12 @@ pub fn run(
                 None,
             ),
             reuse: None,
+            after: Vec::new(),
+            exclusive: false,
         });
+        step_targets.push(target);
     }
+    schedule_steps(Some(sel), features, &step_targets, &mut steps);
 
     // 非 dep 节点签名变化时删掉旧工作目录并重新准备源码，不再执行 recipe 清理命令。
     let cache = layout::downloads_dir(&root);
@@ -1211,16 +1219,24 @@ pub fn run(
         root: &root,
         ui: opts.ui,
         deps: &plan.deps,
-        active: RefCell::new(None),
+        active: std::sync::Mutex::new(BTreeMap::new()),
         strip: &opts.build_environment_strip,
         tools: &tool_finish,
-        active_tool: RefCell::new(None),
+        active_tool: std::sync::Mutex::new(BTreeMap::new()),
     };
-    phprt_build::run_with(
+    let times_path = layout::node_times_file(opts.root, &opts.target.target, &opts.target.series);
+    let times = read_node_times(&times_path);
+    let summary = phprt_build::run_with(
         &steps,
-        &phprt_build::Options { ui: opts.ui },
+        &phprt_build::Options {
+            ui: opts.ui,
+            parallel: opts.parallel,
+            nodes: opts.nodes,
+            times: times.clone(),
+        },
         Some(&handler),
     )?;
+    write_node_times(&times_path, times, &summary.took);
     // 产品对 opt 条目的本地引用，供 GC 和增量重建使用；和 state / scheme 无关。
     write_dep_relations(&tree_path, &dep_builds)?;
 
@@ -1400,6 +1416,8 @@ fn node_step(
                 None,
             ),
             reuse: None,
+            after: Vec::new(),
+            exclusive: false,
         });
     }
     let key = (target.name.clone(), node_variant);
@@ -1427,6 +1445,8 @@ fn node_step(
         sig: String::new(),
         log: planned.log.clone(),
         reuse: None,
+        after: Vec::new(),
+        exclusive: false,
     })
 }
 
@@ -1667,6 +1687,7 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
         .collect();
     let mut steps = Vec::new();
     let mut tool_finish: BTreeMap<String, ToolFinish> = BTreeMap::new();
+    let mut step_nodes: Vec<Target> = Vec::new();
     for target in order {
         let variants: Vec<DepVariant> = match target.kind {
             Kind::Dep => variant::variants_of(requests, &target.name)
@@ -1700,23 +1721,122 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
                 &mut tool_finish,
             )?;
             steps.push(step);
+            step_nodes.push(node);
         }
     }
+    let step_targets: Vec<&Target> = step_nodes.iter().collect();
+    schedule_steps(None, &BTreeMap::new(), &step_targets, &mut steps);
     let handler = DepHandler {
         root: &root,
         ui: opts.ui,
         deps: &plan.deps,
-        active: RefCell::new(None),
+        active: std::sync::Mutex::new(BTreeMap::new()),
         strip: &opts.build_environment_strip,
         tools: &tool_finish,
-        active_tool: RefCell::new(None),
+        active_tool: std::sync::Mutex::new(BTreeMap::new()),
     };
     phprt_build::run_with(
         &steps,
-        &phprt_build::Options { ui: opts.ui },
+        &phprt_build::Options {
+            ui: opts.ui,
+            parallel: opts.parallel,
+            nodes: opts.nodes,
+            times: BTreeMap::new(),
+        },
         Some(&handler),
     )?;
     Ok(())
+}
+
+/// 分层并发的依赖边：给每个步骤填 `after` 和 `exclusive`（`targets[i]` 对应 `steps[i]`）。
+///
+/// - tool：没有前置；
+/// - dep：自己 `tools` 里声明的工具节点，和 needs 里直接的 dep 节点（同名的所有变体）；
+/// - 产品：所有工具和 dep 节点（fold 组件和产品是同一节点），独占；
+/// - standalone / shared 组件：所有工具节点、产品，以及自己的 dep needs 和组件依赖。
+fn schedule_steps(
+    sel: Option<&Selection>,
+    features: &BTreeMap<String, Vec<String>>,
+    targets: &[&Target],
+    steps: &mut [Step],
+) {
+    let index_of = |kind: Kind, name: &str| -> Vec<usize> {
+        targets
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind == kind && t.name == name)
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let all_of = |kind: Kind| -> Vec<usize> {
+        targets
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind == kind)
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let (tools, deps, products) = (all_of(Kind::Tool), all_of(Kind::Dep), all_of(Kind::Product));
+    for (i, target) in targets.iter().enumerate() {
+        let mut after: BTreeSet<usize> = BTreeSet::new();
+        match target.kind {
+            Kind::Tool => {}
+            Kind::Dep => {
+                for tool in &target.tools {
+                    after.extend(index_of(Kind::Tool, &tool.name));
+                }
+                let enabled = features.get(&target.name).map(Vec::as_slice);
+                for need in crate::behavior::effective_needs(target, None, enabled) {
+                    after.extend(index_of(Kind::Dep, need.slot()));
+                }
+            }
+            Kind::Product => {
+                after.extend(tools.iter().copied());
+                after.extend(deps.iter().copied());
+                steps[i].exclusive = true;
+            }
+            Kind::Component => {
+                after.extend(tools.iter().copied());
+                after.extend(products.iter().copied());
+                for need in crate::behavior::effective_needs(target, sel, None) {
+                    after.extend(index_of(Kind::Dep, need.slot()));
+                }
+                for name in crate::behavior::effective_component_needs(target, sel, None) {
+                    after.extend(index_of(Kind::Component, &name));
+                }
+            }
+        }
+        after.remove(&i);
+        steps[i].after = after.into_iter().collect();
+    }
+}
+
+/// 读上次的节点耗时；文件不存在或行写坏了就跳过，按没有记录处理。
+fn read_node_times(path: &Path) -> BTreeMap<String, u64> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (tag, secs) = line.rsplit_once('\t')?;
+            Some((tag.to_owned(), secs.parse().ok()?))
+        })
+        .collect()
+}
+
+/// 把本次实际构建的耗时合并进记录：没构建的节点保留上次的值。
+fn write_node_times(path: &Path, mut times: BTreeMap<String, u64>, took: &BTreeMap<String, u64>) {
+    if took.is_empty() {
+        return;
+    }
+    times.extend(took.iter().map(|(tag, secs)| (tag.clone(), *secs)));
+    let text: String = times
+        .iter()
+        .map(|(tag, secs)| format!("{tag}\t{secs}\n"))
+        .collect();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(path, text);
 }
 
 /// 判定一个 dep 变体的命令、环境和构建身份。
@@ -3120,12 +3240,13 @@ struct DepHandler<'a> {
     root: &'a Path,
     ui: Mode,
     deps: &'a BTreeMap<DepKey, PlannedDep>,
-    active: RefCell<Option<ActiveDep>>,
+    /// 正在构建的 dep，按步骤 tag（分层并发时同时有多个）。
+    active: std::sync::Mutex<BTreeMap<String, ActiveDep>>,
     strip: &'a crate::strip::StripConfig,
     /// 工具步骤 tag -> 收尾信息。
     tools: &'a BTreeMap<String, ToolFinish>,
     /// 正在构建的工具持有的锁；完成或失败时释放。
-    active_tool: RefCell<Option<fs::File>>,
+    active_tool: std::sync::Mutex<BTreeMap<String, fs::File>>,
 }
 
 /// 一个工具前缀的收尾：锁、签名、产物。
@@ -3158,7 +3279,10 @@ impl Handler for DepHandler<'_> {
                 drop(lock);
                 return Ok(Action::Reuse("已复用".to_owned()));
             }
-            *self.active_tool.borrow_mut() = Some(lock);
+            self.active_tool
+                .lock()
+                .unwrap()
+                .insert(step.tag.clone(), lock);
             return Ok(Action::Run { start: 0 });
         }
         let Some(key_text) = &step.dep else {
@@ -3299,22 +3423,25 @@ impl Handler for DepHandler<'_> {
                 }
             }
         };
-        *self.active.borrow_mut() = Some(ActiveDep {
-            key: key.clone(),
-            _lock: lock,
-            session_path: session_path.clone(),
-            session,
-        });
+        self.active.lock().unwrap().insert(
+            step.tag.clone(),
+            ActiveDep {
+                key: key.clone(),
+                _lock: lock,
+                session_path: session_path.clone(),
+                session,
+            },
+        );
         if need_extract {
             let result =
                 phprt_extract::extract_with_session(&planned.source, Some(&session_path), self.ui);
             if let Ok(reloaded) = session::read(&session_path)
-                && let Some(active) = self.active.borrow_mut().as_mut()
+                && let Some(active) = self.active.lock().unwrap().get_mut(&step.tag)
             {
                 active.session = reloaded;
             }
             if let Err(err) = result {
-                if let Some(active) = self.active.borrow_mut().as_mut() {
+                if let Some(active) = self.active.lock().unwrap().get_mut(&step.tag) {
                     active.session.status = session::FAILED.to_owned();
                     active.session.extract = session::FAILED.to_owned();
                 }
@@ -3328,8 +3455,8 @@ impl Handler for DepHandler<'_> {
         if step.dep.is_none() {
             return Ok(());
         }
-        let mut slot = self.active.borrow_mut();
-        let Some(active) = slot.as_mut() else {
+        let mut slot = self.active.lock().unwrap();
+        let Some(active) = slot.get_mut(&step.tag) else {
             return Ok(());
         };
         if let Some(item) = active.session.steps.get_mut(index) {
@@ -3344,8 +3471,8 @@ impl Handler for DepHandler<'_> {
         if step.dep.is_none() {
             return Ok(());
         }
-        let mut slot = self.active.borrow_mut();
-        let Some(active) = slot.as_mut() else {
+        let mut slot = self.active.lock().unwrap();
+        let Some(active) = slot.get_mut(&step.tag) else {
             return Ok(());
         };
         if let Some(item) = active.session.steps.get_mut(index) {
@@ -3358,8 +3485,8 @@ impl Handler for DepHandler<'_> {
         if step.dep.is_none() {
             return Ok(());
         }
-        let mut slot = self.active.borrow_mut();
-        let Some(active) = slot.as_mut() else {
+        let mut slot = self.active.lock().unwrap();
+        let Some(active) = slot.get_mut(&step.tag) else {
             return Ok(());
         };
         if let Some(item) = active.session.steps.get_mut(index) {
@@ -3371,9 +3498,9 @@ impl Handler for DepHandler<'_> {
 
     fn log_header(&self, step: &Step) -> Option<String> {
         step.dep.as_ref()?;
-        let slot = self.active.borrow();
+        let slot = self.active.lock().unwrap();
         let build_id = slot
-            .as_ref()
+            .get(&step.tag)
             .map(|active| active.session.build_id.as_str())
             .unwrap_or("");
         let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
@@ -3386,7 +3513,7 @@ impl Handler for DepHandler<'_> {
 
     fn complete(&self, step: &Step, reused: bool) -> Result<()> {
         if let Some(tool) = self.tools.get(&step.tag) {
-            let lock = self.active_tool.borrow_mut().take();
+            let lock = self.active_tool.lock().unwrap().remove(&step.tag);
             if !reused {
                 finish_tool(&tool.prefix, &tool.sig, self.strip)?;
             }
@@ -3396,7 +3523,7 @@ impl Handler for DepHandler<'_> {
         if step.dep.is_none() {
             return Ok(());
         }
-        let active = self.active.borrow_mut().take();
+        let active = self.active.lock().unwrap().remove(&step.tag);
         let Some(mut active) = active else {
             return Ok(());
         };
@@ -3427,11 +3554,11 @@ impl Handler for DepHandler<'_> {
     }
 
     fn fail(&self, step: &Step) -> Result<()> {
-        self.active_tool.borrow_mut().take();
+        self.active_tool.lock().unwrap().remove(&step.tag);
         if step.dep.is_none() {
             return Ok(());
         }
-        let active = self.active.borrow_mut().take();
+        let active = self.active.lock().unwrap().remove(&step.tag);
         if let Some(mut active) = active {
             active.session.status = session::FAILED.to_owned();
             let _ = session::write(&active.session_path, &active.session);
@@ -5473,6 +5600,8 @@ mod tests {
             sig: sig.to_owned(),
             log: PathBuf::from("/tmp/unused.log"),
             reuse: None,
+            after: Vec::new(),
+            exclusive: false,
         }
     }
 
@@ -6883,6 +7012,7 @@ mod tests {
             target: &identity,
             ui: Mode::Plain,
             parallel: 1,
+            nodes: None,
             scheme: &scheme,
             tools: &tools,
             toolchain: None,
@@ -7037,6 +7167,7 @@ mod tests {
             target: identity,
             ui: Mode::Plain,
             parallel: 1,
+            nodes: None,
             scheme,
             tools,
             toolchain: None,
@@ -7087,6 +7218,8 @@ mod tests {
             sig: String::new(),
             log: planned.log.clone(),
             reuse: None,
+            after: Vec::new(),
+            exclusive: false,
         }
     }
 
@@ -7191,14 +7324,19 @@ mod tests {
             root: &root,
             ui: Mode::Plain,
             deps: &first.deps,
-            active: RefCell::new(None),
+            active: std::sync::Mutex::new(BTreeMap::new()),
             strip: test_strip(),
             tools: &BTreeMap::new(),
-            active_tool: RefCell::new(None),
+            active_tool: std::sync::Mutex::new(BTreeMap::new()),
         };
         let result = phprt_build::run_with(
             std::slice::from_ref(&step),
-            &phprt_build::Options { ui: Mode::Plain },
+            &phprt_build::Options {
+                ui: Mode::Plain,
+                parallel: 1,
+                nodes: None,
+                times: BTreeMap::new(),
+            },
             Some(&handler),
         );
         assert!(result.is_err(), "make 失败应返回错误");
@@ -7233,14 +7371,19 @@ mod tests {
             root: &root,
             ui: Mode::Plain,
             deps: &first.deps,
-            active: RefCell::new(None),
+            active: std::sync::Mutex::new(BTreeMap::new()),
             strip: test_strip(),
             tools: &BTreeMap::new(),
-            active_tool: RefCell::new(None),
+            active_tool: std::sync::Mutex::new(BTreeMap::new()),
         };
         phprt_build::run_with(
             std::slice::from_ref(&step),
-            &phprt_build::Options { ui: Mode::Plain },
+            &phprt_build::Options {
+                ui: Mode::Plain,
+                parallel: 1,
+                nodes: None,
+                times: BTreeMap::new(),
+            },
             Some(&handler),
         )
         .unwrap();
@@ -7320,15 +7463,18 @@ mod tests {
             root: &root,
             ui: Mode::Plain,
             deps: &planned_plan.deps,
-            active: RefCell::new(Some(ActiveDep {
-                key: key.clone(),
-                _lock: lock,
-                session_path: session_path.clone(),
-                session: initial,
-            })),
+            active: std::sync::Mutex::new(BTreeMap::from([(
+                step.tag.clone(),
+                ActiveDep {
+                    key: key.clone(),
+                    _lock: lock,
+                    session_path: session_path.clone(),
+                    session: initial,
+                },
+            )])),
             strip: &opts.build_environment_strip,
             tools: &BTreeMap::new(),
-            active_tool: RefCell::new(None),
+            active_tool: std::sync::Mutex::new(BTreeMap::new()),
         };
         let err = <DepHandler as Handler>::complete(&handler, &step, false).unwrap_err();
         assert!(err.to_string().contains("strip"), "{err:#}");
@@ -7396,10 +7542,10 @@ mod tests {
             root: &root,
             ui: Mode::Plain,
             deps: &deps,
-            active: RefCell::new(None),
+            active: std::sync::Mutex::new(BTreeMap::new()),
             strip: &strip,
             tools: &tools,
-            active_tool: RefCell::new(None),
+            active_tool: std::sync::Mutex::new(BTreeMap::new()),
         };
         let mut step = reset_step(&tag, root.join("work"), "x", None);
         step.dep = None;
@@ -7418,16 +7564,22 @@ mod tests {
             root: &root,
             ui: Mode::Plain,
             deps: &deps,
-            active: RefCell::new(None),
+            active: std::sync::Mutex::new(BTreeMap::new()),
             strip: test_strip(),
             tools: &tools,
-            active_tool: RefCell::new(None),
+            active_tool: std::sync::Mutex::new(BTreeMap::new()),
         };
         let action = <DepHandler as Handler>::prepare(&handler, &step).unwrap();
         assert!(matches!(action, phprt_build::Action::Run { .. }));
-        assert!(handler.active_tool.borrow().is_some(), "构建期间持有工具锁");
+        assert!(
+            !handler.active_tool.lock().unwrap().is_empty(),
+            "构建期间持有工具锁"
+        );
         <DepHandler as Handler>::complete(&handler, &step, false).unwrap();
-        assert!(handler.active_tool.borrow().is_none(), "完成后释放工具锁");
+        assert!(
+            handler.active_tool.lock().unwrap().is_empty(),
+            "完成后释放工具锁"
+        );
         assert_eq!(
             fs::read_to_string(prefix.join(".phprt-installed")).unwrap(),
             "sig-2\n"
@@ -7460,14 +7612,19 @@ mod tests {
             root: &root,
             ui: Mode::Plain,
             deps: &planned_plan.deps,
-            active: RefCell::new(None),
+            active: std::sync::Mutex::new(BTreeMap::new()),
             strip: test_strip(),
             tools: &BTreeMap::new(),
-            active_tool: RefCell::new(None),
+            active_tool: std::sync::Mutex::new(BTreeMap::new()),
         };
         let err = phprt_build::run_with(
             std::slice::from_ref(&step),
-            &phprt_build::Options { ui: Mode::Plain },
+            &phprt_build::Options {
+                ui: Mode::Plain,
+                parallel: 1,
+                nodes: None,
+                times: BTreeMap::new(),
+            },
             Some(&handler),
         )
         .unwrap_err();
@@ -7507,14 +7664,19 @@ mod tests {
             root: &root2,
             ui: Mode::Plain,
             deps: &planned_plan.deps,
-            active: RefCell::new(None),
+            active: std::sync::Mutex::new(BTreeMap::new()),
             strip: test_strip(),
             tools: &BTreeMap::new(),
-            active_tool: RefCell::new(None),
+            active_tool: std::sync::Mutex::new(BTreeMap::new()),
         };
         let err = phprt_build::run_with(
             std::slice::from_ref(&step),
-            &phprt_build::Options { ui: Mode::Plain },
+            &phprt_build::Options {
+                ui: Mode::Plain,
+                parallel: 1,
+                nodes: None,
+                times: BTreeMap::new(),
+            },
             Some(&handler),
         )
         .unwrap_err();
@@ -7562,14 +7724,19 @@ mod tests {
             root: &root,
             ui: Mode::Plain,
             deps: &planned_plan.deps,
-            active: RefCell::new(None),
+            active: std::sync::Mutex::new(BTreeMap::new()),
             strip: test_strip(),
             tools: &BTreeMap::new(),
-            active_tool: RefCell::new(None),
+            active_tool: std::sync::Mutex::new(BTreeMap::new()),
         };
         let _ = phprt_build::run_with(
             std::slice::from_ref(&step),
-            &phprt_build::Options { ui: Mode::Plain },
+            &phprt_build::Options {
+                ui: Mode::Plain,
+                parallel: 1,
+                nodes: None,
+                times: BTreeMap::new(),
+            },
             Some(&handler),
         );
         assert!(

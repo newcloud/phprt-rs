@@ -426,7 +426,10 @@ bundles/
 旧 `recipes/` 已归档到本机 `old_recipes/`（Git 忽略），不参与加载。
 
 `crates/download`、`crates/extract`、`crates/build` 只接收“工作目录 + 命令 + 环境 + 产物”，
-不关心产品是 PHP 还是 nginx。
+不关心产品是 PHP 还是 nginx。`crates/build` 另外接收每个步骤的前置步骤下标（`after`）和
+产品独占标记（`exclusive`），由 `src/build.rs` 按节点类型和 needs 算出；分层并发、共享
+make jobserver 和档位都在 `crates/build/src/parallel.rs`（行为见
+[USER.md](../manual/USER.md) §10.3.1）。
 
 ## 12. 不在范围内
 

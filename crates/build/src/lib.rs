@@ -8,6 +8,8 @@ use anyhow::{Context, Result, bail};
 use phprt_ui::{Mode, Tracker};
 use sha2::{Digest, Sha256};
 
+mod parallel;
+
 /// 一步构建命令。命令参数由上层展开好，这里不再做占位符替换。
 #[derive(Debug, Clone)]
 pub enum Cmd {
@@ -54,6 +56,10 @@ pub struct Step {
     pub log: PathBuf,
     /// 复用标记：Some 时不执行命令、不查签名和产物，只显示这段文字。
     pub reuse: Option<String>,
+    /// 必须先完成的步骤下标（分层并发用；串行时按数组顺序执行，不看它）。
+    pub after: Vec<usize>,
+    /// 产品节点：独占执行，期间不跑别的节点。
+    pub exclusive: bool,
 }
 
 /// 上层在步骤执行前决定的动作。
@@ -65,7 +71,7 @@ pub enum Action {
 }
 
 /// 步骤执行钩子：依赖用它加锁、恢复会话、记录命令状态和写 `build.json`。
-pub trait Handler {
+pub trait Handler: Sync {
     fn prepare(&self, _step: &Step) -> Result<Action> {
         Ok(Action::Run { start: 0 })
     }
@@ -101,6 +107,13 @@ pub trait Handler {
 #[derive(Debug, Clone)]
 pub struct Options {
     pub ui: Mode,
+    /// 整机同时运行的编译任务总数（`--parallel`）。分层并发时由共享 jobserver 保证，
+    /// 每个 make 仍是完整的 `-j`。
+    pub parallel: usize,
+    /// 同时构建的节点数（`--nodes`）；None 按 [`Tier::auto`]，1 表示串行。
+    pub nodes: Option<usize>,
+    /// 上次各节点的构建耗时（秒），按步骤 tag；用来排关键链优先级。没有记录按 10 秒算。
+    pub times: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Default)]
@@ -108,6 +121,56 @@ pub struct Summary {
     pub built: usize,
     pub skipped: usize,
     pub reused: usize,
+    /// 本次实际构建的节点耗时（秒），按步骤 tag；调用方存下来给下次排序用。
+    pub took: BTreeMap<String, u64>,
+}
+
+/// 分层并发的档位，按 `--parallel` 定。
+///
+/// - `nodes`：同时构建的节点数；
+/// - `make_slots`：同时处在 make / build 命令里的非产品节点数，configure / install 不受限；
+/// - `serial_reserve`：configure / phpize 运行期间从 jobserver 扣 1 个令牌，make 降到 nice 10，
+///   让单线程步骤拿到核。总并发小时让出的比例太大，不开。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tier {
+    pub nodes: usize,
+    pub make_slots: usize,
+    pub serial_reserve: bool,
+}
+
+impl Tier {
+    pub fn auto(parallel: usize) -> Tier {
+        match parallel {
+            0..=4 => Tier {
+                nodes: 2,
+                make_slots: 1,
+                serial_reserve: false,
+            },
+            5..=11 => Tier {
+                nodes: 4,
+                make_slots: 2,
+                serial_reserve: false,
+            },
+            _ => Tier {
+                nodes: 8,
+                make_slots: 3,
+                serial_reserve: true,
+            },
+        }
+    }
+
+    /// `--parallel 1` 或 `--nodes 1` 时串行（None）。
+    pub fn resolve(parallel: usize, nodes: Option<usize>) -> Option<Tier> {
+        let mut tier = Tier::auto(parallel);
+        if let Some(n) = nodes {
+            tier.nodes = n;
+        }
+        if parallel <= 1 || tier.nodes <= 1 {
+            return None;
+        }
+        tier.make_slots = tier.make_slots.min(tier.nodes);
+        Some(tier)
+    }
 }
 
 /// 串行执行；失败时返回带日志末尾的错误，调用方不要写状态。
@@ -125,74 +188,112 @@ pub fn run_with(steps: &[Step], opts: &Options, handler: Option<&dyn Handler>) -
     }
 
     eprintln!();
-    eprintln!("编译并安装（按构建顺序，{} 个）", steps.len());
-    let ui = Tracker::new(steps.iter().map(|step| step.tag.clone()).collect(), opts.ui);
-    let mut summary = Summary::default();
-
-    for (index, step) in steps.iter().enumerate() {
-        if let Some(label) = &step.reuse {
-            ui.finish(index, "✓", label);
-            summary.reused += 1;
-            if let Some(handler) = handler {
-                handler
-                    .complete(step, true)
-                    .with_context(|| format!("{} 复用后处理失败", step.tag))?;
-            }
-            continue;
-        }
-        let action = match handler.map(|handler| handler.prepare(step)) {
-            None => Action::Run { start: 0 },
-            Some(Ok(action)) => action,
-            Some(Err(err)) => {
-                ui.finish(index, "✗", "失败");
-                ui.clear();
-                if let Some(handler) = handler {
-                    let _ = handler.fail(step);
-                }
-                return Err(err);
-            }
-        };
-        match action {
-            Action::Reuse(label) => {
-                ui.finish(index, "✓", &label);
-                summary.reused += 1;
-                if let Some(handler) = handler {
-                    handler
-                        .complete(step, true)
-                        .with_context(|| format!("{} 复用后处理失败", step.tag))?;
-                }
-            }
-            Action::Run { start } => match run_one(step, index, &ui, start, handler) {
-                Ok(built) => {
-                    if built {
-                        summary.built += 1;
-                    } else {
-                        summary.skipped += 1;
-                    }
-                    if let Some(handler) = handler {
-                        handler
-                            .complete(step, false)
-                            .with_context(|| format!("{} 完成后处理失败", step.tag))?;
-                    }
-                }
-                Err(err) => {
-                    ui.finish(index, "✗", "失败");
-                    ui.clear();
-                    if let Some(handler) = handler {
-                        let _ = handler.fail(step);
-                    }
-                    return Err(err);
-                }
-            },
-        }
+    let tier = Tier::resolve(opts.parallel, opts.nodes);
+    match tier {
+        Some(tier) => eprintln!(
+            "编译并安装（分层并发，同时最多 {} 个节点，共 {} 个）",
+            tier.nodes,
+            steps.len()
+        ),
+        None => eprintln!("编译并安装（按构建顺序，{} 个）", steps.len()),
     }
-
+    let ui = Tracker::new(steps.iter().map(|step| step.tag.clone()).collect(), opts.ui);
+    let result = match tier {
+        Some(tier) => parallel::run(steps, &ui, handler, opts.parallel, tier, &opts.times),
+        None => run_serial(steps, &ui, handler),
+    };
     ui.clear();
+    let summary = result?;
     ui.line(&format!(
         "编译完成: {} 个，复用 {} 个，已构建跳过 {} 个",
         summary.built, summary.reused, summary.skipped
     ));
     Ok(summary)
+}
+
+fn run_serial(steps: &[Step], ui: &Tracker, handler: Option<&dyn Handler>) -> Result<Summary> {
+    let mut summary = Summary::default();
+    for (index, step) in steps.iter().enumerate() {
+        let t0 = std::time::Instant::now();
+        match run_step(step, index, ui, handler)? {
+            Outcome::Built => {
+                summary.built += 1;
+                summary
+                    .took
+                    .insert(step.tag.clone(), t0.elapsed().as_secs());
+            }
+            Outcome::Skipped => summary.skipped += 1,
+            Outcome::Reused => summary.reused += 1,
+        }
+    }
+    Ok(summary)
+}
+
+enum Outcome {
+    Built,
+    Skipped,
+    Reused,
+}
+
+/// 执行一个节点：复用、准备、运行命令，并调用 handler 的回调。
+fn run_step(
+    step: &Step,
+    index: usize,
+    ui: &Tracker,
+    handler: Option<&dyn Handler>,
+) -> Result<Outcome> {
+    if let Some(label) = &step.reuse {
+        ui.finish(index, "✓", label);
+        if let Some(handler) = handler {
+            handler
+                .complete(step, true)
+                .with_context(|| format!("{} 复用后处理失败", step.tag))?;
+        }
+        return Ok(Outcome::Reused);
+    }
+    let action = match handler.map(|handler| handler.prepare(step)) {
+        None => Action::Run { start: 0 },
+        Some(Ok(action)) => action,
+        Some(Err(err)) => {
+            ui.finish(index, "✗", "失败");
+            if let Some(handler) = handler {
+                let _ = handler.fail(step);
+            }
+            return Err(err);
+        }
+    };
+    match action {
+        Action::Reuse(label) => {
+            ui.finish(index, "✓", &label);
+            if let Some(handler) = handler {
+                handler
+                    .complete(step, true)
+                    .with_context(|| format!("{} 复用后处理失败", step.tag))?;
+            }
+            Ok(Outcome::Reused)
+        }
+        Action::Run { start } => match run_one(step, index, ui, start, handler) {
+            Ok(built) => {
+                if let Some(handler) = handler {
+                    handler
+                        .complete(step, false)
+                        .with_context(|| format!("{} 完成后处理失败", step.tag))?;
+                }
+                Ok(if built {
+                    Outcome::Built
+                } else {
+                    Outcome::Skipped
+                })
+            }
+            Err(err) => {
+                ui.finish(index, "✗", "失败");
+                if let Some(handler) = handler {
+                    let _ = handler.fail(step);
+                }
+                Err(err)
+            }
+        },
+    }
 }
 
 fn run_one(
@@ -263,25 +364,27 @@ fn run_one(
         }
         writeln!(log, "$ {}", cmd.display())?;
         log.flush()?;
-        let status = match cmd {
-            Cmd::Program { program, args } => Command::new(program)
-                .args(args)
-                .current_dir(&step.cwd)
-                .envs(&step.env)
-                .stdin(Stdio::null())
-                .stdout(Stdio::from(log.get_ref().try_clone()?))
-                .stderr(Stdio::from(log.get_ref().try_clone()?))
-                .status(),
-            Cmd::Shell(line) => Command::new("sh")
-                .arg("-c")
-                .arg(line)
-                .current_dir(&step.cwd)
-                .envs(&step.env)
-                .stdin(Stdio::null())
-                .stdout(Stdio::from(log.get_ref().try_clone()?))
-                .stderr(Stdio::from(log.get_ref().try_clone()?))
-                .status(),
+        let mut command = match cmd {
+            Cmd::Program { program, args } => {
+                let mut command = Command::new(program);
+                command.args(args);
+                command
+            }
+            Cmd::Shell(line) => {
+                let mut command = Command::new("sh");
+                command.arg("-c").arg(line);
+                command
+            }
         };
+        command
+            .current_dir(&step.cwd)
+            .envs(&step.env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log.get_ref().try_clone()?))
+            .stderr(Stdio::from(log.get_ref().try_clone()?));
+        let guard = parallel::before_command(step, index, &label, &mut command);
+        let status = command.status();
+        drop(guard);
         let status =
             status.with_context(|| format!("跑不起来 {}（{}）", cmd.display(), step.tag))?;
         if !status.success() {
@@ -463,6 +566,15 @@ fn copy_dir(source: &Path, dest: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn plain() -> Options {
+        Options {
+            ui: Mode::Plain,
+            parallel: 1,
+            nodes: None,
+            times: BTreeMap::new(),
+        }
+    }
+
     #[test]
     fn wildcard_matches_names() {
         assert!(wildcard("*.so", "curl.so"));
@@ -505,6 +617,8 @@ mod tests {
             sig: "demo".into(),
             log: root.join("logs/demo.log"),
             reuse: None,
+            after: Vec::new(),
+            exclusive: false,
         };
         let ui = Tracker::new(vec!["demo".into()], Mode::Plain);
         assert!(run_one(&step, 0, &ui, 0, None).unwrap());
@@ -538,8 +652,10 @@ mod tests {
             sig: "demo".into(),
             log: root.join("logs/demo.log"),
             reuse: Some("已复用".into()),
+            after: Vec::new(),
+            exclusive: false,
         };
-        let summary = run(&[step], &Options { ui: Mode::Plain }).unwrap();
+        let summary = run(&[step], &plain()).unwrap();
         assert_eq!(summary.reused, 1);
         assert_eq!(summary.built, 0);
         assert_eq!(summary.skipped, 0);
@@ -564,32 +680,34 @@ mod tests {
             sig: format!("sig-{tag}"),
             log: root.join(format!("{tag}.log")),
             reuse: None,
+            after: Vec::new(),
+            exclusive: false,
         }
     }
 
     #[test]
     fn complete_runs_after_each_successful_step() {
-        use std::cell::RefCell;
+        use std::sync::Mutex;
 
-        struct Callback<'a>(&'a RefCell<Vec<String>>);
+        struct Callback<'a>(&'a Mutex<Vec<String>>);
         impl Handler for Callback<'_> {
             fn complete(&self, step: &Step, reused: bool) -> Result<()> {
                 assert!(!reused);
-                self.0.borrow_mut().push(step.tag.clone());
+                self.0.lock().unwrap().push(step.tag.clone());
                 Ok(())
             }
         }
         struct Failing {
-            seen: RefCell<Vec<String>>,
-            failed: RefCell<Vec<String>>,
+            seen: Mutex<Vec<String>>,
+            failed: Mutex<Vec<String>>,
         }
         impl Handler for Failing {
             fn complete(&self, step: &Step, _reused: bool) -> Result<()> {
-                self.seen.borrow_mut().push(step.tag.clone());
+                self.seen.lock().unwrap().push(step.tag.clone());
                 Ok(())
             }
             fn fail(&self, step: &Step) -> Result<()> {
-                self.failed.borrow_mut().push(step.tag.clone());
+                self.failed.lock().unwrap().push(step.tag.clone());
                 Ok(())
             }
         }
@@ -598,28 +716,145 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
 
-        let seen = RefCell::new(Vec::new());
+        let seen = Mutex::new(Vec::new());
         let handler = Callback(&seen);
         let steps = vec![
             callback_step(&root, "one", "true"),
             callback_step(&root, "two", "true"),
         ];
-        let summary = run_with(&steps, &Options { ui: Mode::Plain }, Some(&handler)).unwrap();
+        let summary = run_with(&steps, &plain(), Some(&handler)).unwrap();
         assert_eq!(summary.built, 2);
-        assert_eq!(*seen.borrow(), ["one", "two"]);
+        assert_eq!(*seen.lock().unwrap(), ["one", "two"]);
 
         let handler = Failing {
-            seen: RefCell::new(Vec::new()),
-            failed: RefCell::new(Vec::new()),
+            seen: Mutex::new(Vec::new()),
+            failed: Mutex::new(Vec::new()),
         };
         let steps = vec![
             callback_step(&root, "ok", "true"),
             callback_step(&root, "bad", "exit 3"),
         ];
-        assert!(run_with(&steps, &Options { ui: Mode::Plain }, Some(&handler)).is_err());
-        assert_eq!(*handler.seen.borrow(), ["ok"], "失败步骤不能写 build.json");
-        assert_eq!(*handler.failed.borrow(), ["bad"]);
+        assert!(run_with(&steps, &plain(), Some(&handler)).is_err());
+        assert_eq!(
+            *handler.seen.lock().unwrap(),
+            ["ok"],
+            "失败步骤不能写 build.json"
+        );
+        assert_eq!(*handler.failed.lock().unwrap(), ["bad"]);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tier_follows_parallel_and_nodes() {
+        assert_eq!(Tier::resolve(1, None), None, "--parallel 1 串行");
+        assert_eq!(Tier::resolve(23, Some(1)), None, "--nodes 1 串行");
+        assert_eq!(
+            Tier::resolve(4, None),
+            Some(Tier {
+                nodes: 2,
+                make_slots: 1,
+                serial_reserve: false
+            })
+        );
+        assert_eq!(
+            Tier::resolve(8, None),
+            Some(Tier {
+                nodes: 4,
+                make_slots: 2,
+                serial_reserve: false
+            })
+        );
+        assert_eq!(
+            Tier::resolve(23, None),
+            Some(Tier {
+                nodes: 8,
+                make_slots: 3,
+                serial_reserve: true
+            })
+        );
+        assert_eq!(
+            Tier::resolve(23, Some(2)),
+            Some(Tier {
+                nodes: 2,
+                make_slots: 2,
+                serial_reserve: true
+            }),
+            "make 名额不超过节点数"
+        );
+    }
+
+    /// 每个步骤把开始 / 结束写进同一个文件，检查依赖次序和产品独占。
+    #[test]
+    fn parallel_respects_after_and_exclusive() {
+        let root = std::env::temp_dir().join(format!("phprt-build-par-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let trace = root.join("trace");
+        let t = trace.display().to_string();
+        let mk = |tag: &str, after: Vec<usize>, exclusive: bool| {
+            let mut step = callback_step(
+                &root,
+                tag,
+                &format!("echo start {tag} >> {t}; sleep 0.3; echo end {tag} >> {t}"),
+            );
+            step.after = after;
+            step.exclusive = exclusive;
+            step
+        };
+        // 0 a、1 b 无依赖；2 c 依赖 a；3 产品依赖 a b c；4 ext 依赖产品。
+        let steps = vec![
+            mk("a", vec![], false),
+            mk("b", vec![], false),
+            mk("c", vec![0], false),
+            mk("p", vec![0, 1, 2], true),
+            mk("e", vec![3], false),
+        ];
+        let opts = Options {
+            ui: Mode::Plain,
+            parallel: 23,
+            nodes: Some(4),
+            times: BTreeMap::new(),
+        };
+        let summary = run_with(&steps, &opts, None).unwrap();
+        assert_eq!(summary.built, 5);
+        assert_eq!(summary.took.len(), 5);
+        let lines: Vec<String> = fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let pos = |what: &str| lines.iter().position(|l| l == what).unwrap();
+        assert!(
+            pos("start a") < pos("end b") && pos("start b") < pos("end a"),
+            "a、b 并发"
+        );
+        assert!(pos("end a") < pos("start c"), "c 等 a");
+        for x in ["a", "b", "c"] {
+            assert!(pos(&format!("end {x}")) < pos("start p"), "产品等 {x}");
+        }
+        assert_eq!(lines[pos("start p") + 1], "end p", "产品独占");
+        assert!(pos("end p") < pos("start e"), "扩展等产品");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parallel_stops_starting_after_failure() {
+        let root = std::env::temp_dir().join(format!("phprt-build-parfail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut later = callback_step(&root, "later", "touch ran");
+        later.after = vec![0];
+        let steps = vec![callback_step(&root, "bad", "exit 3"), later];
+        let opts = Options {
+            ui: Mode::Plain,
+            parallel: 23,
+            nodes: Some(4),
+            times: BTreeMap::new(),
+        };
+        let err = run_with(&steps, &opts, None).unwrap_err();
+        assert!(format!("{err:#}").contains("bad"));
+        assert!(!root.join("later/ran").exists(), "失败后不再启动新节点");
         let _ = fs::remove_dir_all(&root);
     }
 }
