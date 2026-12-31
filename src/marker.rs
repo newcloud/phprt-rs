@@ -447,50 +447,6 @@ pub fn scheme_command(
     )
 }
 
-/// `scheme --lock`：和普通 `scheme` 共用渲染，只额外写产品补丁和精确版本。
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub fn scheme_command_locked(
-    product: &str,
-    series: &str,
-    version: &str,
-    sel: &Selection,
-    bindings: &BTreeMap<String, crate::bind::SlotChoice>,
-    sections: &BTreeMap<String, TargetSelection>,
-    thread_safety: &str,
-    configure: &[String],
-    inputs: &BTreeMap<String, String>,
-    exact: &BTreeMap<String, String>,
-    is_dep: &dyn Fn(&str) -> bool,
-    product_features: &[String],
-) -> String {
-    let (components, deps) = split_legacy_bindings(bindings, is_dep);
-    let mut exact_components = BTreeMap::new();
-    let mut exact_deps = BTreeMap::new();
-    for (name, version) in exact {
-        if is_dep(name) {
-            exact_deps.insert(name.clone(), version.clone());
-        } else {
-            exact_components.insert(name.clone(), version.clone());
-        }
-    }
-    scheme_command_locked_scoped(
-        product,
-        series,
-        version,
-        sel,
-        &components,
-        &deps,
-        sections,
-        thread_safety,
-        configure,
-        inputs,
-        &exact_components,
-        &exact_deps,
-        product_features,
-    )
-}
-
 #[cfg(test)]
 fn split_legacy_bindings(
     bindings: &BTreeMap<String, crate::bind::SlotChoice>,
@@ -697,51 +653,6 @@ fn render_scheme_scoped(
         format!(" '{}'", text.join(";"))
     };
     format!("phprt install {target}{scheme}{sections}{thread}{extra}{features}{inputs}{pins}")
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn render_scheme(
-    product: &str,
-    series: &str,
-    version: Option<&str>,
-    sel: &Selection,
-    bindings: &BTreeMap<String, crate::bind::SlotChoice>,
-    sections: &BTreeMap<String, TargetSelection>,
-    thread_safety: &str,
-    configure: &[String],
-    inputs: &BTreeMap<String, String>,
-    exact: Option<&BTreeMap<String, String>>,
-    is_dep: &dyn Fn(&str) -> bool,
-    product_features: &[String],
-) -> String {
-    let (components, deps) = split_legacy_bindings(bindings, is_dep);
-    let mut exact_components = BTreeMap::new();
-    let mut exact_deps = BTreeMap::new();
-    if let Some(exact) = exact {
-        for (name, version) in exact {
-            if is_dep(name) {
-                exact_deps.insert(name.clone(), version.clone());
-            } else {
-                exact_components.insert(name.clone(), version.clone());
-            }
-        }
-    }
-    render_scheme_scoped(
-        product,
-        series,
-        version,
-        sel,
-        &components,
-        &deps,
-        sections,
-        thread_safety,
-        configure,
-        inputs,
-        exact.map(|_| &exact_components),
-        exact.map(|_| &exact_deps),
-        product_features,
-    )
 }
 
 /// 产品 feature 的规范导出：按名字字典序，`-名字` 保留关闭语义。
