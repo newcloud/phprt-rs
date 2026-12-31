@@ -1233,6 +1233,8 @@ pub fn run(
             parallel: opts.parallel,
             nodes: opts.nodes,
             times: times.clone(),
+            stats_dir: crate::runlog::dir().map(Path::to_path_buf),
+            sample_system: !crate::buildenv::in_container(),
         },
         Some(&handler),
     )?;
@@ -1742,6 +1744,8 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
             parallel: opts.parallel,
             nodes: opts.nodes,
             times: BTreeMap::new(),
+            stats_dir: crate::runlog::dir().map(Path::to_path_buf),
+            sample_system: !crate::buildenv::in_container(),
         },
         Some(&handler),
     )?;
@@ -7385,6 +7389,8 @@ mod tests {
                 parallel: 1,
                 nodes: None,
                 times: BTreeMap::new(),
+                stats_dir: None,
+                sample_system: false,
             },
             Some(&handler),
         );
@@ -7432,6 +7438,8 @@ mod tests {
                 parallel: 1,
                 nodes: None,
                 times: BTreeMap::new(),
+                stats_dir: None,
+                sample_system: false,
             },
             Some(&handler),
         )
@@ -7673,6 +7681,8 @@ mod tests {
                 parallel: 1,
                 nodes: None,
                 times: BTreeMap::new(),
+                stats_dir: None,
+                sample_system: false,
             },
             Some(&handler),
         )
@@ -7725,6 +7735,8 @@ mod tests {
                 parallel: 1,
                 nodes: None,
                 times: BTreeMap::new(),
+                stats_dir: None,
+                sample_system: false,
             },
             Some(&handler),
         )
@@ -7785,6 +7797,8 @@ mod tests {
                 parallel: 1,
                 nodes: None,
                 times: BTreeMap::new(),
+                stats_dir: None,
+                sample_system: false,
             },
             Some(&handler),
         );

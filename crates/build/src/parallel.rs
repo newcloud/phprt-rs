@@ -13,10 +13,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::{Ctx, Handler, Outcome, Step, Summary, Tier, run_step};
 use anyhow::{Context, Result, bail};
-use phprt_ui::Tracker;
-
-use crate::{Handler, Outcome, Step, Summary, Tier, run_step};
 
 /// 没有上次记录的节点按 10 秒估。
 const DEFAULT_SECS: u64 = 10;
@@ -204,7 +202,7 @@ fn hold_token(client: &'static jobserver::Client) -> Arc<AtomicBool> {
 /// 分层并发执行。一个节点失败后不再启动新节点，等正在跑的结束后返回第一个错误。
 pub(crate) fn run(
     steps: &[Step],
-    ui: &Tracker,
+    ctx: Ctx<'_>,
     handler: Option<&dyn Handler>,
     parallel: usize,
     tier: Tier,
@@ -257,7 +255,7 @@ pub(crate) fn run(
                     exclusive_running = step.exclusive;
                     let tx = tx.clone();
                     scope.spawn(move || {
-                        let _ = tx.send((index, run_step(step, index, ui, handler)));
+                        let _ = tx.send((index, run_step(step, index, ctx, handler)));
                     });
                 }
             }

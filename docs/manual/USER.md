@@ -3041,6 +3041,8 @@ install / build / update / add / remove 每次运行都开一个批次，这次�
 | `console.log` | 本次 stdout / stderr 的 tee（子进程的输出也经过它）：plan 输出、下载进度、`日志: …` 提示、错误信息 |
 | `<kind>-<名字>-<版本>[-<变体>][-<short8>].log` | 各节点的构建日志，文件名规则同上一节，只是换了目录 |
 | `batch.json` | 任务名、命令行、pid、开始 / 结束时间、退出码；状态 `running` / `ok` / `failed`，进程被 kill 时停在 `running` |
+| `steps.tsv` | 每条构建命令一行：`node`（节点）、`step`（configure / make / install 等）、`start_s`（相对本次编译开始的秒数）、`wall_s`、`user_s`、`sys_s`（整棵子进程树的 CPU 时间）、`max_rss_mb`（子进程树里最大的单进程常驻内存）、`exit`；`(user_s + sys_s) ÷ wall_s` 是这一步平均用了几个核 |
+| `system.tsv` | 编译期间每秒一行：`time_s`、`cpu_busy_pct`（整机 CPU 忙碌率）、`mem_used_mb`（MemTotal - MemAvailable）、`nodes_running`（在跑的节点数）；用 `--image` 构建时不写这个文件（构建在容器里跑，容器看到的 `/proc` 不是宿主的） |
 
 - 目录名：传 `--log-batch <名字>` 时就是 `<名字>`，任务名也是它，一个任务多次运行
   （先 `add` 再 `install`）用同一个名字就写进同一个目录；不传时目录名是
@@ -3049,6 +3051,8 @@ install / build / update / add / remove 每次运行都开一个批次，这次�
 - tee 会把 stderr 换成管道，`--ui auto` 下进度条退化为逐行输出；调用方（agent、脚本）
   照常从自己的 stdout / stderr 拿到全部输出。
 - 依赖日志仍然追加写并带分隔头；产品 / 组件 / 工具日志每次运行覆盖。
+- `steps.tsv` / `system.tsv` 是制表符分隔的文本，第一行是表头；同一批次多次运行时追加。
+  只有实际执行的命令才记，复用和「已构建」跳过的节点不出现。
 - 用 `--image` 时容器里的 phprt 把构建日志写进宿主开的同一个目录，`console.log` 由宿主
   记录，见 [OCI.md](OCI.md)。
 

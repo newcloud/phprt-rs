@@ -9,6 +9,7 @@ use phprt_ui::{Mode, Tracker};
 use sha2::{Digest, Sha256};
 
 mod parallel;
+mod stats;
 
 /// 一步构建命令。命令参数由上层展开好，这里不再做占位符替换。
 #[derive(Debug, Clone)]
@@ -114,6 +115,10 @@ pub struct Options {
     pub nodes: Option<usize>,
     /// 上次各节点的构建耗时（秒），按步骤 tag；用来排关键链优先级。没有记录按 10 秒算。
     pub times: BTreeMap<String, u64>,
+    /// 写统计的目录（批次日志目录）：每条命令一行进 `steps.tsv`；None 时不写。
+    pub stats_dir: Option<PathBuf>,
+    /// 构建期间每秒把整机 CPU、内存、在跑节点数写进 `stats_dir/system.tsv`。
+    pub sample_system: bool,
 }
 
 #[derive(Debug, Default)]
@@ -198,9 +203,14 @@ pub fn run_with(steps: &[Step], opts: &Options, handler: Option<&dyn Handler>) -
         None => eprintln!("编译并安装（按构建顺序，{} 个）", steps.len()),
     }
     let ui = Tracker::new(steps.iter().map(|step| step.tag.clone()).collect(), opts.ui);
+    let stats = stats::Stats::start(opts.stats_dir.as_deref(), opts.sample_system);
+    let ctx = Ctx {
+        ui: &ui,
+        stats: &stats,
+    };
     let result = match tier {
-        Some(tier) => parallel::run(steps, &ui, handler, opts.parallel, tier, &opts.times),
-        None => run_serial(steps, &ui, handler),
+        Some(tier) => parallel::run(steps, ctx, handler, opts.parallel, tier, &opts.times),
+        None => run_serial(steps, ctx, handler),
     };
     ui.clear();
     let summary = result?;
@@ -211,11 +221,18 @@ pub fn run_with(steps: &[Step], opts: &Options, handler: Option<&dyn Handler>) -
     Ok(summary)
 }
 
-fn run_serial(steps: &[Step], ui: &Tracker, handler: Option<&dyn Handler>) -> Result<Summary> {
+/// 一次 `run_with` 的进度条和统计，跟着调用链往下传。
+#[derive(Clone, Copy)]
+struct Ctx<'a> {
+    ui: &'a Tracker,
+    stats: &'a stats::Stats,
+}
+
+fn run_serial(steps: &[Step], ctx: Ctx<'_>, handler: Option<&dyn Handler>) -> Result<Summary> {
     let mut summary = Summary::default();
     for (index, step) in steps.iter().enumerate() {
         let t0 = std::time::Instant::now();
-        match run_step(step, index, ui, handler)? {
+        match run_step(step, index, ctx, handler)? {
             Outcome::Built => {
                 summary.built += 1;
                 summary
@@ -239,9 +256,11 @@ enum Outcome {
 fn run_step(
     step: &Step,
     index: usize,
-    ui: &Tracker,
+    ctx: Ctx<'_>,
     handler: Option<&dyn Handler>,
 ) -> Result<Outcome> {
+    let ui = ctx.ui;
+    let _running = ctx.stats.node();
     if let Some(label) = &step.reuse {
         ui.finish(index, "✓", label);
         if let Some(handler) = handler {
@@ -272,7 +291,7 @@ fn run_step(
             }
             Ok(Outcome::Reused)
         }
-        Action::Run { start } => match run_one(step, index, ui, start, handler) {
+        Action::Run { start } => match run_one(step, index, ctx, start, handler) {
             Ok(built) => {
                 if let Some(handler) = handler {
                     handler
@@ -299,10 +318,11 @@ fn run_step(
 fn run_one(
     step: &Step,
     index: usize,
-    ui: &Tracker,
+    ctx: Ctx<'_>,
     start: usize,
     handler: Option<&dyn Handler>,
 ) -> Result<bool> {
+    let ui = ctx.ui;
     let is_dep = step.dep.is_some();
     let sig_path = step.cwd.join(".phprt-sig");
     let sig = sig_hash(&step.sig);
@@ -383,7 +403,7 @@ fn run_one(
             .stdout(Stdio::from(log.get_ref().try_clone()?))
             .stderr(Stdio::from(log.get_ref().try_clone()?));
         let guard = parallel::before_command(step, index, &label, &mut command);
-        let status = command.status();
+        let status = ctx.stats.run_command(&mut command, &step.tag, &label);
         drop(guard);
         let status =
             status.with_context(|| format!("跑不起来 {}（{}）", cmd.display(), step.tag))?;
@@ -572,6 +592,8 @@ mod tests {
             parallel: 1,
             nodes: None,
             times: BTreeMap::new(),
+            stats_dir: None,
+            sample_system: false,
         }
     }
 
@@ -621,7 +643,12 @@ mod tests {
             exclusive: false,
         };
         let ui = Tracker::new(vec!["demo".into()], Mode::Plain);
-        assert!(run_one(&step, 0, &ui, 0, None).unwrap());
+        let stats = stats::Stats::start(None, false);
+        let ctx = Ctx {
+            ui: &ui,
+            stats: &stats,
+        };
+        assert!(run_one(&step, 0, ctx, 0, None).unwrap());
 
         assert!(cwd.join("config0.m4").is_file());
         assert!(!cwd.join("config.m4").exists());
@@ -815,6 +842,8 @@ mod tests {
             parallel: 23,
             nodes: Some(4),
             times: BTreeMap::new(),
+            stats_dir: None,
+            sample_system: false,
         };
         let summary = run_with(&steps, &opts, None).unwrap();
         assert_eq!(summary.built, 5);
@@ -839,6 +868,33 @@ mod tests {
     }
 
     #[test]
+    fn stats_record_every_command() {
+        let root = std::env::temp_dir().join(format!("phprt-build-stats-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut step = callback_step(&root, "one", "true");
+        step.commands.push(Cmd::Shell("exit 0".into()));
+        let dir = root.join("batch");
+        let opts = Options {
+            stats_dir: Some(dir.clone()),
+            sample_system: true,
+            ..plain()
+        };
+        run_with(&[step], &opts, None).unwrap();
+        let text = fs::read_to_string(dir.join("steps.tsv")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "node\tstep\tstart_s\twall_s\tuser_s\tsys_s\tmax_rss_mb\texit"
+        );
+        assert_eq!(lines.len(), 3, "表头 + 两条命令：{text}");
+        assert!(lines[1].starts_with("one\t命令\t"), "{}", lines[1]);
+        assert!(lines[2].ends_with("\t0"), "退出码：{}", lines[2]);
+        assert!(dir.join("system.tsv").is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn parallel_stops_starting_after_failure() {
         let root = std::env::temp_dir().join(format!("phprt-build-parfail-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -851,6 +907,8 @@ mod tests {
             parallel: 23,
             nodes: Some(4),
             times: BTreeMap::new(),
+            stats_dir: None,
+            sample_system: false,
         };
         let err = run_with(&steps, &opts, None).unwrap_err();
         assert!(format!("{err:#}").contains("bad"));
