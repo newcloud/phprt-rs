@@ -1750,7 +1750,7 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
 
 /// 分层并发的依赖边：给每个步骤填 `after` 和 `exclusive`（`targets[i]` 对应 `steps[i]`）。
 ///
-/// - tool：没有前置；
+/// - tool：自己 `tools` 里声明的工具节点（如 xcaddy 等 go）；
 /// - dep：自己 `tools` 里声明的工具节点，和 needs 里直接的 dep 节点（同名的所有变体）；
 /// - 产品：所有工具和 dep 节点（fold 组件和产品是同一节点），独占；
 /// - standalone / shared 组件：所有工具节点、产品，以及自己的 dep needs 和组件依赖。
@@ -1780,7 +1780,12 @@ fn schedule_steps(
     for (i, target) in targets.iter().enumerate() {
         let mut after: BTreeSet<usize> = BTreeSet::new();
         match target.kind {
-            Kind::Tool => {}
+            // 工具也可能用别的工具构建（xcaddy 用 go）：等自己 tools 里声明的工具节点。
+            Kind::Tool => {
+                for tool in &target.tools {
+                    after.extend(index_of(Kind::Tool, &tool.name));
+                }
+            }
             Kind::Dep => {
                 for tool in &target.tools {
                     after.extend(index_of(Kind::Tool, &tool.name));
@@ -5803,6 +5808,50 @@ mod tests {
 
         let plain = dep("openssl", &[]);
         assert_eq!(step_tag(&plain), "[deps] openssl 1");
+    }
+
+    #[test]
+    fn schedule_steps_links_tools_deps_product_and_components() {
+        let spec = |name: &str| crate::recipe::ToolSpec {
+            name: name.to_owned(),
+            min: String::new(),
+            max: String::new(),
+            probe: vec!["version".into()],
+            feature_checks: Vec::new(),
+        };
+        let go = Target {
+            kind: Kind::Tool,
+            name: "go".into(),
+            ..blank()
+        };
+        let xcaddy = Target {
+            kind: Kind::Tool,
+            name: "xcaddy".into(),
+            tools: vec![spec("go")],
+            ..blank()
+        };
+        let zlib = dep("zlib", &[]);
+        let curl = dep("libcurl", &["zlib"]);
+        let product = Target {
+            kind: Kind::Product,
+            name: "php".into(),
+            ..blank()
+        };
+        let ext = external("redis", &[], &[]);
+        let targets = [&go, &xcaddy, &zlib, &curl, &product, &ext];
+        let mut steps: Vec<Step> = (0..targets.len())
+            .map(|i| reset_step(&format!("s{i}"), PathBuf::from("/nonexistent"), "", None))
+            .collect();
+        schedule_steps(None, &BTreeMap::new(), &targets, &mut steps);
+        let after: Vec<Vec<usize>> = steps.iter().map(|s| s.after.clone()).collect();
+        assert_eq!(after[0], Vec::<usize>::new(), "go 没有前置");
+        assert_eq!(after[1], [0], "xcaddy 等 go");
+        assert_eq!(after[2], Vec::<usize>::new());
+        assert_eq!(after[3], [2], "libcurl 等 zlib");
+        assert_eq!(after[4], [0, 1, 2, 3], "产品等所有工具和 dep");
+        assert_eq!(after[5], [0, 1, 4], "扩展等工具和产品");
+        assert!(steps[4].exclusive);
+        assert!(!steps.iter().enumerate().any(|(i, s)| i != 4 && s.exclusive));
     }
 
     fn bundled(name: &str, needs: &[&str], tools: &[&str]) -> Target {

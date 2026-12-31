@@ -2903,7 +2903,7 @@ build_id 不随前缀位置变化；`product-local` 复制进 `lib_dir` 的库�
 
 `--parallel` 大于 1 且节点数不是 1 时，节点按依赖并发构建，不再逐个执行：
 
-- 依赖边：dep 等自己 `tools` 里的工具节点和 needs 里的 dep；产品等所有工具和 dep
+- 依赖边：工具等自己 `tools` 里的工具节点（如 xcaddy 等 go）；dep 等自己 `tools` 里的工具节点和 needs 里的 dep；产品等所有工具和 dep
   （fold 组件和产品是同一节点）；standalone / shared 组件等所有工具、产品，以及自己的
   dep needs 和组件依赖。
 - 产品独占：别的节点都结束才开始，产品在跑时不启动别的节点。
