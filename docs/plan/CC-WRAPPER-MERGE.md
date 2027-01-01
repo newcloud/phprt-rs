@@ -30,8 +30,11 @@
 
 - **入口**：`src/main.rs` 在解析命令行之前看 `argv[0]` 的文件名；是 `cc`、`gcc`、`c++`、`g++`、
   `clang`、`clang++` 时进 `ccwrap::main`，不走 clap。
-- **目录**：dep / tool 节点在 `<build>/ccwrap/`，产品节点在构建根的 `ccwrap/`（不放源码目录，原型 §2
-  的教训）。里面是指向 phprt 自身（`current_exe`）的符号链接，目录前置到 `PATH`。
+- **目录**：整个构建只用一个 `<build-dir>/ccwrap/`，每次运行开始时建一次，所有节点（dep / tool / 产品）
+  共用，前置到 `PATH`。里面是指向当前 phprt（`current_exe`）的符号链接：`cc`、`gcc`、`c++`、`g++`、
+  `clang`、`clang++`，和工具链无关。名字只用来分 C / C++，真实编译器由节点的内部环境变量决定，
+  所以一份链接够所有节点和工具链用。链接先建到临时名再 `rename`，已存在且指向相同时不动。
+  不打包：发行包里只有 `phprt`。OCI 里由容器里的 phprt 建，指向 `/phprt`。
 - **内部环境变量**（phprt 自己设、wrapper 自己读，不对用户公开，文档不写；用户只看到 `--toolchain`）：`PHPRT_WRAP_CC` / `PHPRT_WRAP_CXX` 是真实编译器绝对路径（查 `PATH`
   时跳过 wrapper 目录）；`PHPRT_WRAP_COMPILE` / `PHPRT_WRAP_LINK` 是从 `CFLAGS` / `CXXFLAGS` /
   `LDFLAGS` 拿走的 LTO 和 `-fuse-ld=` 参数。
