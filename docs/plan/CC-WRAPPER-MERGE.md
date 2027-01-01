@@ -32,7 +32,7 @@
   `clang`、`clang++` 时进 `ccwrap::main`，不走 clap。
 - **目录**：dep / tool 节点在 `<build>/ccwrap/`，产品节点在构建根的 `ccwrap/`（不放源码目录，原型 §2
   的教训）。里面是指向 phprt 自身（`current_exe`）的符号链接，目录前置到 `PATH`。
-- **环境**（沿用原型变量名）：`PHPRT_WRAP_CC` / `PHPRT_WRAP_CXX` 是真实编译器绝对路径（查 `PATH`
+- **内部环境变量**（phprt 自己设、wrapper 自己读，不对用户公开，文档不写；用户只看到 `--toolchain`）：`PHPRT_WRAP_CC` / `PHPRT_WRAP_CXX` 是真实编译器绝对路径（查 `PATH`
   时跳过 wrapper 目录）；`PHPRT_WRAP_COMPILE` / `PHPRT_WRAP_LINK` 是从 `CFLAGS` / `CXXFLAGS` /
   `LDFLAGS` 拿走的 LTO 和 `-fuse-ld=` 参数。
 - **执行**：wrapper 拼好参数后 `exec` 真实编译器，自己不留进程，不连 pool。
@@ -52,7 +52,7 @@
    默认开，`phprt.toml` 的 `ccwrap_audit = false` 关闭（§5）；改开关不触发重建（不进签名）。
    不单独测 wrapper 的调用开销：完整重建的总耗时已经包含这部分。原型 php 完整重建里，用和不用 wrapper
    相差约 2%，在单次测量的波动范围内（CC-WRAPPER.md §4.9）。要看的是 §4 完整重建的总耗时。
-5. **文档**：`USER.md`（wrapper 是什么、日志文件、`ccwrap_audit`）、`phprt.toml` 注释、`DESIGN.md`、README 的 wrapper 一节；
+5. **文档**：`USER.md`（只写用户看得到的：编译器调用会经过 phprt、日志文件、`ccwrap_audit`；不写内部变量和软链接）、`phprt.toml` 注释、`DESIGN.md`、README 的 wrapper 一节；
    `CC-WRAPPER.md` 和本文件移到 `docs/history/completed/`。
 6. **完整重建**：见 §4。
 
