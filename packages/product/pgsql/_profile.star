@@ -9,6 +9,22 @@ PROFILE = product_profile(
         tool("pkg-config", min = "0.29"),
         "sh",
     ],
+    modes = {
+        "standalone": mode(
+            strategy = "standalone",
+            steps = [
+                "./configure {flags}",
+                "make",
+                "make install",
+            ],
+            artifacts = [
+                "lib/postgis*.so",
+                "share/extension/postgis*",
+                "share/contrib/postgis*",
+            ],
+        ),
+    },
+    defaults = {"bundled": "standalone", "external": "standalone"},
     runtime = runtime(
         lib_dir = "lib/phprt",
         # PostgreSQL 安装的 ELF 不只在 bin/ 和 lib/*.so*：lib/pgxs 下的回归测试

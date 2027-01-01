@@ -1,0 +1,11 @@
+# GEOS 3.14 几何运算库，供 PostGIS 等使用。
+[versions."3.14"]
+artifacts = [
+  { version = "3.14.1", url = "https://download.osgeo.org/geos/geos-3.14.1.tar.bz2", sha256 = "3c20919cda9a505db07b5216baa980bacdaa0702da715b43f176fb07eff7e716" },
+]
+
+[upstream]
+url = "https://download.osgeo.org/geos/"
+link = 'href="(?P<link>geos-[0-9.]+\.tar\.bz2)"'
+version = '^geos-(?P<version>[0-9]+\.[0-9]+\.[0-9]+)\.tar\.bz2$'
+join = "https://download.osgeo.org/geos/{link}"

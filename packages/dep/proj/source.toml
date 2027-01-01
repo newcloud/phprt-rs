@@ -1,0 +1,11 @@
+# PROJ 9.6 坐标变换库，供 PostGIS 使用。
+[versions."9.6"]
+artifacts = [
+  { version = "9.6.2", url = "https://download.osgeo.org/proj/proj-9.6.2.tar.gz", sha256 = "53d0cafaee3bb2390264a38668ed31d90787de05e71378ad7a8f35bb34c575d1" },
+]
+
+[upstream]
+url = "https://download.osgeo.org/proj/"
+link = 'href="(?P<link>proj-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz)"'
+version = '^proj-(?P<version>[0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz$'
+join = "https://download.osgeo.org/proj/{link}"

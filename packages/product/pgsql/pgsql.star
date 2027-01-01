@@ -5,23 +5,34 @@
 
 def target(ctx):
     return product(
-        needs = ["openssl", "zlib"],
+        needs = [
+            "openssl",
+            "zlib",
+            "icu",
+            "lz4",
+            "zstd",
+            "libxml2",
+            "libxslt",
+            "editline",
+            "libuuid",
+        ],
         build = autoconf(
             configure = [
                 "--prefix={tree}",
                 "--disable-rpath",
                 "--disable-nls",
                 "--with-ssl=openssl",
-                "--without-readline",
-                "--without-icu",
-                "--without-lz4",
-                "--without-zstd",
-                "--without-libxml",
-                "--without-libxslt",
+                "--with-icu",
+                "--with-lz4",
+                "--with-zstd",
+                "--with-libxml",
+                "--with-libxslt",
+                "--with-libedit-preferred",
+                "--with-uuid=e2fs",
             ],
             make = [
-                "make",
-                "make install",
+                "make world-bin",
+                "make install-world-bin",
             ],
         ),
         artifacts = ["bin/postgres"],

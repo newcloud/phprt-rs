@@ -66,6 +66,95 @@ docs/manual/PGSQL.md
 - `verify = ["{tree}/bin/postgres", "--version"]`，`entry = ""`。
 - 不自动执行 `initdb`；数据目录初始化、启动、停止由用户在 `PGSQL.md` 中按示例操作。
 
+### 参考工具调研结果（2027-01-01）
+
+调研对象：
+
+| 项目 | 类型 | 关键做法 | 对 phprt 的启发 |
+| --- | --- | --- | --- |
+| [vercel-labs/postgresbuild](https://github.com/vercel-labs/postgresbuild) | 独立 PostgreSQL 发行包配方 | 构建 relocatable、symbol-enabled 的 PostgreSQL；`install_only` 运行时包和 `dev` overlay 分开；dev overlay 提供头文件、PGXS、`pg_regress`、`regress.so`、`libpq.pc`、静态库；CI 用 `pg_regress` 跑 `parallel_schedule`；有 sanitizer 移除构建机路径 | phprt 的产品树目前是单一安装树，可以先保持单一树，但必须验证 `pg_config` / PGXS / 头文件 / `pg_regress` 是否完整；`pg_config` 和 `Makefile.global` 里若写入绝对路径，后续考虑参考它的路径清理或 Nix/Homebrew 的路径补丁 |
+| [Nixpkgs postgresql generic.nix](https://github.com/NixOS/nixpkgs/blob/master/pkgs/servers/sql/postgresql/generic.nix) | Nix 打包 | configure 固定/可选：`--with-openssl`、`--with-libxml`、`--with-icu`、`--with-lz4`、`--with-zstd`、`--with-system-tzdata`、`--with-uuid=ossp`（Linux）/ `e2fs`（Darwin）、`--with-pam`、`--with-gssapi`、`--with-python`、`--with-llvm`；`world` / `install-world-bin`；为路径、symlink、`pkglibdir`、socket 目录打补丁 | 选项分类和默认组合可直接参考；`--with-system-tzdata` 对 phprt 的自包含产品不是默认项，优先使用源码包自带时区数据；路径补丁作为可搬迁性验证的备选 |
+| [Homebrew postgresql@18](https://github.com/Homebrew/homebrew-core/blob/main/Formula/p/postgresql%4018.rb) | Homebrew 打包 | configure 默认开启较多能力：`--enable-nls`、`--enable-thread-safety`、`--with-gssapi`、`--with-icu`、`--with-ldap`、`--with-libxml`、`--with-libxslt`、`--with-lz4`、`--with-zstd`、`--with-openssl`、`--with-libcurl`、`--with-pam`、`--with-perl`、`--with-uuid=e2fs`；用 `make install-world` 并覆盖 `datadir` / `libdir` / `includedir`；安装后修 `pgxs/src/Makefile.shlib` | `--with-uuid=e2fs` 与 phprt 现有 `libuuid` 依赖匹配；`install-world` 可作为安装目标对照；安装后修 `Makefile.shlib` 说明 PGXS 路径需要实测 |
+| [Spack postgresql](https://github.com/spack/spack-packages/blob/develop/repos/spack_repo/builtin/packages/postgresql/package.py) | Spack 打包 | Autotools 构建；把 OpenSSL、ICU、LZ4、Zstd、lineedit、UUID 等作为变体/依赖选择 | 变体划分可参考，但 phprt 的 `features` 和 `needs` 更贴近产品级构建；不照搬 Spack 的全局依赖模型 |
+| Alpine / Debian / Fedora 打包 | 发行版打包 | 常见组合包括 `--with-icu`、`--with-lz4`、`--with-zstd`、`--with-openssl`、`--with-libxml`、`--with-libxslt`、`--with-libcurl`（18+）、`--with-liburing`（18+）、`--with-llvm`、`--with-pam`、`--with-perl`、`--with-python`、`--with-tcl`；`make world-bin` + `make install-world-bin`；Fedora 使用 `--disable-rpath`；Docker 补丁调整默认 socket 目录 | 确认 `world-bin` / `install-world-bin` 是比当前 `make` / `make install` 更完整的安装目标；`--disable-rpath` 与 phprt 的 runtime rpath 策略一致；socket 目录暂不硬编码，留给用户配置或文档说明 |
+| [ancwrd1/build-pgsql](https://github.com/ancwrd1/build-pgsql) | 独立构建脚本 | 最小依赖组合为 OpenSSL + libedit；脚本自动下载并静态链接依赖；可执行文件使用 `$ORIGIN/../lib` rpath；支持交叉编译 | 最小依赖组合可作为 stage 1 参考；`$ORIGIN/../lib` 与 phprt 的 product-local rpath 思路一致，但 phprt 需要覆盖更多 ELF（包括 `lib/pgxs` 下测试二进制） |
+| [bnnanet/pg-build-linux](https://github.com/bnnanet/pg-essentials/blob/main/pg-build-linux) | 可搬迁 Linux 构建脚本 | `--disable-rpath`；开启 LLVM、LZ4、OpenSSL、Zstd，默认 ICU/readline/zlib；手动收集 libicu 等共享库；构建 contrib 列表 | 可搬迁性和 contrib 列表可参考；phprt 用依赖树收集替代脚本手工复制库 |
+| [LaetitiaAvrot/pgBuilder](https://github.com/LaetitiaAvrot/pgBuilder) | 开发/调试构建 | 使用 Meson，支持 OpenSSL、ICU、LZ4、zstd、libxml、libxslt、uuid(e2fs)、readline、zlib、NLS；包含回归/TAP 测试和临时集群 | 确认 PostgreSQL 18 可用 Meson，但发行打包仍以 autoconf 为主；Meson 作为后续可选方案，不进入当前阶段 |
+| Fedora 43 `postgresql18-18.6-1.fc43.src`（用 `source/get_and_extract.sh postgresql` 下载） | Fedora RPM spec | 具体见下方「Fedora spec 要点」 | 作为完整发行版打包清单和测试目标的对照；不照搬 RPM 拆包、升级构建和系统服务集成 |
+
+#### Fedora spec 要点
+
+通过 `source/get_and_extract.sh postgresql` 下载并解压了 Fedora 43 的
+`postgresql18-18.6-1.fc43.src`，spec 为 `postgresql18.spec`（源包同时携带
+PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版本升级）。
+与本项目相关的事实：
+
+- **默认开关**（spec 顶部 `%global`）：`ssl`、`icu`、`kerberos`、`ldap`、`nls`、`uuid`、
+  `xml`、`pam`、`sdt`、`selinux`、`plperl`、`plpython3` 默认开；`llvmjit`、`pltcl`、
+  `external_libpq` 默认关；`upgrade` 默认开。
+- **主构建 configure**：
+  `--disable-rpath`、`--with-openssl`、`--with-lz4`、`--with-zstd`、`--with-icu`、
+  `--with-libxml`、`--with-libxslt`、`--with-uuid=ossp`（`--with-ossp-uuid`）、
+  `--with-ldap`、`--with-pam`、`--with-gssapi`、`--with-perl`、`--with-python`、
+  `--with-tcl` + `--with-tclconfig`、`--with-selinux`、`--with-systemd`、
+  `--enable-nls`、`--enable-dtrace`、`--with-system-tzdata=/usr/share/zoneinfo`、
+  `--datadir=%{_datadir}/pgsql`；按需追加 `--with-llvm`、`--with-tcl`。
+- **CFLAGS 处理**：追加 `-DOPENSSL_NO_ENGINE -std=c18`，并剔除 `-ffast-math`；
+  `PYTHON=/usr/bin/python3`。这些是 Fedora 对发行版工具链的适配，phprt 只在实测需要时参考。
+- **构建与测试**：`make world`（含 doc），测试分别跑
+  `make -k -C src/test/regress MAX_CONNECTIONS=5 check`、`make -k -C src/pl check`、
+  `make -k -C contrib check`；说明 `src/test/regress`、`src/pl`、`contrib` 的
+  `check` 目标可作为 phprt 后续烟测/回归测试参考。
+- **安装**：`make install-world`，并单独 `make install` / `make -C contrib install`
+  处理升级版本；创建 `share/pgsql/contrib`、`share/pgsql/extension` 等目录；
+  测试文件放在 `%{_libdir}/pgsql/test/regress`，并用 `pg_regress` 软链接。
+- **补丁**：`rpm-pgsql.patch` 固定安装目录名 `/pgsql`；`postgresql-var-run-socket.patch`
+  把默认 socket 目录改为 `/var/run/postgresql` 并同时保留 `/tmp`；
+  `postgresql-external-libpq.patch` / `postgresql-no-libecpg.patch` 拆分 libpq / ecpg；
+  `postgresql-server-pg_config.patch` 把 `pg_config` 改名为 `pg_server_config`；
+  `postgresql-logging.patch` 修改默认日志配置。这些是发行版拆包策略，phprt 不照搬。
+- **与 phprt 的差异**：Fedora 把 server / client / devel / test / upgrade 拆成多个 RPM，
+  并用 systemd、sysusers、tmpfiles、postgresql-setup 管理服务与数据目录；
+  phprt 的产品树是单树、无 root、无系统服务，只保留单树运行和扩展开发所需材料。
+
+从上游源码和参考工具得到的几个确定事实：
+
+1. **当前 `make` / `make install` 不含 contrib**：PostgreSQL 18 的 `GNUmakefile.in` 中
+   `all install` 只递归 `src config`；`world-bin` / `install-world-bin` 递归
+   `src config contrib` 且不包含 `doc`；`world` / `install-world` 才包含 `doc`。
+   因此后续应优先切到 `world-bin` + `install-world-bin`，避免引入文档构建依赖。
+2. **`--disable-rpath` + phprt 的 `$ORIGIN` rpath 是可行方向**：Fedora / 独立构建脚本都使用
+   `--disable-rpath`，当前 phprt 已实测能把 PostgreSQL 的 ELF 改写为安装树内相对 rpath；
+   但必须覆盖 `bin/*`、`lib/*.so*`、`lib/pgxs/src/test/*/*` 等所有 ELF。
+3. **PGXS / 扩展开发材料是重要功能点**：postgresbuild 专门提供 dev overlay（头文件、PGXS、
+   `pg_regress`、`regress.so`、`libpq.pc`、静态库），说明“可编译扩展的 PostgreSQL”是同类
+   工具明确提供的功能方向；phprt 安装树应保持这些材料完整，并在验收里用 `pg_config` /
+   PGXS 构建一个最小扩展或至少验证 `pg_config --pgxs` 可解析。
+4. **可搬迁性不只是 rpath**：postgresbuild 用 sanitizer 移除构建机路径，Nix/Homebrew 打路径补丁。
+   phprt 的 `--prefix={tree}` 和产品树搬迁仍需实测 `pg_config --bindir/--libdir/--sharedir`
+   是否含绝对路径；如存在绝对路径，再决定补丁还是文档标明限制。
+5. **版本差异要在 recipe 里显式处理**：PG 18+ 才有 `--with-libcurl`、`--with-liburing`；
+   `--with-libedit-preferred`、`--with-uuid=e2fs`、`--with-system-tzdata` 等在各打包工具中
+   用法不一致，需按 18/19 的 `configure --help` 实测后再落到 `features` / `configure`。
+6. **测试可复用**：postgresbuild 的 `pg_regress` + `parallel_schedule` 是安装后验证的参考；
+   phprt 阶段 1 已有 `initdb` / `pg_ctl` / `psql` 烟测，后续可加 PGXS 最小扩展构建和
+   contrib 功能烟测，不必一开始搬全套回归套件。
+
+基于以上调研，计划做以下调整：
+
+- 阶段 3 的安装目标从 `make` / `make install` 改为 `make world-bin` +
+  `make install-world-bin`（若实测发现 contrib 的安装路径或 rpath 需要额外处理，再补 profile）。
+- 默认能力候选仍按兼容优先、其次最新；参考工具普遍开启的 ICU / LZ4 / Zstd / libxml2 /
+  libxslt / libedit / UUID 作为阶段 3 优先补齐项；LDAP / GSSAPI / PAM / systemd / LLVM /
+  PL 语言继续作为后续 feature 或 ignored，不默认拉入。UUID 采用 `--with-uuid=e2fs`
+  配合 phprt 现有 `libuuid`（Fedora 用 `ossp`，但 phprt 没有 ossp-uuid 依赖）。
+- 把 `pg_config` / PGXS / 头文件完整性和可搬迁性列入阶段 3 验收，不再只看 `postgres --version`。
+- 测试目标参考 Fedora spec：后续可跑 `make -C src/test/regress check`、
+  `make -C src/pl check`、`make -C contrib check`；阶段 1 先保留 `initdb` / `pg_ctl` /
+  `psql` 烟测，不直接搬全套回归。
+- 暂不引入 postgresbuild 的 `install_only` + dev overlay 拆分；phprt 先保持单一产品树，
+  若后续安装体积或分发需要再拆。
+
 ## 3. 构建选项与依赖策略
 
 ### 依赖选择规则
@@ -125,6 +214,12 @@ docs/manual/PGSQL.md
 > zlib，关闭 ICU / LZ4 / Zstd / libxml2 / libxslt / readline / contrib；
 > `initdb`、`pg_ctl`、`psql` 建表读写通过，`ldd` 确认使用安装树内 `libpq` / OpenSSL / zlib。
 > 记录见 `tests/ci/history/20270101-1805-pgsql-product/`。后续阶段继续补全能力。
+>
+> 2027-01-01 后续进展：已补齐基础能力，启用 ICU 73.2、LZ4、Zstd、libxml2、libxslt、
+> libedit（libedit-preferred）、libuuid（e2fs），构建目标切到 `world-bin` /
+> `install-world-bin`，contrib 常用扩展与 ICU collation 烟测通过；记录见
+> `tests/ci/history/20270101-2050-pgsql-basic/`。`pgsql@19` 也已完成构建与烟测，
+> 记录见 `tests/ci/history/20270101-2100-pgsql19/`。
 
 目标是用现有源码包和 phprt 构建出一个能启动、能连接的最小 `pgsql@18`：
 
@@ -139,6 +234,9 @@ docs/manual/PGSQL.md
    `tests/ci/history/<时间戳>-pgsql-product/`。
 
 ### 阶段 2：参考同类工具分析
+
+> 2027-01-01 进展：已完成初步调研，结果见本节下方「参考工具调研结果」和
+> `docs/plan/PGSQL-PRODUCT.md` 后续章节。后续开发以这些结论为依据，不在本地重复试错。
 
 选择一个主要参考项目，做一份可落地的对照分析，避免在本地重复试错：
 
@@ -224,6 +322,60 @@ phprt 的通用能力（bundle、lock、离线、OCI、依赖隔离本身）不�
 
 这些能力在实现后要用实际命令示例验证，写进 `docs/manual/PGSQL.md` 或设计文档，
 不写未验证的承诺。
+
+### 4.1 PostGIS 依赖拆分接入（后续扩展方向）
+
+> 2027-01-01 进展：已新增 `geos` 3.14、`proj` 9.6、`json-c` 0.18、`protobuf-c` 1.5
+> 四个独立 dep 和 source.toml，并用临时产品完成各自构建与最小 smoke 验证，未依赖
+> PostGIS 集成；`gdal`、`sfcgal` 仍按计划后置。
+>
+> 2027-01-01 后续进展：已新增 `pgsql` 的 `postgis` 3.6 外部组件（standalone），
+> 在 `pgsql@18` 上构建通过；关闭 raster / SFCGAL / GUI，启用 core + topology +
+> tiger geocoder + address_standardizer，`CREATE EXTENSION postgis` 与
+> `postgis_topology`、几何距离、坐标转换和 `postgis_full_version()` 烟测通过；
+> 记录见 `tests/ci/history/20270101-2120-pgsql-postgis/`。`pgsql@19` 的 postgis
+> 尚未实际构建。
+>
+> 2027-01-01 功能支持度测试：core 几何/GEOS、PROJ 转换、GeoJSON、GML/KML、MVT/Geobuf、
+> GiST、address_standardizer、topology 均通过；tiger geocoder 只验证规范化函数；
+> raster/SFCGAL 按预期不可用。记录见 `tests/ci/history/20270101-2130-postgis-features/`。
+> 发现 `postgis_full_version()` 的 PROJ `DATABASE_PATH` 仍指向 opt 前缀，删/搬 opt 后
+> 坐标转换是否可用尚未验证；记录见 `tests/ci/history/20270101-2130-postgis-features/`。
+> 2027-01-01 后续已验证：移走 opt 下 PROJ 前缀后 `ST_Transform` 仍正常（内嵌 proj.db 生效），
+> 记录见 `tests/ci/history/20270101-2140-proj-reloc/`。
+>
+> 2027-01-01 后续：`pgsql@19` 的 `postgis` 组件已实际构建，功能烟测与 `pgsql@18` 一致通过，
+> 记录见 `tests/ci/history/20270101-2150-pgsql19-postgis/`。
+>
+> 2027-01-01 回归子集：PostGIS core 13 项、topology 8 项、address_standardizer 5 项
+> 在 18/19 上全部通过；记录见 `tests/ci/history/20270101-2230-postgis-regress/`。
+
+PostGIS 本体太大，不作为一个整体直接接入和测试。先把它的依赖拆成独立的 dep，
+每个库单独接入、单独验证；PostGIS 本体以后按需要再做，不在当前阶段做集成测试。
+
+拆分顺序与范围：
+
+| 顺序 | 库 | 角色 | 接入方式与验证 |
+| --- | --- | --- | --- |
+| 1 | `geos` | PostGIS 必需（几何运算） | 独立 dep，CMake 构建；验证 `geos-config` / 版本和最小几何操作，不依赖 PostGIS |
+| 2 | `proj` | PostGIS 必需（坐标变换） | 独立 dep，CMake 构建；复用现有 `sqlite`，可选 `libtiff` / `libcurl` 后续再做 feature；验证 `projinfo` / `cs2cs` 坐标转换 |
+| 3 | `json-c` | 可选（GeoJSON） | 独立小 dep；验证头文件、pkg-config 和最小 JSON 解析 |
+| 4 | `protobuf-c` | 可选（MVT 输出） | 独立 dep，依赖现有 `protobuf`；先验证与 phprt protobuf 版本线兼容，再决定是否接入 |
+| 5 | `gdal` | 可选（raster） | 体积大、外部依赖多，后置；如接入，优先裁剪驱动，只复用已有依赖（`libtiff`、`libjpeg-turbo`、`libpng`、`expat`、`libcurl`、`openssl`、`zstd`、`lz4`、`webp` 等） |
+| 6 | `sfcgal` | 可选（3D / postgis_sfcgal） | 需要 CGAL / Boost / GMP / MPFR，后置或记为 ignored，不默认接入 |
+
+可复用的现有依赖：`sqlite`、`libxml2`、`zlib`、`libtiff`、`libjpeg-turbo`、`libpng`、
+`expat`、`libcurl`、`openssl`、`zstd`、`lz4`、`webp`、`protobuf`。
+
+约束：
+
+- 每个库独立成 `packages/dep/<名字>/` 的 recipe 和 source.toml，按兼容优先、其次最新
+  选依赖线；不为了 PostGIS 一次性把全部依赖拉进默认构建。
+- 不在本阶段创建 PostGIS 产品 / 组件 recipe，不用 PostGIS 集成测试来验收这些库。
+- 每个库的验证只要求自身可构建、版本 / pkg-config 可读、最小 API 或命令行 smoke 通过；
+  后续真正接 PostGIS 时再补 `pg_config` / PGXS 集成验证。
+- 现有依赖已有版本线的，不重复造包；只有缺失的 `geos`、`proj`、`json-c`、`protobuf-c`
+  等才新增 dep。
 
 ## 5. 风险与待确认
 

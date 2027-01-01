@@ -1,0 +1,11 @@
+# JSON-C 0.18 库，供 PostGIS 的 GeoJSON 支持使用。
+[versions."0.18"]
+artifacts = [
+  { version = "0.18-20240915", url = "https://github.com/json-c/json-c/archive/refs/tags/json-c-0.18-20240915.tar.gz", sha256 = "3112c1f25d39eca661fe3fc663431e130cc6e2f900c081738317fba49d29e298" },
+]
+
+[upstream]
+url = "https://github.com/json-c/json-c.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>json-c-[0-9]+\\.[0-9]+-[0-9]+)\\n"
+version = "^json-c-(?P<version>[0-9]+\\.[0-9]+)-[0-9]+$"
+join = "https://github.com/json-c/json-c/archive/refs/tags/{link}.tar.gz"

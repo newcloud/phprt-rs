@@ -1,0 +1,18 @@
+schema = 1
+
+kind = "component"
+name = "postgis"
+product = "pgsql"
+
+recipe = "postgis.star"
+
+[compat."3.6"]
+series = ["18", "19"]
+
+[compat."3.6".deps]
+geos = ["3.14"]
+proj = ["9.6"]
+json-c = ["0.18"]
+protobuf-c = ["1.5"]
+libxml2 = ["2.15"]
+pcre2 = ["10.49"]

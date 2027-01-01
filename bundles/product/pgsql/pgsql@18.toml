@@ -9,9 +9,36 @@ tag = "default"
 [product_build.lto]
 enabled = false
 
+[components]
+postgis = "3.6"
+
 [deps]
+pcre2 = "10.49"
+sqlite = "3.55"
+abseil = "20230802"
+protobuf = "24"
+protobuf-c = "1.5"
+json-c = "0.18"
+proj = "9.6"
+geos = "3.14"
 openssl = "3.5"
+icu = "73.2"
+lz4 = "1.10"
+zstd = "1.6"
+libxml2 = "2.15"
+libxslt = "1.1"
+editline = "libedit@3.1"
+ncurses = "6.5"
+libuuid = "1.0"
 
 [dep_sources]
 openssl = "managed"
 zlib = "managed"
+icu = "managed"
+lz4 = "managed"
+zstd = "managed"
+libxml2 = "managed"
+libxslt = "managed"
+editline = "managed"
+ncurses = "managed"
+libuuid = "managed"

@@ -1,0 +1,139 @@
+# PostgreSQL / PostGIS 手册
+
+这篇只写 `pgsql` 产品和 `postgis` 组件专用的安装、初始化、运行、功能支持和已知限制。
+通用的下载、离线、代理、全局安装、输出和 `scheme` 参数见 [USER.md](USER.md)。
+
+## 1. 安装
+
+### 1.1 PostgreSQL
+
+```bash
+phprt install pgsql@18
+phprt install pgsql@19
+.phprt/pgsql-18.7/bin/postgres --version    # PostgreSQL 18.7
+.phprt/pgsql-19.0/bin/postgres --version    # PostgreSQL 19.0
+```
+
+安装树按 `pgsql-<补丁>/` 区分。当前只声明并验证 18 / 19 两条线，源码包来自
+`https://ftp.postgresql.org/pub/source/`。
+
+默认启用并构建：
+
+- OpenSSL 3.5、zlib-ng-compat 2.3、ICU 73.2、LZ4 1.10、Zstd 1.6
+- libxml2 2.15、libxslt 1.1、libedit 3.1（`--with-libedit-preferred`）、ncurses 6.5
+- libuuid 1.0（`--with-uuid=e2fs`）
+- `world-bin` / `install-world-bin`，包含 contrib，不构建文档
+
+依赖按“兼容优先，其次该线最新补丁”选择；当前使用已验证兼容线，没有直接切到未验证的
+OpenSSL 4.0 / ICU 77+ 线。
+
+当前不默认启用：LDAP、GSSAPI/Kerberos、PAM、systemd、SELinux、LLVM JIT、PL/Perl、
+PL/Python、PL/Tcl、libcurl、liburing、NLS。
+
+可核对 configure 参数和扩展开发材料：
+
+```bash
+.phprt/pgsql-18.7/bin/pg_config --configure
+.phprt/pgsql-18.7/bin/pg_config --pkglibdir --sharedir --includedir-server --pgxs
+```
+
+### 1.2 PostGIS
+
+PostGIS 是 `pgsql` 的外部组件，默认不安装；需要显式加入：
+
+```bash
+phprt add pgsql@18 postgis
+# 或：phprt install pgsql@18 --component postgis
+```
+
+当前 `postgis` 组件为 3.6.4，使用 `pgsql` 安装树的 `pg_config` 构建，依赖：
+
+- GEOS 3.14.1
+- PROJ 9.6.2（复用 sqlite 3.55，嵌入/使用 PROJ 数据）
+- JSON-C 0.18
+- protobuf-c 1.5.2
+- libxml2 2.15
+- PCRE2 10.49（address_standardizer）
+
+配置先只启用 core、topology、tiger geocoder、address_standardizer；关闭
+`--without-raster`、`--without-sfcgal`、`--without-gui`。
+
+## 2. 初始化、启动和连接
+
+用普通用户运行，不要把数据目录放在安装树里：
+
+```bash
+T=.phprt/pgsql-18.7
+RUN=/tmp/pgsql-run
+mkdir -p "$RUN"
+
+"$T/bin/initdb" -D "$RUN/data" -U postgres -A trust --no-locale -E UTF8
+"$T/bin/pg_ctl" -D "$RUN/data" -l "$RUN/postgres.log" \
+    -o "-k $RUN -p 5432" -w start
+"$T/bin/psql" -h "$RUN" -p 5432 -U postgres -d postgres
+"$T/bin/pg_ctl" -D "$RUN/data" -m fast -w stop
+```
+
+PostGIS 初始化后：
+
+```sql
+CREATE EXTENSION postgis;
+SELECT postgis_version();
+-- 3.6 USE_GEOS=1 USE_PROJ=1 USE_STATS=1
+```
+
+当前安装还提供命令行工具 `shp2pgsql`、`pgsql2shp`、`pgtopo_import`、`pgtopo_export`、
+`postgis`、`postgis_restore`；没有 `shp2pgsql-gui`。
+
+## 3. PostGIS 功能支持情况
+
+在 `pgsql@18` 和 `pgsql@19` + PostGIS 3.6.4 上逐项执行 SQL 验证的结果一致：
+
+| 功能 | 支持情况 | 验证内容 / 说明 |
+| --- | --- | --- |
+| PostGIS core | 支持 | `postgis_version()` = `3.6 USE_GEOS=1 USE_PROJ=1 USE_STATS=1` |
+| 几何类型与输入输出 | 支持 | Point / LineString / Polygon / MultiPoint / GeometryCollection、EWKT / EWKB / SRID |
+| GEOS 几何运算 | 支持 | Distance、Buffer、Intersection、Contains、IsValid、Centroid、ConvexHull、Simplify、Delaunay、Voronoi |
+| PROJ 坐标转换 | 支持 | EPSG 4326 → 3857 / 32633、`ST_DistanceSphere`、geography 距离 |
+| JSON-C（GeoJSON） | 支持 | `ST_AsGeoJSON` / `ST_GeomFromGeoJSON` |
+| libxml2（GML/KML） | 支持 | `ST_GeomFromGML` / `ST_AsGML` / `ST_GeomFromKML` / `ST_AsKML` |
+| protobuf-c（MVT/Geobuf） | 支持 | `ST_AsMVT`、`ST_AsMVTGeom`、`ST_AsGeobuf`；PostGIS 3.6 本身没有 `ST_FromGeobuf` |
+| GiST 空间索引 | 支持 | `&&`、`ST_DWithin` 查询命中 |
+| address_standardizer | 支持 | `parse_address`、`standardize_address`，需要 `address_standardizer_data_us` 数据扩展 |
+| topology | 支持 | `CreateTopology`、`ST_AddIsoNode`、拓扑元数据表 |
+| tiger geocoder | 部分支持 | 扩展可创建，`normalize_address` 可用；未加载 Tiger 数据集，未测试实际 geocode |
+| postgis_raster / GDAL | 不支持（当前未构建） | `CREATE EXTENSION postgis_raster` 报 `extension "postgis_raster" is not available` |
+| postgis_sfcgal / SFCGAL | 不支持（当前未构建） | `CREATE EXTENSION postgis_sfcgal` 报 `extension "postgis_sfcgal" is not available` |
+| GUI（shp2pgsql-gui） | 不支持（当前关闭） | configure 传了 `--without-gui`；命令行 shp2pgsql 可用 |
+
+## 4. 发现的问题与待确认
+
+1. **PROJ 数据路径（已验证，无问题）**：`postgis_full_version()` 在
+   `.phprt/opt/proj-.../share/proj/proj.db` 存在时显示该 opt 路径；已实测把
+   `.phprt/opt/proj-9.6.2-...` 移走后，`ST_Transform` 仍返回相同结果，
+   `DATABASE_PATH` 切换为内嵌资源（`file:/proj.db?...`）。PROJ 的
+   `EMBED_RESOURCE_FILES=ON` 生效，删除 / 移走 opt 不影响 PostGIS 坐标转换。
+   记录见 `tests/ci/history/20270101-2140-proj-reloc/`。
+2. **PostGIS 回归套件**：已跑 core 13 项、topology 8 项、address_standardizer 5 项，
+   在 `pgsql@18` 和 `pgsql@19` 上全部通过；未跑完整套件（全部 core/loader/dumper、
+   upgrade、raster/sfcgal 等）。记录见 `tests/ci/history/20270101-2230-postgis-regress/`。
+3. **tiger geocoder 只做了部分验证**：只确认扩展创建和 `normalize_address` 可用；
+   实际 geocode 需要额外 Tiger 数据集，当前未安装、未测试。
+4. **pgsql@19 的 PostGIS（已验证）**：`pgsql@19` 上的 PostGIS 3.6.4 已实际构建，
+   `features.sql` 的 29 项支持检查与 `pgsql@18` 一致通过；记录见
+   `tests/ci/history/20270101-2150-pgsql19-postgis/`。
+5. **raster / SFCGAL 后置**：raster 需要 GDAL，SFCGAL 需要 CGAL/Boost/GMP/MPFR；当前
+   按计划后置，不默认接入，`postgis_raster` / `postgis_sfcgal` 不可用是预期结果。
+6. **`ST_FromGeobuf` 不存在**：这是 PostGIS 3.6 上游没有该函数，不是本安装缺文件；
+   Geobuf 输出 `ST_AsGeobuf` 可用。
+
+## 5. 验收记录
+
+- `pgsql@18` 基础能力：`tests/ci/history/20270101-2050-pgsql-basic/`
+- `pgsql@19` 构建：`tests/ci/history/20270101-2100-pgsql19/`
+- PostGIS core 组件：`tests/ci/history/20270101-2120-pgsql-postgis/`
+- PostGIS 功能支持度：`tests/ci/history/20270101-2130-postgis-features/`
+- pgsql@19 PostGIS 构建与烟测：`tests/ci/history/20270101-2150-pgsql19-postgis/`
+- PostGIS 拆分依赖：`tests/ci/history/20270101-2040-postgis-deps/`
+- PROJ 数据路径 / opt 可删验证：`tests/ci/history/20270101-2140-proj-reloc/`
+- PostGIS 上游回归子集：`tests/ci/history/20270101-2230-postgis-regress/`

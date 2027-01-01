@@ -1,0 +1,11 @@
+# PostGIS 3.6 源码包，供 pgsql 的 postgis 组件使用。
+[versions."3.6"]
+artifacts = [
+  { version = "3.6.4", url = "https://download.osgeo.org/postgis/source/postgis-3.6.4.tar.gz", sha256 = "ed8dc6679f1e06f7b113592b04cde2a7e00f1b1e681294c8ca2204058990cec6" },
+]
+
+[upstream]
+url = "https://download.osgeo.org/postgis/source/"
+link = 'href="(?P<link>postgis-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz)"'
+version = '^postgis-(?P<version>[0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz$'
+join = "https://download.osgeo.org/postgis/source/{link}"

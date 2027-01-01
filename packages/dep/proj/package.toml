@@ -1,0 +1,6 @@
+schema = 1
+
+kind = "dep"
+name = "proj"
+
+recipe = "proj.star"
