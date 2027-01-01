@@ -1,6 +1,6 @@
 # Build Flow 接入声明独立成 buildflow.toml；jobserver 按矩阵接入：开发计划
 
-状态：第 1 步已实现（`[flow.*]` 已移到 `packages/buildflow.toml`）；第 2 步起未实现。
+状态：第 1、2 步已完成（`[flow.*]` 已移到 `packages/buildflow.toml`；实测结果见 §4.1）；第 3 步起未实现。
 
 本文件是开发依据：只做这里写了的事；开发中遇到和本文件不一样的情况，先停下来问，再改本文件。
 
@@ -106,7 +106,7 @@ protocols = ["fifo", "pipe"]
 
 只传一种形式，不同时写两种：ninja 解析 `MAKEFLAGS` 时最后一个认得的生效（ninja `src/jobserver.cc`），
 pipe 写在后面 ninja 就忽略；make 4.3 把 `--jobserver-fds` / `--jobserver-auth` 当同一个选项，见到 `fifo:`
-可能直接报错（未查源码，§6 第 1 步实测）。
+直接报错退出（§4.1 实测）。
 
 | 宿主 make | 池 | autoconf / cmake / script 的 make | meson（ninja 1.13+） |
 | --- | --- | --- | --- |
@@ -119,6 +119,19 @@ pipe 写在后面 ninja 就忽略；make 4.3 把 `--jobserver-fds` / `--jobserve
 - pipe 池沿用现在的 `Client::new`。
 - meson 的编译步骤标签改成 `build`（和 `cmake --build` 一致），进编译闸门。
 - make 4.3 及以下时，make 里再调 ninja 的情况管不住（ninja 忽略 pipe），写进文档。
+
+### 4.1 实测结果
+
+记录在 `tests/ci/history/20270101-jobserver-probe/`。16 个各 0.5 s 的任务、上限 4：
+
+| 池 | make 4.4 | make 4.4 → ninja | make 4.3 | make 4.3 → ninja | ninja 1.13 |
+| --- | --- | --- | --- | --- | --- |
+| fifo | 限住 | 限住 | 退出码 2：`invalid --jobserver-auth string 'fifo:…'` | 同左 | 限住 |
+| pipe | 限住 | 没限住（16） | 限住 | 没限住（16） | 没限住（16），打警告 |
+
+- 结论和 §4 的表一致：make ≥ 4.4 用 fifo 池，make、ninja、make 里再调 ninja 都限住；make ≤ 4.3 只能用 pipe 池，
+  ninja 给份额。
+- 两种形式一起写：fifo 在后 make 4.3 报错退出，pipe 在后 ninja 忽略；没有一种写法都满足，确认「只传一种」。
 
 ## 5. script 的算力标记（待定）
 
