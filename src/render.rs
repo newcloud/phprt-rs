@@ -474,7 +474,7 @@ pub fn build(
                 .get(&t.name)
                 .cloned()
                 .unwrap_or_else(|| format!("{opt_dir}/{}-{}-<build_id>", t.build_key(), t.version)),
-            Kind::Tool => format!("{tools_dir}/{}-{}", t.name, t.version),
+            Kind::Tool => format!("{tools_dir}/{}-{}-<build_id>", t.name, t.version),
             _ => tree.clone(),
         };
         let build_dir = layout::build_dir_of(target_name, product, t, &opt_path);
@@ -789,10 +789,14 @@ pub fn build(
                 name: tool.name.clone(),
                 version: tool.version.clone(),
                 provider: tool.provider.as_str().to_owned(),
+                // 工具前缀带签名，预览拿不到，和依赖一样用 `<build_id>` 占位。
                 prefix: tool
                     .prefix
                     .as_ref()
-                    .map(|prefix| layout::display_path(root_path, prefix))
+                    .map(|prefix| {
+                        layout::display_path(root_path, prefix)
+                            .replace(layout::BUILD_ID_PLACEHOLDER, "<build_id>")
+                    })
                     .unwrap_or_default(),
                 for_nodes,
                 for_all,

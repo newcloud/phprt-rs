@@ -333,8 +333,11 @@ pub fn dep_lock_path(root: &Path, package: &str, version: &str, build_id: &str) 
 }
 
 /// 工具前缀的构建锁：构建、Strip、写完成标记都在锁内。
-pub fn tool_lock_path(root: &Path, name: &str, version: &str) -> PathBuf {
-    locks_dir(root).join(format!("tool-{name}-{version}.lock"))
+pub fn tool_lock_path(root: &Path, name: &str, version: &str, sig: &str) -> PathBuf {
+    locks_dir(root).join(format!(
+        "tool-{name}-{version}-{}.lock",
+        short_build_id(sig)
+    ))
 }
 
 /// 构建期工具的源码根：`<build-dir>/tools/src`。
@@ -349,8 +352,10 @@ pub fn local_build_dir_for(internal: &str) -> String {
 }
 
 /// 一个工具版本的安装前缀：`<build-dir>/tools/<name>-<version>`。
-pub fn tool_prefix(tools_dir: &Path, name: &str, version: &str) -> PathBuf {
-    tools_dir.join(format!("{name}-{version}"))
+/// 构建期工具的安装前缀：`<tools>/<名字>-<版本>-<签名前 8 位>`，和 opt 条目一样按签名分，
+/// 同一版本不同构建（如带不同 feature）可以并存。
+pub fn tool_prefix(tools_dir: &Path, name: &str, version: &str, sig: &str) -> PathBuf {
+    tools_dir.join(format!("{name}-{version}-{}", short_build_id(sig)))
 }
 
 /// 下载清单里各节点的分类名。

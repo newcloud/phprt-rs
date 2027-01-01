@@ -134,6 +134,8 @@ struct PlannedDep {
 
 /// 一个工具的判定结果；签名在这里算一次，执行阶段直接复用。
 struct PlannedTool {
+    /// 安装前缀：`<tools>/<名字>-<版本>-<签名前 8 位>`。
+    prefix: PathBuf,
     sig: String,
     artifacts: Vec<String>,
     work: PathBuf,
@@ -146,6 +148,8 @@ pub struct DepPlan {
     deps: BTreeMap<DepKey, PlannedDep>,
     tools: BTreeMap<(String, String), PlannedTool>,
     requests: Requests,
+    /// 换上真实前缀的工具解析结果；执行阶段用它，不用 `Options::tools`（那里前缀是占位）。
+    resolution: crate::tools::Resolution,
 }
 
 impl DepPlan {
@@ -160,6 +164,13 @@ impl DepPlan {
     /// 本次构建要物化的依赖变体。
     pub fn requests(&self) -> &Requests {
         &self.requests
+    }
+
+    /// 工具的真实安装前缀（预编译包直接解压到这里）。
+    pub fn tool_prefix(&self, name: &str, version: &str) -> Option<&Path> {
+        self.tools
+            .get(&(name.to_owned(), version.to_owned()))
+            .map(|tool| tool.prefix.as_path())
     }
 
     /// 某个依赖变体对应的源码条目；下载和清单使用同一份工作区路径。
@@ -756,7 +767,6 @@ pub fn run(
         .iter()
         .map(|(key, tool)| (key.clone(), tool.sig.clone()))
         .collect();
-    let tools_dir = paths.tools.clone();
 
     // 每个 dep 变体是一个独立节点；产品和组件各一个节点。
     let mut nodes: Vec<Target> = Vec::new();
@@ -820,7 +830,6 @@ pub fn run(
                     ccwrap_defaults: opts.ccwrap,
                     goproxy: opts.goproxy,
                     root: &root,
-                    tools_dir: &tools_dir,
                     tool_sigs: &tool_sigs,
                     build_dir: &paths.build_dir,
                     requested_target: &opts.target.target,
@@ -840,7 +849,8 @@ pub fn run(
                 &target.version,
                 BUILD_ID_PLACEHOLDER,
             ),
-            Kind::Tool => layout::tool_prefix(&tools_dir, &target.name, &target.version),
+            // 工具节点在上面已经交给 node_step。
+            Kind::Tool => unreachable!("工具节点不走产品循环"),
             _ => tree_path.clone(),
         };
         let work = work_dir(
@@ -869,7 +879,7 @@ pub fn run(
             }
         }
         let link_prefixes: Vec<PathBuf> = linked.iter().map(|(_, _, p)| p.clone()).collect();
-        let tool_prefixes: Vec<PathBuf> = opts.tools.prefixes(&target.id());
+        let tool_prefixes: Vec<PathBuf> = plan.resolution.prefixes(&target.id());
 
         let mut env = if target.kind == Kind::Tool {
             BuildEnv::from_vars(tool_build_env(&tool_prefixes))
@@ -914,7 +924,7 @@ pub fn run(
                 product,
                 target,
                 &node_ctx,
-                opts.tools.tools_of(&target.id()),
+                plan.resolution.tools_of(&target.id()),
                 opts.gocache,
             )? {
                 // 构建环境已经把每个依赖前缀的 -L 放进 LDFLAGS；产品 profile 追加的
@@ -994,7 +1004,7 @@ pub fn run(
                 resolved,
                 target.kind,
                 target.build.as_ref(),
-                crate::linker::cmake_version(opts.tools.tools_of(&target.id())),
+                crate::linker::cmake_version(plan.resolution.tools_of(&target.id())),
             )?,
             None => None,
         };
@@ -1140,7 +1150,7 @@ pub fn run(
                 dep_sigs: &dep_sigs,
                 deps: &deps,
                 component_deps: &component_deps,
-                tools: opts.tools.tools_of(&target.id()),
+                tools: plan.resolution.tools_of(&target.id()),
                 tool_sigs: &tool_sigs,
                 build: opts.build,
             },
@@ -1270,8 +1280,8 @@ pub fn run(
     let tree = PathBuf::from(&tree);
     // rpath 用本产品解析到的 patchelf：宿主满足就用宿主，否则用 build/tools 里
     // 刚构建的那一版，避免“检查通过但实际没用到它”。
-    let patchelf = opts
-        .tools
+    let patchelf = plan
+        .resolution
         .tools_of(&product.id())
         .iter()
         .find(|tool| tool.name == "patchelf")
@@ -1373,7 +1383,6 @@ struct NodeStepEnv<'a> {
     ccwrap_defaults: crate::ccwrap::Defaults,
     goproxy: Option<&'a str>,
     root: &'a Path,
-    tools_dir: &'a Path,
     tool_sigs: &'a BTreeMap<(String, String), String>,
     build_dir: &'a Path,
     requested_target: &'a str,
@@ -1442,7 +1451,7 @@ fn node_step(
             .tools
             .get(&(target.name.clone(), target.version.clone()))
             .with_context(|| format!("构建计划里缺少工具 {}", target.id()))?;
-        let prefix = layout::tool_prefix(run.tools_dir, &target.name, &target.version);
+        let prefix = planned.prefix.clone();
         let artifacts: Vec<PathBuf> = planned
             .artifacts
             .iter()
@@ -1465,7 +1474,7 @@ fn node_step(
                     .cloned()
                     .unwrap_or_default(),
                 artifacts: artifacts.clone(),
-                lock: layout::tool_lock_path(run.root, &target.name, &target.version),
+                lock: layout::tool_lock_path(run.root, &target.name, &target.version, &planned.sig),
             },
         );
         return Ok(Step {
@@ -1570,6 +1579,8 @@ fn plan_nodes(
     let mut tools: BTreeMap<(String, String), PlannedTool> = BTreeMap::new();
     let mut dep_builds: BTreeMap<DepKey, DepEntry> = BTreeMap::new();
     let mut tool_sigs: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut real_prefixes: BTreeMap<(String, String), PathBuf> = BTreeMap::new();
+    let mut resolution = opts.tools.clone();
     // 工具节点按宿主工具链构建，不继承显式选择的编译器族；签名要记实际使用的
     // 宿主编译器，不能把产品选中的 Clang 事实套到仍由宿主 GCC 编译的工具上。
     let compiler = if order.iter().any(|node| node.kind == Kind::Tool) {
@@ -1592,33 +1603,40 @@ fn plan_nodes(
     for target in order {
         match target.kind {
             Kind::Tool => {
-                let prefix = layout::tool_prefix(&paths.tools, &target.name, &target.version);
-                let work = tool_work_dir(&paths.root, target);
-                let tool_prefixes = opts.tools.prefixes(&target.id());
-                let mut env = tool_build_env(&tool_prefixes);
-                let node_ctx = ctx(
-                    &paths.tree_display,
-                    &opts.target.target,
-                    &paths.root,
-                    &work,
-                    &prefix,
-                    inputs,
-                    &ctx_deps(&dep_builds, &requests, Some(main)),
-                    &paths.opt,
+                // 前缀由签名决定：先用占位前缀渲染一次算签名，再用真实前缀渲染执行用的命令。
+                let node_tools = resolution.tools_of(&target.id()).to_vec();
+                let tool_prefixes = resolution.prefixes(&target.id());
+                let render =
+                    |prefix: &Path| -> Result<(PathBuf, BTreeMap<String, String>, Vec<Cmd>)> {
+                        let work = tool_work_dir(&paths.root, target, prefix);
+                        let mut env = tool_build_env(&tool_prefixes);
+                        let node_ctx = ctx(
+                            &paths.tree_display,
+                            &opts.target.target,
+                            &paths.root,
+                            &work,
+                            prefix,
+                            inputs,
+                            &ctx_deps(&dep_builds, &requests, Some(main)),
+                            &paths.opt,
+                        );
+                        env.extend(tool_env(target, &node_ctx, &node_tools, opts.gocache)?);
+                        let commands = match &target.build {
+                            Some(flow) => {
+                                let plan = crate::flow::explain(flow, &[], &node_ctx, reg)?;
+                                flow_commands(plan)
+                            }
+                            None => Vec::new(),
+                        };
+                        Ok((work, env, commands))
+                    };
+                let placeholder = layout::tool_prefix(
+                    &paths.tools,
+                    &target.name,
+                    &target.version,
+                    BUILD_ID_PLACEHOLDER,
                 );
-                env.extend(tool_env(
-                    target,
-                    &node_ctx,
-                    opts.tools.tools_of(&target.id()),
-                    opts.gocache,
-                )?);
-                let commands = match &target.build {
-                    Some(flow) => {
-                        let plan = crate::flow::explain(flow, &[], &node_ctx, reg)?;
-                        flow_commands(plan)
-                    }
-                    None => Vec::new(),
-                };
+                let (_, env, commands) = render(&placeholder)?;
                 let artifacts = artifacts_expanded(&target.artifacts, target);
                 let facts = compiler
                     .as_ref()
@@ -1628,15 +1646,21 @@ fn plan_nodes(
                     &commands,
                     &env,
                     facts,
-                    opts.tools.tools_of(&target.id()),
+                    &node_tools,
                     &tool_sigs,
                     opts.build,
                     &opts.build_environment_strip.with_tool(None),
                 );
-                tool_sigs.insert((target.name.clone(), target.version.clone()), sig.clone());
+                let prefix = layout::tool_prefix(&paths.tools, &target.name, &target.version, &sig);
+                let (work, env, commands) = render(&prefix)?;
+                let key = (target.name.clone(), target.version.clone());
+                real_prefixes.insert(key.clone(), prefix.clone());
+                resolution = opts.tools.with_prefixes(&real_prefixes);
+                tool_sigs.insert(key.clone(), sig.clone());
                 tools.insert(
-                    (target.name.clone(), target.version.clone()),
+                    key,
                     PlannedTool {
+                        prefix,
                         sig,
                         artifacts,
                         work,
@@ -1660,6 +1684,7 @@ fn plan_nodes(
                         &requests,
                         &tool_sigs,
                         dep_compiler.as_ref(),
+                        &resolution,
                     )?;
                     dep_builds.insert((target.name.clone(), variant), entry);
                     deps.insert((target.name.clone(), variant), planned);
@@ -1672,6 +1697,7 @@ fn plan_nodes(
         deps,
         tools,
         requests,
+        resolution,
     })
 }
 
@@ -1796,7 +1822,6 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
                     ccwrap_defaults: opts.ccwrap,
                     goproxy: opts.goproxy,
                     root: &root,
-                    tools_dir: &paths.tools,
                     tool_sigs: &tool_sigs,
                     build_dir: &paths.build_dir,
                     requested_target: &opts.target.target,
@@ -1945,6 +1970,7 @@ fn plan_dep_variant(
     requests: &Requests,
     tool_sigs: &BTreeMap<(String, String), String>,
     dep_compiler: Option<&crate::toolchain::Facts>,
+    resolution: &crate::tools::Resolution,
 ) -> Result<(DepEntry, PlannedDep)> {
     let target = &variant::target_for_variant(target, variant)?;
     let is_root = opts.root_dep == Some(target.name.as_str());
@@ -1993,13 +2019,13 @@ fn plan_dep_variant(
                     .get(&format!("dep:{name}"))
                     .is_some_and(|dep| variant::declared(dep).len() > 1)
         });
-    let tool_prefixes = opts.tools.prefixes(&target.id());
+    let tool_prefixes = resolution.prefixes(&target.id());
     let linker_usage = match opts.linker {
         Some(resolved) => crate::linker::target_usage(
             resolved,
             target.kind,
             target.build.as_ref(),
-            crate::linker::cmake_version(opts.tools.tools_of(&target.id())),
+            crate::linker::cmake_version(resolution.tools_of(&target.id())),
         )?,
         None => None,
     };
@@ -2072,7 +2098,7 @@ fn plan_dep_variant(
         reg,
         dep_builds,
         Some(preferred),
-        opts.tools.tools_of(&target.id()),
+        resolution.tools_of(&target.id()),
         tool_sigs,
         opts.build,
         dep_compiler,
@@ -3740,9 +3766,9 @@ fn write_dep_relations(tree: &Path, deps: &BTreeMap<DepKey, DepEntry>) -> Result
 }
 
 /// 工具节点的工作目录：预编译 / 无源码包的在安装前缀里，其余在共享的工具源码目录。
-fn tool_work_dir(root: &Path, target: &Target) -> PathBuf {
+fn tool_work_dir(root: &Path, target: &Target, prefix: &Path) -> PathBuf {
     if target.prebuilt || target.url.is_empty() {
-        layout::tool_prefix(&layout::tools_dir(root), &target.name, &target.version)
+        prefix.to_path_buf()
     } else {
         root.join(layout::tool_build_dir(target))
     }
@@ -3762,9 +3788,6 @@ fn work_dir(
         (Kind::Component, "bundled", Some(Strategy::Standalone)) => root.join(
             layout::component_build_dir(requested_target, product, &target.name),
         ),
-        // 预编译包直接解压到安装前缀；没有源码包的工具（`go install` 那类）也在
-        // 前缀里执行安装命令，两者都不需要单独的源码目录。
-        (Kind::Tool, _, _) => tool_work_dir(root, target),
         _ => root.join(layout::build_dir_of(
             requested_target,
             product,

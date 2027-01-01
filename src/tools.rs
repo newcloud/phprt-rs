@@ -132,6 +132,20 @@ impl Resolution {
         self.per_node.get(node).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// 换上真实前缀：解析时 store 工具的前缀用 build_id 占位，`build::plan` 算出工具签名后
+    /// 按 (名字, 版本) 换成 `<名字>-<版本>-<签名前 8 位>`。
+    pub fn with_prefixes(&self, real: &BTreeMap<(String, String), PathBuf>) -> Resolution {
+        let mut out = self.clone();
+        for tools in out.per_node.values_mut() {
+            for tool in tools {
+                if let Some(prefix) = real.get(&(tool.name.clone(), tool.version.clone())) {
+                    tool.prefix = Some(prefix.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// 所有工具的展示项，按名字 / 版本去重。
     pub fn report(&self) -> Vec<&ResolvedTool> {
         let mut seen = BTreeSet::new();
@@ -565,10 +579,18 @@ impl Resolver<'_, '_> {
                 let Some(dir) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
-                let Some(version) = dir.strip_prefix(&prefix) else {
+                // 目录名 `<名字>-<版本>-<签名前 8 位>`。
+                let Some(version) = dir
+                    .strip_prefix(&prefix)
+                    .and_then(|rest| rest.rsplit_once('-'))
+                    .map(|(version, _)| version)
+                else {
                     continue;
                 };
-                if crate::recipe::is_version_text(version) && entry.path().is_dir() {
+                if crate::recipe::is_version_text(version)
+                    && entry.path().is_dir()
+                    && !out.iter().any(|v: &String| v == version)
+                {
                     out.push(version.to_owned());
                 }
             }
@@ -613,10 +635,12 @@ impl Resolver<'_, '_> {
             name: recipe.name.clone(),
             version: recipe.version.clone(),
             provider: Provider::Store,
+            // 前缀按工具签名分目录；签名在 build::plan 里算，这里先用占位。
             prefix: Some(layout::tool_prefix(
                 &self.tools_dir,
                 &recipe.name,
                 &recipe.version,
+                layout::BUILD_ID_PLACEHOLDER,
             )),
         }
     }
@@ -973,7 +997,8 @@ mod resolve_tests {
     #[test]
     fn store_reuse_beats_catalog() {
         let root = temp_root("store");
-        std::fs::create_dir_all(layout::tools_dir(&root).join("phprt-demo-tool-xyz-1.2")).unwrap();
+        std::fs::create_dir_all(layout::tools_dir(&root).join("phprt-demo-tool-xyz-1.2-0123abcd"))
+            .unwrap();
         let reg = registry(vec![
             tool_node("phprt-demo-tool-xyz", "1.2"),
             tool_node("phprt-demo-tool-xyz", "2.0"),
@@ -1004,8 +1029,10 @@ mod resolve_tests {
     #[test]
     fn lock_prefers_the_recorded_built_version() {
         let root = temp_root("lock");
-        std::fs::create_dir_all(layout::tools_dir(&root).join("phprt-demo-tool-xyz-1.2")).unwrap();
-        std::fs::create_dir_all(layout::tools_dir(&root).join("phprt-demo-tool-xyz-1.5")).unwrap();
+        std::fs::create_dir_all(layout::tools_dir(&root).join("phprt-demo-tool-xyz-1.2-0123abcd"))
+            .unwrap();
+        std::fs::create_dir_all(layout::tools_dir(&root).join("phprt-demo-tool-xyz-1.5-0123abcd"))
+            .unwrap();
         let reg = registry(vec![
             tool_node("phprt-demo-tool-xyz", "1.2"),
             tool_node("phprt-demo-tool-xyz", "1.5"),

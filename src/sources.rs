@@ -53,13 +53,13 @@ pub fn collect(
         }
         // 预编译工具直接解压到安装前缀，不再保留单独的源码目录。
         let unpack_display = if target.kind == crate::recipe::Kind::Tool && target.prebuilt {
-            layout::tool_prefix(
-                &layout::tools_dir(Path::new("")),
-                &target.name,
-                &target.version,
-            )
-            .display()
-            .to_string()
+            // 前缀带签名：从 plan 取；`--downloads` 没有 plan，不解压。
+            let Some(prefix) =
+                plan.and_then(|plan| plan.tool_prefix(&target.name, &target.version))
+            else {
+                continue;
+            };
+            layout::display_path(root, prefix)
         } else if target.kind == crate::recipe::Kind::Tool {
             layout::tool_build_dir(target)
         } else if target.kind == crate::recipe::Kind::Dep {
