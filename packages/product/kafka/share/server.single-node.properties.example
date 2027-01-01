@@ -1,0 +1,23 @@
+# Kafka 4.4 单节点 KRaft 配置模板（仅供本机临时测试）。
+#
+# start-test.sh 会用 sed 替换 @WORK@ / @BROKER_PORT@ / @CONTROLLER_PORT@。
+# 不要把这份模板直接当成生产配置；数据目录、监听地址和复制因子按实际环境改。
+
+process.roles=broker,controller
+node.id=1
+controller.quorum.bootstrap.servers=127.0.0.1:@CONTROLLER_PORT@
+
+listeners=PLAINTEXT://127.0.0.1:@BROKER_PORT@,CONTROLLER://127.0.0.1:@CONTROLLER_PORT@
+inter.broker.listener.name=PLAINTEXT
+advertised.listeners=PLAINTEXT://127.0.0.1:@BROKER_PORT@,CONTROLLER://127.0.0.1:@CONTROLLER_PORT@
+controller.listener.names=CONTROLLER
+listener.security.protocol.map=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+
+log.dirs=@WORK@/data
+num.partitions=1
+offsets.topic.replication.factor=1
+share.coordinator.state.topic.replication.factor=1
+share.coordinator.state.topic.min.isr=1
+transaction.state.log.replication.factor=1
+transaction.state.log.min.isr=1
+group.initial.rebalance.delay.ms=0
