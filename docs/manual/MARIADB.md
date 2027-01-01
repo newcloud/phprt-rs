@@ -32,9 +32,9 @@ recipe 用 `-DWITH_LIBFMT=system` 加 `LIBFMT_INCLUDE_DIR` 指向 managed fmt，
 CMake 的 `ExternalProject` 在线下载。`pcre2` 用 `WITH_PCRE=system`，`zlib` 用
 `WITH_ZLIB=system` 并让 libmariadb 共用同一份外部 zlib（`WITH_EXTERNAL_ZLIB=ON`）。
 
-默认安装是**核心产品**，只构建服务端和基础客户端；目前提供一个默认关闭的
-`systemd` 产品 feature（见第 7 节）。为了避免宿主开发包和大体积源码进入构建，
-以下能力默认关闭：
+默认安装是**核心产品**，只构建服务端和基础客户端；目前提供两个默认关闭的产品
+feature：`systemd`（见第 7 节）和 `jemalloc`（见第 8 节）。为了避免宿主开发包和
+大体积源码进入构建，以下能力默认关闭：
 
 | 关闭项 | 说明 |
 | --- | --- |
@@ -181,6 +181,56 @@ socket 默认 `/tmp/mysql.sock`，并因为 liburing 可用带 `LimitMEMLOCK=524
 脚本创建临时数据目录，设置 `NOTIFY_SOCKET` 启动 `mariadbd`，断言收到
 `READY=1` 和 `STOPPING=1`，同时运行 `systemd-analyze verify --man=no`。
 
-其他 feature（jemalloc、mariabackup、压缩 provider、其他存储引擎）仍未实现，后续
-按 plan 逐个添加。设计依据和验证顺序见
+## 8. jemalloc feature
+
+`jemalloc` 是默认关闭的产品 feature。MariaDB 11.4/12.3 的 `WITH_JEMALLOC` 是死代码
+（`CHECK_JEMALLOC` 没有调用点，`MALLOC_LIBRARY` 固定为 `system`），所以这个 feature
+不做编译期链接，只把 phprt 管理的 jemalloc 5.4 运行时库复制到安装树
+`lib/phprt/libjemalloc.so`（指向 `libjemalloc.so.2`）：
+
+```bash
+phprt install mariadb@11.4 --feature jemalloc
+phprt install mariadb@12.3 --feature jemalloc
+```
+
+`mariadbd` 自身不链接 jemalloc（`readelf -d bin/mariadbd` 没有 jemalloc 的
+`DT_NEEDED`），启动时必须通过环境预加载：
+
+```bash
+TREE=$PWD/.phprt/mariadb-11.4.14
+LD_PRELOAD="$TREE/lib/phprt/libjemalloc.so"   "$TREE/bin/mariadbd" --no-defaults   --basedir="$TREE" --datadir="$WORK/data"   --socket="$WORK/mariadb.sock" --pid-file="$WORK/mariadb.pid"   --log-error="$WORK/mariadb.err" --port=3306
+```
+
+验证进程确实加载了 jemalloc：
+
+```bash
+grep libjemalloc.so.2 /proc/<mariadbd-pid>/maps
+"$TREE/bin/mariadb" --no-defaults -uroot --socket="$WORK/mariadb.sock"   -e "SHOW GLOBAL VARIABLES LIKE 'version_malloc_library';"
+# Value 以 jemalloc 5.4.0 开头（本机实测 jemalloc 5.4.0-0-g7a34f185...）
+```
+
+如果同时启用 `systemd` feature，可以用 drop-in 传 `LD_PRELOAD`，示例见
+[`packages/product/mariadb/share/mariadb.service.d-jemalloc.conf.example`](../../packages/product/mariadb/share/mariadb.service.d-jemalloc.conf.example)：
+
+```ini
+[Service]
+Environment=LD_PRELOAD=@TREE@/lib/phprt/libjemalloc.so
+```
+
+把 `@TREE@` 换成安装树后放到 `/etc/systemd/system/mariadb.service.d/jemalloc.conf`
+（多实例用 `mariadb@.service.d/jemalloc.conf`）并执行 `systemctl daemon-reload`；
+注意 unit 默认 `User=mysql`，要保证 `mysql` 用户能读取安装树里的库文件。
+
+独立验证脚本：
+
+```bash
+./packages/product/mariadb/share/jemalloc-runtime-test.sh "$TREE"
+```
+
+脚本检查 `mariadbd` 未链接 jemalloc、`lib/phprt/libjemalloc.so` 存在，设置
+`LD_PRELOAD` 启动服务后断言 `/proc/<pid>/maps` 含 `libjemalloc.so.2`、
+`version_malloc_library` 以 `jemalloc 5.4.0` 开头，并执行 InnoDB 建表读写。
+
+其他 feature（mariabackup、压缩 provider、其他存储引擎）仍未实现，后续按 plan
+逐个添加。设计依据和验证顺序见
 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。

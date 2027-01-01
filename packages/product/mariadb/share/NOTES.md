@@ -1,7 +1,7 @@
 # MariaDB 产品包内说明
 
 本目录是 `packages/product/mariadb/` 的使用与验证记录，不会自动复制进安装树。
-当前已实现核心产品（默认安装）以及默认关闭的 `systemd` feature；jemalloc、
+当前已实现核心产品（默认安装）以及默认关闭的 `systemd`、`jemalloc` feature；
 mariabackup 和其他可选插件尚未作为 feature 接入。
 
 ## 安装和版本
@@ -104,6 +104,46 @@ phprt install mariadb@12.3 --feature systemd
   - 12.3.4：独立临时项目根 `phprt ... install mariadb@12.3 --feature systemd` 安装
     通过；`systemd-analyze verify --man=no`、`READY=1`/`STOPPING=1` sd_notify 和核心
     SQL 烟测均通过，`mariadbd` 同样链接 `libsystemd.so.0`。
+
+## jemalloc feature
+
+`jemalloc` 是默认关闭的产品 feature：
+
+```bash
+phprt install mariadb@11.4 --feature jemalloc
+phprt install mariadb@12.3 --feature jemalloc
+```
+
+- 依赖：`packages/dep/jemalloc` 已构建 5.4 线（5.4.0，基础 shared 库，未启用 prof）；
+  `package.toml` 的 `[deps."11.4"]`/`[deps."12.3"]` 和两个 Bundle 的 `[deps]` 写
+  `jemalloc = "5.4"` / `managed`。feature `jemalloc` 只声明 `needs = ["jemalloc"]`，
+  phprt 把它加入依赖闭包并复制 10 个共享库到 `lib/phprt/`，安装树得到
+  `lib/phprt/libjemalloc.so -> libjemalloc.so.2`。
+- MariaDB 11.4/12.3 的 `WITH_JEMALLOC` 是死代码（`CHECK_JEMALLOC` 无调用点，
+  `MALLOC_LIBRARY` 固定为 `system`），所以 feature 不做编译期链接：
+  `readelf -d bin/mariadbd` 没有 jemalloc `DT_NEEDED`。启动时必须设置
+  `LD_PRELOAD="$TREE/lib/phprt/libjemalloc.so"`；`version_malloc_library` 由
+  `mysys/guess_malloc_library.c` 通过 dlsym `mallctl` 探测得到
+  `jemalloc 5.4.0-0-g7a34f18502e7b222724097cdcd499b437d189acc`。
+- 独立验证脚本 `share/jemalloc-runtime-test.sh <tree>`：
+  - 检查 `mariadbd` 没有链接 jemalloc、`lib/phprt/libjemalloc.so` 存在；
+  - 以 `LD_PRELOAD` 初始化临时 datadir 并启动 `mariadbd`；
+  - 检查 `/proc/<pid>/maps` 有 4 段 `libjemalloc.so.2` 映射；
+  - 检查 `SELECT @@version_malloc_library` 以 `jemalloc 5.4.0` 开头；
+  - 执行 InnoDB 建库建表插入查询。
+- 若同时启用 `systemd` feature，可用 drop-in
+  `share/mariadb.service.d-jemalloc.conf.example` 设置
+  `Environment=LD_PRELOAD=@TREE@/lib/phprt/libjemalloc.so`；unit 默认 `User=mysql`，
+  要保证 `mysql` 用户能读取安装树里的库。本次未用 `systemd-run --user` 真正拉起
+  transient service，只验证了 systemd unit 语法/sd_notify 以及独立进程的 LD_PRELOAD。
+- 实测结果：
+  - 11.4.14：独立临时项目根 `install mariadb@11.4 --feature jemalloc` 成功；
+    `jemalloc-runtime-test.sh` 通过（maps=4，`version_malloc_library=jemalloc 5.4.0-0-g7a34f...`，
+    InnoDB SQL 正常）；不预加载时 `smoke-test.sh` 仍得到 `version_malloc_library=system`。
+  - 12.3.4：独立临时项目根 `install mariadb@12.3 --feature jemalloc` 成功；
+    `jemalloc-runtime-test.sh` 同样通过（maps=4，`version_malloc_library` 以
+    `jemalloc 5.4.0` 开头，InnoDB SQL 正常），不预加载时 `smoke-test.sh` 仍为
+    `version_malloc_library=system`。
 
 ## 实测记录
 

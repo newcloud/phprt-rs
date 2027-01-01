@@ -11,6 +11,7 @@ enabled = false
 
 [deps]
 fmt = "11"
+jemalloc = "5.4"
 openssl = "3.5"
 pcre2 = "10.49"
 zlib = "zlib-ng-compat@2.3"
@@ -22,6 +23,7 @@ ncurses = "6.5"
 
 [dep_sources]
 fmt = "managed"
+jemalloc = "managed"
 openssl = "managed"
 pcre2 = "managed"
 zlib = "managed"

@@ -1,6 +1,6 @@
 # MariaDB 产品（mariadb）接入方案
 
-状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd` feature 已实现，其余 feature 未实现。
+状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc` feature 已实现，其余 feature 未实现。
 
 本文计划给 phprtv3 增加 MariaDB 服务端产品，支持 `11.4` / `12.3` 两个 LTS 版本线。
 开发顺序按当前决定：**先补全/确认依赖库并逐个验收，再添加 MariaDB 产品本体**。
@@ -522,12 +522,9 @@ docs/manual/MARIADB.md
   `libsystemd` 检查、`packages/images.toml` 补 `pkg-config:libsystemd` 映射；产品
   feature 默认关闭时传 `-DWITH_SYSTEMD=no`，启用时传 `-DWITH_SYSTEMD=yes`。详见
   本阶段下方的 Phase 3 进度记录；
-- `jemalloc`：Phase 0 已确认 `WITH_JEMALLOC` 宏是死代码，运行时应走
-  `--runtime-lib jemalloc` + `LD_PRELOAD`（与 GreatSQL 已验证方式一致）；依赖验证后再
-  接入 feature 配置，用 `SHOW GLOBAL VARIABLES LIKE 'version_malloc_library'`
-  （`guess_malloc_library()` 会 dlsym `mallctl` 报 `jemalloc <版本>`）和
-  `/proc/<pid>/maps` 验证；注意 ARM 页大小；编译期硬链如需评估可研究
-  `WITH_MYSQLD_LDFLAGS`，但不依赖 `WITH_JEMALLOC`；
+- `jemalloc`（已完成，2027-01-01）：采用产品 feature `needs=["jemalloc"]` 把 managed
+  jemalloc 5.4 运行时库复制到 `lib/phprt/`，`mariadbd` 不链接 jemalloc，通过启动环境
+  `LD_PRELOAD` 加载；详见本阶段下方的 Phase 3 进度记录；
 - `mariabackup`：源码不再需要 `libarchive`；如果第一版核心未启用，作为 feature 时
   直接打开 `WITH_MARIABACKUP=ON` 并验证 `mariadb-backup` / `mbstream`，不需要新增依赖；
 - 其他可选插件（压缩 provider、RocksDB、CONNECT、Galera 等）：每个都先补依赖并验证，
@@ -557,6 +554,30 @@ docs/manual/MARIADB.md
     （`INSTALL_RUNDIR` 回退到 socket 目录 `/tmp`）；正式启用前要按实际 datadir/socket
     写 drop-in。11.4 的 `ExecStart` 仍经 `/bin/sh` 检查可选的 `galera_recovery`，
     12.3 直接 `ExecStart=<tree>/bin/mariadbd`。
+
+- **`jemalloc`（2027-01-01 已完成，11.4 / 12.3 均验证）**
+  - 依赖：`packages/dep/jemalloc` 已有的 5.4 线（5.4.0，基础 shared 库，无 prof
+    feature）；先单独确认 `--type=runtime-lib jemalloc@5.4` 的
+    `.phprt/opt/jemalloc-5.4.0-ed44d72e/lib/libjemalloc.so.2`（或复用等价构建）通过，
+    再接入 feature。
+  - recipe：`package.toml` 的 `[deps."11.4"]`/`[deps."12.3"]` 加 `jemalloc = ["5.4"]`，
+    两个 bundle 的 `[deps]`/`[dep_sources]` 加 5.4 managed；产品 feature
+    `jemalloc` 只声明 `needs = ["jemalloc"]`，不传 `WITH_JEMALLOC`（该宏是死代码），
+    也不链接 jemalloc；计划输出 `copy 10 shared libs -> {tree}/lib/phprt`，安装树得到
+    `lib/phprt/libjemalloc.so -> libjemalloc.so.2`。
+  - 验证：`share/jemalloc-runtime-test.sh` 和独立临时项目根
+    `phprt ... install mariadb@11.4`/`12.3 --feature jemalloc`：
+    - `readelf -d bin/mariadbd` 无 jemalloc `DT_NEEDED`；
+    - `LD_PRELOAD=$TREE/lib/phprt/libjemalloc.so` 启动后 `/proc/<pid>/maps` 有 4 段
+      `libjemalloc.so.2` 映射；
+    - `SHOW GLOBAL VARIABLES LIKE 'version_malloc_library'` 显示
+      `jemalloc 5.4.0-0-g7a34f18502e7b222724097cdcd499b437d189acc`（以
+      `jemalloc 5.4.0` 开头；`guess_malloc_library()` 经 dlsym `mallctl` 探测）；
+    - InnoDB 建库建表插入查询正常，核心无预加载时仍为 `system`。
+  - 说明：`systemd` + `jemalloc` 同时启用时用 systemd drop-in 设置 `LD_PRELOAD`，
+    模板见 `share/mariadb.service.d-jemalloc.conf.example`；unit 默认 `User=mysql`，
+    需保证安装树路径可被 `mysql` 用户读取。本次未在 systemd --user 下跑真实 transient
+    service，只用 unit verify 和 `NOTIFY_SOCKET` 验证了 systemd 通知与预加载启动。
 
 ## 5. 风险与待确认事项
 
@@ -591,10 +612,9 @@ docs/manual/MARIADB.md
 
 ## 6. 下一步
 
-Phase 0 / Phase 1 / Phase 2 核心产品与 Phase 3 的 `systemd` feature 已完成，下一步：
-1. `jemalloc`：先确认 `--runtime-lib jemalloc` + `LD_PRELOAD` 对 11.4/12.3 均生效
-   （`version_malloc_library` 应显示 `jemalloc 5.4.0`），再加产品 feature；
-2. `mariabackup`：无新增依赖，打开 `WITH_MARIABACKUP=ON` 验证 `mariadb-backup` /
+Phase 0 / Phase 1 / Phase 2 核心产品与 Phase 3 的 `systemd`、`jemalloc` feature 已完成，
+下一步：
+1. `mariabackup`：无新增依赖，打开 `WITH_MARIABACKUP=ON` 验证 `mariadb-backup` /
    `mbstream`；
-3. 其他压缩 provider、其他存储引擎按同样顺序：先依赖 runtime-lib，再 feature 配置、
+2. 其他压缩 provider、其他存储引擎按同样顺序：先依赖 runtime-lib，再 feature 配置、
    构建验证、更新 `share/` 与手册。

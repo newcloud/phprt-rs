@@ -9,6 +9,7 @@ recipe = "mariadb.star"
 # 产品本体对依赖槽的允许版本线。11.4 与 12.3 目前使用同一组 managed 依赖。
 [deps."11.4"]
 fmt = ["11"]
+jemalloc = ["5.4"]
 openssl = ["3.5"]
 pcre2 = ["10.49"]
 zlib = ["1.3"]
@@ -20,6 +21,7 @@ ncurses = ["6.5"]
 
 [deps."12.3"]
 fmt = ["11"]
+jemalloc = ["5.4"]
 openssl = ["3.5"]
 pcre2 = ["10.49"]
 zlib = ["1.3"]

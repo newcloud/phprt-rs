@@ -1,0 +1,8 @@
+# MariaDB systemd drop-in：启动环境预加载 jemalloc 运行时库。
+# 需要安装时同时启用 systemd 和 jemalloc 两个 feature。
+# 把 @TREE@ 替换为安装树（例如 /path/.phprt/mariadb-11.4.14），复制到
+# /etc/systemd/system/mariadb.service.d/jemalloc.conf（多实例放
+# /etc/systemd/system/mariadb@.service.d/jemalloc.conf），然后
+# systemctl daemon-reload。unit 默认 User=mysql，需保证 mysql 用户能读取该库文件。
+[Service]
+Environment=LD_PRELOAD=@TREE@/lib/phprt/libjemalloc.so

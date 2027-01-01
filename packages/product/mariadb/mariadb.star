@@ -232,6 +232,13 @@ def target(ctx):
                 ],
                 desc = "systemd unit 文件与 sd_notify 支持（需要宿主 pkg-config 模块 libsystemd）",
             ),
+            "jemalloc": feature(
+                # MariaDB 的 WITH_JEMALLOC 是死代码（不链接 jemalloc），这里只把
+                # managed jemalloc 5.4 运行时库加入安装树 lib/phprt/，由启动环境
+                # LD_PRELOAD 加载；mariadbd 本身不链接 jemalloc。
+                needs = ["jemalloc"],
+                desc = "安装树内提供 jemalloc 5.4 运行时库（通过 LD_PRELOAD 启用，不链接进 mariadbd）",
+            ),
         },
         profile = PROFILE,
         desc = "MariaDB " + series + " 服务端和客户端核心产品",
