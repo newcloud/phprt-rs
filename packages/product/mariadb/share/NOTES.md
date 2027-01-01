@@ -1,7 +1,8 @@
 # MariaDB 产品包内说明
 
 本目录是 `packages/product/mariadb/` 的使用与验证记录，不会自动复制进安装树。
-核心产品当前只构建 server/client，不含 systemd、jemalloc、mariabackup 等 feature。
+当前已实现核心产品（默认安装）以及默认关闭的 `systemd` feature；jemalloc、
+mariabackup 和其他可选插件尚未作为 feature 接入。
 
 ## 安装和版本
 
@@ -53,6 +54,56 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
 - `libarchive` 不是 mariabackup 的依赖（11.4/12.3 `extra/mariabackup` 不引用它），
   核心关闭 mariabackup 只是范围选择；后续 feature 打开 `WITH_MARIABACKUP=ON` 时不需要
   新增 libarchive。
+
+## systemd feature
+
+`systemd` 是默认关闭的产品 feature：
+
+```bash
+phprt install mariadb@11.4 --feature systemd
+phprt install mariadb@12.3 --feature systemd
+```
+
+- 依赖检查：`packages/tools/pkg-config/pkg-config.star` 的 `feature_checks.libsystemd`
+  运行 `pkg-config --exists libsystemd`；缺包时提示 Fedora/RHEL `systemd-devel`，
+  Debian/Ubuntu `libsystemd-dev`（`packages/images.toml` 的
+  `"pkg-config:libsystemd"` 映射）。MariaDB 的 `cmake/systemd.cmake` 用的是
+  `libsystemd.pc`（不是 GreatSQL 的 `systemd.pc`），并检查
+  `systemd/sd-daemon.h`、`sd_listen_fds`、`sd_notify`、`sd_notifyf`。
+- 配置：feature 选中时追加 `-DWITH_SYSTEMD=yes`；未选中时 `disable` 追加
+  `-DWITH_SYSTEMD=no`，不会自动探测宿主库。`mariadbd` 因此动态链接
+  `libsystemd.so.0`，并在 `NOTIFY_SOCKET` 存在时发送 `READY=1` / `STOPPING=1`。
+- STANDALONE 安装产物（不写宿主 `/usr/lib/systemd/system`，因为
+  `INSTALL_SYSTEMD_UNITDIR` 未定义）：
+  - `support-files/systemd/mariadb.service`
+  - `support-files/systemd/mariadb@.service`
+  - `support-files/systemd/mariadb@.socket`
+  - `support-files/systemd/mariadb-extra@.socket`
+  - `support-files/systemd/mysql.service`、`mysqld.service`（指向 `mariadb.service`
+    的符号链接）
+  - `bin/mariadb-service-convert`
+- unit 内容基于 STANDALONE 编译期路径：`User=mysql` / `Group=mysql` /
+  `Type=notify`，`ReadWritePaths=-<tree>/data`；`INSTALL_RUNDIR` 回退到 socket 目录
+  `/tmp`，所以 `EnvironmentFile=-/tmp/mariadb-wsrep-new-cluster`（文件不存在时忽略）；
+  默认 socket `/tmp/mysql.sock`；因为 liburing 可用，unit 带 `LimitMEMLOCK=524288`。
+  正式使用前要按实际 datadir/socket 写 drop-in 或把 unit 复制/链接到 systemd unit
+  目录并 `systemctl daemon-reload`。11.4 的 `mariadb.service` ExecStart 通过
+  `/bin/sh` 包一层可选的 `galera_recovery` 调用；12.3 直接 `ExecStart=<tree>/bin/mariadbd`；
+  两者的 `mariadb@.service` 都把 `scripts/mariadb-install-db` 作为 `ExecStartPre`。
+- 独立验证脚本 `share/systemd-test.sh <tree>`：
+  - `systemd-analyze verify --man=no` 检查 `mariadb.service` 和 `mariadb@.service`；
+    `--man=no` 是因为 `Documentation=man:mariadbd(8)` 在宿主 `MANPATH` 找不到页面，
+    把 `<tree>/man` 加入 `MANPATH` 时普通 verify 也通过。
+  - 绑定临时 Unix datagram socket 作为 `NOTIFY_SOCKET`，启动 `mariadbd` 并断言收到
+    `READY=1` 和 `STOPPING=1`，同时查询 `SELECT VERSION()`。
+- 实测结果：
+  - 11.4.14：独立临时项目根 `phprt ... install mariadb@11.4 --feature systemd` 安装
+    通过；`systemd-analyze verify --man=no` 通过；sd_notify 收到
+    `READY=1`/`STATUS=Taking your SQL requests now...` 与 `STOPPING=1`；核心 SQL 烟测
+    仍通过。
+  - 12.3.4：独立临时项目根 `phprt ... install mariadb@12.3 --feature systemd` 安装
+    通过；`systemd-analyze verify --man=no`、`READY=1`/`STOPPING=1` sd_notify 和核心
+    SQL 烟测均通过，`mariadbd` 同样链接 `libsystemd.so.0`。
 
 ## 实测记录
 

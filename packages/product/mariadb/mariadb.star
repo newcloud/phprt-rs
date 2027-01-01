@@ -191,7 +191,6 @@ def target(ctx):
                 "-DWITH_WSREP=OFF",
                 "-DWITH_EMBEDDED_SERVER=OFF",
                 "-DWITH_MARIABACKUP=NO",
-                "-DWITH_SYSTEMD=no",
                 "-DWITH_NUMA=OFF",
                 "-DWITH_SAFEMALLOC=OFF",
                 "-DWITH_EXTERNAL_ZLIB=ON",
@@ -215,6 +214,25 @@ def target(ctx):
             ] + plugins_off,
         ),
         artifacts = ["bin/mariadbd", "bin/mariadb"],
+        features = {
+            "systemd": feature(
+                configure = ["-DWITH_SYSTEMD=yes"],
+                disable = ["-DWITH_SYSTEMD=no"],
+                # MariaDB 的 cmake/systemd.cmake 要 pkg-config 模块 libsystemd
+                # （不是 GreatSQL 用的 systemd.pc），同时检查 systemd/sd-daemon.h。
+                tools = [tool("pkg-config", min = "0.29", feature_checks = ["libsystemd"])],
+                artifacts = [
+                    "bin/mariadb-service-convert",
+                    "support-files/systemd/mariadb.service",
+                    "support-files/systemd/mariadb@.service",
+                    "support-files/systemd/mariadb@.socket",
+                    "support-files/systemd/mariadb-extra@.socket",
+                    "support-files/systemd/mysql.service",
+                    "support-files/systemd/mysqld.service",
+                ],
+                desc = "systemd unit 文件与 sd_notify 支持（需要宿主 pkg-config 模块 libsystemd）",
+            ),
+        },
         profile = PROFILE,
         desc = "MariaDB " + series + " 服务端和客户端核心产品",
     )

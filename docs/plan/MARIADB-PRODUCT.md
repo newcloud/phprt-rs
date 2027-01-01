@@ -1,6 +1,6 @@
 # MariaDB 产品（mariadb）接入方案
 
-状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 feature 未实现。
+状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd` feature 已实现，其余 feature 未实现。
 
 本文计划给 phprtv3 增加 MariaDB 服务端产品，支持 `11.4` / `12.3` 两个 LTS 版本线。
 开发顺序按当前决定：**先补全/确认依赖库并逐个验收，再添加 MariaDB 产品本体**。
@@ -518,9 +518,10 @@ docs/manual/MARIADB.md
 
 候选 feature 顺序（按依赖和风险从低到高，具体待 Phase 2 后确认）：
 
-- `systemd`：先确认需要 `libsystemd` 开发包并补 `packages/tools/pkg-config` 的
-  `libsystemd` 检查，再打开 `WITH_SYSTEMD=yes`；关闭时固定 `WITH_SYSTEMD=no`，避免
-  自动探测宿主；确认安装树内 upstream/downstream unit 文件路径；
+- `systemd`（已完成，2027-01-01）：已给 `packages/tools/pkg-config` 补
+  `libsystemd` 检查、`packages/images.toml` 补 `pkg-config:libsystemd` 映射；产品
+  feature 默认关闭时传 `-DWITH_SYSTEMD=no`，启用时传 `-DWITH_SYSTEMD=yes`。详见
+  本阶段下方的 Phase 3 进度记录；
 - `jemalloc`：Phase 0 已确认 `WITH_JEMALLOC` 宏是死代码，运行时应走
   `--runtime-lib jemalloc` + `LD_PRELOAD`（与 GreatSQL 已验证方式一致）；依赖验证后再
   接入 feature 配置，用 `SHOW GLOBAL VARIABLES LIKE 'version_malloc_library'`
@@ -533,6 +534,29 @@ docs/manual/MARIADB.md
   再单独配置 feature，不一次性全部打开；
 - 若后续需要 `libevent` / `libzmq` / `msgpack-c` / `Boost`，同样按“先依赖
   runtime-lib，再 feature 配置”的步骤处理。
+
+### Phase 3 进度记录
+
+- **`systemd`（2027-01-01 已完成，11.4 / 12.3 均验证）**
+  - 依赖/工具：`packages/tools/pkg-config/pkg-config.star` 新增 `libsystemd` 检查
+    （`pkg-config --exists libsystemd`）；`packages/images.toml` 新增
+    `"pkg-config:libsystemd"` → Fedora `systemd-devel` / Debian `libsystemd-dev`。
+  - recipe：产品 `features.systemd` 启用 `-DWITH_SYSTEMD=yes`，默认（未选中）
+    写 `-DWITH_SYSTEMD=no`；feature `tools` 要求 `pkg-config` 的 `libsystemd`
+    检查，缺包时给出安装提示。没有新增 `libsystemd` 依赖库（宿主 systemd 提供）。
+  - 构建/产物：`mariadbd` 动态链接 `libsystemd.so.0`；STANDALONE 安装树得到
+    `support-files/systemd/{mariadb.service,mariadb@.service,mariadb@.socket,mariadb-extra@.socket}`
+    及 `mysql.service`/`mysqld.service` 符号链接、`bin/mariadb-service-convert`；
+    不写宿主 `/usr/lib/systemd/system`（`INSTALL_SYSTEMD_UNITDIR` 未定义）。
+  - 验证：`systemd-analyze verify --man=no` 对两个 unit 通过（`--man=no` 避免宿主
+    man 路径缺少 `mariadbd(8)`；把 `<tree>/man` 加进 `MANPATH` 时普通 verify 也通过）；
+    用 `NOTIFY_SOCKET` 启动 `mariadbd` 实测收到 `READY=1` 与 `STOPPING=1`。
+    `packages/product/mariadb/share/systemd-test.sh` 已把这两项做成独立烟测。
+  - 说明：STANDALONE 下 unit 的 `ReadWritePaths=-<tree>/data`、
+    `EnvironmentFile=-/tmp/mariadb-wsrep-new-cluster` 来自编译期默认路径
+    （`INSTALL_RUNDIR` 回退到 socket 目录 `/tmp`）；正式启用前要按实际 datadir/socket
+    写 drop-in。11.4 的 `ExecStart` 仍经 `/bin/sh` 检查可选的 `galera_recovery`，
+    12.3 直接 `ExecStart=<tree>/bin/mariadbd`。
 
 ## 5. 风险与待确认事项
 
@@ -553,8 +577,9 @@ docs/manual/MARIADB.md
    哪个（或两个），并用启动日志/构建输出确认实际使用的 AIO 实现。
 5. **systemd 依赖是 `libsystemd` 不是 `systemd`**：MariaDB `cmake/systemd.cmake`
    用 `pkg-config libsystemd` 和 `systemd/sd-daemon.h`/`sd_notify`，与 GreatSQL 的
-   `systemd.pc` 检查不同；后续需要在临时 `packages/tools/pkg-config` 检查中补
-   `libsystemd` 或通过新的 devel 声明方案处理。
+   `systemd.pc` 检查不同；已在 `systemd` feature 里给 `packages/tools/pkg-config`
+   增加 `libsystemd` 检查并在镜像包映射中区分 Fedora `systemd-devel` / Debian
+   `libsystemd-dev`。
 6. **补丁不能照搬 Fedora**：`mariadb-ownsetup.patch`、`scripts`、`libfmt`、`mtr`
    等是 Fedora RPM 路径/打包适配；phprt 应先实测，只引入真正需要的兼容补丁，
    并保持 `prepare` 幂等。
@@ -566,12 +591,10 @@ docs/manual/MARIADB.md
 
 ## 6. 下一步
 
-Phase 0 / Phase 1 / Phase 2 核心产品已完成，下一步按 Phase 3 逐个添加 feature：
-1. `systemd`：先给 `packages/tools/pkg-config` 补 `libsystemd` 检查，再添加产品 feature
-   打开 `WITH_SYSTEMD=yes`，实测 unit 文件和 sd_notify；
-2. `jemalloc`：先确认 `--runtime-lib jemalloc` + `LD_PRELOAD` 对 11.4/12.3 均生效
+Phase 0 / Phase 1 / Phase 2 核心产品与 Phase 3 的 `systemd` feature 已完成，下一步：
+1. `jemalloc`：先确认 `--runtime-lib jemalloc` + `LD_PRELOAD` 对 11.4/12.3 均生效
    （`version_malloc_library` 应显示 `jemalloc 5.4.0`），再加产品 feature；
-3. `mariabackup`：无新增依赖，打开 `WITH_MARIABACKUP=ON` 验证 `mariadb-backup` /
+2. `mariabackup`：无新增依赖，打开 `WITH_MARIABACKUP=ON` 验证 `mariadb-backup` /
    `mbstream`；
-4. 其他压缩 provider、其他存储引擎按同样顺序：先依赖 runtime-lib，再 feature 配置、
+3. 其他压缩 provider、其他存储引擎按同样顺序：先依赖 runtime-lib，再 feature 配置、
    构建验证、更新 `share/` 与手册。

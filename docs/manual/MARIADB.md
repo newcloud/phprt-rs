@@ -32,8 +32,9 @@ recipe 用 `-DWITH_LIBFMT=system` 加 `LIBFMT_INCLUDE_DIR` 指向 managed fmt，
 CMake 的 `ExternalProject` 在线下载。`pcre2` 用 `WITH_PCRE=system`，`zlib` 用
 `WITH_ZLIB=system` 并让 libmariadb 共用同一份外部 zlib（`WITH_EXTERNAL_ZLIB=ON`）。
 
-当前是**核心产品**，只构建服务端和基础客户端，没有产品 feature。为了避免宿主开发
-包和大体积源码进入构建，以下能力显式关闭：
+默认安装是**核心产品**，只构建服务端和基础客户端；目前提供一个默认关闭的
+`systemd` 产品 feature（见第 7 节）。为了避免宿主开发包和大体积源码进入构建，
+以下能力默认关闭：
 
 | 关闭项 | 说明 |
 | --- | --- |
@@ -41,7 +42,7 @@ CMake 的 `ExternalProject` 在线下载。`pcre2` 用 `WITH_PCRE=system`，`zli
 | `WITH_EMBEDDED_SERVER=OFF` | 嵌入式服务器 |
 | `WITH_UNIT_TESTS=OFF` | MTR 和单元测试 |
 | `WITH_MARIABACKUP=NO` | 物理备份工具（源码不依赖 libarchive，后续可单独作为 feature） |
-| `WITH_SYSTEMD=no` | systemd unit 和 sd_notify 集成（核心不探测宿主 libsystemd） |
+| `WITH_SYSTEMD=no` | 未启用 `systemd` feature 时固定关闭，不探测宿主 libsystemd（启用方式见第 7 节） |
 | `WITH_NUMA=OFF`、`WITH_SAFEMALLOC=OFF`、`ENABLE_DTRACE=OFF` | 去掉宿主 NUMA、调试和 DTrace 依赖 |
 | `CLIENT_PLUGIN_ZSTD=OFF` | 客户端 zstd 压缩插件（核心不带 zstd 依赖） |
 | `PLUGIN_COLUMNSTORE`、`PLUGIN_ROCKSDB`、`PLUGIN_MROONGA`、`PLUGIN_CONNECT`、`PLUGIN_OQGRAPH`、`PLUGIN_SPHINX`、`PLUGIN_SPIDER`、`PLUGIN_DUCKDB`、`PLUGIN_S3`、`PLUGIN_VIDEX`（仅 12.3） | 可选存储引擎/插件 |
@@ -132,9 +133,54 @@ bind-address=127.0.0.1
 "$TREE/bin/mariadbd" --defaults-file="$PWD/my.cnf"
 ```
 
-## 7. 后续 feature
+## 7. systemd feature
 
-核心产品通过后，systemd、jemalloc、mariabackup 及压缩 provider/其他存储引擎等
-会按计划逐个作为产品 feature 加入；在实现前，`phprt install mariadb@11.4 --feature ...`
-不存在对应 feature。设计依据和验证顺序见
+`systemd` 是默认关闭的产品 feature，需要宿主提供 pkg-config 模块 `libsystemd` 和
+`systemd/sd-daemon.h`（Fedora/RHEL 安装 `systemd-devel`，Debian/Ubuntu 安装
+`libsystemd-dev`）。首次安装时启用：
+
+```bash
+phprt install mariadb@11.4 --feature systemd
+phprt install mariadb@12.3 --feature systemd
+```
+
+如果已经安装了不带 feature 的核心产品，按 phprt 的提示用 `--reinstall` 重建。
+启用后 `mariadbd` 链接 `libsystemd.so.0`，在 `NOTIFY_SOCKET` 存在时发送
+`READY=1` / `STOPPING=1`。`INSTALL_LAYOUT=STANDALONE` 下 unit 文件装在安装树
+`support-files/systemd/`，不会写到宿主 `/usr/lib/systemd/system`：
+
+- `mariadb.service`、`mariadb@.service`、`mariadb@.socket`、`mariadb-extra@.socket`
+- `mysql.service`、`mysqld.service` 是指向 `mariadb.service` 的符号链接
+- `bin/mariadb-service-convert`（从旧 my.cnf 生成 systemd drop-in 的辅助脚本）
+
+用 `systemd-analyze verify` 检查（`Documentation=man:mariadbd(8)` 需要 man 在
+MANPATH 里，或者加 `--man=no`）：
+
+```bash
+TREE=.phprt/mariadb-11.4.14
+systemd-analyze verify --man=no \
+  "$TREE/support-files/systemd/mariadb.service" \
+  "$TREE/support-files/systemd/mariadb@.service"
+```
+
+这些 unit 的路径和默认选项来自编译期 STANDALONE 布局：`User=mysql`、`Group=mysql`、
+`Type=notify`、`ReadWritePaths=-<TREE>/data`、
+`EnvironmentFile=-/tmp/mariadb-wsrep-new-cluster`（WSREP 已关闭，该文件不存在时忽略）、
+socket 默认 `/tmp/mysql.sock`，并因为 liburing 可用带 `LimitMEMLOCK=524288`。正式启用
+前要按实际数据目录/socket 写 drop-in 或复制到 systemd unit 目录并 `daemon-reload`。
+11.4 的 `mariadb.service` 通过 `/bin/sh` 包一层可选的 `galera_recovery` 调用，12.3
+直接 `ExecStart` `mariadbd`；两者的 `mariadb@.service` 都用
+`scripts/mariadb-install-db` 作为 `ExecStartPre`。
+
+不启动 systemd 也可以用包内脚本验证 unit 和 sd_notify：
+
+```bash
+./packages/product/mariadb/share/systemd-test.sh "$TREE"
+```
+
+脚本创建临时数据目录，设置 `NOTIFY_SOCKET` 启动 `mariadbd`，断言收到
+`READY=1` 和 `STOPPING=1`，同时运行 `systemd-analyze verify --man=no`。
+
+其他 feature（jemalloc、mariabackup、压缩 provider、其他存储引擎）仍未实现，后续
+按 plan 逐个添加。设计依据和验证顺序见
 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。

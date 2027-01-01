@@ -10,6 +10,13 @@ def target(ctx):
                     reason = "需要宿主提供 systemd.pc（Fedora/RHEL 安装 systemd-devel，Debian/Ubuntu 安装 systemd）",
                 ),
             ),
+            "libsystemd": feature_check(
+                run = ["--exists", "libsystemd"],
+                on_fail = need_packages(
+                    ["pkg-config:libsystemd"],
+                    reason = "需要宿主提供 libsystemd.pc 和 systemd/sd-daemon.h（Fedora/RHEL 安装 systemd-devel，Debian/Ubuntu 安装 libsystemd-dev）",
+                ),
+            ),
         },
     )
 
