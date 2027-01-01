@@ -1,4 +1,4 @@
-# 构建工具的 jobserver 支持矩阵：开发计划
+# Build Flow 接入声明独立成 buildflow.toml；jobserver 按矩阵接入：开发计划
 
 状态：方案，未实现。
 
@@ -8,12 +8,13 @@
 
 - [1. 问题](#1-问题)
 - [2. 目标](#2-目标)
-- [3. 矩阵配置](#3-矩阵配置)
-- [4. 做法](#4-做法)
-- [5. 步骤](#5-步骤)
-- [6. 验收](#6-验收)
-- [7. 不做](#7-不做)
-- [8. 待确认](#8-待确认)
+- [3. buildflow.toml](#3-buildflowtoml)
+- [4. jobserver 怎么传](#4-jobserver-怎么传)
+- [5. script 的算力标记（待定）](#5-script-的算力标记待定)
+- [6. 步骤](#6-步骤)
+- [7. 验收](#7-验收)
+- [8. 不做](#8-不做)
+- [9. 待确认](#9-待确认)
 
 ## 1. 问题
 
@@ -29,80 +30,146 @@ crate 0.1.35 的 `Client::new`：匿名管道，`configure_make` 给子进程设
 - meson 编译步骤的标签是 `meson`，不是 `make` / `build`，不进编译闸门
   （`parallel.rs` 第 117 行 `is_make`）。
 - 结果：meson 节点不受 `--parallel` 限制。glib 编译 10.9 s 墙钟、137.7 s CPU（本机 24 核）。
+- Build Flow 的接入声明（`[flow.*.linker]`、`[flow.meson.ccwrap]`）现在和编译器 / Linker 能力表一起放在
+  `packages/toolchain.toml`；jobserver 也是 Flow 层面的事实，放进去会让这个文件更杂。
 
 ## 2. 目标
 
-- 每种构建工具按矩阵配置决定怎么限并发：支持 jobserver 的按它认的形式传；不支持的给一个固定份额 `-j<N>`。
-- phprt 的 jobserver 同时提供 FIFO 和管道两种形式，同一个令牌池：make（任意版本）和 ninja 1.13+ 都从里面拿。
+- `packages/toolchain.toml` 里的全部 `[flow.*]` 移到新文件 `packages/buildflow.toml`（只移动，不复制；
+  包括 meson 的 `[flow.meson.linker]` 和 `[flow.meson.ccwrap]`）。`toolchain.toml` 只留 `[linkers.*]`、
+  `[compilers.*]` 和 LTO 配方。
+- 共享 jobserver 按宿主 make 版本只用一种形式；每种 Flow 按 `buildflow.toml` 的矩阵决定接 jobserver
+  还是给固定份额。
 - 传参方式是执行期的事，不进签名（和现在的 `MAKEFLAGS` 一样）。
 
-## 3. 矩阵配置
-
-写在 `packages/toolchain.toml`（和 linker / LTO / ccwrap 的能力表同一文件）。键是构建工具，值是它认的
-jobserver 形式；不支持的写份额方式。示例（取值待确认，见 §8）：
+## 3. buildflow.toml
 
 ```toml
-# 构建工具怎么接 phprt 的共享 jobserver。protocols 按顺序取第一个该工具版本支持的；
-# 都不支持时按 fallback 给固定份额。
-[jobserver.make]
-protocols = ["pipe"]                 # GNU make 全版本认管道；4.4 起也认 fifo
+# Build Flow 接入声明：每种 Flow 怎么接 Linker、编译器 wrapper 和共享 jobserver。
+# 参数怎么拼是按 method 实现的固定机制，在 Rust 里；这里只声明用哪个 method、模板和变量名。
+# 编译器、Linker、LTO 的能力表在 toolchain.toml。
 
-[jobserver.ninja]
-protocols = ["fifo"]                 # ninja 1.13 起
+# 共享 jobserver 的形式按宿主 make 版本定：4.4 起用 fifo（make 会原样传给它调的子进程），
+# 更早只用 pipe。
+[jobserver]
+fifo_min_make = "4.4"
+
+[flow.autoconf.linker]                 # 原样从 toolchain.toml 移来
+method   = "env"
+name     = "LDFLAGS"
+template = "-fuse-ld={linker}"
+
+[flow.autoconf.jobserver]              # 编译由 make 执行
+tool      = "make"
+protocols = ["fifo", "pipe"]
+
+[[flow.cmake.linker.rules]]            # 原样移来（两条 rules）
+# ...
+
+[flow.cmake.jobserver]                 # 没有 recipe 指定 -G：Unix Makefiles，cmake --build 调 make
+tool      = "make"
+protocols = ["fifo", "pipe"]
+
+[flow.meson.linker]                    # 原样移来
+method   = "env"
+name     = "LDFLAGS"
+template = "-fuse-ld={linker}"
+
+[flow.meson.ccwrap]                    # 原样移来
+tool_feature = "keep_rpath"
+
+[flow.meson.jobserver]                 # 编译由 ninja 执行；min_version 指 ninja 的版本
+tool        = "ninja"
+protocols   = ["fifo"]
 min_version = "1.13"
-fallback = "share"                   # 低于 1.13：-j<份额>
+fallback    = { method = "arg", template = "-j{share}" }
 
-[jobserver.go]
-fallback = "share"                   # go build 不认 jobserver：-p <份额>
+[flow.script.linker]                   # 原样移来
+method   = "env"
+name     = "LDFLAGS"
+template = "-fuse-ld={linker}"
+
+# script 的命令不固定：以 make 开头的命令按 make 对待（进编译闸门、拿令牌），其他命令默认不管。
+[flow.script.jobserver]
+tool      = "make"
+protocols = ["fifo", "pipe"]
 ```
 
-- 「份额」= 本节点在编译闸门里分到的并发数。默认 `parallel / make_slots`（向下取整，最少 1）。
-- 步骤属于哪个构建工具：按 Build Flow 和命令推：autoconf / `make` → make；meson → ninja；cmake → 看生成器
-  （现在没有 recipe 指定 `-G`，是 Unix Makefiles，即 make）；script 按命令首词。
-- 份额怎么传给工具：每个工具一个固定方式，写在矩阵里（ninja `-j N`，go `-p N`），由 Rust 按方式拼。
+- `tool`：这个 Flow 的编译由哪个程序执行；`min_version` 按它探测。
+- `protocols`：这个程序认的形式。池的形式在列表里就只传这一种；不在，或版本低于 `min_version`，按 `fallback`
+  给固定份额；没写 `fallback` 时报错（加载时校验：`protocols` 不含 `pipe` 的 Flow 必须写 `fallback`）。
+- `{share}`：本节点分到的份额（算法见 §9）。
+- 加载：`ccwrap::FlowRules`、`linker::Table` 改读 `buildflow.toml` 的 `[flow.*]`；`toolchain.toml` 里再出现
+  `[flow.*]` 报错，提示移到 `buildflow.toml`。
 
-## 4. 做法
+## 4. jobserver 怎么传
 
-**同一个池两种形式。** phprt 建一个命名 FIFO（放在批次目录或 `<build-dir>/jobserver/`，进程结束删），
-往里写 `parallel - 1` 个令牌；再把同一个 FIFO 打开成读、写两个 fd，继承给子进程当管道形式用。
-`MAKEFLAGS` 两个都写：`-j --jobserver-auth=fifo:PATH --jobserver-fds=R,W`；make 4.3 及以前认 `--jobserver-fds`，
-ninja 和 make 4.4 认 `--jobserver-auth=fifo:`（ninja 解析规则：最后一个认得的生效，见 ninja `src/jobserver.cc`）。
-具体拼法要先用 make 4.3 / 4.4、ninja 1.13 各实测一次（§5 第 1 步），不行再改。
+只传一种形式，不同时写两种：ninja 解析 `MAKEFLAGS` 时最后一个认得的生效（ninja `src/jobserver.cc`），
+pipe 写在后面 ninja 就忽略；make 4.3 把 `--jobserver-fds` / `--jobserver-auth` 当同一个选项，见到 `fifo:`
+可能直接报错（未查源码，§6 第 1 步实测）。
 
-**phprt 自己取令牌**（编译闸门、configure 让核）改用同一个 FIFO。`jobserver` crate 的 `Client::from_env`
-能打开 `fifo:` 形式，但 `Client::new` 只建管道；服务端要自己写（mkfifo + 写令牌），客户端可以继续用 crate。
+| 宿主 make | 池 | autoconf / cmake / script 的 make | meson（ninja 1.13+） |
+| --- | --- | --- | --- |
+| 4.4 及以上（本机 Fedora 43、debian:13 都是 4.4.1） | fifo | `-j --jobserver-auth=fifo:PATH` | 同一个 fifo |
+| 4.3 及以下 | pipe | `-j --jobserver-fds=R,W --jobserver-auth=R,W`（现在的形式） | `-j{share}` |
 
-**meson / ninja 步骤进编译闸门**：`is_make` 认 meson 的 `compile` 步骤（标签改成 `build`，和 cmake --build 一致）。
+- FIFO 服务端自己写（mkfifo + 写 `parallel - 1` 个令牌；放 `<build-dir>/jobserver/`，进程结束删）。
+  `jobserver` crate 只能建管道服务端；客户端（phprt 自己的编译闸门、configure 让核）用 crate 的
+  `Client::from_env` 打开 `fifo:` 形式。
+- pipe 池沿用现在的 `Client::new`。
+- meson 的编译步骤标签改成 `build`（和 `cmake --build` 一致），进编译闸门。
+- make 4.3 及以下时，make 里再调 ninja 的情况管不住（ninja 忽略 pipe），写进文档。
 
-**不支持的工具**：执行前按矩阵给命令加份额参数；工具版本低于 `min_version` 也走份额。版本从
-工具解析结果取（ninja 走 tools 探测）。
+## 5. script 的算力标记（待定）
 
-## 5. 步骤
+现有 28 个 `script(...)` recipe：24 个只有 `make`（或 `cmake` + `make`），2 个有 `go build` / `go install`
+（libcoraza、xcaddy），2 个直接调 `gcc`（libcoraza、frankenphp），1 个没识别出构建命令（kafka）。
+以 `make` 开头的命令已经归为 `build` 步骤（`src/build.rs` `dep_cmd_label`），进闸门、拿令牌。
+
+**默认**：不写任何东西。`make` 开头的命令照上表；其他命令不管，按编译量很小处理。
+
+**可选标记**（待定，不在本计划实现）：写在 `script(...)` 的单条命令上，命令运行期间从令牌池替它扣令牌，
+做法同 configure 让核：
+
+| 标记 | 运行期间扣的令牌 | 适合 |
+| --- | --- | --- |
+| 不写 | 0 | 很小的编译量（默认） |
+| `small` | 1 | 单线程的小编译，如直接调一次 `gcc` |
+| `medium` | 份额的一半 | 中等的多线程编译 |
+| `large` | 一整份份额 | 大的多线程编译，如 `go build` |
+| `exclusive` | 独占：别的节点都结束才开始，它在跑时不启动别的节点 | 很吃内存的链接、要用满整机的编译 |
+
+- 标记是 recipe 声明的约束，写在 recipe 里，不进 `buildflow.toml`。
+- 扣令牌只让别的节点少跑，不限制这条命令自己开多少线程；`go build` 要真限核还得 `-p {share}`，
+  由 recipe 自己写或以后加字段，待定。
+- 写在单条命令上，不写在整个 Flow 上：同一个 script 里常是 `cp`、`sed`，最后一条才是编译。
+
+## 6. 步骤
 
 | 步 | 内容 | 验证 |
 | --- | --- | --- |
-| 1 | 实测：make 4.3 / 4.4、ninja 1.13 对「FIFO + 管道同时写」的 `MAKEFLAGS` 各自用哪个 | 小项目 + 计数脚本，同时跑的任务数不超过令牌数 |
-| 2 | FIFO 服务端；phprt 的闸门 / 让核改用它 | 单元测试；现有分层并发测试 |
-| 3 | 矩阵配置加载、校验（未知工具 / 形式报错） | 单元测试 |
-| 4 | 步骤归属构建工具、按矩阵传 jobserver 或份额；meson 编译步骤进闸门 | 单元测试 |
-| 5 | 文档：USER.md §10.3.1、DESIGN.md、toolchain.toml 注释 | `check-docs.py` |
+| 1 | `[flow.*]` 从 `toolchain.toml` 移到 `buildflow.toml`，加载代码改读新文件；文档里的路径一起改。不改行为 | 现有单元测试全过；`plan` 输出和改前一致 |
+| 2 | 实测：make 4.3 见到 `fifo:` 的行为；make 4.4 把 fifo 传给子进程；ninja 1.13 用 fifo 能限住并发 | 小项目 + 计数脚本；结果写进本文件 |
+| 3 | 探测宿主 make 版本；FIFO 服务端；phprt 的闸门 / 让核改用同一个池 | 单元测试；现有分层并发测试 |
+| 4 | `[flow.*.jobserver]` 加载、校验；按矩阵传 jobserver 或份额；meson 编译步骤进闸门 | 单元测试 |
+| 5 | 文档：USER.md §10.3.1、DESIGN.md、RECIPES.md、`buildflow.toml` 注释 | `check-docs.py` |
 
-## 6. 验收
+## 7. 验收
 
 - libvips runtime-lib 完整重建：日志里没有 `Ignoring jobserver`；`system.tsv` 里编译进程数不超过 `--parallel`。
 - php-full-ext 完整重建：成功，总耗时和改前对比。
-- OCI debian:13（make 4.4、ninja 版本看镜像）各跑一次 gd。
+- OCI debian:13 跑一次 gd。
 - 单元测试、fmt、clippy 全过。
 
-## 7. 不做
+## 8. 不做
 
+- §5 的算力标记（待定）。
 - 防内存不足的准入服务。
 - 让 phprt 当 ninja 的 `--jobserver-pool`。
-- cargo / go 之外的其他工具，等有 recipe 用到再加。
+- cmake 的 Ninja 生成器（现在没有 recipe 用）。
 
-## 8. 待确认
+## 9. 待确认
 
-1. 矩阵放 `packages/toolchain.toml` 还是单独文件。
-2. 份额取 `parallel / make_slots` 还是别的（比如固定 `parallel`，只靠闸门控节点数）。
-3. go 要不要现在就进矩阵（现在只有 libcoraza 的 `go build`、xcaddy 的 `go install`）。
-4. make 版本要不要探测：管道形式全版本通用，现在不探测；只在 ninja 上按 `min_version` 判。
+1. 份额 `{share}` 的算法：`parallel / make_slots`（向下取整，最少 1）还是别的。
+2. `fallback` 的写法：`{ method = "arg", template = "-j{share}" }`，还是更简单的 `fallback_arg = "-j{share}"`。
+3. `[jobserver] fifo_min_make` 放 `buildflow.toml` 顶层是否合适（它是 GNU make 的事实，不属于某个 Flow）。
