@@ -104,15 +104,24 @@ wrapper 是 phprt 内部把参数交给编译器的一种方式。两条路径�
 **入口。** phprt 启动时先看 `argv[0]` 的文件名；是 `cc`、`gcc`、`c++`、`g++`、`clang`、`clang++`
 就当 wrapper 运行，不解析 phprt 命令行。名字以 `++` 结尾调 C++ 编译器，否则调 C 编译器。
 
-**软链接。** 每次构建开始时在 `<build-dir>/ccwrap/` 建一次上面 6 个软链接，指向当前 phprt
-（`current_exe`），所有走 wrapper 的节点共用，目录放 PATH 最前面。不打包；OCI 里由容器里的 phprt 建，
-指向 `/phprt`。
+**软链接**（照 Spack `compiler_wrapper/package.py` 第 100～214 行）。每次构建在 `<build-dir>/ccwrap/` 建：
+根目录放通用名 `cc`、`c++`；`gcc/` 子目录放 `gcc`、`g++`；`clang/` 子目录放 `clang`、`clang++`。都指向当前
+phprt（`current_exe`）。节点的 PATH 前面只加根目录和自己工具链的子目录，别的工具链的名字不拦截。
+已存在且指向相同时不动，否则先建临时名再 `rename`。不打包；OCI 里由容器里的 phprt 建，指向 `/phprt`。
+
+**构建系统怎么找到 wrapper**（照 Spack 第 169～182 行）。`CC` / `CXX` 设成 wrapper 的绝对路径
+（`<build-dir>/ccwrap/<工具链>/gcc` 等）；cmake 的 `-DCMAKE_C_COMPILER` / `-DCMAKE_CXX_COMPILER`
+是 phprt 按 `--toolchain` 加的名字时，执行前换成同一个绝对路径。PATH 里的链接只兜底写死名字的调用。
+
+**sccache**（照 Spack `cc.sh` 第 952～962 行）。走 wrapper 的节点不再把 sccache 套在外面（不改
+`CC="sccache gcc"`、不加 `-DCMAKE_*_COMPILER_LAUNCHER`），改成 wrapper 里真实编译器的前缀：
+wrapper → sccache → 真实编译器。sccache 因此能看到 wrapper 加的全部参数，缓存不会混。
 
 **走 wrapper 的节点的环境。** 执行前 phprt 设好内部环境变量，wrapper 读：
 
 | 内容 | 来源 |
 | --- | --- |
-| 真实 C / C++ 编译器 | 节点的 `CC` / `CXX`，在 PATH 里查时跳过 `ccwrap/`；用 sccache 时是 `sccache <编译器>` |
+| 真实 C / C++ 编译器 | 节点原来的 `CC` / `CXX`（没有就用工具链默认名），在 PATH 里查成绝对路径，跳过 `ccwrap/`；用 sccache 时前面加 `sccache` |
 | 编译参数（LTO） | 从 `CFLAGS` / `CXXFLAGS` 拿走的 `-flto*`、`-ffat-lto-objects` |
 | 链接参数 | 从 `LDFLAGS` 拿走的 LTO 参数和 `-fuse-ld=` |
 | include 目录 | `build_env` 写进 `CPPFLAGS` 的依赖 `-I`（`src/build.rs` 第 4000 行） |
