@@ -1,0 +1,21 @@
+# RabbitMQ 4.4 单节点本机测试配置模板（仅供本机临时测试）。
+#
+# start-test.sh 会用 sed 替换 @AMQP_PORT@ / @MANAGEMENT_PORT@ / @DIST_PORT@。
+# 不要把这份模板直接当成生产配置；数据目录、监听地址、账号和权限按实际环境改。
+#
+# 使用时把这份文件渲染到安装树外的目录，并通过 RABBITMQ_CONFIG_FILE 指向它；
+# 其它运行期目录（日志、Mnesia/Khepri 数据、插件展开目录、pid、cookie）也要
+# 按 share/NOTES.md 或 docs/manual/RABBITMQ.md 指向安装树外。
+
+listeners.tcp.default = 127.0.0.1:@AMQP_PORT@
+
+# management 插件只在 enabled_plugins 里列出后才加载；HTTP API 只监听本机。
+management.tcp.ip = 127.0.0.1
+management.tcp.port = @MANAGEMENT_PORT@
+
+# Erlang 分布监听接口和端口；节点间和 rabbitmqctl 通过它通信。
+distribution.listener.interface = 127.0.0.1
+distribution.listener.port_range.min = @DIST_PORT@
+distribution.listener.port_range.max = @DIST_PORT@
+
+# 默认 guest 账号只允许从本机连接；生产部署请另建账号并限制权限。

@@ -1,0 +1,12 @@
+# RabbitMQ 4.4 系列；使用官方通用 Unix 二进制发行包，不构建源码包。
+
+[versions."4.4"]
+artifacts = [
+  { version = "4.4.2", url = "https://github.com/rabbitmq/rabbitmq-server/releases/download/v4.4.2/rabbitmq-server-generic-unix-4.4.2.tar.xz", sha256 = "0760d7f6e6701efce0cd2dd54a74eb17676b82934247b46cf674137c98d99280" },
+]
+
+# GitHub Releases API：只匹配官方通用 Unix 包，版本从资产文件名提取并保留后缀（预发布由 Rust 侧过滤）。
+[upstream]
+url = "https://api.github.com/repos/rabbitmq/rabbitmq-server/releases?per_page=100"
+link = "\"browser_download_url\":\\s*\"(?P<link>https://github\\.com/rabbitmq/rabbitmq-server/releases/download/v[^\"/]+/rabbitmq-server-generic-unix-[^\"/]+\\.tar\\.xz)\""
+version = "rabbitmq-server-generic-unix-(?P<version>[^/]+)\\.tar\\.xz"

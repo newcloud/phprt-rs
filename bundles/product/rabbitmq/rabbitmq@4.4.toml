@@ -1,0 +1,10 @@
+# rabbitmq 4.4 系列默认 Product Bundle。
+
+[product]
+product = "rabbitmq"
+series = "4.4"
+package_name = "rabbitmq"
+tag = "default"
+
+[product_build.lto]
+enabled = false
