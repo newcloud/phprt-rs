@@ -202,3 +202,36 @@ bundled 组件没有独立版本线；不要在 bundle 顶层写它的版本。
    与变体 Bundle 需要固定到同一兼容补丁时保持一致。
 5. **验证并汇报**：用 `phprt plan` 确认解析到预期补丁，对受影响系列实际构建验证；汇报
    时单列 pin 理由、位置和 `plan` 结果，方便 review 判断不是为测试通过临时添加。
+
+### 2.9 可选：把本次积累的知识留在各自包内 `share/`
+
+如果这次新增了产品、组件、依赖库、工具，或增加了运行配置 / 启动方式 / 运行时库 /
+systemd 集成，并且有值得以后回顾的内容，可以参考
+[ADD-RECIPE.md](../design/ADD-RECIPE.md) §1.1 把这些知识留在对应包的 `share/`。
+**这是可选做法，不是强制要求**；目的是让配置、补丁 / 变体差异、踩坑和验证结果跟着
+包走，以后人或 agent 直接能查到，减少重复摸索：
+
+1. 可按包类型选择目录（建议各包写自己的内容，避免混写）：
+   - 产品：`packages/product/<产品>/share/`（产品级启动 / 服务配置）
+   - 组件：`packages/components/<产品>/<名字>/share/`（组件级配置 / 集成）
+   - 依赖库：`packages/dep/<名字>/share/`（库链接 / 加载 / 选项示例）
+   - 工具：`packages/tools/<名字>/share/`（补丁 / 变体 / 版本差异与验证记录，
+     如 meson 打补丁与不打补丁两类的适用条件）
+   例如 PHP 的 `share/` 或手册通常只写 PHP，不写 GreatSQL 的 my.cnf / systemd。
+2. 可写 `NOTES.md`：安装历史 / 命令、配置方法、边界和常见坑、变体或补丁选择依据、
+   实测结果、未验证项。
+3. 可把配置写成 `.example` 模板（工具没有额外配置时可只写 `NOTES.md`），占位符用
+   `@TREE@`、`@WORK@`、`@PORT@` 等，写清复制到哪个路径、要替换什么。涉及 systemd 时
+   可包含 service、多实例 service、drop-in 或 `EnvironmentFile` 模板；涉及 jemalloc /
+   其他运行时库时可写出 `LD_PRELOAD`、`MALLOC_CONF` 和对应配置项示例。
+4. 可写可运行测试脚本（`test.sh` / `*-test.sh` / `demo.sh`）：临时目录和端口，
+   启动独立实例，验证真实配置 / 功能（systemd unit 可先 `systemd-analyze verify`，运行时
+   库可检查 `/proc/<pid>/maps` 等），退出清理；尽量不改动现有服务或宿主 `/etc`。
+5. 如果写了脚本，建议用安装树实际运行并通过，把命令、输出、限制写入
+   `share/NOTES.md` 和汇报；对外手册只保留用户需要的索引或摘要，配置细节与脚本以
+   包内 `share/` 为准。
+
+## 3. 结论汇报清单
+
+（按 [README.md](README.md) 第 7 节和 [VALIDATION.md](VALIDATION.md) 检查；如果本次
+写了 `share/` 材料，可附上文件清单和测试脚本实际输出。）

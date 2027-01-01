@@ -134,6 +134,30 @@ test -f .phprt/php-8.5/etc/ssl/cert.pem
 
 不要用“recipe 里写了”代替实际文件检查。
 
+### 2.5 包内 `share/` 使用材料（可选）
+
+包内 `share/` 是可选的知识留存方式，不是每个改动都必须创建。如果本次写了 `share/`，
+可以按 [ADD-RECIPE.md](../design/ADD-RECIPE.md) §1.1 自查：
+
+```bash
+ls packages/product/<产品>/share/
+ls packages/components/<产品>/<名字>/share/
+ls packages/dep/<名字>/share/
+ls packages/tools/<名字>/share/
+```
+
+- 文件在对应包自己的 `share/` 下，通常只写本包内容，避免把其它产品 / 组件 / 依赖库 /
+  工具的配置混写进来；
+- 有 `NOTES.md` 时，确认写清了安装、配置、边界、变体 / 补丁差异（工具适用）和实测结果；
+- 如果有 `.example` 配置模板，占位符（如 `@TREE@`、`@WORK@`、`@PORT@`）可替换，渲染后
+  能通过对应工具检查（systemd unit 可用 `systemd-analyze verify`）；
+- 如果有测试脚本，确认可执行并实际运行通过；通常使用临时目录 / 端口和独立实例，
+  退出时清理，不改动现有实例、宿主 `/etc` 或系统 unit 目录；
+- 如果记录了 systemd / 运行时库接入，可确认模板包含 service / drop-in /
+  `EnvironmentFile`、`LD_PRELOAD` / `MALLOC_CONF` 等实际配置，以及验证结果
+  （如 `/proc/<pid>/maps`、`jemalloc_detected`）；
+- 未实测或受限项写入 `NOTES.md` 并在汇报中说明。
+
 ## 3. 离线与只下载
 
 ### 3.1 只验证下载

@@ -1,0 +1,20 @@
+# GreatSQL /etc/sysconfig/mysql 环境文件示例（systemd EnvironmentFile）
+#
+# mysqld.service 里有：
+#   EnvironmentFile=-/etc/sysconfig/mysql
+# 复制到 /etc/sysconfig/mysql，替换 @TREE@ 为 GreatSQL 安装树绝对路径后重启
+# mysqld（或先 systemctl daemon-reload）：
+#   systemctl restart mysqld
+#
+# 同时运行多个实例时确认 /etc/sysconfig/mysql 只给期望的实例使用；
+# 也可以把下面内容放到该实例的 drop-in 中。
+
+# 运行时预加载 jemalloc（lib/libjemalloc.so 指向 libjemalloc.so.2）
+LD_PRELOAD=@TREE@/lib/phprt/libjemalloc.so
+
+# 开启 jemalloc profiling；同时 my.cnf 的 [mysqld] 写 jemalloc_profiling=ON。
+# 不启用 profiling 时删掉这一行。
+MALLOC_CONF=prof:true
+
+# GreatSQL 官方运行建议；不需要时删掉这一行。
+THP_SETTING=never

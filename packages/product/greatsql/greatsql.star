@@ -7,8 +7,9 @@
 #   - libaio 的 include / lib 通过 CFLAGS、链接器 flags 传给 CMake，
 #     BUILD_CONFIG=mysql_release 和 InnoDB 的 native AIO 检查都要能找到它。
 #
-# 认证相关的能力（LDAP / Kerberos / WebAuthn / PAM）和 NUMA / systemd 都
-# 关掉，避免要求宿主装 openldap、krb5、libudev、numactl、systemd 开发包。
+# 认证相关的能力（LDAP / Kerberos / WebAuthn / PAM）和 NUMA 都关掉，避免
+# 要求宿主装 openldap、krb5、libudev、numactl 开发包。systemd 是默认关闭的
+# 产品 feature，启用时用宿主 pkg-config 的 systemd 模块（systemd-devel）。
 
 TOOLCHAIN = toolchain(
     gcc = [toolchain_range(min = "11")],
@@ -35,8 +36,7 @@ def target(ctx):
         # ${WITH_SSL_PATH}/bin/openssl 生成安装用的 bin/my_openssl；托管 OpenSSL
         # 默认 no-apps 没有这个命令，导致 install 引用 OPENSSL_EXECUTABLE-NOTFOUND。
         # 因此要求 managed OpenSSL 构建 apps feature（对应系统 OpenSSL 自带 CLI）。
-        # jemalloc 的 prof feature 打开 heap profiling / mallctl prof 支持。
-        deps = {"openssl": ["apps"], "jemalloc": ["prof"]},
+        deps = {"openssl": ["apps"]},
         # 依赖来源能力写在消费边：sources 是能接受的来源，configure 是每种来源
         # 追加给 CMake 的参数。默认来源在 bundle 的 [dep_sources]，这里不写默认。
         needs = [
@@ -52,8 +52,6 @@ def target(ctx):
             # 继续按 managed-only 的裸声明处理。
             "libaio",
             "ncurses",
-            # 启用 jemalloc 的 prof feature；当前只作为依赖构建，尚未接入 CMake 链接。
-            "jemalloc",
             need(
                 "zlib",
                 sources = ["bundled", "managed", "system"],
@@ -211,7 +209,6 @@ def target(ctx):
             "-DWITH_AUTHENTICATION_WEBAUTHN=OFF",
             "-DWITH_PAM=OFF",
             "-DWITH_NUMA=OFF",
-            "-DWITH_SYSTEMD=OFF",
             "-DCOMPILATION_COMMENT=GreatSQL",
             "-DCOMPILATION_COMMENT_SERVER=GreatSQL Server",
             # bundled libtirpc 1.3.5 的 auth_none.c 用的是 K&R 风格的
@@ -252,6 +249,19 @@ def target(ctx):
                 artifacts = ["bin/mysqlrouter", "bin/mysqlrouter_keyring"],
                 verify = ["{tree}/bin/mysqlrouter --version"],
                 desc = "MySQL Router（读写分离 / 高可用路由）",
+            ),
+            "systemd": feature(
+                configure = ["-DWITH_SYSTEMD=ON"],
+                disable = ["-DWITH_SYSTEMD=OFF"],
+                # 上游 pkg-config 模块 systemd 由宿主提供；缺包时给出 systemd-devel 安装提示。
+                tools = [tool("pkg-config", min = "0.29", feature_checks = ["systemd"])],
+                artifacts = [
+                    "bin/mysqld_pre_systemd",
+                    "usr/lib/systemd/system/mysqld.service",
+                    "usr/lib/systemd/system/mysqld@.service",
+                    "usr/lib/tmpfiles.d/mysql.conf",
+                ],
+                desc = "安装 systemd unit 和 tmpfiles 配置（需要宿主 systemd-devel）",
             ),
         },
         profile = PROFILE,

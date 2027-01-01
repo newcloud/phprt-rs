@@ -1,0 +1,22 @@
+# GreatSQL systemd drop-in：直接通过 unit 环境传 LD_PRELOAD 加载 jemalloc
+#
+# 适合不想改 /etc/sysconfig/mysql、或只用 drop-in 的安装方式。
+# @TREE@ 替换成 GreatSQL 安装树绝对路径。
+#
+# 放到：
+#   /etc/systemd/system/mysqld.service.d/jemalloc.conf
+# 然后：
+#   systemctl daemon-reload
+#   systemctl restart mysqld
+#
+# 注意：
+#   - unit 默认 User=mysql，mysql 用户必须能读取该 libjemalloc.so 路径；
+#     如果安装树在 /home/z 等 mysql 不可穿越的目录，先调整目录权限或把库放到
+#     可访问的位置。
+#   - LD_LIBRARY_PATH 只改依赖库搜索路径，不能替代 LD_PRELOAD；替换 malloc
+#     必须传 LD_PRELOAD。
+#   - 需要回退 glibc malloc 时删除该 drop-in 并 daemon-reload。
+
+[Service]
+Environment=LD_PRELOAD=@TREE@/lib/phprt/libjemalloc.so
+Environment=MALLOC_CONF=prof:true

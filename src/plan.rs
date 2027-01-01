@@ -525,6 +525,7 @@ mod tests {
             configure_options: Default::default(),
             disable: vec![],
             make: vec![],
+            tools: vec![],
             requires: Default::default(),
             artifacts: vec![],
             verify: vec![],

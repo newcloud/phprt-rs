@@ -272,6 +272,12 @@ fn requirements(
         Kind::Product => {
             let product = product_of()?;
             out.extend(product.profile.tools.iter().cloned());
+            // 产品 feature 按需追加的宿主工具 / 具名检查，只在 feature 选中时纳入。
+            for name in &product.selected_features {
+                if let Some(feature) = product.features.get(name) {
+                    out.extend(feature.tools.iter().cloned());
+                }
+            }
             // phprt 安装阶段自己的工具（如改写 rpath 的 patchelf）不属于产品，
             // 由 packages/install-tools.toml 声明，只挂在产品节点上。
             out.extend(install_tools.iter().cloned());

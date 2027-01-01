@@ -28,6 +28,9 @@ protobuf = "24"
 [dep_options.abseil."20230802"]
 variant = "static"
 
+[dep_options.jemalloc."5.4"]
+features = ["prof"]
+
 [dep_sources]
 openssl = "managed"
 zlib = "managed"

@@ -1,0 +1,60 @@
+# GreatSQL systemd service 模板（参考安装树内生成的 mysqld.service）
+#
+# 占位符 @TREE@ 替换成 GreatSQL 安装树绝对路径，例如：
+#   /home/z/testphp/phprtv3/.phprt/greatsql-8.4.4-5
+# 安装树里已经有一份按实际路径生成好的版本：
+#   $TREE/usr/lib/systemd/system/mysqld.service
+#
+# 复制到 /etc/systemd/system/mysqld.service（或按发行版放到 unit 目录）后：
+#   systemctl daemon-reload
+#   systemctl enable --now mysqld
+#
+# jemalloc 预加载配置见同目录 sysconfig-mysql.example 或
+# mysqld.service.d-jemalloc.conf.example。
+
+[Unit]
+Description=MySQL Server
+Documentation=man:mysqld(8)
+Documentation=http://dev.mysql.com/doc/refman/en/using-systemd.html
+After=network-online.target
+Wants=network-online.target
+After=syslog.target
+After=local-fs.target remote-fs.target
+Requires=local-fs.target remote-fs.target
+
+[Install]
+WantedBy=multi-user.target
+Alias=mysql.service
+
+[Service]
+User=mysql
+Group=mysql
+
+Type=notify
+
+# Disable service start and stop timeout logic of systemd for mysqld service.
+TimeoutSec=0
+
+# Execute pre and post scripts as root
+# hence, + prefix is used
+
+# Needed to create system tables
+ExecStartPre=+@TREE@/bin/mysqld_pre_systemd
+
+# Start main service
+ExecStart=@TREE@/bin/mysqld $MYSQLD_OPTS
+
+# 使用 /etc/sysconfig/mysql 里的 LD_PRELOAD / MALLOC_CONF / THP_SETTING 等
+EnvironmentFile=-/etc/sysconfig/mysql
+
+# Sets open_files_limit
+LimitNOFILE = 10000
+
+Restart=on-failure
+
+RestartPreventExitStatus=1
+
+# Set enviroment variable MYSQLD_PARENT_PID. This is required for restart.
+Environment=MYSQLD_PARENT_PID=1
+
+PrivateTmp=false

@@ -1,0 +1,26 @@
+# GreatSQL jemalloc 独立测试配置模板
+#
+# 不要覆盖现有 my.cnf。把下面路径改成测试目录后使用：
+#   LD_PRELOAD=/path/to/libjemalloc.so \
+#     mysqld --defaults-file=my.cnf --initialize-insecure --user=z
+#   LD_PRELOAD=/path/to/libjemalloc.so MALLOC_CONF=prof:true \
+#     mysqld --defaults-file=my.cnf
+
+[mysqld]
+datadir=@WORK@/data
+socket=@WORK@/mysql.sock
+pid-file=@WORK@/mysqld.pid
+port=@PORT@
+mysqlx=OFF
+log-error=@WORK@/error.log
+skip-log-bin
+innodb_buffer_pool_size=16M
+innodb_log_file_size=4M
+innodb_log_buffer_size=1M
+innodb_flush_log_at_trx_commit=2
+innodb_file_per_table=0
+max_connections=20
+skip-name-resolve
+
+# 需要 profiling 时打开；同时启动环境必须有 MALLOC_CONF=prof:true
+jemalloc_profiling=ON

@@ -15,9 +15,10 @@
 | 新增可下载组件（dep / 组件 / 工具） | 对应 package 目录的 `package.toml` + `source.toml`（含 `[upstream]` 或 `[upstreams.<名字>]`）+ Recipe（漏了查询规则时 `cargo test -p phprt-upstream` 会失败） |
 | 新增内置组件（bundled）事实 | 产品包 `package.toml` 的 `[component_recipes]`（有独立 Recipe）、`core_components`（仅固定核心）与 Recipe 的 `bundled_disable`；默认可配置扩展还要进默认 Bundle 的 `[default_components]` |
 | 默认启用的组件集合 | `bundles/product/<产品>/<产品>@<系列>.toml` 的 `[default_components]` |
-| 新产品 | `packages/product/<产品>/`（`package.toml` + Recipe + `_profile.star` + `source.toml`）+ `bundles/product/<产品>/<产品>@<系列>.toml` |
-| 新增 / 升级构建期工具 | `packages/tools/<名字>/` + `source.toml`；无源码工具只在 `package.toml` 写 `version` 与 Recipe |
+| 新产品 | `packages/product/<产品>/`（`package.toml` + Recipe + `_profile.star` + `source.toml`；可另放 `share/`）+ `bundles/product/<产品>/<产品>@<系列>.toml` |
+| 新增 / 升级构建期工具 | `packages/tools/<名字>/` + `source.toml`；无源码工具只在 `package.toml` 写 `version` 与 Recipe；有补丁 / 变体 / 使用差异时可放 `share/` |
 | 编译器版本档位 | 产品系列 Recipe 的 `TOOLCHAIN` |
+| 可选：记录包 / 功能的使用配置、知识与测试 | 对应包目录下 `share/`（见 §1.1） |
 
 补丁号默认只写在 `source.toml`。Recipe 不写补丁号；Bundle 只写版本线，除非用声明性
 `pin` 固定当前 Bundle 的补丁（`pin` 引用的版本也必须在 `source.toml` 里存在）。state
@@ -25,6 +26,58 @@
 取（见 [LOCK.md](../manual/USER.md)）。例外：没有源码包的工具（如 xcaddy 的 `go install`）
 版本写在 `packages/tools/<名字>/package.toml` 的 `version`，不建 `source.toml`；一旦有
 `source.toml`，`package.toml` 不能再写 `version`，加载时报错。
+
+## 1.1 包内 `share/`：可选的使用配置与知识留存
+
+把包相关的使用配置、经验记录和测试脚本放在包自己的 `share/` 里，是一个**可选做法，
+不是强制约束**。目的很简单：让配置方法、补丁 / 变体差异、踩坑和实测结果跟着包走，
+以后人和 agent 打开这个包就能回顾，不必从对话记录或记忆里重新找，也不用每次重复问。
+如果本次新增了产品、组件、依赖库或工具，或者给现有包增加了运行期配置 / 启动方式 /
+运行时库 / 服务集成，觉得值得留下记录时，就可以写；不写也不影响构建。
+
+四类包各自有独立的 `share/`，与 `package.toml` 同级；按包的职责分开写，便于查找：
+
+| 包类型 | 目录（可选） | 通常放什么 |
+| --- | --- | --- |
+| 产品 | `packages/product/<产品>/share/` | 产品级安装 / 启动 / 服务配置（如 systemd unit、产品 my.cnf）、产品完整烟测；一般不写某个依赖库或组件的内部细节 |
+| 组件 | `packages/components/<产品>/<名字>/share/` | 该组件自己的配置模板、集成方式、组件级烟测；一般不写父产品或其他组件的使用说明 |
+| 依赖库 | `packages/dep/<名字>/share/` | 该库的编译 / 链接 / 运行时加载示例、pkg-config / 环境变量说明和最小验证；一般不写消费它的某个产品的配置 |
+| 工具 | `packages/tools/<名字>/share/` | 该工具自身的补丁 / 变体 / 用法差异与验证记录（例如 meson 打补丁与不打补丁两类：各自何时选用、行为差异、适用版本和限制）；一般不写某个产品的使用配置 |
+
+**建议按包写各自的内容**：同一份 `share/` 和手册最好只写本包自己的使用材料，避免把
+一个产品的配置写进另一个包，查找和回顾时更清楚。例如 PHP 的 `share/` 或
+`docs/manual/PHP.md` 通常只写 PHP，不写 GreatSQL 的 my.cnf / systemd；GreatSQL 的
+`share/` 也不写 PHP 扩展配置。多个包共用的规则写进 `docs/`。
+
+`share/` 可以按实际需要包含以下内容，工具也可以只有一个 `NOTES.md`，没有额外配置 /
+脚本时不需要凑文件：
+
+- `NOTES.md`：安装命令、安装树位置、配置方式、边界 / 常见坑、变体或补丁差异、已实测
+  结果和未验证项，以及希望后来者知道的原因；
+- 配置模板，文件名常用 `.example` 结尾，按用途命名，例如 `*.conf.example`、
+  `*.cnf.example`、`*.env.example`、`*.service.example`、`*@.service.example`、
+  `*.service.d-*.conf.example`。把机器相关的路径 / 端口写成 `@TREE@`、`@WORK@`、
+  `@PORT@` 等占位符，并在文件头注释写清替换方法和放置目标；
+- 可运行测试脚本（`test.sh`、`*-test.sh` 或 `demo.sh`），可执行，通常使用临时目录
+  （默认 `/tmp/opencode/...`，允许环境变量覆盖）、不冲突端口和独立实例；执行真实
+  功能或配置断言，失败退出非 0，退出时清理进程和临时目录，不改动现有服务、宿主
+  `/etc` 或系统 unit 目录。
+
+可按包的形态选择要记录的内容，不必只写一段文字说明：
+
+- 有 `systemd` 集成时：可记录 service / 多实例 service / drop-in / `EnvironmentFile`
+  模板，写清 unit 名、路径占位符和 `systemctl daemon-reload` / 权限注意事项；测试脚本
+  可用 `systemd-analyze verify` 检查渲染后的 unit，并尽可能用临时 service 做真实启动；
+- 有运行时加载库时：配置模板可写出实际的 `Environment=LD_PRELOAD=...` 和/或
+  `EnvironmentFile` 里的 `LD_PRELOAD=...`，需要 profiling 时写对应选项（如有）与
+  my.cnf / 产品配置项；测试脚本建议验证实际映射 / 加载结果，而不只看启动退出码；
+- 有服务配置时：可给最小可用 `.example`，注明与共享/现有实例隔离的方法和哪些选项由
+  使用者按环境调整。
+
+`share/` 是包的使用材料和本地验证入口，不会在 install 时复制进安装树；适合放可回顾
+的文本、模板和脚本，临时构建产物、密钥、真实用户路径或机器专属状态不适合放进去。
+面向用户的手册可以指向 `share/`，配置细节和测试脚本以包内 `share/` 为准时，就不用在
+多个文档里重复维护。
 
 ## 2. 版本声明原则
 

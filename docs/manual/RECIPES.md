@@ -17,20 +17,24 @@ packages/
 │   ├── source.toml              # 版本线、下载地址、sha256、upstream
 │   ├── <产品>.star              # 产品 recipe
 │   ├── _profile.star            # 产品共享 profile
-│   └── ext/*.star               # 内置组件 recipe
+│   ├── ext/*.star               # 内置组件 recipe
+│   └── share/                   # 产品自己的使用配置/测试（NOTES.md、.example、脚本）
 ├── components/<产品>/<名字>/    # 外部组件包
 │   ├── package.toml             # 身份、compat 矩阵（系列、依赖线、逐线 recipe）
 │   ├── source.toml              # 版本线、下载地址、sha256、upstream
 │   ├── <名字>.star              # 组件 recipe（默认 Star）
-│   └── <名字>-<线>.star         # 可选：某条版本线单独的 recipe
+│   ├── <名字>-<线>.star         # 可选：某条版本线单独的 recipe
+│   └── share/                   # 组件自己的使用配置/测试
 ├── dep/<名字>/                  # 依赖库包
 │   ├── package.toml             # 身份、[provides]
 │   ├── source.toml              # 版本线、下载地址、sha256、upstream
-│   └── <名字>.star              # 依赖 recipe
+│   ├── <名字>.star              # 依赖 recipe
+│   └── share/                   # 依赖库自己的使用配置/测试
 └── tools/<名字>/                # 工具包
     ├── package.toml
     ├── source.toml              # 可从源码构建的工具才有
-    └── <名字>.star
+    ├── <名字>.star
+    └── share/                   # 工具自己的补丁 / 变体 / 用法记录（按需）
 
 bundles/
 ├── platform/fedora43.toml        # 默认 Platform Bundle（default = true）
@@ -74,6 +78,10 @@ old_recipes/                     # 旧布局本机归档，Git 忽略，不参�
   执行环境的匹配；优先级是 `--platform-bundle` > state 记录 > 唯一 `default = true`。
 - 产品共享 profile 在 `packages/product/<产品>/_profile.star`，只定义 `PROFILE`。
 - Linker 的名字、探测命令和注入方式写在 `packages/toolchain.toml`，不写进 Rust。
+- 产品、组件、依赖库、工具可以按需在自己的 `share/` 里留下使用材料与知识（`NOTES.md`、
+  `.example` 配置模板、测试脚本 / 工具变体与补丁说明），这是可选的，说明见
+  [ADD-RECIPE.md](../design/ADD-RECIPE.md) §1.1。通常每个包只写自己的配置和知识，
+  查找和回顾时更清楚。
 
 依赖关系可以简单理解成：
 

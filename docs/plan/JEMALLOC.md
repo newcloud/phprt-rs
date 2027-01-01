@@ -333,6 +333,55 @@ GreatSQL 的 CMake 链接参数，也尚未接入 PHP / nginx。产品接入部�
   - 本仓库当前不运行 jemalloc 的 `make check`，也未加 spec 的测试补丁；如果
     后续要把上游测试纳入验收，需要补这一项。
 
+#### GreatSQL 官方文档里的实际用法（2026-09 版手册）
+
+- 发布说明（GreatSQL 8.4.4-5 / 8.4.4-4 / 8.0.32-27 的下载说明）：
+  - “X86 架构下，建议安装 jemalloc 库（建议 5.2.1 及以上版本），在启动 MySQL 前
+    设置 LD_PRELOAD 启用，具体参考：安装准备。”
+  - 来源：<https://github.com/GreatSQL/GreatSQL/releases/tag/GreatSQL-8.4.4-5>
+- 用户手册《安装准备》
+  （<https://greatsql.cn/docs/8.4.4-5/4-install-guide/1-install-prepare.html>）：
+  - 依赖包安装包含 `jemalloc`、`jemalloc-devel`；
+  - 写入 `/etc/sysconfig/mysql`：
+
+    ```ini
+    LD_PRELOAD=/usr/lib64/libjemalloc.so
+    THP_SETTING=never
+    ```
+
+  - systemd 服务必须包含 `EnvironmentFile=-/etc/sysconfig/mysql`，否则 LD_PRELOAD
+    不会生效；
+  - 其他启动方式在启动前 `export LD_PRELOAD=/usr/lib64/libjemalloc.so`；
+  - 检查方式：`lsof -p <mysqld-pid> | grep -i jema` 显示
+    `/usr/lib64/libjemalloc.so.2`；
+  - “如果是 ARM 环境下，可以不必安装配置上述 jemalloc 依赖。”
+  - 理由：减少内存碎片、提升高并发内存分配效率、降低 OOM 风险。
+- FAQ《其他问题》第 12 条
+  （<https://greatsql.cn/docs/8.4.4-5/11-faq/5-faq-others.html>）：
+  - “运行 GreatSQL 时，必须先安装 jemalloc 包吗？不是必须的。我们推荐安装
+    jemalloc 包……如果是 ARM 环境下，可以不必安装配置 jemalloc 依赖。”
+- 用户手册《编译源码安装》
+  （<https://greatsql.cn/docs/8.4.4-5/4-install-guide/6-install-with-source-code.html>）：
+  - 安装依赖包含 `jemalloc`、`jemalloc-devel`；
+  - CMake 配置里使用
+    `-DCMAKE_EXE_LINKER_FLAGS=" -ljemalloc"`（没有使用
+    `-DWITH_JEMALLOC=ON`），并提示 ARM 架构可以不加 `-ljemalloc`；
+  - 即官方源码文档是让 x86 可执行文件直接链接系统 jemalloc 库；安装完成的
+    运维文档仍另外要求配置 LD_PRELOAD/THP。
+- 与源码树自带的 `build-gs` 脚本存在版本/方式差异：
+  - `build-gs` 脚本从源码克隆 jemalloc **3.6.0**，只装
+    `lib/mysql/libjemalloc.so.1`，由 `mysqld_safe` 预加载；
+  - 2026 年更新的 8.4 用户手册/发布说明改为推荐系统 `jemalloc >= 5.2.1`，
+    使用 `LD_PRELOAD`（源码编译文档另有 `-ljemalloc`）；
+  - 两处的共同点是：**x86 推荐 jemalloc，ARM 可不启用；都依赖
+    LD_PRELOAD/链接配置，而不是只把 jemalloc 放进依赖目录**。
+- 官方社区文章《GreatSQL 启动崩溃：jemalloc 依赖缺失问题排查》
+  （<https://cnblogs.com/greatsql/p/18832254>）记录：
+  - `mysqld_safe` 默认 `load_jemalloc=1`；缺少或损坏的 jemalloc 会导致启动崩溃
+    （`<jemalloc>: Error in munmap(): Invalid argument` / signal 11）；
+  - `load_jemalloc=0` 后回退 glibc，直接执行 `mysqld` 时默认不加载 jemalloc；
+  - 这对应源码树 `scripts/mysqld_safe.sh` 的行为。
+
 #### 本机验证：Clang 与 LTO（2027-01-01）
 
 测试环境：Fedora 43，GCC 15.3.1，Clang 21.1.8，`ld.lld`，

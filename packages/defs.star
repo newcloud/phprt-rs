@@ -25,6 +25,7 @@ def feature(
     configure_options = {},
     disable = [],
     make = [],
+    tools = [],
     requires = {},
     artifacts = [],
     verify = [],
@@ -45,7 +46,8 @@ def feature(
 
     product 的 feature：由 bundle 默认值或 --feature 打开，未选中且可用时应用 disable；
     选中后 artifacts 并入产品产物，verify 在安装后逐条执行（{tree} 替换成安装树），
-    desc 显示在 list。artifacts / verify 只用于产品 feature；desc 可用于
+    desc 显示在 list。tools 是选中时才要求的宿主工具 / 具名检查（tool() 写法）；
+    tools / artifacts / verify 只用于产品 feature；desc 可用于
     Product / Component / Dep feature。
 
     requires 声明可用条件：
@@ -66,6 +68,7 @@ def feature(
         "configure_options": configure_options,
         "disable": disable,
         "make": make,
+        "tools": tools,
         "requires": requires,
         "artifacts": artifacts,
         "verify": verify,

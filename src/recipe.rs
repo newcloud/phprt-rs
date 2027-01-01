@@ -248,6 +248,9 @@ pub struct Feature {
     /// 只用于 dep feature。
     #[serde(default)]
     pub make: Vec<String>,
+    /// 选中该 feature 时额外要求的宿主机工具 / 具名检查。只用于产品 feature。
+    #[serde(default)]
+    pub tools: Vec<ToolSpec>,
     /// feature 的可用条件；dep feature 只允许 commands / platform。
     #[serde(default)]
     pub requires: Requires,
@@ -1662,6 +1665,7 @@ impl BuildDefinition {
             // Feature 字段权限（方案 4 §3.8）。
             match role {
                 RecipeRole::Product => {
+                    validate_tools(&feature.tools, &format!("{at}: {role_name} feature {name}"))?;
                     if !feature.make.is_empty() {
                         bail!(
                             "{at}: {role_name} 的 feature {name} 不允许 make（只用于 Dep feature）"
@@ -1686,6 +1690,12 @@ impl BuildDefinition {
                             "{at}: {role_name} 的 feature {name} 不允许 make（只用于 Dep feature）"
                         );
                     }
+                    if !feature.tools.is_empty() {
+                        bail!(
+                            "{at}: {role_name} 的 feature {name} 不允许 tools\
+                             （只用于 Product feature）"
+                        );
+                    }
                 }
                 RecipeRole::Dep => {
                     if !feature.configure_options.is_empty() {
@@ -1697,6 +1707,12 @@ impl BuildDefinition {
                     if !feature.artifacts.is_empty() || !feature.verify.is_empty() {
                         bail!(
                             "{at}: dep 的 feature {name} 不允许 artifacts / verify\
+                             （只用于 Product feature）"
+                        );
+                    }
+                    if !feature.tools.is_empty() {
+                        bail!(
+                            "{at}: dep 的 feature {name} 不允许 tools\
                              （只用于 Product feature）"
                         );
                     }
@@ -1722,6 +1738,7 @@ impl BuildDefinition {
                         || !feature.configure.is_empty()
                         || !feature.configure_options.is_empty()
                         || !feature.disable.is_empty()
+                        || !feature.tools.is_empty()
                         || !feature.artifacts.is_empty()
                         || !feature.verify.is_empty()
                     {

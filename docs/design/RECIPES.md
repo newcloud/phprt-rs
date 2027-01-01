@@ -96,6 +96,7 @@ bundles/product/<产品>/<产品>@<系列>.toml         产品系列默认方案
 | 产品共享 profile、工具、安装后动作、入口模板 | `packages/product/<产品>/_profile.star` 的 `PROFILE` 与 `post_install` |
 | 补丁、源码地址 | 只改对应包的 `source.toml` |
 | 构建期工具 | `tools` 声明 + `packages/tools/<名字>/` |
+| 可选：包内使用配置 / 知识留存 | 对应包自己的 `share/`（`NOTES.md`、按需 `.example`、测试脚本）；产品 / 组件 / 依赖库 / 工具各写各的，见 [ADD-RECIPE.md](ADD-RECIPE.md) §1.1 |
 | 上游查询规则 | 对应包的 `source.toml` `[upstream]` 或 `[upstreams.<名字>]`（多 upstream 示例见 `packages/dep/libpq/source.toml`） |
 
 ## 4. 继续阅读

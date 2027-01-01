@@ -22,8 +22,9 @@ GreatSQL 不生成项目入口，直接用安装树里的二进制。
 默认把 OpenSSL、libaio、ncurses、zlib、zstd、ICU、libcurl 交给 phprt 的依赖构建；
 另外构建 jemalloc 5.4 基础依赖并开启其 `prof` feature（当前 `mysqld` 尚未链接
 jemalloc）。boost、lz4、protobuf、rapidjson、editline、libfido2、libtirpc 用源码包
-内置版本。LDAP / Kerberos / WebAuthn / PAM 认证插件和 NUMA / systemd 支持关闭，
-宿主不需要对应的开发包。
+内置版本。LDAP / Kerberos / WebAuthn / PAM 认证插件和 NUMA 支持关闭，宿主不需要
+对应的开发包；systemd 支持是默认关闭的产品 feature，启用时需要宿主提供
+pkg-config 模块 `systemd`（Fedora / RHEL 安装 `systemd-devel`）。
 
 默认来源写在 `bundles/product/greatsql/greatsql@8.4.toml` 的 `[dep_sources]`。要换某个库的来源：
 
@@ -187,8 +188,22 @@ $TREE/bin/mysqld --defaults-file="$PWD/my.cnf"
 | --- | --- |
 | `WITH_NDB=OFF` | NDB Cluster，单独产品 |
 | `WITH_AUTHENTICATION_LDAP=OFF`、`WITH_PERCONA_AUTHENTICATION_LDAP=OFF`、`WITH_AUTHENTICATION_KERBEROS=OFF`、`WITH_AUTHENTICATION_WEBAUTHN=OFF`、`WITH_PAM=OFF` | 需要 openldap / krb5 / libudev / pam 开发包 |
-| `WITH_NUMA=OFF`、`WITH_SYSTEMD=OFF` | 需要 numactl / systemd 开发包 |
+| `WITH_NUMA=OFF` | 需要 numactl 开发包 |
 | `WITH_UUID_VX_UDF=OFF` | 组件固定链接 `-latomic`，镜像里不一定有 libatomic 运行时 |
+
+`WITH_SYSTEMD` 是产品 feature，默认关闭（未选中时生成 `-DWITH_SYSTEMD=OFF`），
+需要安装 systemd unit / tmpfiles 时显式打开：
+
+```bash
+phprt install greatsql@8.4 --feature systemd
+```
+
+启用时使用宿主 pkg-config 的 `systemd` 模块，feature 会检查
+`pkg-config --exists systemd`，缺包时提示安装 `systemd-devel`。安装树会多出
+`bin/mysqld_pre_systemd`、`usr/lib/systemd/system/mysqld.service`、
+`usr/lib/systemd/system/mysqld@.service`、`usr/lib/tmpfiles.d/mysql.conf`；
+同时上游不再安装 `bin/mysqld_multi`、`support-files/mysql.server` 和
+`support-files/mysqld_multi.server`。
 
 `WITH_ROCKSDB` 是产品 feature，默认关闭（未选中时生成 `-DWITH_ROCKSDB=OFF`），
 需要 MyRocks 时显式打开：
@@ -233,23 +248,28 @@ phprt 构建，可以用 `--dep '<槽>=source:...'` 切到 bundled 或 system；
 
 ### 全部 feature 一起开
 
-当前只有 `rocksdb` 和 `router` 两个产品 feature。一次命令全部打开：
+当前有 `rocksdb`、`router` 和 `systemd` 三个产品 feature。一次命令全部打开：
 
 ```bash
-phprt install greatsql@8.4 --feature rocksdb,router
+phprt install greatsql@8.4 --feature rocksdb,router,systemd
 ```
 
-两个开关进同一轮 configure / make / install，产物落在同一棵安装树。装完直接检查：
+三个开关进同一轮 configure / make / install，产物落在同一棵安装树。装完直接检查：
 
 ```bash
 TREE=.phprt/greatsql-8.4.4-5
 "$TREE/bin/mysqld" --version
 "$TREE/bin/mysqlrouter" --version
 ls "$TREE/lib/plugin/ha_rocksdb.so"
-phprt show greatsql@8.4          # rocksdb / router 的 current 都是 on
+ls "$TREE/usr/lib/systemd/system/mysqld.service"
+phprt show greatsql@8.4          # rocksdb / router / systemd 的 current 都是 on
 ```
 
-`--feature` 在 bundle 默认集合（当前为空）上加减；精确集合写 `--feature=-*,rocksdb,router`。
+生成的 unit 里带 `EnvironmentFile=-/etc/sysconfig/mysql`，可以在该文件或 unit
+drop-in 里写 `LD_PRELOAD=/abs/path/libjemalloc.so` 来加载运行时 jemalloc；unit 的
+`User=mysql` 需要对该路径有读取和目录穿越权限。
+
+`--feature` 在 bundle 默认集合（当前为空）上加减；精确集合写 `--feature=-*,rocksdb,router,systemd`。
 RocksDB 插件仍需首次 `INSTALL PLUGIN`，见本节前面；Router 的启动和配置见 MySQL
 Router 自带的文档。
 

@@ -51,6 +51,25 @@
 | 运行镜像（最小实现） | `docs/manual/RUNTIME-IMAGE.md`；剩余部分 `docs/plan/RUNTIME-IMAGE.md` |
 | 模块职责、数据流、关键决策、目录 | `docs/design/DESIGN.md` |
 | 用户 agent 的操作步骤和验收 | `docs/agents/PLAYBOOK.md`、`docs/agents/VALIDATION.md` |
+| 可选：新增产品 / 组件 / 依赖库 / 工具、或增加 systemd / 运行时库 / 启动配置时记录包内知识 | 对应包各自的 `share/`（`NOTES.md`、按需 `.example` 模板、测试脚本）；说明见 `docs/design/ADD-RECIPE.md` §1.1 |
+
+- **可选知识留存：把包内使用材料和经验放在各自包内 `share/`**（不强制）。如果新增
+  产品、组件、依赖库或工具，或给现有包增加了 systemd、jemalloc / 运行时库、服务配置
+  等需要使用者配置或验证的能力，可以把相关记录留在对应包目录下的 `share/`，方便以后
+  人和 agent 在包里直接回顾，不用重新摸索或反复询问：
+  - 产品：`packages/product/<产品>/share/`
+  - 组件：`packages/components/<产品>/<名字>/share/`
+  - 依赖库：`packages/dep/<名字>/share/`
+  - 工具：`packages/tools/<名字>/share/`
+  
+  常见的记录方式是按需放 `NOTES.md`、`.example` 配置模板、可执行测试脚本：配置模板可
+  记录实际可用的 systemd unit / drop-in / `EnvironmentFile`、运行时库加载（如
+  `LD_PRELOAD`、`MALLOC_CONF`）和对应配置选项；工具可记录多路径 / 补丁变体（例如
+  meson 打补丁与不打补丁两类）的适用条件和验证结果。目的是让知识可回顾，不要求每个包
+  都具备全部文件。
+- **尽量按包分开写**：同一份 `share/` 或手册通常只写该包自己的使用材料；如果两个
+  产品/组件/依赖库/工具内容不同，建议写在各自的 `share/`，避免把某个产品的配置混到
+  另一个包的手册里（例如 PHP 的文档和 `share/` 通常不写 GreatSQL 的 my.cnf / systemd）。
 
 ## 2. 不开发没明确要求的使用方式
 

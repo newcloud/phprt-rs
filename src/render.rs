@@ -2083,6 +2083,7 @@ mod tests {
                 configure_options: Default::default(),
                 disable: vec!["--without-ssl".into()],
                 make: vec![],
+                tools: vec![],
                 requires: Default::default(),
                 artifacts: vec![],
                 verify: vec![],

@@ -1,0 +1,6 @@
+schema = 1
+
+kind = "tool"
+name = "pkg-config"
+
+recipe = "pkg-config.star"

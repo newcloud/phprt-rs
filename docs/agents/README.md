@@ -90,6 +90,23 @@ bundles/
 
 违反这些规则的改动即使这次构建成功，也会在换系列、换线或重装时失败。
 
+### 可选做法：把包内知识留在 `share/`（不强制）
+
+如果改动里积累了值得回顾的使用方法、配置、补丁 / 变体差异或验证结果，可以按
+[ADD-RECIPE.md](../design/ADD-RECIPE.md) §1.1 把它们留在对应包的 `share/` 里：
+`NOTES.md` + 按需 `.example` 配置模板 + 可运行测试脚本。**这是可选做法，不是强制
+约束**；目的是让知识跟着包走，以后人和 agent 打开包就能回顾，减少重复摸索和重复沟通。
+
+- 包类型目录：产品 `packages/product/<产品>/share/`、组件
+  `packages/components/<产品>/<名字>/share/`、依赖库 `packages/dep/<名字>/share/`、
+  工具 `packages/tools/<名字>/share/`；
+- 常见内容：systemd unit / drop-in / `EnvironmentFile`、运行时库加载
+  （`LD_PRELOAD`、`MALLOC_CONF` 等）、工具补丁 / 变体说明（如 meson 打补丁与不打
+  补丁两类）、踩坑和实测结果；
+- 建议各包写自己的内容，避免把某个产品的配置混到另一个包的 `share/` 或手册里（例如
+  PHP 的文档和 `share/` 通常不写 GreatSQL 的 my.cnf / systemd）；
+- `share/` 不随 install 复制进安装树。
+
 ## 4. 动手前先读
 
 - recipes 四层模型和硬约束：[`../design/README.md#recipes`](../design/README.md#recipes)
@@ -97,6 +114,7 @@ bundles/
 - 新增 / 更新版本线、补丁、下载地址：[`../design/ADD-RECIPE.md`](../design/ADD-RECIPE.md)
 - 上游开关盘点和默认值判据：[`../design/FEATURES.md`](../design/FEATURES.md)
 - 产品 profile、`post_install`、入口模板：[`../design/PRODUCT.md`](../design/PRODUCT.md)
+- 可选：包内使用配置与知识留存（`share/`）：[`../design/ADD-RECIPE.md`](../design/ADD-RECIPE.md) §1.1
 - 产品域 `sapi` / `thread_safety` / `modules`：[`../design/DOMAIN.md`](../design/DOMAIN.md)
 
 只改一个默认值时，也要先确认这条线在 `source.toml`、消费方 `package.toml` 约束和产品
@@ -113,6 +131,7 @@ bundles/
 | 某系列不能用线内最新补丁 | [PLAYBOOK.md](PLAYBOOK.md) 2.8 + 本页第 3 节第 8 条 | 同线兼容 `pin` + 说明 |
 | 新增组件版本线 | [EXAMPLES.md](EXAMPLES.md) 例 4 | `source.toml` + `package.toml` 的 `[compat]` |
 | 给 nginx 加模块 | [EXAMPLES.md](EXAMPLES.md) 例 5 | `packages/components/nginx/` + Bundle |
+| 可选：记录新增产品 / 组件 / 依赖库 / 工具 / 运行配置的知识 | [ADD-RECIPE.md](../design/ADD-RECIPE.md) §1.1 | 对应包自己的 `share/`（`NOTES.md` + 按需 `.example` + 测试脚本） |
 | 改下载源 / 代理 | [EXAMPLES.md](EXAMPLES.md) 例 6 | `source.toml` 或项目配置 |
 | 不知道该改哪一层 | 本页第 6 节 | 按「改哪里」表定位 |
 
@@ -133,6 +152,7 @@ bundles/
 | 升补丁 | 只改对应包 `source.toml` 的补丁数组（或 `phprt catalog update`） |
 | 改下载地址 | 只改对应包 `source.toml`，按跳转规则写最终地址 |
 | 加产品 | `packages/product/<产品>/` + `bundles/product/<产品>/` + `source.toml` |
+| 可选：记录产品 / 组件 / 依赖库 / 工具的使用材料、知识和测试 | 对应包各自的 `share/`（`NOTES.md`、按需 `.example`、测试脚本），一般只写本包内容；见 `ADD-RECIPE.md` §1.1 |
 | 改构建后动作 | 产品 `_profile.star` 的 `post_install` |
 
 补充：

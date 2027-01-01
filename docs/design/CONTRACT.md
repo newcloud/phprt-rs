@@ -1450,9 +1450,10 @@ TARGETS = {
 - 没有源码包的产品可以没有 `profile.modes`，但也不能有 bundled 组件。
 - `needs` / `deps`：产品链接和运行时需要的依赖库，以及要转给它们的 feature。
 - `features`：产品自己的可选开关，`feature(needs=[...], configure=[...],
-  configure_options={...}, disable=[...], requires={...}, artifacts=[...],
-  verify=[...], desc="...")`；不支持 `make`（只用于 dep feature）。`needs` 只在
-  feature 启用时并进产品的依赖闭包，
+  configure_options={...}, disable=[...], tools=[...], requires={...}, artifacts=[...],
+  verify=[...], desc="...")`；不支持 `make`（只用于 dep feature）。`tools` 只在
+  feature 启用时并入产品的宿主工具要求，写法与 profile 的 `tool()` 相同；
+  `needs` 只在 feature 启用时并进产品的依赖闭包，
   `configure` 追加到产品自己的参数列表，`configure_options` 按选项名合并值；
   未选中且可用时 `disable` 追加关闭参数；选中时 `artifacts` 并入产品产物、`verify`
   在安装后逐条执行（每条是一个完整 shell 命令，支持 `{tree}`）；`desc` 显示在
@@ -1615,7 +1616,8 @@ TARGETS = {
    同一项里的档位不能重叠，`gcc` 档位不能写 `cxxflags`、`gxx` 档位不能写 `cflags`。
    dep / tool 的 `toolchain` 同样校验，且任何档位都不能写 `cflags` / `cxxflags`。
 8.1 product 的 `features` 名非空，`needs` 每项非空；`need()` 的 `sources` 只能
-   是 managed / bundled / system。`disable` / `requires` 支持，其中
+   是 managed / bundled / system。`disable` / `tools` / `requires` 支持，其中
+   `tools` 校验规则同产品 `tools`，且只用于产品 feature；
    `requires.dep` 的 key 必须在 `needs` 里，`requires` 里的系列 / 命令 / 线非空；
    `artifacts` 是安装树相对路径、只支持 `{name}`；`verify` 每条非空、只支持
    `{tree}`；`desc` 只用于展示。
@@ -1624,7 +1626,7 @@ TARGETS = {
    feature 都检查），也不能同时由产品基础 `configure` 和某个 feature 的
    `configure` / `disable` 声明；feature 的 `needs` 必须能在 bundle `[deps]` 里
    绑定到同名 dep，否则报错。组件的 feature 允许 `disable`，但不允许
-   `configure_options` / `artifacts` / `verify` / `desc` / `make`；dep 的 feature
+   `configure_options` / `tools` / `artifacts` / `verify` / `desc` / `make`；dep 的 feature
    只允许 `needs` / `configure` / `disable` / `make` / `requires.commands` /
    `requires.platform`，`make` 每项非空。
 9. product 的 `domain` 段名、条目名、配置项名、类型、`{value}` 模板必须合法；
