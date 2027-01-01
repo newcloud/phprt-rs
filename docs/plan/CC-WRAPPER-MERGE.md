@@ -50,7 +50,8 @@ wrapper 是 phprt 内部把参数交给编译器的一种方式。两条路径�
 | 默认 | Platform Bundle 管依赖库，Product Bundle 管产品和组件；开 / 关，不写等于开。Product Bundle 不改依赖库 |
 | 约束：recipe | dep / 产品 / 组件 recipe 可声明「必须」或「禁止」wrapper，写法照 `lto = "off"`；不写表示两种都行 |
 | 约束：工具节点 | 始终走环境变量；tool recipe 写「必须」报错 |
-| 能力：meson | phprt 自建的 meson 打 keep-rpath 补丁，能配合 wrapper；能力声明在 meson 的 tool recipe。宿主 meson 按没有这个能力处理 |
+| 能力：meson | meson 的 tool recipe 声明 feature `keep_rpath`：选中时构建 meson 前打补丁，安装时不改写 rpath（补丁无条件生效，不看环境变量）。宿主 meson 没有这个 feature |
+| 约束：Build Flow | `packages/toolchain.toml` 只写 meson 的一条：`[flow.meson.ccwrap] tool_feature = "keep_rpath"`，即 meson 节点走 wrapper 时，用到的 meson 必须带这个 feature。autoconf / cmake / script 能走 wrapper 是事实，不配置 |
 | 意图 | 没有 CLI 参数 |
 
 **推导（每个节点）：**
@@ -65,12 +66,21 @@ wrapper 是 phprt 内部把参数交给编译器的一种方式。两条路径�
 
 **meson 构建的节点：**
 
-| 声明 | 用到的 meson | 结果 |
-| --- | --- | --- |
-| 不写（默认开） | 宿主 | 环境变量，提示一行；不为走 wrapper 强制自建 |
-| 不写（默认开） | 自建 | wrapper |
-| 必须 | — | 要求 meson 有 keep-rpath 能力：宿主不满足就用 / 构建自建的（和 `tool(min=...)` 不满足时一样），走 wrapper |
-| 禁止 | 任意 | 环境变量 |
+| 推导出的路径 | 用哪个 meson |
+| --- | --- |
+| wrapper（默认开且没禁止，或 recipe 必须） | 带 `keep_rpath` 的自建 meson（没有就构建） |
+| 环境变量 | 不带 `keep_rpath` 的 meson：宿主优先，宿主不满足时自建原版 |
+
+- 两种 meson 可以同时存在：工具目录改成和 opt 一样按签名分（见下面「工具目录」），feature 和补丁文件进签名。
+- 默认开 wrapper 时，meson 节点也按上表走 wrapper、构建带补丁的 meson；不因宿主有 meson 就改走环境变量。
+  meson 只复制 Python 文件，自建成本很小。
+
+**工具目录。** 现在是 `<build-dir>/tools/<名字>-<版本>`（`layout::tool_prefix`，`src/layout.rs` 第 352 行），
+同一版本不同构建会互相覆盖。改成和 opt 一样：`<名字>-<版本>-<签名前 8 位>`，目录里写 `build.json`。
+所有工具的目录名都会变；phprtv3 全部重建，不做迁移。
+
+**tool feature。** `tool_target()` 加 `features`，声明方式和 dep recipe 的 feature 一样；选择只来自推导
+（Build Flow 约束），bundle 不配置 tool feature，也没有 CLI 参数。
 
 **边界：**
 
@@ -83,8 +93,8 @@ wrapper 是 phprt 内部把参数交给编译器的一种方式。两条路径�
 5. `plan` 输出显示每个节点走哪种方式。
 6. 不进 state、`scheme` 不导出。
 7. 签名只看影响编译的内容：先用原样的节点环境算签名，再在执行阶段把参数挪给 wrapper（和 sccache 同一位置）。
-   wrapper 默认开关、recipe 约束的结果、`ccwrap_audit`、wrapper 代码本身都不进签名。meson 的补丁文件是
-   meson 工具的输入，进 meson 签名。
+   wrapper 默认开关、recipe 约束的结果、`ccwrap_audit`、wrapper 代码本身都不进签名。meson 的 feature
+   和补丁文件是 meson 工具的输入，进 meson 签名；用了哪个 meson 照现在的规则进 meson 节点的签名。
 
 ## 4. 用户能看到的
 
@@ -129,7 +139,7 @@ wrapper → sccache → 真实编译器。sccache 因此能看到 wrapper 加的
 | rpath 目录 | `rpath_link_flags` 生成的构建期 rpath，和 shared-opt 的入口 rpath（第 1001～1006 行） |
 
 这些从 `CPPFLAGS` / `LDFLAGS` 去掉，CMake 也不再追加 `-DCMAKE_*_LINKER_FLAGS` 里的 rpath。
-`PKG_CONFIG_PATH` 不变。meson 构建的节点另设 `PHPRT_KEEP_RPATH=1`。
+`PKG_CONFIG_PATH` 不变。
 
 **wrapper 怎么拼命令行。**
 
@@ -139,9 +149,10 @@ wrapper → sccache → 真实编译器。sccache 因此能看到 wrapper 加的
    → LTO 参数 → 链接时加链接参数。命令行里原有的 `-I` / `-L` 不重排。
 4. `exec` 真实编译器，wrapper 不留进程。
 
-**meson 补丁。** 合入原型的 `packages/tools/meson/patches/keep-rpath-1.13.patch`，以及
-`packages/tools/patch/` 系统工具 recipe、`images.toml` 的 `patch` 映射、`{package_dir}` 占位符；
-补丁文件按相对 Package 目录的路径进 meson 签名。
+**meson 补丁。** 以原型的 `keep-rpath-1.13.patch` 为底，去掉 `PHPRT_KEEP_RPATH` 判断，`fix_rpath`
+直接返回；文件头写来源（Spack `rpath-0.64.patch`）、原因、适用版本。一起搬：`packages/tools/patch/`
+系统工具 recipe、`images.toml` 的 `patch` 映射、`{package_dir}` 占位符；补丁文件按相对 Package 目录的路径
+进 meson 签名。
 
 **安装后 patchelf 改写 rpath**：不动。
 
@@ -157,7 +168,7 @@ wrapper → sccache → 真实编译器。sccache 因此能看到 wrapper 加的
 | 2 | 软链接目录；走 wrapper 的节点拿走 LTO / 链接参数交给 wrapper | 单元测试；libtirpc（autoconf）实编，调用里有 LTO 参数 |
 | 3 | `-I` / `-L` / rpath 改由 wrapper 加 | 单元测试；snappy（cmake）实编，rpath 指向 opt |
 | 4 | 默认开关、recipe 必须 / 禁止、工具节点约束、bundled 合并、推导、`plan` 显示 | 单元测试：推导表每一格、冲突报错；同一节点两条路径签名相同 |
-| 5 | meson 补丁和 keep-rpath 能力 | 见 §7 meson 一行 |
+| 5 | 工具目录按签名分 + `build.json`；tool feature；meson `keep_rpath` 和补丁；`toolchain.toml` 的 `[flow.meson.ccwrap]` | 单元测试；见 §7 meson 几行 |
 | 6 | 调用日志、泄漏审计、`ccwrap_audit` | 单元测试；net-snmp 去掉 `--without-nl` 复现 `-I/usr/include/libnl3` |
 | 7 | 文档：`USER.md`、`CONTRACT.md`、`phprt.toml` 注释、`DESIGN.md`、README | `check-docs.py`、`check-bundles.py` |
 | 8 | 完整重建验收（§7） | 见 §7 |
@@ -173,9 +184,8 @@ wrapper → sccache → 真实编译器。sccache 因此能看到 wrapper 加的
 | FrankenPHP | 宿主 | 成功 |
 | php@8.5 gd | OCI debian:13，开发构建和发行包 | 成功 |
 | php@8.5 gd | 宿主，bundle 默认关 wrapper | 成功；证明环境变量路径可用 |
-| meson：glib、cgif | 宿主，两种组合各一次 | ① 走 wrapper + 自建 meson（打补丁）；② 不走 wrapper + 宿主 meson（不打补丁）。两次都看安装后 rpath 指向 opt、没被删；① 日志里有这两个包的编译器调用，② 没有 |
-| meson：宿主 meson + 默认开 wrapper | 宿主 | 推导为环境变量路径，输出提示一行，rpath 没被删 |
-| meson：recipe 必须 wrapper + 宿主有 meson | 宿主 | 用自建 meson，走 wrapper，rpath 没被删 |
+| meson：glib、cgif | 宿主，两种路径各一次 | ① 走 wrapper：用带 `keep_rpath` 的 meson（打补丁），日志里有这两个包的编译器调用；② 走环境变量：用不带补丁的 meson，wrapper 0 次。两次都看安装后 rpath 指向 opt、没被删 |
+| meson：两种 meson 并存 | 宿主 | 同一构建目录先后跑 ①②，`tools/` 下两个 meson 目录并存，签名不同、互不覆盖 |
 | 上面所有产物 | — | `ldd` 里依赖库不落到 `/lib64`、`/usr/lib`；LTO 产物有 LTO 段 |
 | 单元测试、fmt、clippy | — | 全过 |
 
