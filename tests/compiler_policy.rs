@@ -162,12 +162,31 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
+    /// 宿主 PATH 换成一个目录：里面是宿主 PATH 上除 `hide` 以外所有命令的软链接。
+    /// 用来模拟「宿主没有某条命令」，不受本机装没装它影响。
+    fn hide_host_commands(&self, hide: &[&str]) {
+        let dir = self.root.join("hostbin");
+        fs::create_dir_all(&dir).unwrap();
+        for entry in std::env::var("PATH")
+            .unwrap_or_default()
+            .split(':')
+            .filter_map(|d| fs::read_dir(d).ok())
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name();
+            if hide.iter().any(|h| name == *h) {
+                continue;
+            }
+            let _ = std::os::unix::fs::symlink(entry.path(), dir.join(&name));
+        }
+        fs::write(self.root.join("host-path"), dir.display().to_string()).unwrap();
+    }
+
     fn run(&self, args: &[&str]) -> std::process::Output {
-        let path = format!(
-            "{}:{}",
-            self.root.join("bin").display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
+        let host = fs::read_to_string(self.root.join("host-path"))
+            .unwrap_or_else(|_| std::env::var("PATH").unwrap_or_default());
+        let path = format!("{}:{host}", self.root.join("bin").display());
         Command::new(env!("CARGO_BIN_EXE_phprt"))
             .arg("--root")
             .arg(&self.root)
@@ -711,6 +730,7 @@ fn clang_toolchain_requires_lld_and_does_not_fall_back() {
     // bundle 偏好 system，也不能让 clang 退回 GNU ld；缺 ld.lld 报缺命令。
     let f = fixture("clang-no-lld", "", false);
     fs::remove_file(f.root.join("bin/ld.lld")).unwrap();
+    f.hide_host_commands(&["ld.lld"]);
     let err = f.fail(&[
         "install",
         "demo@1.0",
@@ -726,6 +746,7 @@ fn clang_toolchain_requires_lld_and_does_not_fall_back() {
     // 开 LTO 时同样报缺命令和装包方法，不提示「指定 --linker / 关闭 LTO」。
     let lto = fixture("clang-no-lld-lto", "", true);
     fs::remove_file(lto.root.join("bin/ld.lld")).unwrap();
+    lto.hide_host_commands(&["ld.lld"]);
     let err = lto.fail(&["plan", "demo@1.0", "--toolchain", "clang", "--lto"]);
     assert!(err.contains("宿主缺少构建命令：ld.lld"), "{err}");
     assert!(!err.contains("--no-lto"), "{err}");
