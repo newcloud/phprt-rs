@@ -13,6 +13,10 @@ declare(strict_types=1);
  *   AMQP_VHOST    默认 /
  *   AMQP_QUEUE    测试队列名（默认 phprt_rmq_smoke）
  *   AMQP_PAYLOAD  消息体（默认 hello-rabbitmq-php）
+ *   AMQP_CA_CERT  可选，TLS 服务端 CA 证书路径
+ *   AMQP_CERT     可选，TLS 客户端证书路径
+ *   AMQP_KEY      可选，TLS 客户端私钥路径
+ *   AMQP_VERIFY   可选，1/0（默认启用对端证书校验；设置 AMQP_CA_CERT 时一同使用）
  */
 
 if (!extension_loaded('amqp')) {
@@ -28,13 +32,28 @@ $vhost = getenv('AMQP_VHOST') ?: '/';
 $queueName = getenv('AMQP_QUEUE') ?: 'phprt_rmq_smoke';
 $payload = getenv('AMQP_PAYLOAD') ?: 'hello-rabbitmq-php';
 
-$connection = new AMQPConnection([
+$connectionOptions = [
     'host' => $host,
     'port' => $port,
     'login' => $user,
     'password' => $password,
     'vhost' => $vhost,
-]);
+];
+foreach ([
+    'cacert' => 'AMQP_CA_CERT',
+    'cert' => 'AMQP_CERT',
+    'key' => 'AMQP_KEY',
+] as $option => $envName) {
+    $value = getenv($envName);
+    if ($value !== false && $value !== '') {
+        $connectionOptions[$option] = $value;
+    }
+}
+$verify = getenv('AMQP_VERIFY');
+if ($verify !== false && $verify !== '') {
+    $connectionOptions['verify'] = !in_array(strtolower(trim($verify)), ['0', 'false', 'no', 'off'], true);
+}
+$connection = new AMQPConnection($connectionOptions);
 $connection->connect();
 
 try {

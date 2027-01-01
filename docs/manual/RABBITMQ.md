@@ -149,6 +149,20 @@ feature flags、pid、插件展开目录和 epmd 端口都指向安装树外，�
 实际 `systemctl --user start` 需要宿主提供 Erlang/OTP，本次未在无 Erlang 的宿主上启动验证。
 步骤见 [`packages/product/rabbitmq/share/NOTES.md`](../../packages/product/rabbitmq/share/NOTES.md)。
 
+TLS、独立用户/VHost/队列权限和 guest 非回环拒绝的自动测试见
+`packages/product/rabbitmq/share/tls-acl-test.sh`：
+
+```bash
+PHP_BIN=/path/to/php-with-amqp \
+bash packages/product/rabbitmq/share/tls-acl-test.sh
+```
+
+脚本用临时 `openssl` CA/服务端证书启动 TLS-only 节点（`listeners.tcp = none`、
+`listeners.ssl.default`、`ssl_options.cacertfile` / `certfile` / `keyfile`），验证
+PHP `amqp` 的 `AMQP_CA_CERT` / `AMQP_VERIFY` 连接、`phprt_tls` 用户在 `/phprt-test`
+的队列名前缀权限放行、越权 vhost/队列和错误 CA 被拒绝，成功输出
+`RABBITMQ_TLS_ACL_TEST_OK`。
+
 ### 手工启动示意
 
 以下步骤只演示最小流程；实际启动前必须按上一节把所有运行期路径指向安装树外：
@@ -221,7 +235,8 @@ AMQP_HOST=127.0.0.1 AMQP_PORT=5679 AMQP_QUEUE=phprt_rmq_smoke \
   权限后手动启用。
 - 生产部署前确认 `ulimit -n`（RabbitMQ 官方建议较高文件描述符上限，例如 65536）、
   数据目录和 cookie 权限、`guest` 仅本机可用，并创建独立账号和权限。
-- 已实测单节点、回环地址、临时端口、management 插件、PHP AMQP 基本收发以及 durable
-  队列/持久消息跨重启恢复；systemd 模板只通过 `systemd-analyze verify`，未实际
-  `systemctl --user start`。多节点集群、TLS/SASL、联邦/Shovel、MQTT/STOMP、跨版本
-  升级和性能调优未覆盖，需要按官方文档另行配置验证。
+- 已实测单节点、回环地址、临时端口、management 插件、PHP AMQP 基本收发、durable
+  队列/持久消息跨重启恢复、TLS 服务端证书（服务端 CA 校验与错误 CA 拒绝）、独立用户/
+  vhost/队列权限和 guest 非回环拒绝；systemd 模板只通过 `systemd-analyze verify`，未实际
+  `systemctl --user start`。多节点集群、mTLS 客户端证书、SASL、TLS 调优、management TLS、
+  联邦/Shovel、MQTT/STOMP、跨版本升级和性能调优未覆盖，需要按官方文档另行配置验证。

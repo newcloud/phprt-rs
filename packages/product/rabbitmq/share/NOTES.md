@@ -37,10 +37,11 @@ share/
 ├── rabbitmq.conf.example          单节点本机临时测试配置模板
 ├── rabbitmq.env.example           systemd --user / 本机持久运行的 EnvironmentFile 模板
 ├── rabbitmq.service.example       systemd --user 前台服务模板
-├── amqp-smoke.php                 PHP amqp 扩展声明 durable 队列、发布、取回、删除
+├── amqp-smoke.php                 PHP amqp 扩展声明 durable 队列、发布、取回、删除（支持可选 TLS 参数）
 ├── amqp-persistence.php           durable 队列持久消息的 publish / consume 测试脚本
 ├── start-test.sh                  临时节点启动、管理 API、PHP 收发、清理和树清单校验
-└── persistence-test.sh            durable 队列与消息跨重启持久化测试
+├── persistence-test.sh            durable 队列与消息跨重启持久化测试
+└── tls-acl-test.sh                TLS、独立用户/VHost/队列权限和 guest 回环限制测试
 ```
 
 ## 启动测试
@@ -96,6 +97,45 @@ epmd 端口 `14389`。它复用同一个树外数据目录和节点名：第一�
 （`AMQP_DELIVERY_MODE_PERSISTENT`）的消息；停止节点后重新启动同一节点，再从该队列
 取出并校验消息内容一致，最后删除队列、停止节点、清理本次 epmd 和临时目录，并比较
 安装树清单。成功时输出 `RABBITMQ_PERSISTENCE_TEST_OK`。
+
+## TLS 与账号/VHost 权限测试
+
+```bash
+PHP_BIN=/path/to/php-with-amqp bash tls-acl-test.sh
+```
+
+脚本需要 `openssl` 生成临时测试证书（CA、服务端证书和错误的 CA），默认使用 TLS-only
+监听 `127.0.0.1:16939`（`listeners.tcp = none`、`listeners.ssl.default`），端口和其它
+变量可用环境变量覆盖：
+
+```bash
+PHP_BIN=/path/to/php-with-amqp \
+RABBITMQ_TREE=/abs/path/rabbitmq-4.4.2 \
+WORK=/tmp/rabbitmq-tls-test \
+TLS_BIND=127.0.0.1 \
+TLS_PORT=16939 \
+DIST_PORT=26939 \
+EPMD_PORT=14399 \
+bash tls-acl-test.sh
+```
+
+脚本流程：
+
+1. 生成临时 CA、`localhost` / `127.0.0.1` SAN 服务端证书、密钥和第二个用于负向测试的
+   错误 CA；
+2. 启动 TLS-only 节点，用 `rabbitmqctl` 创建临时用户 `phprt_tls`、vhost `/phprt-test`
+   和权限 `^phprt_amqp_`（configure）/ `.*`（write/read）；
+3. 通过 `amqp-smoke.php` 的 `AMQP_CA_CERT` / `AMQP_VERIFY`（或 `AMQP_CERT` /
+   `AMQP_KEY`）选项验证：
+   - `guest` 从本机 TLS 连接并在 `/` 声明 durable 队列、发布和取回消息成功；
+   - `phprt_tls` 在 `/phprt-test` 使用允许的队列名前缀收发成功；
+   - `phprt_tls` 访问 `/`、使用不匹配 `^phprt_amqp_` 的队列名、以及使用错误 CA 时
+     连接或声明失败；
+   - 当 `TLS_BIND` 不是 `127.0.0.1` 且提供/可解析 `REMOTE_HOST`（非回环地址）时，
+     再用 `guest` 连接验证非回环来源被拒绝（客户端关闭证书校验、仍走 TLS）；
+4. 停止节点、清理本次 epmd、删除临时目录并比较安装树清单；成功输出
+   `RABBITMQ_TLS_ACL_TEST_OK`。测试中会自动生成临时用户/密码，只存在于本次临时节点，
+   不要当作生产账号配置。
 
 ## systemd --user 模板与持久配置
 
@@ -160,6 +200,20 @@ queue=phprt_rmq_persist_4047_10657 payload=persist-hello-rabbitmq-php-10017 rest
 RABBITMQ_PERSISTENCE_TEST_OK
 ```
 
+TLS 与权限测试在同一 podman Fedora 43 环境、PHP 8.5.14 + `amqp` 2.3.0 下执行
+（`TLS_BIND=0.0.0.0` 仅用于在隔离容器内测试 guest 非回环访问）：
+
+```text
+tls_guest_localhost: php=8.5.14 amqp=2.3.0 queue=phprt_amqp_tls_guest_1075_23170 received=hello-rabbitmq-php
+tls_acl_allowed: php=8.5.14 amqp=2.3.0 queue=phprt_amqp_tls_user_1075_6541 received=hello-rabbitmq-php
+acl_denied_vhost=denied
+acl_denied_queue=denied
+tls_wrong_ca=denied
+guest_remote_denied=denied
+tls_port=16939 bind=0.0.0.0 user=phprt_tls vhost=/phprt-test
+RABBITMQ_TLS_ACL_TEST_OK
+```
+
 另外在 podman 中手工验证过：只读安装树上 `rabbitmqctl status` / `list_queues` /
 `list_exchanges` 正常；`rabbitmq-plugins --offline enable rabbitmq_management` 只写
 树外 `enabled_plugins`；management API `/api/overview` 用 `guest:guest` 返回
@@ -170,9 +224,11 @@ RabbitMQ 4.4.2 JSON；PHP AMQP 发布和取回 `hello-rabbitmq-php` 成功；停
 
 ## 未覆盖与注意事项
 
-- `start-test.sh` 和 `persistence-test.sh` 只测试单节点、回环地址、无 TLS/SASL 的
-  PHP AMQP 基本收发和持久化重启；多节点集群、TLS/SASL、联邦/Shovel、MQTT/STOMP、
-  publisher confirms、跨版本升级和性能调优未覆盖。
+- `start-test.sh`、`persistence-test.sh` 和 `tls-acl-test.sh` 只测试单节点：本机
+  guest、PHP AMQP 基本收发、durable 队列/持久消息重启恢复、TLS 服务端证书与服务端 CA
+  校验、独立用户/vhost/队列权限和 guest 回环限制；未覆盖多节点集群、mTLS 客户端证书、
+  SASL、TLS 版本/密码套件调优、management TLS、联邦/Shovel、MQTT/STOMP、publisher
+  confirms、跨版本升级和性能调优。
 - `rabbitmq.service.example` 只做了 `systemd-analyze verify`，未在宿主 `systemctl --user`
   下实际启动（宿主没有 Erlang/OTP）；需要时在已提供 Erlang 的宿主机按上面的步骤启用。
 - `rabbitmq.conf.example` 和脚本使用临时端口与临时数据目录，不能直接当生产配置；
