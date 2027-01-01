@@ -4,7 +4,7 @@
 
 本手册说明 phprt 的通用操作：命令行、项目配置、子命令与组件、安装流程、编译、下载、解压、输出、状态文件、锁定、宿主缺命令和 catalog 检查。命令示例默认在项目根执行，`--root` 默认是当前目录。
 
-产品专用内容见 [PHP.md](PHP.md)、[NGINX.md](NGINX.md)、[GREATSQL.md](GREATSQL.md)、[REDIS.md](REDIS.md)、[BEANSTALKD.md](BEANSTALKD.md)、[OCI.md](OCI.md)；recipes 定制见 [RECIPES.md](RECIPES.md)；文档导航见 [README.md](README.md)。
+产品专用内容见 [PHP.md](PHP.md)、[NGINX.md](NGINX.md)、[GREATSQL.md](GREATSQL.md)、[REDIS.md](REDIS.md)、[BEANSTALKD.md](BEANSTALKD.md)、[KAFKA.md](KAFKA.md)、[OCI.md](OCI.md)；recipes 定制见 [RECIPES.md](RECIPES.md)；文档导航见 [README.md](README.md)。
 
 <a id="toc"></a>
 ## 目录

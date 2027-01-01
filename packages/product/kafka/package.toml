@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "product"
+name = "kafka"
+series = "4.4"
+
+recipe = "kafka.star"

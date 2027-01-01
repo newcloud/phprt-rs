@@ -16,8 +16,9 @@
 6. **GreatSQL 专用**：[GREATSQL.md](GREATSQL.md)。安装、数据目录初始化、启动和连接。
 7. **Redis 专用**：[REDIS.md](REDIS.md)。版本线、`tls` / `jemalloc` feature、启动和 TLS。
 8. **Beanstalkd 专用**：[BEANSTALKD.md](BEANSTALKD.md)。工作队列服务的安装、启动和协议验证。
-9. **OCI 构建**：[OCI.md](OCI.md)。用镜像里的工具链编译，以及实例和缓存的管理。
-10. **最小运行镜像**：[RUNTIME-IMAGE.md](RUNTIME-IMAGE.md)。从已安装树产出最小 OCI 镜像并用 podman / docker 运行。
+9. **Kafka 专用**：[KAFKA.md](KAFKA.md)。官方二进制包的安装、Java 运行环境和 KRaft 验证。
+10. **OCI 构建**：[OCI.md](OCI.md)。用镜像里的工具链编译，以及实例和缓存的管理。
+11. **最小运行镜像**：[RUNTIME-IMAGE.md](RUNTIME-IMAGE.md)。从已安装树产出最小 OCI 镜像并用 podman / docker 运行。
 
 `USER.md` 是通用参数的主文档。其它手册只写产品专用的命令，通用参数直接链回
 `USER.md`，不重复 CLI 全文。
@@ -55,6 +56,7 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | 装 GreatSQL | `phprt install greatsql@8.4` | [GREATSQL.md](GREATSQL.md) |
 | 装 Redis | `phprt install redis@8.12` | [REDIS.md](REDIS.md) |
 | 装 Beanstalkd | `phprt install beanstalkd@1.13` | [BEANSTALKD.md](BEANSTALKD.md) |
+| 装 Kafka | `phprt install kafka@4.4` | [KAFKA.md](KAFKA.md) |
 | 加扩展 | `phprt add php@8.5 swoole` | [PHP.md](PHP.md) |
 | 安装时选择扩展（写入方案） | `phprt install php@8.5 --component swoole` | [USER.md](USER.md) |
 | 从默认集里只留少数组件 | `phprt install php@8.5 --disable-default-component all --component "curl,mysqli,pdo_mysql"` | [USER.md](USER.md) |
@@ -86,6 +88,7 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | [GREATSQL.md](GREATSQL.md) | GreatSQL 专用：安装、数据目录初始化、启动和连接 |
 | [REDIS.md](REDIS.md) | Redis 专用：安装、版本线、`tls` / `jemalloc` feature、启动和 TLS |
 | [BEANSTALKD.md](BEANSTALKD.md) | Beanstalkd 专用：安装、启动和协议验证 |
+| [KAFKA.md](KAFKA.md) | Kafka 专用：官方二进制包安装、Java 运行环境和 KRaft 验证 |
 | [OCI.md](OCI.md) | OCI 构建环境：`buildimages`、镜像缓存、实例、切换回宿主和限制 |
 | [RUNTIME-IMAGE.md](RUNTIME-IMAGE.md) | 最小 OCI 运行镜像：`build`、文件清单、配置覆盖、runtime base 和 OCI tar |
 

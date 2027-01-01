@@ -1,0 +1,13 @@
+# Kafka 4.4 系列；使用 Apache 官方二进制发行包（Scala 2.13），不构建源码包。
+
+[versions."4.4"]
+artifacts = [
+  { version = "4.4.0", url = "https://archive.apache.org/dist/kafka/4.4.0/kafka_2.13-4.4.0.tgz", sha256 = "5d46df16e8dbd228fed83c3e6fc4306916cf3d9156184a7fc2462e9ad9711a7d" },
+]
+
+# Apache 归档目录按版本列目录；再从版本目录拼出二进制包地址。
+[upstream]
+url = "https://archive.apache.org/dist/kafka/"
+link = 'href="(?P<link>4\.4\.[0-9]+)/"'
+version = '^(?P<version>4\.4\.[0-9]+)$'
+join = "https://archive.apache.org/dist/kafka/{link}/kafka_2.13-{link}.tgz"
