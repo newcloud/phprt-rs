@@ -1,4 +1,11 @@
 # Berkeley DB 5.3：Sleepycat 许可证的最后一条线（6.0 起改 AGPL），上游已停止更新。
+# Oracle 下载目录不给列表（404），版本从 Fedora 的 libdb 源码缓存列表查；下载仍用 Oracle 原地址。
+[upstream]
+url = "https://src.fedoraproject.org/lookaside/pkgs/libdb/"
+link = "href=\"(?P<link>db-5\\.3\\.[0-9]+\\.tar\\.gz)/\""
+version = "^db-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.gz$"
+join = "https://download.oracle.com/berkeley-db/{link}"
+
 [versions."5.3"]
 artifacts = [
   { version = "5.3.28", url = "https://download.oracle.com/berkeley-db/db-5.3.28.tar.gz", sha256 = "e0a992d740709892e81f9d93f06daf305cf73fb81b545afe72478043172c3628" },
