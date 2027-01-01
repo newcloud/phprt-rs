@@ -11,6 +11,8 @@ recipe = "greatsql.star"
 openssl = ["3.5"]
 libaio = ["0.3"]
 ncurses = ["6.5"]
+# jemalloc 的允许线；GreatSQL 启用其 prof feature。
+jemalloc = ["5.4"]
 # managed ICU 的允许线；bundled / system 时不参与选线。
 icu = ["73.2"]
 # managed lz4 的允许线；bundled / system 时不参与选线。

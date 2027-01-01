@@ -78,6 +78,7 @@
 | [OCI 构建实例自动准备 CA 证书方案](plan/OCI-CA-CERTIFICATES.md) | 保持 `copy_ca_bundle` 复制到安装树的方式；OCI 实例缺系统 CA 时在实例内自动安装 `ca-certificates` 再复制，离线缺失报错，宿主行为不变 |
 | [场景环境工具（prun）](plan/STACK.md) | 讨论稿：phprt 之上另建面向应用开发者的命令，调用 phprt 的 CLI + JSON 接口组合场景（先用现有的 php-fpm + nginx + sqlite + WAF），按片段生成项目配置，前台 / systemd --user / supervisor 启停；生成文件归用户，带锁可复现 |
 | [离线构建：离线包与镜像的导出导入](plan/OCI-OFFLINE.md) | 四个互相独立的 CLI 功能，用户按场景组合：`export-repo`（从 DVD / 本地仓库或按 ISO GA 基线挑出产品需要的系统包）、`buildimages export` / `import`（实例镜像导出导入）、`buildimages add-repo`（本地仓库配置进实例）；附组合用法 |
+| [jemalloc 接入讨论稿（GreatSQL / PHP / nginx）](plan/JEMALLOC.md) | 基础 dep 已加入；产品接入仍讨论中、未确认：记录上游事实、候选方向、风险和待确认问题 |
 
 ## 目录含义
 

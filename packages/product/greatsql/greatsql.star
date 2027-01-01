@@ -35,7 +35,8 @@ def target(ctx):
         # ${WITH_SSL_PATH}/bin/openssl 生成安装用的 bin/my_openssl；托管 OpenSSL
         # 默认 no-apps 没有这个命令，导致 install 引用 OPENSSL_EXECUTABLE-NOTFOUND。
         # 因此要求 managed OpenSSL 构建 apps feature（对应系统 OpenSSL 自带 CLI）。
-        deps = {"openssl": ["apps"]},
+        # jemalloc 的 prof feature 打开 heap profiling / mallctl prof 支持。
+        deps = {"openssl": ["apps"], "jemalloc": ["prof"]},
         # 依赖来源能力写在消费边：sources 是能接受的来源，configure 是每种来源
         # 追加给 CMake 的参数。默认来源在 bundle 的 [dep_sources]，这里不写默认。
         needs = [
@@ -51,6 +52,8 @@ def target(ctx):
             # 继续按 managed-only 的裸声明处理。
             "libaio",
             "ncurses",
+            # 启用 jemalloc 的 prof feature；当前只作为依赖构建，尚未接入 CMake 链接。
+            "jemalloc",
             need(
                 "zlib",
                 sources = ["bundled", "managed", "system"],

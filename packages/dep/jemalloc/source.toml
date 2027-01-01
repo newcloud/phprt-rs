@@ -1,0 +1,11 @@
+# jemalloc 5.4 线：GitHub Releases 资产会跳转到 release-assets 的临时签名地址，
+# 按同一发布方的规则写稳定的 release URL；sha256 取 release asset 的 digest。
+[versions."5.4"]
+artifacts = [
+  { version = "5.4.0", url = "https://github.com/jemalloc/jemalloc/releases/download/5.4.0/jemalloc-5.4.0.tar.bz2", sha256 = "200776fac271093e7c2f21edd6d62657ecd2be578d9328633f2a86bfa6ef4f1d" },
+]
+
+[upstream]
+url = "https://api.github.com/repos/jemalloc/jemalloc/releases?per_page=100"
+link = "\"browser_download_url\":\\s*\"(?P<link>https://github.com/jemalloc/jemalloc/releases/download/[0-9]+(?:\\.[0-9]+)*/jemalloc-[0-9]+(?:\\.[0-9]+)*\\.tar\\.bz2)\""
+version = "jemalloc-(?P<version>[0-9]+(?:\\.[0-9]+)*)\\.tar\\.bz2"

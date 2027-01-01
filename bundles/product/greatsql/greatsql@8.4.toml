@@ -13,6 +13,7 @@ enabled = true
 openssl = "3.5"
 libaio = "0.3"
 ncurses = "6.5"
+jemalloc = "5.4"
 icu = "73.2"
 libcurl = "8.23"
 lz4 = "1.10"

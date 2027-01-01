@@ -20,9 +20,10 @@ phprt install greatsql@8.4
 GreatSQL 不生成项目入口，直接用安装树里的二进制。
 
 默认把 OpenSSL、libaio、ncurses、zlib、zstd、ICU、libcurl 交给 phprt 的依赖构建；
-boost、lz4、protobuf、rapidjson、editline、libfido2、libtirpc 用源码包内置版本。
-LDAP / Kerberos / WebAuthn / PAM 认证插件和 NUMA / systemd 支持关闭，宿主不需要
-对应的开发包。
+另外构建 jemalloc 5.4 基础依赖并开启其 `prof` feature（当前 `mysqld` 尚未链接
+jemalloc）。boost、lz4、protobuf、rapidjson、editline、libfido2、libtirpc 用源码包
+内置版本。LDAP / Kerberos / WebAuthn / PAM 认证插件和 NUMA / systemd 支持关闭，
+宿主不需要对应的开发包。
 
 默认来源写在 `bundles/product/greatsql/greatsql@8.4.toml` 的 `[dep_sources]`。要换某个库的来源：
 
