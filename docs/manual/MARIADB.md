@@ -32,16 +32,16 @@ recipe 用 `-DWITH_LIBFMT=system` 加 `LIBFMT_INCLUDE_DIR` 指向 managed fmt，
 CMake 的 `ExternalProject` 在线下载。`pcre2` 用 `WITH_PCRE=system`，`zlib` 用
 `WITH_ZLIB=system` 并让 libmariadb 共用同一份外部 zlib（`WITH_EXTERNAL_ZLIB=ON`）。
 
-默认安装是**核心产品**，只构建服务端和基础客户端；目前提供两个默认关闭的产品
-feature：`systemd`（见第 7 节）和 `jemalloc`（见第 8 节）。为了避免宿主开发包和
-大体积源码进入构建，以下能力默认关闭：
+默认安装是**核心产品**，只构建服务端和基础客户端；目前提供三个默认关闭的产品
+feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）和 `mariabackup`（见第 9 节）。
+为了避免宿主开发包和大体积源码进入构建，以下能力默认关闭：
 
 | 关闭项 | 说明 |
 | --- | --- |
 | `WITH_WSREP=OFF` | Galera / WSREP 兼容层 |
 | `WITH_EMBEDDED_SERVER=OFF` | 嵌入式服务器 |
 | `WITH_UNIT_TESTS=OFF` | MTR 和单元测试 |
-| `WITH_MARIABACKUP=NO` | 物理备份工具（源码不依赖 libarchive，后续可单独作为 feature） |
+| `WITH_MARIABACKUP=NO` | 未启用 `mariabackup` feature 时固定关闭（源码不依赖 libarchive，启用方式见第 9 节） |
 | `WITH_SYSTEMD=no` | 未启用 `systemd` feature 时固定关闭，不探测宿主 libsystemd（启用方式见第 7 节） |
 | `WITH_NUMA=OFF`、`WITH_SAFEMALLOC=OFF`、`ENABLE_DTRACE=OFF` | 去掉宿主 NUMA、调试和 DTrace 依赖 |
 | `CLIENT_PLUGIN_ZSTD=OFF` | 客户端 zstd 压缩插件（核心不带 zstd 依赖） |
@@ -231,6 +231,53 @@ Environment=LD_PRELOAD=@TREE@/lib/phprt/libjemalloc.so
 `LD_PRELOAD` 启动服务后断言 `/proc/<pid>/maps` 含 `libjemalloc.so.2`、
 `version_malloc_library` 以 `jemalloc 5.4.0` 开头，并执行 InnoDB 建表读写。
 
-其他 feature（mariabackup、压缩 provider、其他存储引擎）仍未实现，后续按 plan
-逐个添加。设计依据和验证顺序见
-[../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。
+## 9. mariabackup feature
+
+`mariabackup` 是默认关闭的产品 feature，不需要额外外部依赖（源码不引用 libarchive，
+使用系统 `regcomp`），启用后安装物理备份工具：
+
+```bash
+phprt install mariadb@11.4 --feature mariabackup
+phprt install mariadb@12.3 --feature mariabackup
+```
+
+产物在 `bin/mariadb-backup` 和 `bin/mbstream`。核心默认安装仍然不包含这两个二进制。
+在线备份、准备和恢复示例（临时数据目录隔离）：
+
+```bash
+TREE=$PWD/.phprt/mariadb-11.4.14
+WORK=$PWD/var/mariadb
+BACKUP=$PWD/var/mariadb-backup
+mkdir -p "$BACKUP" "$WORK/restore"
+
+# 服务运行时在线备份
+"$TREE/bin/mariadb-backup" --no-defaults --backup \
+  --target-dir="$BACKUP" --datadir="$WORK/data" \
+  --socket="$WORK/mariadb.sock" --user=root
+
+# prepare 后停服务，再恢复到新的空 datadir
+"$TREE/bin/mariadb-backup" --no-defaults --prepare --target-dir="$BACKUP"
+"$TREE/bin/mariadb-admin" --no-defaults -uroot --socket="$WORK/mariadb.sock" shutdown
+"$TREE/bin/mariadb-backup" --no-defaults --copy-back \
+  --target-dir="$BACKUP" --datadir="$WORK/restore"
+```
+
+`mbstream` 可用于流式备份/解包：
+
+```bash
+"$TREE/bin/mariadb-backup" --no-defaults --backup --stream=mbstream \
+  --datadir="$WORK/data" --socket="$WORK/mariadb.sock" --user=root > "$WORK/backup.mbstream"
+mkdir -p "$WORK/stream_extract"
+"$TREE/bin/mbstream" -x -C "$WORK/stream_extract" < "$WORK/backup.mbstream"
+"$TREE/bin/mariadb-backup" --no-defaults --prepare --target-dir="$WORK/stream_extract"
+```
+
+独立烟测脚本会完成完整备份/准备/恢复并核对备份点数据，同时验证 mbstream
+流式备份/解包/准备：
+
+```bash
+./packages/product/mariadb/share/mariabackup-test.sh "$TREE"
+```
+
+其他 feature（压缩 provider、其他存储引擎等）仍未实现，后续按 plan 逐个添加。设计
+依据和验证顺序见 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。

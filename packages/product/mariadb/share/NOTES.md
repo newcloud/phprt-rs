@@ -1,8 +1,8 @@
 # MariaDB 产品包内说明
 
 本目录是 `packages/product/mariadb/` 的使用与验证记录，不会自动复制进安装树。
-当前已实现核心产品（默认安装）以及默认关闭的 `systemd`、`jemalloc` feature；
-mariabackup 和其他可选插件尚未作为 feature 接入。
+当前已实现核心产品（默认安装）以及默认关闭的 `systemd`、`jemalloc`、
+`mariabackup` feature；其他可选插件尚未作为 feature 接入。
 
 ## 安装和版本
 
@@ -144,6 +144,40 @@ phprt install mariadb@12.3 --feature jemalloc
     `jemalloc-runtime-test.sh` 同样通过（maps=4，`version_malloc_library` 以
     `jemalloc 5.4.0` 开头，InnoDB SQL 正常），不预加载时 `smoke-test.sh` 仍为
     `version_malloc_library=system`。
+
+## mariabackup feature
+
+`mariabackup` 是默认关闭的产品 feature：
+
+```bash
+phprt install mariadb@11.4 --feature mariabackup
+phprt install mariadb@12.3 --feature mariabackup
+```
+
+- 依赖：无新增依赖或 Bundle 改动；11.4/12.3 的 `extra/mariabackup` 不引用
+  libarchive，`HAVE_SYSTEM_REGEX` 由 glibc 的 `regcomp` 满足。
+- 配置：核心默认写 `-DWITH_MARIABACKUP=NO`；feature 选中时写
+  `-DWITH_MARIABACKUP=ON`。产物为 `bin/mariadb-backup` 和 `bin/mbstream`，默认核心
+  安装树不含这两个文件。
+- 用法：`mariadb-backup --no-defaults --backup --target-dir=... --datadir=... --socket=...
+  --user=root`，随后 `--prepare --target-dir=...`；停服后
+  `--copy-back --target-dir=... --datadir=<空目录>`。流式备份用
+  `--backup --stream=mbstream > backup.mbstream`，配合 `mbstream -x -C <目录>` 和
+  `--prepare`。
+- 独立验证脚本 `share/mariabackup-test.sh <tree>`：
+  1. 检查 `bin/mariadb-backup`、`bin/mbstream` 可执行并打印版本；
+  2. 启动临时 `mariadbd`，建 InnoDB 表写入两行；
+  3. 在线 `--backup`、`--prepare`；
+  4. 再做 `--stream=mbstream` 备份，`mbstream -x` 解包后 `--prepare`；
+  5. 备份后写入第三行，停服，`--copy-back` 到新空 datadir，启动恢复后的服务并断言
+     数据只包含备份时的两行。
+- 实测结果：
+  - 11.4.14：独立临时项目根 `install mariadb@11.4 --feature mariabackup` 成功；
+    `mariabackup-test.sh` 通过（完整备份/恢复得到 `1:before-backup,2:row2`，mbstream
+    流式备份/解包/准备通过）。
+  - 12.3.4：独立临时项目根 `install mariadb@12.3 --feature mariabackup` 成功；
+    `mariabackup-test.sh` 同样通过（完整备份/恢复得到 `1:before-backup,2:row2`，
+    mbstream 流式备份/解包/准备通过），`smoke-test.sh` 核心 SQL 验证正常。
 
 ## 实测记录
 

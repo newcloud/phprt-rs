@@ -1,6 +1,6 @@
 # MariaDB 产品（mariadb）接入方案
 
-状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc` feature 已实现，其余 feature 未实现。
+状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc`、`mariabackup` feature 已实现，其余 feature 未实现。
 
 本文计划给 phprtv3 增加 MariaDB 服务端产品，支持 `11.4` / `12.3` 两个 LTS 版本线。
 开发顺序按当前决定：**先补全/确认依赖库并逐个验收，再添加 MariaDB 产品本体**。
@@ -525,8 +525,9 @@ docs/manual/MARIADB.md
 - `jemalloc`（已完成，2027-01-01）：采用产品 feature `needs=["jemalloc"]` 把 managed
   jemalloc 5.4 运行时库复制到 `lib/phprt/`，`mariadbd` 不链接 jemalloc，通过启动环境
   `LD_PRELOAD` 加载；详见本阶段下方的 Phase 3 进度记录；
-- `mariabackup`：源码不再需要 `libarchive`；如果第一版核心未启用，作为 feature 时
-  直接打开 `WITH_MARIABACKUP=ON` 并验证 `mariadb-backup` / `mbstream`，不需要新增依赖；
+- `mariabackup`（已完成，2027-01-01）：源码不需要 `libarchive`，已作为默认关闭的
+  产品 feature 接入（`WITH_MARIABACKUP=ON/OFF`），验证 `mariadb-backup` / `mbstream`
+  完整备份/准备/恢复与 mbstream 流式路径，无需新增依赖；详见下方 Phase 3 进度记录；
 - 其他可选插件（压缩 provider、RocksDB、CONNECT、Galera 等）：每个都先补依赖并验证，
   再单独配置 feature，不一次性全部打开；
 - 若后续需要 `libevent` / `libzmq` / `msgpack-c` / `Boost`，同样按“先依赖
@@ -579,6 +580,22 @@ docs/manual/MARIADB.md
     需保证安装树路径可被 `mysql` 用户读取。本次未在 systemd --user 下跑真实 transient
     service，只用 unit verify 和 `NOTIFY_SOCKET` 验证了 systemd 通知与预加载启动。
 
+- **`mariabackup`（2027-01-01 已完成，11.4 / 12.3 均验证）**
+  - 没有新增依赖：11.4/12.3 `extra/mariabackup` 不引用 libarchive，系统 `regcomp`
+    可用；Bundle/package 无变化。
+  - recipe：核心配置移除固定 `-DWITH_MARIABACKUP=NO`，新增产品 feature
+    `mariabackup`：启用时 `-DWITH_MARIABACKUP=ON`，未启用时 `-DWITH_MARIABACKUP=NO`；
+    产物为 `bin/mariadb-backup` 和 `bin/mbstream`。
+  - 验证：`share/mariabackup-test.sh` 在独立临时数据目录完成：
+    - 启动 `mariadbd`，建 InnoDB 表并写入 1、2 两行；
+    - `mariadb-backup --backup` 在线备份 -> `--prepare`；
+    - 停止服务后 `--copy-back` 到新的空 datadir，启动恢复后的服务查询，数据正好为
+      备份时的两行（备份后新写入的第 3 行不存在）；
+    - `mariadb-backup --backup --stream=mbstream` 输出流，`mbstream -x` 解包后
+      `--prepare` 成功。
+  - 实测 11.4.14 / 12.3.4 均通过；`mariadb-backup --version` 与 `mbstream --help`
+    可运行，两个二进制都只链接安装树内 managed 依赖与系统库。
+
 ## 5. 风险与待确认事项
 
 1. **spec 版本差异**：本地 Fedora spec 是 10.11.18；11.4/12.3 的实际选项和默认值
@@ -612,9 +629,8 @@ docs/manual/MARIADB.md
 
 ## 6. 下一步
 
-Phase 0 / Phase 1 / Phase 2 核心产品与 Phase 3 的 `systemd`、`jemalloc` feature 已完成，
-下一步：
-1. `mariabackup`：无新增依赖，打开 `WITH_MARIABACKUP=ON` 验证 `mariadb-backup` /
-   `mbstream`；
-2. 其他压缩 provider、其他存储引擎按同样顺序：先依赖 runtime-lib，再 feature 配置、
-   构建验证、更新 `share/` 与手册。
+Phase 0 / Phase 1 / Phase 2 核心产品与 Phase 3 的 `systemd`、`jemalloc`、
+`mariabackup` feature 已完成，下一步：
+1. 其他压缩 provider、其他存储引擎按同样顺序：先依赖 runtime-lib，再 feature 配置、
+   构建验证、更新 `share/` 与手册；
+2. 可选继续考虑客户端 zstd 压缩插件等独立 feature。

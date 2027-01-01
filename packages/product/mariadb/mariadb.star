@@ -190,7 +190,6 @@ def target(ctx):
                 "-DWITH_UNIT_TESTS=OFF",
                 "-DWITH_WSREP=OFF",
                 "-DWITH_EMBEDDED_SERVER=OFF",
-                "-DWITH_MARIABACKUP=NO",
                 "-DWITH_NUMA=OFF",
                 "-DWITH_SAFEMALLOC=OFF",
                 "-DWITH_EXTERNAL_ZLIB=ON",
@@ -238,6 +237,14 @@ def target(ctx):
                 # LD_PRELOAD 加载；mariadbd 本身不链接 jemalloc。
                 needs = ["jemalloc"],
                 desc = "安装树内提供 jemalloc 5.4 运行时库（通过 LD_PRELOAD 启用，不链接进 mariadbd）",
+            ),
+            "mariabackup": feature(
+                configure = ["-DWITH_MARIABACKUP=ON"],
+                disable = ["-DWITH_MARIABACKUP=NO"],
+                # 11.4/12.3 的 extra/mariabackup 不依赖 libarchive；使用系统
+                # regcomp（glibc），不需要额外外部库。
+                artifacts = ["bin/mariadb-backup", "bin/mbstream"],
+                desc = "物理在线备份工具 mariadb-backup 和 mbstream",
             ),
         },
         profile = PROFILE,
