@@ -68,6 +68,8 @@ pub struct Options<'a> {
     pub ccwrap: crate::ccwrap::Defaults,
     /// `phprt.toml` 的 `ccwrap_audit`：走 wrapper 的节点写调用日志和泄漏审计。
     pub ccwrap_audit: bool,
+    /// `packages/buildflow.toml` 的 `[jobserver]`：分层并发时按宿主 make 版本选池的形式。
+    pub jobserver: crate::jobserver::Rules,
     /// `--type=runtime-lib` 的根依赖槽：它用产品作用域的 Strip / LTO（`--strip` / `--lto`），
     /// 闭包里其余依赖仍用构建环境作用域。产品构建为 None。
     pub root_dep: Option<&'a str>,
@@ -1274,6 +1276,7 @@ pub fn run(
             times: times.clone(),
             stats_dir: crate::runlog::dir().map(Path::to_path_buf),
             sample_system: !crate::buildenv::in_container(),
+            jobserver: build_jobserver(opts, &paths.build_dir)?,
         },
         Some(&handler),
     )?;
@@ -1901,10 +1904,19 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
             times: BTreeMap::new(),
             stats_dir: crate::runlog::dir().map(Path::to_path_buf),
             sample_system: !crate::buildenv::in_container(),
+            jobserver: build_jobserver(opts, &paths.build_dir)?,
         },
         Some(&handler),
     )?;
     Ok(())
+}
+
+/// 本次构建的 jobserver 形式：只在会分层并发时读宿主 make 版本（串行构建不用池）。
+fn build_jobserver(opts: &Options<'_>, build_dir: &Path) -> Result<phprt_build::Jobserver> {
+    if phprt_build::Tier::resolve(opts.parallel, opts.nodes).is_none() {
+        return Ok(phprt_build::Jobserver::Pipe);
+    }
+    opts.jobserver.resolve(build_dir)
 }
 
 /// 分层并发的依赖边：给每个步骤填 `after` 和 `exclusive`（`targets[i]` 对应 `steps[i]`）。
@@ -7304,6 +7316,7 @@ mod tests {
             build_environment_lto: crate::lto::Effective::default(),
             ccwrap: crate::ccwrap::Defaults::default(),
             ccwrap_audit: false,
+            jobserver: crate::jobserver::Rules::default(),
             root_dep: None,
         };
         let sel = Selection::default();
@@ -7464,6 +7477,7 @@ mod tests {
             build_environment_lto: crate::lto::Effective::default(),
             ccwrap: crate::ccwrap::Defaults::default(),
             ccwrap_audit: false,
+            jobserver: crate::jobserver::Rules::default(),
             root_dep: None,
         }
     }
@@ -7613,6 +7627,7 @@ mod tests {
                 times: BTreeMap::new(),
                 stats_dir: None,
                 sample_system: false,
+                jobserver: phprt_build::Jobserver::Pipe,
             },
             Some(&handler),
         );
@@ -7662,6 +7677,7 @@ mod tests {
                 times: BTreeMap::new(),
                 stats_dir: None,
                 sample_system: false,
+                jobserver: phprt_build::Jobserver::Pipe,
             },
             Some(&handler),
         )
@@ -7905,6 +7921,7 @@ mod tests {
                 times: BTreeMap::new(),
                 stats_dir: None,
                 sample_system: false,
+                jobserver: phprt_build::Jobserver::Pipe,
             },
             Some(&handler),
         )
@@ -7959,6 +7976,7 @@ mod tests {
                 times: BTreeMap::new(),
                 stats_dir: None,
                 sample_system: false,
+                jobserver: phprt_build::Jobserver::Pipe,
             },
             Some(&handler),
         )
@@ -8021,6 +8039,7 @@ mod tests {
                 times: BTreeMap::new(),
                 stats_dir: None,
                 sample_system: false,
+                jobserver: phprt_build::Jobserver::Pipe,
             },
             Some(&handler),
         );

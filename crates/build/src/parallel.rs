@@ -8,9 +8,13 @@
 //! - 让核（[`Tier::serial_reserve`]）：configure / phpize 运行期间扣 1 个令牌，make 降到 nice 10。
 
 use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::{Ctx, Handler, Outcome, Step, Summary, Tier, run_step};
@@ -19,23 +23,103 @@ use anyhow::{Context, Result, bail};
 /// 没有上次记录的节点按 10 秒估。
 const DEFAULT_SECS: u64 = 10;
 
-static JOBSERVER: OnceLock<jobserver::Client> = OnceLock::new();
+/// 本次运行的令牌池：`run` 开始时建，结束时清掉（fifo 文件一起删）。
+static POOL: Mutex<Option<Arc<Pool>>> = Mutex::new(None);
 
-/// 本进程的共享 jobserver；串行构建时为 None。
-pub(crate) fn jobserver() -> Option<&'static jobserver::Client> {
-    JOBSERVER.get()
+fn pool() -> Option<Arc<Pool>> {
+    POOL.lock().unwrap().clone()
 }
 
-/// 每个加入的 make 自带一个免费令牌，同时最多 `make_slots` 个 make（产品独占时只有 1 个），
-/// 所以放 `parallel - make_slots` 个令牌，总并发不超过 `parallel`。
-fn init_jobserver(parallel: usize, tier: Tier) -> Result<()> {
-    if JOBSERVER.get().is_some() {
-        return Ok(());
+/// 共享 jobserver 的两种形式：匿名管道（所有 make 都认）和命名 fifo（make 4.4+、ninja 1.13+ 认）。
+enum Pool {
+    Pipe(jobserver::Client),
+    Fifo { path: PathBuf, file: File },
+}
+
+impl Pool {
+    /// 每个加入的 make 自带一个免费令牌，同时最多 `make_slots` 个 make（产品独占时只有 1 个），
+    /// 所以放 `parallel - make_slots` 个令牌，总并发不超过 `parallel`。
+    fn new(kind: &crate::Jobserver, parallel: usize, tier: Tier) -> Result<Self> {
+        let tokens = parallel.saturating_sub(tier.make_slots).max(1);
+        match kind {
+            crate::Jobserver::Pipe => Ok(Pool::Pipe(
+                jobserver::Client::new(tokens).context("建不了 make jobserver")?,
+            )),
+            crate::Jobserver::Fifo { dir } => {
+                fs::create_dir_all(dir).with_context(|| format!("建不了 {}", dir.display()))?;
+                let path = dir.join(format!("{}.fifo", fifo_hash(dir)));
+                let _ = fs::remove_file(&path);
+                let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
+                    .context("fifo 路径里有 NUL")?;
+                // SAFETY: c_path 是以 NUL 结尾的合法路径。
+                if unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) } != 0 {
+                    return Err(std::io::Error::last_os_error())
+                        .with_context(|| format!("建不了 jobserver fifo {}", path.display()));
+                }
+                // 读写方式打开：自己一直持有一端，fifo 里的令牌不会因为没有读者 / 写者丢掉，
+                // 读也不会遇到 EOF。
+                let mut file = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .with_context(|| format!("打不开 jobserver fifo {}", path.display()))?;
+                file.write_all(&vec![b'+'; tokens])
+                    .context("往 jobserver fifo 写令牌失败")?;
+                Ok(Pool::Fifo { path, file })
+            }
+        }
     }
-    let tokens = parallel.saturating_sub(tier.make_slots).max(1);
-    let client = jobserver::Client::new(tokens).context("建不了 make jobserver")?;
-    let _ = JOBSERVER.set(client);
-    Ok(())
+
+    /// 子进程环境：`MAKEFLAGS` / `MFLAGS` / `CARGO_MAKEFLAGS` 换成这个池；管道形式还要继承 fd。
+    fn configure(&self, command: &mut std::process::Command) {
+        match self {
+            Pool::Pipe(client) => client.configure_make(command),
+            Pool::Fifo { path, .. } => {
+                let value = format!("-j --jobserver-auth=fifo:{}", path.display());
+                for key in ["MAKEFLAGS", "MFLAGS", "CARGO_MAKEFLAGS"] {
+                    command.env(key, &value);
+                }
+            }
+        }
+    }
+
+    /// 阻塞地拿一个令牌。
+    fn acquire(&self) -> std::io::Result<()> {
+        match self {
+            Pool::Pipe(client) => client.acquire_raw(),
+            Pool::Fifo { file, .. } => {
+                let mut byte = [0u8; 1];
+                (&*file).read_exact(&mut byte)
+            }
+        }
+    }
+
+    fn release(&self) -> std::io::Result<()> {
+        match self {
+            Pool::Pipe(client) => client.release_raw(),
+            Pool::Fifo { file, .. } => (&*file).write_all(b"+"),
+        }
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        if let Pool::Fifo { path, .. } = self {
+            let _ = fs::remove_file(&*path);
+        }
+    }
+}
+
+/// fifo 文件名：进程号 + 纳秒时间 + 目录的 sha256 前 16 位，只用于本次运行。
+fn fifo_hash(dir: &Path) -> String {
+    use sha2::Digest;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let text = format!("{}\n{nanos}\n{}", std::process::id(), dir.display());
+    let digest = sha2::Sha256::digest(text.as_bytes());
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 /// 关键链长度：本节点耗时 + 依赖它的节点里最长的那条。
@@ -134,12 +218,12 @@ pub(crate) fn before_command(
         gate: None,
         reserve: None,
     };
-    let (Some(client), Some(control)) = (jobserver(), control()) else {
+    let (Some(pool), Some(control)) = (pool(), control()) else {
         return guard;
     };
     // 覆盖 step.env 里的 MAKEFLAGS=-jN；cmake 的并行度交给 make / ninja 的 jobserver。
     command.env_remove("CMAKE_BUILD_PARALLEL_LEVEL");
-    client.configure_make(command);
+    pool.configure(command);
     if is_make(label) && !step.exclusive {
         enter_gate(&control, index);
         guard.gate = Some(control.clone());
@@ -155,7 +239,7 @@ pub(crate) fn before_command(
                 });
             }
         } else if is_serial(label) {
-            guard.reserve = Some(hold_token(client));
+            guard.reserve = Some(hold_token(pool));
         }
     }
     guard
@@ -181,20 +265,20 @@ fn enter_gate(control: &Control, index: usize) {
     }
 }
 
-/// 从 jobserver 扣 1 个令牌直到 `done`。jobserver 0.1.35 对 `Client::new` 建的匿名 pipe
+/// 从池里扣 1 个令牌直到 `done`。jobserver 0.1.35 对 `Client::new` 建的匿名 pipe
 /// 不支持 `try_acquire`（`unix.rs` 第 293～300 行返回 Unsupported），所以起线程阻塞地拿；
 /// 令牌都在 make 手里时要等某个编译结束才拿得到，拿到时命令已结束就立刻还回。
-fn hold_token(client: &'static jobserver::Client) -> Arc<AtomicBool> {
+fn hold_token(pool: Arc<Pool>) -> Arc<AtomicBool> {
     let done = Arc::new(AtomicBool::new(false));
     let flag = done.clone();
     std::thread::spawn(move || {
-        if client.acquire_raw().is_err() {
+        if pool.acquire().is_err() {
             return;
         }
         while !flag.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(200));
         }
-        let _ = client.release_raw();
+        let _ = pool.release();
     });
     done
 }
@@ -207,6 +291,7 @@ pub(crate) fn run(
     parallel: usize,
     tier: Tier,
     times: &BTreeMap<String, u64>,
+    jobserver: &crate::Jobserver,
 ) -> Result<Summary> {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
@@ -214,7 +299,7 @@ pub(crate) fn run(
         Running,
         Done,
     }
-    init_jobserver(parallel, tier)?;
+    *POOL.lock().unwrap() = Some(Arc::new(Pool::new(jobserver, parallel, tier)?));
     let rank = chain_rank(steps, times);
     let mut order: Vec<usize> = (0..steps.len()).collect();
     order.sort_by(|a, b| rank[*b].cmp(&rank[*a]).then(a.cmp(b)));
@@ -290,6 +375,8 @@ pub(crate) fn run(
         }
     });
     *CONTROL.lock().unwrap() = None;
+    // 让核线程可能还拿着池的引用：它们还完令牌就退出，fifo 在最后一个引用释放时删。
+    *POOL.lock().unwrap() = None;
     if let Some(err) = first_err {
         return Err(err);
     }

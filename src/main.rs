@@ -18,6 +18,7 @@ mod host_commands;
 mod image;
 mod image_family;
 mod install_tools;
+mod jobserver;
 mod layout;
 mod libinstall;
 mod linker;
@@ -2128,6 +2129,8 @@ fn run_body(
     let lto_table = lto::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let ccwrap_flows =
         ccwrap::FlowRules::load(&repo.resources.packages_root.join("buildflow.toml"))?;
+    let jobserver_rules =
+        jobserver::Rules::load(&repo.resources.packages_root.join("buildflow.toml"))?;
     let compiler_table =
         compiler::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let install_tools_table =
@@ -3582,6 +3585,7 @@ fn run_body(
                 build_environment_lto: build_environment_lto.clone(),
                 ccwrap: ccwrap_defaults.clone(),
                 ccwrap_audit: config.ccwrap_audit,
+                jobserver: jobserver_rules.clone(),
                 root_dep: None,
             };
             // 复用判定只在下载前做一次；`--downloads` 不判定，下载后直接返回。
@@ -4147,6 +4151,7 @@ fn run_body(
                 build_environment_lto: build_environment_lto.clone(),
                 ccwrap: ccwrap_defaults.clone(),
                 ccwrap_audit: config.ccwrap_audit,
+                jobserver: jobserver_rules.clone(),
                 root_dep: None,
             };
             let dep_plan = if download.downloads {
@@ -4472,6 +4477,7 @@ fn run_body(
                     build_environment_lto: build_environment_lto.clone(),
                     ccwrap: ccwrap_defaults.clone(),
                     ccwrap_audit: config.ccwrap_audit,
+                    jobserver: jobserver_rules.clone(),
                     root_dep: None,
                 };
                 let dep_plan = if download.downloads {
@@ -6956,6 +6962,7 @@ fn run_lib(
         flows: ccwrap::FlowRules::load(&resources.packages_root.join("buildflow.toml"))?,
         ..bundle.ccwrap.clone()
     };
+    let jobserver_rules = jobserver::Rules::load(&resources.packages_root.join("buildflow.toml"))?;
     let compiler_table = compiler::Table::load(&resources.packages_root.join("toolchain.toml"))?;
 
     // Strip / LTO：没有 state，只取 Platform Bundle 默认 + 本次 CLI。根库用产品作用域
@@ -7266,6 +7273,7 @@ fn run_lib(
         build_environment_lto,
         ccwrap: ccwrap_defaults.clone(),
         ccwrap_audit: config.ccwrap_audit,
+        jobserver: jobserver_rules.clone(),
         root_dep: Some(&root_slot),
     };
     for note in &notes {

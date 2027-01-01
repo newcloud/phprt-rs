@@ -4,6 +4,12 @@
 # 在 Rust 里；这里只声明用哪个 method、模板和变量名。
 # 具名 Linker 和编译器族、LTO 能力表在 toolchain.toml。
 
+# 共享 jobserver 的形式按宿主 make 版本定：不低于 fifo_min_make 用 fifo（--jobserver-auth=fifo:PATH，
+# make 会原样传给它调的子进程，ninja 1.13 起也认）；更早只用管道（--jobserver-auth=R,W，ninja 不认）。
+# 没有这一段时只用管道。实测见 tests/ci/history/20270101-jobserver-probe/。
+[jobserver]
+fifo_min_make = "4.4"
+
 # Autoconf：configure 自己读 LDFLAGS。
 [flow.autoconf.linker]
 method   = "env"

@@ -364,7 +364,8 @@ impl Table {
         let flow_table = flow_value
             .as_table()
             .ok_or_else(|| anyhow!("{} 的顶层必须是表", flow_path.display()))?;
-        only_keys(flow_table, &["flow"], flow_path, "顶层")?;
+        // `[jobserver]` 由 jobserver::Rules 读取。
+        only_keys(flow_table, &["flow", "jobserver"], flow_path, "顶层")?;
 
         let mut linkers = BTreeMap::new();
         if let Some(value) = table.get("linkers") {

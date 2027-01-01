@@ -119,6 +119,19 @@ pub struct Options {
     pub stats_dir: Option<PathBuf>,
     /// 构建期间每秒把整机 CPU、内存、在跑节点数写进 `stats_dir/system.tsv`。
     pub sample_system: bool,
+    /// 分层并发时共享 jobserver 用哪种形式；串行构建不用。
+    pub jobserver: Jobserver,
+}
+
+/// 共享 jobserver 的形式，由调用方按宿主 make 版本定。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Jobserver {
+    /// 匿名管道 `--jobserver-auth=R,W`：所有 GNU make 都认，ninja 不认。
+    #[default]
+    Pipe,
+    /// 命名 fifo `--jobserver-auth=fifo:PATH`：make 4.4+、ninja 1.13+ 认。文件建在 `dir` 下，
+    /// 名字带本次运行的哈希，运行结束删除。
+    Fifo { dir: PathBuf },
 }
 
 #[derive(Debug, Default)]
@@ -209,7 +222,15 @@ pub fn run_with(steps: &[Step], opts: &Options, handler: Option<&dyn Handler>) -
         stats: &stats,
     };
     let result = match tier {
-        Some(tier) => parallel::run(steps, ctx, handler, opts.parallel, tier, &opts.times),
+        Some(tier) => parallel::run(
+            steps,
+            ctx,
+            handler,
+            opts.parallel,
+            tier,
+            &opts.times,
+            &opts.jobserver,
+        ),
         None => run_serial(steps, ctx, handler),
     };
     ui.clear();
@@ -586,6 +607,13 @@ fn copy_dir(source: &Path, dest: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// 分层并发用进程级的令牌池和编译闸门（phprt 一个进程只跑一次）；测试里并发跑会互相覆盖，串起来。
+    static PARALLEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn parallel_lock() -> std::sync::MutexGuard<'static, ()> {
+        PARALLEL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn plain() -> Options {
         Options {
             ui: Mode::Plain,
@@ -594,6 +622,7 @@ mod tests {
             times: BTreeMap::new(),
             stats_dir: None,
             sample_system: false,
+            jobserver: Jobserver::Pipe,
         }
     }
 
@@ -814,6 +843,7 @@ mod tests {
     /// 每个步骤把开始 / 结束写进同一个文件，检查依赖次序和产品独占。
     #[test]
     fn parallel_respects_after_and_exclusive() {
+        let _lock = parallel_lock();
         let root = std::env::temp_dir().join(format!("phprt-build-par-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
@@ -844,6 +874,7 @@ mod tests {
             times: BTreeMap::new(),
             stats_dir: None,
             sample_system: false,
+            jobserver: Jobserver::Pipe,
         };
         let summary = run_with(&steps, &opts, None).unwrap();
         assert_eq!(summary.built, 5);
@@ -894,8 +925,66 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// fifo 池：make 从 fifo 拿令牌，同时跑的任务不超过 parallel；运行结束 fifo 删掉。
+    #[test]
+    fn fifo_pool_limits_make_and_is_removed() {
+        let _lock = parallel_lock();
+        if Command::new("make").arg("--version").output().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("phprt-build-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let events = root.join("events");
+        let mut step = callback_step(&root, "m", "make -s all");
+        let targets: Vec<String> = (1..=12).map(|i| format!("o{i}")).collect();
+        fs::write(
+            step.cwd.join("Makefile"),
+            format!(
+                "all: {}\no%:\n\t@echo \"$$(date +%s.%N) +\" >> {ev}; sleep 0.3; echo \"$$(date +%s.%N) -\" >> {ev}; echo \"$$MAKEFLAGS\" > flags\n",
+                targets.join(" "),
+                ev = events.display()
+            ),
+        )
+        .unwrap();
+        step.labels = vec!["build".into()];
+        let other = callback_step(&root, "idle", "true");
+        let dir = root.join("jobserver");
+        let opts = Options {
+            ui: Mode::Plain,
+            parallel: 4,
+            nodes: Some(2),
+            times: BTreeMap::new(),
+            stats_dir: None,
+            sample_system: false,
+            jobserver: Jobserver::Fifo { dir: dir.clone() },
+        };
+        run_with(&[step, other], &opts, None).unwrap();
+        let flags = fs::read_to_string(root.join("m/flags")).unwrap();
+        assert!(flags.contains("--jobserver-auth=fifo:"), "{flags}");
+        let mut ev: Vec<(f64, i32)> = fs::read_to_string(&events)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let (t, k) = l.split_once(' ').unwrap();
+                (t.parse().unwrap(), if k == "+" { 1 } else { -1 })
+            })
+            .collect();
+        ev.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let (mut cur, mut peak) = (0, 0);
+        for (_, d) in ev {
+            cur += d;
+            peak = peak.max(cur);
+        }
+        // Tier::auto(4)：make_slots 1，池里 3 个令牌 + make 自带 1 个。
+        assert!((2..=4).contains(&peak), "peak={peak}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "fifo 没删");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn parallel_stops_starting_after_failure() {
+        let _lock = parallel_lock();
         let root = std::env::temp_dir().join(format!("phprt-build-parfail-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
@@ -909,6 +998,7 @@ mod tests {
             times: BTreeMap::new(),
             stats_dir: None,
             sample_system: false,
+            jobserver: Jobserver::Pipe,
         };
         let err = run_with(&steps, &opts, None).unwrap_err();
         assert!(format!("{err:#}").contains("bad"));

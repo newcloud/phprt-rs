@@ -1,6 +1,6 @@
 # Build Flow 接入声明独立成 buildflow.toml；jobserver 按矩阵接入：开发计划
 
-状态：第 1、2 步已完成（`[flow.*]` 已移到 `packages/buildflow.toml`；实测结果见 §4.1）；第 3 步起未实现。
+状态：第 1～3 步已完成（`[flow.*]` 已移到 `packages/buildflow.toml`；实测结果见 §4.1；fifo 池已接上）；第 4 步起未实现。
 
 本文件是开发依据：只做这里写了的事；开发中遇到和本文件不一样的情况，先停下来问，再改本文件。
 
