@@ -636,11 +636,7 @@ fn resolve_inner(
         .collect();
 
     let component_names: BTreeSet<String> = match active_components {
-        Some(active) => active
-            .iter()
-            .filter(|name| !product_names.contains(name.as_str()))
-            .cloned()
-            .collect(),
+        Some(active) => active.iter().cloned().collect(),
         None => metas
             .iter()
             .filter(|meta| {
@@ -1469,6 +1465,43 @@ mod tests {
 
     fn setup() -> (Catalog, Bundle, Vec<RecipeMeta>) {
         package_setup("php", "8.5")
+    }
+
+    #[test]
+    fn component_name_may_match_another_product_name() {
+        let (catalog, bundle, metas) = setup();
+        let package_id = metas
+            .iter()
+            .find(|meta| {
+                meta.kind == Kind::Product
+                    && meta.name == "php"
+                    && meta.series.as_deref() == Some("8.5")
+            })
+            .unwrap()
+            .package_id
+            .clone();
+        let pins = EffectivePins {
+            component_lines: BTreeMap::from([("redis".to_owned(), SlotChoice::bare("6.4"))]),
+            component_versions: BTreeMap::new(),
+            lines: BTreeMap::new(),
+            versions: BTreeMap::new(),
+        };
+        let bindings = resolve_scoped_for_package(
+            &catalog,
+            &bundle,
+            &metas,
+            "php",
+            "8.5",
+            &["redis".to_owned()],
+            &pins,
+            &PlatformContext::default(),
+            &BTreeMap::new(),
+            &BTreeSet::from(["redis".to_owned()]),
+            &BTreeSet::new(),
+            &package_id,
+        )
+        .unwrap();
+        assert!(bindings.component_lines.contains_key("redis"));
     }
 
     #[test]
