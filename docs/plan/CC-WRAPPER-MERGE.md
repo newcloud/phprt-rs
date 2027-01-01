@@ -43,22 +43,48 @@ wrapper 是 phprt 内部把参数交给编译器的一种方式。两条路径�
 
 ## 3. 能力、约束、默认、推导
 
-照 LTO 的分层（`docs/design/CONTRACT.md`「LTO 策略」）：
+照 LTO 的分层（`docs/design/CONTRACT.md`「LTO 策略」）。键名实现时定，写进 CONTRACT.md。
 
 | 层 | 内容 |
 | --- | --- |
-| 默认 | Platform Bundle 管依赖库，Product Bundle 管产品和组件，各写一个 wrapper 默认开关，不写等于开。写法照 `[toolchain.lto]` / `[product_build.lto]`，具体键名实现时定，写进 CONTRACT.md |
-| 约束：recipe | dep / 产品 / 组件 recipe 可以声明不支持 wrapper，写法照 `lto = "off"` |
-| 约束：工具节点 | 工具节点（autoconf、cmake、meson 等）不链接依赖库，只走环境变量 |
-| 能力：meson | phprt 自建的 meson 打 keep-rpath 补丁，能配合 wrapper（安装时不删 rpath）；能力声明在 meson 的 tool recipe。宿主 meson 按没有这个能力处理，不检测 |
-| 推导 | 默认开，且 recipe 没声明不支持，且（不是 meson 构建，或用到的 meson 有 keep-rpath 能力）→ wrapper；否则环境变量。默认开但被约束挡住时输出提示一行（AGENTS.md：bundle 默认不满足时提示并丢弃） |
+| 默认 | Platform Bundle 管依赖库，Product Bundle 管产品和组件；开 / 关，不写等于开。Product Bundle 不改依赖库 |
+| 约束：recipe | dep / 产品 / 组件 recipe 可声明「必须」或「禁止」wrapper，写法照 `lto = "off"`；不写表示两种都行 |
+| 约束：工具节点 | 始终走环境变量；tool recipe 写「必须」报错 |
+| 能力：meson | phprt 自建的 meson 打 keep-rpath 补丁，能配合 wrapper；能力声明在 meson 的 tool recipe。宿主 meson 按没有这个能力处理 |
 | 意图 | 没有 CLI 参数 |
 
-- meson 仍按现在的工具解析顺序（宿主优先）选，不为了走 wrapper 强制自建。
-- 不进 state、`scheme` 不导出：每次按 bundle 和 recipe 推导。
-- 签名只看影响编译的内容，不看参数怎么传：先用原样的节点环境算签名，再在执行阶段把参数挪给 wrapper
-  （和 sccache 同一位置）。wrapper 开关、`ccwrap_audit`、wrapper 代码本身都不进签名。
-  meson 的补丁文件是 meson 工具的输入，进 meson 的签名。
+**推导（每个节点）：**
+
+| recipe 声明 | 默认开 | 默认关 |
+| --- | --- | --- |
+| 不写 | wrapper | 环境变量 |
+| 必须 | wrapper | wrapper，提示一行 |
+| 禁止 | 环境变量，提示一行 | 环境变量 |
+
+约束优先，默认让步，被覆盖时 info 级别提示一行，不影响退出码。
+
+**meson 构建的节点：**
+
+| 声明 | 用到的 meson | 结果 |
+| --- | --- | --- |
+| 不写（默认开） | 宿主 | 环境变量，提示一行；不为走 wrapper 强制自建 |
+| 不写（默认开） | 自建 | wrapper |
+| 必须 | — | 要求 meson 有 keep-rpath 能力：宿主不满足就用 / 构建自建的（和 `tool(min=...)` 不满足时一样），走 wrapper |
+| 禁止 | 任意 | 环境变量 |
+
+**边界：**
+
+1. 同一 recipe 既「必须」又「禁止」：加载时报错。
+2. bundled 组件和产品是同一次编译：声明合并到产品节点；「必须」和「禁止」同时出现报错，说明冲突的两个 recipe；
+   只有一种就按它；都没写按 Product Bundle 默认。
+3. 外部组件（phpize）是独立节点，自己推导，默认看 Product Bundle。
+4. 没写约束的包，两种方式编出来视为等价，签名不区分；opt 里的依赖库跨产品复用不看方式。
+   两种方式结果不同的包要加约束，不靠签名区分。
+5. `plan` 输出显示每个节点走哪种方式。
+6. 不进 state、`scheme` 不导出。
+7. 签名只看影响编译的内容：先用原样的节点环境算签名，再在执行阶段把参数挪给 wrapper（和 sccache 同一位置）。
+   wrapper 默认开关、recipe 约束的结果、`ccwrap_audit`、wrapper 代码本身都不进签名。meson 的补丁文件是
+   meson 工具的输入，进 meson 签名。
 
 ## 4. 用户能看到的
 
@@ -66,7 +92,8 @@ wrapper 是 phprt 内部把参数交给编译器的一种方式。两条路径�
 | --- | --- |
 | `--toolchain gcc` / `clang` | 不变 |
 | Platform / Product Bundle 的 wrapper 默认开关 | 新增（§3） |
-| recipe 声明不支持 wrapper | 新增（§3） |
+| recipe 声明必须 / 禁止 wrapper | 新增（§3） |
+| `plan` 输出每个节点的传参方式 | 新增（§3） |
 | 批次日志目录里的 `ccwrap.log`、`ccwrap-leak.log` | 新增：每次编译器调用一行；泄漏审计。只记走 wrapper 的节点 |
 | `phprt.toml` 的 `ccwrap_audit = false` | 新增：关闭上面两个日志；顶层键，不写等于开，没有命令行参数 |
 
@@ -120,7 +147,7 @@ wrapper 是 phprt 内部把参数交给编译器的一种方式。两条路径�
 | 1 | wrapper 主函数：入口、vcheck、编译 / 链接判断、拼接、exec | 单元测试 |
 | 2 | 软链接目录；走 wrapper 的节点拿走 LTO / 链接参数交给 wrapper | 单元测试；libtirpc（autoconf）实编，调用里有 LTO 参数 |
 | 3 | `-I` / `-L` / rpath 改由 wrapper 加 | 单元测试；snappy（cmake）实编，rpath 指向 opt |
-| 4 | 默认开关、recipe 约束、工具节点约束、推导 | 单元测试：推导各分支；同一节点两条路径签名相同 |
+| 4 | 默认开关、recipe 必须 / 禁止、工具节点约束、bundled 合并、推导、`plan` 显示 | 单元测试：推导表每一格、冲突报错；同一节点两条路径签名相同 |
 | 5 | meson 补丁和 keep-rpath 能力 | 见 §7 meson 一行 |
 | 6 | 调用日志、泄漏审计、`ccwrap_audit` | 单元测试；net-snmp 去掉 `--without-nl` 复现 `-I/usr/include/libnl3` |
 | 7 | 文档：`USER.md`、`CONTRACT.md`、`phprt.toml` 注释、`DESIGN.md`、README | `check-docs.py`、`check-bundles.py` |
@@ -139,6 +166,7 @@ wrapper 是 phprt 内部把参数交给编译器的一种方式。两条路径�
 | php@8.5 gd | 宿主，bundle 默认关 wrapper | 成功；证明环境变量路径可用 |
 | meson：glib、cgif | 宿主，两种组合各一次 | ① 走 wrapper + 自建 meson（打补丁）；② 不走 wrapper + 宿主 meson（不打补丁）。两次都看安装后 rpath 指向 opt、没被删；① 日志里有这两个包的编译器调用，② 没有 |
 | meson：宿主 meson + 默认开 wrapper | 宿主 | 推导为环境变量路径，输出提示一行，rpath 没被删 |
+| meson：recipe 必须 wrapper + 宿主有 meson | 宿主 | 用自建 meson，走 wrapper，rpath 没被删 |
 | 上面所有产物 | — | `ldd` 里依赖库不落到 `/lib64`、`/usr/lib`；LTO 产物有 LTO 段 |
 | 单元测试、fmt、clippy | — | 全过 |
 
