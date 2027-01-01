@@ -1,0 +1,24 @@
+# Redis 服务端本地配置模板。
+#
+# start-test.sh / systemd-user-test.sh 会用 sed 替换 @BIND_ADDR@、@PORT@、@DATA_DIR@；
+# 手工使用时先改成实际路径，数据目录要放在安装树之外（安装树升级或重装会被替换）。
+# 这份模板只提供本机单实例启动所需的最小配置，不是生产安全加固配置。
+
+bind @BIND_ADDR@
+port @PORT@
+protected-mode yes
+
+# 由进程管理器或本地脚本前台运行；不要改成 yes（systemd 模板是 Type=simple）。
+daemonize no
+supervised no
+
+dir @DATA_DIR@
+dbfilename dump.rdb
+
+# 本机测试默认不开启 AOF；需要持久化时按实际负载调整 save / appendonly。
+appendonly no
+save 3600 1 300 100 60 10000
+
+# 输出到标准输出，由启动脚本重定向或由 systemd 收入 journal。
+logfile ""
+loglevel notice

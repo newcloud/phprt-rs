@@ -1,0 +1,17 @@
+; PHP session 保存到 Redis 的 php.ini 配置片段。
+;
+; 需要 PHP 的 redis 扩展带 session feature（phprt 的 redis 组件 feature:session，
+; 构建时追加 --enable-redis-session）。
+;
+; 把占位符替换成实际值后写入该 PHP 使用的 php.ini（phprt 生成的 PHP 入口通过
+; PHPRC 读取 <tree>/etc/php.ini），或放进独立的 conf.d/*.ini 文件。
+; 临时测试可以不改 php.ini，直接用 php -d 传同样的配置，见 NOTES.md。
+
+session.save_handler = redis
+session.save_path = "tcp://@REDIS_HOST@:@REDIS_PORT@?database=@REDIS_DB@&prefix=@SESSION_PREFIX@&timeout=2&read_timeout=2"
+
+; 需要密码时把 auth=... 加到 save_path，例如：
+; session.save_path = "tcp://127.0.0.1:6379?auth=secret&database=0&prefix=PHPREDIS_SESSION:&timeout=2&read_timeout=2"
+;
+; ACL 用户名 + 密码用 auth[] 参数：
+; session.save_path = "tcp://127.0.0.1:6379?auth[]=user&auth[]=secret&database=0&prefix=PHPREDIS_SESSION:&timeout=2&read_timeout=2"

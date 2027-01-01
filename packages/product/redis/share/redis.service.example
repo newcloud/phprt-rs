@@ -1,0 +1,25 @@
+# Redis systemd --user service 模板。
+#
+# 占位符：
+#   @TREE@  Redis 安装树的绝对路径，例如 /home/z/testphp/phprtv3/.phprt/redis-8.12.2
+#   @CONF@  渲染后的 redis.conf 绝对路径（数据目录由该配置的 dir 决定）
+#
+# 使用前替换两个占位符，复制到 ~/.config/systemd/user/redis.service，再执行：
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now redis.service
+#
+# phprt 构建 Redis 时固定 USE_SYSTEMD=no，因此这里不能用 Type=notify，
+# 也不要配置 supervised systemd；redis.conf 保持 daemonize no 前台运行。
+
+[Unit]
+Description=Redis server (phprt)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=@TREE@/bin/redis-server @CONF@
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
