@@ -631,7 +631,8 @@ fn copy_dir(source: &Path, dest: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// 分层并发用进程级的令牌池和编译闸门（phprt 一个进程只跑一次）；测试里并发跑会互相覆盖，串起来。
+    /// 分层并发用进程级的令牌池和编译闸门（phprt 一次只跑一个构建）；测试线程并发时，串行构建的
+    /// 命令也会读到别的测试的池（池被释放后 fd 失效，spawn 报 EBADF），所以跑构建的测试都串起来。
     static PARALLEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn parallel_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -672,6 +673,7 @@ mod tests {
 
     #[test]
     fn copy_from_only_copies_sources() {
+        let _lock = parallel_lock();
         let root = std::env::temp_dir().join(format!("phprt-build-copy-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let source = root.join("source");
@@ -716,6 +718,7 @@ mod tests {
 
     #[test]
     fn reuse_steps_do_not_touch_the_work_dir() {
+        let _lock = parallel_lock();
         let root = std::env::temp_dir().join(format!("phprt-build-reuse-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let cwd = root.join("work");
@@ -770,6 +773,7 @@ mod tests {
 
     #[test]
     fn complete_runs_after_each_successful_step() {
+        let _lock = parallel_lock();
         use std::sync::Mutex;
 
         struct Callback<'a>(&'a Mutex<Vec<String>>);
@@ -927,6 +931,7 @@ mod tests {
 
     #[test]
     fn stats_record_every_command() {
+        let _lock = parallel_lock();
         let root = std::env::temp_dir().join(format!("phprt-build-stats-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
