@@ -66,6 +66,8 @@ pub struct Options<'a> {
     pub product_lto: crate::lto::Effective,
     /// bundle 给的编译器 wrapper 默认（依赖库 / 产品两个作用域）。
     pub ccwrap: crate::ccwrap::Defaults,
+    /// `phprt.toml` 的 `ccwrap_audit`：走 wrapper 的节点写调用日志和泄漏审计。
+    pub ccwrap_audit: bool,
     /// `--type=runtime-lib` 的根依赖槽：它用产品作用域的 Strip / LTO（`--strip` / `--lto`），
     /// 闭包里其余依赖仍用构建环境作用域。产品构建为 None。
     pub root_dep: Option<&'a str>,
@@ -738,6 +740,7 @@ pub fn run(
         cc: &wrap_cc,
         cxx: &wrap_cxx,
         sccache: sccache.is_some(),
+        audit: ccwrap_audit(opts, &paths),
     };
     let main = variant::main_variant(opts.static_link);
     let requests = &plan.requests;
@@ -1182,6 +1185,7 @@ pub fn run(
         add_host_env(&mut env, &host, parallel);
         if wrap {
             ccwrap.apply(&mut env, &mut commands);
+            ccwrap.audit_env(&mut env, &step_tag(target));
         } else if let Some(sccache) = &sccache {
             // CMake 里 CC="sccache gcc" 会被当成"编译器是 sccache、gcc 是第一个参数"，
             // bundled 项目的 autoconf / ASM 步骤会直接跑 `sccache -D...` 失败；
@@ -1389,6 +1393,24 @@ struct NodeStepEnv<'a> {
     product_name: &'a str,
 }
 
+/// wrapper 审计设置：`ccwrap_audit` 开着且有批次目录时启用。允许的前缀是 opt、构建目录、
+/// 安装树和下载目录；其他绝对路径的 `-I` / `-isystem` / `-L` 记为泄漏。
+fn ccwrap_audit(opts: &Options<'_>, paths: &Paths) -> Option<crate::ccwrap::Audit> {
+    if !opts.ccwrap_audit {
+        return None;
+    }
+    let dir = crate::runlog::dir()?.to_path_buf();
+    let canon = |p: PathBuf| fs::canonicalize(&p).unwrap_or(p);
+    let mut allow = vec![
+        canon(paths.opt.clone()),
+        canon(paths.build_dir.clone()),
+        canon(paths.tree.clone()),
+        canon(layout::downloads_dir(&paths.root)),
+    ];
+    allow.dedup();
+    Some(crate::ccwrap::Audit { dir, allow })
+}
+
 /// 节点的编译器 wrapper 推导。产品节点合并产品 recipe 和 fold 组件的声明（同一次编译）；
 /// 其他节点只看自己。
 pub(crate) fn ccwrap_decision(
@@ -1444,7 +1466,10 @@ fn node_step(
         add_host_env(env, run.host, run.parallel);
         match (wrap, run.sccache) {
             // sccache 放进 wrapper 里（Apply::sccache），外面不再套。
-            (Some(apply), _) => apply.apply(env, commands),
+            (Some(apply), _) => {
+                apply.apply(env, commands);
+                apply.audit_env(env, &step_tag(target));
+            }
             (None, Some(sccache)) => sccache.apply(env),
             (None, None) => {}
         }
@@ -1800,6 +1825,7 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
         cc: &wrap_cc,
         cxx: &wrap_cxx,
         sccache: sccache.is_some(),
+        audit: ccwrap_audit(opts, &paths),
     };
     let requests = &plan.requests;
     let tool_sigs: BTreeMap<String, String> = plan
@@ -7269,6 +7295,7 @@ mod tests {
             product_lto: crate::lto::Effective::default(),
             build_environment_lto: crate::lto::Effective::default(),
             ccwrap: crate::ccwrap::Defaults::default(),
+            ccwrap_audit: false,
             root_dep: None,
         };
         let sel = Selection::default();
@@ -7428,6 +7455,7 @@ mod tests {
             product_lto: crate::lto::Effective::default(),
             build_environment_lto: crate::lto::Effective::default(),
             ccwrap: crate::ccwrap::Defaults::default(),
+            ccwrap_audit: false,
             root_dep: None,
         }
     }

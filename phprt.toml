@@ -45,6 +45,9 @@ global_backup_dir = ""
 # 同时构建的节点数；注释掉时按 parallel 自动定，1 表示按构建顺序逐个构建。
 # 数字必须 >= 1。命令行 --nodes 优先。
 # nodes = 4
+# 编译器 wrapper 的调用日志和泄漏审计：写到本次批次日志目录的 ccwrap.log / ccwrap-leak.log，
+# 只记走 wrapper 的节点。不写等于开，false 关闭。
+# ccwrap_audit = false
 
 # ---------- 运行时布局 ----------
 # 共享依赖的运行时放置方式：product-local（默认）/ shared-opt。

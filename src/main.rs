@@ -3578,6 +3578,7 @@ fn run_body(
                 product_lto: product_lto.clone(),
                 build_environment_lto: build_environment_lto.clone(),
                 ccwrap: ccwrap_defaults.clone(),
+                ccwrap_audit: config.ccwrap_audit,
                 root_dep: None,
             };
             // 复用判定只在下载前做一次；`--downloads` 不判定，下载后直接返回。
@@ -4142,6 +4143,7 @@ fn run_body(
                 product_lto: product_lto.clone(),
                 build_environment_lto: build_environment_lto.clone(),
                 ccwrap: ccwrap_defaults.clone(),
+                ccwrap_audit: config.ccwrap_audit,
                 root_dep: None,
             };
             let dep_plan = if download.downloads {
@@ -4466,6 +4468,7 @@ fn run_body(
                     product_lto: product_lto.clone(),
                     build_environment_lto: build_environment_lto.clone(),
                     ccwrap: ccwrap_defaults.clone(),
+                    ccwrap_audit: config.ccwrap_audit,
                     root_dep: None,
                 };
                 let dep_plan = if download.downloads {
@@ -7256,6 +7259,7 @@ fn run_lib(
         product_lto,
         build_environment_lto,
         ccwrap: ccwrap_defaults.clone(),
+        ccwrap_audit: config.ccwrap_audit,
         root_dep: Some(&root_slot),
     };
     for note in &notes {

@@ -24,6 +24,16 @@ pub const ENV_INCLUDE: &str = "PHPRT_WRAP_INCLUDE";
 pub const ENV_LIB: &str = "PHPRT_WRAP_LIB";
 /// 链接时写进产物的 rpath 目录，`:` 分隔。
 pub const ENV_RPATH: &str = "PHPRT_WRAP_RPATH_DIRS";
+/// 审计日志目录（批次目录）；没设就不记录。
+pub const ENV_AUDIT_DIR: &str = "PHPRT_WRAP_AUDIT_DIR";
+/// 审计允许的路径前缀，`:` 分隔；原命令行里 `-I` / `-isystem` / `-L` 指向别处就记进泄漏日志。
+pub const ENV_AUDIT_ALLOW: &str = "PHPRT_WRAP_AUDIT_ALLOW";
+/// 当前节点的进度标签，写进日志。
+pub const ENV_AUDIT_NODE: &str = "PHPRT_WRAP_AUDIT_NODE";
+/// 调用日志文件名。
+pub const CALL_LOG: &str = "ccwrap.log";
+/// 泄漏审计日志文件名。
+pub const LEAK_LOG: &str = "ccwrap-leak.log";
 
 const NAMES: &[&str] = &["cc", "gcc", "c++", "g++", "clang", "clang++"];
 
@@ -121,6 +131,80 @@ pub fn build(
     Some(Invocation { program, args })
 }
 
+/// 原命令行里指向允许前缀以外的绝对目录：`(参数, 目录)`。相对路径（构建目录里）不算；
+/// `-I` / `-isystem` / `-L` 连写和分开写都认。
+pub fn leaks(orig: &[String], allow: &[&str]) -> Vec<(String, String)> {
+    let allowed = |dir: &str| {
+        allow.iter().any(|a| {
+            dir == *a
+                || dir
+                    .strip_prefix(a)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let mut out = Vec::new();
+    let mut iter = orig.iter();
+    while let Some(arg) = iter.next() {
+        let (flag, dir) = match ["-isystem", "-I", "-L"]
+            .iter()
+            .find(|flag| arg.starts_with(**flag))
+        {
+            Some(flag) if arg.len() == flag.len() => match iter.next() {
+                Some(dir) => (*flag, dir.as_str()),
+                None => continue,
+            },
+            Some(flag) => (*flag, &arg[flag.len()..]),
+            None => continue,
+        };
+        if dir.starts_with('/') && !allowed(dir) {
+            out.push((flag.to_owned(), dir.to_owned()));
+        }
+    }
+    out
+}
+
+/// 写审计日志：每次调用一行进 `ccwrap.log`，有泄漏再写 `ccwrap-leak.log`。
+/// 追加写、一行一次 write，多个编译进程同时写不会串行；写失败不影响编译。
+fn audit(name: &str, orig: &[String], inv: &Invocation, get: impl Fn(&str) -> Option<String>) {
+    use std::io::Write;
+    let Some(dir) = get(ENV_AUDIT_DIR).filter(|d| !d.is_empty()) else {
+        return;
+    };
+    let dir = std::path::Path::new(&dir);
+    let node = get(ENV_AUDIT_NODE).unwrap_or_default();
+    let cwd = std::env::current_dir()
+        .map(|d| d.display().to_string())
+        .unwrap_or_default();
+    let append = |file: &str, line: String| {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(file))
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    };
+    append(
+        CALL_LOG,
+        format!(
+            "{node}\t{name}\t{cwd}\t{}\t=> {} {}\n",
+            orig.join(" "),
+            inv.program,
+            inv.args.join(" ")
+        ),
+    );
+    let allow = get(ENV_AUDIT_ALLOW).unwrap_or_default();
+    let allow: Vec<&str> = allow.split(':').filter(|a| !a.is_empty()).collect();
+    let found = leaks(orig, &allow);
+    if !found.is_empty() {
+        let text: String = found
+            .iter()
+            .map(|(flag, d)| format!("{node}\t{flag}{d}\t{cwd}\n"))
+            .collect();
+        append(LEAK_LOG, text);
+    }
+}
+
 /// wrapper 入口：拼好命令后 exec，不返回；失败时打印原因，退出码 127。
 pub fn main(name: &str) -> ! {
     let orig: Vec<String> = std::env::args_os()
@@ -138,6 +222,7 @@ pub fn main(name: &str) -> ! {
         );
         std::process::exit(127);
     };
+    audit(name, &orig, &inv, |key| std::env::var(key).ok());
     let err = Command::new(&inv.program).args(&inv.args).exec();
     eprintln!("phprt {name}: 跑不起来 {}: {err}", inv.program);
     std::process::exit(127);
@@ -511,9 +596,32 @@ pub struct Apply<'a> {
     pub cc: &'a str,
     pub cxx: &'a str,
     pub sccache: bool,
+    /// 审计：批次目录和允许的路径前缀；None 表示不记录（`ccwrap_audit = false` 或没开批次）。
+    pub audit: Option<Audit>,
+}
+
+/// wrapper 审计的设置：日志写到 `dir`，`allow` 以外的 `-I` / `-L` 目录算泄漏。
+pub struct Audit {
+    pub dir: PathBuf,
+    pub allow: Vec<PathBuf>,
 }
 
 impl Apply<'_> {
+    /// 走 wrapper 的节点：开了审计就把日志目录、允许前缀和节点标签放进环境。
+    pub fn audit_env(&self, env: &mut BTreeMap<String, String>, node: &str) {
+        let Some(audit) = &self.audit else {
+            return;
+        };
+        let allow: Vec<String> = audit
+            .allow
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        env.insert(ENV_AUDIT_DIR.to_owned(), audit.dir.display().to_string());
+        env.insert(ENV_AUDIT_ALLOW.to_owned(), allow.join(":"));
+        env.insert(ENV_AUDIT_NODE.to_owned(), node.to_owned());
+    }
+
     /// 改环境：拿走 LTO / `-fuse-ld=`，`CC` / `CXX` 换成 wrapper 绝对路径，PATH 前置链接目录。
     /// cmake 的 `-DCMAKE_{C,CXX}_COMPILER=<名字>` 换成同一个绝对路径（写了绝对路径的不动）。
     pub fn apply(&self, env: &mut BTreeMap<String, String>, commands: &mut [phprt_build::Cmd]) {
@@ -604,7 +712,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
         let map: BTreeMap<String, String> = pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -626,6 +734,86 @@ mod tests {
             (ENV_LIB, "/opt/a/lib"),
             (ENV_RPATH, "/opt/a/lib:/opt/b/lib"),
         ])
+    }
+
+    #[test]
+    fn leaks_only_outside_allowed_prefixes() {
+        let allow = ["/p/.phprt/opt", "/p/.phprt/build"];
+        let found = leaks(
+            &args(
+                "-c x.c -I/usr/include/libnl3 -I /p/.phprt/opt/a/include -Iinclude \
+                 -isystem /usr/local/include -L/p/.phprt/build/x -L /usr/lib64 \
+                 -I/p/.phprt/optx/include -I/p/.phprt/opt",
+            ),
+            &allow,
+        );
+        assert_eq!(
+            found,
+            [
+                ("-I".to_owned(), "/usr/include/libnl3".to_owned()),
+                ("-isystem".to_owned(), "/usr/local/include".to_owned()),
+                ("-L".to_owned(), "/usr/lib64".to_owned()),
+                ("-I".to_owned(), "/p/.phprt/optx/include".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn audit_writes_call_and_leak_logs() {
+        let dir = std::env::temp_dir().join(format!("ccwrap-audit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let d = dir.display().to_string();
+        let get = env(&[
+            (ENV_CC, "/usr/bin/gcc"),
+            (ENV_AUDIT_DIR, &d),
+            (ENV_AUDIT_ALLOW, "/opt/a"),
+            (ENV_AUDIT_NODE, "[deps] x 1"),
+        ]);
+        let orig = args("-c a.c -I/usr/include/foo");
+        let inv = build("gcc", &orig, &get).unwrap();
+        audit("gcc", &orig, &inv, &get);
+        let clean = args("-c b.c -I/opt/a/include");
+        let inv = build("gcc", &clean, &get).unwrap();
+        audit("gcc", &clean, &inv, &get);
+        let calls = fs::read_to_string(dir.join(CALL_LOG)).unwrap();
+        assert_eq!(calls.lines().count(), 2, "{calls}");
+        assert!(calls.starts_with("[deps] x 1\tgcc\t"), "{calls}");
+        assert!(calls.contains("=> /usr/bin/gcc"), "{calls}");
+        let leak = fs::read_to_string(dir.join(LEAK_LOG)).unwrap();
+        assert_eq!(leak.lines().count(), 1, "{leak}");
+        assert!(
+            leak.starts_with("[deps] x 1\t-I/usr/include/foo\t"),
+            "{leak}"
+        );
+        // 没设日志目录：什么都不写。
+        let quiet = env(&[(ENV_CC, "/usr/bin/gcc")]);
+        let inv = build("gcc", &orig, &quiet).unwrap();
+        audit("gcc", &orig, &inv, &quiet);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audit_env_only_when_enabled() {
+        let dir = PathBuf::from("/x/ccwrap");
+        let mut apply = Apply {
+            dir: &dir,
+            cc: "gcc",
+            cxx: "g++",
+            sccache: false,
+            audit: None,
+        };
+        let mut env = BTreeMap::new();
+        apply.audit_env(&mut env, "n");
+        assert!(env.is_empty());
+        apply.audit = Some(Audit {
+            dir: "/b/logs/1".into(),
+            allow: vec!["/p/opt".into(), "/p/build".into()],
+        });
+        apply.audit_env(&mut env, "[deps] x 1");
+        assert_eq!(env[ENV_AUDIT_DIR], "/b/logs/1");
+        assert_eq!(env[ENV_AUDIT_ALLOW], "/p/opt:/p/build");
+        assert_eq!(env[ENV_AUDIT_NODE], "[deps] x 1");
     }
 
     #[test]
@@ -764,6 +952,7 @@ mod tests {
             cc: "gcc",
             cxx: "g++",
             sccache: false,
+            audit: None,
         };
         let mut commands = vec![phprt_build::Cmd::Program {
             program: "cmake".into(),
@@ -816,6 +1005,7 @@ mod tests {
             cc: "gcc",
             cxx: "clang++",
             sccache: false,
+            audit: None,
         };
         apply.apply(&mut env, &mut []);
         assert_eq!(
@@ -842,6 +1032,7 @@ mod tests {
             cc: "gcc",
             cxx: "g++",
             sccache: true,
+            audit: None,
         };
         apply.apply(&mut env, &mut []);
         assert_eq!(

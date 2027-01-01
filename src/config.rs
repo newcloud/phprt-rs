@@ -80,6 +80,10 @@ pub struct Config {
     /// 主线补丁检查的交互开关；不记录产品、版本或组件。
     #[serde(default)]
     pub catalog: CatalogConfig,
+    /// 编译器 wrapper 的调用日志和泄漏审计（批次目录的 `ccwrap.log` / `ccwrap-leak.log`）；
+    /// 不写等于开，`false` 关闭。
+    #[serde(default = "default_true")]
+    pub ccwrap_audit: bool,
 }
 
 /// `goruntime`：用哪个 Go 二进制。
@@ -288,6 +292,7 @@ impl Default for Config {
             parallel: None,
             nodes: None,
             catalog: CatalogConfig::default(),
+            ccwrap_audit: true,
         }
     }
 }
@@ -720,6 +725,14 @@ mod tests {
     fn unknown_switch_is_rejected() {
         let config: Config = toml::from_str("enable_github_proxy_download = \"yes\"\n").unwrap();
         assert!(config.github_proxy().is_err());
+    }
+
+    #[test]
+    fn ccwrap_audit_defaults_on() {
+        let config: Config = toml::from_str("").unwrap();
+        assert!(config.ccwrap_audit);
+        let config: Config = toml::from_str("ccwrap_audit = false\n").unwrap();
+        assert!(!config.ccwrap_audit);
     }
 
     #[test]
