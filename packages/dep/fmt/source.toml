@@ -1,0 +1,12 @@
+# fmt：MariaDB 11.x 使用 fmt@11（Fedora 43 mariadb10.11 spec 要求 >= 11.0.2，
+# Spack 对 MariaDB @11 也依赖 fmt@11:）。这里保留 11 线，避免误升到 12。
+[versions."11"]
+artifacts = [
+  { version = "11.2.0", url = "https://github.com/fmtlib/fmt/releases/download/11.2.0/fmt-11.2.0.zip", sha256 = "203eb4e8aa0d746c62d8f903df58e0419e3751591bb53ff971096eaa0ebd4ec3" },
+]
+
+[upstream]
+url = "https://github.com/fmtlib/fmt.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>11\\.[0-9]+(?:\\.[0-9]+)*)\\n"
+version = "^(?P<version>11\\.[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/fmtlib/fmt/releases/download/{link}/fmt-{link}.zip"
