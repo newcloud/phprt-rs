@@ -95,6 +95,19 @@ tool      = "make"
 protocols = ["fifo", "pipe"]
 ```
 
+**支持表**（和上面的配置一一对应；数据来自 §4.1 实测和 ninja 手册）：
+
+| Build Flow | 编译由谁执行 | fifo 池（make ≥ 4.4） | pipe 池（make ≤ 4.3） |
+| --- | --- | --- | --- |
+| autoconf | make | 接 | 接 |
+| cmake（Unix Makefiles） | make | 接 | 接 |
+| meson | ninja ≥ 1.13 | 接 | 不接，`-j{share}` |
+| meson | ninja < 1.13 | 不接，`-j{share}` | 不接，`-j{share}` |
+| script | make（以 `make` 开头的命令） | 接 | 接 |
+
+每个节点走哪一格在构建前就确定：池的形式看宿主 make 版本，ninja 版本看工具解析结果（meson recipe 必须声明
+`ninja`）。表里没有「探测失败」一格。
+
 - `tool`：这个 Flow 的编译由哪个程序执行；`min_version` 按它探测。
 - `protocols`：这个程序认的形式。池的形式在列表里就只传这一种；不在，或版本低于 `min_version`，按 `fallback`
   给固定份额；没写 `fallback` 时报错（加载时校验：`protocols` 不含 `pipe` 的 Flow 必须写 `fallback`）。
@@ -192,7 +205,7 @@ pipe 写在后面 ninja 就忽略；make 4.3 把 `--jobserver-fds` / `--jobserve
    同时给命令传 `-j{share}`；总数不超过 `parallel`。
 2. `fallback_arg = "-j{share}"`；「先拿令牌再跑」由 Rust 固定实现，配置只写参数模板。
 3. `[jobserver] fifo_min_make = "4.4"` 放 `buildflow.toml` 顶层。没有 `[jobserver]` 时用 pipe 池（现在的行为）。
-4. make 版本：`make --version` 第一行 `GNU Make <版本>`，读不到就报错（make 是必需工具，不设回退）；
-   只在实际分层并发构建时探测，`plan` 不探测。
+4. make 版本：宿主必须有 make，取 `make --version` 第一行 `GNU Make <版本>`；只在实际分层并发构建时取，
+   `plan` 不取。
 5. fifo 只管本次运行：`<build-dir>/jobserver/<哈希>.fifo`，哈希取「进程号 + 开始时间 + 项目根」的前 16 位；
    每次分层并发构建开始时建、结束时删。用 `--image` 时由容器里的 phprt 自己建。
