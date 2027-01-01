@@ -14,7 +14,7 @@
 - [6. 步骤](#6-步骤)
 - [7. 验收](#7-验收)
 - [8. 不做](#8-不做)
-- [9. 待确认](#9-待确认)
+- [9. 已定](#9-已定)
 
 ## 1. 问题
 
@@ -185,8 +185,14 @@ pipe 写在后面 ninja 就忽略；make 4.3 把 `--jobserver-fds` / `--jobserve
 - 让 phprt 当 ninja 的 `--jobserver-pool`。
 - cmake 的 Ninja 生成器（现在没有 recipe 用）。
 
-## 9. 待确认
+## 9. 已定
 
-1. 份额 `{share}` 的算法：`parallel / make_slots`（向下取整，最少 1）还是别的。
-2. `fallback` 的写法：`{ method = "arg", template = "-j{share}" }`，还是更简单的 `fallback_arg = "-j{share}"`。
-3. `[jobserver] fifo_min_make` 放 `buildflow.toml` 顶层是否合适（它是 GNU make 的事实，不属于某个 Flow）。
+1. 份额 `{share}` = `parallel / make_slots`（向下取整，最少 1）；本机 `parallel` 23、`make_slots` 3，份额 7。
+   走份额的节点编译前先从池里拿 `share` 个令牌、编译结束还回（和 configure 让核同一机制，只是个数不同），
+   同时给命令传 `-j{share}`；总数不超过 `parallel`。
+2. `fallback_arg = "-j{share}"`；「先拿令牌再跑」由 Rust 固定实现，配置只写参数模板。
+3. `[jobserver] fifo_min_make = "4.4"` 放 `buildflow.toml` 顶层。没有 `[jobserver]` 时用 pipe 池（现在的行为）。
+4. make 版本：`make --version` 第一行 `GNU Make <版本>`，读不到就报错（make 是必需工具，不设回退）；
+   只在实际分层并发构建时探测，`plan` 不探测。
+5. fifo 只管本次运行：`<build-dir>/jobserver/<哈希>.fifo`，哈希取「进程号 + 开始时间 + 项目根」的前 16 位；
+   每次分层并发构建开始时建、结束时删。用 `--image` 时由容器里的 phprt 自己建。
