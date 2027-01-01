@@ -186,7 +186,9 @@ AMQP_HOST=127.0.0.1 AMQP_PORT=5679 AMQP_QUEUE=phprt_rmq_smoke \
 ```
 
 脚本声明 `AMQP_DURABLE` 队列，经默认交换机发布 `hello-rabbitmq-php`，取回断言消息体
-一致后删除队列；输出包含 `amqp=2.3.0` 和 `received=hello-rabbitmq-php`。
+一致后删除队列；输出包含 `amqp=2.3.0` 和 `received=hello-rabbitmq-php`。PHP `amqp`
+组件的安装、API 要点和独立的连接测试见
+[`packages/components/php/amqp/share/NOTES.md`](../../packages/components/php/amqp/share/NOTES.md)。
 
 ## 5. 版本与更新
 
