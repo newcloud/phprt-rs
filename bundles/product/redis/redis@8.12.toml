@@ -1,0 +1,17 @@
+# redis 8.12 系列默认 Product Bundle。
+
+[product]
+product = "redis"
+series = "8.12"
+package_name = "redis"
+tag = "default"
+features = ["tls", "jemalloc"]
+
+[product_build.lto]
+enabled = false
+
+[deps]
+openssl = "3.5"
+
+[dep_sources]
+openssl = "managed"

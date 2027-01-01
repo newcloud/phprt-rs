@@ -1,0 +1,12 @@
+# beanstalkd 1.13 线；GitHub tag 为 v1.13，归档里的版本号是 1.13。
+
+[versions."1.13"]
+artifacts = [
+  { version = "1.13", url = "https://github.com/beanstalkd/beanstalkd/archive/refs/tags/v1.13.tar.gz", sha256 = "26292dcdc0a7011d2f8ad968612f2cd8b2ef07687224876015399ae85e9e5263" },
+]
+
+[upstream]
+url = "https://github.com/beanstalkd/beanstalkd.git/info/refs?service=git-upload-pack"
+link = "refs/tags/(?P<link>v[0-9][0-9.]*)\\n"
+version = "^v(?P<version>[0-9]+(?:\\.[0-9]+)*)$"
+join = "https://github.com/beanstalkd/beanstalkd/archive/refs/tags/{link}.tar.gz"

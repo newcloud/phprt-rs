@@ -4,7 +4,7 @@
 
 | 你是 | 从这里开始 | 内容 |
 | --- | --- | --- |
-| 用户 | [manual/README.md](manual/README.md) | 安装、命令、配置、输出、Package recipes 快速入门、PHP / nginx / GreatSQL / OCI 专用操作 |
+| 用户 | [manual/README.md](manual/README.md) | 安装、命令、配置、输出、Package recipes 快速入门、PHP / nginx / GreatSQL / Redis / Beanstalkd / OCI 专用操作 |
 | 设计者 / 开发 agent | [design/README.md](design/README.md) | Package、recipes 模型、bundle、source、domain、solver、架构 |
 | 用户项目里的 agent | [agents/README.md](agents/README.md) | 改 Package recipes 的硬规则、任务路由、执行步骤、验收和常见错误 |
 | 查历史 | [plan/](plan/) | 未实现方案，只作设计依据，不代表当前行为 |
@@ -24,6 +24,8 @@
 | 加 PHP 扩展、改 `./configure` | [manual/PHP.md](manual/PHP.md) |
 | 加 nginx 模块、改编译模块 | [manual/NGINX.md](manual/NGINX.md) |
 | 装 GreatSQL、初始化数据目录、启动服务 | [manual/GREATSQL.md](manual/GREATSQL.md) |
+| 装 Redis 服务端、TLS 和 feature | [manual/REDIS.md](manual/REDIS.md) |
+| 装 Beanstalkd 工作队列服务 | [manual/BEANSTALKD.md](manual/BEANSTALKD.md) |
 | 用 OCI 镜像编译 | [manual/OCI.md](manual/OCI.md) |
 | 从安装树产出最小 OCI 运行镜像 | [manual/RUNTIME-IMAGE.md](manual/RUNTIME-IMAGE.md) |
 | 看 Package / recipes / bundle / source 的设计关系 | [design/README.md#recipes](design/README.md#recipes) |

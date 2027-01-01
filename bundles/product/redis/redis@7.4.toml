@@ -1,0 +1,17 @@
+# redis 7.4 系列默认 Product Bundle。
+
+[product]
+product = "redis"
+series = "7.4"
+package_name = "redis"
+tag = "default"
+features = ["tls", "jemalloc"]
+
+[product_build.lto]
+enabled = false
+
+[deps]
+openssl = "3.5"
+
+[dep_sources]
+openssl = "managed"

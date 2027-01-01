@@ -1,0 +1,14 @@
+schema = 1
+
+kind = "product"
+name = "redis"
+series = ["7.4", "8.12"]
+
+recipe = "redis.star"
+
+# Redis TLS 需要 OpenSSL；只在 tls feature 开启时进入依赖图。
+[deps."7.4"]
+openssl = ["3.5"]
+
+[deps."8.12"]
+openssl = ["3.5"]

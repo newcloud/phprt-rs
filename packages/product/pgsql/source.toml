@@ -1,11 +1,13 @@
 # PostgreSQL 产品源码版本线；补丁与下载地址集中在 source.toml。
 # 复用 libpq 已有的 PostgreSQL 源码包，服务端和客户端库来自同一上游版本。
 [versions."18"]
+upstream = "pg18"
 artifacts = [
   { version = "18.7", url = "https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2", sha256 = "441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd" },
 ]
 
 [versions."19"]
+upstream = "pg19"
 artifacts = [
   { version = "19.0", url = "https://ftp.postgresql.org/pub/source/v19.0/postgresql-19.0.tar.bz2", sha256 = "a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d" },
 ]

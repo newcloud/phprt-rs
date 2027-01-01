@@ -1,0 +1,10 @@
+# beanstalkd 1.13 系列默认 Product Bundle。
+
+[product]
+product = "beanstalkd"
+series = "1.13"
+package_name = "beanstalkd"
+tag = "default"
+
+[product_build.lto]
+enabled = false

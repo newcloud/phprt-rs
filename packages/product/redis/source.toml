@@ -1,0 +1,26 @@
+# Redis 产品源码版本线；补丁与下载地址集中在 source.toml。
+# 7.4 是 7.x 的最新线，8.12 是 8.x 的最新线。
+
+[versions."7.4"]
+upstream = "redis74"
+artifacts = [
+  { version = "7.4.12", url = "https://download.redis.io/releases/redis-7.4.12.tar.gz", sha256 = "56588ee1648539556f2b6cf4e873e3734afbbe40fa952fec2fcd6b6d7dae2924" },
+]
+
+[versions."8.12"]
+upstream = "redis812"
+artifacts = [
+  { version = "8.12.2", url = "https://download.redis.io/releases/redis-8.12.2.tar.gz", sha256 = "4e8d8d5d9922eff2357a1c091bf1dc88438c3cded5dd1a826b38d0a8dd667c00" },
+]
+
+[upstreams.redis74]
+url = "https://download.redis.io/releases/"
+link = 'href="redis-(?P<link>7\.4\.[0-9]+)\.tar\.gz"'
+version = '^(?P<version>7\.4\.[0-9]+)$'
+join = "https://download.redis.io/releases/redis-{link}.tar.gz"
+
+[upstreams.redis812]
+url = "https://download.redis.io/releases/"
+link = 'href="redis-(?P<link>8\.12\.[0-9]+)\.tar\.gz"'
+version = '^(?P<version>8\.12\.[0-9]+)$'
+join = "https://download.redis.io/releases/redis-{link}.tar.gz"

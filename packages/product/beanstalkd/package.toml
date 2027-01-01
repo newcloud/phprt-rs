@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "product"
+name = "beanstalkd"
+series = "1.13"
+
+recipe = "beanstalkd.star"
