@@ -143,6 +143,210 @@ pub fn main(name: &str) -> ! {
     std::process::exit(127);
 }
 
+// ---- 构建侧：建软链接、改走 wrapper 的节点环境（只在执行期，签名已经算完） ----
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+/// 软链接布局（照 Spack compiler_wrapper）：根目录通用名，子目录按工具链。
+const LINKS: &[(&str, &str)] = &[
+    ("", "cc"),
+    ("", "c++"),
+    ("gcc", "gcc"),
+    ("gcc", "g++"),
+    ("clang", "clang"),
+    ("clang", "clang++"),
+];
+
+/// `<build-dir>/ccwrap/`：建好全部软链接，指向 `exe`（当前 phprt）。已经指向它的不动。
+pub fn ensure_links(dir: &Path, exe: &Path) -> Result<()> {
+    for (sub, name) in LINKS {
+        let parent = dir.join(sub);
+        fs::create_dir_all(&parent).with_context(|| format!("建不了 {}", parent.display()))?;
+        let link = parent.join(name);
+        if fs::read_link(&link).is_ok_and(|target| target == exe) {
+            continue;
+        }
+        let tmp = parent.join(format!(".{name}.{}", std::process::id()));
+        let _ = fs::remove_file(&tmp);
+        std::os::unix::fs::symlink(exe, &tmp)
+            .with_context(|| format!("建不了软链接 {}", tmp.display()))?;
+        fs::rename(&tmp, &link).with_context(|| format!("换不了 {}", link.display()))?;
+    }
+    Ok(())
+}
+
+/// 本次构建的 wrapper 目录 `<build-dir>/ccwrap`，软链接指向当前 phprt。
+pub fn prepare(build_dir: &Path) -> Result<PathBuf> {
+    let exe = std::env::current_exe().context("读不到当前 phprt 可执行文件")?;
+    let dir = build_dir.join("ccwrap");
+    ensure_links(&dir, &exe)?;
+    Ok(dir)
+}
+
+/// 编译器名字属于哪个工具链子目录。
+fn family(program: &str) -> &'static str {
+    let name = Path::new(program)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if name.contains("clang") {
+        "clang"
+    } else {
+        "gcc"
+    }
+}
+
+/// wrapper 的绝对路径：名字本身是 wrapper 名就用同名链接，否则用工具链子目录里的 gcc / clang 系。
+fn wrapper_path(dir: &Path, program: &str, cxx: bool) -> PathBuf {
+    let fam = family(program);
+    let name = Path::new(program)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match name.as_str() {
+        "cc" | "c++" => dir.join(&name),
+        "gcc" | "g++" | "clang" | "clang++" => dir.join(fam).join(&name),
+        _ => {
+            let base = match (fam, cxx) {
+                ("clang", false) => "clang",
+                ("clang", true) => "clang++",
+                (_, false) => "gcc",
+                (_, true) => "g++",
+            };
+            dir.join(fam).join(base)
+        }
+    }
+}
+
+fn is_sccache(word: &str) -> bool {
+    Path::new(word).file_name().is_some_and(|n| n == "sccache")
+}
+
+/// 在 PATH 里找程序的绝对路径，跳过 wrapper 目录；找不到返回 None。
+fn resolve(program: &str, path: &str, skip: &Path) -> Option<String> {
+    if program.contains('/') {
+        return Path::new(program).is_file().then(|| program.to_owned());
+    }
+    path.split(':')
+        .filter(|d| !d.is_empty() && !Path::new(d).starts_with(skip))
+        .map(|d| Path::new(d).join(program))
+        .find(|cand| cand.is_file())
+        .map(|cand| cand.display().to_string())
+}
+
+fn is_lto(tok: &str) -> bool {
+    tok.starts_with("-flto") || tok == "-ffat-lto-objects" || tok == "-fno-fat-lto-objects"
+}
+
+/// 从 `key` 里拿走满足 `pick` 的参数，其余留下。
+fn take(env: &mut BTreeMap<String, String>, key: &str, pick: impl Fn(&str) -> bool) -> Vec<String> {
+    let Some(value) = env.get(key).cloned() else {
+        return Vec::new();
+    };
+    let (taken, kept): (Vec<&str>, Vec<&str>) = value.split_whitespace().partition(|t| pick(t));
+    env.insert(key.to_owned(), kept.join(" "));
+    taken.into_iter().map(str::to_owned).collect()
+}
+
+/// 节点走 wrapper 时的执行期改动。`cc` / `cxx` 是节点没写 `CC` / `CXX` 时用的默认名；
+/// `sccache` 为 true 时 sccache 放进 wrapper 里（wrapper → sccache → 真实编译器）。
+pub struct Apply<'a> {
+    pub dir: &'a Path,
+    pub cc: &'a str,
+    pub cxx: &'a str,
+    pub sccache: bool,
+}
+
+impl Apply<'_> {
+    /// 改环境：拿走 LTO / `-fuse-ld=`，`CC` / `CXX` 换成 wrapper 绝对路径，PATH 前置链接目录。
+    /// cmake 的 `-DCMAKE_{C,CXX}_COMPILER=<名字>` 换成同一个绝对路径（写了绝对路径的不动）。
+    pub fn apply(&self, env: &mut BTreeMap<String, String>, commands: &mut [phprt_build::Cmd]) {
+        let path = env.get("PATH").cloned().unwrap_or_default();
+        let mut compile = take(env, "CFLAGS", is_lto);
+        for tok in take(env, "CXXFLAGS", is_lto) {
+            if !compile.contains(&tok) {
+                compile.push(tok);
+            }
+        }
+        let link = take(env, "LDFLAGS", |t| is_lto(t) || t.starts_with("-fuse-ld="));
+        env.insert(ENV_COMPILE.to_owned(), compile.join(" "));
+        env.insert(ENV_LINK.to_owned(), link.join(" "));
+
+        let mut wrappers = BTreeMap::new();
+        let mut families = Vec::new();
+        for (key, real_key, fallback, cxx) in [
+            ("CC", ENV_CC, self.cc, false),
+            ("CXX", ENV_CXX, self.cxx, true),
+        ] {
+            let current = env
+                .get(key)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| fallback.to_owned());
+            let mut words: Vec<&str> = current.split_whitespace().collect();
+            // 节点自己写了 `sccache gcc`：sccache 也放进 wrapper 里。
+            let launcher = !words.is_empty() && is_sccache(words[0]);
+            if launcher {
+                words.remove(0);
+            }
+            let Some(program) = words.first().copied() else {
+                continue;
+            };
+            let Some(real) = resolve(program, &path, self.dir) else {
+                // 这台机器没有这个编译器（比如没装 g++）：不接 wrapper，照原样交给构建系统报错。
+                continue;
+            };
+            let mut value = vec![real];
+            value.extend(words[1..].iter().map(|w| w.to_string()));
+            if self.sccache || launcher {
+                value.insert(0, "sccache".to_owned());
+            }
+            env.insert(real_key.to_owned(), value.join(" "));
+            let wrapper = wrapper_path(self.dir, program, cxx);
+            env.insert(key.to_owned(), wrapper.display().to_string());
+            wrappers.insert(key, wrapper);
+            let fam = family(program);
+            if !families.contains(&fam) {
+                families.push(fam);
+            }
+        }
+        let mut front: Vec<String> = vec![self.dir.display().to_string()];
+        front.extend(
+            families
+                .iter()
+                .map(|f| self.dir.join(f).display().to_string()),
+        );
+        let value = if path.is_empty() {
+            front.join(":")
+        } else {
+            format!("{}:{path}", front.join(":"))
+        };
+        env.insert("PATH".to_owned(), value);
+
+        if let Some(phprt_build::Cmd::Program { program, args }) = commands.first_mut()
+            && program == "cmake"
+        {
+            for (key, var) in [("CC", "CMAKE_C_COMPILER"), ("CXX", "CMAKE_CXX_COMPILER")] {
+                let Some(wrapper) = wrappers.get(key) else {
+                    continue;
+                };
+                let prefix = format!("-D{var}=");
+                for arg in args.iter_mut() {
+                    if let Some(value) = arg.strip_prefix(&prefix)
+                        && !value.contains('/')
+                    {
+                        *arg = format!("{prefix}{}", wrapper.display());
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +457,147 @@ mod tests {
         assert!(build("cc", &args("-c x.c"), env(&[])).is_none());
         assert!(build("c++", &args("-c x.c"), env(&[(ENV_CC, "gcc")])).is_none());
         assert!(build("cc", &args("-c x.c"), env(&[(ENV_CC, "  ")])).is_none());
+    }
+
+    fn fake_bin(root: &Path, names: &[&str]) -> PathBuf {
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for name in names {
+            fs::write(bin.join(name), "").unwrap();
+        }
+        bin
+    }
+
+    #[test]
+    fn links_are_laid_out_by_toolchain_and_idempotent() {
+        let root = std::env::temp_dir().join(format!("phprt-ccwrap-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let exe = root.join("phprt");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&exe, "").unwrap();
+        let dir = root.join("ccwrap");
+        ensure_links(&dir, &exe).unwrap();
+        ensure_links(&dir, &exe).unwrap();
+        for rel in [
+            "cc",
+            "c++",
+            "gcc/gcc",
+            "gcc/g++",
+            "clang/clang",
+            "clang/clang++",
+        ] {
+            assert_eq!(fs::read_link(dir.join(rel)).unwrap(), exe, "{rel}");
+        }
+        assert!(!dir.join("gcc/clang").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_moves_lto_and_points_cc_at_wrapper() {
+        let root = std::env::temp_dir().join(format!("phprt-ccwrap-apply-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bin = fake_bin(&root, &["gcc", "g++", "clang", "clang++"]);
+        let dir = root.join("ccwrap");
+        let mut env: BTreeMap<String, String> = [
+            ("CFLAGS", "-O2 -flto=auto -ffat-lto-objects"),
+            ("CXXFLAGS", "-O2 -flto=auto -ffat-lto-objects"),
+            ("LDFLAGS", "-L/opt/x/lib -Wl,-rpath,/opt/x/lib -fuse-ld=bfd"),
+            ("PATH", &format!("{}:{}", dir.display(), bin.display())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let apply = Apply {
+            dir: &dir,
+            cc: "gcc",
+            cxx: "g++",
+            sccache: false,
+        };
+        let mut commands = vec![phprt_build::Cmd::Program {
+            program: "cmake".into(),
+            args: vec![
+                "-DCMAKE_C_COMPILER=gcc".into(),
+                "-DCMAKE_CXX_COMPILER=/abs/g++".into(),
+            ],
+        }];
+        apply.apply(&mut env, &mut commands);
+        assert_eq!(env["CFLAGS"], "-O2");
+        assert_eq!(env["CXXFLAGS"], "-O2");
+        assert_eq!(env["LDFLAGS"], "-L/opt/x/lib -Wl,-rpath,/opt/x/lib");
+        assert_eq!(env[ENV_COMPILE], "-flto=auto -ffat-lto-objects");
+        assert_eq!(env[ENV_LINK], "-fuse-ld=bfd");
+        assert_eq!(env[ENV_CC], bin.join("gcc").display().to_string());
+        assert_eq!(env["CC"], dir.join("gcc/gcc").display().to_string());
+        assert_eq!(env["CXX"], dir.join("gcc/g++").display().to_string());
+        assert!(env["PATH"].starts_with(&format!(
+            "{}:{}:",
+            dir.display(),
+            dir.join("gcc").display()
+        )));
+        let phprt_build::Cmd::Program { args, .. } = &commands[0] else {
+            unreachable!()
+        };
+        assert_eq!(
+            args[0],
+            format!("-DCMAKE_C_COMPILER={}", dir.join("gcc/gcc").display())
+        );
+        assert_eq!(args[1], "-DCMAKE_CXX_COMPILER=/abs/g++");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_puts_sccache_inside_and_keeps_clang_family() {
+        let root =
+            std::env::temp_dir().join(format!("phprt-ccwrap-sccache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bin = fake_bin(&root, &["clang", "clang++"]);
+        let dir = root.join("ccwrap");
+        let mut env: BTreeMap<String, String> = [
+            ("CC", "sccache clang"),
+            ("PATH", &bin.display().to_string()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let apply = Apply {
+            dir: &dir,
+            cc: "gcc",
+            cxx: "clang++",
+            sccache: false,
+        };
+        apply.apply(&mut env, &mut []);
+        assert_eq!(
+            env[ENV_CC],
+            format!("sccache {}", bin.join("clang").display())
+        );
+        assert_eq!(env["CC"], dir.join("clang/clang").display().to_string());
+        assert_eq!(env[ENV_CXX], bin.join("clang++").display().to_string());
+        assert!(!env["PATH"].contains("/gcc"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_skips_missing_compiler() {
+        let root = std::env::temp_dir().join(format!("phprt-ccwrap-miss-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bin = fake_bin(&root, &["gcc"]);
+        let dir = root.join("ccwrap");
+        let mut env: BTreeMap<String, String> = [("PATH".to_owned(), bin.display().to_string())]
+            .into_iter()
+            .collect();
+        let apply = Apply {
+            dir: &dir,
+            cc: "gcc",
+            cxx: "g++",
+            sccache: true,
+        };
+        apply.apply(&mut env, &mut []);
+        assert_eq!(
+            env[ENV_CC],
+            format!("sccache {}", bin.join("gcc").display())
+        );
+        assert!(!env.contains_key("CXX"));
+        assert!(!env.contains_key(ENV_CXX));
+        let _ = fs::remove_dir_all(&root);
     }
 }

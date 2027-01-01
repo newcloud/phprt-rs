@@ -715,6 +715,17 @@ pub fn run(
     let parallel = opts.parallel;
     let host = HostEnv::from_process();
     let sccache = Sccache::from_process(Some(product))?;
+    let ccwrap_dir = crate::ccwrap::prepare(&paths.build_dir)?;
+    let (wrap_cc, wrap_cxx) = (
+        crate::toolchain::cc_name(Some(product)),
+        crate::toolchain::cxx_name(Some(product)),
+    );
+    let ccwrap = crate::ccwrap::Apply {
+        dir: &ccwrap_dir,
+        cc: &wrap_cc,
+        cxx: &wrap_cxx,
+        sccache: sccache.is_some(),
+    };
     let main = variant::main_variant(opts.static_link);
     let requests = &plan.requests;
     // 只要有任何 static 变体，就可能需要 pkg-config --static。
@@ -803,6 +814,7 @@ pub fn run(
                     host: &host,
                     parallel,
                     sccache: sccache.as_ref(),
+                    ccwrap: Some(&ccwrap),
                     goproxy: opts.goproxy,
                     root: &root,
                     tools_dir: &tools_dir,
@@ -1147,7 +1159,9 @@ pub fn run(
             );
         }
         add_host_env(&mut env, &host, parallel);
-        if let Some(sccache) = &sccache {
+        if target.kind != Kind::Tool && !target.prebuilt {
+            ccwrap.apply(&mut env, &mut commands);
+        } else if let Some(sccache) = &sccache {
             // CMake 里 CC="sccache gcc" 会被当成"编译器是 sccache、gcc 是第一个参数"，
             // bundled 项目的 autoconf / ASM 步骤会直接跑 `sccache -D...` 失败；
             // cmake 自己的编译走 CMAKE_*_COMPILER_LAUNCHER，环境里的 CC / CXX
@@ -1344,6 +1358,7 @@ struct NodeStepEnv<'a> {
     host: &'a HostEnv,
     parallel: usize,
     sccache: Option<&'a Sccache>,
+    ccwrap: Option<&'a crate::ccwrap::Apply<'a>>,
     goproxy: Option<&'a str>,
     root: &'a Path,
     tools_dir: &'a Path,
@@ -1361,10 +1376,17 @@ fn node_step(
     run: &NodeStepEnv<'_>,
     tool_finish: &mut BTreeMap<String, ToolFinish>,
 ) -> Result<Step> {
-    let finish_env = |env: &mut BTreeMap<String, String>| {
+    // 工具节点不走 wrapper（不链接依赖库）；预编译包不调编译器。
+    let wrap = run
+        .ccwrap
+        .filter(|_| target.kind != Kind::Tool && !target.prebuilt);
+    let finish_env = |env: &mut BTreeMap<String, String>, commands: &mut [Cmd]| {
         add_host_env(env, run.host, run.parallel);
-        if let Some(sccache) = run.sccache {
-            sccache.apply(env);
+        match (wrap, run.sccache) {
+            // sccache 放进 wrapper 里（Apply::sccache），外面不再套。
+            (Some(apply), _) => apply.apply(env, commands),
+            (None, Some(sccache)) => sccache.apply(env),
+            (None, None) => {}
         }
         if let Some(value) = run.goproxy {
             env.insert("GOPROXY".to_owned(), value.to_owned());
@@ -1382,7 +1404,8 @@ fn node_step(
             .map(|item| prefix.join(item))
             .collect();
         let mut env = planned.env.clone();
-        finish_env(&mut env);
+        let mut commands = planned.commands.clone();
+        finish_env(&mut env, &mut commands);
         if target.url.is_empty() {
             fs::create_dir_all(&planned.work)
                 .with_context(|| format!("建不了构建目录 {}", planned.work.display()))?;
@@ -1405,7 +1428,7 @@ fn node_step(
             dep: None,
             cwd: planned.work.clone(),
             copy_from: None,
-            commands: planned.commands.clone(),
+            commands,
             labels: Vec::new(),
             env,
             artifacts,
@@ -1434,13 +1457,14 @@ fn node_step(
         .map(|item| entry.prefix.join(item))
         .collect();
     let mut env = planned.env.clone();
-    finish_env(&mut env);
+    let mut commands = planned.commands.clone();
+    finish_env(&mut env, &mut commands);
     Ok(Step {
         tag: step_tag(target),
         dep: Some(dep_key(&target.name, node_variant)),
         cwd: planned.work.clone(),
         copy_from: None,
-        commands: planned.commands.clone(),
+        commands,
         labels: planned.labels.clone(),
         env,
         artifacts: artifacts_abs,
@@ -1681,6 +1705,17 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
     let root = paths.root.clone();
     let host = HostEnv::from_process();
     let sccache = Sccache::from_process(None)?;
+    let ccwrap_dir = crate::ccwrap::prepare(&paths.build_dir)?;
+    let (wrap_cc, wrap_cxx) = (
+        crate::toolchain::cc_name(None),
+        crate::toolchain::cxx_name(None),
+    );
+    let ccwrap = crate::ccwrap::Apply {
+        dir: &ccwrap_dir,
+        cc: &wrap_cc,
+        cxx: &wrap_cxx,
+        sccache: sccache.is_some(),
+    };
     let requests = &plan.requests;
     let tool_sigs: BTreeMap<(String, String), String> = plan
         .tools
@@ -1712,6 +1747,7 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
                     host: &host,
                     parallel: opts.parallel,
                     sccache: sccache.as_ref(),
+                    ccwrap: Some(&ccwrap),
                     goproxy: opts.goproxy,
                     root: &root,
                     tools_dir: &paths.tools,
