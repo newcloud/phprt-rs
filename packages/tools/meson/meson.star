@@ -13,7 +13,7 @@ def target(ctx):
         ),
         artifacts = ["bin/meson"],
         # keep_rpath：meson install 不改写 rpath。meson 节点走编译器 wrapper 时由 phprt 选
-        # （packages/toolchain.toml 的 [flow.meson.ccwrap]）；补丁说明见文件头。
+        # （packages/buildflow.toml 的 [flow.meson.ccwrap]）；补丁说明见文件头。
         # 没有 .patch 的版本线要先核对补丁能否打上再加。
         features = {
             "keep_rpath": feature(

@@ -2121,10 +2121,13 @@ fn run_body(
         product_package_id,
     };
     // 能力表每次都加载并校验，即使这次选 system：文件坏了是仓库资源的 bug。
-    let linker_table = linker::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
+    let linker_table = linker::Table::load(
+        &repo.resources.packages_root.join("toolchain.toml"),
+        &repo.resources.packages_root.join("buildflow.toml"),
+    )?;
     let lto_table = lto::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let ccwrap_flows =
-        ccwrap::FlowRules::load(&repo.resources.packages_root.join("toolchain.toml"))?;
+        ccwrap::FlowRules::load(&repo.resources.packages_root.join("buildflow.toml"))?;
     let compiler_table =
         compiler::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let install_tools_table =
@@ -6944,10 +6947,13 @@ fn run_lib(
     let layers = BundleLayers::load_platform_only(selected_platform, &metas, &platform)?;
     let bundle = layers.effective(&platform)?;
 
-    let linker_table = linker::Table::load(&resources.packages_root.join("toolchain.toml"))?;
+    let linker_table = linker::Table::load(
+        &resources.packages_root.join("toolchain.toml"),
+        &resources.packages_root.join("buildflow.toml"),
+    )?;
     let lto_table = lto::Table::load(&resources.packages_root.join("toolchain.toml"))?;
     let ccwrap_defaults = ccwrap::Defaults {
-        flows: ccwrap::FlowRules::load(&resources.packages_root.join("toolchain.toml"))?,
+        flows: ccwrap::FlowRules::load(&resources.packages_root.join("buildflow.toml"))?,
         ..bundle.ccwrap.clone()
     };
     let compiler_table = compiler::Table::load(&resources.packages_root.join("toolchain.toml"))?;

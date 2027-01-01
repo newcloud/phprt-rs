@@ -52,7 +52,7 @@ wrapper 是 phprt 内部把参数交给编译器的一种方式。两条路径�
 | 约束：recipe | dep / 产品 / 组件 recipe 可声明「必须」或「禁止」wrapper，写法照 `lto = "off"`；不写表示两种都行 |
 | 约束：工具节点 | 始终走环境变量；tool recipe 写「必须」报错 |
 | 能力：meson | meson 的 tool recipe 声明 feature `keep_rpath`：选中时构建 meson 前打补丁，安装时不改写 rpath（补丁无条件生效，不看环境变量）。宿主 meson 没有这个 feature |
-| 约束：Build Flow | `packages/toolchain.toml` 只写 meson 的一条：`[flow.meson.ccwrap] tool_feature = "keep_rpath"`，即 meson 节点走 wrapper 时，用到的 meson 必须带这个 feature。autoconf / cmake / script 能走 wrapper 是事实，不配置 |
+| 约束：Build Flow | `packages/buildflow.toml`（原在 `toolchain.toml`，见 JOBSERVER-MATRIX.md 第 1 步）只写 meson 的一条：`[flow.meson.ccwrap] tool_feature = "keep_rpath"`，即 meson 节点走 wrapper 时，用到的 meson 必须带这个 feature。autoconf / cmake / script 能走 wrapper 是事实，不配置 |
 | 意图 | 没有 CLI 参数 |
 
 **推导（每个节点）：**

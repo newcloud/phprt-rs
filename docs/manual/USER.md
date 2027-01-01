@@ -434,7 +434,7 @@ phprt install php@8.5 --static
 - `plan` / `plan --json` 的 dep 节点会显示 `variant shared` / `variant static`；
   同一个 dep 需要两个变体时会出现两个节点。
 
-Linker 由能力表 `packages/toolchain.toml` 声明（`[linkers.*]` 和 `[flow.*.linker]`），
+Linker 由能力表 `packages/toolchain.toml` 的 `[linkers.*]` 和 `packages/buildflow.toml` 的 `[flow.*.linker]` 声明，
 按工具链生成组合，用户可以强制指定：
 
 1. `--linker`：用户强制指定组合，用它。

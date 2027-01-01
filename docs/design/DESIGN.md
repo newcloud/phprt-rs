@@ -412,7 +412,8 @@ packages/
 ├── components/<产品>/<名字>/ 外部组件包
 ├── dep/<名字>/            依赖包
 ├── tools/<名字>/          工具包
-├── toolchain.toml         Linker 能力表 [linkers.*] 与三种 Flow 的接入声明 [flow.*.linker]
+├── toolchain.toml         Linker 能力表 [linkers.*]、编译器族与 LTO 配方 [compilers.*]
+├── buildflow.toml         Build Flow 接入声明 [flow.*.linker]、[flow.meson.ccwrap]
 ├── images.toml            镜像家族 [families.*] + 包名映射 [package_maps.*]
 └── defs.star
 

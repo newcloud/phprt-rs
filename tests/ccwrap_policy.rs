@@ -32,7 +32,12 @@ fn fixture(name: &str, recipe_ccwrap: &str, bundle: &str) -> Fixture {
     let root = std::env::temp_dir().join(format!("phprt-ccwrap-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("packages")).unwrap();
-    for file in ["defs.star", "toolchain.toml", "images.toml"] {
+    for file in [
+        "defs.star",
+        "toolchain.toml",
+        "buildflow.toml",
+        "images.toml",
+    ] {
         fs::copy(
             repo().join("packages").join(file),
             root.join("packages").join(file),

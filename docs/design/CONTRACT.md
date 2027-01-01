@@ -446,7 +446,7 @@ phprt 把依赖的 `-I` / `-L` / rpath、LTO 参数和 `-fuse-ld=` 交给编译�
 
 - 工具节点、预编译包始终走环境变量。
 - meson 构建的节点：meson 安装时会删掉它看不到的 rpath（wrapper 加的），所以
-  `packages/toolchain.toml` 写了 `[flow.meson.ccwrap] tool_feature = "keep_rpath"` 才能走 wrapper：
+  `packages/buildflow.toml` 写了 `[flow.meson.ccwrap] tool_feature = "keep_rpath"` 才能走 wrapper：
   推导同上表，走 wrapper 时用带 tool feature `keep_rpath` 的 meson（自建，补丁
   `packages/tools/meson/patches/keep-rpath-1.13.patch` 让 meson install 不改写 rpath），走环境变量时用
   不带补丁的 meson（宿主优先）。同一次构建里两种 meson 按节点各用各的，目录并存。没有这段配置时

@@ -337,24 +337,34 @@ impl Table {
     /// 读取并严格校验能力表；文件不存在按空表处理。
     ///
     /// 每次运行都要调用，即使本次选的是 `system`：文件坏了是 recipes 的 bug。
-    pub fn load(path: &Path) -> Result<Self> {
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Table::default());
-            }
-            Err(err) => return Err(err).with_context(|| format!("读不到 {}", path.display())),
-        };
-        let value: toml::Value = toml::from_str(&text)
-            .with_context(|| format!("{} 不是合法的 toolchain 表", path.display()))?;
-        Self::parse(&value, path)
+    /// `path` 是 `toolchain.toml`（`[linkers.*]`），`flow_path` 是 `buildflow.toml`（`[flow.*.linker]`）。
+    pub fn load(path: &Path, flow_path: &Path) -> Result<Self> {
+        let value = read_toml(path)?;
+        let flows = read_toml(flow_path)?;
+        Self::parse(&value, path, &flows, flow_path)
     }
 
-    fn parse(value: &toml::Value, path: &Path) -> Result<Self> {
+    fn parse(
+        value: &toml::Value,
+        path: &Path,
+        flow_value: &toml::Value,
+        flow_path: &Path,
+    ) -> Result<Self> {
         let table = value
             .as_table()
             .ok_or_else(|| anyhow!("{} 的顶层必须是表", path.display()))?;
-        only_keys(table, &["linkers", "flow", "compilers"], path, "顶层")?;
+        if table.contains_key("flow") {
+            bail!(
+                "{} 里不能写 [flow.*]：Build Flow 的接入声明在 {}",
+                path.display(),
+                flow_path.display()
+            );
+        }
+        only_keys(table, &["linkers", "compilers"], path, "顶层")?;
+        let flow_table = flow_value
+            .as_table()
+            .ok_or_else(|| anyhow!("{} 的顶层必须是表", flow_path.display()))?;
+        only_keys(flow_table, &["flow"], flow_path, "顶层")?;
 
         let mut linkers = BTreeMap::new();
         if let Some(value) = table.get("linkers") {
@@ -368,7 +378,8 @@ impl Table {
         }
 
         let mut flows = BTreeMap::new();
-        if let Some(value) = table.get("flow") {
+        if let Some(value) = flow_table.get("flow") {
+            let path = flow_path;
             let entries = value
                 .as_table()
                 .ok_or_else(|| anyhow!("{} 的 flow 必须是表", path.display()))?;
@@ -804,6 +815,18 @@ fn min_upper(left: Bound, right: Bound) -> Bound {
     }
 }
 
+/// 读一个 TOML 文件；不存在按空表处理。
+pub(crate) fn read_toml(path: &Path) -> Result<toml::Value> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(toml::Value::Table(toml::Table::new()));
+        }
+        Err(err) => return Err(err).with_context(|| format!("读不到 {}", path.display())),
+    };
+    toml::from_str(&text).with_context(|| format!("{} 不是合法 TOML", path.display()))
+}
+
 fn only_keys(table: &toml::Table, allowed: &[&str], path: &Path, label: &str) -> Result<()> {
     for key in table.keys() {
         if !allowed.contains(&key.as_str()) {
@@ -1061,7 +1084,7 @@ pub fn check_flows(resolved: &Resolved, order: &[&crate::recipe::Target]) -> Res
         };
         if !flows.contains_key(&kind) {
             bail!(
-                "linker={name} 需要 [flow.{}.linker] 声明，packages/toolchain.toml 里没有；\
+                "linker={name} 需要 [flow.{}.linker] 声明，packages/buildflow.toml 里没有；\
                  具名 Linker 不能静默退回系统默认",
                 kind.as_str()
             );
@@ -1118,7 +1141,7 @@ pub fn target_usage(
     };
     let spec = flows.get(&kind).ok_or_else(|| {
         anyhow!(
-            "linker={name} 需要 [flow.{}.linker] 声明，packages/toolchain.toml 里没有",
+            "linker={name} 需要 [flow.{}.linker] 声明，packages/buildflow.toml 里没有",
             kind.as_str()
         )
     })?;
@@ -1275,16 +1298,32 @@ impl FlowSpec {
 mod tests {
     use super::*;
 
+    /// 测试文本里 `[flow.*]` 和其余内容写在一起；拆成 toolchain.toml 和 buildflow.toml 两份。
+    fn split(text: &str) -> (toml::Value, toml::Value) {
+        let mut value: toml::Value = toml::from_str(text).unwrap();
+        let mut flows = toml::Table::new();
+        if let Some(flow) = value.as_table_mut().unwrap().remove("flow") {
+            flows.insert("flow".to_owned(), flow);
+        }
+        (value, toml::Value::Table(flows))
+    }
+
+    fn parse_text(text: &str) -> Result<Table> {
+        let (value, flows) = split(text);
+        Table::parse(
+            &value,
+            Path::new("toolchain.toml"),
+            &flows,
+            Path::new("buildflow.toml"),
+        )
+    }
+
     fn table(text: &str) -> Table {
-        let value: toml::Value = toml::from_str(text).unwrap();
-        Table::parse(&value, Path::new("toolchain.toml")).unwrap()
+        parse_text(text).unwrap()
     }
 
     fn table_err(text: &str) -> String {
-        let value: toml::Value = toml::from_str(text).unwrap();
-        Table::parse(&value, Path::new("toolchain.toml"))
-            .unwrap_err()
-            .to_string()
+        parse_text(text).unwrap_err().to_string()
     }
 
     const BASE: &str = r#"
@@ -1318,9 +1357,30 @@ template = "-fuse-ld={linker}"
 "#;
 
     #[test]
+    fn flow_in_toolchain_toml_is_rejected() {
+        let value: toml::Value = toml::from_str(BASE).unwrap();
+        let err = Table::parse(
+            &value,
+            Path::new("toolchain.toml"),
+            &toml::Value::Table(toml::Table::new()),
+            Path::new("buildflow.toml"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("不能写 [flow.*]") && err.contains("buildflow.toml"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn repo_table_declares_lld_with_cmake_value() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/toolchain.toml");
-        let table = Table::load(&path).unwrap();
+        let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("packages");
+        let table = Table::load(
+            &packages.join("toolchain.toml"),
+            &packages.join("buildflow.toml"),
+        )
+        .unwrap();
         assert_eq!(table.linkers["lld"].executables, ["ld.lld"]);
         let spec = &table.flows[&FlowKind::Cmake];
         assert_eq!(

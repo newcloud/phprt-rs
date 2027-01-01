@@ -159,6 +159,7 @@ if [[ "$SPLIT_PACKAGES" -eq 1 ]]; then
     mkdir -p "$pkg/packages"
     install -m 0644 "$REPO_ROOT/packages/defs.star" "$pkg/packages/defs.star"
     install -m 0644 "$REPO_ROOT/packages/toolchain.toml" "$pkg/packages/toolchain.toml"
+    install -m 0644 "$REPO_ROOT/packages/buildflow.toml" "$pkg/packages/buildflow.toml"
     install -m 0644 "$REPO_ROOT/packages/images.toml" "$pkg/packages/images.toml"
     install -m 0644 "$REPO_ROOT/packages/install-tools.toml" "$pkg/packages/install-tools.toml"
     cp -a "$REPO_ROOT/bundles" "$pkg/bundles"

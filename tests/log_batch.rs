@@ -57,7 +57,12 @@ fn fixture(name: &str) -> Fixture {
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&logs);
     fs::create_dir_all(root.join("packages")).unwrap();
-    for file in ["defs.star", "toolchain.toml", "images.toml"] {
+    for file in [
+        "defs.star",
+        "toolchain.toml",
+        "buildflow.toml",
+        "images.toml",
+    ] {
         fs::copy(
             repo().join("packages").join(file),
             root.join("packages").join(file),

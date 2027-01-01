@@ -1,0 +1,40 @@
+# Build Flow 接入声明：每种 Flow 怎么接 Linker 和编译器 wrapper。
+#
+# 参数怎么拼（位置、顺序、合并、冲突检测）是按 method 实现的固定机制，
+# 在 Rust 里；这里只声明用哪个 method、模板和变量名。
+# 具名 Linker 和编译器族、LTO 能力表在 toolchain.toml。
+
+# Autoconf：configure 自己读 LDFLAGS。
+[flow.autoconf.linker]
+method   = "env"
+name     = "LDFLAGS"
+template = "-fuse-ld={linker}"
+
+# Script：写进环境，recipe 需要显式转发（见 docs/design/TOOLS.md）。
+[flow.script.linker]
+method   = "env"
+name     = "LDFLAGS"
+template = "-fuse-ld={linker}"
+
+# Meson：节点走编译器 wrapper 时，rpath 在 wrapper 加的链接参数里，meson install 看不到会删掉；
+# 用带 tool feature keep_rpath 的 meson（packages/tools/meson）。没有这一段时 meson 节点只走环境变量。
+[flow.meson.ccwrap]
+tool_feature = "keep_rpath"
+
+# Meson：setup 时读 LDFLAGS（之后保存在构建目录里）。
+[flow.meson.linker]
+method   = "env"
+name     = "LDFLAGS"
+template = "-fuse-ld={linker}"
+
+# CMake：3.29 起用变量，更早或版本未知时合并 flags。
+[[flow.cmake.linker.rules]]
+version  = ">=3.29"
+method   = "cmake_variable"
+name     = "CMAKE_LINKER_TYPE"
+values   = { bfd = "BFD", mold = "MOLD", lld = "LLD" }
+
+[[flow.cmake.linker.rules]]
+version  = "*"
+method   = "cmake_flags"
+template = "-fuse-ld={linker}"

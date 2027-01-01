@@ -1,4 +1,4 @@
-# Linker 能力表 + 三种 Build Flow 的接入声明。
+# 工具链能力表：具名 Linker、编译器族和 LTO 配方。Build Flow 的接入声明在 buildflow.toml。
 #
 # Linker 的选择顺序：--linker > 选中编译器族的 [compilers.<族>] linker。Bundle 不配置
 # Linker；两者都是硬要求，缺工具时报错，不回退。
@@ -20,41 +20,6 @@ platforms   = ["linux"]
 [linkers.lld]
 executables = ["ld.lld"]
 platforms   = ["linux"]
-
-# Autoconf：configure 自己读 LDFLAGS。
-[flow.autoconf.linker]
-method   = "env"
-name     = "LDFLAGS"
-template = "-fuse-ld={linker}"
-
-# Script：写进环境，recipe 需要显式转发（见 docs/design/TOOLS.md）。
-[flow.script.linker]
-method   = "env"
-name     = "LDFLAGS"
-template = "-fuse-ld={linker}"
-
-# Meson：节点走编译器 wrapper 时，rpath 在 wrapper 加的链接参数里，meson install 看不到会删掉；
-# 用带 tool feature keep_rpath 的 meson（packages/tools/meson）。没有这一段时 meson 节点只走环境变量。
-[flow.meson.ccwrap]
-tool_feature = "keep_rpath"
-
-# Meson：setup 时读 LDFLAGS（之后保存在构建目录里）。
-[flow.meson.linker]
-method   = "env"
-name     = "LDFLAGS"
-template = "-fuse-ld={linker}"
-
-# CMake：3.29 起用变量，更早或版本未知时合并 flags。
-[[flow.cmake.linker.rules]]
-version  = ">=3.29"
-method   = "cmake_variable"
-name     = "CMAKE_LINKER_TYPE"
-values   = { bfd = "BFD", mold = "MOLD", lld = "LLD" }
-
-[[flow.cmake.linker.rules]]
-version  = "*"
-method   = "cmake_flags"
-template = "-fuse-ld={linker}"
 
 # 编译器族能力表：一个族就是一整套工具链（编译器、binutils 组、Linker、LTO 配方）。
 # 显式选中某族时注入 CC / CXX / AR / RANLIB / NM（CMake 另注入对应 CMAKE_* 变量），

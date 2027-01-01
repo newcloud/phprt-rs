@@ -6,7 +6,7 @@ Meson 在 phprt 里按节点走不走编译器 wrapper 分两条路径；两条�
 | 类别 | 什么节点使用 | 是否打补丁 | 行为 |
 | --- | --- | --- | --- |
 | 原版（不带 `keep_rpath`） | meson 节点走环境变量（`[toolchain.ccwrap] enabled = false` 或没有 wrapper 规则） | 否，宿主满足时优先用宿主 meson；自建时是未打补丁源码 | meson install 会调用 `depfixer.py` 处理 rpath，按它自己看到的链接参数重写 |
-| 补丁版（`keep_rpath` tool feature） | meson 节点走编译器 wrapper，且 `packages/toolchain.toml` 的 `[flow.meson.ccwrap] tool_feature = "keep_rpath"` 选中它 | 是，构建时执行 `packages/tools/meson/patches/keep-rpath-1.13.patch` | meson install 不改写 rpath，保留 phprt wrapper 写进链接命令的 rpath |
+| 补丁版（`keep_rpath` tool feature） | meson 节点走编译器 wrapper，且 `packages/buildflow.toml` 的 `[flow.meson.ccwrap] tool_feature = "keep_rpath"` 选中它 | 是，构建时执行 `packages/tools/meson/patches/keep-rpath-1.13.patch` | meson install 不改写 rpath，保留 phprt wrapper 写进链接命令的 rpath |
 
 ## 为什么需要两类
 

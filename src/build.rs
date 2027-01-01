@@ -1633,8 +1633,12 @@ fn plan_nodes(
                 // 前缀由签名决定：先用占位前缀渲染一次算签名，再用真实前缀渲染执行用的命令。
                 let node_tools = resolution.tools_of(&target.id()).to_vec();
                 let tool_prefixes = resolution.prefixes(&target.id());
+                // `for_sig` 时 `{package_dir}` 留成原文：签名不随仓库位置变，文件内容另按
+                // package_file_digests 进签名。
                 let render =
-                    |prefix: &Path| -> Result<(PathBuf, BTreeMap<String, String>, Vec<Cmd>)> {
+                    |prefix: &Path,
+                     for_sig: bool|
+                     -> Result<(PathBuf, BTreeMap<String, String>, Vec<Cmd>)> {
                         let work = tool_work_dir(&paths.root, target, prefix);
                         let mut env = tool_build_env(&tool_prefixes);
                         let mut node_ctx = ctx(
@@ -1656,7 +1660,11 @@ fn plan_nodes(
                             None => Vec::new(),
                         };
                         // 选中的 tool feature：make 追加在基础 Flow 之后，`{package_dir}` 指 recipe 目录。
-                        node_ctx.package_dir = render::package_dir_of(target);
+                        node_ctx.package_dir = if for_sig {
+                            "{package_dir}".to_owned()
+                        } else {
+                            render::package_dir_of(target)
+                        };
                         for name in &target.selected_features {
                             let feature = target
                                 .features
@@ -1674,7 +1682,7 @@ fn plan_nodes(
                     &target.version,
                     BUILD_ID_PLACEHOLDER,
                 );
-                let (_, env, commands) = render(&placeholder)?;
+                let (_, env, commands) = render(&placeholder, true)?;
                 let artifacts = artifacts_expanded(&target.artifacts, target);
                 let facts = compiler
                     .as_ref()
@@ -1690,7 +1698,7 @@ fn plan_nodes(
                     &opts.build_environment_strip.with_tool(None),
                 );
                 let prefix = layout::tool_prefix(&paths.tools, &target.name, &target.version, &sig);
-                let (work, env, commands) = render(&prefix)?;
+                let (work, env, commands) = render(&prefix, false)?;
                 let key = target.id();
                 real_prefixes.insert(key.clone(), prefix.clone());
                 resolution = opts.tools.with_prefixes(&real_prefixes);

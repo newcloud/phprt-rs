@@ -469,7 +469,7 @@ pub fn decide(
     if is_meson(target) && flows.meson_tool_feature.is_none() {
         if constraint == Some(RecipeCcwrap::Required) {
             anyhow::bail!(
-                "{} 声明 ccwrap = \"required\"，但 packages/toolchain.toml 没有 [flow.meson.ccwrap]，\
+                "{} 声明 ccwrap = \"required\"，但 packages/buildflow.toml 没有 [flow.meson.ccwrap]，\
                  meson 构建的节点不能走 wrapper",
                 target.id()
             );

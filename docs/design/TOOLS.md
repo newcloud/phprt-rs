@@ -387,7 +387,7 @@ recipe 的 `env` 里。
 
 - 每个 feature 额外生成一个工具节点，id 是 `tool:<名字>@<版本>+<feature>`，和原版并存，
   目录也分开（签名不同）。
-- 选不选只由 phprt 推导（`packages/toolchain.toml` 的 Build Flow 约束），bundle 和命令行不选。
+- 选不选只由 phprt 推导（`packages/buildflow.toml` 的 Build Flow 约束），bundle 和命令行不选。
   现在只有一条：meson 节点走编译器 wrapper 时要 meson 带 `keep_rpath`（`[flow.meson.ccwrap]`，
   见 CONTRACT.md「编译器 wrapper 策略」）。
 - 要求了 feature 时跳过宿主：宿主工具算作不带任何 feature；catalog 里没有声明这个 feature
