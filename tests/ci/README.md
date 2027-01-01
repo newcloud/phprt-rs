@@ -27,10 +27,21 @@ tests/ci/
   README.md
   php-ext-matrix.sh     # 可选：多 PHP 版本扩展 plan/编译矩阵脚本
   php-reset-install.sh  # 可复用：PHP 7.4～8.6 并发 --reset 安装 + 可选 --static
+  sched-check.py        # 可复用：按实际时间线核对调度顺序
   history/
     20261129-1238-ffi/
       note.md       # 一句话描述 + 未测项 + 可能问题
       test.sh       # 这次实际跑的脚本，可以硬编码、可以很脏
+```
+
+## 调度顺序核对脚本
+
+`tests/ci/sched-check.py` 读批次目录的 `steps.tsv` 和各 dep 节点日志：日志里引用了别的
+opt 前缀（`-L` / `-I` / `PKG_CONFIG_PATH`），那个节点就必须在本节点开始前完成，否则报 `BAD`。
+用来发现漏掉的依赖边；cmake 找不到可选依赖只会跳过、不报错，光看构建成功发现不了。
+
+```bash
+tests/ci/sched-check.py .phprt/build/logs/<批次>/steps.tsv
 ```
 
 ## 多版本 PHP --reset / --static 安装脚本
