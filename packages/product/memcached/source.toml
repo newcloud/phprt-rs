@@ -1,0 +1,11 @@
+# Memcached 1.6 系列源码包；从 memcached.org 官方发布页获取。
+
+[versions."1.6"]
+artifacts = [
+  { version = "1.6.47", url = "https://memcached.org/files/memcached-1.6.47.tar.gz", sha256 = "1a8ecf423b528147f8fb7a1ef36228e09e705ca58f8f8aa2efc09e7d43b5b13e" },
+]
+
+[upstream]
+url = "https://memcached.org/"
+link = "href=\"(?P<link>https://(?:www\\.)?memcached\\.org/files/memcached-1\\.6\\.[0-9]+\\.tar\\.gz)\""
+version = "memcached-(?P<version>1\\.6\\.[0-9]+)\\.tar\\.gz"

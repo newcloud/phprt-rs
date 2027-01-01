@@ -1,0 +1,15 @@
+; PHP memcached session 保存配置片段（php.ini 或 conf.d/*.ini）。
+;
+; session.save_path 使用 Memcached 地址 host:port；需要多个地址时按 php-memcached
+; 支持的分隔写法填写（本模板只演示单地址）。
+; memcached.sess_prefix 默认 memc.sess.key.，session key 为 <prefix><session_id>。
+; session 数据的过期时间由 PHP session.gc_maxlifetime 控制。
+
+session.save_handler = memcached
+session.save_path = "127.0.0.1:11211"
+
+; 可选：和 php-memcached 3.4 默认值一致的设置，按需调整
+; memcached.sess_binary_protocol = On
+; memcached.sess_consistent_hash = On
+; memcached.sess_prefix = "memc.sess.key."
+; memcached.sess_locking = On

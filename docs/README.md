@@ -4,7 +4,7 @@
 
 | 你是 | 从这里开始 | 内容 |
 | --- | --- | --- |
-| 用户 | [manual/README.md](manual/README.md) | 安装、命令、配置、输出、Package recipes 快速入门、PHP / nginx / GreatSQL / PostgreSQL / MariaDB / Redis / Beanstalkd / Kafka / RabbitMQ / OCI 专用操作 |
+| 用户 | [manual/README.md](manual/README.md) | 安装、命令、配置、输出、Package recipes 快速入门、PHP / nginx / GreatSQL / PostgreSQL / MariaDB / Redis / Memcached / Beanstalkd / Kafka / RabbitMQ / OCI 专用操作 |
 | 设计者 / 开发 agent | [design/README.md](design/README.md) | Package、recipes 模型、bundle、source、domain、solver、架构 |
 | 用户项目里的 agent | [agents/README.md](agents/README.md) | 改 Package recipes 的硬规则、任务路由、执行步骤、验收和常见错误 |
 | 查历史 | [plan/](plan/) | 未实现方案，只作设计依据，不代表当前行为 |
@@ -27,10 +27,12 @@
 | 装 PostgreSQL / PostGIS、初始化和功能支持 | [manual/PGSQL.md](manual/PGSQL.md) |
 | 装 MariaDB、初始化、启动和连接 | [manual/MARIADB.md](manual/MARIADB.md) |
 | 装 Redis 服务端、TLS 和 feature | [manual/REDIS.md](manual/REDIS.md) |
+| 装 Memcached 内存缓存服务 | [manual/MEMCACHED.md](manual/MEMCACHED.md) |
 | 装 Beanstalkd 工作队列服务 | [manual/BEANSTALKD.md](manual/BEANSTALKD.md) |
 | 装 Kafka 服务端（官方二进制包） | [manual/KAFKA.md](manual/KAFKA.md) |
 | 装 RabbitMQ 服务端（官方二进制包，Erlang 由宿主提供） | [manual/RABBITMQ.md](manual/RABBITMQ.md) |
 | RabbitMQ 产品接入方案（已完成） | [history/completed/RABBITMQ-PRODUCT.md](history/completed/RABBITMQ-PRODUCT.md) |
+| Memcached 产品接入方案（已完成） | [history/completed/MEMCACHED-PRODUCT.md](history/completed/MEMCACHED-PRODUCT.md) |
 | 用 OCI 镜像编译 | [manual/OCI.md](manual/OCI.md) |
 | 从安装树产出最小 OCI 运行镜像 | [manual/RUNTIME-IMAGE.md](manual/RUNTIME-IMAGE.md) |
 | 看 Package / recipes / bundle / source 的设计关系 | [design/README.md#recipes](design/README.md#recipes) |

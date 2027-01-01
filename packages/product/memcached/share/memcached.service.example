@@ -1,0 +1,28 @@
+# Memcached systemd --user service 模板。
+#
+# 占位符：
+#   @TREE@       Memcached 安装树绝对路径，例如 /home/z/testphp/phprtv3/.phprt/memcached-1.6.47
+#   @LISTEN@     监听地址，例如 127.0.0.1
+#   @PORT@       监听端口，例如 11211
+#   @MEMORY_MB@  内存上限（MiB），例如 64
+#
+# 使用前替换占位符，复制到 ~/.config/systemd/user/memcached.service，再执行：
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now memcached.service
+#   systemctl --user status memcached.service
+#
+# Memcached 默认前台运行（不要加 -d），这里用 Type=simple；-U 0 关闭 UDP 监听。
+# 运行期参数（内存、监听地址、端口）由 ExecStart 直接传入，不需要数据目录。
+
+[Unit]
+Description=Memcached server (phprt)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=@TREE@/bin/memcached -l @LISTEN@ -p @PORT@ -U 0 -m @MEMORY_MB@
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,10 @@
+schema = 1
+
+kind = "product"
+name = "memcached"
+series = "1.6"
+
+recipe = "memcached.star"
+
+[deps]
+libevent = ["2.1"]

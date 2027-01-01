@@ -1,0 +1,13 @@
+# memcached 1.6 系列默认 Product Bundle。
+
+[product]
+product = "memcached"
+series = "1.6"
+package_name = "memcached"
+tag = "default"
+
+[product_build.lto]
+enabled = false
+
+[deps]
+libevent = "2.1"
