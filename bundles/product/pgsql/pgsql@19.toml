@@ -1,0 +1,17 @@
+# pgsql 19 系列默认 Product Bundle。
+
+[product]
+product = "pgsql"
+series = "19"
+package_name = "pgsql"
+tag = "default"
+
+[product_build.lto]
+enabled = false
+
+[deps]
+openssl = "3.5"
+
+[dep_sources]
+openssl = "managed"
+zlib = "managed"
