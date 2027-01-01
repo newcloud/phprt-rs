@@ -11,6 +11,7 @@ enabled = false
 
 [components]
 postgis = "3.6"
+pgvector = "1.0"
 
 [deps]
 pcre2 = "10.49"

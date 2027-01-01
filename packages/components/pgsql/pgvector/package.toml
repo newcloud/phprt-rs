@@ -1,0 +1,10 @@
+schema = 1
+
+kind = "component"
+name = "pgvector"
+product = "pgsql"
+
+recipe = "pgvector.star"
+
+[compat."1.0"]
+series = ["18", "19"]

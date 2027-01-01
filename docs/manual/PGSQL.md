@@ -1,6 +1,6 @@
-# PostgreSQL / PostGIS 手册
+# PostgreSQL / PostGIS / pgvector 手册
 
-这篇只写 `pgsql` 产品和 `postgis` 组件专用的安装、初始化、运行、功能支持和已知限制。
+这篇只写 `pgsql` 产品以及 `postgis` / `pgvector` 组件专用的安装、初始化、运行、功能支持和已知限制。
 通用的下载、离线、代理、全局安装、输出和 `scheme` 参数见 [USER.md](USER.md)。
 
 ## 1. 安装
@@ -58,6 +58,27 @@ phprt add pgsql@18 postgis
 配置先只启用 core、topology、tiger geocoder、address_standardizer；关闭
 `--without-raster`、`--without-sfcgal`、`--without-gui`。
 
+### 1.3 pgvector
+
+pgvector 也是 `pgsql` 的外部组件，默认不安装：
+
+```bash
+phprt add pgsql@18 pgvector
+# 或：phprt install pgsql@18 --component pgvector
+```
+
+当前组件版本为 1.0.0，支持 `pgsql` 18 / 19（上游 1.0.0 要求 PostgreSQL 15+），
+无外部依赖。它没有 configure，使用 PGXS Makefile，由 `pgsql` profile 的 `pgxs` 模式
+调用 `make PG_CONFIG={tree}/bin/pg_config` 构建和安装。
+
+安装产物：`lib/vector.so`、`share/extension/vector*`。
+
+初始化后：
+
+```sql
+CREATE EXTENSION vector;
+```
+
 ## 2. 初始化、启动和连接
 
 用普通用户运行，不要把数据目录放在安装树里：
@@ -106,7 +127,21 @@ SELECT postgis_version();
 | postgis_sfcgal / SFCGAL | 不支持（当前未构建） | `CREATE EXTENSION postgis_sfcgal` 报 `extension "postgis_sfcgal" is not available` |
 | GUI（shp2pgsql-gui） | 不支持（当前关闭） | configure 传了 `--without-gui`；命令行 shp2pgsql 可用 |
 
-## 4. 发现的问题与待确认
+## 4. pgvector 功能支持情况
+
+在 `pgsql@18` 和 `pgsql@19` + pgvector 1.0.0 上验证：
+
+| 功能 | 支持情况 | 验证内容 |
+| --- | --- | --- |
+| `CREATE EXTENSION vector` | 支持 | `extversion` = `1.0.0` |
+| `vector` 类型与距离操作符 | 支持 | `<->`（L2）、`<=>`（cosine）、`<#>`（inner product） |
+| `halfvec` / `sparsevec` / `bit` | 支持 | 类型创建与距离运算；bit 的 Hamming 距离操作符是 `<~>` |
+| HNSW 索引 | 支持 | `USING hnsw` 创建成功，`EXPLAIN` 走 Index Scan |
+| IVFFlat 索引 | 支持 | `USING ivfflat` 创建成功 |
+| 上游 SQL 回归 | 支持 | `make installcheck` 14/14 通过（18 和 19 均通过） |
+| TAP 测试 | 未跑 | 只跑了 PGXS `installcheck`，未跑 `prove_installcheck` |
+
+## 5. 发现的问题与待确认
 
 1. **PROJ 数据路径（已验证，无问题）**：`postgis_full_version()` 在
    `.phprt/opt/proj-.../share/proj/proj.db` 存在时显示该 opt 路径；已实测把
@@ -127,7 +162,7 @@ SELECT postgis_version();
 6. **`ST_FromGeobuf` 不存在**：这是 PostGIS 3.6 上游没有该函数，不是本安装缺文件；
    Geobuf 输出 `ST_AsGeobuf` 可用。
 
-## 5. 验收记录
+## 6. 验收记录
 
 - `pgsql@18` 基础能力：`tests/ci/history/20270101-2050-pgsql-basic/`
 - `pgsql@19` 构建：`tests/ci/history/20270101-2100-pgsql19/`
@@ -137,3 +172,21 @@ SELECT postgis_version();
 - PostGIS 拆分依赖：`tests/ci/history/20270101-2040-postgis-deps/`
 - PROJ 数据路径 / opt 可删验证：`tests/ci/history/20270101-2140-proj-reloc/`
 - PostGIS 上游回归子集：`tests/ci/history/20270101-2230-postgis-regress/`
+- pgvector 接入与回归：`tests/ci/history/20270101-2300-pgvector/`
+- PHP 关联测试：`tests/ci/history/20270101-2340-pgsql-php/`
+
+## 7. PHP 关联测试
+
+`packages/product/pgsql/share/` 提供 PHP 连接 PostGIS / pgvector 的烟测脚本：
+
+```bash
+PHP_BIN=/path/to/php bash packages/product/pgsql/share/php-integration-test.sh
+```
+
+要求 `PHP_BIN` 启用了 `pgsql` 和 `pdo_pgsql` 扩展。脚本会启动临时 `pgsql@18` 实例，
+通过 pgsql 和 PDO pgsql 两种方式验证：
+
+- PostGIS：`postgis_version()`、`ST_Distance()`、`ST_AsGeoJSON()`
+- pgvector：`vector(3)` 最近邻查询、参数化距离查询
+
+通过时输出 `PHP_INTEGRATION_OK`。

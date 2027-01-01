@@ -23,6 +23,19 @@ PROFILE = product_profile(
                 "share/contrib/postgis*",
             ],
         ),
+        # 只有 PGXS Makefile、没有 configure 的扩展（如 pgvector）。
+        "pgxs": mode(
+            strategy = "standalone",
+            steps = [
+                "make PG_CONFIG={tree}/bin/pg_config {flags}",
+                "make PG_CONFIG={tree}/bin/pg_config install",
+            ],
+            artifacts = [
+                # pgxs 模式当前只用于 pgvector；安装的扩展名是 vector，不是组件名 pgvector。
+                "lib/vector.so",
+                "share/extension/vector*",
+            ],
+        ),
     },
     defaults = {"bundled": "standalone", "external": "standalone"},
     runtime = runtime(

@@ -349,6 +349,14 @@ phprt 的通用能力（bundle、lock、离线、OCI、依赖隔离本身）不�
 >
 > 2027-01-01 回归子集：PostGIS core 13 项、topology 8 项、address_standardizer 5 项
 > 在 18/19 上全部通过；记录见 `tests/ci/history/20270101-2230-postgis-regress/`。
+>
+> 2027-01-01 pgvector：已新增 `pgvector` 1.0 外部组件（`pgxs` 模式），`pgsql@18` /
+> `pgsql@19` 构建通过，上游 `make installcheck` 14/14 通过；记录见
+> `tests/ci/history/20270101-2300-pgvector/`。
+>
+> 2027-01-01 PHP 关联测试：`packages/product/pgsql/share/` 增加 PHP 烟测，pgsql /
+> pdo_pgsql 两种扩展连接 PostGIS 与 pgvector 通过；记录见
+> `tests/ci/history/20270101-2340-pgsql-php/`。
 
 PostGIS 本体太大，不作为一个整体直接接入和测试。先把它的依赖拆成独立的 dep，
 每个库单独接入、单独验证；PostGIS 本体以后按需要再做，不在当前阶段做集成测试。

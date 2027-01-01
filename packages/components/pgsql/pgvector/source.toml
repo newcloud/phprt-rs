@@ -1,0 +1,11 @@
+# pgvector 1.0 源码包，供 pgsql 的 pgvector 组件使用。
+[versions."1.0"]
+artifacts = [
+  { version = "1.0.0", url = "https://github.com/pgvector/pgvector/archive/refs/tags/v1.0.0.tar.gz", sha256 = "4c51677b5620bce4544f06b34e354805ce05662be58927ae6119ce54c4d15952" },
+]
+
+[upstream]
+url = "https://github.com/pgvector/pgvector.git/info/refs?service=git-upload-pack"
+link = "refs/tags/v(?P<link>[0-9]+\\.[0-9]+\\.[0-9]+)\\n"
+version = "^(?P<version>[0-9]+\\.[0-9]+\\.[0-9]+)$"
+join = "https://github.com/pgvector/pgvector/archive/refs/tags/v{link}.tar.gz"
