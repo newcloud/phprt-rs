@@ -56,6 +56,10 @@ impl FlowKind {
         }
     }
 
+    pub fn from_name(text: &str) -> Option<Self> {
+        Self::parse(text)
+    }
+
     fn parse(text: &str) -> Option<Self> {
         match text {
             "autoconf" => Some(FlowKind::Autoconf),
@@ -500,10 +504,10 @@ fn parse_flow(
     let table = value
         .as_table()
         .ok_or_else(|| anyhow!("{} 的 flow.{} 必须是表", kind.as_str(), path.display()))?;
-    // `ccwrap` 子表由 ccwrap::FlowRules 读取（只允许写在 flow.meson）。
+    // `ccwrap` 子表由 ccwrap::FlowRules 读取（只允许写在 flow.meson），`jobserver` 由 jobserver::Rules 读取。
     only_keys(
         table,
-        &["linker", "ccwrap"],
+        &["linker", "ccwrap", "jobserver"],
         path,
         &format!("flow.{}", kind.as_str()),
     )?;

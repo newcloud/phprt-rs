@@ -168,6 +168,8 @@ fn chain_rank(steps: &[Step], times: &BTreeMap<String, u64>) -> Vec<u64> {
 /// 编译闸门和让核的运行期状态：一次 `run` 设置一次。
 struct Control {
     tier: Tier,
+    /// `--parallel`；份额 = parallel / make_slots。
+    parallel: usize,
     rank: Vec<u64>,
     /// 正在 make 的节点数、等待者（步骤下标）。
     gate: Mutex<(usize, Vec<usize>)>,
@@ -184,6 +186,8 @@ fn control() -> Option<Arc<Control>> {
 pub(crate) struct CommandGuard {
     gate: Option<Arc<Control>>,
     reserve: Option<Arc<AtomicBool>>,
+    /// 走份额时替编译工具拿着的令牌，命令结束还回。
+    share: Option<(Arc<Pool>, usize)>,
 }
 
 impl Drop for CommandGuard {
@@ -195,11 +199,51 @@ impl Drop for CommandGuard {
         if let Some(done) = self.reserve.take() {
             done.store(true, Ordering::Relaxed);
         }
+        if let Some((pool, held)) = self.share.take() {
+            for _ in 0..held {
+                let _ = pool.release();
+            }
+        }
     }
 }
 
 fn is_make(label: &str) -> bool {
     matches!(label, "make" | "build")
+}
+
+/// 走份额时的份额：编译步骤、工具不认当前池、写了 `fallback_arg` 才有。份额 = parallel / make_slots，
+/// 不超过池里的令牌数 + 1。
+fn fallback_share(
+    use_: &crate::JobserverUse,
+    joins: bool,
+    make: bool,
+    control: &Control,
+) -> Option<usize> {
+    if joins || !make || use_.fallback_arg.is_none() {
+        return None;
+    }
+    let tokens = control
+        .parallel
+        .saturating_sub(control.tier.make_slots)
+        .max(1);
+    Some(share_of(control.parallel, control.tier).min(tokens + 1))
+}
+
+/// 份额：`parallel / make_slots`，最少 1。
+pub(crate) fn share_of(parallel: usize, tier: Tier) -> usize {
+    (parallel / tier.make_slots.max(1)).max(1)
+}
+
+/// 走份额时命令要追加的参数（`{share}` 换成份额）；不走份额时 None。
+pub(crate) fn fallback_arg(step: &Step, label: &str) -> Option<String> {
+    let (pool, control) = (pool()?, control()?);
+    let joins = match &*pool {
+        Pool::Pipe(_) => step.jobserver.pipe,
+        Pool::Fifo { .. } => step.jobserver.fifo,
+    };
+    let share = fallback_share(&step.jobserver, joins, is_make(label), &control)?;
+    let template = step.jobserver.fallback_arg.as_deref()?;
+    Some(template.replace("{share}", &share.to_string()))
 }
 
 fn is_serial(label: &str) -> bool {
@@ -217,16 +261,40 @@ pub(crate) fn before_command(
     let mut guard = CommandGuard {
         gate: None,
         reserve: None,
+        share: None,
     };
     let (Some(pool), Some(control)) = (pool(), control()) else {
         return guard;
     };
     // 覆盖 step.env 里的 MAKEFLAGS=-jN；cmake 的并行度交给 make / ninja 的 jobserver。
     command.env_remove("CMAKE_BUILD_PARALLEL_LEVEL");
-    pool.configure(command);
+    let joins = match &*pool {
+        Pool::Pipe(_) => step.jobserver.pipe,
+        Pool::Fifo { .. } => step.jobserver.fifo,
+    };
+    let share = fallback_share(&step.jobserver, joins, is_make(label), &control);
+    if share.is_some() {
+        // 编译工具不认这个池：不传池参数（免得它打警告），按份额跑。
+        for key in ["MAKEFLAGS", "MFLAGS", "CARGO_MAKEFLAGS"] {
+            command.env_remove(key);
+        }
+    } else {
+        pool.configure(command);
+    }
     if is_make(label) && !step.exclusive {
         enter_gate(&control, index);
         guard.gate = Some(control.clone());
+    }
+    if let Some(share) = share {
+        // 节点自己占一个名额（和 make 自带的免费令牌一样），再从池里拿 份额 - 1 个。
+        let mut held = 0;
+        for _ in 1..share {
+            if pool.acquire().is_err() {
+                break;
+            }
+            held += 1;
+        }
+        guard.share = Some((pool.clone(), held));
     }
     if control.tier.serial_reserve {
         if is_make(label) {
@@ -305,6 +373,7 @@ pub(crate) fn run(
     order.sort_by(|a, b| rank[*b].cmp(&rank[*a]).then(a.cmp(b)));
     *CONTROL.lock().unwrap() = Some(Arc::new(Control {
         tier,
+        parallel,
         rank,
         gate: Mutex::new((0, Vec::new())),
         cond: Condvar::new(),

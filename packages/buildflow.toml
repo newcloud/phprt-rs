@@ -1,4 +1,4 @@
-# Build Flow 接入声明：每种 Flow 怎么接 Linker 和编译器 wrapper。
+# Build Flow 接入声明：每种 Flow 怎么接 Linker、编译器 wrapper 和共享 jobserver。
 #
 # 参数怎么拼（位置、顺序、合并、冲突检测）是按 method 实现的固定机制，
 # 在 Rust 里；这里只声明用哪个 method、模板和变量名。
@@ -16,11 +16,21 @@ method   = "env"
 name     = "LDFLAGS"
 template = "-fuse-ld={linker}"
 
+# 编译由 make 执行，两种池都接。
+[flow.autoconf.jobserver]
+tool      = "make"
+protocols = ["fifo", "pipe"]
+
 # Script：写进环境，recipe 需要显式转发（见 docs/design/TOOLS.md）。
 [flow.script.linker]
 method   = "env"
 name     = "LDFLAGS"
 template = "-fuse-ld={linker}"
+
+# 以 make 开头的命令按 make 对待；其他命令不管（编译量按很小算）。
+[flow.script.jobserver]
+tool      = "make"
+protocols = ["fifo", "pipe"]
 
 # Meson：节点走编译器 wrapper 时，rpath 在 wrapper 加的链接参数里，meson install 看不到会删掉；
 # 用带 tool feature keep_rpath 的 meson（packages/tools/meson）。没有这一段时 meson 节点只走环境变量。
@@ -33,6 +43,14 @@ method   = "env"
 name     = "LDFLAGS"
 template = "-fuse-ld={linker}"
 
+# 编译由 ninja 执行：1.13 起在 Posix 上只认 fifo，不认管道（ninja 手册「GNU Jobserver support」）。
+# 池是管道、或 ninja 低于 1.13 时走份额：phprt 先替它从池里拿 份额 - 1 个令牌，再追加 -j{share}。
+[flow.meson.jobserver]
+tool         = "ninja"
+protocols    = ["fifo"]
+min_version  = "1.13"
+fallback_arg = "-j{share}"
+
 # CMake：3.29 起用变量，更早或版本未知时合并 flags。
 [[flow.cmake.linker.rules]]
 version  = ">=3.29"
@@ -44,3 +62,8 @@ values   = { bfd = "BFD", mold = "MOLD", lld = "LLD" }
 version  = "*"
 method   = "cmake_flags"
 template = "-fuse-ld={linker}"
+
+# 没有 recipe 指定 -G：生成器是 Unix Makefiles，cmake --build 调 make。
+[flow.cmake.jobserver]
+tool      = "make"
+protocols = ["fifo", "pipe"]

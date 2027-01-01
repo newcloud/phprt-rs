@@ -829,6 +829,7 @@ pub fn run(
                 plan,
                 &NodeStepEnv {
                     host: &host,
+                    jobserver: &opts.jobserver,
                     parallel,
                     sccache: sccache.as_ref(),
                     ccwrap: Some(&ccwrap),
@@ -1231,6 +1232,11 @@ pub fn run(
             reuse: None,
             after: Vec::new(),
             exclusive: false,
+            jobserver: jobserver_use(
+                &opts.jobserver,
+                target,
+                plan.resolution.tools_of(&target.id()),
+            ),
         });
         step_targets.push(target);
     }
@@ -1384,6 +1390,7 @@ pub fn run(
 /// 工具 / 依赖步骤的执行期环境：宿主变量、并行度、sccache、GOPROXY。
 struct NodeStepEnv<'a> {
     host: &'a HostEnv,
+    jobserver: &'a crate::jobserver::Rules,
     parallel: usize,
     sccache: Option<&'a Sccache>,
     ccwrap: Option<&'a crate::ccwrap::Apply<'a>>,
@@ -1462,6 +1469,11 @@ fn node_step(
         println!("注意: {note}");
     }
     let wrap = run.ccwrap.filter(|_| decision.wrapper);
+    let jobserver = jobserver_use(
+        run.jobserver,
+        target,
+        plan.resolution.tools_of(&target.id()),
+    );
     let finish_env = |env: &mut BTreeMap<String, String>, commands: &mut [Cmd]| {
         if wrap.is_some() {
             crate::ccwrap::take_paths(env, commands);
@@ -1527,6 +1539,7 @@ fn node_step(
             reuse: None,
             after: Vec::new(),
             exclusive: false,
+            jobserver: jobserver.clone(),
         });
     }
     let key = (target.name.clone(), node_variant);
@@ -1557,6 +1570,7 @@ fn node_step(
         reuse: None,
         after: Vec::new(),
         exclusive: false,
+        jobserver,
     })
 }
 
@@ -1867,6 +1881,7 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
                 plan,
                 &NodeStepEnv {
                     host: &host,
+                    jobserver: &opts.jobserver,
                     parallel: opts.parallel,
                     sccache: sccache.as_ref(),
                     ccwrap: Some(&ccwrap),
@@ -1909,6 +1924,26 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
         Some(&handler),
     )?;
     Ok(())
+}
+
+/// 节点的编译工具怎么接共享 jobserver：按它的 Build Flow 查 `[flow.<名>.jobserver]`，工具版本取
+/// 本节点解析到的那个（如 meson 节点的 ninja）。
+fn jobserver_use(
+    rules: &crate::jobserver::Rules,
+    target: &Target,
+    tools: &[crate::tools::ResolvedTool],
+) -> phprt_build::JobserverUse {
+    rules.usage_of(
+        crate::linker::flow_kind(target.kind, target.build.as_ref()),
+        |name| {
+            let tool = tools.iter().find(|tool| tool.name == name)?;
+            if !tool.version.is_empty() {
+                return Some(tool.version.clone());
+            }
+            // 宿主工具没写版本约束时解析结果里没有版本：这里查一次（`<名字> --version`）。
+            crate::tools::probe_program(name, &["--version"]).ok()
+        },
+    )
 }
 
 /// 本次构建的 jobserver 形式：只在会分层并发时读宿主 make 版本（串行构建不用池）。
@@ -3211,6 +3246,12 @@ fn dep_cmd_label(cmd: &Cmd) -> String {
                         "build".to_owned()
                     }
                 }
+                // meson compile 调 ninja 编译：和 cmake --build 一样按编译步骤（进编译闸门）。
+                "meson" => match words.next() {
+                    Some("compile") => "build".to_owned(),
+                    Some("install") => "install".to_owned(),
+                    _ => "meson".to_owned(),
+                },
                 "cmake" => {
                     if line.contains("--build") {
                         "build".to_owned()
@@ -5805,6 +5846,7 @@ mod tests {
             reuse: None,
             after: Vec::new(),
             exclusive: false,
+            jobserver: phprt_build::JobserverUse::default(),
         }
     }
 
@@ -5991,6 +6033,18 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("test -e /tmp/phprt-no-such-file"), "{err}");
+    }
+
+    #[test]
+    fn meson_compile_is_a_build_step() {
+        let label = |line: &str| dep_cmd_label(&Cmd::Shell(line.into()));
+        assert_eq!(label("meson compile -C /b/meson-build"), "build");
+        assert_eq!(
+            label("meson install -C /b/meson-build --no-rebuild"),
+            "install"
+        );
+        assert_eq!(label("meson setup x"), "meson");
+        assert_eq!(label("cmake --build /b"), "build");
     }
 
     #[test]
@@ -7509,6 +7563,7 @@ mod tests {
             reuse: None,
             after: Vec::new(),
             exclusive: false,
+            jobserver: phprt_build::JobserverUse::default(),
         }
     }
 

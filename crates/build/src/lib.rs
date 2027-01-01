@@ -61,6 +61,27 @@ pub struct Step {
     pub after: Vec<usize>,
     /// 产品节点：独占执行，期间不跑别的节点。
     pub exclusive: bool,
+    /// 这个节点的编译步骤（make / build）怎么接共享 jobserver；默认两种形式都接（make）。
+    pub jobserver: JobserverUse,
+}
+
+/// 一个节点的编译工具认哪些池形式；池的形式不在里面时走份额：从池里先拿 `份额 - 1` 个令牌
+/// （节点自己占一个名额），给编译命令追加 `fallback_arg`（`{share}` 换成份额）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobserverUse {
+    pub fifo: bool,
+    pub pipe: bool,
+    pub fallback_arg: Option<String>,
+}
+
+impl Default for JobserverUse {
+    fn default() -> Self {
+        Self {
+            fifo: true,
+            pipe: true,
+            fallback_arg: None,
+        }
+    }
 }
 
 /// 上层在步骤执行前决定的动作。
@@ -413,7 +434,10 @@ fn run_one(
             }
             Cmd::Shell(line) => {
                 let mut command = Command::new("sh");
-                command.arg("-c").arg(line);
+                match parallel::fallback_arg(step, &label) {
+                    Some(extra) => command.arg("-c").arg(format!("{line} {extra}")),
+                    None => command.arg("-c").arg(line),
+                };
                 command
             }
         };
@@ -670,6 +694,7 @@ mod tests {
             reuse: None,
             after: Vec::new(),
             exclusive: false,
+            jobserver: JobserverUse::default(),
         };
         let ui = Tracker::new(vec!["demo".into()], Mode::Plain);
         let stats = stats::Stats::start(None, false);
@@ -710,6 +735,7 @@ mod tests {
             reuse: Some("已复用".into()),
             after: Vec::new(),
             exclusive: false,
+            jobserver: JobserverUse::default(),
         };
         let summary = run(&[step], &plain()).unwrap();
         assert_eq!(summary.reused, 1);
@@ -738,6 +764,7 @@ mod tests {
             reuse: None,
             after: Vec::new(),
             exclusive: false,
+            jobserver: JobserverUse::default(),
         }
     }
 
@@ -979,6 +1006,51 @@ mod tests {
         // Tier::auto(4)：make_slots 1，池里 3 个令牌 + make 自带 1 个。
         assert!((2..=4).contains(&peak), "peak={peak}");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "fifo 没删");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 编译工具不认当前池（管道池 + 只认 fifo 的工具）：不传 MAKEFLAGS，命令追加 -j{share}，
+    /// 运行期间替它拿着 份额 - 1 个令牌，结束还回。
+    #[test]
+    fn fallback_share_when_tool_rejects_pool() {
+        let _lock = parallel_lock();
+        let root = std::env::temp_dir().join(format!("phprt-build-share-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        // 假编译命令：记下收到的参数和 MAKEFLAGS。
+        let mut step = callback_step(
+            &root,
+            "n",
+            "f() { echo \"args=$*\" > got; echo \"mf=${MAKEFLAGS:-}\" >> got; }; f",
+        );
+        step.labels = vec!["build".into()];
+        step.jobserver = JobserverUse {
+            fifo: true,
+            pipe: false,
+            fallback_arg: Some("-j{share}".into()),
+        };
+        // 另一个节点：接池的 make 步骤，照常拿到 MAKEFLAGS。
+        let mut other = callback_step(&root, "m", "echo \"mf=$MAKEFLAGS\" > got");
+        other.labels = vec!["build".into()];
+        let opts = Options {
+            ui: Mode::Plain,
+            parallel: 12,
+            nodes: Some(2),
+            times: BTreeMap::new(),
+            stats_dir: None,
+            sample_system: false,
+            jobserver: Jobserver::Pipe,
+        };
+        run_with(&[step, other], &opts, None).unwrap();
+        let got = fs::read_to_string(root.join("n/got")).unwrap();
+        // Tier::auto(12) 的 make_slots 3，被 nodes 2 压到 2：份额 12 / 2 = 6。
+        assert!(got.contains("args=-j6"), "{got}");
+        assert!(
+            got.contains("mf=\n") || got.ends_with("mf=\n"),
+            "不传池参数：{got}"
+        );
+        let got = fs::read_to_string(root.join("m/got")).unwrap();
+        assert!(got.contains("--jobserver-auth="), "{got}");
         let _ = fs::remove_dir_all(&root);
     }
 
