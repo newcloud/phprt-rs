@@ -252,6 +252,66 @@ fn take(env: &mut BTreeMap<String, String>, key: &str, pick: impl Fn(&str) -> bo
     taken.into_iter().map(str::to_owned).collect()
 }
 
+/// 节点现在能不能走 wrapper：工具节点不链接依赖库；预编译包不调编译器；meson 节点要等
+/// keep-rpath 补丁（计划第 5 步）才能走，否则 meson 安装时会删掉 wrapper 加的 rpath。
+pub fn eligible(target: &crate::recipe::Target) -> bool {
+    target.kind != crate::recipe::Kind::Tool
+        && !target.prebuilt
+        && !matches!(target.build, Some(crate::flow::BuildFlow::Meson(_)))
+}
+
+fn is_rpath(tok: &str) -> bool {
+    tok.starts_with("-Wl,-rpath,") || tok == "-Wl,--disable-new-dtags"
+}
+
+/// 接宿主环境之前调用：把 phprt 生成的 `-I`（`CPPFLAGS`）、`-L` 和 rpath（`LDFLAGS`）拿出来交给
+/// wrapper，cmake 的 `-DCMAKE_*_LINKER_FLAGS` 里的 rpath 一并去掉。宿主的值之后才接上，不受影响。
+pub fn take_paths(env: &mut BTreeMap<String, String>, commands: &mut [phprt_build::Cmd]) {
+    let include: Vec<String> = take(env, "CPPFLAGS", |t| t.starts_with("-I") && t.len() > 2)
+        .into_iter()
+        .map(|t| t[2..].to_owned())
+        .collect();
+    let mut lib = Vec::new();
+    let mut rpath = Vec::new();
+    for tok in take(env, "LDFLAGS", |t| {
+        (t.starts_with("-L") && t.len() > 2) || is_rpath(t)
+    }) {
+        if let Some(dirs) = tok.strip_prefix("-Wl,-rpath,") {
+            rpath.extend(dirs.split(':').filter(|d| !d.is_empty()).map(str::to_owned));
+        } else if let Some(dir) = tok.strip_prefix("-L") {
+            lib.push(dir.to_owned());
+        }
+    }
+    let dedupe = |list: Vec<String>| {
+        let mut seen = std::collections::BTreeSet::new();
+        list.into_iter()
+            .filter(|d| seen.insert(d.clone()))
+            .collect::<Vec<_>>()
+            .join(":")
+    };
+    env.insert(ENV_INCLUDE.to_owned(), dedupe(include));
+    env.insert(ENV_LIB.to_owned(), dedupe(lib));
+    env.insert(ENV_RPATH.to_owned(), dedupe(rpath));
+    if let Some(phprt_build::Cmd::Program { program, args }) = commands.first_mut()
+        && program == "cmake"
+    {
+        for arg in args.iter_mut() {
+            for var in [
+                "CMAKE_EXE_LINKER_FLAGS",
+                "CMAKE_SHARED_LINKER_FLAGS",
+                "CMAKE_MODULE_LINKER_FLAGS",
+            ] {
+                let prefix = format!("-D{var}=");
+                if let Some(value) = arg.strip_prefix(&prefix) {
+                    let kept: Vec<&str> =
+                        value.split_whitespace().filter(|t| !is_rpath(t)).collect();
+                    *arg = format!("{prefix}{}", kept.join(" "));
+                }
+            }
+        }
+    }
+}
+
 /// 节点走 wrapper 时的执行期改动。`cc` / `cxx` 是节点没写 `CC` / `CXX` 时用的默认名；
 /// `sccache` 为 true 时 sccache 放进 wrapper 里（wrapper → sccache → 真实编译器）。
 pub struct Apply<'a> {
@@ -599,5 +659,37 @@ mod tests {
         assert!(!env.contains_key("CXX"));
         assert!(!env.contains_key(ENV_CXX));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn take_paths_moves_phprt_dirs_and_cmake_rpath() {
+        let mut env: BTreeMap<String, String> = [
+            ("CPPFLAGS", "-I/opt/a/include -DX -I/opt/b/include"),
+            (
+                "LDFLAGS",
+                "-L/opt/a/lib -L/opt/b/lib -Wl,--disable-new-dtags -Wl,-rpath,/opt/a/lib:/opt/b/lib -Wl,-z,now",
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let mut commands = vec![phprt_build::Cmd::Program {
+            program: "cmake".into(),
+            args: vec![
+                "-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=bfd -Wl,--disable-new-dtags -Wl,-rpath,/opt/a/lib".into(),
+                "-DFOO=1".into(),
+            ],
+        }];
+        take_paths(&mut env, &mut commands);
+        assert_eq!(env["CPPFLAGS"], "-DX");
+        assert_eq!(env["LDFLAGS"], "-Wl,-z,now");
+        assert_eq!(env[ENV_INCLUDE], "/opt/a/include:/opt/b/include");
+        assert_eq!(env[ENV_LIB], "/opt/a/lib:/opt/b/lib");
+        assert_eq!(env[ENV_RPATH], "/opt/a/lib:/opt/b/lib");
+        let phprt_build::Cmd::Program { args, .. } = &commands[0] else {
+            unreachable!()
+        };
+        assert_eq!(args[0], "-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=bfd");
+        assert_eq!(args[1], "-DFOO=1");
     }
 }

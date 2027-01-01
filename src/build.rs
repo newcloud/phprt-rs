@@ -1158,8 +1158,12 @@ pub fn run(
                 usage.label()
             );
         }
+        let wrap = crate::ccwrap::eligible(target);
+        if wrap {
+            crate::ccwrap::take_paths(&mut env, &mut commands);
+        }
         add_host_env(&mut env, &host, parallel);
-        if target.kind != Kind::Tool && !target.prebuilt {
+        if wrap {
             ccwrap.apply(&mut env, &mut commands);
         } else if let Some(sccache) = &sccache {
             // CMake 里 CC="sccache gcc" 会被当成"编译器是 sccache、gcc 是第一个参数"，
@@ -1376,11 +1380,12 @@ fn node_step(
     run: &NodeStepEnv<'_>,
     tool_finish: &mut BTreeMap<String, ToolFinish>,
 ) -> Result<Step> {
-    // 工具节点不走 wrapper（不链接依赖库）；预编译包不调编译器。
-    let wrap = run
-        .ccwrap
-        .filter(|_| target.kind != Kind::Tool && !target.prebuilt);
+    // 两条路径：走 wrapper 的节点在这里改执行环境；其余节点照原样用环境变量。
+    let wrap = run.ccwrap.filter(|_| crate::ccwrap::eligible(target));
     let finish_env = |env: &mut BTreeMap<String, String>, commands: &mut [Cmd]| {
+        if wrap.is_some() {
+            crate::ccwrap::take_paths(env, commands);
+        }
         add_host_env(env, run.host, run.parallel);
         match (wrap, run.sccache) {
             // sccache 放进 wrapper 里（Apply::sccache），外面不再套。
