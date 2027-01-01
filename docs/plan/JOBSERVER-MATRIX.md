@@ -1,6 +1,7 @@
 # Build Flow 接入声明独立成 buildflow.toml；jobserver 按矩阵接入：开发计划
 
-状态：第 1～5 步已完成；§7 验收里 php-full-ext 和 OCI 待做，做完后本文件移到 `docs/history/completed/`。
+状态：第 1～5 步已完成（进度见 §6）；§7 验收：libvips 两种池已通过（`tests/ci/history/20270101-jobserver-step4-matrix/`），
+php-full-ext、OCI debian:13 gd 未做。做完后本文件移到 `docs/history/completed/`。
 
 本文件是开发依据：只做这里写了的事；开发中遇到和本文件不一样的情况，先停下来问，再改本文件。
 
@@ -172,17 +173,17 @@ pipe 写在后面 ninja 就忽略；make 4.3 把 `--jobserver-fds` / `--jobserve
 
 ## 6. 步骤
 
-| 步 | 内容 | 验证 |
-| --- | --- | --- |
-| 1 | `[flow.*]` 从 `toolchain.toml` 移到 `buildflow.toml`，加载代码改读新文件；文档里的路径一起改。不改行为 | 现有单元测试全过；`plan` 输出和改前一致 |
+| 步 | 内容 | 验证 | 进度 |
+| --- | --- | --- | --- |
+| 1 | `[flow.*]` 从 `toolchain.toml` 移到 `buildflow.toml`，加载代码改读新文件；文档里的路径一起改。不改行为 | 现有单元测试全过；`plan` 输出和改前一致 | 已完成 `f361fde` |
 
 第 1 步顺带修的 bug：tool feature 的签名里 `{package_dir}` 被展开成绝对路径，meson `+keep_rpath` 的签名随资源目录位置变，
 连带 cgif / glib / libvips 的 build_id 也变（复制一份资源目录 `plan` 就能复现）。改成算签名时 `{package_dir}` 保留原文，
 补丁内容照旧按 `package_file_digests` 进签名。已有的 meson keep_rpath 工具目录和这三个包的 opt 条目 build_id 会变一次。
-| 2 | 实测：make 4.3 见到 `fifo:` 的行为；make 4.4 把 fifo 传给子进程；ninja 1.13 用 fifo 能限住并发 | 小项目 + 计数脚本；结果写进本文件 |
-| 3 | 探测宿主 make 版本；FIFO 服务端；phprt 的闸门 / 让核改用同一个池 | 单元测试；现有分层并发测试 |
-| 4 | `[flow.*.jobserver]` 加载、校验；按矩阵传 jobserver 或份额；meson 编译步骤进闸门 | 单元测试 |
-| 5 | 文档：USER.md §10.3.1、DESIGN.md、RECIPES.md、`buildflow.toml` 注释 | `check-docs.py` |
+| 2 | 实测：make 4.3 见到 `fifo:` 的行为；make 4.4 把 fifo 传给子进程；ninja 1.13 用 fifo 能限住并发 | 小项目 + 计数脚本；结果写进本文件 | 已完成 `aeb169a`（结果见 §4.1） |
+| 3 | 探测宿主 make 版本；FIFO 服务端；phprt 的闸门 / 让核改用同一个池 | 单元测试；现有分层并发测试 | 已完成 `c209eb1` |
+| 4 | `[flow.*.jobserver]` 加载、校验；按矩阵传 jobserver 或份额；meson 编译步骤进闸门 | 单元测试 | 已完成 `54a8f10`、`13b4cfc`（测试串行） |
+| 5 | 文档：USER.md §10.3.1、DESIGN.md、RECIPES.md、`buildflow.toml` 注释 | `check-docs.py` | 已完成 `6d27dbb` |
 
 ## 7. 验收
 

@@ -1,6 +1,10 @@
 # 编译器 wrapper 合进 phprt：开发计划
 
-状态：第 1～7 步已实现；第 8 步验收和 §9 meson 补丁方案待定，定了之后本文件移到 `docs/history/completed/`。
+状态：第 1～7 步已完成（进度见 §6）；第 8 步验收未做；§9 meson 补丁方案待定。两者都完成后本文件移到 `docs/history/completed/`。
+
+期间发现并修复的问题：runtime-lib 调度漏了 dep feature 的依赖边（`874f083`，libvips 先于 imagemagick configure；
+修复前 libzip 也受影响但没报错，见 `tests/ci/sched-check.py`）；tool feature 签名随资源目录位置变（`f361fde`）；
+make 4.3 下 wrapper 子目录同名（`6d27dbb`）。
 
 原型记录见 [CC-WRAPPER.md](CC-WRAPPER.md)。本文件是开发依据：只做这里写了的事；开发中遇到和本文件
 不一样的情况，先停下来问，再改本文件。
@@ -163,16 +167,16 @@ wrapper → sccache → 真实编译器。sccache 因此能看到 wrapper 加的
 
 每步开始前说明要改什么；做完报告改了什么、测试结果、提交号。每步单独提交。
 
-| 步 | 内容 | 验证 |
-| --- | --- | --- |
-| 1 | wrapper 主函数：入口、vcheck、编译 / 链接判断、拼接、exec | 单元测试 |
-| 2 | 软链接目录；走 wrapper 的节点拿走 LTO / 链接参数交给 wrapper | 单元测试；libtirpc（autoconf）实编，调用里有 LTO 参数 |
-| 3 | `-I` / `-L` / rpath 改由 wrapper 加 | 单元测试；snappy（cmake）实编，rpath 指向 opt |
-| 4 | 默认开关、recipe 必须 / 禁止、工具节点约束、bundled 合并、推导、`plan` 显示 | 单元测试：推导表每一格、冲突报错；同一节点两条路径签名相同 |
-| 5 | 工具目录按签名分 + `build.json`；tool feature；meson `keep_rpath` 和补丁；`toolchain.toml` 的 `[flow.meson.ccwrap]` | 单元测试；见 §7 meson 几行 |
-| 6 | 调用日志、泄漏审计、`ccwrap_audit` | 单元测试；net-snmp 去掉 `--without-nl` 复现 `-I/usr/include/libnl3` |
-| 7 | 文档：`USER.md`、`CONTRACT.md`、`phprt.toml` 注释、`DESIGN.md`、README | `check-docs.py`、`check-bundles.py` |
-| 8 | 完整重建验收（§7） | 见 §7 |
+| 步 | 内容 | 验证 | 进度 |
+| --- | --- | --- | --- |
+| 1 | wrapper 主函数：入口、vcheck、编译 / 链接判断、拼接、exec | 单元测试 | 已完成 `e5a8bfa` |
+| 2 | 软链接目录；走 wrapper 的节点拿走 LTO / 链接参数交给 wrapper | 单元测试；libtirpc（autoconf）实编，调用里有 LTO 参数 | 已完成 `8954f0d`；子目录后改名 `tc-gcc` / `tc-clang`（`6d27dbb`，make 4.3 找 `gcc` 会命中同名目录） |
+| 3 | `-I` / `-L` / rpath 改由 wrapper 加 | 单元测试；snappy（cmake）实编，rpath 指向 opt | 已完成 `89e0b25` |
+| 4 | 默认开关、recipe 必须 / 禁止、工具节点约束、bundled 合并、推导、`plan` 显示 | 单元测试：推导表每一格、冲突报错；同一节点两条路径签名相同 | 已完成 `bf969b2` |
+| 5 | 工具目录按签名分 + `build.json`；tool feature；meson `keep_rpath` 和补丁；`toolchain.toml` 的 `[flow.meson.ccwrap]` | 单元测试；见 §7 meson 几行 | 已完成 `d5dafec`、`a82d148`；`[flow.meson.ccwrap]` 已移到 `buildflow.toml`（`f361fde`，同时修了 tool feature 签名随资源目录位置变） |
+| 6 | 调用日志、泄漏审计、`ccwrap_audit` | 单元测试；net-snmp 去掉 `--without-nl` 复现 `-I/usr/include/libnl3` | 已完成 `7a279a1` |
+| 7 | 文档：`USER.md`、`CONTRACT.md`、`phprt.toml` 注释、`DESIGN.md`、README | `check-docs.py`、`check-bundles.py` | 已完成 `b8e4742`（USER §10.3.2、README、DESIGN、ADD-RECIPE 两条路径验收） |
+| 8 | 完整重建验收（§7） | 见 §7 | 未做 |
 
 ## 7. 验收
 
