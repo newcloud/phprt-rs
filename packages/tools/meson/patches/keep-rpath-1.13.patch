@@ -1,0 +1,22 @@
+phprt: meson install 不改写 rpath（tool feature keep_rpath）。
+
+来源：Spack packages/meson/rpath-0.64.patch（PR #10463 / #22216）。原补丁判断
+SPACK_RPATH_DIRS；这里无条件返回：只有 meson 节点走编译器 wrapper 时 phprt 才选
+keep_rpath，走环境变量的节点用不带补丁的 meson。1.13.1 的 fix_rpath 多了 system
+参数，原补丁上下文对不上，按 1.13.1 重写。
+原因：rpath 由 phprt 的编译器 wrapper 加在链接命令上，meson 看不到，安装时会把各
+dep 的 lib 目录当成构建期 rpath 删掉（mesonbuild/build.py determine_rpath_dirs、
+mesonbuild/scripts/depfixer.py fix_rpath）。
+适用：meson 1.13.1；新增版本线要重新核对。
+--- a/mesonbuild/scripts/depfixer.py
++++ b/mesonbuild/scripts/depfixer.py
+@@ -833,6 +833,9 @@
+ 
+ def fix_rpath(fname: str, rpath_dirs_to_remove: T.Set[bytes], new_rpath: T.Union[str, bytes], final_path: str, install_name_mappings: T.Dict[str, str], system: str, verbose: bool = True) -> None:
+     global INSTALL_NAME_TOOL  # pylint: disable=global-statement
++    # phprt: rpath 由 phprt 的编译器 wrapper 加在链接命令上，meson 看不到，安装时不改写
++    # （同 Spack packages/meson/rpath-0.64.patch）。
++    return
+     # Static libraries, import libraries, debug information, headers, etc
+     # never have rpaths
+     # DLLs and EXE currently do not need runtime path fixing

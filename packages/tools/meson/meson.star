@@ -12,7 +12,19 @@ def target(ctx):
             ],
         ),
         artifacts = ["bin/meson"],
-        desc = "构建期工具：Meson 构建系统（GLib 需要）",
+        # keep_rpath：meson install 不改写 rpath。meson 节点走编译器 wrapper 时由 phprt 选
+        # （packages/toolchain.toml 的 [flow.meson.ccwrap]）；补丁说明见文件头。
+        # 没有 .patch 的版本线要先核对补丁能否打上再加。
+        features = {
+            "keep_rpath": feature(
+                make = [
+                    "cd {prefix}/lib/meson && patch -s -t -N -p1 -i {package_dir}/patches/keep-rpath-1.13.patch",
+                    "grep -q 'phprt: rpath' {prefix}/lib/meson/mesonbuild/scripts/depfixer.py",
+                ],
+                requires = {"commands": ["patch"]},
+                desc = "meson install 不改写 rpath（编译器 wrapper 加的 rpath 保留）",
+            ),
+        },
     )
 
 

@@ -444,8 +444,14 @@ phprt 把依赖的 `-I` / `-L` / rpath、LTO 参数和 `-fuse-ld=` 交给编译�
   | `required` | wrapper | wrapper，提示 |
   | `forbidden` | 环境变量，提示 | 环境变量 |
 
-- 工具节点、预编译包始终走环境变量。meson 构建的节点现在也只走环境变量（meson 安装时会删掉它看不到的
-  rpath）；meson 节点声明 `required` 报错。
+- 工具节点、预编译包始终走环境变量。
+- meson 构建的节点：meson 安装时会删掉它看不到的 rpath（wrapper 加的），所以
+  `packages/toolchain.toml` 写了 `[flow.meson.ccwrap] tool_feature = "keep_rpath"` 才能走 wrapper：
+  推导同上表，走 wrapper 时用带 tool feature `keep_rpath` 的 meson（自建，补丁
+  `packages/tools/meson/patches/keep-rpath-1.13.patch` 让 meson install 不改写 rpath），走环境变量时用
+  不带补丁的 meson（宿主优先）。同一次构建里两种 meson 按节点各用各的，目录并存。没有这段配置时
+  meson 节点只走环境变量，声明 `required` 报错。`[flow.<其他>.ccwrap]` 报错：autoconf / cmake / script
+  能走 wrapper 是事实，不配置。
 - 产品节点合并产品 recipe 和 fold 组件的声明（同一次编译）：`required` 和 `forbidden` 同时出现报错，
   错误里写出冲突的两个节点。standalone 组件自己推导。
 - 不进签名、不进 state、`scheme` 不导出：签名用原样的节点环境算，执行前才把参数挪给 wrapper。
@@ -1164,7 +1170,7 @@ TARGET = target
   时使用；当前只有 shared 组件会写。静态 Zend 扩展没有 `.so`，必须把 `ini` 留空，
   不能靠默认的 `extension=<name>.so`。
 - `tools` 是构建期工具要求：宿主满足就用宿主，否则从 `packages/tools/` 构建到
-  `.phprt/build/tools/<name>-<version>`；参与构建顺序和 `PATH`，不参与 include/lib，
+  `.phprt/build/tools/<name>-<version>-<签名前 8 位>`；参与构建顺序和 `PATH`，不参与 include/lib，
   也不进入产品运行时库收集。standalone 组件解析自己的 `tools`；fold 的外部组件也会
   把 `tools` 解析到产品节点（例如外部扩展 static fold 时 buildconf 需要 autoconf），
   bundled fold 组件仍不解析自己的 `tools`。
@@ -1337,7 +1343,7 @@ TARGET = target
 
 - 路径是 `packages/tools/<名字>/<名字>.star`，节点 id 是 `tool:<名字>@<版本>`。
 - 版本、url、sha256 由该包 `source.toml` 注入；每条线的数组元素都是一个可选版本。
-- 安装前缀是 `.phprt/build/tools/<名字>-<版本>`，源码目录是
+- 安装前缀是 `.phprt/build/tools/<名字>-<版本>-<签名前 8 位>`，源码目录是
   `.phprt/build/tools/src/<名字>/<stem>`。
 - 包没有 `source.toml` 时，这个工具**只由系统提供**：不下载、不编译，只读
   `feature_checks`（例：`packages/tools/perl/`）。有没有 `source.toml` 就是唯一判据，
@@ -1569,7 +1575,7 @@ TARGETS = {
 | `{dep:名字}` | 当前节点变体的依赖前缀 `<opt>/<包名>-<版本>-<8 位 build_id>` |
 | `{source:名字}` | 对应 dep / component 的解压源码根 |
 | `{component_source}` | 仅 fold 模板：组件源码根 |
-| `{tool:名字}` | built 工具的安装前缀 `.phprt/build/tools/<名字>-<版本>`；宿主提供时不生成该 env 项 |
+| `{tool:名字}` | built 工具的安装前缀 `.phprt/build/tools/<名字>-<版本>-<签名前 8 位>`；宿主提供时不生成该 env 项 |
 | `{go_cache}` | Go 三个缓存目录的根 `<build>/goruntime`；`gocache = "system"`（或 `auto` 且解析到系统 Go）时不生成该 env 项 |
 
 未知占位符在渲染阶段报错。`{source:名字}` 先找 dep，再找 component；找不到直接报错。

@@ -85,6 +85,7 @@ fn parse_tool(value: &toml::Value, at: &str, label: &str) -> Result<ToolSpec> {
         max: text("max")?,
         probe,
         feature_checks: Vec::new(),
+        features: Vec::new(),
     })
 }
 

@@ -1874,7 +1874,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
 | 依赖工作区 / 源码根 | `.phprt/build/deps/src/<包名>/<stem>-<8 位 build_id>-<opt8>/`，源码根是其下 `src/`；`build-session` 在工作区根；不同 `build_id` / opt 根隔离 |
 | 解压目录（产品或组件） | `.phprt/build/build-<安装目标>@<系列>/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |
-| 工具源码 / 安装根 | `.phprt/build/tools/src/<包名>/<源码目录名>`、`.phprt/build/tools/<名字>-<版本>`；跨产品共享 |
+| 工具源码 / 安装根 | `.phprt/build/tools/src/<包名>/<源码目录名>`、`.phprt/build/tools/<名字>-<版本>-<签名前 8 位>`；跨产品共享 |
 | Go 缓存 | `.phprt/build/goruntime/{gocache,gomodcache,gopath}`；`gocache = "system"` 时不注入，用构建环境的 |
 | bundled standalone 组件源码 | `.phprt/build/build-<安装目标>@<系列>/<产品>/<产品源码目录名>/<source_path>` |
 | bundled standalone 组件构建目录 | `.phprt/build/build-<安装目标>@<系列>/<组件名>/<产品>-<产品版本>` |
@@ -1916,9 +1916,9 @@ linker
 
 tools
   ar  (host)
-  autoconf 2.72 (store) -> .phprt/build/tools/autoconf-2.72  for ffi, opcache, xdebug
+  autoconf 2.72 (store) -> .phprt/build/tools/autoconf-2.72-<build_id>  for ffi, opcache, xdebug
   make 4.4.1 (host)
-  patchelf 0.19.3 (store) -> .phprt/build/tools/patchelf-0.19.3  for curl, ffi, ..., php
+  patchelf 0.19.3 (store) -> .phprt/build/tools/patchelf-0.19.3-<build_id>  for curl, ffi, ..., php
   ...
 
 host commands
@@ -2028,7 +2028,7 @@ built 工具后面加 `for 消费者`；消费者覆盖全部非工具节点时�
   },
   "tools": [
     {"name": "make", "version": "4.4.1", "provider": "host", "prefix": ""},
-    {"name": "autoconf", "version": "2.72", "provider": "store", "prefix": ".phprt/build/tools/autoconf-2.72"}
+    {"name": "autoconf", "version": "2.72", "provider": "store", "prefix": ".phprt/build/tools/autoconf-2.72-<build_id>"}
   ],
   "host_commands": {
     "pm": "dnf",
@@ -2745,7 +2745,7 @@ opt 提交都在同一把 dep 锁生命周期内。
   同一个 archive 只在清单里出现一次。
 - 解压目录由 `local_build_dir` 决定，默认是 `<local_internal_dir>/build`（即 `.phprt/build/`）；
   删除它只会触发重新解压，不影响下载缓存。不要删整个 `.phprt`，安装树和 state 也在里面。
-- 预编译工具例外，解压目标就是安装前缀 `<构建目录>/tools/<名字>-<版本>`，不再占一份
+- 预编译工具例外，解压目标就是安装前缀 `<构建目录>/tools/<名字>-<版本>-<签名前 8 位>`，不再占一份
   `tools/src` 目录。
 
 ### 9.3 格式、原子解压与安全
@@ -2937,7 +2937,7 @@ build_id 不随前缀位置变化；`product-local` 复制进 `lib_dir` 的库�
 产品 profile 的 `env` 再追加产品专用变量（PHP 的 `CC` / `CXX`）。`{build_root}` 展开成
 `--build-dir` 的绝对路径，`{input:NAME}` 展开成产品输入的值（如 FrankenPHP 的
 `{input:php_path}`）；两者也支持 make 命令和 rpath 模板。`{tool:NAME}` 只在当前节点的
-`tools` 含该工具、且工具解析到 built 版本时展开成 `.phprt/build/tools/<名字>-<版本>`；
+`tools` 含该工具、且工具解析到 built 版本时展开成 `.phprt/build/tools/<名字>-<版本>-<签名前 8 位>`；
 宿主提供时跳过这个 env 项。`{go_cache}` 展开成 `<构建目录>/goruntime`，按 `gocache`
 策略决定是否生成该 env 项。fold 组件的 `env` 合并进产品节点。
 

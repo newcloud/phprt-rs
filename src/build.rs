@@ -146,7 +146,7 @@ struct PlannedTool {
 /// 一次只读判定：复用前提、工具签名都在这里定下，下载/解压/编译读同一份结果。
 pub struct DepPlan {
     deps: BTreeMap<DepKey, PlannedDep>,
-    tools: BTreeMap<(String, String), PlannedTool>,
+    tools: BTreeMap<String, PlannedTool>,
     requests: Requests,
     /// 换上真实前缀的工具解析结果；执行阶段用它，不用 `Options::tools`（那里前缀是占位）。
     resolution: crate::tools::Resolution,
@@ -167,10 +167,8 @@ impl DepPlan {
     }
 
     /// 工具的真实安装前缀（预编译包直接解压到这里）。
-    pub fn tool_prefix(&self, name: &str, version: &str) -> Option<&Path> {
-        self.tools
-            .get(&(name.to_owned(), version.to_owned()))
-            .map(|tool| tool.prefix.as_path())
+    pub fn tool_prefix(&self, id: &str) -> Option<&Path> {
+        self.tools.get(id).map(|tool| tool.prefix.as_path())
     }
 
     /// 某个依赖变体对应的源码条目；下载和清单使用同一份工作区路径。
@@ -762,7 +760,7 @@ pub fn run(
         .iter()
         .map(|(key, entry)| (key.clone(), entry.build_id.clone()))
         .collect();
-    let tool_sigs: BTreeMap<(String, String), String> = plan
+    let tool_sigs: BTreeMap<String, String> = plan
         .tools
         .iter()
         .map(|(key, tool)| (key.clone(), tool.sig.clone()))
@@ -827,7 +825,7 @@ pub fn run(
                     parallel,
                     sccache: sccache.as_ref(),
                     ccwrap: Some(&ccwrap),
-                    ccwrap_defaults: opts.ccwrap,
+                    ccwrap_defaults: &opts.ccwrap,
                     goproxy: opts.goproxy,
                     root: &root,
                     tool_sigs: &tool_sigs,
@@ -1171,7 +1169,7 @@ pub fn run(
                 usage.label()
             );
         }
-        let decision = ccwrap_decision(reg, sel, target, opts.ccwrap)?;
+        let decision = ccwrap_decision(reg, sel, target, &opts.ccwrap)?;
         if let Some(note) = &decision.note {
             println!("注意: {note}");
         }
@@ -1380,10 +1378,10 @@ struct NodeStepEnv<'a> {
     parallel: usize,
     sccache: Option<&'a Sccache>,
     ccwrap: Option<&'a crate::ccwrap::Apply<'a>>,
-    ccwrap_defaults: crate::ccwrap::Defaults,
+    ccwrap_defaults: &'a crate::ccwrap::Defaults,
     goproxy: Option<&'a str>,
     root: &'a Path,
-    tool_sigs: &'a BTreeMap<(String, String), String>,
+    tool_sigs: &'a BTreeMap<String, String>,
     build_dir: &'a Path,
     requested_target: &'a str,
     product_name: &'a str,
@@ -1395,7 +1393,7 @@ pub(crate) fn ccwrap_decision(
     reg: &Registry,
     sel: &Selection,
     target: &Target,
-    defaults: crate::ccwrap::Defaults,
+    defaults: &crate::ccwrap::Defaults,
 ) -> Result<crate::ccwrap::Decision> {
     let constraint = if target.kind == Kind::Product {
         let mut items = vec![(target.id(), target.ccwrap)];
@@ -1410,7 +1408,12 @@ pub(crate) fn ccwrap_decision(
     } else {
         target.ccwrap
     };
-    crate::ccwrap::decide(target, defaults.for_kind(target.kind), constraint)
+    crate::ccwrap::decide(
+        target,
+        defaults.for_kind(target.kind),
+        constraint,
+        &defaults.flows,
+    )
 }
 
 /// 把计划里已经算好的工具 / 依赖节点压成执行步骤；不重算签名。
@@ -1426,6 +1429,7 @@ fn node_step(
         target,
         run.ccwrap_defaults.for_kind(target.kind),
         target.ccwrap,
+        &run.ccwrap_defaults.flows,
     )?;
     if let Some(note) = &decision.note {
         println!("注意: {note}");
@@ -1449,7 +1453,7 @@ fn node_step(
     if target.kind == Kind::Tool {
         let planned = plan
             .tools
-            .get(&(target.name.clone(), target.version.clone()))
+            .get(&target.id())
             .with_context(|| format!("构建计划里缺少工具 {}", target.id()))?;
         let prefix = planned.prefix.clone();
         let artifacts: Vec<PathBuf> = planned
@@ -1468,11 +1472,7 @@ fn node_step(
             step_tag(target),
             ToolFinish {
                 prefix: prefix.clone(),
-                sig: run
-                    .tool_sigs
-                    .get(&(target.name.clone(), target.version.clone()))
-                    .cloned()
-                    .unwrap_or_default(),
+                sig: run.tool_sigs.get(&target.id()).cloned().unwrap_or_default(),
                 artifacts: artifacts.clone(),
                 lock: layout::tool_lock_path(run.root, &target.name, &target.version, &planned.sig),
             },
@@ -1576,10 +1576,10 @@ fn plan_nodes(
     let inputs = product.map(|product| &product.inputs).unwrap_or(&no_inputs);
     let main = variant::main_variant(opts.static_link);
     let mut deps: BTreeMap<DepKey, PlannedDep> = BTreeMap::new();
-    let mut tools: BTreeMap<(String, String), PlannedTool> = BTreeMap::new();
+    let mut tools: BTreeMap<String, PlannedTool> = BTreeMap::new();
     let mut dep_builds: BTreeMap<DepKey, DepEntry> = BTreeMap::new();
-    let mut tool_sigs: BTreeMap<(String, String), String> = BTreeMap::new();
-    let mut real_prefixes: BTreeMap<(String, String), PathBuf> = BTreeMap::new();
+    let mut tool_sigs: BTreeMap<String, String> = BTreeMap::new();
+    let mut real_prefixes: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut resolution = opts.tools.clone();
     // 工具节点按宿主工具链构建，不继承显式选择的编译器族；签名要记实际使用的
     // 宿主编译器，不能把产品选中的 Clang 事实套到仍由宿主 GCC 编译的工具上。
@@ -1610,7 +1610,7 @@ fn plan_nodes(
                     |prefix: &Path| -> Result<(PathBuf, BTreeMap<String, String>, Vec<Cmd>)> {
                         let work = tool_work_dir(&paths.root, target, prefix);
                         let mut env = tool_build_env(&tool_prefixes);
-                        let node_ctx = ctx(
+                        let mut node_ctx = ctx(
                             &paths.tree_display,
                             &opts.target.target,
                             &paths.root,
@@ -1621,13 +1621,24 @@ fn plan_nodes(
                             &paths.opt,
                         );
                         env.extend(tool_env(target, &node_ctx, &node_tools, opts.gocache)?);
-                        let commands = match &target.build {
+                        let mut commands = match &target.build {
                             Some(flow) => {
                                 let plan = crate::flow::explain(flow, &[], &node_ctx, reg)?;
                                 flow_commands(plan)
                             }
                             None => Vec::new(),
                         };
+                        // 选中的 tool feature：make 追加在基础 Flow 之后，`{package_dir}` 指 recipe 目录。
+                        node_ctx.package_dir = render::package_dir_of(target);
+                        for name in &target.selected_features {
+                            let feature = target
+                                .features
+                                .get(name)
+                                .with_context(|| format!("{} 没有 feature {name}", target.id()))?;
+                            for line in &feature.make {
+                                commands.push(Cmd::Shell(render::expand(line, &node_ctx, reg)?));
+                            }
+                        }
                         Ok((work, env, commands))
                     };
                 let placeholder = layout::tool_prefix(
@@ -1653,7 +1664,7 @@ fn plan_nodes(
                 );
                 let prefix = layout::tool_prefix(&paths.tools, &target.name, &target.version, &sig);
                 let (work, env, commands) = render(&prefix)?;
-                let key = (target.name.clone(), target.version.clone());
+                let key = target.id();
                 real_prefixes.insert(key.clone(), prefix.clone());
                 resolution = opts.tools.with_prefixes(&real_prefixes);
                 tool_sigs.insert(key.clone(), sig.clone());
@@ -1788,7 +1799,7 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
         sccache: sccache.is_some(),
     };
     let requests = &plan.requests;
-    let tool_sigs: BTreeMap<(String, String), String> = plan
+    let tool_sigs: BTreeMap<String, String> = plan
         .tools
         .iter()
         .map(|(key, tool)| (key.clone(), tool.sig.clone()))
@@ -1819,7 +1830,7 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
                     parallel: opts.parallel,
                     sccache: sccache.as_ref(),
                     ccwrap: Some(&ccwrap),
-                    ccwrap_defaults: opts.ccwrap,
+                    ccwrap_defaults: &opts.ccwrap,
                     goproxy: opts.goproxy,
                     root: &root,
                     tool_sigs: &tool_sigs,
@@ -1968,7 +1979,7 @@ fn plan_dep_variant(
     inputs: &BTreeMap<String, String>,
     dep_builds: &BTreeMap<DepKey, DepEntry>,
     requests: &Requests,
-    tool_sigs: &BTreeMap<(String, String), String>,
+    tool_sigs: &BTreeMap<String, String>,
     dep_compiler: Option<&crate::toolchain::Facts>,
     resolution: &crate::tools::Resolution,
 ) -> Result<(DepEntry, PlannedDep)> {
@@ -2397,6 +2408,7 @@ fn ctx<'a>(
         deps: deps.clone(),
         deps_dir: opt.display().to_string(),
         inputs: inputs.clone(),
+        package_dir: String::new(),
     }
 }
 
@@ -2481,6 +2493,7 @@ fn folded_prepare_commands(
                         deps: deps.clone(),
                         deps_dir: opt.display().to_string(),
                         inputs: product.inputs.clone(),
+                        package_dir: String::new(),
                     };
                     let line = render::expand(line, &ctx, reg)?;
                     commands.push(Cmd::Shell(format!(
@@ -2516,6 +2529,7 @@ fn folded_prepare_commands(
                 deps: deps.clone(),
                 deps_dir: opt.display().to_string(),
                 inputs: product.inputs.clone(),
+                package_dir: String::new(),
             };
             for line in &component.prepare {
                 let line = render::expand(line, &ctx, reg)?;
@@ -2643,7 +2657,7 @@ struct SigInputs<'a> {
     /// 本节点的 PHP 组件依赖名；它们的构建签名也要进本节点签名。
     component_deps: &'a BTreeSet<String>,
     tools: &'a [crate::tools::ResolvedTool],
-    tool_sigs: &'a BTreeMap<(String, String), String>,
+    tool_sigs: &'a BTreeMap<String, String>,
     build: &'a str,
 }
 
@@ -2685,10 +2699,7 @@ fn signature(reg: &Registry, target: &Target, inputs: &SigInputs<'_>) -> Result<
                 ));
             }
             crate::tools::Provider::Store => {
-                let sig = tool_sigs
-                    .get(&(tool.name.clone(), tool.version.clone()))
-                    .map(String::as_str)
-                    .unwrap_or("");
+                let sig = tool_sigs.get(&tool.id()).map(String::as_str).unwrap_or("");
                 out.push_str(&format!(
                     "tool={} provider=store:{} sig={}\n",
                     tool.name, tool.version, sig
@@ -2763,7 +2774,7 @@ fn tool_signature(
     env: &BTreeMap<String, String>,
     compiler: &crate::toolchain::Facts,
     tools: &[crate::tools::ResolvedTool],
-    tool_sigs: &BTreeMap<(String, String), String>,
+    tool_sigs: &BTreeMap<String, String>,
     build: &str,
     build_environment_strip: &crate::strip::StripConfig,
 ) -> String {
@@ -2795,6 +2806,16 @@ fn tool_signature(
             Cmd::Shell(line) => out.push_str(&format!("command={line}\n")),
         }
     }
+    // tool feature 引用的 Package 目录文件（如补丁）：按相对 Package 目录的路径记内容，
+    // 改补丁就重建；命令里的绝对路径已经换成 `{package_dir}`，换仓库位置不变。
+    let package_dir = render::package_dir_of(target);
+    for name in &target.selected_features {
+        if let Some(feature) = target.features.get(name) {
+            for line in &feature.make {
+                out.push_str(&package_file_digests(line, &package_dir));
+            }
+        }
+    }
     // 白名单：只放编译相关和 Go 工具链参数；库路径和宿主值不进工具签名。
     for (key, value) in env {
         if ["CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS"].contains(&key.as_str())
@@ -2809,10 +2830,7 @@ fn tool_signature(
                 out.push_str(&format!("tool-dep={} {} host\n", tool.name, tool.version));
             }
             crate::tools::Provider::Store => {
-                let sig = tool_sigs
-                    .get(&(tool.name.clone(), tool.version.clone()))
-                    .map(String::as_str)
-                    .unwrap_or("");
+                let sig = tool_sigs.get(&tool.id()).map(String::as_str).unwrap_or("");
                 out.push_str(&format!(
                     "tool-dep={} {} sig={sig}\n",
                     tool.name, tool.version
@@ -2821,6 +2839,28 @@ fn tool_signature(
         }
     }
     sig_hash(&out)
+}
+
+/// 命令模板里 `{package_dir}/<相对路径>` 引用的文件：记「相对路径 + sha256」。
+fn package_file_digests(line: &str, package_dir: &str) -> String {
+    use sha2::Digest;
+    let mut out = String::new();
+    for word in line.split_whitespace() {
+        let Some(rel) = word.strip_prefix("{package_dir}/") else {
+            continue;
+        };
+        let rel = rel.trim_end_matches([';', ')', '"', '\'']);
+        let digest = fs::read(Path::new(package_dir).join(rel))
+            .map(|bytes| {
+                sha2::Sha256::digest(&bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            })
+            .unwrap_or_else(|_| "missing".to_owned());
+        out.push_str(&format!("package-file={rel} sha256={digest}\n"));
+    }
+    out
 }
 
 fn append_env(env: &mut BTreeMap<String, String>, key: &str, extra: &str) {
@@ -3164,7 +3204,7 @@ fn dep_record(
     dep_builds: &BTreeMap<DepKey, DepEntry>,
     preferred: DepVariant,
     tools: &[crate::tools::ResolvedTool],
-    tool_sigs: &BTreeMap<(String, String), String>,
+    tool_sigs: &BTreeMap<String, String>,
     build: &str,
     compiler: Option<&crate::toolchain::Facts>,
     norm: &Normalizer,
@@ -3192,7 +3232,7 @@ fn dep_record(
             "provider": tool.provider.as_str(),
         });
         if tool.provider == crate::tools::Provider::Store
-            && let Some(sig) = tool_sigs.get(&(tool.name.clone(), tool.version.clone()))
+            && let Some(sig) = tool_sigs.get(&tool.id())
         {
             item["sig"] = serde_json::Value::String(sig.clone());
         }
@@ -5928,6 +5968,7 @@ mod tests {
             max: String::new(),
             probe: vec!["version".into()],
             feature_checks: Vec::new(),
+            features: Vec::new(),
         };
         let go = Target {
             kind: Kind::Tool,
@@ -5985,6 +6026,7 @@ mod tests {
                     max: String::new(),
                     probe: vec!["--version".into()],
                     feature_checks: Vec::new(),
+                    features: Vec::new(),
                 })
                 .collect(),
             modules: vec![name.into()],
@@ -6016,6 +6058,7 @@ mod tests {
                     max: String::new(),
                     probe: vec!["--version".into()],
                     feature_checks: Vec::new(),
+                    features: Vec::new(),
                 })
                 .collect(),
             modules: vec![name.into()],
@@ -6816,6 +6859,7 @@ mod tests {
             prefix: "/tree".into(),
             deps: Default::default(),
             deps_dir: "/opt".into(),
+            package_dir: String::new(),
         };
         let mut node = external("swoole", &[], &["autoconf"]);
         let built = vec![crate::tools::ResolvedTool {
@@ -6823,6 +6867,7 @@ mod tests {
             version: "1".into(),
             provider: crate::tools::Provider::Store,
             prefix: Some("/build/tools/autoconf-1".into()),
+            features: Vec::new(),
         }];
         let env =
             profile_env(&product, &node, &ctx, &built, crate::config::GoCache::Local).unwrap();
@@ -6856,6 +6901,7 @@ mod tests {
             prefix: "/tree".into(),
             deps: Default::default(),
             deps_dir: "/opt".into(),
+            package_dir: String::new(),
         };
         let mut node = external("frankenphp", &[], &["go"]);
         let built = vec![ResolvedTool {
@@ -6863,12 +6909,14 @@ mod tests {
             version: "1.27.4".into(),
             provider: Provider::Store,
             prefix: Some("/build/tools/go-1.27.4".into()),
+            features: Vec::new(),
         }];
         let host = vec![ResolvedTool {
             name: "go".into(),
             version: "1.27.4".into(),
             provider: Provider::Host,
             prefix: None,
+            features: Vec::new(),
         }];
 
         // local：不管用的是哪个 Go，都放构建目录。
@@ -6924,6 +6972,7 @@ mod tests {
             .into_iter()
             .collect(),
             deps_dir: "/opt".into(),
+            package_dir: String::new(),
         }
     }
 

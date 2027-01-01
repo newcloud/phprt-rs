@@ -335,18 +335,18 @@ phprt install php@8.5 \
 `go` 和 `xcaddy` 都由 phprt 准备，不需要宿主安装：
 
 - `go` 要求 `>= 1.27`。宿主满足就用宿主；否则按 `packages/tools/go/source.toml`
-  下载官方预编译包，解压到 `<build-dir>/tools/go-1.27.5/`，不再复制一份。
+  下载官方预编译包，解压到 `<build-dir>/tools/go-1.27.5-<签名前 8 位>/`，不再复制一份。
 - `xcaddy` 要求 `>= 0.4.7`。宿主满足就用宿主；否则用解析到的 Go 执行
   `go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7`，装到
-  `<build-dir>/tools/xcaddy-0.4.7/`；无源码工具版本来自
+  `<build-dir>/tools/xcaddy-0.4.7-<签名前 8 位>/`；无源码工具版本来自
   `packages/tools/xcaddy/package.toml` 的 `version`。
 
 两者都在工具解析阶段完成，`plan` 能看到实际版本：
 
 ```bash
 phprt plan frankenphp@1.14 --php-path=./.phprt/php-8.5.13
-# tools  go 1.27.5 (store) -> .../tools/go-1.27.5
-#        xcaddy 0.4.7 (store) -> .../tools/xcaddy-0.4.7
+# tools  go 1.27.5 (store) -> .../tools/go-1.27.5-<build_id>
+#        xcaddy 0.4.7 (store) -> .../tools/xcaddy-0.4.7-<build_id>
 ```
 
 Go 的私有环境：
@@ -627,8 +627,8 @@ PHP 后要显式 `--reinstall`。
 
 ```bash
 phprt plan frankenphp@1.14 --php-path=./.phprt/php-8.5.13
-# tools  go 1.27.5 (store) -> .../tools/go-1.27.5
-#        xcaddy 0.4.7 (store) -> .../tools/xcaddy-0.4.7
+# tools  go 1.27.5 (store) -> .../tools/go-1.27.5-<build_id>
+#        xcaddy 0.4.7 (store) -> .../tools/xcaddy-0.4.7-<build_id>
 ```
 
 `plan` 只预览，不会因为缺 go / xcaddy 失败；缺的命令显示为待构建。

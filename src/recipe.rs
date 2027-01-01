@@ -474,6 +474,10 @@ pub struct ToolSpec {
     pub probe: Vec<String>,
     #[serde(default)]
     pub feature_checks: Vec<String>,
+    /// 要求工具带的 feature（tool recipe 的 `features`）。recipe 不写，只由 phprt 推导
+    /// （如 meson 节点走 wrapper 时要 `keep_rpath`）；非空时宿主工具不满足。
+    #[serde(skip)]
+    pub features: Vec<String>,
 }
 
 fn default_probe() -> Vec<String> {
@@ -508,6 +512,7 @@ impl<'de> Deserialize<'de> for ToolSpec {
                 max: String::new(),
                 probe: default_probe(),
                 feature_checks: Vec::new(),
+                features: Vec::new(),
             }),
             Raw::Spec {
                 name,
@@ -521,6 +526,7 @@ impl<'de> Deserialize<'de> for ToolSpec {
                 max,
                 probe,
                 feature_checks,
+                features: Vec::new(),
             }),
         }
     }
@@ -1481,11 +1487,6 @@ impl BuildDefinition {
         } else if !self.modes.is_empty() {
             bail!("{at}: {role_name} 不允许 modes（只用于 Component Recipe）");
         }
-        // 顶层 features：Tool 不允许；其余四种角色允许。
-        if role == RecipeRole::Tool && !self.features.is_empty() {
-            bail!("{at}: tool 不支持 features");
-        }
-
         // 顶层 domain：Product 专属。
         if role != RecipeRole::Product && self.domain.is_some() {
             bail!("{at}: {role_name} 不允许 domain（只用于 Product Recipe）");
@@ -1586,7 +1587,6 @@ impl BuildDefinition {
                     ("dep_configure", !self.dep_configure.is_empty()),
                     ("component_configure", !self.component_configure.is_empty()),
                     ("prepare", !self.prepare.is_empty()),
-                    ("features", !self.features.is_empty()),
                     ("ignored", !self.ignored.is_empty()),
                     ("runtime_ignore", !self.runtime_ignore.is_empty()),
                     ("configure", !self.configure.is_empty()),
@@ -1714,8 +1714,36 @@ impl BuildDefinition {
                         );
                     }
                 }
+                // tool feature：只有 make（基础 Flow 之后追加的命令）、requires.commands 和 desc；
+                // 由 phprt 推导选中（Build Flow 约束），bundle / CLI 不选。
                 RecipeRole::Tool => {
-                    bail!("{at}: tool 不支持 features（{name}）");
+                    if !feature.needs.is_empty()
+                        || !feature.component_needs.is_empty()
+                        || !feature.configure.is_empty()
+                        || !feature.configure_options.is_empty()
+                        || !feature.disable.is_empty()
+                        || !feature.artifacts.is_empty()
+                        || !feature.verify.is_empty()
+                    {
+                        bail!(
+                            "{at}: tool 的 feature {name} 只允许 make / requires.commands / desc"
+                        );
+                    }
+                    if feature.make.is_empty() {
+                        bail!("{at}: tool 的 feature {name} 缺少 make");
+                    }
+                    for command in &feature.make {
+                        if command.trim().is_empty() {
+                            bail!("{at}: tool 的 feature {name} 的 make 里有空命令");
+                        }
+                    }
+                    if !feature.requires.product.is_empty()
+                        || !feature.requires.dep.is_empty()
+                        || feature.requires.thread_safety.is_some()
+                        || feature.requires.platform.is_some()
+                    {
+                        bail!("{at}: tool 的 feature {name} 只允许 requires.commands");
+                    }
                 }
             }
         }
@@ -1991,6 +2019,13 @@ pub struct ResolvedTarget {
     pub definition: Option<Box<BuildDefinition>>,
 }
 
+/// 工具 id / 目录名里的 feature 后缀：`+a+b`（排序）；没有 feature 时为空。
+pub fn tool_feature_suffix(features: &[String]) -> String {
+    let mut sorted: Vec<&String> = features.iter().collect();
+    sorted.sort();
+    sorted.iter().map(|f| format!("+{f}")).collect()
+}
+
 /// 兼容旧路径/现有消费者对解析视图的称呼；新代码使用 [`ResolvedTarget`]。
 pub type Target = ResolvedTarget;
 
@@ -1998,7 +2033,12 @@ impl ResolvedTarget {
     pub fn id(&self) -> String {
         match self.kind {
             Kind::Product => format!("product:{}@{}", self.name, self.version),
-            Kind::Tool => format!("tool:{}@{}", self.name, self.version),
+            Kind::Tool => format!(
+                "tool:{}@{}{}",
+                self.name,
+                self.version,
+                tool_feature_suffix(&self.selected_features)
+            ),
             _ => format!("{}:{}", self.kind.as_str(), self.name),
         }
     }
@@ -2492,12 +2532,11 @@ impl ResolvedTarget {
                     bail!("{at}: tool:{} 不允许产品 / 组件字段", self.name);
                 }
                 if !self.prepare.is_empty()
-                    || !self.features.is_empty()
                     || !self.dep_configure.is_empty()
                     || !self.ignored.is_empty()
                 {
                     bail!(
-                        "{at}: tool:{} 只允许 tools / build / artifacts / env / prebuilt 这些构建字段",
+                        "{at}: tool:{} 只允许 tools / build / artifacts / env / prebuilt / features 这些构建字段",
                         self.name
                     );
                 }
@@ -5856,6 +5895,12 @@ fn load_tool_targets(
                 if !target.feature_checks.is_empty() {
                     host_tools.insert(target.name.clone(), target.feature_checks.clone());
                 }
+                // 每个 tool feature 多一个节点（id 带 `+feature`）：和原版并存，按需选用。
+                for name in target.features.keys() {
+                    let mut variant = target.clone();
+                    variant.selected_features = vec![name.clone()];
+                    targets.push(variant);
+                }
                 targets.push(target);
             }
         }
@@ -6397,7 +6442,22 @@ mod tests {
         let err = parse(RecipeRole::Tool, serde_json::json!({"features": {"f": {}}}))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("tool 不支持 features"), "{err}");
+        assert!(err.contains("tool 的 feature f 缺少 make"), "{err}");
+        let err = parse(
+            RecipeRole::Tool,
+            serde_json::json!({"features": {"f": {"make": ["x"], "configure": ["--y"]}}}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("只允许 make / requires.commands / desc"),
+            "{err}"
+        );
+        parse(
+            RecipeRole::Tool,
+            serde_json::json!({"features": {"f": {"make": ["x"], "requires": {"commands": ["patch"]}}}}),
+        )
+        .unwrap();
         let err = parse(
             RecipeRole::ExternalComponent,
             serde_json::json!({"modes": ["static"], "domain": {}}),

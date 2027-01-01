@@ -33,6 +33,11 @@ method   = "env"
 name     = "LDFLAGS"
 template = "-fuse-ld={linker}"
 
+# Meson：节点走编译器 wrapper 时，rpath 在 wrapper 加的链接参数里，meson install 看不到会删掉；
+# 用带 tool feature keep_rpath 的 meson（packages/tools/meson）。没有这一段时 meson 节点只走环境变量。
+[flow.meson.ccwrap]
+tool_feature = "keep_rpath"
+
 # Meson：setup 时读 LDFLAGS（之后保存在构建目录里）。
 [flow.meson.linker]
 method   = "env"

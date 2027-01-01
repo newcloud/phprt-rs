@@ -254,10 +254,12 @@ fn take(env: &mut BTreeMap<String, String>, key: &str, pick: impl Fn(&str) -> bo
 
 /// bundle 给的 wrapper 默认：`build_environment` 管依赖库（Platform `[toolchain.ccwrap]`），
 /// `product` 管产品和组件（Product `[product_build.ccwrap]`）。不写都是开。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Defaults {
     pub build_environment: bool,
     pub product: bool,
+    /// `packages/toolchain.toml` 的 Build Flow 规则；没配置 meson 规则时 meson 节点只走环境变量。
+    pub flows: FlowRules,
 }
 
 impl Default for Defaults {
@@ -265,6 +267,7 @@ impl Default for Defaults {
         Self {
             build_environment: true,
             product: true,
+            flows: FlowRules::default(),
         }
     }
 }
@@ -276,6 +279,65 @@ impl Defaults {
             crate::recipe::Kind::Dep => self.build_environment,
             _ => self.product,
         }
+    }
+}
+
+/// `packages/toolchain.toml` 里 Build Flow 对 wrapper 的要求。现在只有 meson 一条：
+/// `[flow.meson.ccwrap] tool_feature = "keep_rpath"`，即 meson 节点走 wrapper 时，
+/// 用到的 meson 必须带这个 tool feature。autoconf / cmake / script 能走 wrapper 是事实，不配置。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FlowRules {
+    pub meson_tool_feature: Option<String>,
+}
+
+impl FlowRules {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => return Err(err).with_context(|| format!("读不到 {}", path.display())),
+        };
+        let table: toml::Table =
+            toml::from_str(&text).with_context(|| format!("{} 不是合法 TOML", path.display()))?;
+        let mut out = Self::default();
+        let Some(flows) = table.get("flow").and_then(|v| v.as_table()) else {
+            return Ok(out);
+        };
+        for (name, flow) in flows {
+            let Some(rule) = flow.get("ccwrap") else {
+                continue;
+            };
+            if name != "meson" {
+                anyhow::bail!(
+                    "{} 的 flow.{name}.ccwrap 不允许；只有 meson 需要声明（其他 Flow 能走 wrapper 是事实）",
+                    path.display()
+                );
+            }
+            let rule = rule
+                .as_table()
+                .with_context(|| format!("{} 的 flow.meson.ccwrap 必须是表", path.display()))?;
+            for key in rule.keys() {
+                if key != "tool_feature" {
+                    anyhow::bail!(
+                        "{} 的 flow.meson.ccwrap 里未知字段 {key}（只允许 tool_feature）",
+                        path.display()
+                    );
+                }
+            }
+            let feature = rule
+                .get("tool_feature")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .with_context(|| {
+                    format!(
+                        "{} 的 flow.meson.ccwrap.tool_feature 必须是非空字符串",
+                        path.display()
+                    )
+                })?;
+            out.meson_tool_feature = Some(feature.to_owned());
+        }
+        Ok(out)
     }
 }
 
@@ -302,12 +364,14 @@ impl Decision {
     }
 }
 
-/// 推导：约束优先，默认让步。工具节点、预编译包始终走环境变量；meson 节点在 keep_rpath
-/// 之前（计划第 5 步）也只能走环境变量。`constraint` 对产品节点是产品和 fold 组件合并后的声明。
+/// 推导：约束优先，默认让步。工具节点、预编译包始终走环境变量。meson 节点要
+/// `[flow.meson.ccwrap]` 规则才能走 wrapper（走 wrapper 时它用的 meson 带该 tool feature，
+/// 见 [`meson_tool_feature`]）。`constraint` 对产品节点是产品和 fold 组件合并后的声明。
 pub fn decide(
     target: &crate::recipe::Target,
     default_on: bool,
     constraint: Option<RecipeCcwrap>,
+    flows: &FlowRules,
 ) -> Result<Decision> {
     use crate::recipe::Kind;
     let plain = |note: Option<String>| Decision {
@@ -317,10 +381,11 @@ pub fn decide(
     if target.kind == Kind::Tool || target.prebuilt {
         return Ok(plain(None));
     }
-    if matches!(target.build, Some(crate::flow::BuildFlow::Meson(_))) {
+    if is_meson(target) && flows.meson_tool_feature.is_none() {
         if constraint == Some(RecipeCcwrap::Required) {
             anyhow::bail!(
-                "{} 声明 ccwrap = \"required\"，但 meson 构建的节点还不能走 wrapper",
+                "{} 声明 ccwrap = \"required\"，但 packages/toolchain.toml 没有 [flow.meson.ccwrap]，\
+                 meson 构建的节点不能走 wrapper",
                 target.id()
             );
         }
@@ -347,6 +412,21 @@ pub fn decide(
             )
         })),
     })
+}
+
+fn is_meson(target: &crate::recipe::Target) -> bool {
+    matches!(target.build, Some(crate::flow::BuildFlow::Meson(_)))
+}
+
+/// meson 节点走 wrapper 时，它的 meson 要带的 tool feature；其他情况 None。
+pub fn meson_tool_feature<'a>(
+    target: &crate::recipe::Target,
+    decision: &Decision,
+    flows: &'a FlowRules,
+) -> Option<&'a str> {
+    (decision.wrapper && is_meson(target))
+        .then_some(flows.meson_tool_feature.as_deref())
+        .flatten()
 }
 
 /// 产品节点的约束：产品 recipe 和同一次编译的 fold 组件合并；「必须」和「禁止」同时出现报错。
@@ -820,7 +900,7 @@ mod tests {
         let r = Some(RecipeCcwrap::Required);
         let f = Some(RecipeCcwrap::Forbidden);
         let got = |c, on| {
-            let d = decide(&t, on, c).unwrap();
+            let d = decide(&t, on, c, &FlowRules::default()).unwrap();
             (d.wrapper, d.note.is_some())
         };
         assert_eq!(got(None, true), (true, false));
@@ -834,17 +914,36 @@ mod tests {
     #[test]
     fn decide_tool_prebuilt_and_meson() {
         use crate::recipe::Kind;
-        assert!(!decide(&node(Kind::Tool), true, None).unwrap().wrapper);
+        let none = FlowRules::default();
+        assert!(
+            !decide(&node(Kind::Tool), true, None, &none)
+                .unwrap()
+                .wrapper
+        );
         let mut pre = node(Kind::Dep);
         pre.prebuilt = true;
-        assert!(!decide(&pre, true, None).unwrap().wrapper);
+        assert!(!decide(&pre, true, None, &none).unwrap().wrapper);
         let mut meson = node(Kind::Dep);
         meson.build = Some(crate::flow::BuildFlow::Meson(
             serde_json::from_str("{}").unwrap(),
         ));
-        let d = decide(&meson, true, None).unwrap();
+        // 没有 [flow.meson.ccwrap]：meson 节点只走环境变量，required 报错。
+        let d = decide(&meson, true, None, &none).unwrap();
         assert!(!d.wrapper && d.note.is_none());
-        assert!(decide(&meson, true, Some(RecipeCcwrap::Required)).is_err());
+        assert!(decide(&meson, true, Some(RecipeCcwrap::Required), &none).is_err());
+        assert_eq!(meson_tool_feature(&meson, &d, &none), None);
+        // 有规则：和其他 Flow 一样按默认 / 约束推导；走 wrapper 时要 meson 带 keep_rpath。
+        let rules = FlowRules {
+            meson_tool_feature: Some("keep_rpath".into()),
+        };
+        let d = decide(&meson, true, None, &rules).unwrap();
+        assert!(d.wrapper);
+        assert_eq!(meson_tool_feature(&meson, &d, &rules), Some("keep_rpath"));
+        let d = decide(&meson, true, Some(RecipeCcwrap::Forbidden), &rules).unwrap();
+        assert!(!d.wrapper);
+        assert_eq!(meson_tool_feature(&meson, &d, &rules), None);
+        let d = decide(&node(Kind::Dep), true, None, &rules).unwrap();
+        assert_eq!(meson_tool_feature(&node(Kind::Dep), &d, &rules), None);
     }
 
     #[test]
@@ -853,17 +952,12 @@ mod tests {
         let d = Defaults {
             build_environment: false,
             product: true,
+            flows: FlowRules::default(),
         };
         assert!(!d.for_kind(Kind::Dep));
         assert!(d.for_kind(Kind::Product));
         assert!(d.for_kind(Kind::Component));
-        assert_eq!(
-            Defaults::default(),
-            Defaults {
-                build_environment: true,
-                product: true
-            }
-        );
+        assert!(Defaults::default().build_environment && Defaults::default().product);
     }
 
     #[test]

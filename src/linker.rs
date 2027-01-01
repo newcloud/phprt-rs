@@ -488,7 +488,13 @@ fn parse_flow(
     let table = value
         .as_table()
         .ok_or_else(|| anyhow!("{} 的 flow.{} 必须是表", kind.as_str(), path.display()))?;
-    only_keys(table, &["linker"], path, &format!("flow.{}", kind.as_str()))?;
+    // `ccwrap` 子表由 ccwrap::FlowRules 读取（只允许写在 flow.meson）。
+    only_keys(
+        table,
+        &["linker", "ccwrap"],
+        path,
+        &format!("flow.{}", kind.as_str()),
+    )?;
     let linker = table.get("linker").ok_or_else(|| {
         anyhow!(
             "{} 的 flow.{} 缺少 linker 声明",

@@ -2123,6 +2123,8 @@ fn run_body(
     // 能力表每次都加载并校验，即使这次选 system：文件坏了是仓库资源的 bug。
     let linker_table = linker::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let lto_table = lto::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
+    let ccwrap_flows =
+        ccwrap::FlowRules::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let compiler_table =
         compiler::Table::load(&repo.resources.packages_root.join("toolchain.toml"))?;
     let install_tools_table =
@@ -2181,6 +2183,10 @@ fn run_body(
     )?;
 
     let bundle = layers.effective(&platform)?;
+    let ccwrap_defaults = ccwrap::Defaults {
+        flows: ccwrap_flows,
+        ..bundle.ccwrap.clone()
+    };
     bundle.check_product(&product_name)?;
     // --runtime-lib：和产品一起装的运行时库。install / plan / add 追加到 state 记录的
     // 集合，remove 从集合里删；求解时作为产品的 runtime_libs 边进入闭包。
@@ -3274,6 +3280,7 @@ fn run_body(
                 build_environment_lto,
                 &compiler_res,
                 &install_tools,
+                &ccwrap_defaults,
             )?;
             let mut sim = render::build(
                 &reg,
@@ -3288,7 +3295,7 @@ fn run_body(
                 &prepared,
             )?;
             sim.platform_bundle = selected_platform.name.clone();
-            fill_ccwrap(&mut sim, &reg, &sel, &prepared.order, bundle.ccwrap)?;
+            fill_ccwrap(&mut sim, &reg, &sel, &prepared.order, &ccwrap_defaults)?;
             if json {
                 println!("{}", render::to_json(&sim)?);
             } else {
@@ -3461,6 +3468,7 @@ fn run_body(
                 build_environment_lto.clone(),
                 &compiler_res,
                 &install_tools,
+                &ccwrap_defaults,
             )?;
 
             let sapi_scheme = sections::scheme_args("sapi", &selected_sapi);
@@ -3543,7 +3551,7 @@ fn run_body(
                 &prepared,
             )?;
             sim.platform_bundle = selected_platform.name.clone();
-            fill_ccwrap(&mut sim, &reg, &sel, &prepared.order, bundle.ccwrap)?;
+            fill_ccwrap(&mut sim, &reg, &sel, &prepared.order, &ccwrap_defaults)?;
             print!("{}", render::to_text(&sim));
             let build_key = buildenv::signature_key(&project);
             let build_opts = build::Options {
@@ -3569,7 +3577,7 @@ fn run_body(
                 product_strip: product_strip.clone(),
                 product_lto: product_lto.clone(),
                 build_environment_lto: build_environment_lto.clone(),
-                ccwrap: bundle.ccwrap,
+                ccwrap: ccwrap_defaults.clone(),
                 root_dep: None,
             };
             // 复用判定只在下载前做一次；`--downloads` 不判定，下载后直接返回。
@@ -4105,6 +4113,7 @@ fn run_body(
                 build_environment_lto.clone(),
                 &compiler_res,
                 &install_tools,
+                &ccwrap_defaults,
             )?;
             let build_features =
                 plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
@@ -4132,7 +4141,7 @@ fn run_body(
                 product_strip: product_strip.clone(),
                 product_lto: product_lto.clone(),
                 build_environment_lto: build_environment_lto.clone(),
-                ccwrap: bundle.ccwrap,
+                ccwrap: ccwrap_defaults.clone(),
                 root_dep: None,
             };
             let dep_plan = if download.downloads {
@@ -4428,6 +4437,7 @@ fn run_body(
                     build_environment_lto.clone(),
                     &compiler_res,
                     &install_tools,
+                    &ccwrap_defaults,
                 )?;
                 let build_features =
                     plan::with_dep_defaults(&reg, &prepared.order, &features, &dep_defaults)?;
@@ -4455,7 +4465,7 @@ fn run_body(
                     product_strip: product_strip.clone(),
                     product_lto: product_lto.clone(),
                     build_environment_lto: build_environment_lto.clone(),
-                    ccwrap: bundle.ccwrap,
+                    ccwrap: ccwrap_defaults.clone(),
                     root_dep: None,
                 };
                 let dep_plan = if download.downloads {
@@ -4762,7 +4772,7 @@ fn fill_ccwrap(
     reg: &Registry,
     sel: &Selection,
     order: &[&Target],
-    defaults: ccwrap::Defaults,
+    defaults: &ccwrap::Defaults,
 ) -> Result<()> {
     for node in &mut sim.order {
         if node.strategy == "fold" {
@@ -4799,6 +4809,7 @@ fn prepare_order<'a>(
     build_environment_lto: lto::Effective,
     compiler_res: &compiler::Resolved,
     install_tools: &[recipe::ToolSpec],
+    ccwrap: &ccwrap::Defaults,
 ) -> Result<Prepared<'a>> {
     // `lib:` 单独构建依赖时没有产品节点。
     let product = reg.product_any().ok();
@@ -4819,6 +4830,7 @@ fn prepare_order<'a>(
             lenient: true,
             goruntime,
             install_tools,
+            ccwrap,
         },
     )?;
     let mut full: Vec<&Target> = Vec::new();
@@ -4955,6 +4967,7 @@ fn prepare_order<'a>(
                     build_environment_lto,
                     compiler_res,
                     install_tools,
+                    ccwrap,
                 );
             }
             bail!("{}", report.error_message());
@@ -6930,6 +6943,10 @@ fn run_lib(
 
     let linker_table = linker::Table::load(&resources.packages_root.join("toolchain.toml"))?;
     let lto_table = lto::Table::load(&resources.packages_root.join("toolchain.toml"))?;
+    let ccwrap_defaults = ccwrap::Defaults {
+        flows: ccwrap::FlowRules::load(&resources.packages_root.join("toolchain.toml"))?,
+        ..bundle.ccwrap.clone()
+    };
     let compiler_table = compiler::Table::load(&resources.packages_root.join("toolchain.toml"))?;
 
     // Strip / LTO：没有 state，只取 Platform Bundle 默认 + 本次 CLI。根库用产品作用域
@@ -7196,6 +7213,7 @@ fn run_lib(
         build_environment_lto.clone(),
         &compiler_res,
         &install_tools,
+        &ccwrap_defaults,
     )?;
 
     let label = format!("runtime-lib-{}", spec.package);
@@ -7237,7 +7255,7 @@ fn run_lib(
         product_strip: product_strip.clone(),
         product_lto,
         build_environment_lto,
-        ccwrap: bundle.ccwrap,
+        ccwrap: ccwrap_defaults.clone(),
         root_dep: Some(&root_slot),
     };
     for note in &notes {

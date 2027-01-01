@@ -523,6 +523,7 @@ mod tests {
             deps: Default::default(),
             deps_dir: "/o".to_owned(),
             inputs: Default::default(),
+            package_dir: String::new(),
         };
         let reg = Registry::default();
         let shared = explain_variant(&flow, crate::variant::Variant::Shared, &[], &ctx, &reg)

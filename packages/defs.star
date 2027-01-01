@@ -258,6 +258,7 @@ def tool_target(
         feature_checks = {},
         prebuilt = False,
         env = {},
+        features = {},
         toolchain = None):
     """声明一个构建期工具的构建能力和行为模板。
 
@@ -265,6 +266,10 @@ def tool_target(
     工具只由系统提供，通过 feature_checks 声明具名检查。prebuilt = True 表示
     来源是预编译包，只解压到安装前缀。toolchain 声明自建时需要的编译器，
     只写版本范围；只在要自建时检查。
+    features 是可选能力，只写 feature(make = [...], requires = {"commands": [...]}, desc = ...)：
+    选中时 make 追加在基础 Flow 之后执行。选不选由 phprt 推导（packages/toolchain.toml 的
+    Build Flow 约束，如 [flow.meson.ccwrap]），bundle 和命令行不选；选了 feature 的工具单独
+    一份目录，宿主工具算作不带任何 feature。
     """
     out = {
         "tools": tools,
@@ -274,6 +279,7 @@ def tool_target(
         "feature_checks": feature_checks,
         "prebuilt": prebuilt,
         "env": env,
+        "features": features,
     }
     if toolchain != None:
         out["toolchain"] = toolchain

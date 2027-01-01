@@ -195,7 +195,7 @@ TARGET = tool_target(
 
 - **预编译包**：`tool_target(..., prebuilt = True)`。catalog 里是官方预编译包，
   phprt 只下载、解压，不跑 `configure` / `make`。解压目录直接作为安装前缀
-  `<build-dir>/tools/<name>-<version>/`，不再复制一份；`.phprt-sig` 和
+  `<build-dir>/tools/<name>-<version>-<签名前 8 位>/`，不再复制一份；`.phprt-sig` 和
   `.phprt-installed` 都写在前缀里，产物用 `artifacts` 校验。
   recipe 写了 `configure` / `make` 时加载报错。例：Go 的官方 tarball。
 - **无源码工具**：没有源码包，也不建 `source.toml`；版本写在工具包 `package.toml`
@@ -298,7 +298,7 @@ tools = [tool("nasm", min = "2.13"), "cmake"]
 `{tool:NAME}` 只在该节点的 `tools` 包含 `NAME` 时展开：
 
 - **built**：展开为工具安装前缀，如
-  `.phprt/build/tools/autoconf-2.72`；
+  `.phprt/build/tools/autoconf-2.72-<签名前 8 位>`；
 - **host**：跳过该 env 项，让宿主的 `PATH` 自己找到命令。
 
 它用于“上游不接受 PATH、必须用环境变量指定工具路径”的少数场景。
@@ -333,8 +333,10 @@ recipe 的 `env` 里。
   `>= 2.70`，同一次构建会产出两个 autoconf，各自用在自己的编译命令里。
 - 同一节点的同名工具只取一个版本；不同节点可以解析到不同 provider
   （host / store），同一次构建里可以混用。
-- 一次构建允许同名工具多个版本：`.phprt/build/tools/<name>-<version>` 并存，按
-  `(name, version)` 去重。
+- 一次构建允许同名工具多个版本：`.phprt/build/tools/<name>-<version>-<签名前 8 位>` 并存，按
+  工具 id（名字、版本、选中的 tool feature）去重。目录名和 opt 一样带签名：同一版本不同构建
+  （如带不同 tool feature）互不覆盖。先用占位前缀渲染命令算签名，再用真实前缀渲染执行；
+  `plan` 没有构建判定，前缀显示 `<build_id>`。
 - 工具依赖工具时递归解析，同样允许多版本；有环直接报错。
 - 同名约束求交为空时报错，并点名是哪个节点的哪条约束冲突。
 - catalog 选版本时取满足区间的最高版本，结果确定。
@@ -369,11 +371,29 @@ recipe 的 `env` 里。
 - 工具节点的 `PATH` 前置它自己依赖的工具 `bin`；消费节点的 `PATH` 前置**本节点
   解析到的那一版** built 工具 `bin`。
 - 工具产物检查、`.phprt-sig`、失败日志复用现有 `phprt_build`。
-- `.phprt/build/tools/<name>-<version>/.phprt-installed` 是**安装完成标记 + tool-sig**（构建
+- `.phprt/build/tools/<name>-<version>-<签名前 8 位>/.phprt-installed` 是**安装完成标记 + tool-sig**（构建
   成功且产物齐全后写入），
   用来判断这个前缀和当前 recipe / 编译器是否匹配。它是可重建缓存的清单，
   不进产品 marker，也不进 state 的产品身份。
 - 工具不参与链接闭包、不参与 runtime 收库、不参与 rpath。
+
+### 3.6.1 Tool feature
+
+`tool_target(features = {...})` 声明工具的可选能力，只允许
+`feature(make = [...], requires = {"commands": [...]}, desc = ...)`：选中时 `make`
+追加在基础 Flow 之后执行，`{prefix}` 是工具前缀，`{package_dir}` 是 recipe 所在的 Package
+目录（只有 tool feature 能用）。其他字段、`requires.product` / `dep` / `platform` /
+`thread_safety`、空 `make` 都在加载时报错。
+
+- 每个 feature 额外生成一个工具节点，id 是 `tool:<名字>@<版本>+<feature>`，和原版并存，
+  目录也分开（签名不同）。
+- 选不选只由 phprt 推导（`packages/toolchain.toml` 的 Build Flow 约束），bundle 和命令行不选。
+  现在只有一条：meson 节点走编译器 wrapper 时要 meson 带 `keep_rpath`（`[flow.meson.ccwrap]`，
+  见 CONTRACT.md「编译器 wrapper 策略」）。
+- 要求了 feature 时跳过宿主：宿主工具算作不带任何 feature；catalog 里没有声明这个 feature
+  就报错。
+- `make` 里 `{package_dir}/<相对路径>` 引用的文件按「相对路径 + sha256」进工具签名，改补丁就重建，
+  换仓库位置签名不变。
 
 ### 3.7 签名
 
@@ -744,7 +764,7 @@ toolchain = TOOLCHAIN,
 
 1. **宿主缺失 → catalog 构建**
    本机没有 autoconf，catalog 有 2.72。`install php@7.4 'zlib=mode:shared' --offline`
-   应构建 `.phprt/build/tools/autoconf-2.72`，zlib 成功，`php -m` 有 zlib。
+   应构建 `.phprt/build/tools/autoconf-2.72-<签名前 8 位>`，zlib 成功，`php -m` 有 zlib。
 2. **宿主版本不匹配 → catalog 构建**
    临时在 PATH 前放一个假 `autoconf`，`--version` 报 2.60，其他参数直接失败；
    声明 `min = "2.68"`。解析应选 catalog 2.72；zlib 能编过就证明没有用假脚本。

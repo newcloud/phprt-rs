@@ -39,6 +39,20 @@ pub struct ResolvedTool {
     pub provider: Provider,
     /// built 工具的安装前缀；host 为空。
     pub prefix: Option<PathBuf>,
+    /// 选中的工具 feature；宿主工具为空。
+    pub features: Vec<String>,
+}
+
+impl ResolvedTool {
+    /// 和工具节点的 `Target::id()` 一致：`tool:<名字>@<版本>[+feature...]`。
+    pub fn id(&self) -> String {
+        format!(
+            "tool:{}@{}{}",
+            self.name,
+            self.version,
+            crate::recipe::tool_feature_suffix(&self.features)
+        )
+    }
 }
 
 /// 解析不出来的原因；只有“缺命令”会进安装提示。
@@ -134,11 +148,11 @@ impl Resolution {
 
     /// 换上真实前缀：解析时 store 工具的前缀用 build_id 占位，`build::plan` 算出工具签名后
     /// 按 (名字, 版本) 换成 `<名字>-<版本>-<签名前 8 位>`。
-    pub fn with_prefixes(&self, real: &BTreeMap<(String, String), PathBuf>) -> Resolution {
+    pub fn with_prefixes(&self, real: &BTreeMap<String, PathBuf>) -> Resolution {
         let mut out = self.clone();
         for tools in out.per_node.values_mut() {
             for tool in tools {
-                if let Some(prefix) = real.get(&(tool.name.clone(), tool.version.clone())) {
+                if let Some(prefix) = real.get(&tool.id()) {
                     tool.prefix = Some(prefix.clone());
                 }
             }
@@ -152,7 +166,7 @@ impl Resolution {
         let mut out = Vec::new();
         for tools in self.per_node.values() {
             for tool in tools {
-                if seen.insert((tool.name.clone(), tool.version.clone(), tool.provider)) {
+                if seen.insert((tool.id(), tool.provider)) {
                     out.push(tool);
                 }
             }
@@ -178,6 +192,8 @@ pub struct Options<'a> {
     pub goruntime: crate::config::GoRuntime,
     /// phprt 安装阶段自己使用的工具（`packages/install-tools.toml`），只加到产品节点。
     pub install_tools: &'a [ToolSpec],
+    /// 编译器 wrapper 的默认和 Build Flow 规则：meson 节点走 wrapper 时要求 meson 带 tool feature。
+    pub ccwrap: &'a crate::ccwrap::Defaults,
 }
 
 /// 解析整条构建顺序里的工具。
@@ -191,7 +207,21 @@ pub fn resolve(order: &[&Target], opts: &Options<'_>) -> Result<Resolution> {
         seen: BTreeSet::new(),
     };
     for node in order {
-        let specs = requirements(opts.reg, opts.sel, opts.product, node, opts.install_tools)?;
+        let mut specs = requirements(opts.reg, opts.sel, opts.product, node, opts.install_tools)?;
+        // meson 节点走 wrapper：它的 meson 要带 [flow.meson.ccwrap] 的 tool feature（keep_rpath），
+        // 宿主 meson 不算；走环境变量的 meson 节点照常宿主优先。
+        if matches!(node.kind, Kind::Dep | Kind::Product | Kind::Component) {
+            let decision = crate::build::ccwrap_decision(opts.reg, opts.sel, node, opts.ccwrap)?;
+            if let Some(feature) =
+                crate::ccwrap::meson_tool_feature(node, &decision, &opts.ccwrap.flows)
+            {
+                for spec in specs.iter_mut().filter(|spec| spec.name == "meson") {
+                    if !spec.features.iter().any(|f| f == feature) {
+                        spec.features.push(feature.to_owned());
+                    }
+                }
+            }
+        }
         if specs.is_empty() {
             continue;
         }
@@ -303,6 +333,11 @@ fn merge(specs: Vec<ToolSpec>, node: &str) -> Result<Vec<ToolSpec>> {
                 existing.feature_checks.push(name.clone());
             }
         }
+        for name in &spec.features {
+            if !existing.features.contains(name) {
+                existing.features.push(name.clone());
+            }
+        }
         if !existing.min.is_empty()
             && !existing.max.is_empty()
             && crate::version::compare_to_bound(&existing.min, &existing.max)
@@ -327,8 +362,8 @@ struct Resolver<'a, 'o> {
     /// 工具名 -> build/tools 里已安装的版本。
     store: BTreeMap<String, Vec<String>>,
     out: Resolution,
-    /// 已经排进 order 的 built 工具 (name, version)。
-    seen: BTreeSet<(String, String)>,
+    /// 已经排进 order 的 built 工具 id（带 feature）。
+    seen: BTreeSet<String>,
 }
 
 impl Resolver<'_, '_> {
@@ -337,7 +372,13 @@ impl Resolver<'_, '_> {
             anyhow::bail!("工具依赖成环（{}）", spec.name);
         }
         let name = &spec.name;
-        let recipes = self.recipes(name)?;
+        let recipes = self.recipes(name, &spec.features)?;
+        if !spec.features.is_empty() && recipes.is_empty() {
+            anyhow::bail!(
+                "{name} 需要 feature {}，但 catalog 里的 {name} 没有声明它",
+                spec.features.join(", ")
+            );
+        }
         // `goruntime` 只作用于 Go；其它工具保持“宿主优先”。
         let runtime = if name == "go" {
             self.opts.goruntime
@@ -367,7 +408,8 @@ impl Resolver<'_, '_> {
 
         // 2. 宿主优先：存在 -> 版本 -> feature_checks（有才跑）。
         // `local` 跳过探测，只认本地安装 / 下载的版本。
-        if runtime != crate::config::GoRuntime::Local {
+        // 要求了 feature：宿主工具不带任何 feature，只能用 phprt 自建的。
+        if runtime != crate::config::GoRuntime::Local && spec.features.is_empty() {
             match self.probe(spec)? {
                 HostProbe::Ok(version) => {
                     return Ok(ResolvedTool {
@@ -375,6 +417,7 @@ impl Resolver<'_, '_> {
                         version,
                         provider: Provider::Host,
                         prefix: None,
+                        features: Vec::new(),
                     });
                 }
                 HostProbe::Unusable {
@@ -429,12 +472,20 @@ impl Resolver<'_, '_> {
         Err(self.no_candidate(spec, &recipes))
     }
 
-    fn recipes(&self, name: &str) -> Result<Vec<Target>> {
+    /// catalog 里这个工具的节点；只留 feature 集合和要求完全一致的（不带 feature 的要求只取原版）。
+    fn recipes(&self, name: &str, features: &[String]) -> Result<Vec<Target>> {
+        let mut want: Vec<&String> = features.iter().collect();
+        want.sort();
         let mut out: Vec<Target> = self
             .opts
             .reg
             .of_kind(Kind::Tool)
             .filter(|target| target.name == name)
+            .filter(|target| {
+                let mut have: Vec<&String> = target.selected_features.iter().collect();
+                have.sort();
+                have == want
+            })
             .cloned()
             .collect();
         out.sort_by(|a, b| version_cmp(&a.version, &b.version));
@@ -602,7 +653,7 @@ impl Resolver<'_, '_> {
 
     /// 把工具节点排进 order；它自己的工具先排。
     fn install_recipe(&mut self, recipe: &Target, depth: usize) -> Result<()> {
-        let key = (recipe.name.clone(), recipe.version.clone());
+        let key = recipe.id();
         if self.seen.contains(&key) {
             return Ok(());
         }
@@ -642,6 +693,7 @@ impl Resolver<'_, '_> {
                 &recipe.version,
                 layout::BUILD_ID_PLACEHOLDER,
             )),
+            features: recipe.selected_features.clone(),
         }
     }
 
@@ -863,6 +915,7 @@ mod tests {
             max: String::new(),
             probe: vec!["--version".to_owned()],
             feature_checks: Vec::new(),
+            features: Vec::new(),
         }
     }
 
@@ -950,6 +1003,7 @@ mod resolve_tests {
             max: String::new(),
             probe: vec!["--version".to_owned()],
             feature_checks: Vec::new(),
+            features: Vec::new(),
         }
     }
 
@@ -990,6 +1044,7 @@ mod resolve_tests {
                 lenient: false,
                 goruntime: crate::config::GoRuntime::Auto,
                 install_tools: &[],
+                ccwrap: &crate::ccwrap::Defaults::default(),
             },
         )
     }
@@ -1070,6 +1125,7 @@ mod resolve_tests {
                 lenient: false,
                 goruntime: crate::config::GoRuntime::System,
                 install_tools: &[],
+                ccwrap: &crate::ccwrap::Defaults::default(),
             },
         )
         .unwrap_err();
@@ -1095,6 +1151,7 @@ mod resolve_tests {
             max: String::new(),
             probe: vec!["--version".to_owned()],
             feature_checks: Vec::new(),
+            features: Vec::new(),
         }
     }
 
@@ -1165,6 +1222,7 @@ mod resolve_tests {
                 lenient: false,
                 goruntime: crate::config::GoRuntime::Auto,
                 install_tools: &[],
+                ccwrap: &crate::ccwrap::Defaults::default(),
             },
         )
         .unwrap();
@@ -1188,6 +1246,7 @@ mod resolve_tests {
             max: String::new(),
             probe: vec!["--version".to_owned()],
             feature_checks: Vec::new(),
+            features: Vec::new(),
         }
     }
 
@@ -1238,6 +1297,7 @@ mod resolve_tests {
                 lenient: true,
                 goruntime: crate::config::GoRuntime::Auto,
                 install_tools: &[],
+                ccwrap: &crate::ccwrap::Defaults::default(),
             },
         )
         .unwrap();
@@ -1282,6 +1342,7 @@ mod resolve_tests {
                 lenient: true,
                 goruntime: crate::config::GoRuntime::Auto,
                 install_tools: &[],
+                ccwrap: &crate::ccwrap::Defaults::default(),
             },
         )
         .unwrap();

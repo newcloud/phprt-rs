@@ -167,7 +167,7 @@ TARGET = product(
 产品把库装到了哪。
 
 `env` 里的 `{tool:NAME}` 只在当前构建节点的 `tools` 含该工具、且这个工具解析到
-built 版本时展开成 `.phprt/build/tools/<name>-<version>`；宿主提供的工具跳过这个 env 项，
+built 版本时展开成 `.phprt/build/tools/<name>-<version>-<签名前 8 位>`；宿主提供的工具跳过这个 env 项，
 让宿主 PATH 自己找到命令（见 [TOOLS.md](TOOLS.md) §3.4）。phpize 的
 `autoconf` / `autoheader` 直接从 PATH 找，不再用 `PHP_AUTOCONF` / `PHP_AUTOHEADER`。
 
@@ -223,7 +223,7 @@ Fedora Linux 43（dnf）上执行：
   sudo dnf install gcc gcc-c++ cmake make m4
 ```
 
-宿主工具不下载、不安装；built 工具装到 `.phprt/build/tools/<name>-<version>`，跨产品复用。
+宿主工具不下载、不安装；built 工具装到 `.phprt/build/tools/<name>-<version>-<签名前 8 位>`，跨产品复用。
 `--downloads` 只下载本次解析到、需要构建的工具源码，不检查、不构建。
 
 用构建镜像时，上面这些「宿主」指实例 rootfs；缺的命令由 phprt 按同一份映射直接
@@ -270,7 +270,7 @@ dep(
 `build_id` 因此与产品无关，同一个库可以在 opt 存储里跨产品复用。
 
 同名工具允许在同一次构建里解析出多个版本：不同节点可以落到不同版本，
-`.phprt/build/tools/<name>-<version>` 并存。工具节点只用自己的 `tools`，不继承产品
+`.phprt/build/tools/<name>-<version>-<签名前 8 位>` 并存。工具节点只用自己的 `tools`，不继承产品
 profile 的基线（否则工具会被绑回某个产品的依赖树，无法跨产品共享）。
 
 被选中 feature 的 `requires.commands` 由选择阶段检查，不进入这个集合。

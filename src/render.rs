@@ -312,6 +312,10 @@ pub(crate) struct Ctx<'a> {
     pub(crate) deps_dir: String,
     /// 产品输入：输入名 -> 绝对路径。
     pub(crate) inputs: BTreeMap<String, String>,
+    /// 当前 recipe 所在的 Package 目录（绝对路径）；只给 tool feature 的 make 用
+    /// （`{package_dir}/patches/...`），其他节点为空，写了 `{package_dir}` 报错。
+    #[serde(skip)]
+    pub(crate) package_dir: String,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -496,6 +500,7 @@ pub fn build(
             deps: dep_prefixes.clone(),
             deps_dir: opt_dir.clone(),
             inputs: product.inputs.clone(),
+            package_dir: String::new(),
         };
 
         let mut configure = match t.kind {
@@ -598,6 +603,7 @@ pub fn build(
                 deps: dep_prefixes.clone(),
                 deps_dir: opt_dir.clone(),
                 inputs: product.inputs.clone(),
+                package_dir: String::new(),
             };
             let extra = product_configure_extra(reg, t, sel, &product_ctx)?;
             let flow = t
@@ -1981,6 +1987,19 @@ pub fn product_features_text(product: &Target, defaults: &[String], state: &[Str
     out
 }
 
+/// recipe 所在的 Package 目录（绝对路径）；`{package_dir}` 用它。
+pub(crate) fn package_dir_of(target: &Target) -> String {
+    std::path::Path::new(&target.recipe)
+        .parent()
+        .map(|dir| {
+            std::fs::canonicalize(dir)
+                .unwrap_or_else(|_| dir.to_path_buf())
+                .display()
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn expand(input: &str, ctx: &Ctx<'_>, reg: &Registry) -> Result<String> {
     let mut out = String::new();
     let mut rest = input;
@@ -1997,6 +2016,7 @@ pub(crate) fn expand(input: &str, ctx: &Ctx<'_>, reg: &Registry) -> Result<Strin
             "build" => ctx.build.clone(),
             "build_root" => ctx.build_root.clone(),
             "prefix" => ctx.prefix.clone(),
+            "package_dir" if !ctx.package_dir.is_empty() => ctx.package_dir.clone(),
             _ if key.starts_with("input:") => {
                 let name = &key[6..];
                 ctx.inputs.get(name).cloned().ok_or_else(|| {
@@ -2234,6 +2254,7 @@ mod tests {
             deps_dir: "/opt".into(),
             inputs: Default::default(),
             prefix: "/t".into(),
+            package_dir: String::new(),
         };
         let sel = Selection::default();
         let args = product_configure_flags(&reg, product_target, &sel, &ctx).unwrap();
@@ -2275,6 +2296,7 @@ mod tests {
             deps_dir: "/opt".into(),
             inputs: Default::default(),
             prefix: "/t".into(),
+            package_dir: String::new(),
         };
 
         let args = component_configure(&reg, target, &Selection::default(), &ctx).unwrap();
@@ -2324,6 +2346,7 @@ mod tests {
             deps_dir: "/opt".into(),
             inputs: Default::default(),
             prefix: "/t".into(),
+            package_dir: String::new(),
         };
         let target = reg.component("parent").unwrap();
         let base = Selection::default();
@@ -2414,6 +2437,7 @@ mod tests {
             deps_dir: "/opt".into(),
             inputs: Default::default(),
             prefix: "/p".into(),
+            package_dir: String::new(),
         };
 
         let args = dep_configure(&reg, dep, None, &ctx).unwrap();
@@ -2465,6 +2489,7 @@ mod tests {
             deps_dir: "/opt".into(),
             inputs: Default::default(),
             prefix: "/p".into(),
+            package_dir: String::new(),
         };
         let flow = dep.build.as_ref().unwrap();
         let make_for = |enabled: Vec<String>| {
@@ -2538,6 +2563,7 @@ mod tests {
             deps_dir: "/opt".into(),
             inputs: Default::default(),
             prefix: "/t".into(),
+            package_dir: String::new(),
         };
 
         let args = product_configure_options(&reg, product, &ctx).unwrap();
@@ -2638,6 +2664,7 @@ mod tests {
             deps_dir: "/opt".into(),
             inputs: Default::default(),
             prefix: "/t".into(),
+            package_dir: String::new(),
         };
         let sources = BTreeMap::from([("libxcrypt".to_owned(), crate::recipe::DepSource::Managed)]);
 
@@ -2783,6 +2810,7 @@ mod tests {
             deps_dir: "/opt".into(),
             inputs: Default::default(),
             prefix: "/t".into(),
+            package_dir: String::new(),
         };
         let args = component_configure(&reg, target, &sel, &ctx).unwrap();
         assert_eq!(args, ["--base", "-DNEED=1", "--with-fast"]);
