@@ -149,7 +149,7 @@ fn default_is_wrapper() {
     let f = fixture("default", "", "");
     assert_eq!(f.plan_ccwrap(), "wrapper");
     let (_, cc) = f.install();
-    assert!(cc.ends_with("/ccwrap/gcc/gcc"), "CC={cc}");
+    assert!(cc.ends_with("/ccwrap/tc-gcc/gcc"), "CC={cc}");
     assert!(f.root.join(".phprt/demo-1.0.0/bin/demo").is_file());
 }
 

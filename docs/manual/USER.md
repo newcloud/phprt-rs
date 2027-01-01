@@ -2904,8 +2904,8 @@ build_id 不随前缀位置变化；`product-local` 复制进 `lib_dir` 的库�
 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 同样只用于执行，不进签名。并行度只有一个
 来源：`--parallel N`，或者 `phprt.toml` 的 `parallel`（CLI 优先，都没写用 CPU 数 - 1）。
 逐个构建时 phprt 把它写成 `MAKEFLAGS` 和 `CMAKE_BUILD_PARALLEL_LEVEL` 传给子进程；分层并发时
-`MAKEFLAGS` 换成共享 jobserver 的参数（`-j<parallel> --jobserver-auth=…`），并去掉
-`CMAKE_BUILD_PARALLEL_LEVEL`，cmake 生成的 make / ninja 从 jobserver 拿令牌（见 §10.3.1）。
+`MAKEFLAGS` 换成共享 jobserver 的参数，并去掉 `CMAKE_BUILD_PARALLEL_LEVEL`，make / ninja 从
+jobserver 拿令牌（见 §10.3.1）。
 所以 shell 里 `export MAKEFLAGS=4` 不生效。`make -j1` 这类 recipe 里写死的参数仍然优先。
 
 ### 10.3.1 分层并发
@@ -2919,8 +2919,8 @@ build_id 不随前缀位置变化；`product-local` 复制进 `lib_dir` 的库�
 - 启动次序：几个节点同时就绪时，「本节点耗时 + 后面最长链」长的先启动。耗时取上次这个
   安装目标实际构建的记录（`.phprt/<目标>-<系列>/node-times.tsv`，全局模式在安装前缀的
   `.phprt-node-times.tsv`），没有记录的节点按 10 秒算；第一次构建等于按构建顺序启动。
-- 总并发：所有节点的 make / ninja 共用一个 make jobserver，同时运行的编译任务不超过
-  `--parallel`；每个 make 仍是完整的 `-j`，不平分。
+- 总并发：所有节点的 make / ninja 共用一个 jobserver 令牌池，同时运行的编译任务不超过
+  `--parallel`；每个 make 仍是完整的 `-j`，不平分。池的形式和各 Build Flow 怎么接见下面「jobserver」。
 - 档位按 `--parallel` 自动定，`--nodes` 只覆盖节点数：
 
   | `--parallel` | 同时构建的节点 | 同时在 make 的非产品节点 | configure 让核 |
@@ -2936,6 +2936,36 @@ build_id 不随前缀位置变化；`product-local` 复制进 `lib_dir` 的库�
 - `--parallel 1` 或 `--nodes 1` 时按构建顺序逐个构建，进度标题是
   「编译并安装（按构建顺序，N 个）」；分层并发时是「编译并安装（分层并发，同时最多 N 个
   节点，共 M 个）」。
+
+**jobserver**：令牌池有两种形式，make 和 ninja 认的不一样（实测见
+`tests/ci/history/20270101-jobserver-probe/`）：
+
+| 池 | `MAKEFLAGS` | make 4.4+ | make ≤ 4.3 | ninja 1.13+ |
+| --- | --- | --- | --- | --- |
+| fifo | `-j --jobserver-auth=fifo:<路径>` | 认 | 报错退出 | 认 |
+| 管道 | `-j --jobserver-fds=R,W --jobserver-auth=R,W` | 认 | 认 | 不认，打警告后按自己的默认并行度跑 |
+
+- 用哪种：`packages/buildflow.toml` 的 `[jobserver] fifo_min_make = "4.4"`，宿主 `make --version` 不低于它
+  用 fifo，否则用管道；只传一种，两种一起写时 make 4.3 或 ninja 总有一个接不上。只在分层并发时读 make 版本。
+- fifo 文件在 `<build-dir>/jobserver/<哈希>.fifo`，哈希由进程号、时间和目录算，只属于这一次运行，结束时删掉。
+  用 `--image` 时由容器里的 phprt 自己建。
+- 各 Build Flow 怎么接写在 `buildflow.toml` 的 `[flow.<名>.jobserver]`：
+
+  | Build Flow | 编译由谁执行 | fifo 池 | 管道池 |
+  | --- | --- | --- | --- |
+  | autoconf | make | 接 | 接 |
+  | cmake（Unix Makefiles） | make | 接 | 接 |
+  | meson | ninja ≥ 1.13 | 接 | 份额 |
+  | meson | ninja < 1.13 | 份额 | 份额 |
+  | script | 以 `make` 开头的命令 | 接 | 接 |
+
+- 份额：编译工具接不上当前池时，phprt 不给它传池参数，在它进编译闸门后先替它从池里拿 `份额 - 1` 个令牌，
+  命令结束再还回，并给编译命令追加 `fallback_arg`（meson 是 `-j{share}`）。份额 = `parallel / 同时在 make 的
+  节点数`（最少 1）；`--parallel 23` 时是 7。ninja 版本取节点解析到的那个，recipe 没写版本约束时查一次
+  `ninja --version`。
+- meson 的 `meson compile` 算编译步骤（和 `cmake --build` 一样），进「同时在 make」的限制。
+- 管道池下 make 里再调 ninja（script 的 Makefile 调 ninja 这类）管不住：phprt 只看到外层的 make。
+
 
 宿主构建时，`PHPRT_SCCACHE=1` 会把每个节点的 `CC` / `CXX` 在执行期换成
 `sccache gcc` / `sccache g++`：已有值就包一层，dep / tool 节点本来没有就补上；

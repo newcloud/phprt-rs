@@ -116,12 +116,12 @@ wrapper 是 phprt 内部把参数交给编译器的一种方式。两条路径�
 就当 wrapper 运行，不解析 phprt 命令行。名字以 `++` 结尾调 C++ 编译器，否则调 C 编译器。
 
 **软链接**（照 Spack `compiler_wrapper/package.py` 第 100～214 行）。每次构建在 `<build-dir>/ccwrap/` 建：
-根目录放通用名 `cc`、`c++`；`gcc/` 子目录放 `gcc`、`g++`；`clang/` 子目录放 `clang`、`clang++`。都指向当前
+根目录放通用名 `cc`、`c++`；`tc-gcc/` 子目录放 `gcc`、`g++`；`tc-clang/` 子目录放 `clang`、`clang++`（子目录原叫 `gcc/`、`clang/`，make 4.3 按 PATH 找 `gcc` 时会命中同名目录报 EACCES，改名，见 DESIGN.md）。都指向当前
 phprt（`current_exe`）。节点的 PATH 前面只加根目录和自己工具链的子目录，别的工具链的名字不拦截。
 已存在且指向相同时不动，否则先建临时名再 `rename`。不打包；OCI 里由容器里的 phprt 建，指向 `/phprt`。
 
 **构建系统怎么找到 wrapper**（照 Spack 第 169～182 行）。`CC` / `CXX` 设成 wrapper 的绝对路径
-（`<build-dir>/ccwrap/<工具链>/gcc` 等）；cmake 的 `-DCMAKE_C_COMPILER` / `-DCMAKE_CXX_COMPILER`
+（`<build-dir>/ccwrap/tc-<工具链>/gcc` 等）；cmake 的 `-DCMAKE_C_COMPILER` / `-DCMAKE_CXX_COMPILER`
 是 phprt 按 `--toolchain` 加的名字时，执行前换成同一个绝对路径。PATH 里的链接只兜底写死名字的调用。
 
 **sccache**（照 Spack `cc.sh` 第 952～962 行）。走 wrapper 的节点不再把 sccache 套在外面（不改

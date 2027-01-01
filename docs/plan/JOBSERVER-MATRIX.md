@@ -1,6 +1,6 @@
 # Build Flow 接入声明独立成 buildflow.toml；jobserver 按矩阵接入：开发计划
 
-状态：第 1～4 步已完成（`[flow.*]` 已移到 `packages/buildflow.toml`；实测结果见 §4.1；fifo 池、支持表和份额已接上）；第 5 步文档未做。
+状态：第 1～5 步已完成；§7 验收里 php-full-ext 和 OCI 待做，做完后本文件移到 `docs/history/completed/`。
 
 本文件是开发依据：只做这里写了的事；开发中遇到和本文件不一样的情况，先停下来问，再改本文件。
 

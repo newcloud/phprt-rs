@@ -413,7 +413,7 @@ packages/
 ├── dep/<名字>/            依赖包
 ├── tools/<名字>/          工具包
 ├── toolchain.toml         Linker 能力表 [linkers.*]、编译器族与 LTO 配方 [compilers.*]
-├── buildflow.toml         Build Flow 接入声明 [flow.*.linker]、[flow.meson.ccwrap]
+├── buildflow.toml         Build Flow 接入声明 [flow.*.linker]、[flow.meson.ccwrap]、[flow.*.jobserver]；[jobserver]
 ├── images.toml            镜像家族 [families.*] + 包名映射 [package_maps.*]
 └── defs.star
 
@@ -434,6 +434,14 @@ make jobserver 和档位都在 `crates/build/src/parallel.rs`（行为见
 
 编译器 wrapper 在 `src/ccwrap.rs`：phprt 以 `cc` / `gcc` / `c++` / `g++` / `clang` / `clang++` 的名字运行时
 （`<build-dir>/ccwrap/` 下的软链接）不解析命令行，拼好参数后 exec 真实编译器，不碰 jobserver。
+软链接布局照 Spack：根目录 `cc`、`c++`，子目录 `tc-gcc/{gcc,g++}`、`tc-clang/{clang,clang++}`；节点的 PATH
+前面加根目录和自己工具链的子目录。子目录**不能**叫 `gcc` / `clang`：根目录在 PATH 里，make 4.3 及以下
+按 PATH 找 `gcc` 时先命中同名目录，exec 得到 EACCES 就报「gcc: 权限不够」，不接着往后找（make 4.4
+会跳过目录）。单元测试 `no_subdir_named_like_a_compiler` 守着这一条。
+
+共享 jobserver 的形式在 `src/jobserver.rs` 选（宿主 make 版本 + `buildflow.toml` 的 `[jobserver]`），
+令牌池和份额在 `crates/build/src/parallel.rs`；每个步骤带 `JobserverUse`（编译工具认哪种池、接不上时追加的参数），
+由 `src/build.rs` 按节点的 Build Flow 查 `[flow.<名>.jobserver]` 填。
 `src/build.rs` 先用原样的节点环境算签名，执行前按推导结果（bundle 默认 + recipe 约束，见
 [CONTRACT.md](CONTRACT.md)「编译器 wrapper 策略」）把依赖路径、LTO 和链接参数挪给 wrapper；
 行为见 [USER.md](../manual/USER.md) §10.3.2。

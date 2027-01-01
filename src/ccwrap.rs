@@ -237,13 +237,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 /// 软链接布局（照 Spack compiler_wrapper）：根目录通用名，子目录按工具链。
+///
+/// 子目录不能叫 `gcc` / `clang`：根目录在 PATH 里，make 4.3 及以下按 PATH 找 `gcc` 时会先命中同名
+/// 目录，exec 得到 EACCES 就报「gcc: 权限不够」，不接着往后找（make 4.4 会跳过目录）。
 const LINKS: &[(&str, &str)] = &[
     ("", "cc"),
     ("", "c++"),
-    ("gcc", "gcc"),
-    ("gcc", "g++"),
-    ("clang", "clang"),
-    ("clang", "clang++"),
+    ("tc-gcc", "gcc"),
+    ("tc-gcc", "g++"),
+    ("tc-clang", "clang"),
+    ("tc-clang", "clang++"),
 ];
 
 /// `<build-dir>/ccwrap/`：建好全部软链接，指向 `exe`（当前 phprt）。已经指向它的不动。
@@ -272,16 +275,16 @@ pub fn prepare(build_dir: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// 编译器名字属于哪个工具链子目录。
+/// 编译器名字属于哪个工具链子目录（见 [`LINKS`]）。
 fn family(program: &str) -> &'static str {
     let name = Path::new(program)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     if name.contains("clang") {
-        "clang"
+        "tc-clang"
     } else {
-        "gcc"
+        "tc-gcc"
     }
 }
 
@@ -297,8 +300,8 @@ fn wrapper_path(dir: &Path, program: &str, cxx: bool) -> PathBuf {
         "gcc" | "g++" | "clang" | "clang++" => dir.join(fam).join(&name),
         _ => {
             let base = match (fam, cxx) {
-                ("clang", false) => "clang",
-                ("clang", true) => "clang++",
+                ("tc-clang", false) => "clang",
+                ("tc-clang", true) => "clang++",
                 (_, false) => "gcc",
                 (_, true) => "g++",
             };
@@ -816,6 +819,14 @@ mod tests {
         assert_eq!(env[ENV_AUDIT_NODE], "[deps] x 1");
     }
 
+    /// make 4.3 按 PATH 找 `gcc` 时会命中同名目录报 EACCES：PATH 里的 ccwrap 根目录下不能有叫编译器名的子目录。
+    #[test]
+    fn no_subdir_named_like_a_compiler() {
+        for (sub, _) in LINKS {
+            assert!(!NAMES.contains(sub), "子目录 {sub} 和编译器同名");
+        }
+    }
+
     #[test]
     fn names() {
         assert_eq!(wrapper_name("/x/ccwrap/g++"), Some("g++"));
@@ -921,14 +932,14 @@ mod tests {
         for rel in [
             "cc",
             "c++",
-            "gcc/gcc",
-            "gcc/g++",
-            "clang/clang",
-            "clang/clang++",
+            "tc-gcc/gcc",
+            "tc-gcc/g++",
+            "tc-clang/clang",
+            "tc-clang/clang++",
         ] {
             assert_eq!(fs::read_link(dir.join(rel)).unwrap(), exe, "{rel}");
         }
-        assert!(!dir.join("gcc/clang").exists());
+        assert!(!dir.join("tc-gcc/clang").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -968,19 +979,19 @@ mod tests {
         assert_eq!(env[ENV_COMPILE], "-flto=auto -ffat-lto-objects");
         assert_eq!(env[ENV_LINK], "-fuse-ld=bfd");
         assert_eq!(env[ENV_CC], bin.join("gcc").display().to_string());
-        assert_eq!(env["CC"], dir.join("gcc/gcc").display().to_string());
-        assert_eq!(env["CXX"], dir.join("gcc/g++").display().to_string());
+        assert_eq!(env["CC"], dir.join("tc-gcc/gcc").display().to_string());
+        assert_eq!(env["CXX"], dir.join("tc-gcc/g++").display().to_string());
         assert!(env["PATH"].starts_with(&format!(
             "{}:{}:",
             dir.display(),
-            dir.join("gcc").display()
+            dir.join("tc-gcc").display()
         )));
         let phprt_build::Cmd::Program { args, .. } = &commands[0] else {
             unreachable!()
         };
         assert_eq!(
             args[0],
-            format!("-DCMAKE_C_COMPILER={}", dir.join("gcc/gcc").display())
+            format!("-DCMAKE_C_COMPILER={}", dir.join("tc-gcc/gcc").display())
         );
         assert_eq!(args[1], "-DCMAKE_CXX_COMPILER=/abs/g++");
         let _ = fs::remove_dir_all(&root);
@@ -1012,7 +1023,7 @@ mod tests {
             env[ENV_CC],
             format!("sccache {}", bin.join("clang").display())
         );
-        assert_eq!(env["CC"], dir.join("clang/clang").display().to_string());
+        assert_eq!(env["CC"], dir.join("tc-clang/clang").display().to_string());
         assert_eq!(env[ENV_CXX], bin.join("clang++").display().to_string());
         assert!(!env["PATH"].contains("/gcc"));
         let _ = fs::remove_dir_all(&root);
