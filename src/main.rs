@@ -6,6 +6,7 @@ mod build;
 mod buildenv;
 mod bundle;
 mod catalog;
+mod ccwrap;
 mod compiler;
 mod config;
 mod dep_source;
@@ -736,6 +737,12 @@ struct DownloadArgs {
 }
 
 fn main() {
+    // 以编译器名字被调用（`<build-dir>/ccwrap/` 里的软链接）：当 wrapper，不解析 phprt 命令行。
+    if let Some(argv0) = std::env::args_os().next()
+        && let Some(name) = ccwrap::wrapper_name(&argv0.to_string_lossy())
+    {
+        ccwrap::main(name);
+    }
     let code = match run() {
         Ok(()) => 0,
         Err(err) => {
