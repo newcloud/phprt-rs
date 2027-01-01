@@ -34,9 +34,28 @@
 | --- | --- |
 | `--toolchain gcc` / `clang` | 不变 |
 | 批次日志目录里的 `ccwrap.log`、`ccwrap-leak.log` | 新增：每次编译器调用一行；泄漏审计 |
-| `phprt.toml` 的 `ccwrap_audit = false` | 新增：关闭上面两个日志 |
+| `phprt.toml` 的 `ccwrap = false` | 新增：整个项目不用 wrapper，参数走环境变量（不写等于 true） |
+| `phprt.toml` 的 `ccwrap_audit = false` | 新增：关闭上面两个日志（只在用 wrapper 时有效） |
+| recipe 的 `ccwrap = False` | 新增：声明这个包只能在不用 wrapper 时编译；这个节点走环境变量，其他节点照常 |
 
-wrapper 默认开，没有关闭开关。软链接、内部环境变量是实现细节，用户文档不写。
+软链接、内部环境变量是实现细节，用户文档不写。
+
+## 2.1 两条传参路径都保留
+
+wrapper 是 phprt 内部怎么把参数交给编译器的方式，两条路径都是正式能力，都要能用、都要测：
+
+| 路径 | 依赖的 `-I` / `-L` / rpath、LTO、`-fuse-ld=` 怎么传 |
+| --- | --- |
+| wrapper（默认） | 由 wrapper 加在每次编译器调用上 |
+| 环境变量 | 现在的做法：`CPPFLAGS` / `LDFLAGS` / `CFLAGS`，CMake 另加 `-DCMAKE_*_LINKER_FLAGS` |
+
+- 每个节点单独决定走哪条：recipe 声明 `ccwrap = False` → 环境变量；否则按 `phprt.toml` 的 `ccwrap`。
+- recipe 的 `ccwrap = False` 是约束（这个包不支持 wrapper），不是默认行为；`phprt.toml` 的 `ccwrap` 是默认。
+  `phprt.toml` 写 `ccwrap = true` 不能让声明了 `False` 的包改用 wrapper。
+- 保留两条路径的目的：不让构建只适配 wrapper 一种方式；wrapper 出问题的包有退路；两种方式能对比。
+  所以环境变量路径的代码不删，验收两条都跑。
+- meson 补丁只在 wrapper 路径上需要（`PHPRT_KEEP_RPATH=1` 只在 wrapper 环境里设置）；
+  环境变量路径下 meson 照现在的写法保住 rpath（`rpath_link_flags` 拆成两个参数）。
 
 ## 3. 做法
 
@@ -76,8 +95,9 @@ wrapper 默认开，没有关闭开关。软链接、内部环境变量是实现
 
 **安装后 patchelf 改写 rpath**：不动。
 
-**签名。** wrapper 版本号（代码里的常量，改 wrapper 行为时加 1）、LTO / 链接参数、include / lib /
-rpath 目录列表进节点签名。`ccwrap_audit` 不进签名。
+**签名。** 签名只看影响编译的内容，不看参数怎么传：先用原样的节点环境（`CFLAGS` / `LDFLAGS` 等）
+算签名，算完再在执行阶段把参数挪给 wrapper（和 sccache 同一位置）。所以 LTO 设置或依赖变了照常
+重建；`ccwrap`、`ccwrap_audit` 开关和 wrapper 代码本身都不进签名，改它们不触发重建。
 
 **代码位置。** `src/ccwrap.rs`。原型的 sh 脚本、`crates/ccwrap`、进程池、调试开关不搬。
 
@@ -90,7 +110,7 @@ rpath 目录列表进节点签名。`ccwrap_audit` 不进签名。
 | 1 | wrapper 主函数：入口、vcheck、编译 / 链接判断、拼接、exec | 单元测试 |
 | 2 | 软链接目录；节点环境里拿走 LTO / 链接参数交给 wrapper | 单元测试；libtirpc（autoconf）实编，调用里有 LTO 参数 |
 | 3 | `-I` / `-L` / rpath 改由 wrapper 加；meson 补丁合入 | 单元测试；snappy（cmake）、cgif / glib（meson）实编，rpath 指向 opt、meson 安装后没被删 |
-| 4 | 签名 | 单元测试：改 LTO 设置重建，不改复用 |
+| 4 | 开关：`phprt.toml` 的 `ccwrap`、recipe 的 `ccwrap = False`；两条路径都能走 | 单元测试：两种环境各自生成正确；同一个节点两种方式签名相同；recipe 声明 `False` 时 `phprt.toml` 改不了 |
 | 5 | 调用日志、泄漏审计、`ccwrap_audit` | 单元测试；net-snmp 去掉 `--without-nl` 复现 `-I/usr/include/libnl3` |
 | 6 | 文档：`USER.md`、`phprt.toml` 注释、`DESIGN.md`、README | `check-docs.py` |
 | 7 | 完整重建验收（§5） | 见 §5 |
@@ -105,6 +125,7 @@ rpath 目录列表进节点签名。`ccwrap_audit` 不进签名。
 | greatsql | 宿主 | 成功 |
 | FrankenPHP | 宿主 | 成功 |
 | php@8.5 gd | OCI debian:13，开发构建和发行包 | 成功 |
+| php@8.5 gd | 宿主，`phprt.toml` 写 `ccwrap = false` | 成功；证明环境变量路径仍然可用 |
 | 上面所有产物 | — | `ldd` 里依赖库不落到 `/lib64`、`/usr/lib`；LTO 产物有 LTO 段 |
 | 单元测试、fmt、clippy | — | 全过 |
 
@@ -113,7 +134,8 @@ rpath 目录列表进节点签名。`ccwrap_audit` 不进签名。
 | 项 | 确认内容 |
 | --- | --- |
 | 实现 | Rust，合进 phprt 二进制，按 `argv[0]` 多入口 |
-| 默认 | 开，没有关闭开关 |
+| 默认 | 开；`phprt.toml` 的 `ccwrap = false` 关；recipe `ccwrap = False` 声明包不支持；两条路径都保留 |
+| 签名 | 不看参数怎么传；开关和 wrapper 代码不进签名 |
 | 名字 | `cc`、`gcc`、`c++`、`g++`、`clang`、`clang++` |
 | 软链接 | 只在 `<build-dir>/ccwrap/` 建一份，不打包 |
 | 范围 | 含 `-I` / `-L` / rpath 注入和 meson 补丁（2027-01-01 选 A） |
