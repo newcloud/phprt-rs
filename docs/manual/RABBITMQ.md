@@ -132,6 +132,23 @@ bash packages/product/rabbitmq/share/start-test.sh
 `MANAGEMENT_PORT`（默认 16730）、`DIST_PORT`（默认 26729）、`EPMD_PORT`（默认 14369）。
 详情见 [`packages/product/rabbitmq/share/NOTES.md`](../../packages/product/rabbitmq/share/NOTES.md)。
 
+durable 队列和持久消息跨重启验证见 `packages/product/rabbitmq/share/persistence-test.sh`：
+
+```bash
+PHP_BIN=/path/to/php-with-amqp \
+bash packages/product/rabbitmq/share/persistence-test.sh
+```
+
+它在树外临时数据目录启动节点、发布 `delivery_mode=persistent` 消息、停止并复用同一数据
+目录重启后取回校验，成功输出 `RABBITMQ_PERSISTENCE_TEST_OK`。
+
+`share/rabbitmq.env.example` 和 `share/rabbitmq.service.example` 是安装树外持久运行与
+systemd --user 启动模板：`EnvironmentFile` 把 cookie、配置、日志、Mnesia/Khepri 数据、
+feature flags、pid、插件展开目录和 epmd 端口都指向安装树外，服务用 `Type=simple`
+前台执行 `rabbitmq-server`，并设置 `LimitNOFILE=65536`。模板通过 `systemd-analyze verify`；
+实际 `systemctl --user start` 需要宿主提供 Erlang/OTP，本次未在无 Erlang 的宿主上启动验证。
+步骤见 [`packages/product/rabbitmq/share/NOTES.md`](../../packages/product/rabbitmq/share/NOTES.md)。
+
 ### 手工启动示意
 
 以下步骤只演示最小流程；实际启动前必须按上一节把所有运行期路径指向安装树外：
@@ -199,10 +216,12 @@ AMQP_HOST=127.0.0.1 AMQP_PORT=5679 AMQP_QUEUE=phprt_rmq_smoke \
 
 ## 6. 生产注意事项与未覆盖项
 
-- phprt 不生成 systemd unit，也不初始化数据目录、cookie、账号或集群配置；这些由
-  使用者按部署环境管理。
+- phprt 安装本身不生成或初始化 systemd unit、数据目录、cookie、账号或集群配置；
+  share 提供了 systemd --user 和持久运行模板，但需使用者按部署环境准备目录、配置和
+  权限后手动启用。
 - 生产部署前确认 `ulimit -n`（RabbitMQ 官方建议较高文件描述符上限，例如 65536）、
   数据目录和 cookie 权限、`guest` 仅本机可用，并创建独立账号和权限。
-- 本次实测只覆盖单节点、回环地址、临时端口、management 插件、durable 队列和 PHP AMQP
-  基本收发；多节点集群、TLS/SASL、联邦/Shovel、MQTT/STOMP、持久化恢复、跨版本升级、
-  systemd 集成和性能调优未覆盖，需要按官方文档另行配置验证。
+- 已实测单节点、回环地址、临时端口、management 插件、PHP AMQP 基本收发以及 durable
+  队列/持久消息跨重启恢复；systemd 模板只通过 `systemd-analyze verify`，未实际
+  `systemctl --user start`。多节点集群、TLS/SASL、联邦/Shovel、MQTT/STOMP、跨版本
+  升级和性能调优未覆盖，需要按官方文档另行配置验证。

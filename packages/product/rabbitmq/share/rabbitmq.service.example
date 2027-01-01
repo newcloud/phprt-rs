@@ -1,0 +1,31 @@
+# RabbitMQ 4.4 systemd --user service 模板。
+#
+# 占位符：
+#   @TREE@      RabbitMQ 安装树绝对路径，例如 /home/z/testphp/phprtv3/.phprt/rabbitmq-4.4.2
+#   @ENV_FILE@  渲染后的 rabbitmq.env 绝对路径（安装树外，建议 chmod 600）
+#
+# 使用前替换占位符，复制到 ~/.config/systemd/user/rabbitmq.service，再执行：
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now rabbitmq.service
+#   systemctl --user status rabbitmq.service
+#   journalctl --user -u rabbitmq.service
+#
+# 运行期配置、cookie、日志、Mnesia/Khepri 数据、插件展开目录和 pid 都由
+# rabbitmq.env 指向安装树外；安装树只作为只读程序/插件源。停止服务用
+# systemctl --user stop rabbitmq.service，不要在服务运行时删除 @DATA_DIR@。
+
+[Unit]
+Description=RabbitMQ 4.4 server (phprt)
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=@ENV_FILE@
+ExecStart=@TREE@/sbin/rabbitmq-server
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=60
+LimitNOFILE=65536
+
+[Install]
+WantedBy=default.target
