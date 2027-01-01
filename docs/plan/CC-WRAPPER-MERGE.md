@@ -15,6 +15,7 @@
 - [6. 步骤](#6-步骤)
 - [7. 验收](#7-验收)
 - [8. 不做](#8-不做)
+- [9. 待定：meson keep_rpath 补丁的风险](#9-待定meson-keep_rpath-补丁的风险)
 
 ## 1. 目的
 
@@ -195,3 +196,38 @@ wrapper → sccache → 真实编译器。sccache 因此能看到 wrapper 加的
 - wrapper 的 CLI 意图参数。
 - 进程池代执行、sh wrapper、jcc、原型调试开关（`PHPRT_WRAP_RPATH`、`PHPRT_CCWRAP_BIN`、`PHPRT_POOL*`）。
 - zig 工具链。
+
+## 9. 待定：meson keep_rpath 补丁的风险
+
+只记问题和候选做法，方案未定，没定之前不改代码。
+
+**现状。** `packages/tools/meson/patches/keep-rpath-1.13.patch` 让 `depfixer.fix_rpath` 开头直接返回，
+meson install 完全不改写 rpath。来源是 Spack `meson/package.py` 的 `rpath-0.64.patch`，行为相同。
+
+**已观察到的事实**（`tests/ci/history/20270101-ccwrap-step5b-meson/`，glib 2.86 shared）：
+
+- 走 wrapper 时 `libgio-2.0.so` 的 RPATH 有 14 项，走环境变量时 8 项。多出来的是
+  meson 构建期加的 `$ORIGIN/../glib`、`$ORIGIN/../gobject`、`$ORIGIN/../gmodule`（安装后指向不存在的目录），
+  和 meson 从 pkg-config 加、wrapper 又加一次的重复依赖目录。
+- 两条路径都有不存在的 `…/lib64` 项：wrapper 和 `rpath_link_flags` 都同时加 `lib` 和 `lib64`。
+- opt 产物 RPATH 里没有构建目录的绝对路径；`ldd` 依赖全部解析到 opt。
+
+**风险。**
+
+- meson 项目自己写的 `install_rpath` 也被补丁一起关掉了，装出来的 rpath 不对且不报错。
+  现有 3 个 meson 包里 glib 用了 2 处（`meson.build` 第 2042 行 installed_tests、第 3103 行 gnome 模块），
+  这次 glib 关了 tests，没受影响；cgif、libvips 没用。以后新增的 meson 包可能受影响。
+- 不改写 rpath 时，构建期 rpath 可能带构建目录绝对路径留进产物。现在 meson 用 `$ORIGIN` 相对项，
+  这次没出现；NetBSD pkgsrc 的 [pkg/56959](https://gnats.netbsd.org/56959) 报过同类问题。
+
+**别人的做法。** Spack 用同样的无条件补丁，再在安装后跑 `hooks/drop_redundant_rpaths.py`：
+RPATH 只保留 `$` 开头的项和存在的绝对路径，原地改写 ELF 字符串表；不去重，不删 `$ORIGIN` 项。
+它同样不解决 `install_rpath` 失效。
+
+**候选做法**（未选）：
+
+| 做法 | 说明 |
+| --- | --- |
+| A. 补丁只保留 wrapper 加的目录 | meson 照常改写 rpath（`install_rpath` 生效、构建期项被删），只把 wrapper 加的目录留下；补丁要知道 wrapper 传了哪些目录 |
+| B. dep 提交 opt 前清理 RPATH | 照 Spack hook：删不存在的绝对路径，可选去重；两条路径都受益；不解决 `install_rpath` |
+| C. 不处理 | 现在的产物功能正常；新增用 `install_rpath` 的 meson 包时再看 |

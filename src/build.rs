@@ -150,6 +150,8 @@ pub struct DepPlan {
     requests: Requests,
     /// 换上真实前缀的工具解析结果；执行阶段用它，不用 `Options::tools`（那里前缀是占位）。
     resolution: crate::tools::Resolution,
+    /// 每个 dep 启用的 feature；调度按它算 feature 引入的依赖边。
+    features: BTreeMap<String, Vec<String>>,
 }
 
 impl DepPlan {
@@ -1709,6 +1711,7 @@ fn plan_nodes(
         tools,
         requests,
         resolution,
+        features: features.clone(),
     })
 }
 
@@ -1845,7 +1848,7 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
         }
     }
     let step_targets: Vec<&Target> = step_nodes.iter().collect();
-    schedule_steps(None, &BTreeMap::new(), &step_targets, &mut steps);
+    schedule_steps(None, &plan.features, &step_targets, &mut steps);
     let handler = DepHandler {
         root: &root,
         ui: opts.ui,
@@ -5958,6 +5961,32 @@ mod tests {
 
         let plain = dep("openssl", &[]);
         assert_eq!(step_tag(&plain), "[deps] openssl 1");
+    }
+
+    #[test]
+    fn schedule_steps_follows_dep_feature_needs() {
+        let magick = dep("imagemagick", &[]);
+        let mut vips = dep("libvips", &[]);
+        vips.features.insert(
+            "magick".into(),
+            crate::recipe::Feature {
+                needs: vec![crate::recipe::Need::from("imagemagick")],
+                ..Default::default()
+            },
+        );
+        let targets = [&magick, &vips];
+        let new_steps = || -> Vec<Step> {
+            (0..2)
+                .map(|i| reset_step(&format!("s{i}"), PathBuf::from("/nonexistent"), "", None))
+                .collect()
+        };
+        let mut steps = new_steps();
+        schedule_steps(None, &BTreeMap::new(), &targets, &mut steps);
+        assert!(steps[1].after.is_empty(), "没选 magick 不等 imagemagick");
+        let features = BTreeMap::from([("libvips".to_owned(), vec!["magick".to_owned()])]);
+        let mut steps = new_steps();
+        schedule_steps(None, &features, &targets, &mut steps);
+        assert_eq!(steps[1].after, [0], "选了 magick 要等 imagemagick");
     }
 
     #[test]
