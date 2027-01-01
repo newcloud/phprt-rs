@@ -1,0 +1,18 @@
+# MariaDB 11.4 / 12.3 两个 LTS 线。
+# downloads.mariadb.org 的 REST API 按线返回版本 JSON；archive.mariadb.org 会
+# 302 到 hasky.mariadb.org，这里直接写跳转后的官方下载地址。
+[versions."11.4"]
+artifacts = [
+  { version = "11.4.14", url = "https://hasky.mariadb.org/mariadb-11.4.14/source/mariadb-11.4.14.tar.gz", sha256 = "5295025835da449871518606f50c1134047df978e43939e4553737dd078e1261" },
+]
+
+[versions."12.3"]
+artifacts = [
+  { version = "12.3.4", url = "https://hasky.mariadb.org/mariadb-12.3.4/source/mariadb-12.3.4.tar.gz", sha256 = "75aae4d48df905734e24a85b955bbcdc43f4b122b450bc4ad2bc92f5d1ac578d" },
+]
+
+[upstream]
+url = "https://downloads.mariadb.org/rest-api/mariadb/{line}/"
+link = '"file_name":\s*"mariadb-(?P<link>11\.4\.[0-9]+|12\.3\.[0-9]+)\.tar\.gz"'
+version = "^(?P<version>11\\.4\\.[0-9]+|12\\.3\\.[0-9]+)$"
+join = "https://hasky.mariadb.org/mariadb-{link}/source/mariadb-{link}.tar.gz"

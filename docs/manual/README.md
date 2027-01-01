@@ -14,12 +14,13 @@
 4. **PHP 专用**：[PHP.md](PHP.md)。`--configure`、扩展、FrankenPHP、xdebug、swoole、gd feature。
 5. **nginx 专用**：[NGINX.md](NGINX.md)。`--modules`、第三方模块、动态模块目录和验证。
 6. **GreatSQL 专用**：[GREATSQL.md](GREATSQL.md)。安装、数据目录初始化、启动和连接。
-7. **Redis 专用**：[REDIS.md](REDIS.md)。版本线、`tls` / `jemalloc` feature、启动和 TLS。
-8. **Beanstalkd 专用**：[BEANSTALKD.md](BEANSTALKD.md)。工作队列服务的安装、启动和协议验证。
-9. **Kafka 专用**：[KAFKA.md](KAFKA.md)。官方二进制包的安装、Java 运行环境和 KRaft 验证。
-10. **RabbitMQ 专用**：[RABBITMQ.md](RABBITMQ.md)。官方通用 Unix 二进制包安装、Erlang/OTP 运行前提、目录重定位和 PHP AMQP 验证。
-11. **OCI 构建**：[OCI.md](OCI.md)。用镜像里的工具链编译，以及实例和缓存的管理。
-12. **最小运行镜像**：[RUNTIME-IMAGE.md](RUNTIME-IMAGE.md)。从已安装树产出最小 OCI 镜像并用 podman / docker 运行。
+7. **MariaDB 专用**：[MARIADB.md](MARIADB.md)。安装、初始化、启动、连接和核心阶段限制。
+8. **Redis 专用**：[REDIS.md](REDIS.md)。版本线、`tls` / `jemalloc` feature、启动和 TLS。
+9. **Beanstalkd 专用**：[BEANSTALKD.md](BEANSTALKD.md)。工作队列服务的安装、启动和协议验证。
+10. **Kafka 专用**：[KAFKA.md](KAFKA.md)。官方二进制包的安装、Java 运行环境和 KRaft 验证。
+11. **RabbitMQ 专用**：[RABBITMQ.md](RABBITMQ.md)。官方通用 Unix 二进制包安装、Erlang/OTP 运行前提、目录重定位和 PHP AMQP 验证。
+12. **OCI 构建**：[OCI.md](OCI.md)。用镜像里的工具链编译，以及实例和缓存的管理。
+13. **最小运行镜像**：[RUNTIME-IMAGE.md](RUNTIME-IMAGE.md)。从已安装树产出最小 OCI 镜像并用 podman / docker 运行。
 
 `USER.md` 是通用参数的主文档。其它手册只写产品专用的命令，通用参数直接链回
 `USER.md`，不重复 CLI 全文。
@@ -55,6 +56,7 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | 装 PHP | `phprt install php@8.5` | [USER.md](USER.md)、[PHP.md](PHP.md) |
 | 装 nginx | `phprt install nginx@1.29` | [NGINX.md](NGINX.md) |
 | 装 GreatSQL | `phprt install greatsql@8.4` | [GREATSQL.md](GREATSQL.md) |
+| 装 MariaDB | `phprt install mariadb@11.4` 或 `phprt install mariadb@12.3` | [MARIADB.md](MARIADB.md) |
 | 装 Redis | `phprt install redis@8.12` | [REDIS.md](REDIS.md) |
 | 装 Beanstalkd | `phprt install beanstalkd@1.13` | [BEANSTALKD.md](BEANSTALKD.md) |
 | 装 Kafka | `phprt install kafka@4.4` | [KAFKA.md](KAFKA.md) |
@@ -88,6 +90,7 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | [PHP.md](PHP.md) | PHP 专用：`--sapi`、`--thread-safety`、`--configure`、扩展、FrankenPHP、xdebug、swoole、gd feature |
 | [NGINX.md](NGINX.md) | nginx 专用：安装、`--modules`、`lua-nginx-module`、`ngx-brotli`、动态模块目录和验证 |
 | [GREATSQL.md](GREATSQL.md) | GreatSQL 专用：安装、数据目录初始化、启动和连接 |
+| [MARIADB.md](MARIADB.md) | MariaDB 专用：安装、初始化、启动、连接、核心阶段关闭项和后续 feature 状态 |
 | [REDIS.md](REDIS.md) | Redis 专用：安装、版本线、`tls` / `jemalloc` feature、启动和 TLS |
 | [BEANSTALKD.md](BEANSTALKD.md) | Beanstalkd 专用：安装、启动和协议验证 |
 | [KAFKA.md](KAFKA.md) | Kafka 专用：官方二进制包安装、Java 运行环境和 KRaft 验证 |

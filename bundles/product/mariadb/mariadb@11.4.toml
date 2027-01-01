@@ -1,0 +1,32 @@
+# MariaDB 11.4 系列默认 Product Bundle。
+
+[product]
+product = "mariadb"
+series = "11.4"
+package_name = "mariadb"
+tag = "default"
+
+[product_build.lto]
+enabled = false
+
+[deps]
+fmt = "11"
+openssl = "3.5"
+pcre2 = "10.49"
+zlib = "zlib-ng-compat@2.3"
+libaio = "0.3"
+liburing = "2.15"
+libxcrypt = "4.5"
+editline = "libedit@3.1"
+ncurses = "6.5"
+
+[dep_sources]
+fmt = "managed"
+openssl = "managed"
+pcre2 = "managed"
+zlib = "managed"
+libaio = "managed"
+liburing = "managed"
+libxcrypt = "managed"
+editline = "managed"
+ncurses = "managed"

@@ -1,0 +1,30 @@
+schema = 1
+
+kind = "product"
+name = "mariadb"
+series = ["11.4", "12.3"]
+
+recipe = "mariadb.star"
+
+# 产品本体对依赖槽的允许版本线。11.4 与 12.3 目前使用同一组 managed 依赖。
+[deps."11.4"]
+fmt = ["11"]
+openssl = ["3.5"]
+pcre2 = ["10.49"]
+zlib = ["1.3"]
+libaio = ["0.3"]
+liburing = ["2.15"]
+libxcrypt = ["4.5"]
+editline = ["3.1"]
+ncurses = ["6.5"]
+
+[deps."12.3"]
+fmt = ["11"]
+openssl = ["3.5"]
+pcre2 = ["10.49"]
+zlib = ["1.3"]
+libaio = ["0.3"]
+liburing = ["2.15"]
+libxcrypt = ["4.5"]
+editline = ["3.1"]
+ncurses = ["6.5"]

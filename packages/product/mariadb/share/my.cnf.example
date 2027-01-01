@@ -1,0 +1,12 @@
+# MariaDB 核心产品的最小配置示例。
+# 把 @TREE@ 换成安装树（例如 .phprt/mariadb-11.4.14 或 .phprt/mariadb-12.3.4），
+# 把 @WORK@ 换成一个可写的工作目录（数据、socket、pid、错误日志都放这里）。
+# 启动：bin/mariadbd --defaults-file=/path/to/my.cnf
+[mysqld]
+basedir=@TREE@
+datadir=@WORK@/data
+socket=@WORK@/mariadb.sock
+pid-file=@WORK@/mariadb.pid
+log-error=@WORK@/mariadb.err
+port=3306
+bind-address=127.0.0.1

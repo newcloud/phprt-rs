@@ -1,9 +1,11 @@
 # MariaDB 产品（mariadb）接入方案
 
-状态：方案，未实现。
+状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 feature 未实现。
 
 本文计划给 phprtv3 增加 MariaDB 服务端产品，支持 `11.4` / `12.3` 两个 LTS 版本线。
 开发顺序按当前决定：**先补全/确认依赖库并逐个验收，再添加 MariaDB 产品本体**。
+当前核心产品已落地在 `packages/product/mariadb/` 与 `bundles/product/mariadb/`；
+systemd、jemalloc、mariabackup 及可选插件仍按本文 Phase 3 逐个接入。
 配置先参考 `source/get_and_extract.sh mariadb` 下载并解压的 Fedora 43 spec，但 target
 版本是 11.4 / 12.3，落地前必须按对应版本源码复核差异。
 
@@ -465,6 +467,42 @@ docs/manual/MARIADB.md
   - 在 `share/` 可选补充 `NOTES.md`、`my.cnf.example`、启动烟测脚本，记录核心产品的
     安装和启动边界。
 
+### Phase 2 完成记录（2027-01-01）
+
+- 核心产品已实现：`packages/product/mariadb/{package.toml,source.toml,mariadb.star,_profile.star}`、
+  `bundles/product/mariadb/mariadb@11.4.toml`、`mariadb@12.3.toml`、
+  `packages/product/mariadb/share/{NOTES.md,my.cnf.example,smoke-test.sh}` 和
+  `docs/manual/MARIADB.md`。
+- 源码地址：`https://hasky.mariadb.org/mariadb-<版本>/source/mariadb-<版本>.tar.gz`
+  （`archive.mariadb.org` 302 到这里的最终地址；sha256 与 MariaDB REST API 一致），
+  `source.toml` 的 `[upstream]` 用 `downloads.mariadb.org/rest-api/mariadb/{line}/`。
+- 依赖接线：`fmt` 用 `WITH_LIBFMT=system` + `LIBFMT_INCLUDE_DIR`（header-only）；
+  `pcre2` 用 system；`zlib` 用 `zlib-ng-compat` 且 `WITH_EXTERNAL_ZLIB=ON` 让
+  libmariadb 共用；`libaio`/`liburing`、`libxcrypt`、`libedit`/`ncurses` 都通过缓存
+  变量/占位禁用系统 readline 的方式指向 managed 前缀；`openssl` 用前缀路径。
+- 核心关闭项：`PLUGIN_COLUMNSTORE/ROCKSDB/MROONGA/CONNECT/OQGRAPH/SPHINX/SPIDER/DUCKDB/S3`
+  及 12.3 的 `VIDEX`；PAM/GSSAPI/cracklib/AWS/HashiCorp 认证插件和 libmariadb 的
+  GSSAPI/Client Ed25519 插件；全部压缩 provider；测试/示例插件。另显式
+  `WITH_WSREP=OFF`、`WITH_EMBEDDED_SERVER=OFF`、`WITH_UNIT_TESTS=OFF`、
+  `WITH_MARIABACKUP=NO`、`WITH_SYSTEMD=no`、`WITH_NUMA=OFF`、`WITH_SAFEMALLOC=OFF`、
+  `ENABLE_DTRACE=OFF`、`CLIENT_PLUGIN_ZSTD=OFF`、`WITH_SBOM=OFF`（12.3）、
+  `INSTALL_MYSQLTESTDIR=`、`INSTALL_SQLBENCHDIR=`，以及一组
+  `CMAKE_DISABLE_FIND_PACKAGE_*` 防止宿主库混入。
+- 验证结果：
+  - `phprt install mariadb@11.4 --no-refresh` 和 `--no-refresh` 对应的 12.3 安装均
+    成功，分别写入 `.phprt/mariadb-11.4/state.json`、`.phprt/mariadb-12.3/state.json`；
+  - `phprt audit mariadb@11.4` / `@12.3` 通过；
+  - `share/smoke-test.sh` 对两棵树均通过：临时 datadir 初始化、`mariadbd` 启动、
+    `SELECT VERSION()`（`11.4.14-MariaDB` / `12.3.4-MariaDB`、`MariaDB Server`）、
+    InnoDB 建库建表插入查询、`version_malloc_library=system`；
+  - 安装树没有 `mariadb-test/`、`sql-bench/`，`lib/phprt/` 含 managed 依赖，
+    `mariadbd` 和 `libmariadb.so.3` 使用安装树内 rpath；未发现宿主 krb5/curl/xml2/
+    PAM/zstd/lz4 等依赖混入。
+- 说明：11.4 的 `SHOW ENGINES` 额外看到 ARCHIVE/BLACKHOLE/FEDERATED（静态编入）；
+  12.3 的 ARCHIVE/BLACKHOLE/FEDERATEDX 以模块装在 `lib/plugin/` 默认未加载；这是
+  两版本 `plugin.cmake` 对 `FEATURE_SET` 默认处理差异，核心引擎（InnoDB/MyISAM/Aria/
+  SEQUENCE）均已验证。后续如果要把这几个引擎的默认加载行为统一，另按 feature 处理。
+
 ### Phase 3：后续 feature 一步一步接入：先依赖，后 feature
 
 完整 MariaDB 核心产品编译通过后，再按 feature 逐个推进；每个 feature 都走同样的顺序，
@@ -528,16 +566,12 @@ docs/manual/MARIADB.md
 
 ## 6. 下一步
 
-Phase 0 和第 1 阶段依赖已全部完成，按本计划进入 **Phase 2**，最后才做 feature：
-1. 按第 3.4 节创建 `packages/product/mariadb/`、`bundles/product/mariadb/`、
-   `docs/manual/MARIADB.md` 和 `packages/product/mariadb/share/`（仅核心产品，不带
-   systemd / jemalloc / mariabackup 等 feature）；
-2. 用 managed 依赖完成 11.4 / 12.3 完整的 MariaDB 核心产品构建和安装，核对安装树
-   路径、rpath 和依赖隔离；按第 3.2 节显式关闭大体积/外部依赖引擎并防止宿主库混入；
-3. 按第 3.4 节初始化临时数据目录、启动 `mariadbd`，用 `mariadb` 客户端执行
-   `SELECT VERSION()`、建库建表读写，并确认 `version_malloc_library` 初始为
-   `system`；
-4. 核心产品通过后，再按 Phase 3 的方式逐个添加 feature：每个 feature 都先确认/补齐
-   并 runtime-lib 验证依赖，再配置 feature、编译验证、同步 `share/` 和手册；
-   `systemd` 先补 `packages/tools/pkg-config` 的 `libsystemd` 检查，`jemalloc` 走
-   runtime-lib + `LD_PRELOAD`，`mariabackup` 无新增依赖。
+Phase 0 / Phase 1 / Phase 2 核心产品已完成，下一步按 Phase 3 逐个添加 feature：
+1. `systemd`：先给 `packages/tools/pkg-config` 补 `libsystemd` 检查，再添加产品 feature
+   打开 `WITH_SYSTEMD=yes`，实测 unit 文件和 sd_notify；
+2. `jemalloc`：先确认 `--runtime-lib jemalloc` + `LD_PRELOAD` 对 11.4/12.3 均生效
+   （`version_malloc_library` 应显示 `jemalloc 5.4.0`），再加产品 feature；
+3. `mariabackup`：无新增依赖，打开 `WITH_MARIABACKUP=ON` 验证 `mariadb-backup` /
+   `mbstream`；
+4. 其他压缩 provider、其他存储引擎按同样顺序：先依赖 runtime-lib，再 feature 配置、
+   构建验证、更新 `share/` 与手册。

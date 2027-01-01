@@ -4,7 +4,7 @@
 
 | 你是 | 从这里开始 | 内容 |
 | --- | --- | --- |
-| 用户 | [manual/README.md](manual/README.md) | 安装、命令、配置、输出、Package recipes 快速入门、PHP / nginx / GreatSQL / Redis / Beanstalkd / Kafka / RabbitMQ / OCI 专用操作 |
+| 用户 | [manual/README.md](manual/README.md) | 安装、命令、配置、输出、Package recipes 快速入门、PHP / nginx / GreatSQL / MariaDB / Redis / Beanstalkd / Kafka / RabbitMQ / OCI 专用操作 |
 | 设计者 / 开发 agent | [design/README.md](design/README.md) | Package、recipes 模型、bundle、source、domain、solver、架构 |
 | 用户项目里的 agent | [agents/README.md](agents/README.md) | 改 Package recipes 的硬规则、任务路由、执行步骤、验收和常见错误 |
 | 查历史 | [plan/](plan/) | 未实现方案，只作设计依据，不代表当前行为 |
@@ -24,6 +24,7 @@
 | 加 PHP 扩展、改 `./configure` | [manual/PHP.md](manual/PHP.md) |
 | 加 nginx 模块、改编译模块 | [manual/NGINX.md](manual/NGINX.md) |
 | 装 GreatSQL、初始化数据目录、启动服务 | [manual/GREATSQL.md](manual/GREATSQL.md) |
+| 装 MariaDB、初始化、启动和连接 | [manual/MARIADB.md](manual/MARIADB.md) |
 | 装 Redis 服务端、TLS 和 feature | [manual/REDIS.md](manual/REDIS.md) |
 | 装 Beanstalkd 工作队列服务 | [manual/BEANSTALKD.md](manual/BEANSTALKD.md) |
 | 装 Kafka 服务端（官方二进制包） | [manual/KAFKA.md](manual/KAFKA.md) |
@@ -84,6 +85,7 @@
 | [场景环境工具（prun）](plan/STACK.md) | 讨论稿：phprt 之上另建面向应用开发者的命令，调用 phprt 的 CLI + JSON 接口组合场景（先用现有的 php-fpm + nginx + sqlite + WAF），按片段生成项目配置，前台 / systemd --user / supervisor 启停；生成文件归用户，带锁可复现 |
 | [离线构建：离线包与镜像的导出导入](plan/OCI-OFFLINE.md) | 四个互相独立的 CLI 功能，用户按场景组合：`export-repo`（从 DVD / 本地仓库或按 ISO GA 基线挑出产品需要的系统包）、`buildimages export` / `import`（实例镜像导出导入）、`buildimages add-repo`（本地仓库配置进实例）；附组合用法 |
 | [PostgreSQL 产品（pgsql）接入方案](plan/PGSQL-PRODUCT.md) | 新增 `pgsql@18` / `pgsql@19` 服务端产品：先最小编译，再参考 postgresbuild / Nixpkgs / Homebrew 等同类工具，按兼容优先、最新其次选择依赖并盘点 feature；复用 phprt 的跨产品依赖、bundle、lock、离线与安装树能力 |
+| [MariaDB 产品（mariadb）接入方案](plan/MARIADB-PRODUCT.md) | 核心产品 `mariadb@11.4` / `mariadb@12.3` 已实现（server/client + managed 依赖）；systemd、jemalloc、mariabackup 等后续 feature 仍按本方案逐步接入 |
 | [jemalloc 接入讨论稿（GreatSQL / PHP / nginx）](plan/JEMALLOC.md) | 基础 dep 已加入；产品接入仍讨论中、未确认：记录上游事实、候选方向、风险和待确认问题 |
 
 ## 目录含义

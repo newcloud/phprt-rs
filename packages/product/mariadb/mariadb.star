@@ -1,0 +1,223 @@
+# MariaDB 11.4 / 12.3 服务端和客户端核心产品。
+#
+# 依赖全部由 phprt 以 managed 提供：
+#   - fmt：WITH_LIBFMT=system + LIBFMT_INCLUDE_DIR（MariaDB 只以 header-only 包含
+#     fmt/args.h，不链接 libfmt）；
+#   - pcre2：WITH_PCRE=system，pkg-config 提供 libpcre2-8，并显式给 12.3 的
+#     pcre2.h 查找路径；
+#   - zlib：WITH_ZLIB=system，指向 zlib-ng-compat；同时让 libmariadb 用同一份
+#     外部 zlib（WITH_EXTERNAL_ZLIB=ON）；
+#   - libaio / liburing：通过 FindLIBAIO / FindURING 的缓存变量指到 managed 前缀；
+#   - libxcrypt：显式给 crypt.h include 和 LIBCRYPT 链接路径；
+#   - libedit / ncurses：WITH_READLINE=OFF 时 MariaDB 会先找系统 readline，再把
+#     READLINE_* 指到不存在的占位路径强制失败，最后命中 managed libedit；
+#   - openssl：WITH_SSL=<managed 前缀>。
+#
+# 核心阶段关闭重依赖插件和不需要的认证/压缩 provider，避免宿主开发包或外部
+# ExternalProject 进入构建。features 留到核心产品通过后逐个添加。
+
+TOOLCHAIN = toolchain(
+    gcc = [toolchain_range(min = "11")],
+    gxx = [toolchain_range(min = "11")],
+)
+
+
+def target(ctx):
+    series = ctx["product_series"]
+
+    needs = [
+        need(
+            "fmt",
+            sources = ["managed"],
+            configure = {
+                "managed": [
+                    "-DWITH_LIBFMT=system",
+                    "-DLIBFMT_INCLUDE_DIR={dep:fmt}/include",
+                ],
+            },
+        ),
+        need(
+            "openssl",
+            sources = ["managed"],
+            configure = {
+                "managed": ["-DWITH_SSL={dep:openssl}"],
+            },
+        ),
+        need(
+            "pcre2",
+            sources = ["managed"],
+            configure = {
+                "managed": [
+                    "-DWITH_PCRE=system",
+                    "-DPCRE2_INCLUDE_DIR={dep:pcre2}/include",
+                    "-DPCRE_INCLUDE_DIRS={dep:pcre2}/include",
+                ],
+            },
+        ),
+        need(
+            "zlib",
+            sources = ["managed"],
+            configure = {
+                "managed": [
+                    "-DWITH_ZLIB=system",
+                    "-DZLIB_ROOT={dep:zlib}",
+                    "-DZLIB_INCLUDE_DIR={dep:zlib}/include",
+                    "-DZLIB_LIBRARY={dep:zlib}/lib/libz.so",
+                ],
+            },
+        ),
+        need(
+            "libaio",
+            sources = ["managed"],
+            configure = {
+                "managed": [
+                    "-DLIBAIO_INCLUDE_DIRS={dep:libaio}/include",
+                    "-DLIBAIO_LIBRARIES={dep:libaio}/lib/libaio.so",
+                ],
+            },
+        ),
+        need(
+            "liburing",
+            sources = ["managed"],
+            configure = {
+                "managed": [
+                    "-DURING_INCLUDE_DIRS={dep:liburing}/include",
+                    "-DURING_LIBRARIES={dep:liburing}/lib/liburing.so",
+                ],
+            },
+        ),
+        need(
+            "libxcrypt",
+            sources = ["managed"],
+            configure = {
+                "managed": [
+                    "-DLIBCRYPT={dep:libxcrypt}/lib/libcrypt.so",
+                ],
+            },
+        ),
+        need(
+            "ncurses",
+            sources = ["managed"],
+            configure = {
+                "managed": [
+                    "-DCURSES_INCLUDE_PATH={dep:ncurses}/include/ncurses",
+                    "-DCURSES_CURSES_LIBRARY={dep:ncurses}/lib/libncurses.so",
+                    "-DCURSES_NCURSES_LIBRARY={dep:ncurses}/lib/libncurses.so",
+                    "-DCURSES_LIBRARY={dep:ncurses}/lib/libncurses.so",
+                ],
+            },
+        ),
+        need(
+            "editline",
+            sources = ["managed"],
+            configure = {
+                "managed": [
+                    "-DWITH_READLINE=OFF",
+                    "-DREADLINE_INCLUDE_DIR=/nonexistent/readline-disabled",
+                    "-DREADLINE_LIBRARY=/nonexistent/readline-disabled",
+                    "-DLIBEDIT_INCLUDE_DIR={dep:editline}/include/editline",
+                    "-DLIBEDIT_LIBRARY={dep:editline}/lib/libedit.so",
+                ],
+            },
+        ),
+    ]
+
+    includes = "-I{dep:fmt}/include -I{dep:openssl}/include -I{dep:pcre2}/include -I{dep:zlib}/include -I{dep:libaio}/include -I{dep:liburing}/include -I{dep:libxcrypt}/include -I{dep:editline}/include -I{dep:editline}/include/editline -I{dep:ncurses}/include -I{dep:ncurses}/include/ncurses"
+    libs = "-L{dep:openssl}/lib -L{dep:pcre2}/lib -L{dep:zlib}/lib -L{dep:libaio}/lib -L{dep:liburing}/lib -L{dep:libxcrypt}/lib -L{dep:editline}/lib -L{dep:ncurses}/lib"
+    rpaths = "-Wl,-rpath,{dep:openssl}/lib -Wl,-rpath,{dep:pcre2}/lib -Wl,-rpath,{dep:zlib}/lib -Wl,-rpath,{dep:libaio}/lib -Wl,-rpath,{dep:liburing}/lib -Wl,-rpath,{dep:libxcrypt}/lib -Wl,-rpath,{dep:editline}/lib -Wl,-rpath,{dep:ncurses}/lib"
+
+    # 未在 mysql_release / 默认插件逻辑里显式关闭、但会引入大体积源码或宿主依赖
+    # 的引擎/插件全部显式关掉。12.3 额外有的 videx 单独处理。
+    plugins_off = [
+        "-DPLUGIN_COLUMNSTORE=NO",
+        "-DPLUGIN_ROCKSDB=NO",
+        "-DPLUGIN_MROONGA=NO",
+        "-DPLUGIN_CONNECT=NO",
+        "-DPLUGIN_OQGRAPH=NO",
+        "-DPLUGIN_SPHINX=NO",
+        "-DPLUGIN_SPIDER=NO",
+        "-DPLUGIN_DUCKDB=NO",
+        "-DPLUGIN_S3=NO",
+        "-DPLUGIN_AUTH_PAM=NO",
+        "-DPLUGIN_AUTH_PAM_V1=NO",
+        "-DPLUGIN_AUTH_GSSAPI=NO",
+        "-DPLUGIN_CRACKLIB_PASSWORD_CHECK=NO",
+        "-DPLUGIN_AWS_KEY_MANAGEMENT=NO",
+        "-DPLUGIN_HASHICORP_KEY_MANAGEMENT=NO",
+        "-DPLUGIN_PROVIDER_LZ4=NO",
+        "-DPLUGIN_PROVIDER_BZIP2=NO",
+        "-DPLUGIN_PROVIDER_LZMA=NO",
+        "-DPLUGIN_PROVIDER_LZO=NO",
+        "-DPLUGIN_PROVIDER_SNAPPY=NO",
+        "-DPLUGIN_FEDERATED=NO",
+        "-DPLUGIN_EXAMPLE=NO",
+        "-DPLUGIN_TEST_SQL_DISCOVERY=NO",
+        "-DPLUGIN_DIALOG_EXAMPLES=NO",
+        "-DPLUGIN_AUTH_TEST_PLUGIN=NO",
+        "-DPLUGIN_QA_AUTH_INTERFACE=NO",
+        "-DPLUGIN_QA_AUTH_SERVER=NO",
+        "-DPLUGIN_QA_AUTH_CLIENT=NO",
+        "-DPLUGIN_AUTH_0X0100=NO",
+        "-DPLUGIN_DAEMON_EXAMPLE=NO",
+        "-DPLUGIN_EXAMPLE_KEY_MANAGEMENT=NO",
+        "-DPLUGIN_DEBUG_KEY_MANAGEMENT=NO",
+        "-DPLUGIN_FUNC_TEST=NO",
+        "-DPLUGIN_FTEXAMPLE=NO",
+        "-DPLUGIN_TYPE_TEST=NO",
+        "-DPLUGIN_TEST_VERSIONING=NO",
+        "-DPLUGIN_TEST_SQL_SERVICE=NO",
+        "-DAUTH_GSSAPI_PLUGIN_TYPE=OFF",
+        "-DCLIENT_PLUGIN_AUTH_GSSAPI_CLIENT=OFF",
+        "-DCLIENT_PLUGIN_CLIENT_ED25519=OFF",
+    ]
+    if series == "12.3":
+        plugins_off.append("-DPLUGIN_VIDEX=NO")
+        plugins_off.append("-DWITH_SBOM=OFF")
+
+    return product(
+        toolchain = TOOLCHAIN,
+        needs = needs,
+        build = cmake(
+            configure = [
+                "-DBUILD_CONFIG=mysql_release",
+                "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+                "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+                "-DINSTALL_LAYOUT=STANDALONE",
+                "-DINSTALL_MYSQLTESTDIR=",
+                "-DINSTALL_SQLBENCHDIR=",
+                "-DFEATURE_SET=community",
+                "-DENABLE_DTRACE=OFF",
+                "-DWITH_UNIT_TESTS=OFF",
+                "-DWITH_WSREP=OFF",
+                "-DWITH_EMBEDDED_SERVER=OFF",
+                "-DWITH_MARIABACKUP=NO",
+                "-DWITH_SYSTEMD=no",
+                "-DWITH_NUMA=OFF",
+                "-DWITH_SAFEMALLOC=OFF",
+                "-DWITH_EXTERNAL_ZLIB=ON",
+                "-DCLIENT_PLUGIN_ZSTD=OFF",
+                # 防止未管理的库通过 find_package 被宿主满足。
+                "-DCMAKE_DISABLE_FIND_PACKAGE_CURL=ON",
+                "-DCMAKE_DISABLE_FIND_PACKAGE_LibXml2=ON",
+                "-DCMAKE_DISABLE_FIND_PACKAGE_Boost=ON",
+                "-DCMAKE_DISABLE_FIND_PACKAGE_Judy=ON",
+                "-DCMAKE_DISABLE_FIND_PACKAGE_GSSAPI=ON",
+                "-DCMAKE_DISABLE_FIND_PACKAGE_BZip2=ON",
+                "-DCMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON",
+                "-DCMAKE_DISABLE_FIND_PACKAGE_LZ4=ON",
+                "-DCMAKE_DISABLE_FIND_PACKAGE_LZO=ON",
+                "-DCMAKE_DISABLE_FIND_PACKAGE_Snappy=ON",
+                "-DCMAKE_C_FLAGS=" + includes,
+                "-DCMAKE_CXX_FLAGS=" + includes,
+                "-DCMAKE_EXE_LINKER_FLAGS=" + libs + " " + rpaths,
+                "-DCMAKE_SHARED_LINKER_FLAGS=" + libs + " " + rpaths,
+                "-DCMAKE_MODULE_LINKER_FLAGS=" + libs + " " + rpaths,
+            ] + plugins_off,
+        ),
+        artifacts = ["bin/mariadbd", "bin/mariadb"],
+        profile = PROFILE,
+        desc = "MariaDB " + series + " 服务端和客户端核心产品",
+    )
+
+
+TARGET = target
