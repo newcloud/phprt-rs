@@ -4,7 +4,7 @@
 
 本手册说明 phprt 的通用操作：命令行、项目配置、子命令与组件、安装流程、编译、下载、解压、输出、状态文件、锁定、宿主缺命令和 catalog 检查。命令示例默认在项目根执行，`--root` 默认是当前目录。
 
-产品专用内容见 [PHP.md](PHP.md)、[NGINX.md](NGINX.md)、[GREATSQL.md](GREATSQL.md)、[REDIS.md](REDIS.md)、[BEANSTALKD.md](BEANSTALKD.md)、[KAFKA.md](KAFKA.md)、[OCI.md](OCI.md)；recipes 定制见 [RECIPES.md](RECIPES.md)；文档导航见 [README.md](README.md)。
+产品专用内容见 [PHP.md](PHP.md)、[NGINX.md](NGINX.md)、[GREATSQL.md](GREATSQL.md)、[PGSQL.md](PGSQL.md)、[REDIS.md](REDIS.md)、[BEANSTALKD.md](BEANSTALKD.md)、[KAFKA.md](KAFKA.md)、[OCI.md](OCI.md)；recipes 定制见 [RECIPES.md](RECIPES.md)；文档导航见 [README.md](README.md)。
 
 <a id="toc"></a>
 ## 目录
@@ -211,6 +211,9 @@ global_backup_dir = ""
 # parallel = 8
 # 同时构建的节点数；不写按 parallel 自动定，1 表示逐个构建。--nodes 优先。
 # nodes = 4
+# 编译器 wrapper 的调用日志和泄漏审计（批次目录的 ccwrap.log / ccwrap-leak.log，§10.3.2）。
+# 不写等于开，false 关闭；没有命令行参数。
+# ccwrap_audit = false
 
 # 运行时共享库布局：product-local（默认）/ shared-opt。
 #   product-local：共享依赖复制到产品树的 lib/phprt，安装后写 $ORIGIN RPATH；
@@ -2870,6 +2873,12 @@ Go 的三个缓存目录在 `<构建目录>/goruntime/`（`gocache = "local"` �
 | `MAKEFLAGS` | `-j<parallel>`，默认 CPU 数 - 1（最少 1），见 `phprt.toml`；分层并发时执行期换成共享 jobserver 参数（§10.3.1） |
 | `CMAKE_BUILD_PARALLEL_LEVEL` | 同上的并发数，给 `cmake --build` 用 |
 
+上表是**环境变量路径**。节点走**编译器 wrapper** 时（默认，见 §10.3.2），`CPPFLAGS` 的依赖 `-I`、
+`LDFLAGS` 的依赖 `-L` 和构建期 rpath、`CFLAGS` / `CXXFLAGS` / `LDFLAGS` 里的 LTO 参数和 `-fuse-ld=`
+在执行前从这些变量里拿走，改由 wrapper 加在每一次编译器调用上；CMake 也不再追加
+`-DCMAKE_*_LINKER_FLAGS` 里的 rpath。`PKG_CONFIG_PATH` 两条路径一样。签名用原样的节点环境算，
+所以同一节点走哪条路径 build_id 都相同。
+
 依赖前缀指向 opt 条目的真实前缀（`<opt>/<包名>-<版本>-<8 位 build_id>`）：static 变体里
 只有 `.a`，shared 变体里只有 `.so`，pkg-config 读同一目录的 `.pc`。条目的
 `build.json` 用 `{prefix}` / `{dep:名字}` 占位，不写死路径。
@@ -2951,6 +2960,43 @@ build_id 不随前缀位置变化；`product-local` 复制进 `lib_dir` 的库�
 
 state 里有 `build`（OCI 实例）时，上面这些命令在实例里执行：变量、顺序、签名和路径
 规则都不变，源码和安装树用宿主绝对路径挂进实例。见 [OCI.md](OCI.md) §6。
+
+### 10.3.2 编译器 wrapper
+
+phprt 把依赖的 `-I` / `-L` / rpath、LTO 参数和 `-fuse-ld=` 交给编译器有两条路径，都是正式能力：
+
+- **wrapper**：`CC` / `CXX`（CMake 另有 `-DCMAKE_{C,CXX}_COMPILER`）指向 phprt 自己，phprt 在每一次编译器
+  调用上加参数，再执行真实编译器。构建脚本丢掉、覆盖 `CPPFLAGS` / `LDFLAGS` 都影响不到。
+  顺序：依赖的 `-I` → 链接时依赖的 `-L` → 原命令行 → 链接时 `-Wl,--disable-new-dtags -Wl,-rpath,…`
+  → LTO 参数 → 链接时链接参数；原命令行里的 `-I` / `-L` 不重排。用 sccache 时 sccache 在 wrapper 里面。
+- **环境变量**：§10.3 的表。
+
+每个节点单独推导：
+
+| 来源 | 写法 | 作用 |
+| --- | --- | --- |
+| Platform Bundle | `[toolchain.ccwrap]` `enabled = true/false` | 依赖库的默认；不写是开 |
+| Product / Series Bundle | `[product_build.ccwrap]` `enabled = true/false` | 产品和组件的默认；不写是开，不读 Platform 的值 |
+| recipe | `ccwrap = "required"` / `"forbidden"` | 这个包只能 / 不能走 wrapper；推翻默认时输出 `注意: …` |
+
+- 工具节点、预编译包始终走环境变量。
+- meson 节点走 wrapper 时用带补丁的 meson（meson install 不改写 rpath），走环境变量时用原版 meson；
+  同一次构建里按节点各用各的。
+- fold 进产品的组件和产品一起推导，一个 `required`、一个 `forbidden` 时报错。
+- 没有命令行参数。`plan` 每个节点输出 `ccwrap     wrapper` / `env`（JSON 字段 `ccwrap`）。
+- 完整规则见 [CONTRACT.md](../design/CONTRACT.md)「编译器 wrapper 策略」。
+
+**调用日志和泄漏审计**：走 wrapper 的节点每次编译器调用都写进批次目录（§10.5.1）：
+
+| 文件 | 内容 |
+| --- | --- |
+| `ccwrap.log` | 一次调用一行，制表符分隔：节点、编译器名、工作目录、原命令行、`=> ` 实际执行的命令 |
+| `ccwrap-leak.log` | 原命令行里 `-I` / `-isystem` / `-L` 指向 opt、构建目录、安装树、下载目录以外的绝对路径时记一行：节点、参数、工作目录 |
+
+- 只记录，不影响构建。例：net-snmp 不加 `--without-nl` 时 configure 会探到宿主
+  `/usr/include/libnl3`，泄漏日志里每次编译一行。
+- 走环境变量的节点不经过 wrapper，不记录。
+- `phprt.toml` 的 `ccwrap_audit = false` 关闭两份日志。
 
 ### 10.4 跳过与重编
 
@@ -3042,6 +3088,7 @@ install / build / update / add / remove 每次运行都开一个批次，这次�
 | `<kind>-<名字>-<版本>[-<变体>][-<short8>].log` | 各节点的构建日志，文件名规则同上一节，只是换了目录 |
 | `batch.json` | 任务名、命令行、pid、开始 / 结束时间、退出码；状态 `running` / `ok` / `failed`，进程被 kill 时停在 `running` |
 | `steps.tsv` | 每条构建命令一行：`node`（节点）、`step`（configure / make / install 等）、`start_s`（相对本次编译开始的秒数）、`wall_s`、`user_s`、`sys_s`（整棵子进程树的 CPU 时间）、`max_rss_mb`（子进程树里最大的单进程常驻内存）、`exit`；`(user_s + sys_s) ÷ wall_s` 是这一步平均用了几个核 |
+| `ccwrap.log` / `ccwrap-leak.log` | 编译器 wrapper 的调用日志和泄漏审计（§10.3.2）；只记走 wrapper 的节点，`ccwrap_audit = false` 时不写 |
 | `system.tsv` | 编译期间每秒一行：`time_s`、`cpu_busy_pct`（整机 CPU 忙碌率）、`mem_used_mb`（MemTotal - MemAvailable）、`nodes_running`（在跑的节点数）；用 `--image` 构建时不写这个文件（构建在容器里跑，容器看到的 `/proc` 不是宿主的） |
 
 - 目录名：传 `--log-batch <名字>` 时就是 `<名字>`，任务名也是它，一个任务多次运行

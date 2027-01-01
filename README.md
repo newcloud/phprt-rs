@@ -272,6 +272,7 @@ phprt --global --prefix /usr/local/php install php@8.5 --sapi="cli"
 | `gocache` | `local` | Go 的三个缓存目录：`local` 放 `<build>/goruntime/`，`system` 用构建环境的，`auto` 跟随实际用的 Go |
 | `parallel` | CPU 数 - 1（最少 1） | 整机同时运行的编译任务总数 |
 | `nodes` | 按 `parallel` 自动 | 同时构建的节点数；`1` 表示逐个构建 |
+| `ccwrap_audit` | 开 | 编译器 wrapper 的调用日志和泄漏审计；`false` 关闭 |
 
 文件里每个键都有注释和默认值。并行度只从这里和 `--parallel` / `--nodes` 取；shell 里的
 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 不生效。完整参数见
@@ -308,6 +309,21 @@ phprt install php-full-ext@8.5 --parallel 8    # 整机最多 8 个编译任务�
 
 也可以写进 `phprt.toml`：`nodes = 1`、`parallel = 8`。原理和档位表见
 [docs/manual/USER.md](docs/manual/USER.md) §10.3.1。
+
+### 编译器 wrapper
+
+依赖的 `-I` / `-L` / rpath、LTO 参数和 `-fuse-ld=` 默认由编译器 wrapper 加在每一次编译器调用上：
+`CC` / `CXX` 指向 phprt 自己，phprt 加好参数再执行真实编译器。软件自己的构建脚本丢掉或覆盖
+`CPPFLAGS` / `LDFLAGS` 也不影响。另一条路径是照旧通过环境变量传，两条都保留：
+
+- Platform Bundle `[toolchain.ccwrap] enabled = false` 让依赖库走环境变量，Product Bundle
+  `[product_build.ccwrap] enabled = false` 让产品和组件走环境变量；
+- recipe 可以声明 `ccwrap = "required"` / `"forbidden"`，优先于 bundle 的默认；
+- `plan` 显示每个节点走哪条路径。
+
+走 wrapper 的节点每次编译器调用都记进批次日志目录的 `ccwrap.log`；参数里出现宿主目录的 `-I` / `-L`
+时另记进 `ccwrap-leak.log`，方便发现误用宿主库。详见
+[docs/manual/USER.md](docs/manual/USER.md) §10.3.2。
 
 ## 目录
 

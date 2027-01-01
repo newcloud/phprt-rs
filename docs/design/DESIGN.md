@@ -431,6 +431,12 @@ bundles/
 make jobserver 和档位都在 `crates/build/src/parallel.rs`（行为见
 [USER.md](../manual/USER.md) §10.3.1）。
 
+编译器 wrapper 在 `src/ccwrap.rs`：phprt 以 `cc` / `gcc` / `c++` / `g++` / `clang` / `clang++` 的名字运行时
+（`<build-dir>/ccwrap/` 下的软链接）不解析命令行，拼好参数后 exec 真实编译器，不碰 jobserver。
+`src/build.rs` 先用原样的节点环境算签名，执行前按推导结果（bundle 默认 + recipe 约束，见
+[CONTRACT.md](CONTRACT.md)「编译器 wrapper 策略」）把依赖路径、LTO 和链接参数挪给 wrapper；
+行为见 [USER.md](../manual/USER.md) §10.3.2。
+
 ## 12. 不在范围内
 
 - 项目清单、当前产品、默认版本；`phprt.toml` 不记录产品、版本或组件选择（见

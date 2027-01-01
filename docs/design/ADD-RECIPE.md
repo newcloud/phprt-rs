@@ -807,6 +807,12 @@ cargo test --workspace
 `plan` 会打印本次解析到的工具（host / store）和编译器档位；工具或档位有问题会在
 下载前报出来。
 
+**编译器 wrapper 两条路径**（[USER.md](../manual/USER.md) §10.3.2）：新 dep、组件、产品默认走 wrapper。
+
+- 只有一条路径能编过、或装出来的结果不对时，在 recipe 顶层声明 `ccwrap = "required"` 或
+  `"forbidden"`，注释写源码依据（文件和行号）和现象；不要靠改 bundle 默认绕过。
+- 不写 `ccwrap` 时两条路径都要能编过（见 §9）。
+
 ## 9. 验收
 
 ```bash
@@ -826,6 +832,17 @@ cargo run -- install php@8.5 --downloads --proxy http://127.0.0.1:10808
 ```bash
 cargo run -- install php@8.5
 ```
+
+新 dep / 组件 / 产品两条传参路径各完整编一次：
+
+1. 默认（走 wrapper）。编完看批次日志目录的 `ccwrap-leak.log`：有宿主目录的 `-I` / `-L` 时，
+   在 recipe 里关掉对应的可选项（例：net-snmp 的 `--without-nl`）；不能关的在 recipe 注释里写明原因。
+2. 环境变量路径：复制一份资源目录（`packages/` 用软链接，`bundles/` 复制），在复制的 Platform Bundle
+   加 `[toolchain.ccwrap]` `enabled = false`（测依赖库），或在 Product Bundle 加
+   `[product_build.ccwrap]` `enabled = false`（测产品 / 组件），用 `--resources <复制的目录>` 在新根目录编。
+   `plan` 里对应节点应显示 `ccwrap     env`。
+
+两次都要成功，`ldd` 结果都落在 opt / 安装树。
 
 带 `.pc` 文件的新 dep，安装后至少跑一次 §7.2.1 的 `--libs` 和 `--static --libs`，
 确认 `needs` / `shared.artifacts` / `static.artifacts` 没漏。装完的树再用 `ldd`
