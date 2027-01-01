@@ -126,7 +126,7 @@ wrapper 是 phprt 内部把参数交给编译器的一种方式。两条路径�
 
 1. 只查版本 / 配置的调用（`--version`、`-v`、`-dumpversion`、`-dumpmachine`、`-print-*` 等）原样转发。
 2. 有 `-c` / `-S` / `-E` / `-M` / `-MM` 是编译，否则是链接；`-shared`、`-r`、`-o /dev/null` 不特殊处理。
-3. 拼接：依赖的 `-I` → 依赖的 `-L` → 原命令行 → 链接时加 `-Wl,--disable-new-dtags -Wl,-rpath,<目录>`
+3. 拼接：依赖的 `-I` → 链接时加依赖的 `-L` → 原命令行 → 链接时加 `-Wl,--disable-new-dtags -Wl,-rpath,<目录>`
    → LTO 参数 → 链接时加链接参数。命令行里原有的 `-I` / `-L` 不重排。
 4. `exec` 真实编译器，wrapper 不留进程。
 
