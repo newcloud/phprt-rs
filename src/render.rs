@@ -251,6 +251,9 @@ pub struct Node {
     pub source: String,
     pub mode: String,
     pub strategy: String,
+    /// 编译器参数怎么传：`wrapper` / `env`；fold 组件（随产品编译）为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ccwrap: String,
     pub url: String,
     pub sha256: String,
     pub unpack: String,
@@ -736,6 +739,7 @@ pub fn build(
             },
             mode: mode.unwrap_or_default(),
             strategy: strategy.map(|s| s.as_str()).unwrap_or_default().to_owned(),
+            ccwrap: String::new(),
             url: t.url.clone(),
             sha256: t.sha256.clone(),
             unpack,
@@ -1724,6 +1728,9 @@ pub fn to_text(sim: &Sim) -> String {
         if let Some(linker) = &n.linker {
             out.push_str(&format!("  linker     {linker}\n"));
         }
+        if !n.ccwrap.is_empty() {
+            out.push_str(&format!("  ccwrap     {}\n", n.ccwrap));
+        }
         if !n.needs.is_empty() {
             out.push_str(&format!("  needs      {}\n", n.needs.join(", ")));
         }
@@ -2112,6 +2119,7 @@ mod tests {
             artifacts: vec![],
             rebuild: None,
             lto: None,
+            ccwrap: None,
             desc: String::new(),
             line: String::new(),
             series: String::new(),

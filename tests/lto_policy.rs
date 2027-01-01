@@ -83,11 +83,12 @@ TARGET = product(
             source.display()
         ),
     );
+    // 这里看 $CFLAGS 里的 LTO 注入，测的是环境变量路径；wrapper 路径见 tests/ccwrap_policy.rs。
     write(
         &root,
         "bundles/product/demo/demo@1.0.toml",
         &format!(
-            "[product]\nproduct = \"demo\"\nseries = \"1.0\"\npackage_name = \"demo\"\ntag = \"default\"\n\n{product_bundle}"
+            "[product]\nproduct = \"demo\"\nseries = \"1.0\"\npackage_name = \"demo\"\ntag = \"default\"\n\n[product_build.ccwrap]\nenabled = false\n\n{product_bundle}"
         ),
     );
     Fixture { root }

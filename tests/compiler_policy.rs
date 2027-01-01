@@ -127,7 +127,8 @@ TARGET = product(
     write(
         &root,
         "bundles/product/demo/demo@1.0.toml",
-        "[product]\nproduct = \"demo\"\nseries = \"1.0\"\npackage_name = \"demo\"\ntag = \"default\"\n",
+        // 这里测环境变量路径（CC / CFLAGS / LDFLAGS 里看得到注入）；wrapper 路径见 tests/ccwrap_policy.rs。
+        "[product]\nproduct = \"demo\"\nseries = \"1.0\"\npackage_name = \"demo\"\ntag = \"default\"\n\n[product_build.ccwrap]\nenabled = false\n",
     );
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();

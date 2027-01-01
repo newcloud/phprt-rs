@@ -125,6 +125,14 @@ def _lto_mode(lto, at):
     return lto
 
 
+def _ccwrap_mode(ccwrap, at):
+    if ccwrap == None:
+        return None
+    if type(ccwrap) != "string" or (ccwrap != "required" and ccwrap != "forbidden"):
+        fail(at + ' 的 ccwrap 只能是 "required" 或 "forbidden"')
+    return ccwrap
+
+
 def cmake(configure = [], build_dir = "{build}/cmake-build", shared = None, static = None):
     """CMake 项目：源码目录外单独建构建目录。
 
@@ -191,6 +199,7 @@ def dep(
         artifacts = [],
         rebuild = "incremental",
         lto = None,
+        ccwrap = None,
         compiler_conflicts = [],
         toolchain = None,
         constraints = [],
@@ -206,6 +215,8 @@ def dep(
     lto = "off" 声明这个包不参与 LTO（例如 libaio 的 .symver 内联汇编）；
     lto = "self" 声明由 recipe 通过 ctx["lto"] 控制上游 LTO 开关，phprt 不注入
     统一 LTO 参数；不写等价于 "on"，继承 Build Environment LTO 策略。
+    ccwrap = "required" / "forbidden" 声明这个包只能 / 不能走编译器 wrapper；不写两种都行，
+    按 Platform Bundle 的 [toolchain.ccwrap] 默认。
     toolchain 声明编译这个依赖需要的编译器（如 C++ 依赖写 gxx），只写版本范围；
     只用于宿主检查和自动装包，不选档、不加 flags。
     constraints 是对自己这一份的约束（conflicts(...)，fact.unit = "self"）：when 写
@@ -215,6 +226,7 @@ def dep(
     if not (rebuild == "incremental" or rebuild == "fresh"):
         fail('dep(...) 的 rebuild 只能是 "incremental" 或 "fresh"')
     lto = _lto_mode(lto, "dep")
+    ccwrap = _ccwrap_mode(ccwrap, "dep")
     out = {
         "needs": needs,
         "tools": [tool("make", min = "4.0"), "ar", "ranlib", "sh"] + tools,
@@ -231,6 +243,8 @@ def dep(
         out["toolchain"] = toolchain
     if lto != None:
         out["lto"] = lto
+    if ccwrap != None:
+        out["ccwrap"] = ccwrap
     if constraints:
         out["constraints"] = constraints
     return out
@@ -589,6 +603,7 @@ def component(
         constraints = [],
         runtime_ignore = {},
         compiler_conflicts = [],
+        ccwrap = None,
         desc = ""):
     """声明一个依附于宿主产品的组件的能力、需求和行为模板。
 
@@ -603,6 +618,7 @@ def component(
     feature 时引入组件。
     runtime_ignore 是运行时审计白名单（SONAME -> 理由）：只跳过该组件 standalone
     产物 DT_NEEDED 里由 dep 提供、但不在声明闭包中的告警，不影响复制和 ldd 检查。
+    ccwrap = "required" / "forbidden" 同 dep()；fold 进产品的组件和产品合并声明。
     """
     if type(modes) == "string":
         return {"component": modes}
@@ -628,6 +644,9 @@ def component(
     }
     if compiler_conflicts:
         out["compiler_conflicts"] = compiler_conflicts
+    ccwrap = _ccwrap_mode(ccwrap, "component")
+    if ccwrap != None:
+        out["ccwrap"] = ccwrap
     return out
 
 
@@ -667,6 +686,7 @@ def product(
         domain = None,
         toolchain = None,
         lto = None,
+        ccwrap = None,
         compiler_conflicts = [],
         desc = ""):
     """声明一个产品包的构建能力、需求和行为模板。
@@ -681,6 +701,7 @@ def product(
     lto = "off" 声明产品不支持 LTO（Product LTO 开启时解析期报错）；
     lto = "self" 声明由 recipe 通过 ctx["lto"] 控制上游 LTO 开关，phprt 不注入
     统一 LTO 参数；不写等价于 "on"，按 Product LTO 策略注入统一参数。
+    ccwrap = "required" / "forbidden" 同 dep()，默认看 Product Bundle 的 [product_build.ccwrap]。
     """
     out = {
         "needs": needs,
@@ -702,4 +723,7 @@ def product(
     lto = _lto_mode(lto, "product")
     if lto != None:
         out["lto"] = lto
+    ccwrap = _ccwrap_mode(ccwrap, "product")
+    if ccwrap != None:
+        out["ccwrap"] = ccwrap
     return out

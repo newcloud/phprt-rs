@@ -1454,6 +1454,9 @@ pub struct BuildDefinition {
     /// `"off"` 让该节点不参与 LTO；`"self"` 由 recipe 按 `ctx["lto"]` 控制上游开关。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lto: Option<crate::lto::RecipeLto>,
+    /// recipe 顶层编译器 wrapper 约束（`required` / `forbidden`）；不写两种都行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ccwrap: Option<crate::ccwrap::RecipeCcwrap>,
     #[serde(default)]
     pub desc: String,
     #[serde(default)]
@@ -1590,6 +1593,7 @@ impl BuildDefinition {
                     ("configure_options", !self.configure_options.is_empty()),
                     ("rebuild", self.rebuild.is_some()),
                     ("lto", self.lto.is_some()),
+                    ("ccwrap", self.ccwrap.is_some()),
                 ] {
                     if present {
                         bail!("{at}: tool 不允许字段 {name}");
@@ -1950,6 +1954,9 @@ pub struct ResolvedTarget {
     /// 省略等价于 `"on"`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lto: Option<crate::lto::RecipeLto>,
+    /// 编译器 wrapper 约束（`required` / `forbidden`）；不写两种都行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ccwrap: Option<crate::ccwrap::RecipeCcwrap>,
     #[serde(default)]
     pub desc: String,
     /// 工具：catalog 里是预编译包。只下载解压到安装前缀，不跑 configure / make。
@@ -4630,6 +4637,7 @@ fn resolved_from_definition(definition: BuildDefinition, meta: ResolvedMetadata)
     target.artifacts = definition.artifacts.clone();
     target.rebuild = definition.rebuild.clone();
     target.lto = definition.lto;
+    target.ccwrap = definition.ccwrap;
     target.desc = definition.desc.clone();
     target.prebuilt = definition.prebuilt;
     target.definition = Some(Box::new(definition));

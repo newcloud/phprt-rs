@@ -424,6 +424,33 @@ LTO 和 Strip 一样按作用域拆开，两个开关相互独立，具体参数
   不注入这些参数。`plan` / `plan --json` 输出 `lto` 对象，含 `product` 与
   `build_environment` 两个子段，每个子段字段同本节的启用/来源/配方信息。
 
+### 编译器 wrapper 策略
+
+phprt 把依赖的 `-I` / `-L` / rpath、LTO 参数和 `-fuse-ld=` 交给编译器有两条路径：
+**wrapper**（phprt 以 `cc` / `gcc` / `c++` / `g++` / `clang` / `clang++` 的名字运行，在每次编译器
+调用上加参数）和**环境变量**（`CPPFLAGS` / `LDFLAGS` / `CFLAGS`，CMake 另加
+`-DCMAKE_*_LINKER_FLAGS`）。两条路径都保留；每个节点单独推导。
+
+- **默认**：和 LTO 一样分两个作用域，只允许 `enabled` 布尔值，不写都是开。
+  - Platform Bundle `[toolchain.ccwrap].enabled`：依赖库。
+  - Product / Series Bundle `[product_build.ccwrap].enabled`：产品和组件；不读 Platform 的值。
+- **recipe 约束**：product / dep / component recipe 顶层 `ccwrap = "required"`（只能走 wrapper）或
+  `"forbidden"`（只能走环境变量），不写两种都行；其他取值报错，tool recipe 写了报错。
+- **推导**：约束优先，默认让步；默认被约束推翻时输出一行 `注意: <节点>：...`，不影响退出码。
+
+  | recipe | 默认开 | 默认关 |
+  | --- | --- | --- |
+  | 不写 | wrapper | 环境变量 |
+  | `required` | wrapper | wrapper，提示 |
+  | `forbidden` | 环境变量，提示 | 环境变量 |
+
+- 工具节点、预编译包始终走环境变量。meson 构建的节点现在也只走环境变量（meson 安装时会删掉它看不到的
+  rpath）；meson 节点声明 `required` 报错。
+- 产品节点合并产品 recipe 和 fold 组件的声明（同一次编译）：`required` 和 `forbidden` 同时出现报错，
+  错误里写出冲突的两个节点。standalone 组件自己推导。
+- 不进签名、不进 state、`scheme` 不导出：签名用原样的节点环境算，执行前才把参数挪给 wrapper。
+- `plan` 每个节点输出 `ccwrap     wrapper` / `env`（JSON 字段 `ccwrap`）；fold 组件不单列。
+
 ### 依赖变体
 
 依赖的共享 / 静态形态不再由全局开关决定，而是按 link unit 推导：

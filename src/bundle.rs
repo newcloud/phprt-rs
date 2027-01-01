@@ -86,6 +86,9 @@ pub struct Bundle {
     pub product_lto: bool,
     /// `product_lto` 来自哪一层：`product_bundle`；未配置时 None。
     pub product_lto_origin: Option<String>,
+    /// 编译器 wrapper 默认：依赖库取 Platform `[toolchain.ccwrap]`，产品和组件取 Product
+    /// `[product_build.ccwrap]`；不写都是开。
+    pub ccwrap: crate::ccwrap::Defaults,
     /// Build Environment Strip 的有效策略（Dep / Tool）。
     pub build_environment_strip: StripConfig,
     /// Product Strip 的有效策略（Product / Extension）。
@@ -119,6 +122,8 @@ pub struct GlobalBundle {
     pub compiler_fallback: Vec<String>,
     /// Platform Bundle `[toolchain.lto].enabled`；只作为 Build Environment LTO 默认。
     pub lto: Option<bool>,
+    /// Platform Bundle `[toolchain.ccwrap].enabled`；依赖库的 wrapper 默认。
+    pub ccwrap: Option<bool>,
     /// `[build_environment.strip]` 声明；同时作为 Product Strip 的默认值。
     pub build_environment_strip: Option<StripDeclaration>,
     pub target: Vec<TargetTable>,
@@ -147,6 +152,8 @@ pub struct ProductBundle {
     pub product_build_strip: Option<StripDeclaration>,
     /// `[product_build.lto].enabled`；Product LTO 默认值，不写按关闭。
     pub product_build_lto: Option<bool>,
+    /// `[product_build.ccwrap].enabled`；产品和组件的 wrapper 默认，不写按开。
+    pub product_build_ccwrap: Option<bool>,
     pub target: Vec<TargetTable>,
 }
 
@@ -1177,9 +1184,11 @@ struct ParsedLayer {
     compiler: Option<String>,
     compiler_fallback: Vec<String>,
     lto: Option<bool>,
+    ccwrap: Option<bool>,
     build_environment_strip: Option<StripDeclaration>,
     product_build_strip: Option<StripDeclaration>,
     product_build_lto: Option<bool>,
+    product_build_ccwrap: Option<bool>,
     domain: BTreeMap<String, toml::Value>,
     target: Vec<TargetTable>,
 }
@@ -1195,6 +1204,7 @@ impl ParsedLayer {
             compiler: self.compiler,
             compiler_fallback: self.compiler_fallback,
             lto: self.lto,
+            ccwrap: self.ccwrap,
             build_environment_strip: self.build_environment_strip,
             target: self.target,
         }
@@ -1216,6 +1226,7 @@ impl ParsedLayer {
             domain: self.domain,
             product_build_strip: self.product_build_strip,
             product_build_lto: self.product_build_lto,
+            product_build_ccwrap: self.product_build_ccwrap,
             target: self.target,
         }
     }
@@ -1253,6 +1264,7 @@ fn parse_layer(
                 "toolchain" => {
                     let parsed = parse_toolchain(value, path)?;
                     out.lto = parsed.lto;
+                    out.ccwrap = parsed.ccwrap;
                     out.compiler = parsed.compiler;
                     out.compiler_fallback = parsed.compiler_fallback;
                 }
@@ -1363,9 +1375,10 @@ fn parse_layer(
                 path.display()
             ),
             "product_build" => {
-                let (strip, lto) = parse_product_build(value, path)?;
+                let (strip, lto, ccwrap) = parse_product_build(value, path)?;
                 out.product_build_strip = strip;
                 out.product_build_lto = lto;
+                out.product_build_ccwrap = ccwrap;
             }
             "build_environment" => bail!(
                 "{} 的 [build_environment] 只写在 Platform Bundle bundles/platform/*.toml，\
@@ -1408,18 +1421,17 @@ fn parse_build_environment_strip(value: toml::Value, path: &Path) -> Result<Stri
     parse_strip_section(value, path, "build_environment", "strip")
 }
 
-/// `[product_build]` 目前允许 `strip` 与 `lto` 两张子表；两者都必须非空。
-fn parse_product_build(
-    value: toml::Value,
-    path: &Path,
-) -> Result<(Option<StripDeclaration>, Option<bool>)> {
+/// `[product_build]` 允许 `strip`、`lto`、`ccwrap` 三张子表；都必须非空。
+type ProductBuild = (Option<StripDeclaration>, Option<bool>, Option<bool>);
+
+fn parse_product_build(value: toml::Value, path: &Path) -> Result<ProductBuild> {
     let table = value
         .as_table()
         .ok_or_else(|| anyhow!("{} 的 [product_build] 必须是表", path.display()))?;
     for key in table.keys() {
-        if !matches!(key.as_str(), "strip" | "lto") {
+        if !matches!(key.as_str(), "strip" | "lto" | "ccwrap") {
             bail!(
-                "{} 的 [product_build] 里未知字段 {key}（只允许 strip、lto）",
+                "{} 的 [product_build] 里未知字段 {key}（只允许 strip、lto、ccwrap）",
                 path.display()
             );
         }
@@ -1439,10 +1451,19 @@ fn parse_product_build(
         Some(value) => Some(parse_lto_declaration(value, path, "[product_build.lto]")?),
         None => None,
     };
-    Ok((strip, lto))
+    let ccwrap = match table.get("ccwrap") {
+        Some(value) => Some(parse_lto_declaration(
+            value,
+            path,
+            "[product_build.ccwrap]",
+        )?),
+        None => None,
+    };
+    Ok((strip, lto, ccwrap))
 }
 
-/// `[toolchain.lto]` 与 `[product_build.lto]` 共用：只允许 enabled 布尔值。
+/// `[toolchain.lto]`、`[product_build.lto]`、`[toolchain.ccwrap]`、`[product_build.ccwrap]` 共用：
+/// 只允许 enabled 布尔值。
 fn parse_lto_declaration(value: &toml::Value, path: &Path, field: &str) -> Result<bool> {
     let table = value
         .as_table()
@@ -2047,6 +2068,7 @@ struct ParsedToolchain {
     compiler: Option<String>,
     compiler_fallback: Vec<String>,
     lto: Option<bool>,
+    ccwrap: Option<bool>,
 }
 
 fn parse_toolchain(value: toml::Value, path: &Path) -> Result<ParsedToolchain> {
@@ -2056,6 +2078,7 @@ fn parse_toolchain(value: toml::Value, path: &Path) -> Result<ParsedToolchain> {
     let mut compiler: Option<String> = None;
     let mut compiler_fallback: Vec<String> = Vec::new();
     let mut lto: Option<bool> = None;
+    let mut ccwrap: Option<bool> = None;
     for (key, value) in table {
         match key.as_str() {
             "linker" | "linker_fallback" => bail!(
@@ -2103,8 +2126,11 @@ fn parse_toolchain(value: toml::Value, path: &Path) -> Result<ParsedToolchain> {
             "lto" => {
                 lto = Some(parse_lto_declaration(value, path, "[toolchain.lto]")?);
             }
+            "ccwrap" => {
+                ccwrap = Some(parse_lto_declaration(value, path, "[toolchain.ccwrap]")?);
+            }
             other => bail!(
-                "{} 的 toolchain.{other} 不是允许的字段（允许：compiler、compiler_fallback、lto）",
+                "{} 的 toolchain.{other} 不是允许的字段（允许：compiler、compiler_fallback、lto、ccwrap）",
                 path.display()
             ),
         }
@@ -2128,6 +2154,7 @@ fn parse_toolchain(value: toml::Value, path: &Path) -> Result<ParsedToolchain> {
         compiler,
         compiler_fallback,
         lto,
+        ccwrap,
     })
 }
 
@@ -2489,6 +2516,7 @@ struct Merged {
     build_environment_lto_origin: Option<String>,
     product_lto: bool,
     product_lto_origin: Option<String>,
+    ccwrap: crate::ccwrap::Defaults,
     sources: BTreeMap<String, Sourced>,
     build_environment_strip: StripConfig,
     product_strip: StripConfig,
@@ -2583,6 +2611,10 @@ impl Merged {
             self.compiler_fallback = layer.compiler_fallback.clone();
             self.mark("toolchain.compiler_fallback", BundleLayer::Global, file);
         }
+        if let Some(enabled) = layer.ccwrap {
+            self.ccwrap.build_environment = enabled;
+            self.mark("toolchain.ccwrap.enabled", BundleLayer::Global, file);
+        }
         if let Some(enabled) = layer.lto {
             self.build_environment_lto = enabled;
             self.build_environment_lto_origin = Some("platform_bundle".to_owned());
@@ -2630,6 +2662,10 @@ impl Merged {
         let file = &layer.source_file;
         if let Some(decl) = &layer.product_build_strip {
             self.product_strip = apply_strip_declaration(&self.product_strip, decl);
+        }
+        if let Some(enabled) = layer.product_build_ccwrap {
+            self.ccwrap.product = enabled;
+            self.mark("product_build.ccwrap.enabled", which, file);
         }
         if let Some(enabled) = layer.product_build_lto {
             self.product_lto = enabled;
@@ -2730,6 +2766,7 @@ impl Merged {
             build_environment_lto_origin: self.build_environment_lto_origin,
             product_lto: self.product_lto,
             product_lto_origin: self.product_lto_origin,
+            ccwrap: self.ccwrap,
             build_environment_strip: self.build_environment_strip,
             product_strip: self.product_strip,
         })

@@ -252,12 +252,124 @@ fn take(env: &mut BTreeMap<String, String>, key: &str, pick: impl Fn(&str) -> bo
     taken.into_iter().map(str::to_owned).collect()
 }
 
-/// 节点现在能不能走 wrapper：工具节点不链接依赖库；预编译包不调编译器；meson 节点要等
-/// keep-rpath 补丁（计划第 5 步）才能走，否则 meson 安装时会删掉 wrapper 加的 rpath。
-pub fn eligible(target: &crate::recipe::Target) -> bool {
-    target.kind != crate::recipe::Kind::Tool
-        && !target.prebuilt
-        && !matches!(target.build, Some(crate::flow::BuildFlow::Meson(_)))
+/// bundle 给的 wrapper 默认：`build_environment` 管依赖库（Platform `[toolchain.ccwrap]`），
+/// `product` 管产品和组件（Product `[product_build.ccwrap]`）。不写都是开。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Defaults {
+    pub build_environment: bool,
+    pub product: bool,
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        Self {
+            build_environment: true,
+            product: true,
+        }
+    }
+}
+
+impl Defaults {
+    /// 节点用哪个作用域的默认：依赖库用构建环境，产品 / 组件用产品。
+    pub fn for_kind(&self, kind: crate::recipe::Kind) -> bool {
+        match kind {
+            crate::recipe::Kind::Dep => self.build_environment,
+            _ => self.product,
+        }
+    }
+}
+
+/// recipe 顶层 `ccwrap` 声明：`"required"` 只能走 wrapper，`"forbidden"` 只能走环境变量；
+/// 不写表示两种都行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RecipeCcwrap {
+    #[serde(rename = "required")]
+    Required,
+    #[serde(rename = "forbidden")]
+    Forbidden,
+}
+
+/// 一个节点推导出的传参方式。`note` 是默认被约束推翻时的提示（info，不影响退出码）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    pub wrapper: bool,
+    pub note: Option<String>,
+}
+
+impl Decision {
+    pub fn label(&self) -> &'static str {
+        if self.wrapper { "wrapper" } else { "env" }
+    }
+}
+
+/// 推导：约束优先，默认让步。工具节点、预编译包始终走环境变量；meson 节点在 keep_rpath
+/// 之前（计划第 5 步）也只能走环境变量。`constraint` 对产品节点是产品和 fold 组件合并后的声明。
+pub fn decide(
+    target: &crate::recipe::Target,
+    default_on: bool,
+    constraint: Option<RecipeCcwrap>,
+) -> Result<Decision> {
+    use crate::recipe::Kind;
+    let plain = |note: Option<String>| Decision {
+        wrapper: false,
+        note,
+    };
+    if target.kind == Kind::Tool || target.prebuilt {
+        return Ok(plain(None));
+    }
+    if matches!(target.build, Some(crate::flow::BuildFlow::Meson(_))) {
+        if constraint == Some(RecipeCcwrap::Required) {
+            anyhow::bail!(
+                "{} 声明 ccwrap = \"required\"，但 meson 构建的节点还不能走 wrapper",
+                target.id()
+            );
+        }
+        return Ok(plain(None));
+    }
+    Ok(match (constraint, default_on) {
+        (None, on) => Decision {
+            wrapper: on,
+            note: None,
+        },
+        (Some(RecipeCcwrap::Required), on) => Decision {
+            wrapper: true,
+            note: (!on).then(|| {
+                format!(
+                    "{}：bundle 默认不走 wrapper，recipe 要求 wrapper",
+                    target.id()
+                )
+            }),
+        },
+        (Some(RecipeCcwrap::Forbidden), on) => plain(on.then(|| {
+            format!(
+                "{}：bundle 默认走 wrapper，recipe 禁止，改走环境变量",
+                target.id()
+            )
+        })),
+    })
+}
+
+/// 产品节点的约束：产品 recipe 和同一次编译的 fold 组件合并；「必须」和「禁止」同时出现报错。
+pub fn merge_constraints(
+    items: impl IntoIterator<Item = (String, Option<RecipeCcwrap>)>,
+) -> Result<Option<RecipeCcwrap>> {
+    let mut required: Option<String> = None;
+    let mut forbidden: Option<String> = None;
+    for (id, value) in items {
+        match value {
+            Some(RecipeCcwrap::Required) => required = required.or(Some(id)),
+            Some(RecipeCcwrap::Forbidden) => forbidden = forbidden.or(Some(id)),
+            None => {}
+        }
+    }
+    match (required, forbidden) {
+        (Some(a), Some(b)) => anyhow::bail!(
+            "{a} 声明 ccwrap = \"required\"，{b} 声明 ccwrap = \"forbidden\"；它们在同一次编译里，不能同时满足"
+        ),
+        (Some(_), None) => Ok(Some(RecipeCcwrap::Required)),
+        (None, Some(_)) => Ok(Some(RecipeCcwrap::Forbidden)),
+        (None, None) => Ok(None),
+    }
 }
 
 fn is_rpath(tok: &str) -> bool {
@@ -691,5 +803,88 @@ mod tests {
         };
         assert_eq!(args[0], "-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=bfd");
         assert_eq!(args[1], "-DFOO=1");
+    }
+
+    fn node(kind: crate::recipe::Kind) -> crate::recipe::Target {
+        crate::recipe::Target {
+            name: "x".into(),
+            kind,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn decide_table() {
+        use crate::recipe::Kind;
+        let t = node(Kind::Dep);
+        let r = Some(RecipeCcwrap::Required);
+        let f = Some(RecipeCcwrap::Forbidden);
+        let got = |c, on| {
+            let d = decide(&t, on, c).unwrap();
+            (d.wrapper, d.note.is_some())
+        };
+        assert_eq!(got(None, true), (true, false));
+        assert_eq!(got(None, false), (false, false));
+        assert_eq!(got(r, true), (true, false));
+        assert_eq!(got(r, false), (true, true));
+        assert_eq!(got(f, true), (false, true));
+        assert_eq!(got(f, false), (false, false));
+    }
+
+    #[test]
+    fn decide_tool_prebuilt_and_meson() {
+        use crate::recipe::Kind;
+        assert!(!decide(&node(Kind::Tool), true, None).unwrap().wrapper);
+        let mut pre = node(Kind::Dep);
+        pre.prebuilt = true;
+        assert!(!decide(&pre, true, None).unwrap().wrapper);
+        let mut meson = node(Kind::Dep);
+        meson.build = Some(crate::flow::BuildFlow::Meson(
+            serde_json::from_str("{}").unwrap(),
+        ));
+        let d = decide(&meson, true, None).unwrap();
+        assert!(!d.wrapper && d.note.is_none());
+        assert!(decide(&meson, true, Some(RecipeCcwrap::Required)).is_err());
+    }
+
+    #[test]
+    fn defaults_scope_by_kind() {
+        use crate::recipe::Kind;
+        let d = Defaults {
+            build_environment: false,
+            product: true,
+        };
+        assert!(!d.for_kind(Kind::Dep));
+        assert!(d.for_kind(Kind::Product));
+        assert!(d.for_kind(Kind::Component));
+        assert_eq!(
+            Defaults::default(),
+            Defaults {
+                build_environment: true,
+                product: true
+            }
+        );
+    }
+
+    #[test]
+    fn merge_constraints_conflict() {
+        let r = Some(RecipeCcwrap::Required);
+        let f = Some(RecipeCcwrap::Forbidden);
+        assert_eq!(
+            merge_constraints([("a".into(), None), ("b".into(), r)]).unwrap(),
+            r
+        );
+        assert_eq!(
+            merge_constraints([("a".into(), f), ("b".into(), None)]).unwrap(),
+            f
+        );
+        assert_eq!(merge_constraints([("a".into(), None)]).unwrap(), None);
+        let err = merge_constraints([("product:php".into(), r), ("component:x".into(), f)])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("product:php") && err.contains("component:x"),
+            "{err}"
+        );
     }
 }

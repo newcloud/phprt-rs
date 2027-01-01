@@ -64,6 +64,8 @@ pub struct Options<'a> {
     pub build_environment_lto: crate::lto::Effective,
     /// Product LTO 有效配方（Product / 组件 / 扩展）；关闭时 enabled=false。
     pub product_lto: crate::lto::Effective,
+    /// bundle 给的编译器 wrapper 默认（依赖库 / 产品两个作用域）。
+    pub ccwrap: crate::ccwrap::Defaults,
     /// `--type=runtime-lib` 的根依赖槽：它用产品作用域的 Strip / LTO（`--strip` / `--lto`），
     /// 闭包里其余依赖仍用构建环境作用域。产品构建为 None。
     pub root_dep: Option<&'a str>,
@@ -815,6 +817,7 @@ pub fn run(
                     parallel,
                     sccache: sccache.as_ref(),
                     ccwrap: Some(&ccwrap),
+                    ccwrap_defaults: opts.ccwrap,
                     goproxy: opts.goproxy,
                     root: &root,
                     tools_dir: &tools_dir,
@@ -1158,7 +1161,11 @@ pub fn run(
                 usage.label()
             );
         }
-        let wrap = crate::ccwrap::eligible(target);
+        let decision = ccwrap_decision(reg, sel, target, opts.ccwrap)?;
+        if let Some(note) = &decision.note {
+            println!("注意: {note}");
+        }
+        let wrap = decision.wrapper;
         if wrap {
             crate::ccwrap::take_paths(&mut env, &mut commands);
         }
@@ -1363,6 +1370,7 @@ struct NodeStepEnv<'a> {
     parallel: usize,
     sccache: Option<&'a Sccache>,
     ccwrap: Option<&'a crate::ccwrap::Apply<'a>>,
+    ccwrap_defaults: crate::ccwrap::Defaults,
     goproxy: Option<&'a str>,
     root: &'a Path,
     tools_dir: &'a Path,
@@ -1370,6 +1378,30 @@ struct NodeStepEnv<'a> {
     build_dir: &'a Path,
     requested_target: &'a str,
     product_name: &'a str,
+}
+
+/// 节点的编译器 wrapper 推导。产品节点合并产品 recipe 和 fold 组件的声明（同一次编译）；
+/// 其他节点只看自己。
+pub(crate) fn ccwrap_decision(
+    reg: &Registry,
+    sel: &Selection,
+    target: &Target,
+    defaults: crate::ccwrap::Defaults,
+) -> Result<crate::ccwrap::Decision> {
+    let constraint = if target.kind == Kind::Product {
+        let mut items = vec![(target.id(), target.ccwrap)];
+        for name in &target.components {
+            let component = reg.component(name)?;
+            let mode = sel.mode_of(component);
+            if reg.product_mode(component, &mode)?.strategy_kind()? == Strategy::Fold {
+                items.push((component.id(), component.ccwrap));
+            }
+        }
+        crate::ccwrap::merge_constraints(items)?
+    } else {
+        target.ccwrap
+    };
+    crate::ccwrap::decide(target, defaults.for_kind(target.kind), constraint)
 }
 
 /// 把计划里已经算好的工具 / 依赖节点压成执行步骤；不重算签名。
@@ -1381,7 +1413,15 @@ fn node_step(
     tool_finish: &mut BTreeMap<String, ToolFinish>,
 ) -> Result<Step> {
     // 两条路径：走 wrapper 的节点在这里改执行环境；其余节点照原样用环境变量。
-    let wrap = run.ccwrap.filter(|_| crate::ccwrap::eligible(target));
+    let decision = crate::ccwrap::decide(
+        target,
+        run.ccwrap_defaults.for_kind(target.kind),
+        target.ccwrap,
+    )?;
+    if let Some(note) = &decision.note {
+        println!("注意: {note}");
+    }
+    let wrap = run.ccwrap.filter(|_| decision.wrapper);
     let finish_env = |env: &mut BTreeMap<String, String>, commands: &mut [Cmd]| {
         if wrap.is_some() {
             crate::ccwrap::take_paths(env, commands);
@@ -1753,6 +1793,7 @@ pub fn run_lib(order: &[&Target], opts: &Options<'_>, plan: &DepPlan) -> Result<
                     parallel: opts.parallel,
                     sccache: sccache.as_ref(),
                     ccwrap: Some(&ccwrap),
+                    ccwrap_defaults: opts.ccwrap,
                     goproxy: opts.goproxy,
                     root: &root,
                     tools_dir: &paths.tools,
@@ -5785,6 +5826,7 @@ mod tests {
             artifacts: vec![],
             rebuild: None,
             lto: None,
+            ccwrap: None,
             desc: String::new(),
             line: String::new(),
             series: String::new(),
@@ -7125,6 +7167,7 @@ mod tests {
             product_strip: crate::strip::StripConfig::default(),
             product_lto: crate::lto::Effective::default(),
             build_environment_lto: crate::lto::Effective::default(),
+            ccwrap: crate::ccwrap::Defaults::default(),
             root_dep: None,
         };
         let sel = Selection::default();
@@ -7283,6 +7326,7 @@ mod tests {
             product_strip: crate::strip::StripConfig::default(),
             product_lto: crate::lto::Effective::default(),
             build_environment_lto: crate::lto::Effective::default(),
+            ccwrap: crate::ccwrap::Defaults::default(),
             root_dep: None,
         }
     }

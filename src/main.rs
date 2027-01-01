@@ -3288,6 +3288,7 @@ fn run_body(
                 &prepared,
             )?;
             sim.platform_bundle = selected_platform.name.clone();
+            fill_ccwrap(&mut sim, &reg, &sel, &prepared.order, bundle.ccwrap)?;
             if json {
                 println!("{}", render::to_json(&sim)?);
             } else {
@@ -3542,6 +3543,7 @@ fn run_body(
                 &prepared,
             )?;
             sim.platform_bundle = selected_platform.name.clone();
+            fill_ccwrap(&mut sim, &reg, &sel, &prepared.order, bundle.ccwrap)?;
             print!("{}", render::to_text(&sim));
             let build_key = buildenv::signature_key(&project);
             let build_opts = build::Options {
@@ -3567,6 +3569,7 @@ fn run_body(
                 product_strip: product_strip.clone(),
                 product_lto: product_lto.clone(),
                 build_environment_lto: build_environment_lto.clone(),
+                ccwrap: bundle.ccwrap,
                 root_dep: None,
             };
             // 复用判定只在下载前做一次；`--downloads` 不判定，下载后直接返回。
@@ -4129,6 +4132,7 @@ fn run_body(
                 product_strip: product_strip.clone(),
                 product_lto: product_lto.clone(),
                 build_environment_lto: build_environment_lto.clone(),
+                ccwrap: bundle.ccwrap,
                 root_dep: None,
             };
             let dep_plan = if download.downloads {
@@ -4451,6 +4455,7 @@ fn run_body(
                     product_strip: product_strip.clone(),
                     product_lto: product_lto.clone(),
                     build_environment_lto: build_environment_lto.clone(),
+                    ccwrap: bundle.ccwrap,
                     root_dep: None,
                 };
                 let dep_plan = if download.downloads {
@@ -4749,6 +4754,27 @@ pub struct Prepared<'a> {
     pub product_lto: lto::Effective,
     /// 本次生效的 Build Environment LTO 配方与编译器；关闭时 enabled=false。
     pub build_environment_lto: lto::Effective,
+}
+
+/// `plan` 输出每个节点的编译器传参方式（和构建时同一个推导）；fold 组件随产品编译，不单列。
+fn fill_ccwrap(
+    sim: &mut render::Sim,
+    reg: &Registry,
+    sel: &Selection,
+    order: &[&Target],
+    defaults: ccwrap::Defaults,
+) -> Result<()> {
+    for node in &mut sim.order {
+        if node.strategy == "fold" {
+            continue;
+        }
+        if let Some(target) = order.iter().find(|t| t.id() == node.id) {
+            node.ccwrap = build::ccwrap_decision(reg, sel, target, defaults)?
+                .label()
+                .to_owned();
+        }
+    }
+    Ok(())
 }
 
 /// 解析整条构建顺序的工具，并把需要构建的工具节点排到最前面。
@@ -7211,6 +7237,7 @@ fn run_lib(
         product_strip: product_strip.clone(),
         product_lto,
         build_environment_lto,
+        ccwrap: bundle.ccwrap,
         root_dep: Some(&root_slot),
     };
     for note in &notes {

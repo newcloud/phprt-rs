@@ -749,6 +749,7 @@ mod tests {
             artifacts: vec![],
             rebuild: None,
             lto: None,
+            ccwrap: None,
             desc: String::new(),
             line: String::new(),
             series: String::new(),
