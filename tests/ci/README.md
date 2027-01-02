@@ -38,17 +38,22 @@ tests/ci/
 ## dep 全量审核脚本
 
 `tests/ci/dep-audit.py` 对每个 dep 的每条版本线、shared / static，wrapper 和环境变量两条路径各编一次
-（`install --type=runtime-lib`），检查：能否编过；产物 `ldd` 缺库或落到系统非基础库；RPATH 含构建目录；
-wrapper 路径的 `ccwrap-leak.log` 里本包的宿主 `-I` / `-L`；`Ignoring jobserver`；`sched-check.py`；两条路径
-build_id 是否相同（meson 包预期不同）。两条路径各用一个根目录，同一路径里闭包依赖只编一次。
+（`install --type=runtime-lib`），检查：能否编过；产物 `ldd` 缺库或落到系统非基础库（系统库依赖如
+libverto 只记为备注，不算失败）；RPATH 含构建目录；wrapper 路径的 `ccwrap-leak.log` 里本包的宿主
+`-I` / `-L`；`Ignoring jobserver`；`sched-check.py`；两条路径 build_id 是否相同（meson 包和闭包含
+meson 包的传递差异归为预期不同）。两条路径各用一个根目录，同一路径里闭包依赖只编一次。
 
 ```bash
 tests/ci/dep-audit.py --out /path/dep-audit                      # 全部
 tests/ci/dep-audit.py --out /path/t --only zstd,openssl --variants shared --paths wrapper
+# 闭包静态 + 仅审核用依赖线默认值（不改 Platform Bundle）
+tests/ci/dep-audit.py --out /path/static --deps-variant static
+tests/ci/dep-audit.py --out /path/lines --dep-lines openssl=3.5,ncurses=6.6,libxml2=2.15,sqlite=3.55
 ```
 
-结果写 `<out>/results.tsv`（一次一行）和 `<out>/summary.md`；重跑同一命令从断点继续；磁盘剩余低于
-`--min-free-gb`（默认 5）时停下。
+`--deps-variant`、`--dep-lines` 写进 `<out>/meta.json`，同一目录混用不同参数会报错；`--dep-lines` 只给
+该包闭包里存在的槽传 `--dep`。结果写 `<out>/results.tsv`（一次一行）和 `<out>/summary.md`；重跑同一
+命令从断点继续；磁盘剩余低于 `--min-free-gb`（默认 5）时停下。
 
 ## 调度顺序核对脚本
 

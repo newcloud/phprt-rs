@@ -1418,7 +1418,25 @@ fn ccwrap_audit(opts: &Options<'_>, paths: &Paths) -> Option<crate::ccwrap::Audi
         canon(layout::downloads_dir(&paths.root)),
     ];
     allow.dedup();
-    Some(crate::ccwrap::Audit { dir, allow })
+    let mut compilers = Vec::new();
+    if let Some(tc) = opts.toolchain {
+        for c in [tc.facts.cc.as_str(), tc.facts.cxx.as_str()] {
+            if !c.is_empty() {
+                compilers.push(c.to_owned());
+            }
+        }
+    }
+    if compilers.is_empty() {
+        compilers.push(crate::toolchain::cc_name(None));
+        compilers.push(crate::toolchain::cxx_name(None));
+    }
+    let mut ignore = Vec::new();
+    for compiler in compilers {
+        ignore.extend(crate::ccwrap::default_search_dirs(&compiler));
+    }
+    ignore.sort();
+    ignore.dedup();
+    Some(crate::ccwrap::Audit { dir, allow, ignore })
 }
 
 /// 节点的编译器 wrapper 推导。产品节点合并产品 recipe 和 fold 组件的声明（同一次编译）；
@@ -3483,6 +3501,36 @@ struct ActiveDep {
 }
 
 /// 依赖步骤的执行钩子：在 dep 锁内复核 opt、恢复工作区/会话、记录步骤并提交。
+/// 扫描安装前缀里的 ELF，删除 RPATH / RUNPATH 中指向不存在目录的绝对路径项。
+/// 只对 meson 节点调用（keep_rpath 补丁让 meson install 不改写 rpath）。
+fn clean_missing_rpaths(prefix: &Path) -> Result<Vec<String>> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(dir).with_context(|| format!("读不了 {}", dir.display()))? {
+            entries.push(entry?);
+        }
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)
+                .with_context(|| format!("读不了 {}", path.display()))?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                walk(base, &path, out)?;
+            } else if crate::elf::is_elf(&path) && crate::elf::clean_missing_rpath(&path)? {
+                let rel = path.strip_prefix(base).unwrap_or(&path);
+                out.push(rel.display().to_string());
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(prefix, prefix, &mut out)?;
+    Ok(out)
+}
+
 struct DepHandler<'a> {
     root: &'a Path,
     ui: Mode,
@@ -3786,6 +3834,20 @@ impl Handler for DepHandler<'_> {
                     planned.static_strip,
                 )?;
                 append_log_lines(&planned.log, &notes)?;
+                // meson install 被 keep_rpath 补丁关掉了 rpath 改写，安装后清理指向不存在
+                // 绝对目录的 RPATH 项（保留 $ORIGIN 等相对项和存在的路径）。
+                if matches!(planned.target.build, Some(crate::flow::BuildFlow::Meson(_))) {
+                    let cleaned = clean_missing_rpaths(&planned.entry.prefix)?;
+                    if !cleaned.is_empty() {
+                        append_log_lines(
+                            &planned.log,
+                            &[format!(
+                                "清理 RPATH 中不存在的绝对路径: {}",
+                                cleaned.join(", ")
+                            )],
+                        )?;
+                    }
+                }
                 write_dep_record(&planned.entry)?;
                 Ok(())
             })();
@@ -6647,6 +6709,38 @@ mod tests {
             .apply(&mut env);
             assert_eq!(env["CC"], wrapped);
         }
+    }
+
+    #[test]
+    fn clean_missing_rpaths_removes_nonexistent_entries_in_tree() {
+        let root = std::env::temp_dir().join(format!("phprt-clean-rpath-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let libdir = root.join("lib");
+        fs::create_dir_all(&libdir).unwrap();
+        let src = root.join("demo.c");
+        fs::write(&src, "int demo(void){return 0;}\n").unwrap();
+        let lib = libdir.join("libdemo.so.1.0");
+        let status = std::process::Command::new("cc")
+            .args([
+                "-shared",
+                "-fPIC",
+                "-Wl,--disable-new-dtags",
+                "-Wl,-rpath,$ORIGIN/../lib:/nonexistent/phprt/x:/usr/lib",
+                "-o",
+            ])
+            .arg(&lib)
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let changed = clean_missing_rpaths(&root).unwrap();
+        assert_eq!(changed, ["lib/libdemo.so.1.0"]);
+        assert_eq!(
+            crate::elf::read(&lib).unwrap().rpath,
+            ["$ORIGIN/../lib", "/usr/lib"]
+        );
+        assert!(clean_missing_rpaths(&root).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -20,6 +20,9 @@ def target(ctx):
                 "--without-libedit",
                 "--disable-nls",
                 "--disable-rpath",
+                # 上游默认先用 pkg-config 找宿主 libverto，找到就链系统的；显式关掉走
+                # 源码自带的 util/verto，krb5 不再依赖宿主 /lib64/libverto.so.1。
+                "--without-system-verto",
             ],
             # krb5 默认 shared=yes、static=no；切静态必须两个开关一起给。
             shared = {

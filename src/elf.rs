@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::Path;
 
+use anyhow::{Context, Result};
 use goblin::elf::Elf;
 
 /// 一个 ELF 文件里与运行时依赖相关的字段。
@@ -78,6 +79,75 @@ fn split_paths(values: &[&str]) -> Vec<String> {
         .filter(|item| !item.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// 删除 ELF 的 `DT_RPATH` / `DT_RUNPATH` 里指向不存在目录的绝对路径项，原地改写字符串表
+/// （新字符串更短，写回后补 NUL；固定字符串表长度不变）。`$ORIGIN` 等相对项和存在的绝对
+/// 路径保留。返回是否有修改；非 ELF / 无动态段返回 false。
+pub fn clean_missing_rpath(path: &Path) -> Result<bool> {
+    use goblin::elf::dynamic::{DT_RPATH, DT_RUNPATH, DT_STRTAB};
+    use goblin::elf::program_header::PT_LOAD;
+
+    let mut bytes = fs::read(path).with_context(|| format!("读不了 {}", path.display()))?;
+    if !bytes.starts_with(b"\x7fELF") {
+        return Ok(false);
+    }
+    let Ok(elf) = Elf::parse(&bytes) else {
+        return Ok(false);
+    };
+    let Some(dynamic) = elf.dynamic.as_ref() else {
+        return Ok(false);
+    };
+    let Some(strtab) = dynamic.dyns.iter().find(|entry| entry.d_tag == DT_STRTAB) else {
+        return Ok(false);
+    };
+    let vaddr = strtab.d_val;
+    let Some(segment) = elf.program_headers.iter().find(|header| {
+        header.p_type == PT_LOAD
+            && vaddr >= header.p_vaddr
+            && vaddr < header.p_vaddr.saturating_add(header.p_memsz)
+    }) else {
+        return Ok(false);
+    };
+    let Some(base) = usize::try_from(segment.p_offset + (vaddr - segment.p_vaddr)).ok() else {
+        return Ok(false);
+    };
+    let mut changed = false;
+    for entry in dynamic
+        .dyns
+        .iter()
+        .filter(|entry| entry.d_tag == DT_RPATH || entry.d_tag == DT_RUNPATH)
+    {
+        let Some(offset) = usize::try_from(entry.d_val)
+            .ok()
+            .and_then(|o| base.checked_add(o))
+        else {
+            continue;
+        };
+        if offset >= bytes.len() {
+            continue;
+        }
+        let Some(end) = bytes[offset..].iter().position(|b| *b == 0) else {
+            continue;
+        };
+        let Ok(old) = std::str::from_utf8(&bytes[offset..offset + end]) else {
+            continue;
+        };
+        let kept: Vec<&str> = old
+            .split(':')
+            .filter(|item| !item.is_empty() && (!item.starts_with('/') || Path::new(item).exists()))
+            .collect();
+        let new = kept.join(":");
+        if new.len() < old.len() {
+            bytes[offset..offset + new.len()].copy_from_slice(new.as_bytes());
+            bytes[offset + new.len()] = 0;
+            changed = true;
+        }
+    }
+    if changed {
+        fs::write(path, &bytes).with_context(|| format!("写不了 {}", path.display()))?;
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -164,5 +234,41 @@ mod tests {
     #[test]
     fn non_elf_is_none() {
         assert!(parse(b"#!/bin/sh\n").is_none());
+    }
+
+    #[test]
+    fn cleans_missing_absolute_rpath_entries() {
+        let dir = std::env::temp_dir().join(format!("phprt-elf-rpath-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("demo.c");
+        fs::write(&source, "int demo(void){return 0;}\n").unwrap();
+        let lib = dir.join("libdemo.so.1.0");
+        let status = std::process::Command::new("cc")
+            .args([
+                "-shared",
+                "-fPIC",
+                "-Wl,--disable-new-dtags",
+                "-Wl,-rpath,$ORIGIN/../lib:/nonexistent/phprt/x:/usr/lib:/tmp/phprt-missing/lib",
+                "-o",
+            ])
+            .arg(&lib)
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            read(&lib).unwrap().rpath,
+            [
+                "$ORIGIN/../lib",
+                "/nonexistent/phprt/x",
+                "/usr/lib",
+                "/tmp/phprt-missing/lib"
+            ]
+        );
+        assert!(clean_missing_rpath(&lib).unwrap());
+        assert_eq!(read(&lib).unwrap().rpath, ["$ORIGIN/../lib", "/usr/lib"]);
+        assert!(!clean_missing_rpath(&lib).unwrap(), "第二次没有可删的项");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

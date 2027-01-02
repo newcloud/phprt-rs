@@ -233,5 +233,5 @@ RPATH 只保留 `$` 开头的项和存在的绝对路径，原地改写 ELF 字�
 | 做法 | 说明 |
 | --- | --- |
 | A. 补丁只保留 wrapper 加的目录 | meson 照常改写 rpath（`install_rpath` 生效、构建期项被删），只把 wrapper 加的目录留下；补丁要知道 wrapper 传了哪些目录 |
-| B. dep 提交 opt 前清理 RPATH | 照 Spack hook：删不存在的绝对路径，可选去重；两条路径都受益；不解决 `install_rpath` |
+| B. dep 提交 opt 前清理 RPATH | 照 Spack hook：删不存在的绝对路径，可选去重；两条路径都受益；不解决 `install_rpath`。**已采用（2027-01-02）：meson dep 提交 opt 前清理，不去重；`src/elf.rs` 原地改写，验证见 `tests/ci/history/20270102-meson-rpath-clean/`** |
 | C. 不处理 | 现在的产物功能正常；新增用 `install_rpath` 的 meson 包时再看 |

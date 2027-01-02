@@ -3015,7 +3015,9 @@ phprt 把依赖的 `-I` / `-L` / rpath、LTO 参数和 `-fuse-ld=` 交给编译�
 
 - 工具节点、预编译包始终走环境变量。
 - meson 节点走 wrapper 时用带补丁的 meson（meson install 不改写 rpath），走环境变量时用原版 meson；
-  同一次构建里按节点各用各的。
+  同一次构建里按节点各用各的。meson dep 安装提交 opt 前会清理 RPATH / RUNPATH 里指向**不存在
+  目录**的绝对路径项（`$ORIGIN` 等相对项和存在的路径保留，重复项不去重）；清理记录写进该 dep
+  的构建日志。
 - fold 进产品的组件和产品一起推导，一个 `required`、一个 `forbidden` 时报错。
 - 没有命令行参数。`plan` 每个节点输出 `ccwrap     wrapper` / `env`（JSON 字段 `ccwrap`）。
 - 完整规则见 [CONTRACT.md](../design/CONTRACT.md)「编译器 wrapper 策略」。
@@ -3025,10 +3027,13 @@ phprt 把依赖的 `-I` / `-L` / rpath、LTO 参数和 `-fuse-ld=` 交给编译�
 | 文件 | 内容 |
 | --- | --- |
 | `ccwrap.log` | 一次调用一行，制表符分隔：节点、编译器名、工作目录、原命令行、`=> ` 实际执行的命令 |
-| `ccwrap-leak.log` | 原命令行里 `-I` / `-isystem` / `-L` 指向 opt、构建目录、安装树、下载目录以外的绝对路径时记一行：节点、参数、工作目录 |
+| `ccwrap-leak.log` | 原命令行里 `-I` / `-isystem` / `-L` 指向 opt、构建目录、安装树、下载目录以外的绝对路径时记一行：节点、参数、工作目录；编译器自己的默认 include / library 搜索目录和 Go 的 `$TMPDIR/go-build<数字>/` 临时目录不算泄漏 |
 
 - 只记录，不影响构建。例：net-snmp 不加 `--without-nl` 时 configure 会探到宿主
-  `/usr/include/libnl3`，泄漏日志里每次编译一行。
+  `/usr/include/libnl3`，泄漏日志里每次编译一行登记。
+- 默认目录由 phprt 探测编译器的 `-print-search-dirs` 和 `-E -Wp,-v`（按实际使用的 C / C++
+  编译器，规范化后精确匹配）；libtool 带出的 `-L/usr/lib`、gcc 默认库目录不记，
+  `/usr/local`、`/home`、其他 `/usr/...` 目录仍记。Go cgo 的 `/tmp/go-build…` 也忽略。
 - 走环境变量的节点不经过 wrapper，不记录。
 - `phprt.toml` 的 `ccwrap_audit = false` 关闭两份日志。
 

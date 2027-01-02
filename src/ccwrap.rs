@@ -28,6 +28,8 @@ pub const ENV_RPATH: &str = "PHPRT_WRAP_RPATH_DIRS";
 pub const ENV_AUDIT_DIR: &str = "PHPRT_WRAP_AUDIT_DIR";
 /// 审计允许的路径前缀，`:` 分隔；原命令行里 `-I` / `-isystem` / `-L` 指向别处就记进泄漏日志。
 pub const ENV_AUDIT_ALLOW: &str = "PHPRT_WRAP_AUDIT_ALLOW";
+/// 审计忽略的目录（工具链默认搜索目录），`:` 分隔；命中的 `-I` / `-isystem` / `-L` 不记泄漏。
+pub const ENV_AUDIT_IGNORE: &str = "PHPRT_WRAP_AUDIT_IGNORE";
 /// 当前节点的进度标签，写进日志。
 pub const ENV_AUDIT_NODE: &str = "PHPRT_WRAP_AUDIT_NODE";
 /// 调用日志文件名。
@@ -131,9 +133,97 @@ pub fn build(
     Some(Invocation { program, args })
 }
 
+/// 目录是不是 Go 构建的临时工作目录（`$TMPDIR/go-build<数字>/...`），cgo 会把它放进 `-I`。
+fn is_go_build_tmp(dir: &str) -> bool {
+    let tmp = std::env::temp_dir();
+    let Some(rest) = Path::new(dir).strip_prefix(&tmp).ok() else {
+        return false;
+    };
+    rest.components().next().is_some_and(|part| {
+        part.as_os_str()
+            .to_string_lossy()
+            .strip_prefix("go-build")
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+/// 规范化目录：存在时解析软链和 `..`；`-L/usr/lib/gcc/.../../../lib64` 这类等价路径要和默认目录对上。
+pub fn canonical_dir(dir: &str) -> String {
+    std::fs::canonicalize(dir)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| dir.to_owned())
+}
+
+/// 探测编译器自己的默认 include / library 目录（不是额外的宿主依赖目录）。
+/// 用于泄漏审计：工具链默认目录不记泄漏，`/usr/local`、`/home` 等仍记。
+pub fn default_search_dirs(compiler: &str) -> Vec<PathBuf> {
+    use std::collections::BTreeSet;
+    let tokens: Vec<&str> = compiler.split_whitespace().collect();
+    let program = match tokens.as_slice() {
+        [first, second, ..]
+            if matches!(
+                Path::new(first).file_name().and_then(|n| n.to_str()),
+                Some("ccache" | "sccache")
+            ) =>
+        {
+            *second
+        }
+        [first, ..] => *first,
+        [] => return Vec::new(),
+    };
+    let mut dirs = BTreeSet::new();
+    let mut add = |dir: &str| {
+        let dir = dir.trim();
+        if !dir.is_empty() && Path::new(dir).is_absolute() {
+            dirs.insert(canonical_dir(dir));
+        }
+    };
+    if let Ok(out) = std::process::Command::new(program)
+        .env("LC_ALL", "C")
+        .arg("-print-search-dirs")
+        .output()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("libraries: =") {
+                for item in rest.split(':') {
+                    add(item);
+                }
+            }
+        }
+    }
+    let cxx = Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.contains("++"));
+    let lang = if cxx { "-xc++" } else { "-xc" };
+    if let Ok(out) = std::process::Command::new(program)
+        .env("LC_ALL", "C")
+        .args(["-E", "-Wp,-v", lang, "/dev/null"])
+        .output()
+    {
+        let text = String::from_utf8_lossy(&out.stderr);
+        let mut inside = false;
+        for line in text.lines() {
+            if line.contains("#include <...> search starts here:") {
+                inside = true;
+                continue;
+            }
+            if line.contains("End of search list.") {
+                break;
+            }
+            if inside && !line.contains("(framework directory)") {
+                add(line);
+            }
+        }
+    }
+    dirs.into_iter().map(PathBuf::from).collect()
+}
+
 /// 原命令行里指向允许前缀以外的绝对目录：`(参数, 目录)`。相对路径（构建目录里）不算；
-/// `-I` / `-isystem` / `-L` 连写和分开写都认。
-pub fn leaks(orig: &[String], allow: &[&str]) -> Vec<(String, String)> {
+/// `-I` / `-isystem` / `-L` 连写和分开写都认。忽略列表是工具链默认搜索目录（规范化后比较）
+/// 和 Go 构建临时目录。
+pub fn leaks(orig: &[String], allow: &[&str], ignore: &[String]) -> Vec<(String, String)> {
     let allowed = |dir: &str| {
         allow.iter().any(|a| {
             dir == *a
@@ -141,6 +231,15 @@ pub fn leaks(orig: &[String], allow: &[&str]) -> Vec<(String, String)> {
                     .strip_prefix(a)
                     .is_some_and(|rest| rest.starts_with('/'))
         })
+    };
+    let ignored = |dir: &str| {
+        if is_go_build_tmp(dir) {
+            return true;
+        }
+        let canon = canonical_dir(dir);
+        ignore
+            .iter()
+            .any(|item| item == dir || item == &canon || canonical_dir(item) == canon)
     };
     let mut out = Vec::new();
     let mut iter = orig.iter();
@@ -156,7 +255,7 @@ pub fn leaks(orig: &[String], allow: &[&str]) -> Vec<(String, String)> {
             Some(flag) => (*flag, &arg[flag.len()..]),
             None => continue,
         };
-        if dir.starts_with('/') && !allowed(dir) {
+        if dir.starts_with('/') && !allowed(dir) && !ignored(dir) {
             out.push((flag.to_owned(), dir.to_owned()));
         }
     }
@@ -195,7 +294,13 @@ fn audit(name: &str, orig: &[String], inv: &Invocation, get: impl Fn(&str) -> Op
     );
     let allow = get(ENV_AUDIT_ALLOW).unwrap_or_default();
     let allow: Vec<&str> = allow.split(':').filter(|a| !a.is_empty()).collect();
-    let found = leaks(orig, &allow);
+    let ignore = get(ENV_AUDIT_IGNORE).unwrap_or_default();
+    let ignore: Vec<String> = ignore
+        .split(':')
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let found = leaks(orig, &allow, &ignore);
     if !found.is_empty() {
         let text: String = found
             .iter()
@@ -607,6 +712,8 @@ pub struct Apply<'a> {
 pub struct Audit {
     pub dir: PathBuf,
     pub allow: Vec<PathBuf>,
+    /// 工具链默认的 include / library 搜索目录；这些路径不记泄漏。
+    pub ignore: Vec<PathBuf>,
 }
 
 impl Apply<'_> {
@@ -620,8 +727,14 @@ impl Apply<'_> {
             .iter()
             .map(|p| p.display().to_string())
             .collect();
+        let ignore: Vec<String> = audit
+            .ignore
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
         env.insert(ENV_AUDIT_DIR.to_owned(), audit.dir.display().to_string());
         env.insert(ENV_AUDIT_ALLOW.to_owned(), allow.join(":"));
+        env.insert(ENV_AUDIT_IGNORE.to_owned(), ignore.join(":"));
         env.insert(ENV_AUDIT_NODE.to_owned(), node.to_owned());
     }
 
@@ -749,6 +862,7 @@ mod tests {
                  -I/p/.phprt/optx/include -I/p/.phprt/opt",
             ),
             &allow,
+            &[],
         );
         assert_eq!(
             found,
@@ -759,6 +873,35 @@ mod tests {
                 ("-I".to_owned(), "/p/.phprt/optx/include".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn leaks_ignore_toolchain_defaults_and_go_build_tmp() {
+        let allow = ["/p/.phprt/opt"];
+        let ignore = vec![
+            "/usr/lib".to_owned(),
+            "/usr/lib/gcc/x86_64-redhat-linux/15".to_owned(),
+        ];
+        let go_tmp = std::env::temp_dir().join("go-build123/b001");
+        let orig = args(&format!(
+            "-c x.c -L/usr/lib/../lib -L/usr/lib/gcc/x86_64-redhat-linux/15/../../.. \
+             -I/usr/local/include -L/usr/lib/foo -I{} -I{}/b177/",
+            go_tmp.display(),
+            go_tmp.display()
+        ));
+        let found = leaks(&orig, &allow, &ignore);
+        let got: Vec<&str> = found.iter().map(|(_, d)| d.as_str()).collect();
+        assert_eq!(got, ["/usr/local/include", "/usr/lib/foo"], "{found:?}");
+        // 默认目录探测在宿主可用编译器上返回非空（没有编译器时不强制）。
+        let compiler = std::env::var("CC").unwrap_or_else(|_| "gcc".into());
+        if std::process::Command::new(&compiler)
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let dirs = default_search_dirs(&compiler);
+            assert!(!dirs.is_empty(), "{compiler}: {dirs:?}");
+        }
     }
 
     #[test]
@@ -812,10 +955,12 @@ mod tests {
         apply.audit = Some(Audit {
             dir: "/b/logs/1".into(),
             allow: vec!["/p/opt".into(), "/p/build".into()],
+            ignore: vec!["/usr/lib".into()],
         });
         apply.audit_env(&mut env, "[deps] x 1");
         assert_eq!(env[ENV_AUDIT_DIR], "/b/logs/1");
         assert_eq!(env[ENV_AUDIT_ALLOW], "/p/opt:/p/build");
+        assert_eq!(env[ENV_AUDIT_IGNORE], "/usr/lib");
         assert_eq!(env[ENV_AUDIT_NODE], "[deps] x 1");
     }
 
