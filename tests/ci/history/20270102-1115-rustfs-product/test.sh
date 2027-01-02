@@ -43,6 +43,7 @@ sed -e "s|@DATA_DIR@|$WORK/data|g" \
     -e "s|@CONSOLE_ADDR@|127.0.0.1:19411|g" \
     -e "s|@ACCESS_KEY@|rustfs-test-admin-key|g" \
     -e "s|@SECRET_KEY@|rustfs-test-secret-key-123456|g" \
+    -e "s|@WEB_ORIGIN@|http://web.test:3100|g" \
     packages/product/rustfs/share/rustfs.env.example > "$WORK/rustfs.env"
 chmod 600 "$WORK/rustfs.env"
 systemd-analyze verify "$WORK/rustfs.service"

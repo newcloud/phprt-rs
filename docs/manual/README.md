@@ -21,7 +21,7 @@
 11. **Beanstalkd 专用**：[BEANSTALKD.md](BEANSTALKD.md)。工作队列服务的安装、启动和协议验证。
 12. **Kafka 专用**：[KAFKA.md](KAFKA.md)。官方二进制包的安装、Java 运行环境和 KRaft 验证。
 13. **RabbitMQ 专用**：[RABBITMQ.md](RABBITMQ.md)。官方通用 Unix 二进制包安装、Erlang/OTP 运行前提、目录重定位和 PHP AMQP 验证。
-14. **RustFS 专用**：[RUSTFS.md](RUSTFS.md)。官方 gnu 二进制包安装、S3/Console 启动、systemd 模板和 PHP SigV4 联动。
+14. **RustFS 专用**：[RUSTFS.md](RUSTFS.md)。官方 gnu 二进制包安装、S3/Console 启动、systemd 模板、PHP SigV4 联动和浏览器直传/清理。
 15. **OCI 构建**：[OCI.md](OCI.md)。用镜像里的工具链编译，以及实例和缓存的管理。
 16. **最小运行镜像**：[RUNTIME-IMAGE.md](RUNTIME-IMAGE.md)。从已安装树产出最小 OCI 镜像并用 podman / docker 运行。
 
@@ -103,7 +103,7 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | [BEANSTALKD.md](BEANSTALKD.md) | Beanstalkd 专用：安装、启动和协议验证 |
 | [KAFKA.md](KAFKA.md) | Kafka 专用：官方二进制包安装、Java 运行环境和 KRaft 验证 |
 | [RABBITMQ.md](RABBITMQ.md) | RabbitMQ 专用：官方二进制包安装、Erlang/OTP 运行前提、运行期目录隔离和 PHP AMQP 验证 |
-| [RUSTFS.md](RUSTFS.md) | RustFS 专用：官方 gnu 二进制包安装、S3/Console 启动、systemd 模板和 PHP SigV4 联动 |
+| [RUSTFS.md](RUSTFS.md) | RustFS 专用：官方 gnu 二进制包安装、S3/Console 启动、systemd 模板、PHP SigV4 联动和浏览器直传/清理 |
 | [OCI.md](OCI.md) | OCI 构建环境：`buildimages`、镜像缓存、实例、切换回宿主和限制 |
 | [RUNTIME-IMAGE.md](RUNTIME-IMAGE.md) | 最小 OCI 运行镜像：`build`、文件清单、配置覆盖、runtime base 和 OCI tar |
 

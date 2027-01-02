@@ -35,6 +35,7 @@
 | RabbitMQ 产品接入方案（已完成） | [history/completed/RABBITMQ-PRODUCT.md](history/completed/RABBITMQ-PRODUCT.md) |
 | Memcached 产品接入方案（已完成） | [history/completed/MEMCACHED-PRODUCT.md](history/completed/MEMCACHED-PRODUCT.md) |
 | RustFS 产品接入方案（已完成） | [history/completed/RUSTFS-PRODUCT.md](history/completed/RUSTFS-PRODUCT.md) |
+| RustFS 直传上传与清理 share 方案（已完成） | [history/completed/RUSTFS-UPLOAD.md](history/completed/RUSTFS-UPLOAD.md) |
 | 用 OCI 镜像编译 | [manual/OCI.md](manual/OCI.md) |
 | 从安装树产出最小 OCI 运行镜像 | [manual/RUNTIME-IMAGE.md](manual/RUNTIME-IMAGE.md) |
 | 看 Package / recipes / bundle / source 的设计关系 | [design/README.md#recipes](design/README.md#recipes) |

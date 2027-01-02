@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  RustFS/S3 bucket lifecycle：清理未转正的 staging 对象和未完成的分片上传。
+  使用：
+    php upload-flow.php setup
+  或在 PHP/后端里把这份 XML 作为 PutBucketLifecycleConfiguration 的请求体。
+  staging/ 下的对象 1 天后过期；业务应立即提交，长期有效文件应在提交后复制到 final/ 并删除 staging。
+-->
+<LifecycleConfiguration>
+  <Rule>
+    <ID>expire-staging</ID>
+    <Filter>
+      <Prefix>staging/</Prefix>
+    </Filter>
+    <Status>Enabled</Status>
+    <Expiration>
+      <Days>1</Days>
+    </Expiration>
+    <AbortIncompleteMultipartUpload>
+      <DaysAfterInitiation>1</DaysAfterInitiation>
+    </AbortIncompleteMultipartUpload>
+  </Rule>
+</LifecycleConfiguration>
