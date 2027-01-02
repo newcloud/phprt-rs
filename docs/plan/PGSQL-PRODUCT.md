@@ -189,9 +189,10 @@ PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版
 
 - 默认开启的构建能力：OpenSSL、zlib、ICU、LZ4、Zstd、libxml2、libxslt、libedit、
   UUID（e2fs）、contrib 常用模块。
-- 默认关闭，但作为可选 feature：LLVM JIT（`--with-llvm`，使用宿主 LLVM，默认关）；
-  LDAP、GSSAPI/Kerberos、PAM、systemd、SELinux、Bonjour、PL/Perl、PL/Python、PL/Tcl、
-  liburing 继续作为后续 feature 或 ignored。
+- 默认关闭，但作为可选 feature：LLVM JIT（`--with-llvm`，使用宿主 LLVM，默认关）、
+  liburing（PG 18+ 的 `--with-liburing`，使用 managed liburing，默认关）；
+  LDAP、GSSAPI/Kerberos、PAM、systemd、SELinux、Bonjour、PL/Perl、PL/Python、PL/Tcl
+  继续作为后续 feature 或 ignored。
 - 按 `docs/design/FEATURES.md` 盘点 `configure --help` 的每个选项，分别落到
   `configure` / `features` / `ignored`；不允许留下未处置选项。
 - 需要新依赖的常用开关走 `feature.needs`，例如 `liburing`、`libcurl`；
@@ -239,6 +240,26 @@ PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版
   - PostgreSQL 18 默认 `jit=on`、`jit_above_cost=100000`；PostgreSQL 19 上游默认改为
     `jit=off`、`jit_above_cost=0`（`postgres --describe-config` 实测），因此烟测需显式
     `SET jit = on` 并设置 `jit_above_cost = 0` 等阈值，不能假设两个版本默认值相同。
+
+### liburing（io_uring 异步 I/O，可选 feature）
+
+PG 18/19 才有 `--with-liburing`（configure 里通过 `PKG_CHECK_MODULES(LIBURING, liburing)`
+检查 liburing，定义 `USE_LIBURING`；启用 `src/backend/storage/aio/method_io_uring.c`）：
+
+- 产品 feature 名为 `liburing`，默认关闭；显式选中时追加 `--with-liburing`。
+- 依赖使用现有 dep `liburing`（2.15，managed，`needs = ["liburing"]`）；pgsql 用 shared
+  变体，phprt 的 `PKG_CONFIG_PATH` 让 configure 找到 `liburing.pc`，运行时把
+  `liburing.so` 收集到产品树并写 rpath。
+- `requires = {"platform": 'cfg(target_os = "linux")'}`：非 Linux 平台不可用。
+- PG 18/19 默认 `io_method = worker`；只有 `--with-liburing` 构建且未启用
+  `EXEC_BACKEND` 时，`io_method` 的枚举才有 `io_uring`（源码
+  `src/include/storage/aio/aio.h` 的 `IOMETHOD_IO_URING_ENABLED` 和
+  `src/backend/storage/aio/aio.c` 的 `io_method_options`）。
+- 不默认开启：运行时还需要 Linux 5.1+ 内核及可用的 io_uring（容器 / seccomp 可能禁用）。
+- feature 验证：`pg_config --configure` 含 `--with-liburing`；`postgres` / `liburing.so`
+  的树内链接正常；以 `-c io_method=io_uring` 启动临时实例，`SHOW io_method` 为
+  `io_uring`，执行带表扫描 / 写入的查询成功。若宿主内核或容器禁止 io_uring，启动会
+  报错，这属于运行环境限制，需在文档中说明。
 
 ## 4. 分阶段实施
 

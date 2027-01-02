@@ -28,8 +28,8 @@ phprt install pgsql@19
 OpenSSL 4.0 / ICU 77+ 线。
 
 当前不默认启用：LDAP、GSSAPI/Kerberos、PAM、systemd、SELinux、PL/Perl、
-PL/Python、PL/Tcl、libcurl、liburing、NLS。LLVM JIT 作为默认关闭的可选 feature
-`llvm` 提供，见第 8 节。
+PL/Python、PL/Tcl、libcurl、NLS。LLVM JIT 和 liburing 作为默认关闭的可选 feature
+提供，见第 8、9 节。
 
 可核对 configure 参数和扩展开发材料：
 
@@ -176,6 +176,7 @@ SELECT postgis_version();
 - pgvector 接入与回归：`tests/ci/history/20270101-2300-pgvector/`
 - PHP 关联测试：`tests/ci/history/20270101-2340-pgsql-php/`
 - LLVM JIT（宿主 LLVM）：`tests/ci/history/20270102-1230-pgsql-llvm-jit/`
+- liburing（io_uring 异步 I/O）：`tests/ci/history/20270102-1300-pgsql-liburing/`
 
 ## 7. PHP 关联测试
 
@@ -254,3 +255,49 @@ TREE=.phprt/pgsql-19.0 PORT=55448 RUN=/tmp/opencode/pgsql-llvm-jit-19 \
 
 脚本检查 `llvmjit.so` / `llvmjit_types.bc`、宿主 `libLLVM` 解析、启动临时实例执行上面的
 查询并检查 `JIT:` 段，通过时输出 `LLVM_JIT_OK`。
+
+## 9. liburing / io_uring（可选 feature）
+
+PostgreSQL 18/19 的异步 I/O 支持 `io_method=io_uring`，但需要 `--with-liburing` 构建。
+`pgsql` 提供默认关闭的产品 feature `liburing`：
+
+```bash
+phprt install pgsql@18 --feature liburing --reinstall
+phprt install pgsql@19 --feature liburing --reinstall
+```
+
+- feature 依赖 managed `liburing` 2.15（shared 变体），并追加 `--with-liburing`。
+- `requires.platform = cfg(target_os = "linux")`：非 Linux 平台不可用。
+- 运行时 `postgres` 链接树内 `lib/phprt/liburing.so.2`，`ldd` 不应出现 `not found`。
+- `pg_config --configure` 包含 `--with-liburing`，`include/server/pg_config.h`
+  定义 `USE_LIBURING 1`。
+
+`io_method` 是 postmaster 级 GUC，PG 18/19 默认都是 `worker`；启用 liburing 后枚举
+才包含 `io_uring`：
+
+```bash
+T=.phprt/pgsql-18.7
+RUN=/tmp/pgsql-uring
+mkdir -p "$RUN"
+"$T/bin/initdb" -D "$RUN/data" -U postgres -A trust --no-locale -E UTF8
+"$T/bin/pg_ctl" -D "$RUN/data" -l "$RUN/postgres.log" \
+  -o "-k $RUN -p 55449 -c io_method=io_uring" -w start
+"$T/bin/psql" -h "$RUN" -p 55449 -U postgres -d postgres -c "SHOW io_method;"
+"$T/bin/pg_ctl" -D "$RUN/data" -m fast -w stop
+```
+
+运行期要求 Linux 5.1+ 内核且允许 io_uring；容器 / seccomp 可能禁止 io_uring，
+此时以 `io_method=io_uring` 启动会失败，这是运行环境限制，不是构建问题。
+默认关闭时不追加 `--with-liburing`，`io_uring` 枚举不可用。
+
+share 烟测脚本：
+
+```bash
+TREE=.phprt/pgsql-18.7 bash packages/product/pgsql/share/io-uring-test.sh
+TREE=.phprt/pgsql-19.0 PORT=55450 RUN=/tmp/opencode/pgsql-io-uring-19 \
+  bash packages/product/pgsql/share/io-uring-test.sh
+```
+
+脚本检查 `--with-liburing`、`postgres` 的 `liburing` 链接，以 `io_method=io_uring`
+启动临时实例，执行 2 万行表写入 / 扫描 / `CHECKPOINT` / `pg_aios` 查询，通过时输出
+`IO_URING_OK`。

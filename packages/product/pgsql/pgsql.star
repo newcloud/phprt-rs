@@ -49,6 +49,15 @@ def target(ctx):
                 ],
                 desc = "LLVM JIT（使用宿主 llvm-config >= 14、clang 和 LLVM 运行时）",
             ),
+            # PG 18/19 的 --with-liburing：启用 io_uring 异步 I/O，默认关闭。
+            # 需要 managed liburing（2.15），并限制在 Linux。
+            "liburing": feature(
+                needs = ["liburing"],
+                configure = ["--with-liburing"],
+                requires = {"platform": 'cfg(target_os = "linux")'},
+                verify = ["{tree}/bin/pg_config --configure | grep -q -- --with-liburing"],
+                desc = "io_uring 异步 I/O（PG 18+，依赖 liburing）",
+            ),
         },
         build = autoconf(
             configure = [

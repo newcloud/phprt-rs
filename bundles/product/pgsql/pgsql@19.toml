@@ -31,6 +31,7 @@ libxslt = "1.1"
 editline = "libedit@3.1"
 ncurses = "6.5"
 libuuid = "1.0"
+liburing = "2.15"
 
 [dep_sources]
 openssl = "managed"
@@ -43,3 +44,4 @@ libxslt = "managed"
 editline = "managed"
 ncurses = "managed"
 libuuid = "managed"
+liburing = "managed"
