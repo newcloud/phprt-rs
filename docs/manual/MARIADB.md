@@ -22,7 +22,8 @@ $TREE/bin/mariadb --version
 
 核心构建把依赖全部交给 phprt 的 managed 依赖：`fmt` 11（11.2.0）、`openssl` 3.5、
 `pcre2` 10.49、zlib（`zlib-ng-compat` 2.3）、`libaio` 0.3、`liburing` 2.15、
-`libxcrypt` 4.5、`libedit` 3.1、`ncurses` 6.5。依赖库会复制到安装树的
+`libxcrypt` 4.5、`libedit` 3.1、`ncurses` 6.5；启用压缩 provider feature 时再引入
+`lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3。依赖库会复制到安装树的
 `lib/phprt/`，二进制和插件通过 `$ORIGIN` rpath 查找；不需要设置
 `LD_LIBRARY_PATH`。默认 Bundle 的 `[dep_sources]` 全部是 `managed`，目前没有
 `bundled` / `system` 分支。
@@ -32,8 +33,10 @@ recipe 用 `-DWITH_LIBFMT=system` 加 `LIBFMT_INCLUDE_DIR` 指向 managed fmt，
 CMake 的 `ExternalProject` 在线下载。`pcre2` 用 `WITH_PCRE=system`，`zlib` 用
 `WITH_ZLIB=system` 并让 libmariadb 共用同一份外部 zlib（`WITH_EXTERNAL_ZLIB=ON`）。
 
-默认安装是**核心产品**，只构建服务端和基础客户端；目前提供三个默认关闭的产品
-feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）和 `mariabackup`（见第 9 节）。
+默认安装是**核心产品**，只构建服务端和基础客户端；目前提供七个默认关闭的产品
+feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）、`mariabackup`（见第 9 节）
+和四个压缩 provider `provider-lz4` / `provider-bzip2` / `provider-lzma` /
+`provider-snappy`（见第 10 节）。
 为了避免宿主开发包和大体积源码进入构建，以下能力默认关闭：
 
 | 关闭项 | 说明 |
@@ -47,7 +50,8 @@ feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）和 `mariaba
 | `CLIENT_PLUGIN_ZSTD=OFF` | 客户端 zstd 压缩插件（核心不带 zstd 依赖） |
 | `PLUGIN_COLUMNSTORE`、`PLUGIN_ROCKSDB`、`PLUGIN_MROONGA`、`PLUGIN_CONNECT`、`PLUGIN_OQGRAPH`、`PLUGIN_SPHINX`、`PLUGIN_SPIDER`、`PLUGIN_DUCKDB`、`PLUGIN_S3`、`PLUGIN_VIDEX`（仅 12.3） | 可选存储引擎/插件 |
 | `PLUGIN_AUTH_PAM`、`PLUGIN_AUTH_PAM_V1`、`PLUGIN_AUTH_GSSAPI`、`PLUGIN_CRACKLIB_PASSWORD_CHECK`、`PLUGIN_AWS_KEY_MANAGEMENT`、`PLUGIN_HASHICORP_KEY_MANAGEMENT` | 需要 PAM / krb5 / cracklib / curl 等额外依赖的认证或密钥插件 |
-| `PLUGIN_PROVIDER_LZ4`、`PLUGIN_PROVIDER_BZIP2`、`PLUGIN_PROVIDER_LZMA`、`PLUGIN_PROVIDER_LZO`、`PLUGIN_PROVIDER_SNAPPY` | 可选压缩 provider |
+| `PLUGIN_PROVIDER_LZ4`、`PLUGIN_PROVIDER_BZIP2`、`PLUGIN_PROVIDER_LZMA`、`PLUGIN_PROVIDER_SNAPPY` | 未启用对应压缩 provider feature 时关闭，并设置 `CMAKE_DISABLE_FIND_PACKAGE_*` 禁止宿主探测；见第 10 节 |
+| `PLUGIN_PROVIDER_LZO` | 始终关闭（没有 managed lzo 依赖，也没有对应 feature） |
 
 `libaio` 和 `liburing` 都编进 tpool，运行时 InnoDB 的 `linux_aio` 默认自动优先
 io_uring，失败再回退 libaio。
@@ -279,5 +283,50 @@ mkdir -p "$WORK/stream_extract"
 ./packages/product/mariadb/share/mariabackup-test.sh "$TREE"
 ```
 
-其他 feature（压缩 provider、其他存储引擎等）仍未实现，后续按 plan 逐个添加。设计
-依据和验证顺序见 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。
+## 10. 压缩 provider feature
+
+四个压缩 provider 是**独立的、默认关闭的产品 feature**，分别引入对应的 managed 依赖：
+
+| feature | 依赖 | 安装产物 | InnoDB 算法名 |
+| --- | --- | --- | --- |
+| `provider-lz4` | `lz4` 1.10（1.10.0） | `lib/plugin/provider_lz4.so` | `lz4` |
+| `provider-bzip2` | `bzip2` 1.0（1.0.8） | `lib/plugin/provider_bzip2.so` | `bzip2` |
+| `provider-lzma` | `xz` 5.8（5.8.5，`liblzma`） | `lib/plugin/provider_lzma.so` | `lzma` |
+| `provider-snappy` | `snappy` 1.3（1.3.1） | `lib/plugin/provider_snappy.so` | `snappy` |
+
+可以只启用需要的子集，也可以一次全开：
+
+```bash
+phprt install mariadb@11.4 --feature provider-lz4,provider-bzip2,provider-lzma,provider-snappy
+phprt install mariadb@12.3 --feature provider-lz4,provider-bzip2,provider-lzma,provider-snappy
+```
+
+未选中某个 provider feature 时，构建传 `-DPLUGIN_PROVIDER_*=NO` 和
+`-DCMAKE_DISABLE_FIND_PACKAGE_*=ON`，不会探测宿主库；选中的 provider 插件动态链接
+安装树 `lib/phprt/` 里自己的那份压缩库，`mariadbd` 本身不链接这四个库。LZO 始终
+关闭，未提供 `provider-lzo` feature。
+
+安装树只包含 `lib/plugin/provider_*.so`，不会自动加载，需要启动后手工加载（示例为
+LZ4，其他三个把插件名、SONAME 和算法名换成上表中的值）：
+
+```sql
+INSTALL PLUGIN provider_lz4 SONAME 'provider_lz4.so';
+SHOW GLOBAL STATUS LIKE 'Innodb_have_lz4';      -- ON
+SET GLOBAL innodb_compression_algorithm='lz4';
+CREATE TABLE compress_test.t (id INT PRIMARY KEY, v TEXT)
+  ENGINE=InnoDB PAGE_COMPRESSED=1;
+INSERT INTO compress_test.t VALUES (1, REPEAT('abc', 200));
+SELECT * FROM compress_test.t;
+```
+
+未加载对应插件时 `SET GLOBAL innodb_compression_algorithm='lz4'` 会报变量值无效，
+加载后 `INFORMATION_SCHEMA.PLUGINS` 中插件状态为 `ACTIVE`。独立验证脚本会逐个加载
+四个插件、核对 `Innodb_have_*` 状态，并切换算法创建 `PAGE_COMPRESSED=1` 表读写：
+
+```bash
+./packages/product/mariadb/share/compression-providers-test.sh "$TREE"
+```
+
+11.4.14 和 12.3.4 均已通过该脚本和核心 `smoke-test.sh`。其他 feature（其他存储
+引擎、客户端 zstd 插件等）仍未实现，后续按 plan 逐个添加。设计依据和验证顺序见
+[../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。

@@ -15,7 +15,7 @@
 5. **nginx 专用**：[NGINX.md](NGINX.md)。`--modules`、第三方模块、动态模块目录和验证。
 6. **GreatSQL 专用**：[GREATSQL.md](GREATSQL.md)。安装、数据目录初始化、启动和连接。
 7. **PostgreSQL / PostGIS 专用**：[PGSQL.md](PGSQL.md)。安装、初始化、PostGIS 组件、功能支持和已知限制。
-8. **MariaDB 专用**：[MARIADB.md](MARIADB.md)。安装、初始化、启动、连接和核心阶段限制。
+8. **MariaDB 专用**：[MARIADB.md](MARIADB.md)。安装、初始化、启动、连接、核心阶段限制和 feature（systemd、jemalloc、mariabackup、压缩 provider）。
 9. **Redis 专用**：[REDIS.md](REDIS.md)。版本线、`tls` / `jemalloc` feature、启动和 TLS。
 10. **Memcached 专用**：[MEMCACHED.md](MEMCACHED.md)。内存缓存服务的源码构建、启动、协议验证和 PHP `memcached` 扩展测试。
 11. **Beanstalkd 专用**：[BEANSTALKD.md](BEANSTALKD.md)。工作队列服务的安装、启动和协议验证。
@@ -99,7 +99,7 @@ perl 等构建命令；phprt 会检测本次方案需要的命令，缺的时候
 | [NGINX.md](NGINX.md) | nginx 专用：安装、`--modules`、`lua-nginx-module`、`ngx-brotli`、动态模块目录和验证 |
 | [GREATSQL.md](GREATSQL.md) | GreatSQL 专用：安装、数据目录初始化、启动和连接 |
 | [PGSQL.md](PGSQL.md) | PostgreSQL / PostGIS 专用：安装、初始化和运行、PostGIS 组件、功能支持、已知限制和待确认问题 |
-| [MARIADB.md](MARIADB.md) | MariaDB 专用：安装、初始化、启动、连接、核心阶段关闭项和后续 feature 状态 |
+| [MARIADB.md](MARIADB.md) | MariaDB 专用：安装、初始化、启动、连接、核心阶段关闭项和 feature（systemd、jemalloc、mariabackup、压缩 provider） |
 | [REDIS.md](REDIS.md) | Redis 专用：安装、版本线、`tls` / `jemalloc` feature、启动和 TLS |
 | [MEMCACHED.md](MEMCACHED.md) | Memcached 专用：源码构建、启动、协议验证、systemd 模板和 PHP `memcached` 扩展测试 |
 | [BEANSTALKD.md](BEANSTALKD.md) | Beanstalkd 专用：安装、启动和协议验证 |

@@ -122,7 +122,11 @@ def target(ctx):
         ),
     ]
 
-    includes = "-I{dep:fmt}/include -I{dep:openssl}/include -I{dep:pcre2}/include -I{dep:zlib}/include -I{dep:libaio}/include -I{dep:liburing}/include -I{dep:libxcrypt}/include -I{dep:editline}/include -I{dep:editline}/include/editline -I{dep:ncurses}/include -I{dep:ncurses}/include/ncurses"
+    # MariaDB 的 include/providers/ 用同名头文件（lz4.h、bzlib.h、lzma.h、snappy-c.h）
+    # 把服务端调用转到 provider 插件；phprt 编译器 wrapper 把依赖的 -I 放在命令行
+    # 最前面，会用 managed 依赖里的真实头文件覆盖它们。用 -iquote 让带引号的
+    # include 优先命中 providers 目录（不影响 provider 插件用尖括号包含真实头文件）。
+    includes = "-iquote{build}/include/providers -I{dep:fmt}/include -I{dep:openssl}/include -I{dep:pcre2}/include -I{dep:zlib}/include -I{dep:libaio}/include -I{dep:liburing}/include -I{dep:libxcrypt}/include -I{dep:editline}/include -I{dep:editline}/include/editline -I{dep:ncurses}/include -I{dep:ncurses}/include/ncurses"
     libs = "-L{dep:openssl}/lib -L{dep:pcre2}/lib -L{dep:zlib}/lib -L{dep:libaio}/lib -L{dep:liburing}/lib -L{dep:libxcrypt}/lib -L{dep:editline}/lib -L{dep:ncurses}/lib"
     rpaths = "-Wl,-rpath,{dep:openssl}/lib -Wl,-rpath,{dep:pcre2}/lib -Wl,-rpath,{dep:zlib}/lib -Wl,-rpath,{dep:libaio}/lib -Wl,-rpath,{dep:liburing}/lib -Wl,-rpath,{dep:libxcrypt}/lib -Wl,-rpath,{dep:editline}/lib -Wl,-rpath,{dep:ncurses}/lib"
 
@@ -144,11 +148,7 @@ def target(ctx):
         "-DPLUGIN_CRACKLIB_PASSWORD_CHECK=NO",
         "-DPLUGIN_AWS_KEY_MANAGEMENT=NO",
         "-DPLUGIN_HASHICORP_KEY_MANAGEMENT=NO",
-        "-DPLUGIN_PROVIDER_LZ4=NO",
-        "-DPLUGIN_PROVIDER_BZIP2=NO",
-        "-DPLUGIN_PROVIDER_LZMA=NO",
         "-DPLUGIN_PROVIDER_LZO=NO",
-        "-DPLUGIN_PROVIDER_SNAPPY=NO",
         "-DPLUGIN_FEDERATED=NO",
         "-DPLUGIN_EXAMPLE=NO",
         "-DPLUGIN_TEST_SQL_DISCOVERY=NO",
@@ -200,11 +200,7 @@ def target(ctx):
                 "-DCMAKE_DISABLE_FIND_PACKAGE_Boost=ON",
                 "-DCMAKE_DISABLE_FIND_PACKAGE_Judy=ON",
                 "-DCMAKE_DISABLE_FIND_PACKAGE_GSSAPI=ON",
-                "-DCMAKE_DISABLE_FIND_PACKAGE_BZip2=ON",
-                "-DCMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON",
-                "-DCMAKE_DISABLE_FIND_PACKAGE_LZ4=ON",
                 "-DCMAKE_DISABLE_FIND_PACKAGE_LZO=ON",
-                "-DCMAKE_DISABLE_FIND_PACKAGE_Snappy=ON",
                 "-DCMAKE_C_FLAGS=" + includes,
                 "-DCMAKE_CXX_FLAGS=" + includes,
                 "-DCMAKE_EXE_LINKER_FLAGS=" + libs + " " + rpaths,
@@ -245,6 +241,66 @@ def target(ctx):
                 # regcomp（glibc），不需要额外外部库。
                 artifacts = ["bin/mariadb-backup", "bin/mbstream"],
                 desc = "物理在线备份工具 mariadb-backup 和 mbstream",
+            ),
+            "provider-lz4": feature(
+                needs = ["lz4"],
+                configure = [
+                    "-DCMAKE_DISABLE_FIND_PACKAGE_LZ4=OFF",
+                    "-DPLUGIN_PROVIDER_LZ4=DYNAMIC",
+                    "-DLZ4_INCLUDE_DIRS={dep:lz4}/include",
+                    "-DLZ4_LIBRARIES={dep:lz4}/lib/liblz4.so",
+                ],
+                disable = [
+                    "-DCMAKE_DISABLE_FIND_PACKAGE_LZ4=ON",
+                    "-DPLUGIN_PROVIDER_LZ4=NO",
+                ],
+                artifacts = ["lib/plugin/provider_lz4.so"],
+                desc = "InnoDB 页压缩 LZ4 provider（需要 managed lz4）",
+            ),
+            "provider-bzip2": feature(
+                needs = ["bzip2"],
+                configure = [
+                    "-DCMAKE_DISABLE_FIND_PACKAGE_BZip2=OFF",
+                    "-DPLUGIN_PROVIDER_BZIP2=DYNAMIC",
+                    "-DBZIP2_INCLUDE_DIR={dep:bzip2}/include",
+                    "-DBZIP2_LIBRARIES={dep:bzip2}/lib/libbz2.so",
+                ],
+                disable = [
+                    "-DCMAKE_DISABLE_FIND_PACKAGE_BZip2=ON",
+                    "-DPLUGIN_PROVIDER_BZIP2=NO",
+                ],
+                artifacts = ["lib/plugin/provider_bzip2.so"],
+                desc = "InnoDB 页压缩 BZip2 provider（需要 managed bzip2）",
+            ),
+            "provider-lzma": feature(
+                needs = ["xz"],
+                configure = [
+                    "-DCMAKE_DISABLE_FIND_PACKAGE_LibLZMA=OFF",
+                    "-DPLUGIN_PROVIDER_LZMA=DYNAMIC",
+                    "-DLIBLZMA_INCLUDE_DIR={dep:xz}/include",
+                    "-DLIBLZMA_LIBRARY={dep:xz}/lib/liblzma.so",
+                ],
+                disable = [
+                    "-DCMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON",
+                    "-DPLUGIN_PROVIDER_LZMA=NO",
+                ],
+                artifacts = ["lib/plugin/provider_lzma.so"],
+                desc = "InnoDB 页压缩 LZMA provider（需要 managed xz/liblzma）",
+            ),
+            "provider-snappy": feature(
+                needs = ["snappy"],
+                configure = [
+                    "-DCMAKE_DISABLE_FIND_PACKAGE_Snappy=OFF",
+                    "-DPLUGIN_PROVIDER_SNAPPY=DYNAMIC",
+                    "-DSNAPPY_INCLUDE_DIRS={dep:snappy}/include",
+                    "-DSNAPPY_LIBRARIES={dep:snappy}/lib/libsnappy.so",
+                ],
+                disable = [
+                    "-DCMAKE_DISABLE_FIND_PACKAGE_Snappy=ON",
+                    "-DPLUGIN_PROVIDER_SNAPPY=NO",
+                ],
+                artifacts = ["lib/plugin/provider_snappy.so"],
+                desc = "InnoDB 页压缩 Snappy provider（需要 managed snappy）",
             ),
         },
         profile = PROFILE,

@@ -2,7 +2,8 @@
 
 本目录是 `packages/product/mariadb/` 的使用与验证记录，不会自动复制进安装树。
 当前已实现核心产品（默认安装）以及默认关闭的 `systemd`、`jemalloc`、
-`mariabackup` feature；其他可选插件尚未作为 feature 接入。
+`mariabackup` 和四个压缩 provider feature（`provider-lz4`、`provider-bzip2`、
+`provider-lzma`、`provider-snappy`）；其他可选插件尚未作为 feature 接入。
 
 ## 安装和版本
 
@@ -13,7 +14,8 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
 
 - 依赖全部为 managed：`fmt` 11（11.2.0）、`openssl` 3.5、`pcre2` 10.49、
   `zlib`（`zlib-ng-compat` 2.3）、`libaio` 0.3、`liburing` 2.15、`libxcrypt` 4.5、
-  `libedit` 3.1、`ncurses` 6.5。
+  `libedit` 3.1、`ncurses` 6.5；启用压缩 provider feature 时另有
+  `lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3。
 - 依赖库复制到安装树 `lib/phprt/`；`bin/*`、`lib/*.so*`、`lib/plugin/*.so*` 通过
   `$ORIGIN` rpath 定位。
 - 安装布局 `INSTALL_LAYOUT=STANDALONE`：`bin/`（`mariadbd`、`mariadb` 等）、
@@ -33,6 +35,11 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
 | libaio / liburing | `LIBAIO_INCLUDE_DIRS` / `LIBAIO_LIBRARIES`、`URING_INCLUDE_DIRS` / `URING_LIBRARIES` | tpool 两套后端都会编译；运行时 `linux_aio=auto` 先 io_uring 再回退 libaio |
 | libxcrypt | `-DLIBCRYPT={dep:libxcrypt}/lib/libcrypt.so`，头文件路径加入 C/CXX flags | `configure.cmake` 的 `MY_SEARCH_LIBS(crypt crypt LIBCRYPT)` 和 `crypt.h` 检查 |
 | libedit / ncurses | `-DWITH_READLINE=OFF`，把 `READLINE_*` 指到不存在的占位路径强制走 libedit；设置 `LIBEDIT_*` 和 `CURSES_*` | `WITH_READLINE=OFF` 会先找系统 readline，不占位会命中宿主；ncurses 头文件在 `include/ncurses/`，`curses.h` 探测还要带 `-I{dep:ncurses}/include/ncurses` |
+| lz4 | `-DPLUGIN_PROVIDER_LZ4=DYNAMIC` + `-DLZ4_INCLUDE_DIRS={dep:lz4}/include -DLZ4_LIBRARIES={dep:lz4}/lib/liblz4.so` | managed lz4 1.10.0；插件 `provider_lz4.so` |
+| bzip2 | `-DPLUGIN_PROVIDER_BZIP2=DYNAMIC` + `-DBZIP2_INCLUDE_DIR={dep:bzip2}/include -DBZIP2_LIBRARIES={dep:bzip2}/lib/libbz2.so` | managed bzip2 1.0.8；插件 `provider_bzip2.so` |
+| xz（liblzma） | `-DPLUGIN_PROVIDER_LZMA=DYNAMIC` + `-DLIBLZMA_INCLUDE_DIR={dep:xz}/include -DLIBLZMA_LIBRARY={dep:xz}/lib/liblzma.so` | managed xz 5.8.5；插件 `provider_lzma.so` |
+| snappy | `-DPLUGIN_PROVIDER_SNAPPY=DYNAMIC` + `-DSNAPPY_INCLUDE_DIRS={dep:snappy}/include -DSNAPPY_LIBRARIES={dep:snappy}/lib/libsnappy.so` | managed snappy 1.3.1；插件 `provider_snappy.so` |
+| providers 包装头 | `CMAKE_C_FLAGS` / `CMAKE_CXX_FLAGS` 加 `-iquote{build}/include/providers` | phprt wrapper 把依赖 `-I` 放在最前，会覆盖 `include/providers/{lz4.h,bzlib.h,lzma.h,snappy-c.h}`；`-iquote` 让服务端的带引号 include 优先命中包装头，插件用尖括号取真实依赖头 |
 
 ## 核心构建关闭项
 
@@ -46,11 +53,13 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
   `PLUGIN_HASHICORP_KEY_MANAGEMENT`；libmariadb 侧显式
   `AUTH_GSSAPI_PLUGIN_TYPE=OFF`、`CLIENT_PLUGIN_AUTH_GSSAPI_CLIENT=OFF`，避免
   `auth_gssapi_client.so` 链接宿主 `libgssapi_krb5`；`CLIENT_PLUGIN_CLIENT_ED25519=OFF`。
-- 压缩 provider 全部关闭：`PLUGIN_PROVIDER_{LZ4,BZIP2,LZMA,LZO,SNAPPY}=NO`。
+- LZO 始终关闭：`PLUGIN_PROVIDER_LZO=NO` 且 `CMAKE_DISABLE_FIND_PACKAGE_LZO=ON`。
+- `LZ4` / `BZIP2` / `LZMA` / `SNAPPY` provider 未启用对应 feature 时在 feature
+  `disable` 里写 `PLUGIN_PROVIDER_*=NO` 和 `CMAKE_DISABLE_FIND_PACKAGE_*=ON`，不探测宿主库。
 - 测试/示例插件关闭：auth_examples、daemon_example、example/debug key management、
   func_test、fulltext、type_test、test_versioning、test_sql_service；
-  `CMAKE_DISABLE_FIND_PACKAGE_{CURL,LibXml2,Boost,Judy,GSSAPI,BZip2,LibLZMA,LZ4,LZO,Snappy}=ON`
-  防止宿主库被 `find_package` 拾取。
+  `CMAKE_DISABLE_FIND_PACKAGE_{CURL,LibXml2,Boost,Judy,GSSAPI,LZO}=ON`（加上未选中
+  feature 的四个 provider）防止宿主库被 `find_package` 拾取。
 - `libarchive` 不是 mariabackup 的依赖（11.4/12.3 `extra/mariabackup` 不引用它），
   核心关闭 mariabackup 只是范围选择；后续 feature 打开 `WITH_MARIABACKUP=ON` 时不需要
   新增 libarchive。
@@ -179,6 +188,45 @@ phprt install mariadb@12.3 --feature mariabackup
     `mariabackup-test.sh` 同样通过（完整备份/恢复得到 `1:before-backup,2:row2`，
     mbstream 流式备份/解包/准备通过），`smoke-test.sh` 核心 SQL 验证正常。
 
+## 压缩 provider feature
+
+四个压缩 provider 是独立的默认关闭 feature：
+
+```bash
+phprt install mariadb@11.4 --feature provider-lz4,provider-bzip2,provider-lzma,provider-snappy
+phprt install mariadb@12.3 --feature provider-lz4,provider-bzip2,provider-lzma,provider-snappy
+```
+
+- 依赖：`lz4` 1.10（1.10.0）、`bzip2` 1.0（1.0.8）、`xz` 5.8（5.8.5）、`snappy` 1.3
+  （1.3.1）已用 `phprt install --type=runtime-lib` 逐个验收（0 违规），并加入
+  `package.toml` 两系列和两个 Bundle 的 `[deps]` / `[dep_sources]`（`managed`）。
+- 配置：四个 feature 分别声明 `needs` 为 `lz4` / `bzip2` / `xz` / `snappy`，启用时写
+  `PLUGIN_PROVIDER_*=DYNAMIC`、`CMAKE_DISABLE_FIND_PACKAGE_*=OFF` 和上面的显式查找变量；
+  未选中时 `disable` 写 `PLUGIN_PROVIDER_*=NO` 和 `CMAKE_DISABLE_FIND_PACKAGE_*=ON`。
+  `PLUGIN_PROVIDER_LZO` 始终 `NO`。
+- 产物：`lib/plugin/provider_{lz4,bzip2,lzma,snappy}.so`；每个插件只 `DT_NEEDED`
+  它自己的压缩库（`liblz4.so.1`、`libbz2.so.1.0`、`liblzma.so.5`、`libsnappy.so.1`），
+  库在 `lib/phprt/`，插件 rpath 为 `$ORIGIN:$ORIGIN/..:$ORIGIN/../phprt`；`mariadbd`
+  本身不链接这四个库。安装树不含 `provider_*.cnf`，启动后需要手工
+  `INSTALL PLUGIN provider_lz4 SONAME 'provider_lz4.so'`（其余三个同理）。
+- 用法：加载插件后 `INFORMATION_SCHEMA.PLUGINS` 状态为 `ACTIVE`，
+  `SHOW GLOBAL STATUS LIKE 'Innodb_have_*'` 为 `ON`；设置
+  `SET GLOBAL innodb_compression_algorithm='lz4'`（或 `bzip2` / `lzma` / `snappy`），
+  再创建 `PAGE_COMPRESSED=1` 的 InnoDB 表即可使用对应压缩算法。
+- 独立验证脚本 `share/compression-providers-test.sh <tree>`：检查四个插件文件存在，
+  启动临时 `mariadbd`，逐个 `INSTALL PLUGIN`、核对 `ACTIVE` 和 `Innodb_have_* = ON`、
+  切换 `innodb_compression_algorithm`，创建 `PAGE_COMPRESSED=1` 表写入两行并核对查询
+  结果，最后复位算法。
+- 实测结果：
+  - 11.4.14：独立临时项目根 `install mariadb@11.4 --feature provider-lz4,provider-bzip2,provider-lzma,provider-snappy`
+    和 `audit` 通过；`compression-providers-test.sh` 四个 provider 全部通过，核心
+    `smoke-test.sh` 通过。
+  - 12.3.4：独立临时项目根 `install mariadb@12.3 --feature provider-lz4,provider-bzip2,provider-lzma,provider-snappy`
+    和 `audit` 通过；`compression-providers-test.sh` 四个 provider 全部通过，核心
+    `smoke-test.sh` 通过。
+- 边界：LZO 没有 managed 依赖，未提供 `provider-lzo`，保持关闭；未启用 feature 时
+  provider 插件不安装，默认 plan 仍关闭四个 `PLUGIN_PROVIDER_*` 并禁止探测宿主库。
+
 ## 实测记录
 
 - 2027-01-01：11.4.14 核心产品 `phprt install mariadb@11.4 --no-refresh` 成功，写入
@@ -190,6 +238,10 @@ phprt install mariadb@12.3 --feature mariabackup
   `.phprt/mariadb-12.3/state.json`；`phprt audit mariadb@12.3` 通过。
   `share/smoke-test.sh .phprt/mariadb-12.3.4` 同样通过（`12.3.4-MariaDB` /
   `MariaDB Server`、InnoDB 建库建表读写、`version_malloc_library=system`）。
+- 2027-01-02：11.4.14 / 12.3.4 带四个压缩 provider feature 在独立临时项目根重新构建，
+  `phprt install`、`phprt audit`、`share/compression-providers-test.sh` 和核心
+  `share/smoke-test.sh` 均通过；四个插件 `ACTIVE`，`Innodb_have_{lz4,bzip2,lzma,snappy}=ON`，
+  `PAGE_COMPRESSED=1` 表读写正常，依赖库只来自安装树 `lib/phprt/`。
 - 两个系列的安装树都只保留核心文件：没有 `mariadb-test/` 和 `sql-bench/`；依赖库在
   `lib/phprt/`，`mariadbd` 和 `lib/libmariadb.so.3` 的 rpath 为安装树内相对路径。
   核心 `SHOW ENGINES` 实测：11.4 为 InnoDB(默认)/MyISAM/Aria/SEQUENCE/ARCHIVE/

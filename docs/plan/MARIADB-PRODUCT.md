@@ -1,11 +1,11 @@
 # MariaDB 产品（mariadb）接入方案
 
-状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc`、`mariabackup` feature 已实现，其余 feature 未实现。
+状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc`、`mariabackup` 和四个压缩 provider feature（`provider-lz4` / `provider-bzip2` / `provider-lzma` / `provider-snappy`）已实现（2027-01-02），其余 feature 未实现。
 
 本文计划给 phprtv3 增加 MariaDB 服务端产品，支持 `11.4` / `12.3` 两个 LTS 版本线。
 开发顺序按当前决定：**先补全/确认依赖库并逐个验收，再添加 MariaDB 产品本体**。
 当前核心产品已落地在 `packages/product/mariadb/` 与 `bundles/product/mariadb/`；
-systemd、jemalloc、mariabackup 及可选插件仍按本文 Phase 3 逐个接入。
+systemd、jemalloc、mariabackup、压缩 provider 及可选插件按本文 Phase 3 逐个接入。
 配置先参考 `source/get_and_extract.sh mariadb` 下载并解压的 Fedora 43 spec，但 target
 版本是 11.4 / 12.3，落地前必须按对应版本源码复核差异。
 
@@ -528,7 +528,10 @@ docs/manual/MARIADB.md
 - `mariabackup`（已完成，2027-01-01）：源码不需要 `libarchive`，已作为默认关闭的
   产品 feature 接入（`WITH_MARIABACKUP=ON/OFF`），验证 `mariadb-backup` / `mbstream`
   完整备份/准备/恢复与 mbstream 流式路径，无需新增依赖；详见下方 Phase 3 进度记录；
-- 其他可选插件（压缩 provider、RocksDB、CONNECT、Galera 等）：每个都先补依赖并验证，
+- 压缩 provider（已完成，2027-01-02）：`lz4` / `bzip2` / `xz` / `snappy` 依赖先以
+  runtime-lib 验收，再按四个独立默认关闭的 feature 接入（`provider-lz4` /
+  `provider-bzip2` / `provider-lzma` / `provider-snappy`）；详见下方 Phase 3 进度记录；
+- 其他可选插件（RocksDB、CONNECT、Galera 等）：每个都先补依赖并验证，
   再单独配置 feature，不一次性全部打开；
 - 若后续需要 `libevent` / `libzmq` / `msgpack-c` / `Boost`，同样按“先依赖
   runtime-lib，再 feature 配置”的步骤处理。
@@ -596,6 +599,40 @@ docs/manual/MARIADB.md
   - 实测 11.4.14 / 12.3.4 均通过；`mariadb-backup --version` 与 `mbstream --help`
     可运行，两个二进制都只链接安装树内 managed 依赖与系统库。
 
+- **压缩 provider（2027-01-02 已完成，11.4 / 12.3 均验证）**
+  - 依赖：`lz4` 1.10（1.10.0）、`bzip2` 1.0（1.0.8）、`xz` 5.8（5.8.5，`liblzma`）、
+    `snappy` 1.3（1.3.1）均已用 `phprt install --type=runtime-lib` 逐个验收（0 违规），
+    再在 `package.toml` 的 `[deps."11.4"]` / `[deps."12.3"]` 加对应版本线：
+    `lz4 = ["1.10"]`、`bzip2 = ["1.0"]`、`xz = ["5.8"]`、`snappy = ["1.3"]`；两个
+    Bundle 的 `[deps]` 和 `[dep_sources]` 均写对应版本和 `managed`。
+  - recipe：基础 configure 移除四个 provider 的固定关闭项（只保留 `PLUGIN_PROVIDER_LZO=NO`
+    和 `CMAKE_DISABLE_FIND_PACKAGE_LZO=ON`），新增四个独立 feature；启用时写
+    `PLUGIN_PROVIDER_*=DYNAMIC`、`CMAKE_DISABLE_FIND_PACKAGE_*=OFF` 和显式查找变量
+    （`LZ4_INCLUDE_DIRS` / `LZ4_LIBRARIES`、`BZIP2_INCLUDE_DIR` / `BZIP2_LIBRARIES`、
+    `LIBLZMA_INCLUDE_DIR` / `LIBLZMA_LIBRARY`、`SNAPPY_INCLUDE_DIRS` / `SNAPPY_LIBRARIES`），
+    未选中时在 `disable` 里写回 `PLUGIN_PROVIDER_*=NO` 和
+    `CMAKE_DISABLE_FIND_PACKAGE_*=ON`。产物分别为 `lib/plugin/provider_*.so`。
+  - 头文件冲突处理：phprt 编译器 wrapper 把依赖 `-I` 放在命令最前，会用 managed
+    依赖里的真实 `lz4.h` / `bzlib.h` / `lzma.h` / `snappy-c.h` 覆盖 MariaDB
+    `include/providers/` 的 provider 包装头（首次构建 `buf0flu.cc` 因此报
+    `provider_service_snappy` 未声明）。recipe 在 `CMAKE_C_FLAGS` / `CMAKE_CXX_FLAGS`
+    里加 `-iquote{build}/include/providers`，让带引号的 include 优先命中 providers
+    包装头；provider 插件源码用尖括号包含真实依赖头，不受 `-iquote` 影响。
+  - 构建/产物验证：11.4.14 / 12.3.4 独立临时项目根（managed 依赖 + `--feature
+    provider-lz4,provider-bzip2,provider-lzma,provider-snappy`）`phprt install` 和
+    `phprt audit` 均通过；四个插件的 `DT_NEEDED` 分别只多出 `liblz4.so.1` /
+    `libbz2.so.1.0` / `liblzma.so.5` / `libsnappy.so.1`，均解析到安装树
+    `lib/phprt/`（rpath `$ORIGIN:$ORIGIN/..:$ORIGIN/../phprt`），`mariadbd` 本身没有
+    这四个压缩库的 `DT_NEEDED`。
+  - 功能测试：`share/compression-providers-test.sh` 在 11.4.14 / 12.3.4 均通过——逐个
+    `INSTALL PLUGIN provider_* SONAME 'provider_*.so'`，`INFORMATION_SCHEMA.PLUGINS`
+    为 `ACTIVE`，`SHOW GLOBAL STATUS LIKE 'Innodb_have_*'` 为 `ON`，对应
+    `innodb_compression_algorithm` 可设置，创建 `PAGE_COMPRESSED=1` 的 InnoDB 表并
+    读写成功；核心 `smoke-test.sh` 仍通过。
+  - 默认安装未选四个 feature 时 plan 仍出现对应
+    `PLUGIN_PROVIDER_*=NO` 与 `CMAKE_DISABLE_FIND_PACKAGE_*=ON`；单独启用任一
+    feature 时依赖闭包只引入它自己的依赖（lz4 / bzip2 / xz / snappy）。
+
 ## 5. 风险与待确认事项
 
 1. **spec 版本差异**：本地 Fedora spec 是 10.11.18；11.4/12.3 的实际选项和默认值
@@ -630,7 +667,7 @@ docs/manual/MARIADB.md
 ## 6. 下一步
 
 Phase 0 / Phase 1 / Phase 2 核心产品与 Phase 3 的 `systemd`、`jemalloc`、
-`mariabackup` feature 已完成，下一步：
-1. 其他压缩 provider、其他存储引擎按同样顺序：先依赖 runtime-lib，再 feature 配置、
-   构建验证、更新 `share/` 与手册；
-2. 可选继续考虑客户端 zstd 压缩插件等独立 feature。
+`mariabackup` 及四个压缩 provider feature 已完成，下一步：
+1. 其他存储引擎（RocksDB、CONNECT 等）按同样顺序：先依赖 runtime-lib，再 feature
+   配置、构建验证、更新 `share/` 与手册；
+2. 可选继续考虑客户端 zstd 压缩插件、其他可选插件等独立 feature。
