@@ -2,8 +2,9 @@
 
 本目录是 `packages/product/mariadb/` 的使用与验证记录，不会自动复制进安装树。
 当前已实现核心产品（默认安装）以及默认关闭的 `systemd`、`jemalloc`、
-`mariabackup` 和四个压缩 provider feature（`provider-lz4`、`provider-bzip2`、
-`provider-lzma`、`provider-snappy`）；其他可选插件尚未作为 feature 接入。
+`mariabackup`、四个压缩 provider feature（`provider-lz4`、`provider-bzip2`、
+`provider-lzma`、`provider-snappy`）和客户端 zstd 压缩插件 `client-zstd`；其他可选
+插件尚未作为 feature 接入。
 
 ## 安装和版本
 
@@ -15,7 +16,8 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
 - 依赖全部为 managed：`fmt` 11（11.2.0）、`openssl` 3.5、`pcre2` 10.49、
   `zlib`（`zlib-ng-compat` 2.3）、`libaio` 0.3、`liburing` 2.15、`libxcrypt` 4.5、
   `libedit` 3.1、`ncurses` 6.5；启用压缩 provider feature 时另有
-  `lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3。
+  `lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3；启用 `client-zstd` 时另有
+  `zstd` 1.6（1.6.0）。
 - 依赖库复制到安装树 `lib/phprt/`；`bin/*`、`lib/*.so*`、`lib/plugin/*.so*` 通过
   `$ORIGIN` rpath 定位。
 - 安装布局 `INSTALL_LAYOUT=STANDALONE`：`bin/`（`mariadbd`、`mariadb` 等）、
@@ -39,13 +41,15 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
 | bzip2 | `-DPLUGIN_PROVIDER_BZIP2=DYNAMIC` + `-DBZIP2_INCLUDE_DIR={dep:bzip2}/include -DBZIP2_LIBRARIES={dep:bzip2}/lib/libbz2.so` | managed bzip2 1.0.8；插件 `provider_bzip2.so` |
 | xz（liblzma） | `-DPLUGIN_PROVIDER_LZMA=DYNAMIC` + `-DLIBLZMA_INCLUDE_DIR={dep:xz}/include -DLIBLZMA_LIBRARY={dep:xz}/lib/liblzma.so` | managed xz 5.8.5；插件 `provider_lzma.so` |
 | snappy | `-DPLUGIN_PROVIDER_SNAPPY=DYNAMIC` + `-DSNAPPY_INCLUDE_DIRS={dep:snappy}/include -DSNAPPY_LIBRARIES={dep:snappy}/lib/libsnappy.so` | managed snappy 1.3.1；插件 `provider_snappy.so` |
+| zstd（客户端压缩） | `-DCLIENT_PLUGIN_ZSTD=DYNAMIC` + `-DZSTD_INCLUDE_DIRS={dep:zstd}/include -DZSTD_LIBRARIES={dep:zstd}/lib/libzstd.so` | `libmariadb/cmake/FindZStd.cmake`；managed zstd 1.6.0；插件 `zstd.so` |
 | providers 包装头 | `CMAKE_C_FLAGS` / `CMAKE_CXX_FLAGS` 加 `-iquote{build}/include/providers` | phprt wrapper 把依赖 `-I` 放在最前，会覆盖 `include/providers/{lz4.h,bzlib.h,lzma.h,snappy-c.h}`；`-iquote` 让服务端的带引号 include 优先命中包装头，插件用尖括号取真实依赖头 |
 
 ## 核心构建关闭项
 
 - `WITH_WSREP=OFF`、`WITH_EMBEDDED_SERVER=OFF`、`WITH_UNIT_TESTS=OFF`、
   `WITH_MARIABACKUP=NO`、`WITH_SYSTEMD=no`、`WITH_NUMA=OFF`、`WITH_SAFEMALLOC=OFF`、
-  `ENABLE_DTRACE=OFF`、`CLIENT_PLUGIN_ZSTD=OFF`。
+  `ENABLE_DTRACE=OFF`。
+- `CLIENT_PLUGIN_ZSTD=OFF`：未启用 `client-zstd` feature 时由 feature `disable` 写入。
 - 大插件/引擎关闭：ColumnStore、RocksDB、Mroonga、CONNECT、OQGraph、Sphinx、
   Spider、DuckDB、S3、Videx（仅 12.3）。
 - 认证/密钥关闭：`PLUGIN_AUTH_PAM`、`PLUGIN_AUTH_PAM_V1`、`PLUGIN_AUTH_GSSAPI`、
@@ -227,6 +231,42 @@ phprt install mariadb@12.3 --feature provider-lz4,provider-bzip2,provider-lzma,p
 - 边界：LZO 没有 managed 依赖，未提供 `provider-lzo`，保持关闭；未启用 feature 时
   provider 插件不安装，默认 plan 仍关闭四个 `PLUGIN_PROVIDER_*` 并禁止探测宿主库。
 
+## client-zstd feature
+
+`client-zstd` 是默认关闭的产品 feature：
+
+```bash
+phprt install mariadb@11.4 --feature client-zstd
+phprt install mariadb@12.3 --feature client-zstd
+```
+
+- 依赖：`packages/dep/zstd` 已有 1.6 线（1.6.0），已用
+  `phprt install --type=runtime-lib zstd@1.6` 验证 shared 产物（0 违规）；`package.toml`
+  两系列和两个 Bundle 加 `zstd = ["1.6"]` / `managed`。
+- 配置：启用时写 `CLIENT_PLUGIN_ZSTD=DYNAMIC`、`ZSTD_INCLUDE_DIRS={dep:zstd}/include`、
+  `ZSTD_LIBRARIES={dep:zstd}/lib/libzstd.so`；未选中时写 `CLIENT_PLUGIN_ZSTD=OFF`。
+- 产物：`lib/plugin/zstd.so`，只 `DT_NEEDED` `libzstd.so.1`，解析到安装树
+  `lib/phprt/`（rpath `$ORIGIN:$ORIGIN/..:$ORIGIN/../phprt`）；`mariadbd` 和
+  `lib/libmariadb.so.3` 本身不链接 libzstd。
+- 用法/边界：libmariadb 在服务器宣告 `CLIENT_ZSTD_COMPRESSION` 能力时自动加载 `zstd`
+  插件（连接 MySQL 8 等支持 zstd 压缩协议的服务器）；MariaDB 11.4/12.3 服务端本身不
+  宣告该能力，连接 MariaDB 服务端时仍用 zlib 压缩。应用也可通过 libmariadb 的
+  `mysql_client_find_plugin(..., "zstd", MARIADB_CLIENT_COMPRESSION_PLUGIN)` 直接加载。
+- 独立验证脚本 `share/client-zstd-test.sh <tree>`：
+  1. 检查 `lib/plugin/zstd.so` 存在、`DT_NEEDED` 含 `libzstd.so.1`，且 `ldd` 解析到
+     安装树 `lib/phprt/`；
+  2. 检查 `bin/mariadbd` 与 `lib/libmariadb.so.3` 没有 `libzstd` 的 `DT_NEEDED`；
+  3. 用安装树头文件和 `libmariadb` 编译小程序（安装树不含私有头 `ma_compress.h`，
+     测试脚本按源码结构补最小声明到临时目录），通过 `MYSQL_PLUGIN_DIR` 指向
+     `<tree>/lib/plugin` 加载插件，初始化上下文，对 8192 字节重复数据做
+     compress / decompress 往返并校验压缩后更小、内容一致。
+- 实测结果：
+  - 11.4.14 / 12.3.4：独立临时项目根 `install mariadb@... --feature client-zstd` 和
+    `audit` 通过；`client-zstd-test.sh` 均通过（`zstd plugin loaded: name=zstd
+    version=0.1.0 compress=8192->25`）；核心 `smoke-test.sh` 通过。
+- 未验证：具体 MySQL 8 服务端的 zstd 协议协商（当前环境只有 MariaDB 服务端）；本次只
+  验证了插件加载、安装树依赖隔离和实际 zstd 压缩/解压往返。
+
 ## 实测记录
 
 - 2027-01-01：11.4.14 核心产品 `phprt install mariadb@11.4 --no-refresh` 成功，写入
@@ -242,6 +282,10 @@ phprt install mariadb@12.3 --feature provider-lz4,provider-bzip2,provider-lzma,p
   `phprt install`、`phprt audit`、`share/compression-providers-test.sh` 和核心
   `share/smoke-test.sh` 均通过；四个插件 `ACTIVE`，`Innodb_have_{lz4,bzip2,lzma,snappy}=ON`，
   `PAGE_COMPRESSED=1` 表读写正常，依赖库只来自安装树 `lib/phprt/`。
+- 2027-01-02：11.4.14 / 12.3.4 带 `client-zstd` feature 在独立临时项目根构建，
+  `phprt install`、`phprt audit`、`share/client-zstd-test.sh` 和核心 `share/smoke-test.sh`
+  均通过；`lib/plugin/zstd.so` 只链接安装树 `lib/phprt/libzstd.so.1`，8192 字节压缩到
+  25 字节并还原一致，`mariadbd`/`libmariadb.so.3` 不直接链接 zstd。
 - 两个系列的安装树都只保留核心文件：没有 `mariadb-test/` 和 `sql-bench/`；依赖库在
   `lib/phprt/`，`mariadbd` 和 `lib/libmariadb.so.3` 的 rpath 为安装树内相对路径。
   核心 `SHOW ENGINES` 实测：11.4 为 InnoDB(默认)/MyISAM/Aria/SEQUENCE/ARCHIVE/

@@ -12,6 +12,7 @@ enabled = false
 [deps]
 fmt = "11"
 jemalloc = "5.4"
+zstd = "1.6"
 lz4 = "1.10"
 bzip2 = "1.0"
 xz = "5.8"
@@ -28,6 +29,7 @@ ncurses = "6.5"
 [dep_sources]
 fmt = "managed"
 jemalloc = "managed"
+zstd = "managed"
 lz4 = "managed"
 bzip2 = "managed"
 xz = "managed"

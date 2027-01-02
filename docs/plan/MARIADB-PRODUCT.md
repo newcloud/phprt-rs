@@ -1,11 +1,11 @@
 # MariaDB 产品（mariadb）接入方案
 
-状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc`、`mariabackup` 和四个压缩 provider feature（`provider-lz4` / `provider-bzip2` / `provider-lzma` / `provider-snappy`）已实现（2027-01-02），其余 feature 未实现。
+状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc`、`mariabackup`、四个压缩 provider feature（`provider-lz4` / `provider-bzip2` / `provider-lzma` / `provider-snappy`）和客户端 zstd 压缩插件 `client-zstd` 已实现（2027-01-02），其余 feature 未实现。
 
 本文计划给 phprtv3 增加 MariaDB 服务端产品，支持 `11.4` / `12.3` 两个 LTS 版本线。
 开发顺序按当前决定：**先补全/确认依赖库并逐个验收，再添加 MariaDB 产品本体**。
 当前核心产品已落地在 `packages/product/mariadb/` 与 `bundles/product/mariadb/`；
-systemd、jemalloc、mariabackup、压缩 provider 及可选插件按本文 Phase 3 逐个接入。
+systemd、jemalloc、mariabackup、压缩 provider、客户端 zstd 及可选插件按本文 Phase 3 逐个接入。
 配置先参考 `source/get_and_extract.sh mariadb` 下载并解压的 Fedora 43 spec，但 target
 版本是 11.4 / 12.3，落地前必须按对应版本源码复核差异。
 
@@ -531,6 +531,9 @@ docs/manual/MARIADB.md
 - 压缩 provider（已完成，2027-01-02）：`lz4` / `bzip2` / `xz` / `snappy` 依赖先以
   runtime-lib 验收，再按四个独立默认关闭的 feature 接入（`provider-lz4` /
   `provider-bzip2` / `provider-lzma` / `provider-snappy`）；详见下方 Phase 3 进度记录；
+- 客户端 zstd 压缩插件（已完成，2027-01-02）：`zstd` 1.6 已有 managed 依赖，按默认
+  关闭的 `client-zstd` feature 接入（`CLIENT_PLUGIN_ZSTD=DYNAMIC/OFF`），产物
+  `lib/plugin/zstd.so`；详见下方 Phase 3 进度记录；
 - 其他可选插件（RocksDB、CONNECT、Galera 等）：每个都先补依赖并验证，
   再单独配置 feature，不一次性全部打开；
 - 若后续需要 `libevent` / `libzmq` / `msgpack-c` / `Boost`，同样按“先依赖
@@ -633,6 +636,36 @@ docs/manual/MARIADB.md
     `PLUGIN_PROVIDER_*=NO` 与 `CMAKE_DISABLE_FIND_PACKAGE_*=ON`；单独启用任一
     feature 时依赖闭包只引入它自己的依赖（lz4 / bzip2 / xz / snappy）。
 
+- **`client-zstd`（2027-01-02 已完成，11.4 / 12.3 均验证）**
+  - 依赖：`packages/dep/zstd` 已有 1.6 线（1.6.0），已用
+    `phprt install --type=runtime-lib zstd@1.6` 验证 shared 产物
+    （`zstd-1.6.0-1fe23ad8`，0 违规）；`package.toml` 两系列和两个 Bundle 加
+    `zstd = ["1.6"]` / `managed`。
+  - 源码核对：11.4 / 12.3 的 `libmariadb/CMakeLists.txt:300` include
+    `libmariadb/cmake/FindZStd.cmake`；`libmariadb/plugins/compress/CMakeLists.txt:15-22`
+    在 `ZSTD_FOUND` 时 `REGISTER_PLUGIN(TARGET zstd TYPE COMPRESSION ... DEFAULT DYNAMIC)`；
+    STANDALONE 的 `INSTALL_PLUGINDIR` 是 `lib/plugin`，插件产物名 `zstd.so`；
+    `cmake/build_configurations/mysql_release.cmake` 仅在 RPM/DEB 分支强制
+    `CLIENT_PLUGIN_ZSTD OFF`，STANDALONE 由参数控制。
+  - recipe：基础 configure 移除固定的 `-DCLIENT_PLUGIN_ZSTD=OFF`；新增 feature
+    `client-zstd`，启用时写 `-DCLIENT_PLUGIN_ZSTD=DYNAMIC`、
+    `-DZSTD_INCLUDE_DIRS={dep:zstd}/include`、
+    `-DZSTD_LIBRARIES={dep:zstd}/lib/libzstd.so`，未选中时在 `disable` 写回
+    `-DCLIENT_PLUGIN_ZSTD=OFF`；产物 `lib/plugin/zstd.so`。
+  - 构建/产物验证：11.4.14 / 12.3.4 独立临时项目根 `phprt install ... --feature
+    client-zstd` 和 `phprt audit` 通过；`lib/plugin/zstd.so` 只多出 `libzstd.so.1`
+    的 `DT_NEEDED`，解析到安装树 `lib/phprt/`（rpath
+    `$ORIGIN:$ORIGIN/..:$ORIGIN/../phprt`）；`mariadbd` 和 `lib/libmariadb.so.3` 本身
+    没有 libzstd 的 `DT_NEEDED`。
+  - 功能测试：`share/client-zstd-test.sh` 在 11.4.14 / 12.3.4 均通过——用安装树头文件
+    和 `libmariadb` 编译小程序，设置 `MYSQL_PLUGIN_DIR=<tree>/lib/plugin` 后通过
+    `mysql_client_find_plugin(..., "zstd", MARIADB_CLIENT_COMPRESSION_PLUGIN)` 加载
+    插件（name=zstd，version=0.1.0），8192 字节数据压缩到 25 字节并解压还原一致；
+    核心 `smoke-test.sh` 通过。
+  - 边界：MariaDB 服务端不宣告 `CLIENT_ZSTD_COMPRESSION`，本次未做与 MySQL 8 服务端
+    的真实协议协商，功能验证通过 libmariadb 客户端插件 API 完成。默认未启用时 plan
+    仍只有 `CLIENT_PLUGIN_ZSTD=OFF`，启用后依赖闭包只新增 `dep:zstd`。
+
 ## 5. 风险与待确认事项
 
 1. **spec 版本差异**：本地 Fedora spec 是 10.11.18；11.4/12.3 的实际选项和默认值
@@ -667,7 +700,7 @@ docs/manual/MARIADB.md
 ## 6. 下一步
 
 Phase 0 / Phase 1 / Phase 2 核心产品与 Phase 3 的 `systemd`、`jemalloc`、
-`mariabackup` 及四个压缩 provider feature 已完成，下一步：
+`mariabackup`、四个压缩 provider feature 和 `client-zstd` feature 已完成，下一步：
 1. 其他存储引擎（RocksDB、CONNECT 等）按同样顺序：先依赖 runtime-lib，再 feature
    配置、构建验证、更新 `share/` 与手册；
-2. 可选继续考虑客户端 zstd 压缩插件、其他可选插件等独立 feature。
+2. 可选继续考虑其他可选插件等独立 feature。

@@ -23,7 +23,8 @@ $TREE/bin/mariadb --version
 核心构建把依赖全部交给 phprt 的 managed 依赖：`fmt` 11（11.2.0）、`openssl` 3.5、
 `pcre2` 10.49、zlib（`zlib-ng-compat` 2.3）、`libaio` 0.3、`liburing` 2.15、
 `libxcrypt` 4.5、`libedit` 3.1、`ncurses` 6.5；启用压缩 provider feature 时再引入
-`lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3。依赖库会复制到安装树的
+`lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3；启用 `client-zstd` 时再引入
+`zstd` 1.6（1.6.0）。依赖库会复制到安装树的
 `lib/phprt/`，二进制和插件通过 `$ORIGIN` rpath 查找；不需要设置
 `LD_LIBRARY_PATH`。默认 Bundle 的 `[dep_sources]` 全部是 `managed`，目前没有
 `bundled` / `system` 分支。
@@ -33,10 +34,10 @@ recipe 用 `-DWITH_LIBFMT=system` 加 `LIBFMT_INCLUDE_DIR` 指向 managed fmt，
 CMake 的 `ExternalProject` 在线下载。`pcre2` 用 `WITH_PCRE=system`，`zlib` 用
 `WITH_ZLIB=system` 并让 libmariadb 共用同一份外部 zlib（`WITH_EXTERNAL_ZLIB=ON`）。
 
-默认安装是**核心产品**，只构建服务端和基础客户端；目前提供七个默认关闭的产品
-feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）、`mariabackup`（见第 9 节）
-和四个压缩 provider `provider-lz4` / `provider-bzip2` / `provider-lzma` /
-`provider-snappy`（见第 10 节）。
+默认安装是**核心产品**，只构建服务端和基础客户端；目前提供八个默认关闭的产品
+feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）、`mariabackup`（见第 9 节）、
+四个压缩 provider `provider-lz4` / `provider-bzip2` / `provider-lzma` /
+`provider-snappy`（见第 10 节）和客户端 zstd 压缩插件 `client-zstd`（见第 11 节）。
 为了避免宿主开发包和大体积源码进入构建，以下能力默认关闭：
 
 | 关闭项 | 说明 |
@@ -47,7 +48,7 @@ feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）、`mariabac
 | `WITH_MARIABACKUP=NO` | 未启用 `mariabackup` feature 时固定关闭（源码不依赖 libarchive，启用方式见第 9 节） |
 | `WITH_SYSTEMD=no` | 未启用 `systemd` feature 时固定关闭，不探测宿主 libsystemd（启用方式见第 7 节） |
 | `WITH_NUMA=OFF`、`WITH_SAFEMALLOC=OFF`、`ENABLE_DTRACE=OFF` | 去掉宿主 NUMA、调试和 DTrace 依赖 |
-| `CLIENT_PLUGIN_ZSTD=OFF` | 客户端 zstd 压缩插件（核心不带 zstd 依赖） |
+| `CLIENT_PLUGIN_ZSTD=OFF` | 未启用 `client-zstd` feature 时关闭客户端 zstd 压缩插件（启用方式见第 11 节） |
 | `PLUGIN_COLUMNSTORE`、`PLUGIN_ROCKSDB`、`PLUGIN_MROONGA`、`PLUGIN_CONNECT`、`PLUGIN_OQGRAPH`、`PLUGIN_SPHINX`、`PLUGIN_SPIDER`、`PLUGIN_DUCKDB`、`PLUGIN_S3`、`PLUGIN_VIDEX`（仅 12.3） | 可选存储引擎/插件 |
 | `PLUGIN_AUTH_PAM`、`PLUGIN_AUTH_PAM_V1`、`PLUGIN_AUTH_GSSAPI`、`PLUGIN_CRACKLIB_PASSWORD_CHECK`、`PLUGIN_AWS_KEY_MANAGEMENT`、`PLUGIN_HASHICORP_KEY_MANAGEMENT` | 需要 PAM / krb5 / cracklib / curl 等额外依赖的认证或密钥插件 |
 | `PLUGIN_PROVIDER_LZ4`、`PLUGIN_PROVIDER_BZIP2`、`PLUGIN_PROVIDER_LZMA`、`PLUGIN_PROVIDER_SNAPPY` | 未启用对应压缩 provider feature 时关闭，并设置 `CMAKE_DISABLE_FIND_PACKAGE_*` 禁止宿主探测；见第 10 节 |
@@ -327,6 +328,38 @@ SELECT * FROM compress_test.t;
 ./packages/product/mariadb/share/compression-providers-test.sh "$TREE"
 ```
 
-11.4.14 和 12.3.4 均已通过该脚本和核心 `smoke-test.sh`。其他 feature（其他存储
-引擎、客户端 zstd 插件等）仍未实现，后续按 plan 逐个添加。设计依据和验证顺序见
+11.4.14 和 12.3.4 均已通过该脚本和核心 `smoke-test.sh`。
+
+## 11. 客户端 zstd 压缩插件 feature
+
+`client-zstd` 是默认关闭的产品 feature，为 libmariadb 构建动态客户端压缩插件：
+
+```bash
+phprt install mariadb@11.4 --feature client-zstd
+phprt install mariadb@12.3 --feature client-zstd
+```
+
+- 使用 managed `zstd` 1.6（1.6.0）：启用时传 `-DCLIENT_PLUGIN_ZSTD=DYNAMIC` 并显式
+  指定 `ZSTD_INCLUDE_DIRS` / `ZSTD_LIBRARIES`；未启用时传 `-DCLIENT_PLUGIN_ZSTD=OFF`。
+- 产物是 `lib/plugin/zstd.so`，只链接安装树 `lib/phprt/libzstd.so.1`；`mariadbd` 和
+  `lib/libmariadb.so.3` 本身不链接 libzstd。
+- libmariadb 在服务器宣告 `CLIENT_ZSTD_COMPRESSION` 能力时会尝试加载 `zstd` 插件。
+  MariaDB 11.4/12.3 服务端本身不宣告 zstd 协议能力，连接 MariaDB 服务端时不会协商
+  zstd；该插件适用于连接支持 zstd 压缩协议的服务器（如 MySQL 8），或由应用通过
+  libmariadb 客户端插件 API 使用。
+- 独立验证脚本：
+
+  ```bash
+  ./packages/product/mariadb/share/client-zstd-test.sh "$TREE"
+  ```
+
+  脚本检查插件依赖 `libzstd` 指向安装树 `lib/phprt/`，并用安装树头文件和
+  `libmariadb` 编译一个小程序，通过
+  `mysql_client_find_plugin(..., "zstd", MARIADB_CLIENT_COMPRESSION_PLUGIN)`
+  加载插件，执行 compress / decompress 往返校验。
+- 11.4.14 和 12.3.4 均已通过该脚本和核心 `smoke-test.sh`（插件版本 0.1.0，8192
+  字节重复数据压缩到 25 字节并完整还原）。未验证与真实 MySQL 8 服务器的协议协商，
+  当前环境只有 MariaDB 服务端。
+
+其他 feature（其他存储引擎等）仍未实现，后续按 plan 逐个添加。设计依据和验证顺序见
 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。

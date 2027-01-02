@@ -193,7 +193,6 @@ def target(ctx):
                 "-DWITH_NUMA=OFF",
                 "-DWITH_SAFEMALLOC=OFF",
                 "-DWITH_EXTERNAL_ZLIB=ON",
-                "-DCLIENT_PLUGIN_ZSTD=OFF",
                 # 防止未管理的库通过 find_package 被宿主满足。
                 "-DCMAKE_DISABLE_FIND_PACKAGE_CURL=ON",
                 "-DCMAKE_DISABLE_FIND_PACKAGE_LibXml2=ON",
@@ -241,6 +240,17 @@ def target(ctx):
                 # regcomp（glibc），不需要额外外部库。
                 artifacts = ["bin/mariadb-backup", "bin/mbstream"],
                 desc = "物理在线备份工具 mariadb-backup 和 mbstream",
+            ),
+            "client-zstd": feature(
+                needs = ["zstd"],
+                configure = [
+                    "-DCLIENT_PLUGIN_ZSTD=DYNAMIC",
+                    "-DZSTD_INCLUDE_DIRS={dep:zstd}/include",
+                    "-DZSTD_LIBRARIES={dep:zstd}/lib/libzstd.so",
+                ],
+                disable = ["-DCLIENT_PLUGIN_ZSTD=OFF"],
+                artifacts = ["lib/plugin/zstd.so"],
+                desc = "libmariadb 客户端 zstd 压缩插件（需要 managed zstd）",
             ),
             "provider-lz4": feature(
                 needs = ["lz4"],
