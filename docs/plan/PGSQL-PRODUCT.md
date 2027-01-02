@@ -189,8 +189,9 @@ PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版
 
 - 默认开启的构建能力：OpenSSL、zlib、ICU、LZ4、Zstd、libxml2、libxslt、libedit、
   UUID（e2fs）、contrib 常用模块。
-- 默认关闭或做成 feature / ignored：LLVM JIT（`--with-llvm`）、LDAP、GSSAPI/Kerberos、
-  PAM、systemd、SELinux、Bonjour、PL/Perl、PL/Python、PL/Tcl、liburing。
+- 默认关闭，但作为可选 feature：LLVM JIT（`--with-llvm`，使用宿主 LLVM，默认关）；
+  LDAP、GSSAPI/Kerberos、PAM、systemd、SELinux、Bonjour、PL/Perl、PL/Python、PL/Tcl、
+  liburing 继续作为后续 feature 或 ignored。
 - 按 `docs/design/FEATURES.md` 盘点 `configure --help` 的每个选项，分别落到
   `configure` / `features` / `ignored`；不允许留下未处置选项。
 - 需要新依赖的常用开关走 `feature.needs`，例如 `liburing`、`libcurl`；
@@ -200,11 +201,44 @@ PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版
 
 以下能力在宿主或镜像中依赖较重，且不是基础数据库使用所必需，先不做默认开启：
 
-- `--with-llvm`：需要 LLVM 开发包和 clang，构建体积与时间明显增加。
 - `--with-ldap` / `--with-gssapi` / `--with-pam` / `--with-systemd` / `--with-selinux`：
   认证或系统集成能力，按需再做 feature 或后续补线。
 - `--with-perl` / `--with-python` / `--with-tcl`：PL 语言扩展，先保证核心服务端和 contrib。
 - `--with-bonjour` / `--with-bsd-auth`：平台相关或使用面窄。
+
+### LLVM JIT（宿主 LLVM，可选 feature）
+
+已确认采用 **宿主系统 LLVM** 方案，不新增 LLVM dep recipe：
+
+- 产品 feature 名为 `llvm`，默认关闭；显式选中时追加 `--with-llvm` 和
+  `--with-includes=<依赖头文件目录>`。
+  - PostgreSQL 18/19 只把 pkg-config 探到的 ICU / libxml2 / LZ4 / Zstd 路径写进
+    生成的 `CPPFLAGS`；其余依赖（OpenSSL、libuuid、libxslt、libedit 等）的头文件
+    平时靠 phprt 的 ccwrap 注入。LLVM 的 `.bc` 规则直接调用 `CLANG`，不经过
+    ccwrap，所以 `llvm` feature 用 `--with-includes` 显式给出 pgsql 直接依赖的
+    头文件目录，`--toolchain gcc` 与 `--toolchain clang` 都能生成 bitcode。
+- 需要宿主具备：
+  - `llvm-config` >= 14（PostgreSQL 18/19 的 `config/llvm.m4` 最低要求 14）
+  - `clang`（PostgreSQL 用 `clang` 生成 JIT 内联所需 bitcode）
+  - LLVM 开发头文件/库和运行时共享库
+- 用 `tools = [tool("llvm-config", min = "14")]` 检查 `llvm-config` 及版本，
+  `requires = {"commands": ["clang"]}` 检查 `clang`。
+- 兼容 `--toolchain clang`：此时 `clang` 走 phprt 的 ccwrap，主构建与 bitcode 生成器
+  同为 Clang，适合让 `clang` 与 `llvm-config` 版本尽量一致；`--toolchain clang`
+  本身只提供 clang/llvm-* 命令，不提供 `llvm-config` 和 LLVM 开发库，这些仍由 feature
+  的宿主检查负责。不选 `--toolchain clang` 时（默认 gcc）也能构建，此时 bitcode 使用
+  宿主 PATH 里的 `clang`。
+- 运行时 `llvmjit.so` 会依赖宿主 `libLLVM.so.XX`，因此开启 `llvm` 的产品树
+  **不再满足纯 product-local 自包含/可搬迁**；文档必须写清目标机需要匹配的 LLVM 运行时。
+  默认关闭时不生成 `llvmjit.so`，不影响默认构建的自包含性。
+- 暂不把 LLVM 库复制进产品树，也不自建 LLVM（体积和构建成本过高）。
+- feature 验证：`{tree}/lib/llvmjit.so` 和 `{tree}/lib/llvmjit_types.bc` 存在；运行期
+  `SHOW jit_provider` 为 `llvmjit`、`pg_jit_available()` 为 true，`SET jit = on` 后
+  `EXPLAIN (ANALYZE, COSTS ON)` 出现 `JIT:` 段（PostgreSQL 的 EXPLAIN 只在 `COSTS`
+  打开时打印 JIT 汇总，源码 `src/backend/commands/explain.c:641`）。
+  - PostgreSQL 18 默认 `jit=on`、`jit_above_cost=100000`；PostgreSQL 19 上游默认改为
+    `jit=off`、`jit_above_cost=0`（`postgres --describe-config` 实测），因此烟测需显式
+    `SET jit = on` 并设置 `jit_above_cost = 0` 等阈值，不能假设两个版本默认值相同。
 
 ## 4. 分阶段实施
 

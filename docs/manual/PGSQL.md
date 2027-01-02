@@ -27,8 +27,9 @@ phprt install pgsql@19
 依赖按“兼容优先，其次该线最新补丁”选择；当前使用已验证兼容线，没有直接切到未验证的
 OpenSSL 4.0 / ICU 77+ 线。
 
-当前不默认启用：LDAP、GSSAPI/Kerberos、PAM、systemd、SELinux、LLVM JIT、PL/Perl、
-PL/Python、PL/Tcl、libcurl、liburing、NLS。
+当前不默认启用：LDAP、GSSAPI/Kerberos、PAM、systemd、SELinux、PL/Perl、
+PL/Python、PL/Tcl、libcurl、liburing、NLS。LLVM JIT 作为默认关闭的可选 feature
+`llvm` 提供，见第 8 节。
 
 可核对 configure 参数和扩展开发材料：
 
@@ -174,6 +175,7 @@ SELECT postgis_version();
 - PostGIS 上游回归子集：`tests/ci/history/20270101-2230-postgis-regress/`
 - pgvector 接入与回归：`tests/ci/history/20270101-2300-pgvector/`
 - PHP 关联测试：`tests/ci/history/20270101-2340-pgsql-php/`
+- LLVM JIT（宿主 LLVM）：`tests/ci/history/20270102-1230-pgsql-llvm-jit/`
 
 ## 7. PHP 关联测试
 
@@ -190,3 +192,65 @@ PHP_BIN=/path/to/php bash packages/product/pgsql/share/php-integration-test.sh
 - pgvector：`vector(3)` 最近邻查询、参数化距离查询
 
 通过时输出 `PHP_INTEGRATION_OK`。
+
+## 8. LLVM JIT（可选 feature）
+
+LLVM JIT 默认关闭，作为产品 feature `llvm` 提供：
+
+```bash
+phprt install pgsql@18 --feature llvm --reinstall
+phprt install pgsql@19 --feature llvm --reinstall
+```
+
+开启后需要宿主系统提供：
+
+- `llvm-config` >= 14（`phprt plan` 阶段检查）
+- `clang`（生成 JIT 内联所需 bitcode）
+- LLVM 开发头文件/库和运行时共享库
+
+feature 会追加 `--with-llvm`，并把 pgsql 直接依赖的头文件目录通过 `--with-includes`
+传给 configure。原因是 PostgreSQL 的 bitcode `.bc` 规则直接调用 `CLANG`，不经过
+phprt 的 ccwrap；显式传入后，默认 gcc 工具链和 `--toolchain clang` 都能生成 bitcode。
+
+推荐需要版本一致时配合 `--toolchain clang` 使用；它提供 clang/llvm-* 命令，
+但不提供 `llvm-config` 和 LLVM 开发库，这些仍由 `llvm` feature 的宿主检查负责。
+
+安装产物增加：
+
+- `lib/llvmjit.so`
+- `lib/llvmjit_types.bc`
+
+限制：`llvmjit.so` 动态依赖宿主 `libLLVM.so.XX`，因此开启 `llvm` 的安装树
+**不满足纯 product-local 自包含/可搬迁**；目标机需要匹配的 LLVM 运行时。
+默认关闭时不生成这些文件，也不影响默认构建。
+
+运行时验证：
+
+```sql
+SHOW jit_provider;          -- llvmjit
+SELECT pg_jit_available();  -- t
+SET jit = on;               -- PostgreSQL 19 默认 jit=off，必须显式打开
+SET jit_above_cost = 0;
+SET jit_inline_above_cost = 0;
+SET jit_optimize_above_cost = 0;
+CREATE TEMP TABLE jit_t AS SELECT i AS x FROM generate_series(1, 200000) AS i;
+EXPLAIN (ANALYZE, COSTS ON) SELECT sum(x) FROM jit_t WHERE x > 0;
+```
+
+执行计划中出现 `JIT:`、`Functions: ...`、`Options: Inlining true, Optimization true,`
+`Expressions true, Deforming true` 和 `Timing: Generation ...`。注意 `EXPLAIN` 的
+JIT 段只在 `COSTS` 打开时显示（未写 `COSTS OFF`）。
+
+PostgreSQL 18 默认 `jit=on`、`jit_above_cost=100000`；PostgreSQL 19 上游默认改为
+`jit=off`、`jit_above_cost=0`，烟测脚本对两个版本都显式设置 `jit=on` 和阈值。
+
+share 烟测脚本：
+
+```bash
+TREE=.phprt/pgsql-18.7 bash packages/product/pgsql/share/llvm-jit-test.sh
+TREE=.phprt/pgsql-19.0 PORT=55448 RUN=/tmp/opencode/pgsql-llvm-jit-19 \
+  bash packages/product/pgsql/share/llvm-jit-test.sh
+```
+
+脚本检查 `llvmjit.so` / `llvmjit_types.bc`、宿主 `libLLVM` 解析、启动临时实例执行上面的
+查询并检查 `JIT:` 段，通过时输出 `LLVM_JIT_OK`。

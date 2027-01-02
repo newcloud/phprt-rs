@@ -16,6 +16,40 @@ def target(ctx):
             "editline",
             "libuuid",
         ],
+        features = {
+            # 宿主 LLVM：默认关闭；不开时 product-local 自包含不受影响。
+            # 开启后 llvmjit.so 动态依赖宿主 libLLVM，目标机需要匹配的 LLVM 运行时。
+            "llvm": feature(
+                configure = [
+                    "--with-llvm",
+                    # PG 只把 pkg-config 找到的 ICU / libxml2 / LZ4 / Zstd 写进
+                    # Makefile 的 CPPFLAGS；其余依赖的头文件平时靠 phprt 的 ccwrap
+                    # 注入。LLVM 的 .bc 规则直接调用 CLANG，不经过 ccwrap，所以这里
+                    # 显式给出依赖头文件目录，gcc 和 clang 工具链都能生成 bitcode。
+                    "--with-includes=" +
+                    " ".join([
+                        "{dep:openssl}/include",
+                        "{dep:zlib}/include",
+                        "{dep:icu}/include",
+                        "{dep:lz4}/include",
+                        "{dep:zstd}/include",
+                        "{dep:libxml2}/include",
+                        "{dep:libxml2}/include/libxml2",
+                        "{dep:libxslt}/include",
+                        "{dep:editline}/include",
+                        "{dep:libuuid}/include",
+                        "{dep:ncurses}/include",
+                        "{dep:ncurses}/include/ncurses",
+                    ]),
+                ],
+                tools = [tool("llvm-config", min = "14")],
+                requires = {"commands": ["clang"]},
+                verify = [
+                    "test -f {tree}/lib/llvmjit.so && test -f {tree}/lib/llvmjit_types.bc",
+                ],
+                desc = "LLVM JIT（使用宿主 llvm-config >= 14、clang 和 LLVM 运行时）",
+            ),
+        },
         build = autoconf(
             configure = [
                 "--prefix={tree}",
