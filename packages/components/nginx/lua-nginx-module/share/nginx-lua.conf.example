@@ -1,0 +1,40 @@
+# 最小 nginx + lua-nginx-module 配置示例（dynamic 模式）。
+# 启动：<tree>/sbin/nginx -p <tree> -c <此文件>
+# static 模式（--static，模块编进 nginx）时删掉 load_module 这一行。
+# 占位符 @...@ 由 share/lua-demo.sh 渲染；复制生产时替换成自己的路径。
+@LOAD_MODULE@
+
+worker_processes 1;
+error_log @ERROR_LOG@ info;
+pid @TMP_DIR@/nginx.pid;
+
+events {
+    worker_connections 64;
+}
+
+http {
+    access_log off;
+    client_body_temp_path @TMP_DIR@/body;
+    proxy_temp_path @TMP_DIR@/proxy;
+    fastcgi_temp_path @TMP_DIR@/fastcgi;
+    uwsgi_temp_path @TMP_DIR@/uwsgi;
+    scgi_temp_path @TMP_DIR@/scgi;
+
+    server {
+        listen 127.0.0.1:@PORT@;
+
+        location = /ping {
+            return 200 "pong\n";
+        }
+
+        location = /lua {
+            content_by_lua_block {
+                local re = require("ngx.re")
+                local parts = re.split("a,b,c", ",")
+                local m = ngx.re.match("abc123", "[0-9]+")
+                ngx.say("lua-ok-" .. #parts .. "-" .. table.concat(parts, "+"))
+                ngx.say("match-" .. tostring(m))
+            }
+        }
+    }
+}

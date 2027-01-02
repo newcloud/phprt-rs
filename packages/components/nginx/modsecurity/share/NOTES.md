@@ -15,6 +15,8 @@ share/
 ├── demo.sh                   本地自测：/tmp 下逐场景起 nginx + curl 断言
 ├── security-regression.sh    CRS 4.32 / 4.25.3 安全回归（X-Filename 尾部字符 / Unicode / PL2 SQLi）
 ├── php-demo.sh               nginx + ModSecurity + 真实 PHP 后端联合测试（JSON 策略 / 上传 / PHP2Shell 缓解）
+├── lua-demo.sh               ModSecurity lua feature + lua-nginx-module 联合自测
+├── lua-rule.lua              SecRuleScript 示例脚本（检查 X-Api-Version）
 ├── nginx-proxy.conf.example  php-demo 用的反代模板
 ├── modsec-api-json.conf.example   API JSON 策略 + depth/args/body 限制模板
 ├── modsec-upload-php.conf.example 上传 / PHP2Shell 缓解模板
@@ -301,3 +303,28 @@ bash demo.sh
   边缘缓解；完整修复必须升级 PHP（8.5.12 / 8.4.27 / 8.3.36 / 8.2.35 或更高），并配
   `session.upload_progress.enabled=0`、PHP 8.5 `fatal_error_backtraces=0`、FPM
   `pm.max_requests=1`、请求体/超时/限速。`php-demo.sh` 不用漏洞版本 PHP 执行利用代码。
+
+
+## 8. Lua feature 与 lua-nginx-module 联合（2027-01-02 追加）
+
+`libmodsecurity` 的 `lua` feature 默认关闭（见 `packages/dep/libmodsecurity/share/NOTES.md`）。
+显式打开并与 `lua-nginx-module` 同装：
+
+```bash
+phprt install nginx@1.31 --component lua-nginx-module \
+  --component 'modsecurity=dep:libmodsecurity[maxmind,ssdeep,lmdb,lua,curl,libxml2]'
+```
+
+- `ngx_http_modsecurity_module.so`、`libmodsecurity.so.3` 和
+  `ngx_http_lua_module.so` 的 `DT_NEEDED` 都有 `libluajit-5.1.so.2`，均解析到产品树
+  `lib/phprt`；两个模块共用同一个 LuaJIT 动态库。
+- 规则用 `SecRuleScript <脚本.lua> "id:...,phase:1,deny,status:403,log"`：`main()`
+  返回非空字符串触发规则动作，返回 `nil` 放行；脚本里可用 `m.getvar()` / `m.setvar()`。
+- 实测（nginx 1.31.11，dynamic，隐藏 `.phprt/opt/luajit-*` 后运行 `sbin/nginx`）：
+  `/ping` 200；`/lua`（`require("ngx.re")` + `re.split` + `ngx.re.match`）200 输出
+  `lua-ok-3-a+b+c`；`/lua?q=attack` 被 `SecRule ARGS "@rx attack"` 拦成 403；
+  带 `X-Api-Version: 1` 被 `SecRuleScript` Lua 脚本拦成 403；带 `X-Api-Version: 2`
+  仍 200 且 Lua 输出正常。
+- 自测脚本：`NGINX_TREE=<装好两个组件的树> bash lua-demo.sh`。
+- 边界：本次只测 dynamic 模式、nginx 1.31；`--static` 和 1.29/1.30 未重测；Lua 脚本
+  需要文件路径可读（`SecRuleScript` 指向 `${HERE}/lua-rule.lua` 或部署时自己的路径）。
