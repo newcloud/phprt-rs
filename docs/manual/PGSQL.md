@@ -28,8 +28,8 @@ phprt install pgsql@19
 OpenSSL 4.0 / ICU 77+ 线。
 
 当前不默认启用：LDAP、GSSAPI/Kerberos、PAM、systemd、SELinux、PL/Perl、
-PL/Python、PL/Tcl、libcurl、NLS。LLVM JIT 和 liburing 作为默认关闭的可选 feature
-提供，见第 8、9 节。
+PL/Python、PL/Tcl、NLS。LLVM JIT、liburing、libcurl 作为默认关闭的可选 feature
+提供，见第 8、9、10 节。
 
 可核对 configure 参数和扩展开发材料：
 
@@ -177,6 +177,7 @@ SELECT postgis_version();
 - PHP 关联测试：`tests/ci/history/20270101-2340-pgsql-php/`
 - LLVM JIT（宿主 LLVM）：`tests/ci/history/20270102-1230-pgsql-llvm-jit/`
 - liburing（io_uring 异步 I/O）：`tests/ci/history/20270102-1300-pgsql-liburing/`
+- libcurl（libpq OAuth 2.0 客户端流程）：`tests/ci/history/20270102-1437-pgsql-libcurl/`
 
 ## 7. PHP 关联测试
 
@@ -301,3 +302,42 @@ TREE=.phprt/pgsql-19.0 PORT=55450 RUN=/tmp/opencode/pgsql-io-uring-19 \
 脚本检查 `--with-liburing`、`postgres` 的 `liburing` 链接，以 `io_method=io_uring`
 启动临时实例，执行 2 万行表写入 / 扫描 / `CHECKPOINT` / `pg_aios` 查询，通过时输出
 `IO_URING_OK`。
+
+## 10. libcurl（libpq OAuth 2.0 客户端流程，可选 feature）
+
+PostgreSQL 18/19 的 libpq 支持 OAuth 2.0 Device Authorization 客户端流程，但需要
+`--with-libcurl` 构建。`pgsql` 提供默认关闭的产品 feature `libcurl`：
+
+```bash
+phprt install pgsql@18 --feature libcurl --reinstall
+phprt install pgsql@19 --feature libcurl --reinstall
+```
+
+- feature 依赖 managed `libcurl` 8.24（shared 变体），追加 `--with-libcurl`。
+- 平台默认 `[dep_options.libcurl]` 启用 `ssl` / `nghttp2` / `zlib` / `libidn2`；
+  PostgreSQL configure 要求 libcurl >= 7.61.0，并检查 libcurl 支持异步 DNS
+  （`CURL_VERSION_ASYNCHDNS`）。
+- `libpq.so` 不直接链接 libcurl；启用后安装独立 OAuth 模块：
+  - PostgreSQL 18：`lib/libpq-oauth-18.so`
+  - PostgreSQL 19：`lib/libpq-oauth.so`
+  - 两种版本都安装静态库 `lib/libpq-oauth.a`
+- libpq 在服务端要求 OAuth 时用 `dlopen()` 加载该模块；模块链接树内
+  `lib/phprt/libcurl.so.4`，`libcurl` 的传递依赖（`libnghttp2`、`libidn2`、
+  `libunistring`、OpenSSL 等）随产品树收集并写 rpath。
+- `pg_config.h` 定义 `USE_LIBCURL 1`、`HAVE_LIBCURL 1`。
+
+限制：pgsql 当前不启用 `--with-python`，PostgreSQL configure 会提示 OAuth 支持测试
+需要 `--with-python`；默认烟测不启动外部 OAuth 授权服务器，只验证构建产物、
+模块链接隔离、libcurl 树内解析和 libpq 基本连接。
+
+share 烟测脚本：
+
+```bash
+TREE=.phprt/pgsql-18.7 bash packages/product/pgsql/share/libcurl-oauth-test.sh
+TREE=.phprt/pgsql-19.0 PORT=55452 RUN=/tmp/opencode/pgsql-libcurl-19 \
+  bash packages/product/pgsql/share/libcurl-oauth-test.sh
+```
+
+脚本检查 `--with-libcurl`、`libpq-oauth*.so` / `libpq-oauth.a`、模块到树内
+`libcurl.so.4` 的解析、`libpq.so` 不直接链接 libcurl，并启动临时实例执行基本查询，
+通过时输出 `LIBCURL_OK`。默认关闭时没有 `--with-libcurl`，不生成 libpq OAuth 模块。

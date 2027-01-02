@@ -182,7 +182,7 @@ PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版
 | libxslt | 与 libxml2 匹配的已验证线 | `--with-libxslt` |
 | libedit | 3.1（槽 `editline`） | `--with-libedit-preferred`；是否需要依赖 `ncurses` 待确认 |
 | libuuid | 1.0 | `--with-uuid=e2fs` |
-| libcurl | PG 18+ 才需要时引入 | 对应 `--with-libcurl`，先作为可选能力评估 |
+| libcurl | 可选 feature，默认关 | PG 18+ 的 `--with-libcurl`；libpq OAuth 2.0 Device Authorization 流程，使用 managed libcurl 8.24 |
 | liburing | 可选 feature，默认关 | PG 18+ 的 `--with-liburing`；依赖内核能力，不默认启用 |
 
 ### 默认开启 / 默认关闭
@@ -190,7 +190,9 @@ PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版
 - 默认开启的构建能力：OpenSSL、zlib、ICU、LZ4、Zstd、libxml2、libxslt、libedit、
   UUID（e2fs）、contrib 常用模块。
 - 默认关闭，但作为可选 feature：LLVM JIT（`--with-llvm`，使用宿主 LLVM，默认关）、
-  liburing（PG 18+ 的 `--with-liburing`，使用 managed liburing，默认关）；
+  liburing（PG 18+ 的 `--with-liburing`，使用 managed liburing，默认关）、
+  libcurl（PG 18+ 的 `--with-libcurl`，libpq OAuth 客户端流程，使用 managed
+  libcurl，默认关）；
   LDAP、GSSAPI/Kerberos、PAM、systemd、SELinux、Bonjour、PL/Perl、PL/Python、PL/Tcl
   继续作为后续 feature 或 ignored。
 - 按 `docs/design/FEATURES.md` 盘点 `configure --help` 的每个选项，分别落到
@@ -260,6 +262,29 @@ PG 18/19 才有 `--with-liburing`（configure 里通过 `PKG_CHECK_MODULES(LIBUR
   的树内链接正常；以 `-c io_method=io_uring` 启动临时实例，`SHOW io_method` 为
   `io_uring`，执行带表扫描 / 写入的查询成功。若宿主内核或容器禁止 io_uring，启动会
   报错，这属于运行环境限制，需在文档中说明。
+
+### libcurl（libpq OAuth 2.0 客户端流程，可选 feature）
+
+PG 18/19 才有 `--with-libcurl`（configure 通过 `PKG_CHECK_MODULES(LIBCURL, libcurl >=
+7.61.0)` 查找，定义 `USE_LIBCURL` / `HAVE_LIBCURL`；启用 libpq 的内置 OAuth Device
+Authorization 流程，PG 18 安装 `lib/libpq-oauth-18.so`，PG 19 安装
+`lib/libpq-oauth.so`，同时安装 `libpq-oauth.a`）：
+
+- 产品 feature 名为 `libcurl`，默认关闭；显式选中时追加 `--with-libcurl`。
+- 依赖使用现有 dep `libcurl` 8.24（managed，`needs = ["libcurl"]`）；平台默认
+  `[dep_options.libcurl]` 已启用 `ssl` / `nghttp2` / `zlib` / `libidn2`，满足
+  PG configure 对异步 DNS（`CURL_VERSION_ASYNCHDNS`）和 TLS 的要求；运行时
+  `libpq-oauth-<主版本>.so` 链接树内 `libcurl.so.4`，传递依赖随产品树收集并写 rpath。
+- libpq 共享库不直接链接 libcurl；启用后安装独立模块 `lib/libpq-oauth-18.so`
+  （PG 18）或 `lib/libpq-oauth.so`（PG 19）和静态库 `libpq-oauth.a`，libpq 在服务端
+  要求 OAuth 时用 `dlopen()` 加载（源码 `src/interfaces/libpq/fe-auth-oauth.c`）。
+- PG configure 在未启用 `--with-python` 时提示 “OAuth support tests require
+  --with-python to run”；pgsql 当前不启用 Python，端到端 OAuth 授权服务器测试不在
+  默认烟测范围内。
+- feature 验证：`pg_config --configure` 含 `--with-libcurl`；`pg_config.h` 定义
+  `USE_LIBCURL 1`、`HAVE_LIBCURL 1`；`lib/libpq-oauth-18.so`（PG 18）或
+  `lib/libpq-oauth.so`（PG 19）和 `libpq-oauth.a` 存在，`ldd` 显示 `libcurl.so.4`
+  解析到产品树且无 `not found`；`psql` 基本连接/查询正常。
 
 ## 4. 分阶段实施
 

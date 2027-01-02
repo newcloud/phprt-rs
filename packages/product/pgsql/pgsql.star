@@ -58,6 +58,14 @@ def target(ctx):
                 verify = ["{tree}/bin/pg_config --configure | grep -q -- --with-liburing"],
                 desc = "io_uring 异步 I/O（PG 18+，依赖 liburing）",
             ),
+            # PG 18/19 的 --with-libcurl：libpq OAuth 2.0 客户端流程，默认关闭。
+            # 使用 managed libcurl（8.24，平台默认开启 ssl/nghttp2/zlib/libidn2）。
+            "libcurl": feature(
+                needs = ["libcurl"],
+                configure = ["--with-libcurl"],
+                verify = ["{tree}/bin/pg_config --configure | grep -q -- --with-libcurl"],
+                desc = "libpq OAuth 2.0 客户端流程（PG 18+，依赖 libcurl）",
+            ),
         },
         build = autoconf(
             configure = [
