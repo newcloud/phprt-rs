@@ -89,6 +89,15 @@ def target(ctx):
                 ],
                 desc = "systemd sd_notify 支持（需要宿主 systemd-devel / libsystemd）",
             ),
+            # PG 18/19 的 --with-perl：构建 PL/Perl / PL/PerlU，默认关闭。
+            # 使用宿主 Perl（shared libperl、Perl 头文件、ExtUtils::Embed）。
+            "plperl": feature(
+                configure = ["--with-perl"],
+                verify = [
+                    "{tree}/bin/pg_config --configure | grep -q -- --with-perl && test -f {tree}/lib/plperl.so && test -f {tree}/share/extension/plperl.control",
+                ],
+                desc = "PL/Perl / PL/PerlU（PG 18/19，使用宿主 Perl）",
+            ),
         },
         build = autoconf(
             configure = [

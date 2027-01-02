@@ -187,6 +187,7 @@ PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版
 | libnuma | 可选 feature，默认关 | `--with-libnuma`；NUMA 共享内存 / `pg_numa_available()`，使用 managed libnuma（numactl） |
 | selinux | 可选 feature，默认关 | `--with-selinux`；构建 contrib/sepgsql，需要宿主 libselinux-devel |
 | systemd | 可选 feature，默认关 | `--with-systemd`；postmaster `sd_notify` 支持，需要宿主 systemd-devel / libsystemd |
+| plperl | 可选 feature，默认关 | `--with-perl`；PL/Perl / PL/PerlU，需要宿主 Perl（shared libperl、Perl 开发头文件、ExtUtils::Embed） |
 
 ### 默认开启 / 默认关闭
 
@@ -197,8 +198,9 @@ PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版
   libcurl（PG 18+ 的 `--with-libcurl`，libpq OAuth 客户端流程，使用 managed
   libcurl，默认关）、libnuma（`--with-libnuma`，使用 managed libnuma，默认关）、
   selinux（`--with-selinux`，contrib/sepgsql，使用宿主 libselinux，默认关）、
-  systemd（`--with-systemd`，使用宿主 libsystemd，默认关）；
-  LDAP、GSSAPI/Kerberos、PAM、Bonjour、PL/Perl、PL/Python、PL/Tcl
+  systemd（`--with-systemd`，使用宿主 libsystemd，默认关）、
+  plperl（`--with-perl`，PL/Perl / PL/PerlU，使用宿主 Perl，默认关）；
+  LDAP、GSSAPI/Kerberos、PAM、Bonjour、PL/Python、PL/Tcl
   继续作为后续 feature 或 ignored。
 - 按 `docs/design/FEATURES.md` 盘点 `configure --help` 的每个选项，分别落到
   `configure` / `features` / `ignored`；不允许留下未处置选项。
@@ -211,7 +213,7 @@ PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版
 
 - `--with-ldap` / `--with-gssapi` / `--with-pam` / `--with-systemd` / `--with-selinux`：
   认证或系统集成能力，按需再做 feature 或后续补线。
-- `--with-perl` / `--with-python` / `--with-tcl`：PL 语言扩展，先保证核心服务端和 contrib。
+- `--with-python` / `--with-tcl`：PL 语言扩展，PL/Perl 已作为可选 feature，其余后续按需做。
 - `--with-bonjour` / `--with-bsd-auth`：平台相关或使用面窄。
 
 ### LLVM JIT（宿主 LLVM，可选 feature）
@@ -327,6 +329,22 @@ Authorization 流程，PG 18 安装 `lib/libpq-oauth-18.so`，PG 19 安装
     可连接，并可通过 `systemctl --user stop` 停止。
 - 三项默认关闭时不追加对应 configure 参数、不生成对应产物；开启 systemd/selinux
   依赖宿主开发包，开启 libnuma 依赖 managed libnuma。
+
+### PL/Perl（可选 feature）
+
+PG 18/19 的 `--with-perl` 构建 PL/Perl / PL/PerlU（源码在 `src/pl/plperl`）：
+
+- 产品 feature 名为 `plperl`，默认关闭；显式选中时追加 `--with-perl`。
+- 使用宿主 Perl（产品 profile 已要求 `perl >= 5.20`）；configure 实际要求：
+  - Perl 配置 `useshrplib = yes`（存在共享 `libperl.so`）
+  - `CORE/perl.h` 等 Perl 开发头文件
+  - `ExtUtils::Embed`（提供编译 / 链接参数）
+- 不新增 dep；运行时 `lib/plperl.so` 链接宿主 `libperl.so`，开启后不满足纯
+  product-local 自包含；默认关闭时不影响普通 pgsql 产品。
+- feature 验证：`pg_config --configure` 含 `--with-perl`；`lib/plperl.so` 存在，
+  `share/extension/plperl*` / `plperlu*` 存在；`ldd lib/plperl.so` 解析宿主
+  `libperl`；启动临时实例后 `CREATE EXTENSION plperl;`，创建并调用 `LANGUAGE plperl`
+  函数成功。
 
 ## 4. 分阶段实施
 

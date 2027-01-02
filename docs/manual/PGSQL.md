@@ -27,9 +27,9 @@ phprt install pgsql@19
 依赖按“兼容优先，其次该线最新补丁”选择；当前使用已验证兼容线，没有直接切到未验证的
 OpenSSL 4.0 / ICU 77+ 线。
 
-当前不默认启用：LDAP、GSSAPI/Kerberos、PAM、PL/Perl、PL/Python、PL/Tcl、NLS。
-LLVM JIT、liburing、libcurl、libnuma、SELinux、systemd 作为默认关闭的可选 feature
-提供，见第 8～11 节。
+当前不默认启用：LDAP、GSSAPI/Kerberos、PAM、PL/Python、PL/Tcl、NLS。
+LLVM JIT、liburing、libcurl、libnuma、SELinux、systemd、PL/Perl 作为默认关闭的可选
+feature 提供，见第 8～12 节。
 
 可核对 configure 参数和扩展开发材料：
 
@@ -180,6 +180,7 @@ SELECT postgis_version();
 - libcurl（libpq OAuth 2.0 客户端流程）：`tests/ci/history/20270102-1437-pgsql-libcurl/`
 - libnuma / SELinux / systemd：`tests/ci/history/20270102-1905-pgsql-system-features/`
 - systemd --user 启动测试：`tests/ci/history/20270102-2010-pgsql-systemd-user/`
+- PL/Perl（plperl）：`tests/ci/history/20270102-2352-pgsql-plperl/`
 
 ## 7. PHP 关联测试
 
@@ -421,3 +422,55 @@ unit `ActiveState=active`、`Type=notify`、`MainPID` 是 postgres，并用 `psq
 三个 feature 默认关闭时都不追加对应 configure 参数；`libnuma` 不生成，`selinux`
 不生成 `sepgsql.so` / `sepgsql.sql`，`systemd` 不链接 libsystemd、不定义
 `USE_SYSTEMD`。
+
+## 12. PL/Perl（可选 feature）
+
+PL/Perl / PL/PerlU 是默认关闭的产品 feature `plperl`：
+
+```bash
+phprt install pgsql@18 --feature plperl --reinstall
+phprt install pgsql@19 --feature plperl --reinstall
+```
+
+- 追加 `--with-perl`，不新增 phprt 依赖，使用宿主 Perl。
+- 宿主需要：
+  - Perl 配置 `useshrplib = yes`（存在共享 `libperl.so`）
+  - `CORE/perl.h` 等 Perl 头文件
+  - `ExtUtils::Embed` 模块
+- 产物：
+  - `lib/plperl.so`
+  - `share/extension/plperl.control` / `plperl--1.0.sql`
+  - `share/extension/plperlu.control` / `plperlu--1.0.sql`
+- `plperl.so` 动态链接宿主 `libperl.so`（不复制到产品树），开启后产品树依赖宿主
+  Perl 运行时；默认关闭时不生成这些文件，也不影响普通 pgsql 产品。
+
+使用示例：
+
+```sql
+CREATE EXTENSION plperl;
+CREATE FUNCTION perl_add(a int, b int) RETURNS int LANGUAGE plperl AS $$
+    return $_[0] + $_[1];
+$$;
+SELECT perl_add(2, 3);  -- 5
+```
+
+`plperlu` 是 untrusted PL/Perl，可执行更多不安全操作，只应由超级用户安装和使用：
+
+```sql
+CREATE EXTENSION plperlu;
+CREATE FUNCTION perl_upper(s text) RETURNS text LANGUAGE plperlu AS $$
+    return uc($_[0]);
+$$;
+SELECT perl_upper('abc');  -- ABC
+```
+
+share 烟测脚本：
+
+```bash
+TREE=.phprt/pgsql-18.7 bash packages/product/pgsql/share/plperl-test.sh
+TREE=.phprt/pgsql-19.0 PORT=55462 RUN=/tmp/opencode/pgsql-plperl-19 \
+  bash packages/product/pgsql/share/plperl-test.sh
+```
+
+脚本检查 `--with-perl`、PL/Perl / PL/PerlU 产物、`plperl.so` 的 `libperl` 链接，
+启动临时实例创建扩展和函数并验证结果，通过时输出 `PLPERL_OK`。
