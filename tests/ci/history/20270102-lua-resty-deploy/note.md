@@ -24,3 +24,23 @@
    `deploy_runtime_data_reports_conflicting_files_with_both_packages`（冲突信息含两个包名）。
 5. `cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、
    `cargo test --workspace` 全过；`scripts/check-bundles.py` 通过。
+
+## 与 ModSecurity（含 LuaJIT）联合（2027-01-02）
+
+独立根目录 `/home/z/testphp/build/lua-waf-verify2`：
+`install nginx@1.31 --component lua-nginx-module --component
+'modsecurity=dep:libmodsecurity[maxmind,ssdeep,lmdb,lua,curl,libxml2]'`，19 个节点，rc=0。
+
+- `ldd`：`ngx_http_lua_module.so`、`ngx_http_modsecurity_module.so`、`libmodsecurity.so.3`
+  都解析到产品树 `lib/phprt/libluajit-5.1.so.2`。
+- 配置同时 `load_module` 两个模块、`modsecurity on`，规则：`SecRule ARGS "@rx attack"`
+  拒绝 + `SecRuleScript` 的 Lua 脚本检查 `X-Api-Version`（<2 返回字符串拒绝）。
+- 隐藏 `.phprt/opt/luajit-*` 后启动 `sbin/nginx`：
+  - `/ping` → 200
+  - `/lua`（`require("ngx.re")` + `re.split`，再调 `ngx.re.match`）→ 200，输出
+    `lua-ok-3-a+b+c` 和 `match-table: ...`，证明确实加载了产品树 `share/lua/5.1` 的
+    resty.core/ngx 模块
+  - `/lua?q=attack` → 403（ModSecurity phase 2 阻断）
+  - `/lua` 带 `X-Api-Version: 1` → 403（ModSecurity 的 `SecRuleScript` Lua 脚本命中）
+  - `/lua` 带 `X-Api-Version: 2` → 200，Lua 仍正常输出
+- 走 `remove` 之外没有残留异常；`share/lua/5.1`、`lib/phprt` 的库解析路径都在产品树内。
