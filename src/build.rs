@@ -4580,6 +4580,7 @@ fn deploy_libs(
 
     // 共享闭包：产品 + standalone 组件，只收 shared 变体，排除产品自管的依赖。
     let runtime = runtime_deps(reg, sel, features, order)?;
+    deploy_runtime_data(reg, requests, tree, deps, &runtime, self_managed)?;
     let mut runtime_deps: Vec<RuntimeDep> = Vec::new();
     for name in &runtime {
         if self_managed.contains(name) {
@@ -4726,6 +4727,211 @@ fn deploy_libs(
         opt,
         &runtime_lib_files,
     )
+}
+
+/// 安装阶段把 runtime 闭包里 dep 声明的运行时数据目录复制到产品树，并维护
+/// `.phprt-files.json` 清单（下次安装 / 删组件时清理旧目录）。不区分变体的 dep
+/// 也参与；static 变体跳过；`self_managed` 的槽不复制。
+fn deploy_runtime_data(
+    reg: &Registry,
+    requests: &Requests,
+    tree: &Path,
+    deps: &BTreeMap<DepKey, DepEntry>,
+    runtime: &BTreeSet<String>,
+    self_managed: &BTreeSet<String>,
+) -> Result<()> {
+    let manifest = tree.join(".phprt-files.json");
+    let mut wanted: BTreeSet<String> = BTreeSet::new();
+    let mut sources: Vec<(String, String, PathBuf)> = Vec::new();
+    for name in runtime {
+        if self_managed.contains(name) {
+            continue;
+        }
+        let target = reg
+            .get(&format!("dep:{name}"))
+            .with_context(|| format!("运行时数据 {name} 不在 registry 里"))?;
+        if target.runtime_dirs.is_empty() {
+            continue;
+        }
+        let actual: DepVariant = match variant::resolve(requests, name, Some(Variant::Shared)) {
+            Some(actual) => actual,
+            None => continue,
+        };
+        if actual == Some(Variant::Static) {
+            continue;
+        }
+        let entry = deps.get(&(name.clone(), actual)).with_context(|| {
+            format!(
+                "运行时数据 {name}@{} 缺少构建条目",
+                actual.map(|v| v.as_str()).unwrap_or("")
+            )
+        })?;
+        for rel in &target.runtime_dirs {
+            crate::recipe::check_relative(rel, &format!("dep:{name} 的 runtime_dirs"))?;
+            let source = entry.prefix.join(rel);
+            let meta = fs::symlink_metadata(&source).with_context(|| {
+                format!(
+                    "dep:{name} 声明的运行时目录 {rel} 不存在: {}",
+                    source.display()
+                )
+            })?;
+            if !meta.is_dir() {
+                bail!(
+                    "dep:{name} 声明的运行时路径 {rel} 不是目录: {}",
+                    source.display()
+                );
+            }
+            wanted.insert(rel.clone());
+            sources.push((rel.clone(), name.clone(), source));
+        }
+    }
+
+    // 旧清单里的目录和本次要写的目录都先清掉，避免残留旧文件；两个清单里的
+    // 相对路径都要重新校验，防止手改后的清单指向树外。
+    let mut old: Vec<String> = Vec::new();
+    if manifest.is_file() {
+        let text = fs::read_to_string(&manifest)
+            .with_context(|| format!("读不了 {}", manifest.display()))?;
+        if !text.trim().is_empty() {
+            old = serde_json::from_str(&text)
+                .with_context(|| format!("{} 不是目录列表 JSON", manifest.display()))?;
+        }
+    }
+    let mut remove: BTreeSet<String> = wanted.clone();
+    for dir in &old {
+        crate::recipe::check_relative(dir, "安装树清单 .phprt-files.json")?;
+        remove.insert(dir.clone());
+    }
+    let mut remove: Vec<String> = remove.into_iter().collect();
+    remove.sort_by_key(|dir| std::cmp::Reverse(Path::new(dir).components().count()));
+    for dir in &remove {
+        let dest = tree.join(dir);
+        match fs::symlink_metadata(&dest) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&dest)
+                .with_context(|| format!("清不了旧运行时目录 {}", dest.display()))?,
+            Ok(_) => fs::remove_file(&dest)
+                .with_context(|| format!("清不了旧运行时文件 {}", dest.display()))?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).with_context(|| format!("读不了 {}", dest.display()));
+            }
+        }
+    }
+
+    let mut seen: BTreeMap<PathBuf, (String, RuntimeItem)> = BTreeMap::new();
+    for (dir, name, source) in &sources {
+        let mut items = BTreeMap::new();
+        collect_runtime_tree(source, source, &mut items)?;
+        for (rel, item) in items {
+            let dest_rel = Path::new(dir).join(&rel);
+            let dest = tree.join(&dest_rel);
+            if let Some((previous, old_item)) = seen.get(&dest_rel) {
+                if !runtime_item_same(old_item, &item)? {
+                    bail!(
+                        "运行时目录冲突: dep:{previous} 和 dep:{name} 都提供 {} 但内容不同",
+                        dest_rel.display()
+                    );
+                }
+                continue;
+            }
+            match &item {
+                RuntimeItem::Dir => {
+                    fs::create_dir_all(&dest)
+                        .with_context(|| format!("建不了 {}", dest.display()))?;
+                    let mode = fs::metadata(source.join(&rel))?.permissions();
+                    fs::set_permissions(&dest, mode)
+                        .with_context(|| format!("改不了权限 {}", dest.display()))?;
+                }
+                RuntimeItem::File(src) => {
+                    if let Some(parent) = dest.parent() {
+                        fs::create_dir_all(parent)
+                            .with_context(|| format!("建不了 {}", parent.display()))?;
+                    }
+                    fs::copy(src, &dest).with_context(|| {
+                        format!("复制不了 {} -> {}", src.display(), dest.display())
+                    })?;
+                }
+                RuntimeItem::Link(link) => {
+                    if let Some(parent) = dest.parent() {
+                        fs::create_dir_all(parent)
+                            .with_context(|| format!("建不了 {}", parent.display()))?;
+                    }
+                    std::os::unix::fs::symlink(link, &dest)
+                        .with_context(|| format!("建不了软链 {}", dest.display()))?;
+                }
+            }
+            seen.insert(dest_rel, ((name.clone()), item));
+        }
+    }
+
+    let wanted: Vec<String> = wanted.into_iter().collect();
+    if wanted.is_empty() {
+        if manifest.is_file() {
+            fs::remove_file(&manifest).with_context(|| format!("删不了 {}", manifest.display()))?;
+        }
+    } else {
+        let text = serde_json::to_string_pretty(&wanted)?;
+        fs::write(&manifest, format!("{text}\n"))
+            .with_context(|| format!("写不了 {}", manifest.display()))?;
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+enum RuntimeItem {
+    Dir,
+    File(PathBuf),
+    Link(PathBuf),
+}
+
+fn runtime_item_same(a: &RuntimeItem, b: &RuntimeItem) -> Result<bool> {
+    match (a, b) {
+        (RuntimeItem::Dir, RuntimeItem::Dir) => Ok(true),
+        (RuntimeItem::Link(a), RuntimeItem::Link(b)) => Ok(a == b),
+        (RuntimeItem::File(a), RuntimeItem::File(b)) => {
+            let a = fs::read(a).with_context(|| format!("读不了 {}", a.display()))?;
+            let b = fs::read(b).with_context(|| format!("读不了 {}", b.display()))?;
+            Ok(a == b)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn collect_runtime_tree(
+    base: &Path,
+    dir: &Path,
+    out: &mut BTreeMap<PathBuf, RuntimeItem>,
+) -> Result<()> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("读不了运行时目录 {}", dir.display()))?
+    {
+        entries.push(entry?);
+    }
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(base)
+            .with_context(|| format!("运行时路径不在目录内: {}", path.display()))?
+            .to_path_buf();
+        let meta =
+            fs::symlink_metadata(&path).with_context(|| format!("读不了 {}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            out.insert(
+                rel,
+                RuntimeItem::Link(
+                    fs::read_link(&path)
+                        .with_context(|| format!("读不了软链 {}", path.display()))?,
+                ),
+            );
+        } else if meta.is_dir() {
+            out.insert(rel, RuntimeItem::Dir);
+            collect_runtime_tree(base, &path, out)?;
+        } else {
+            out.insert(rel, RuntimeItem::File(path));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -5978,6 +6184,7 @@ mod tests {
             build: None,
             variant: None,
             artifacts: vec![],
+            runtime_dirs: vec![],
             rebuild: None,
             lto: None,
             ccwrap: None,
@@ -6440,6 +6647,159 @@ mod tests {
             .apply(&mut env);
             assert_eq!(env["CC"], wrapped);
         }
+    }
+
+    #[test]
+    fn deploy_runtime_data_copies_merges_and_cleans() {
+        let root = std::env::temp_dir().join(format!("phprt-runtime-data-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let tree = root.join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        let core = root.join("core");
+        let cache = root.join("cache");
+        fs::create_dir_all(core.join("share/lua/5.1/resty/core")).unwrap();
+        fs::create_dir_all(cache.join("share/lua/5.1/resty/lrucache")).unwrap();
+        fs::write(core.join("share/lua/5.1/resty/core.lua"), "core").unwrap();
+        fs::write(core.join("share/lua/5.1/resty/core/a.lua"), "a").unwrap();
+        fs::write(cache.join("share/lua/5.1/resty/lrucache.lua"), "lru").unwrap();
+
+        let script = || {
+            Some(crate::flow::BuildFlow::Script(crate::flow::ScriptFlow {
+                configure: vec![],
+                make: vec!["true".into()],
+                shared: None,
+                static_: None,
+            }))
+        };
+        let mut a = dep("core", &[]);
+        a.name = "lua-resty-core".into();
+        a.build = script();
+        a.runtime_dirs = vec!["share/lua/5.1".into()];
+        let mut b = dep("cache", &[]);
+        b.name = "lua-resty-lrucache".into();
+        b.build = script();
+        b.runtime_dirs = vec!["share/lua/5.1".into()];
+        let reg = Registry::from_targets(vec![a, b]).unwrap();
+
+        let requests: Requests = BTreeMap::from([
+            (
+                "lua-resty-core".to_owned(),
+                BTreeMap::from([(None, "test".to_owned())]),
+            ),
+            (
+                "lua-resty-lrucache".to_owned(),
+                BTreeMap::from([(None, "test".to_owned())]),
+            ),
+        ]);
+        let entry = |prefix: PathBuf| DepEntry {
+            package: String::new(),
+            version: "1".into(),
+            prefix,
+            build_id: "id".into(),
+            record: String::new(),
+        };
+        let deps: BTreeMap<DepKey, DepEntry> = BTreeMap::from([
+            (("lua-resty-core".to_owned(), None), entry(core.clone())),
+            (
+                ("lua-resty-lrucache".to_owned(), None),
+                entry(cache.clone()),
+            ),
+        ]);
+        let runtime: BTreeSet<String> = ["lua-resty-core", "lua-resty-lrucache"]
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        let empty = BTreeSet::new();
+        deploy_runtime_data(&reg, &requests, &tree, &deps, &runtime, &empty).unwrap();
+
+        let lua = tree.join("share/lua/5.1");
+        assert_eq!(
+            fs::read_to_string(lua.join("resty/core.lua")).unwrap(),
+            "core"
+        );
+        assert_eq!(
+            fs::read_to_string(lua.join("resty/core/a.lua")).unwrap(),
+            "a"
+        );
+        assert_eq!(
+            fs::read_to_string(lua.join("resty/lrucache.lua")).unwrap(),
+            "lru"
+        );
+        let manifest = tree.join(".phprt-files.json");
+        let dirs: Vec<String> =
+            serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
+        assert_eq!(dirs, ["share/lua/5.1"]);
+
+        // 再装一次只留下当前闭包：旧目录里的文件先清掉，不残留 lrucache。
+        let only_core: BTreeSet<String> =
+            ["lua-resty-core"].iter().map(|s| (*s).to_owned()).collect();
+        deploy_runtime_data(&reg, &requests, &tree, &deps, &only_core, &empty).unwrap();
+        assert!(lua.join("resty/core.lua").is_file());
+        assert!(!lua.join("resty/lrucache.lua").exists());
+
+        // 闭包里没有声明 runtime_dirs 的依赖：目录和清单都清掉。
+        deploy_runtime_data(&reg, &requests, &tree, &deps, &BTreeSet::new(), &empty).unwrap();
+        assert!(!tree.join("share/lua/5.1").exists());
+        assert!(!manifest.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deploy_runtime_data_reports_conflicting_files_with_both_packages() {
+        let root =
+            std::env::temp_dir().join(format!("phprt-runtime-conflict-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let tree = root.join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        let a_dir = root.join("a");
+        let b_dir = root.join("b");
+        for (dir, content) in [(&a_dir, "one"), (&b_dir, "two")] {
+            fs::create_dir_all(dir.join("share/lua/5.1")).unwrap();
+            fs::write(dir.join("share/lua/5.1/resty.lua"), content).unwrap();
+        }
+        let script = || {
+            Some(crate::flow::BuildFlow::Script(crate::flow::ScriptFlow {
+                configure: vec![],
+                make: vec!["true".into()],
+                shared: None,
+                static_: None,
+            }))
+        };
+        let mut a = dep("a", &[]);
+        a.build = script();
+        a.runtime_dirs = vec!["share/lua/5.1".into()];
+        let mut b = dep("b", &[]);
+        b.build = script();
+        b.runtime_dirs = vec!["share/lua/5.1".into()];
+        let name = |t: &mut Target, n: &str| {
+            t.name = n.to_owned();
+        };
+        name(&mut a, "lua-a");
+        name(&mut b, "lua-b");
+        let reg = Registry::from_targets(vec![a, b]).unwrap();
+        let requests: Requests = BTreeMap::from([
+            ("lua-a".to_owned(), BTreeMap::from([(None, "t".to_owned())])),
+            ("lua-b".to_owned(), BTreeMap::from([(None, "t".to_owned())])),
+        ]);
+        let entry = |prefix: PathBuf| DepEntry {
+            package: String::new(),
+            version: "1".into(),
+            prefix,
+            build_id: "id".into(),
+            record: String::new(),
+        };
+        let deps: BTreeMap<DepKey, DepEntry> = BTreeMap::from([
+            (("lua-a".to_owned(), None), entry(a_dir)),
+            (("lua-b".to_owned(), None), entry(b_dir)),
+        ]);
+        let runtime: BTreeSet<String> =
+            ["lua-a", "lua-b"].iter().map(|s| (*s).to_owned()).collect();
+        let err = deploy_runtime_data(&reg, &requests, &tree, &deps, &runtime, &BTreeSet::new())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("lua-a"), "{err}");
+        assert!(err.contains("lua-b"), "{err}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

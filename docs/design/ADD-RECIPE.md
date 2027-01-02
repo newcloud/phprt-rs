@@ -27,6 +27,18 @@
 版本写在 `packages/tools/<名字>/package.toml` 的 `version`，不建 `source.toml`；一旦有
 `source.toml`，`package.toml` 不能再写 `version`，加载时报错。
 
+### 运行时数据目录
+
+纯数据依赖（没有 `.so` / `.a`，例如 Lua 模块）仍然装进自己的 `{prefix}`，并声明要
+部署到产品树的目录：
+
+```python
+runtime_dirs = ["share/lua/5.1"]
+```
+
+安装阶段 phprt 把这个目录复制到产品树的同样相对路径，并写 `.phprt-files.json`；
+目录不存在、不是目录或两个依赖同路径文件内容不同都会报错。该字段不进 `build_id`。
+
 ## 1.1 包内 `share/`：可选的使用配置与知识留存
 
 把包相关的使用配置、经验记录和测试脚本放在包自己的 `share/` 里，是一个**可选做法，

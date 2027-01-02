@@ -37,7 +37,9 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
     zlib-ng-compat-2.3.3-b660c6a1/…
   php-8.5.13/                         # 安装树（每补丁一个）
     lib/phprt/                        # 运行时 .so（从 opt 复制）
+    share/lua/5.1/                    # 声明了 runtime_dirs 的依赖数据（如 lua-resty）
     .phprt-deps.json                  # 依赖记录（只写不读）
+    .phprt-files.json                 # runtime_dirs 部署的目录清单
   php-8.5/state.json                  # 方案 + 版本（不含 build_id）
   build/
     build-php@8.5/
@@ -208,7 +210,10 @@ opt store 和已有的 tool 前缀（`.phprt/build/tools/`）同构：项目级�
 6. 落盘：每条依赖成功后立即写它自己的 `build.json`；产品全部成功后写
    `.phprt-deps.json`。产品阶段失败时，已完成的依赖仍可直接复用。
 7. 运行时：`deploy_libs()` 从条目真实前缀复制 `.so` 到 `lib/phprt`，再用
-   `patchelf` 设 `$ORIGIN`。
+   `patchelf` 设 `$ORIGIN`；`deploy_runtime_data()` 把声明了 `runtime_dirs` 的依赖目录
+   复制到 `{tree}/<目录>`（不区分变体的依赖也参与，static 跳过），并读写
+   `{tree}/.phprt-files.json` 清单，清理本次不再部署的旧目录。`runtime_dirs` 不进
+   `build.json` / `build_id`，改它不会触发依赖重编。
 
 构建环境和 `{dep:名字}` 按节点变体选真实前缀：static 节点取 static 条目，shared
 节点取 shared 条目。产品构建时 pkg-config 的 `--static` 包装脚本按节点环境变量

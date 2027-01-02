@@ -1457,6 +1457,10 @@ pub struct BuildDefinition {
     pub build: Option<crate::flow::BuildFlow>,
     #[serde(default)]
     pub artifacts: Vec<String>,
+    /// dep 前缀下要部署到产品树的运行时数据目录（相对安装前缀）；只用于 dep，
+    /// 不进构建命令 / build_id，改它不触发重编。
+    #[serde(default)]
+    pub runtime_dirs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebuild: Option<String>,
     /// recipe 顶层 LTO 声明，只用于 Product / Dep Recipe；省略等价于 `"on"`。
@@ -1519,6 +1523,7 @@ impl BuildDefinition {
                     ("runtime_ignore", !self.runtime_ignore.is_empty()),
                     ("feature_checks", !self.feature_checks.is_empty()),
                     ("rebuild", self.rebuild.is_some()),
+                    ("runtime_dirs", !self.runtime_dirs.is_empty()),
                     ("prebuilt", self.prebuilt),
                 ] {
                     if present {
@@ -1540,6 +1545,7 @@ impl BuildDefinition {
                     ("feature_checks", !self.feature_checks.is_empty()),
                     ("lto", self.lto.is_some()),
                     ("build", self.build.is_some()),
+                    ("runtime_dirs", !self.runtime_dirs.is_empty()),
                 ] {
                     if present {
                         bail!("{at}: {role_name} 不允许字段 {name}");
@@ -1597,6 +1603,7 @@ impl BuildDefinition {
                     ("rebuild", self.rebuild.is_some()),
                     ("lto", self.lto.is_some()),
                     ("ccwrap", self.ccwrap.is_some()),
+                    ("runtime_dirs", !self.runtime_dirs.is_empty()),
                 ] {
                     if present {
                         bail!("{at}: tool 不允许字段 {name}");
@@ -1609,6 +1616,9 @@ impl BuildDefinition {
             bail!("{at}: tool 不允许字段 compiler_conflicts（工具按宿主工具链构建）");
         }
         validate_compiler_conflicts(&self.compiler_conflicts, &at.to_string())?;
+        for dir in &self.runtime_dirs {
+            check_relative(dir, &format!("{at}: runtime_dirs"))?;
+        }
         validate_needs(&self.needs, &at.to_string())?;
         validate_component_needs(&self.component_needs, &at.to_string())?;
         validate_runtime_ignore(&self.runtime_ignore, &at.to_string(), role_name)?;
@@ -1995,6 +2005,9 @@ pub struct ResolvedTarget {
     /// `fresh` 删除源码目录后从下载缓存重新解压。只影响工作区，不进 build_id。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebuild: Option<String>,
+    /// dep：前缀下要部署到产品树的运行时数据目录（相对安装前缀）；不进 build_id。
+    #[serde(default)]
+    pub runtime_dirs: Vec<String>,
     /// recipe 顶层 LTO 声明（`on` / `off` / `self`），只用于 Product / Dep Recipe；
     /// 省略等价于 `"on"`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4691,6 +4704,7 @@ fn resolved_from_definition(definition: BuildDefinition, meta: ResolvedMetadata)
     target.configure_options = definition.configure_options.clone();
     target.build = definition.build.clone();
     target.artifacts = definition.artifacts.clone();
+    target.runtime_dirs = definition.runtime_dirs.clone();
     target.rebuild = definition.rebuild.clone();
     target.lto = definition.lto;
     target.ccwrap = definition.ccwrap;

@@ -61,7 +61,13 @@ phprt install nginx@1.29 --modules="http_ssl,http_v2"
 static 时模块和本体是同一个链接单元，pcre2 可以静态链接（本章下面的 pcre2 约束
 只对 `dynamic` 生效）。
 它依赖 LuaJIT，以及 lua-resty-core / lua-resty-lrucache；这些依赖由 recipe 声明，不需要
-手工安装。
+手工安装。两个 Lua 库装进各自的 opt 前缀，安装阶段复制到产品树的
+`share/lua/5.1/{resty,ngx}`；`lua-nginx-module` 在创建 Lua VM 时把
+`<nginx 安装目录>/share/lua/5.1/?.lua` 加到默认 `package.path` 最前面（目录取运行时的
+`cycle->prefix`，跟随 `-p`），所以直接启动 `sbin/nginx` 就能 `require "resty.core"`，
+不需要设置 `LUA_PATH` 或改配置。自己在 `lua_package_path` 里用 `;;` 时会回落到这个
+默认路径；写死路径且不用 `;;` 时按自己的配置覆盖。`share/lua/5.1` 由 phprt 管理，
+不要手改；产品树根的 `.phprt-files.json` 记录部署的目录。
 
 lua-nginx-module 的补丁号和 lua-resty-core 一一对应：`resty.core` 启动时用相等判断
 校验 `ngx_lua_version`。当前 catalog 提供的是 lua-nginx-module `0.10.29` 配
@@ -413,7 +419,9 @@ nginx 本体。
 ├── sbin/nginx
 ├── modules/*.so
 ├── etc/nginx.conf
-└── lib/phprt/...          # 依赖库，rpath 指向这里
+├── share/lua/5.1/...      # lua-resty-core / lua-resty-lrucache（装过 lua-nginx-module 时）
+├── lib/phprt/...          # 依赖库，rpath 指向这里
+└── .phprt-files.json      # 由 phprt 部署的运行时数据目录清单
 ```
 
 - `add` / `remove` 遇到 fold 组件会提示重编代价；非交互环境需要 `--force` 确认。

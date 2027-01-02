@@ -1,0 +1,26 @@
+# lua-resty 部署到产品树（2027-01-02）
+
+- 两个 dep recipe 改为装进自己的前缀，声明 `artifacts = ["share/lua/5.1"]`、
+  `runtime_dirs = ["share/lua/5.1"]`，不再写 `{dep:luajit}` 前缀。
+- `src/build.rs` 新增 `deploy_runtime_data()`：安装阶段按 runtime 闭包复制
+  `runtime_dirs` 到 `{tree}/<目录>`，合并多个包、冲突报错、写 `.phprt-files.json`、
+  清理旧清单里不再需要的目录；不区分变体的 dep 参与，static 跳过，`self_managed` 跳过。
+  `runtime_dirs` 不进 `build.json` / `build_id`。
+- `lua-nginx-module` 的 `prepare` 给 `src/ngx_http_lua_util.c` 打补丁：主 Lua VM
+  初始化时把 `<cycle->prefix>/share/lua/5.1/?.lua` 加到默认 `package.path` 最前面。
+
+验证（`/home/z/testphp/build/lua-nginx-verify`，`phprt-lua` 为本提交构建的二进制）：
+
+1. `add nginx@1.31 lua-nginx-module` + `install nginx@1.31` 成功；
+   产品树 `share/lua/5.1` 下 37 个 `.lua`，两个 dep 自己的 opt 前缀也各有 37 个，
+   `build.json` 的 `artifacts` 是 `["{prefix}/share/lua/5.1"]`，`.phprt-files.json`
+   内容为 `["share/lua/5.1"]`。
+2. 把 `.phprt/opt/luajit-2.1-20261117-2d7473f8` 临时改名，直接运行
+   `<tree>/sbin/nginx -p <tree> -c <conf>`，`/lua` 返回 `lua-ok`；恢复后把整个安装树
+   复制到新目录并用 `-p <新目录>` 启动，`/lua` 仍返回 `lua-ok`（路径跟随 `cycle->prefix`）。
+3. `remove nginx@1.31 lua-nginx-module --force` 成功：`share/lua/5.1` 与
+   `.phprt-files.json` 都消失，重编 nginx 后其余产物正常。
+4. 单元测试：`deploy_runtime_data_copies_merges_and_cleans`（合并、重装清理、闭包清空）、
+   `deploy_runtime_data_reports_conflicting_files_with_both_packages`（冲突信息含两个包名）。
+5. `cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、
+   `cargo test --workspace` 全过；`scripts/check-bundles.py` 通过。

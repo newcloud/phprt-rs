@@ -1761,6 +1761,7 @@ mod tests {
             build: None,
             variant: None,
             artifacts: vec![],
+            runtime_dirs: vec![],
             rebuild: None,
             lto: None,
             ccwrap: None,

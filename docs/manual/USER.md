@@ -1874,6 +1874,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | 依赖库 | `product-local`：`{tree}/<产品 profile 的 runtime.lib_dir>`；`shared-opt`：不从 opt 复制，入口产物 rpath 指向 `<opt>/<包名>-<版本>-<8 位 build_id>/lib` |
 | dep 前缀 | `<opt>/<包名>-<版本>-<8 位 build_id>`；provider 用具体包名。本地 opt 默认 `.phprt/opt`，全局 `~/phprtopt` |
 | 依赖记录 | `{tree}/.phprt-deps.json`（全局模式在 `<prefix>/.phprt-deps.json`）；记录本树链接的 dep `build_id`，只写不读，与 state 无关 |
+| 运行时数据目录 | 依赖 recipe 的 `runtime_dirs` 声明的前缀内目录（如 lua-resty 的 `share/lua/5.1`）复制到 `{tree}/<目录>`；清单 `{tree}/.phprt-files.json` 记录本树部署的目录，卸载 / 重装时清理，目录不进 `build_id` |
 | 源码缓存 | `<root>/.phprt/downloads/<包名>/<URL 最后一段>` |
 | 依赖工作区 / 源码根 | `.phprt/build/deps/src/<包名>/<stem>-<8 位 build_id>-<opt8>/`，源码根是其下 `src/`；`build-session` 在工作区根；不同 `build_id` / opt 根隔离 |
 | 解压目录（产品或组件） | `.phprt/build/build-<安装目标>@<系列>/<包名>/<源码目录名>`（默认，跟随 `local_internal_dir`） |

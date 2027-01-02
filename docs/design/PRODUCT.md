@@ -465,6 +465,13 @@ State 缺少 `target` / `tag` / `package_name` 时按默认目标兼容读取，
   `build.json`。`remove` 直接改树时同样先使旧 marker 失效。
 - Recipe 不声明 Strip；Strip 参数只由 Bundle 和 CLI 提供。
 
+### 运行时数据目录
+
+依赖 recipe 的 `runtime_dirs`（相对 dep 安装前缀）由安装阶段的 `deploy_runtime_data()`
+复制到产品树同样的相对路径；不区分变体的依赖也参与，static 变体跳过，`self_managed`
+的槽不复制。多个依赖写同一目录时合并，同一相对路径内容不同报错并指出两个包名。
+部署过的目录写在 `{tree}/.phprt-files.json`，下次安装或删除组件时清掉不再需要的目录。
+
 ## 5. 安装后动作
 
 `post_install` 是动作列表，只允许以下四类：

@@ -58,7 +58,7 @@ old_recipes/                     # 旧布局本机归档，Git 忽略，不参�
 | `bundles/product/<产品>/<产品>@<系列>.toml`（默认 Tag）或 `<产品>-<tag>@<系列>.toml`（非默认 Tag） | TOML | `[product]`（固定 Header `product` / `series` / `package_name` / `tag` + 产品 `features`）、`[components]` 组件线、`[deps]`（可带 `pin`）、`[dep_sources]`、`[component_options]`、`[dep_options]`、domain 默认值、文件最后的 `[default_components]`（条目 `{}`） | 对应安装目标的默认值；没有 default Tag 时不会自动选其他 Tag |
 | `packages/product/<产品>/<产品>.star` | Starlark | 产品怎么构建：`TARGET`、`bundled_disable`、`domain`、`toolchain` | 构建产品本体 |
 | `packages/components/<产品>/<名字>/<名字>.star` | Starlark | 组件怎么构建：`modes`、`needs`、`features`、`prepare`；多版本线可在 `[compat.<线>].recipe` 指向同目录独立 Star（如 `swoole`） | 选中该组件时参与方案和构建 |
-| `packages/dep/<名字>/<名字>.star` | Starlark | 依赖库怎么构建：`build`（autoconf / cmake / script）、依赖、产物 | 被产品 / 组件通过 `needs` 或 feature 引入 |
+| `packages/dep/<名字>/<名字>.star` | Starlark | 依赖库怎么构建：`build`（autoconf / cmake / script）、依赖、产物、要部署到产品树的 `runtime_dirs`（如纯 Lua 模块的 `share/lua/5.1`） | 被产品 / 组件通过 `needs` 或 feature 引入 |
 
 几条容易混的规则：
 

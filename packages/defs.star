@@ -200,6 +200,7 @@ def dep(
         ignored = {},
         build = None,
         artifacts = [],
+        runtime_dirs = [],
         rebuild = "incremental",
         lto = None,
         ccwrap = None,
@@ -214,6 +215,8 @@ def dep(
 
     tools 是构建期工具要求；dep() 自动补齐 make / ar / ranlib / sh 基线。
     build 用 autoconf(...) / cmake(...) / meson(...) / script(...) 声明构建方式。
+    运行时数据目录（只用于 dep）：`runtime_dirs` 是 dep 前缀下要部署到产品树的目录，
+    相对安装前缀；只影响安装阶段的复制，不进构建命令和 build_id。
     rebuild = "fresh" 时重建会删除旧源码目录后重新解压。
     lto = "off" 声明这个包不参与 LTO（例如 libaio 的 .symver 内联汇编）；
     lto = "self" 声明由 recipe 通过 ctx["lto"] 控制上游 LTO 开关，phprt 不注入
@@ -240,6 +243,8 @@ def dep(
         "rebuild": rebuild,
         "desc": desc,
     }
+    if runtime_dirs:
+        out["runtime_dirs"] = runtime_dirs
     if compiler_conflicts:
         out["compiler_conflicts"] = compiler_conflicts
     if toolchain != None:

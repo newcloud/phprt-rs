@@ -78,7 +78,7 @@
 | [固定范式基础重构](plan/固定范式基础重构.md) | 当前基础重构的执行方案：固定范式、单一 Plan、执行边界和分阶段验收 |
 | [Package 与 Bundle 声明模型梳理及渐进式重构](<plan/Package 与 Bundle 声明模型梳理及渐进式重构.md>) | Product Package 声明形态已被已完成的 Product Package 声明精简方案取代；本页保留其他方向的讨论，不修改 Bundle 和 Component Package |
 | [构建产物契约与运行时依赖解析重构](plan/构建产物契约与运行时依赖解析重构.md) | 把产物声明、产物消费、运行时加载拆成三个层次；产物 type、ELF 读取均已定。运行时部署已由 [DEPENDENCY-LAYOUT](history/completed/DEPENDENCY-LAYOUT.md) 落地，本方案余下产物契约 M1/M2 |
-| [lua-resty 运行时库的落盘与查找](plan/LUA-RESTY-LIBS.md) | `lua-resty-core` / `lua-resty-lrucache` 改为装进自己的 opt 前缀，安装阶段复制到产品树 `share/lua/5.1`，nginx 通过包装脚本或 `lua_package_path` 读取 |
+| [lua-resty 运行时库的落盘与查找](plan/LUA-RESTY-LIBS.md) | 已实现：`lua-resty-core` / `lua-resty-lrucache` 装进自己的 opt 前缀，安装阶段复制到产品树 `share/lua/5.1`；lua-nginx-module 按 `cycle->prefix` 把该目录加进默认 `package.path`，不需要包装脚本或改 conf |
 | [扩展与依赖主线版本升级方案](plan/扩展与依赖主线版本升级方案.md) | 汇总上游扫描发现的主线 / 补丁候选，约定旧线保留、按 PHP 系列实测兼容后写 Bundle 默认线，并覆盖 PHP、nginx、GreatSQL 的测试矩阵 |
 | [static-php-cli 剩余扩展接入方案](<plan/static-php-cli-剩余扩展接入方案.md>) | 汇总 static-php-cli 对比下的剩余外部/内置扩展、C2 余项、C3、C4、内置 `dba` / `odbc`、PIE 候选和版本补线；按项接入，每项测试通过后更新本页进度记录，作为剩余扩展接入的统一入口 |
 | [Toolchain 层重构](plan/TOOLCHAIN.md) | Toolchain 作为完整单元统一声明、`goruntime` 推广为 `[runtime]`、编译器 wrapper（分发 / 日志 / 泄漏审计 / 强制注入）与 Zig 接入；先参考 Spack、Nix、static-php-cli 再讨论 |

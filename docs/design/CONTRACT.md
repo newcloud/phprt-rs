@@ -884,6 +884,12 @@ TARGET = target
   cmake 使用独立构建目录，script 原样执行声明的命令；详见 §3.5。不要在 recipe 里写
   `--parallel`：并发数由 `phprt.toml` 的 `parallel` / `--parallel` 通过
   `CMAKE_BUILD_PARALLEL_LEVEL` 给。
+- `runtime_dirs` 声明 dep 前缀下要部署到产品树的运行时数据目录（相对安装前缀，例如
+  `["share/lua/5.1"]`）；只用于 Dep Recipe，不进构建命令和 `build_id`。安装阶段由
+  `deploy_runtime_data()` 复制到 `{tree}/<目录>`，目录可被多个 dep 合并；同一相对路径
+  内容不同报错（写出两个包名），内容相同跳过。不区分变体的 dep 也参与，static 变体跳过，
+  产品 `self_managed` 的槽不复制。清单写在 `{tree}/.phprt-files.json`，删除的目录和
+  重新安装不再需要的目录会清掉。
 - `rebuild` 控制重建时源码工作区的处理：`"incremental"`（默认）复用现有源码目录和
   构建目录；`"fresh"` 先删除源码目录，再从下载缓存重新解压。cmake 的独立构建目录
   （`{build}/cmake-build*`）在源码目录下，一起删除。只影响工作区，不进 `build_id`；
