@@ -44,3 +44,16 @@
   - `/lua` 带 `X-Api-Version: 1` → 403（ModSecurity 的 `SecRuleScript` Lua 脚本命中）
   - `/lua` 带 `X-Api-Version: 2` → 200，Lua 仍正常输出
 - 走 `remove` 之外没有残留异常；`share/lua/5.1`、`lib/phprt` 的库解析路径都在产品树内。
+
+
+## 追加验收（2027-01-02）
+
+- nginx 1.31.11 `--static` + lua-nginx-module + modsecurity（libmodsecurity lua feature）：
+  19 节点 rc=0；两个模块均 `--add-module` 编进本体、无 `modules/`；`ldd sbin/nginx`
+  只有 libm / libstdc++ / libgcc_s / libc；隐藏 `opt/luajit-*` 后 `/lua` 200 输出
+  `lua-ok-3-a+b+c`，`/lua?q=attack` 403，`SecRuleScript` v1 403 / v2 200。
+- nginx 1.29.8、1.30.9 各装 lua-nginx-module：产品树各 37 个 `.lua`、清单
+  `["share/lua/5.1"]`，`share/lua-demo.sh` 均 PASS。
+- `lua_package_path "$prefix/share/lua/5.1/?.lua;;"`：`/lua` 200；写死
+  `"/nonexistent/?.lua"`（不用 `;;`）时 nginx 启动失败（找不到 `resty.core`），确认
+  显式路径覆盖默认路径。

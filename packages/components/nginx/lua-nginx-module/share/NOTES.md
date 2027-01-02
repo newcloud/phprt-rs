@@ -63,11 +63,22 @@ NGINX_TREE=.phprt/nginx-1.31.11 bash lua-demo.sh
 - 与 `modsecurity=dep:libmodsecurity[...,lua,...]` 同装时两个模块共用产品树
   `lib/phprt/libluajit-5.1.so.2`，Lua 端点和 ModSecurity 的 `SecRuleScript` 同时工作；
   见 `packages/components/nginx/modsecurity/share/lua-demo.sh`。
+- **`--static` 模式（nginx 1.31.11）**：`install nginx@1.31 --static` 同时带
+  lua-nginx-module 和 modsecurity(lua feature)，19 个节点 rc=0；`nginx -V` 有
+  `--add-module=.../lua-nginx-module/...` 与 `--add-module=.../modsecurity/...`，无
+  `modules/` 目录；`ldd sbin/nginx` 只有 libm / libstdc++ / libgcc_s / libc；产品树
+  `share/lua/5.1` 37 个 `.lua`，清单 `["share/lua/5.1"]`；挪走 `opt/luajit-*` 后
+  `/lua` 200 输出 `lua-ok-3-a+b+c`，WAF 规则 403，`SecRuleScript` v1 403 / v2 200。
+- **nginx 1.29.8 / 1.30.9**：分别 `install nginx@<系列> --component lua-nginx-module`
+  成功，产品树各 37 个 `.lua`、清单 `["share/lua/5.1"]`，`share/lua-demo.sh` 均 PASS。
+- **`lua_package_path` 行为**：写 `"$prefix/share/lua/5.1/?.lua;;"` 时 `;;` 回落到
+  含产品树路径的默认值，`/lua` 200；写死 `"/nonexistent/?.lua"`（不用 `;;`）时 nginx
+  启动失败，报找不到 `resty.core`，确认用户显式路径会整体覆盖默认路径。
 
 ## 边界
 
-- 本次只实测 dynamic 模式（nginx 1.31.11）；static 模式走同一 `prepare` 补丁，但未在
-  本次重测。
-- 本次只实测 nginx 1.31；1.29/1.30 使用同一组件版本但未重编验证。
+- `--static` 只在 nginx 1.31.11 上实测；1.29/1.30 只测了 dynamic。
 - `resty.core` 与 `ngx_lua_version` 强绑定，升级 lua-nginx-module 要同时升级
   lua-resty-core。
+- LuaJIT 默认 `package.path` 末尾仍带 `/usr/local/share/lua/5.1` 回退项；要彻底禁止
+  宿主模块需另行处理 LuaJIT 默认路径。

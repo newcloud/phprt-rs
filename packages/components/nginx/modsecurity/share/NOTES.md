@@ -325,6 +325,11 @@ phprt install nginx@1.31 --component lua-nginx-module \
   `lua-ok-3-a+b+c`；`/lua?q=attack` 被 `SecRule ARGS "@rx attack"` 拦成 403；
   带 `X-Api-Version: 1` 被 `SecRuleScript` Lua 脚本拦成 403；带 `X-Api-Version: 2`
   仍 200 且 Lua 输出正常。
-- 自测脚本：`NGINX_TREE=<装好两个组件的树> bash lua-demo.sh`。
-- 边界：本次只测 dynamic 模式、nginx 1.31；`--static` 和 1.29/1.30 未重测；Lua 脚本
-  需要文件路径可读（`SecRuleScript` 指向 `${HERE}/lua-rule.lua` 或部署时自己的路径）。
+- 自测脚本：`NGINX_TREE=<装好两个组件的树> bash lua-demo.sh`（要求 dynamic 模块）。
+- **`--static` 联合（nginx 1.31.11）**：同一组组件加 `--static` 19 个节点 rc=0，两个模块
+  都编进本体（`nginx -V` 有两个 `--add-module`，无 `modules/`），`ldd sbin/nginx` 只
+  有 libm / libstdc++ / libgcc_s / libc；隐藏 `opt/luajit-*` 后 `/ping` 200、`/lua`
+  200 输出 `lua-ok-3-a+b+c`、`/lua?q=attack` 403、`SecRuleScript` v1 403 / v2 200。
+- 边界：本次只测 dynamic 的 lua-demo.sh、static 为手动同配置验证；nginx 1.29/1.30
+  联测未做；Lua 脚本需要文件路径可读（`SecRuleScript` 指向 `${HERE}/lua-rule.lua`
+  或部署时自己的路径）。
