@@ -14,3 +14,13 @@
   - 系统库依赖只写备注，不算失败；meson 闭包传递的 build_id 差异标为预期；
   - 实测 `--only lmdb --deps-variant static --paths wrapper,env`：2 组 ok；
     `--only libcurl --dep-lines openssl=3.5 --paths wrapper`：3 条线 ok（`meta.json` 记录 openssl=3.5）。
+
+## krb5 static 修复（同日追加）
+
+- 原因：上游多处定义同名全局变量（`master_keyblock`、`master_princ` 等，包括 tests），
+  GCC 10+ 默认 `-fno-common`，静态链接报 multiple definition。
+- 处理：recipe 的 make 命令传 `CFLAGS="$CFLAGS -fcommon"`（shared/static 都传）；
+  不改上游源码。
+- 验证：wrapper / 环境变量两条路径分别重编 krb5 shared 和 static，4 次全部 rc=0；
+  shared 的 `libverto.so.0` 解析到自己的 opt 前缀（`Using built-in libverto`），
+  static 产出 `libgssapi_krb5.a` 且无 `.so`。

@@ -24,6 +24,14 @@ def target(ctx):
                 # 源码自带的 util/verto，krb5 不再依赖宿主 /lib64/libverto.so.1。
                 "--without-system-verto",
             ],
+            # 上游 kadmin/dbutil/kdb5_util.c 和 lib/kadm5/srv/server_kdb.c 都有全局
+            # master_keyblock（tests 也有同名 master_princ 等全局变量），GCC 10+ 默认
+            # -fno-common 时静态链接报 multiple definition；-fcommon 恢复旧 C 的 tentative
+            # definition 合并行为，静态/共享都加（上游在 GCC 10 前就是这样编的）。
+            make = [
+                "make CFLAGS=\"$CFLAGS -fcommon\"",
+                "make install CFLAGS=\"$CFLAGS -fcommon\"",
+            ],
             # krb5 默认 shared=yes、static=no；切静态必须两个开关一起给。
             shared = {
                 "on": [],
