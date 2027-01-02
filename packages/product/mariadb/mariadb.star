@@ -135,7 +135,6 @@ def target(ctx):
     plugins_off = [
         "-DPLUGIN_COLUMNSTORE=NO",
         "-DPLUGIN_MROONGA=NO",
-        "-DPLUGIN_CONNECT=NO",
         "-DPLUGIN_OQGRAPH=NO",
         "-DPLUGIN_SPHINX=NO",
         "-DPLUGIN_SPIDER=NO",
@@ -194,7 +193,6 @@ def target(ctx):
                 "-DWITH_EXTERNAL_ZLIB=ON",
                 # 防止未管理的库通过 find_package 被宿主满足。
                 "-DCMAKE_DISABLE_FIND_PACKAGE_CURL=ON",
-                "-DCMAKE_DISABLE_FIND_PACKAGE_LibXml2=ON",
                 "-DCMAKE_DISABLE_FIND_PACKAGE_Boost=ON",
                 "-DCMAKE_DISABLE_FIND_PACKAGE_Judy=ON",
                 "-DCMAKE_DISABLE_FIND_PACKAGE_GSSAPI=ON",
@@ -277,6 +275,28 @@ def target(ctx):
                 ],
                 artifacts = ["lib/plugin/ha_rocksdb.so"],
                 desc = "MyRocks/RocksDB 存储引擎（需要 managed lz4/bzip2/snappy/zstd）",
+            ),
+            "connect": feature(
+                needs = ["libxml2"],
+                configure = [
+                    "-DPLUGIN_CONNECT=DYNAMIC",
+                    "-DCMAKE_DISABLE_FIND_PACKAGE_LibXml2=OFF",
+                    "-DCONNECT_WITH_LIBXML2=ON",
+                    "-DCONNECT_WITH_ODBC=OFF",
+                    "-DCONNECT_WITH_MONGO=OFF",
+                    "-DCONNECT_WITH_JDBC=OFF",
+                    "-DLIBXML2_INCLUDE_DIR={dep:libxml2}/include/libxml2",
+                    "-DLIBXML2_LIBRARY={dep:libxml2}/lib/libxml2.so",
+                ],
+                disable = [
+                    "-DPLUGIN_CONNECT=NO",
+                    "-DCONNECT_WITH_LIBXML2=OFF",
+                    "-DCONNECT_WITH_ODBC=OFF",
+                    "-DCONNECT_WITH_MONGO=OFF",
+                    "-DCONNECT_WITH_JDBC=OFF",
+                ],
+                artifacts = ["lib/plugin/ha_connect.so"],
+                desc = "CONNECT 存储引擎（managed libxml2 XML 支持，ODBC/Mongo/JDBC 关闭）",
             ),
             "provider-lz4": feature(
                 needs = ["lz4"],

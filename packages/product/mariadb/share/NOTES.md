@@ -3,8 +3,8 @@
 本目录是 `packages/product/mariadb/` 的使用与验证记录，不会自动复制进安装树。
 当前已实现核心产品（默认安装）以及默认关闭的 `systemd`、`jemalloc`、
 `mariabackup`、四个压缩 provider feature（`provider-lz4`、`provider-bzip2`、
-`provider-lzma`、`provider-snappy`）、客户端 zstd 压缩插件 `client-zstd` 和 RocksDB
-存储引擎 `rocksdb`；其他可选插件尚未作为 feature 接入。
+`provider-lzma`、`provider-snappy`）、客户端 zstd 压缩插件 `client-zstd`、RocksDB
+存储引擎 `rocksdb` 和 CONNECT 存储引擎 `connect`；其他可选插件尚未作为 feature 接入。
 
 ## 安装和版本
 
@@ -17,7 +17,8 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
   `zlib`（`zlib-ng-compat` 2.3）、`libaio` 0.3、`liburing` 2.15、`libxcrypt` 4.5、
   `libedit` 3.1、`ncurses` 6.5；启用压缩 provider feature 时另有
   `lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3；启用 `client-zstd` 或 `rocksdb`
-  时另有 `zstd` 1.6（1.6.0），`rocksdb` 还复用这四个库和核心 zlib。
+  时另有 `zstd` 1.6（1.6.0），`rocksdb` 还复用这四个库和核心 zlib；启用 `connect`
+  时另有 `libxml2` 2.15（2.15.4）并复用核心 zlib。
 - 依赖库复制到安装树 `lib/phprt/`；`bin/*`、`lib/*.so*`、`lib/plugin/*.so*` 通过
   `$ORIGIN` rpath 定位。
 - 安装布局 `INSTALL_LAYOUT=STANDALONE`：`bin/`（`mariadbd`、`mariadb` 等）、
@@ -43,6 +44,7 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
 | snappy | `-DPLUGIN_PROVIDER_SNAPPY=DYNAMIC` + `-DSNAPPY_INCLUDE_DIRS={dep:snappy}/include -DSNAPPY_LIBRARIES={dep:snappy}/lib/libsnappy.so` | managed snappy 1.3.1；插件 `provider_snappy.so` |
 | zstd（客户端压缩） | `-DCLIENT_PLUGIN_ZSTD=DYNAMIC` + `-DZSTD_INCLUDE_DIRS={dep:zstd}/include -DZSTD_LIBRARIES={dep:zstd}/lib/libzstd.so` | `libmariadb/cmake/FindZStd.cmake`；managed zstd 1.6.0；插件 `zstd.so` |
 | rocksdb（存储引擎） | `-DPLUGIN_ROCKSDB=DYNAMIC -DWITH_ROCKSDB_{LZ4,BZip2,Snappy,ZSTD}=ON` + 四组 `LZ4_*` / `BZIP2_*` / `SNAPPY_*` / `ZSTD_*` 查找变量 | `storage/rocksdb/build_rocksdb.cmake` 的 `check_lib()`；`MYSQL_ADD_PLUGIN` 输出 `ha_rocksdb.so` |
+| connect（存储引擎） | `-DPLUGIN_CONNECT=DYNAMIC -DCMAKE_DISABLE_FIND_PACKAGE_LibXml2=OFF -DCONNECT_WITH_LIBXML2=ON -DCONNECT_WITH_{ODBC,MONGO,JDBC}=OFF` + `-DLIBXML2_INCLUDE_DIR={dep:libxml2}/include/libxml2 -DLIBXML2_LIBRARY={dep:libxml2}/lib/libxml2.so` | 标准 `FindLibXml2`；managed libxml2 2.15.4；`MYSQL_ADD_PLUGIN` 输出 `ha_connect.so` |
 | providers 包装头 | `CMAKE_C_FLAGS` / `CMAKE_CXX_FLAGS` 加 `-iquote{build}/include/providers` | phprt wrapper 把依赖 `-I` 放在最前，会覆盖 `include/providers/{lz4.h,bzlib.h,lzma.h,snappy-c.h}`；`-iquote` 让服务端的带引号 include 优先命中包装头，插件用尖括号取真实依赖头 |
 
 ## 核心构建关闭项
@@ -51,8 +53,9 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
   `WITH_MARIABACKUP=NO`、`WITH_SYSTEMD=no`、`WITH_NUMA=OFF`、`WITH_SAFEMALLOC=OFF`、
   `ENABLE_DTRACE=OFF`。
 - `CLIENT_PLUGIN_ZSTD=OFF`：未启用 `client-zstd` feature 时由 feature `disable` 写入。
-- 大插件/引擎关闭：ColumnStore、Mroonga、CONNECT、OQGraph、Sphinx、Spider、
-  DuckDB、S3、Videx（仅 12.3）。
+- 大插件/引擎关闭：ColumnStore、Mroonga、OQGraph、Sphinx、Spider、DuckDB、S3、
+  Videx（仅 12.3）。
+- CONNECT 未启用 feature 时：`PLUGIN_CONNECT=NO`、`CONNECT_WITH_{LIBXML2,ODBC,MONGO,JDBC}=OFF`。
 - RocksDB 未启用 feature 时：`PLUGIN_ROCKSDB=NO`、`WITH_ROCKSDB_{LZ4,BZip2,Snappy,ZSTD}=OFF`。
 - 认证/密钥关闭：`PLUGIN_AUTH_PAM`、`PLUGIN_AUTH_PAM_V1`、`PLUGIN_AUTH_GSSAPI`、
   `PLUGIN_CRACKLIB_PASSWORD_CHECK`、`PLUGIN_AWS_KEY_MANAGEMENT`、
@@ -66,8 +69,9 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
   `CMAKE_DISABLE_FIND_PACKAGE_*`，因为 `rocksdb` feature 也要用 `FIND_PACKAGE` 查找它们。
 - 测试/示例插件关闭：auth_examples、daemon_example、example/debug key management、
   func_test、fulltext、type_test、test_versioning、test_sql_service；
-  `CMAKE_DISABLE_FIND_PACKAGE_{CURL,LibXml2,Boost,Judy,GSSAPI,LZO}=ON`（LibLZMA 由未选中
-  的 `provider-lzma` 关闭）防止宿主库被 `find_package` 拾取。
+  `CMAKE_DISABLE_FIND_PACKAGE_{CURL,Boost,Judy,GSSAPI,LZO}=ON`（LibLZMA 由未选中
+  的 `provider-lzma` 关闭；LibXml2 只在 CONNECT 子目录里查找，CONNECT 关闭时该子目录
+  直接返回）防止宿主库被 `find_package` 拾取。
 - `libarchive` 不是 mariabackup 的依赖（11.4/12.3 `extra/mariabackup` 不引用它），
   核心关闭 mariabackup 只是范围选择；后续 feature 打开 `WITH_MARIABACKUP=ON` 时不需要
   新增 libarchive。
@@ -209,7 +213,7 @@ phprt install mariadb@12.3 --feature provider-lz4,provider-bzip2,provider-lzma,p
   （1.3.1）已用 `phprt install --type=runtime-lib` 逐个验收（0 违规），并加入
   `package.toml` 两系列和两个 Bundle 的 `[deps]` / `[dep_sources]`（`managed`）。
 - 配置：四个 feature 分别声明 `needs` 为 `lz4` / `bzip2` / `xz` / `snappy`，启用时写
-  启用时 `PLUGIN_PROVIDER_*=DYNAMIC` 和上面的显式查找变量；未选中时 `disable` 写
+  `PLUGIN_PROVIDER_*=DYNAMIC` 和上面的显式查找变量；未选中时 `disable` 写
   `PLUGIN_PROVIDER_*=NO`（`provider-lzma` 另写 `CMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON`）。
   `PLUGIN_PROVIDER_LZO` 始终 `NO`。
 - 产物：`lib/plugin/provider_{lz4,bzip2,lzma,snappy}.so`；每个插件只 `DT_NEEDED`
@@ -314,6 +318,68 @@ phprt install mariadb@12.3 --feature rocksdb
   找不到这三个 managed 库；已从这三个 provider 移除该开关，只保留
   `PLUGIN_PROVIDER_*=NO`，未选中时不会生成 provider 插件。
 
+## connect feature
+
+`connect` 是默认关闭的产品 feature：
+
+```bash
+phprt install mariadb@11.4 --feature connect
+phprt install mariadb@12.3 --feature connect
+```
+
+- 依赖：`packages/dep/libxml2` 的 2.15.4 已用
+  `phprt install --type=runtime-lib libxml2@2.15` 验证 shared 产物（0 违规）；
+  `package.toml` 两系列和两个 Bundle 加 `libxml2 = ["2.15"]` / `managed`，复用核心 zlib。
+- 配置：启用时写 `PLUGIN_CONNECT=DYNAMIC`、`CMAKE_DISABLE_FIND_PACKAGE_LibXml2=OFF`、
+  `CONNECT_WITH_LIBXML2=ON`，并把 `LIBXML2_INCLUDE_DIR` 指到
+  `{dep:libxml2}/include/libxml2`、`LIBXML2_LIBRARY` 指到
+  `{dep:libxml2}/lib/libxml2.so`，同时 `CONNECT_WITH_{ODBC,MONGO,JDBC}=OFF`；未选中时写
+  `PLUGIN_CONNECT=NO` 和 `CONNECT_WITH_{LIBXML2,ODBC,MONGO,JDBC}=OFF`。
+  基础 configure 的 `CMAKE_DISABLE_FIND_PACKAGE_LibXml2=ON` 已移除（phprt 不允许基础参数
+  与 feature 重复同一 `-D` 选项；CONNECT 在 `PLUGIN_CONNECT=NO` 时子目录入口直接返回，
+  不会探测 LibXml2）。
+- 产物：`lib/plugin/ha_connect.so`，只 `DT_NEEDED` `libxml2.so.16` 和 `libz.so.1`，
+  rpath 为 `$ORIGIN:$ORIGIN/..:$ORIGIN/../phprt`，均解析到安装树 `lib/phprt/`；未链接
+  ODBC/Mongo/JVM；`mariadbd` 和 `lib/libmariadb.so.3` 不直接链接 libxml2。BSON / VCT /
+  ZIP（内置 minizip）/ REST / XMAP 保持上游默认开启。
+- 用法：`INSTALL SONAME 'ha_connect';` 后
+  `SELECT SUPPORT FROM information_schema.ENGINES WHERE ENGINE='CONNECT';` 为 `YES`；
+  CSV 表：`ENGINE=CONNECT TABLE_TYPE=CSV FILE_NAME='csv_t.csv' HEADER=1 SEP_CHAR=',' QUOTED=1`；
+  XML 表：`ENGINE=CONNECT TABLE_TYPE=XML FILE_NAME='data.xml' TABNAME='rows' OPTION_LIST='rownode=row,xmlsup=libxml2'`；
+  JSON 表：`ENGINE=CONNECT TABLE_TYPE=JSON FILE_NAME='json_t.json'`。
+- 独立验证脚本 `share/connect-test.sh <tree>`：
+  1. 检查 `ha_connect.so` 存在，`DT_NEEDED` 含 `libxml2.so.16`/`libz.so.1`，两者都解析到
+     安装树 `lib/phprt/`，且未链接 ODBC/Mongo/JVM；`mariadbd`/`libmariadb.so.3` 不直接
+     链接 libxml2；
+  2. 启动临时 `mariadbd`，`INSTALL SONAME 'ha_connect'`，断言插件 `ACTIVE`、引擎
+     `SUPPORT=YES`；
+  3. 创建 CSV 表写入两行，查询为 `2\t1:alpha,2:beta`，并校验数据目录生成
+     `connect_test/csv_t.csv` 且含 `alpha`；
+  4. 写 `connect_test/data.xml`，用 `xmlsup=libxml2` 的 XML 表读取两行，查询为
+     `2\t1:alpha,2:beta`；
+  5. 创建 JSON 表写入两行并查询为 `2\t1:alpha,2:beta`。
+- 实测结果：
+  - 11.4.14 / 12.3.4：独立临时项目根 `install mariadb@... --feature connect` 和
+    `audit` 通过；`connect-test.sh` 通过（`connect OK: plugin=ACTIVE, engine=YES,
+    CSV+XML(libxml2)+JSON OK`）；核心 `smoke-test.sh` 通过。
+- 构建警告（11.4 / 12.3 相同，共 13 条，均来自上游 `storage/connect`；未修改上游源码，
+  原因未查；构建成功且 CSV/XML/JSON 功能测试通过，其他代码路径影响未验证）：
+  - `ha_connect.cc:6490`（12.3 `:6470`）：`-Wdangling-else`（建议花括号）
+  - `csort.h:75`：`-Warray-bounds`（下标 200001 超出 `size_t[1000]`）
+  - `filter.cpp:1558`：`-Wstringop-truncation`（`__builtin_strncat` 复制可能截断）
+  - `json.cpp:1692`：`-Wreturn-local-addr`（函数可能返回局部变量地址）
+  - `json.cpp:2042`：`-Wuninitialized`（`JVALUE::Del` 未初始化使用）
+  - `json.cpp:2043`：`-Wmaybe-uninitialized`（`JVALUE::DataType`）
+  - `json.cpp:2044`：`-Wmaybe-uninitialized`（`JVALUE::Jsp`）
+  - `json.cpp:2046`：`-Wmaybe-uninitialized`（`JVALUE::Strp`）
+  - `json.cpp:1988`：`-Wuninitialized`（`JARRAY::First`）
+  - `json.cpp:1989`：`-Wmaybe-uninitialized`（`JARRAY::Mvals`）
+  - `json.cpp:2009`：`-Wuninitialized`（`JOBJECT::First`）
+  - `bson.cpp:1571`：`-Wreturn-local-addr`（函数可能返回局部变量地址）
+  - `tabxml.cpp:1620`：`-Wmaybe-uninitialized`（`XMLCOL::Long`）
+- 边界：ODBC / Mongo / JDBC 显式关闭，未测试外部数据库连接；ZIP / REST / XMAP / BSON /
+  VCT 未单独做功能测试。
+
 ## 实测记录
 
 - 2027-01-01：11.4.14 核心产品 `phprt install mariadb@11.4 --no-refresh` 成功，写入
@@ -337,6 +403,10 @@ phprt install mariadb@12.3 --feature rocksdb
   `phprt install`、`phprt audit`、`share/rocksdb-test.sh` 和核心 `share/smoke-test.sh`
   均通过；`ha_rocksdb.so` 链接安装树 `lib/phprt/` 内 lz4/bzip2/snappy/zstd/zlib，
   RocksDB 插件 `ACTIVE`、引擎 `YES`，表 CRUD 与重启持久化通过，工具产物存在。
+- 2027-01-02：11.4.14 / 12.3.4 带 `connect` feature 在独立临时项目根构建，
+  `phprt install`、`phprt audit`、`share/connect-test.sh` 和核心 `share/smoke-test.sh`
+  均通过；`ha_connect.so` 链接安装树 `lib/phprt/` 内 `libxml2.so.16`/`libz.so.1`，
+  CONNECT 插件 `ACTIVE`、引擎 `YES`，CSV/XML(libxml2)/JSON 表读写通过。
 - 两个系列的安装树都只保留核心文件：没有 `mariadb-test/` 和 `sql-bench/`；依赖库在
   `lib/phprt/`，`mariadbd` 和 `lib/libmariadb.so.3` 的 rpath 为安装树内相对路径。
   核心 `SHOW ENGINES` 实测：11.4 为 InnoDB(默认)/MyISAM/Aria/SEQUENCE/ARCHIVE/

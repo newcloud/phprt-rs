@@ -24,8 +24,8 @@ $TREE/bin/mariadb --version
 `pcre2` 10.49、zlib（`zlib-ng-compat` 2.3）、`libaio` 0.3、`liburing` 2.15、
 `libxcrypt` 4.5、`libedit` 3.1、`ncurses` 6.5；启用压缩 provider feature 时再引入
 `lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3；启用 `client-zstd` 或 `rocksdb`
-时再引入 `zstd` 1.6（1.6.0），`rocksdb` 同时复用同一套 lz4/bzip2/snappy 和核心 zlib。
-依赖库会复制到安装树的
+时再引入 `zstd` 1.6（1.6.0），`rocksdb` 同时复用同一套 lz4/bzip2/snappy 和核心 zlib；
+启用 `connect` 时再引入 managed `libxml2` 2.15（2.15.4）。依赖库会复制到安装树的
 `lib/phprt/`，二进制和插件通过 `$ORIGIN` rpath 查找；不需要设置
 `LD_LIBRARY_PATH`。默认 Bundle 的 `[dep_sources]` 全部是 `managed`，目前没有
 `bundled` / `system` 分支。
@@ -35,11 +35,11 @@ recipe 用 `-DWITH_LIBFMT=system` 加 `LIBFMT_INCLUDE_DIR` 指向 managed fmt，
 CMake 的 `ExternalProject` 在线下载。`pcre2` 用 `WITH_PCRE=system`，`zlib` 用
 `WITH_ZLIB=system` 并让 libmariadb 共用同一份外部 zlib（`WITH_EXTERNAL_ZLIB=ON`）。
 
-默认安装是**核心产品**，只构建服务端和基础客户端；目前提供九个默认关闭的产品
+默认安装是**核心产品**，只构建服务端和基础客户端；目前提供十个默认关闭的产品
 feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）、`mariabackup`（见第 9 节）、
 四个压缩 provider `provider-lz4` / `provider-bzip2` / `provider-lzma` /
-`provider-snappy`（见第 10 节）、客户端 zstd 压缩插件 `client-zstd`（见第 11 节）
-和 RocksDB 存储引擎 `rocksdb`（见第 12 节）。
+`provider-snappy`（见第 10 节）、客户端 zstd 压缩插件 `client-zstd`（见第 11 节）、
+RocksDB 存储引擎 `rocksdb`（见第 12 节）和 CONNECT 存储引擎 `connect`（见第 13 节）。
 为了避免宿主开发包和大体积源码进入构建，以下能力默认关闭：
 
 | 关闭项 | 说明 |
@@ -51,8 +51,9 @@ feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）、`mariabac
 | `WITH_SYSTEMD=no` | 未启用 `systemd` feature 时固定关闭，不探测宿主 libsystemd（启用方式见第 7 节） |
 | `WITH_NUMA=OFF`、`WITH_SAFEMALLOC=OFF`、`ENABLE_DTRACE=OFF` | 去掉宿主 NUMA、调试和 DTrace 依赖 |
 | `CLIENT_PLUGIN_ZSTD=OFF` | 未启用 `client-zstd` feature 时关闭客户端 zstd 压缩插件（启用方式见第 11 节） |
-| `PLUGIN_COLUMNSTORE`、`PLUGIN_MROONGA`、`PLUGIN_CONNECT`、`PLUGIN_OQGRAPH`、`PLUGIN_SPHINX`、`PLUGIN_SPIDER`、`PLUGIN_DUCKDB`、`PLUGIN_S3`、`PLUGIN_VIDEX`（仅 12.3） | 可选存储引擎/插件 |
+| `PLUGIN_COLUMNSTORE`、`PLUGIN_MROONGA`、`PLUGIN_OQGRAPH`、`PLUGIN_SPHINX`、`PLUGIN_SPIDER`、`PLUGIN_DUCKDB`、`PLUGIN_S3`、`PLUGIN_VIDEX`（仅 12.3） | 可选存储引擎/插件 |
 | `PLUGIN_ROCKSDB=NO`、`WITH_ROCKSDB_{LZ4,BZip2,Snappy,ZSTD}=OFF` | 未启用 `rocksdb` feature 时关闭 RocksDB 存储引擎（启用方式见第 12 节） |
+| `PLUGIN_CONNECT=NO`、`CONNECT_WITH_{LIBXML2,ODBC,MONGO,JDBC}=OFF` | 未启用 `connect` feature 时关闭 CONNECT 存储引擎（启用方式见第 13 节） |
 | `PLUGIN_AUTH_PAM`、`PLUGIN_AUTH_PAM_V1`、`PLUGIN_AUTH_GSSAPI`、`PLUGIN_CRACKLIB_PASSWORD_CHECK`、`PLUGIN_AWS_KEY_MANAGEMENT`、`PLUGIN_HASHICORP_KEY_MANAGEMENT` | 需要 PAM / krb5 / cracklib / curl 等额外依赖的认证或密钥插件 |
 | `PLUGIN_PROVIDER_LZ4`、`PLUGIN_PROVIDER_BZIP2`、`PLUGIN_PROVIDER_LZMA`、`PLUGIN_PROVIDER_SNAPPY` | 未启用对应压缩 provider feature 时关闭；`provider-lzma` 未选中时还设置 `CMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON`；见第 10 节 |
 | `PLUGIN_PROVIDER_LZO` | 始终关闭（没有 managed lzo 依赖，也没有对应 feature） |
@@ -410,5 +411,59 @@ phprt install mariadb@12.3 --feature rocksdb
   `mariadb-ldb` / `sst_dump` / `myrocks_hotbackup` 对真实数据做操作（脚本只检查工具
   可执行和前两个 `--help`）。
 
-其他 feature（CONNECT 等其他存储引擎等）仍未实现，后续按 plan 逐个添加。设计依据
-和验证顺序见 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。
+## 13. CONNECT 存储引擎 feature
+
+`connect` 是默认关闭的产品 feature，启用后安装 CONNECT 存储引擎：
+
+```bash
+phprt install mariadb@11.4 --feature connect
+phprt install mariadb@12.3 --feature connect
+```
+
+- 依赖：核心已有的 zlib，加 managed `libxml2` 2.15（2.15.4）。启用时写
+  `-DPLUGIN_CONNECT=DYNAMIC`、`-DCMAKE_DISABLE_FIND_PACKAGE_LibXml2=OFF`、
+  `-DCONNECT_WITH_LIBXML2=ON`，并把 `LIBXML2_INCLUDE_DIR` 指向
+  `{dep:libxml2}/include/libxml2`、`LIBXML2_LIBRARY` 指向
+  `{dep:libxml2}/lib/libxml2.so`；同时关闭 `CONNECT_WITH_{ODBC,MONGO,JDBC}=OFF`。
+  未启用时写 `-DPLUGIN_CONNECT=NO` 和 `CONNECT_WITH_{LIBXML2,ODBC,MONGO,JDBC}=OFF`。
+- 产物：`lib/plugin/ha_connect.so`，动态链接 `libxml2.so.16` 和 `libz.so.1`，均来自
+  安装树 `lib/phprt/`；未链接 ODBC / Mongo / JVM 库，`mariadbd` 和
+  `lib/libmariadb.so.3` 本身不链接 libxml2。BSON / VCT / ZIP（内置 minizip）/
+  REST / XMAP 保持上游默认开启，本次未单独验证这些子功能。
+- 加载和用法：
+
+  ```sql
+  INSTALL SONAME 'ha_connect';
+  SELECT SUPPORT FROM information_schema.ENGINES WHERE ENGINE='CONNECT';  -- YES
+  CREATE DATABASE connect_test;
+  CREATE TABLE connect_test.csv_t (
+    id INT NOT NULL, name CHAR(16) NOT NULL
+  ) ENGINE=CONNECT TABLE_TYPE=CSV FILE_NAME='csv_t.csv'
+    HEADER=1 SEP_CHAR=',' QUOTED=1;
+  INSERT INTO connect_test.csv_t VALUES (1, 'alpha'), (2, 'beta');
+  SELECT * FROM connect_test.csv_t;
+
+  -- XML 表使用 libxml2 后端读取数据目录下的 data.xml
+  CREATE TABLE connect_test.xml_t (id INT, name CHAR(16))
+    ENGINE=CONNECT TABLE_TYPE=XML FILE_NAME='data.xml'
+    TABNAME='rows' OPTION_LIST='rownode=row,xmlsup=libxml2';
+  SELECT * FROM connect_test.xml_t;
+  ```
+
+- 独立验证脚本：
+
+  ```bash
+  ./packages/product/mariadb/share/connect-test.sh "$TREE"
+  ```
+
+  脚本检查插件链接的 libxml2/zlib 来自安装树、未链接 ODBC/Mongo/JVM；启动临时服务，
+  加载 `ha_connect`，确认 `CONNECT` 引擎可用；完成 CSV 表写入/读取及底层文件校验、
+  XML 表通过 libxml2 后端读取、JSON 表写入/读取。
+- 11.4.14 和 12.3.4 均已通过该脚本和核心 `smoke-test.sh`；`phprt audit` 通过。
+  构建过程出现 13 条上游 `storage/connect` 的 GCC 编译警告（11.4 / 12.3 相同，未导致
+  构建失败；完整列表和说明见 [`packages/product/mariadb/share/NOTES.md`](../../packages/product/mariadb/share/NOTES.md)）。
+- 边界：ODBC / Mongo / JDBC 在 feature 中显式关闭，未测试外部数据库连接；ZIP / REST /
+  XMAP / BSON / VCT 未单独做功能测试。
+
+其他 feature（Mroonga、OQGraph、Spider、Sphinx、Galera 等）仍未实现，后续按 plan
+逐个添加。设计依据和验证顺序见 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。

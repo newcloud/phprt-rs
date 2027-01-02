@@ -1,11 +1,11 @@
 # MariaDB 产品（mariadb）接入方案
 
-状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc`、`mariabackup`、四个压缩 provider feature（`provider-lz4` / `provider-bzip2` / `provider-lzma` / `provider-snappy`）、客户端 zstd 压缩插件 `client-zstd` 和 RocksDB 存储引擎 `rocksdb` 已实现（2027-01-02），其余 feature 未实现。
+状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc`、`mariabackup`、四个压缩 provider feature（`provider-lz4` / `provider-bzip2` / `provider-lzma` / `provider-snappy`）、客户端 zstd 压缩插件 `client-zstd`、RocksDB 存储引擎 `rocksdb` 和 CONNECT 存储引擎 `connect` 已实现（2027-01-02），其余 feature 未实现。
 
 本文计划给 phprtv3 增加 MariaDB 服务端产品，支持 `11.4` / `12.3` 两个 LTS 版本线。
 开发顺序按当前决定：**先补全/确认依赖库并逐个验收，再添加 MariaDB 产品本体**。
 当前核心产品已落地在 `packages/product/mariadb/` 与 `bundles/product/mariadb/`；
-systemd、jemalloc、mariabackup、压缩 provider、客户端 zstd、RocksDB 及可选插件按本文 Phase 3 逐个接入。
+systemd、jemalloc、mariabackup、压缩 provider、客户端 zstd、RocksDB、CONNECT 及可选插件按本文 Phase 3 逐个接入。
 配置先参考 `source/get_and_extract.sh mariadb` 下载并解压的 Fedora 43 spec，但 target
 版本是 11.4 / 12.3，落地前必须按对应版本源码复核差异。
 
@@ -538,7 +538,10 @@ docs/manual/MARIADB.md
   和核心 zlib，以默认关闭的 `rocksdb` feature 接入（`PLUGIN_ROCKSDB=DYNAMIC`，
   `WITH_ROCKSDB_*=ON`），产物 `lib/plugin/ha_rocksdb.so` 和 MyRocks 工具；详见下方
   Phase 3 进度记录；
-- 其他可选插件（CONNECT、Galera 等）：每个都先补依赖并验证，
+- CONNECT（已完成，2027-01-02）：`libxml2` 2.15 先以 runtime-lib 验收，再按默认关闭的
+  `connect` feature 接入，启用 managed libxml2 XML 支持并关闭 ODBC/Mongo/JDBC；产物
+  `lib/plugin/ha_connect.so`；详见下方 Phase 3 进度记录；
+- 其他可选插件（Galera 等）：每个都先补依赖并验证，
   再单独配置 feature，不一次性全部打开；
 - 若后续需要 `libevent` / `libzmq` / `msgpack-c` / `Boost`，同样按“先依赖
   runtime-lib，再 feature 配置”的步骤处理。
@@ -708,6 +711,46 @@ docs/manual/MARIADB.md
     默认未启用 feature 的 plan 仍为 `PLUGIN_ROCKSDB=NO`、`WITH_ROCKSDB_*=OFF`；启用后
     依赖闭包只新增 lz4/bzip2/snappy/zstd。
 
+- **`connect`（2027-01-02 已完成，11.4 / 12.3 均验证）**
+  - 依赖：`packages/dep/libxml2` 的 2.15.4 已用
+    `phprt install --type=runtime-lib libxml2@2.15` 验证 shared 产物
+    （`libxml2-2.15.4-b632790b`，0 违规）；`package.toml` 两系列和两个 Bundle 加
+    `libxml2 = ["2.15"]` / `managed`。
+  - 源码核对：11.4.14 / 12.3.4 的 `storage/connect/CMakeLists.txt` 无差异；插件声明名
+    `CONNECT`，`MYSQL_ADD_PLUGIN(connect ... STORAGE_ENGINE)` 输出
+    `lib/plugin/ha_connect.so`；`CONNECT_WITH_LIBXML2`（默认 ON）用
+    `FIND_PACKAGE(LibXml2)`，标准模块需要 `LIBXML2_INCLUDE_DIR`（头文件实际在
+    `include/libxml2/libxml/*.h`）和 `LIBXML2_LIBRARY`；`CONNECT_WITH_ODBC` /
+    `CONNECT_WITH_MONGO` / `CONNECT_WITH_JDBC` 默认 ON（ODBC 会探测宿主 sql.h/libodbc），
+    BSON / VCT / ZIP（内置 minizip）/ REST / XMAP 默认 ON 且不依赖外部库。
+  - recipe：基础 configure 移除 `-DPLUGIN_CONNECT=NO`，并移除
+    `-DCMAKE_DISABLE_FIND_PACKAGE_LibXml2=ON`（phprt 不允许基础参数和 feature 重复同一
+    `-D` 选项；CONNECT 在 `CMakeLists.txt:16` 对 `PLUGIN_CONNECT=NO` 直接返回，未启用时
+    不会探测 LibXml2）。新增 feature `connect`，`needs = ["libxml2"]`；启用时写
+    `-DPLUGIN_CONNECT=DYNAMIC`、`-DCMAKE_DISABLE_FIND_PACKAGE_LibXml2=OFF`、
+    `-DCONNECT_WITH_LIBXML2=ON`、`-DCONNECT_WITH_{ODBC,MONGO,JDBC}=OFF`，以及
+    `-DLIBXML2_INCLUDE_DIR={dep:libxml2}/include/libxml2`、
+    `-DLIBXML2_LIBRARY={dep:libxml2}/lib/libxml2.so`；未选中时写
+    `-DPLUGIN_CONNECT=NO` 和 `CONNECT_WITH_{LIBXML2,ODBC,MONGO,JDBC}=OFF`。
+  - 构建/产物验证：11.4.14 / 12.3.4 独立临时项目根 `phprt install ... --feature connect`
+    和 `phprt audit` 通过；CMake 日志确认 `Found LibXml2: .../libxml2.so (found version
+    "2.15.4")`、`CONNECT_LIBXML2` 开启、`CONNECT_ODBC/JDBC/MONGODB` 关闭；
+    `ha_connect.so` 的 `DT_NEEDED` 只多出 `libxml2.so.16` 和 `libz.so.1`，rpath 为
+    `$ORIGIN:$ORIGIN/..:$ORIGIN/../phprt`，均解析到安装树 `lib/phprt/`，未链接
+    ODBC/Mongo/JVM；`mariadbd` 和 `lib/libmariadb.so.3` 不直接链接 libxml2。
+  - 功能测试：`share/connect-test.sh` 在 11.4.14 / 12.3.4 均通过——加载 `ha_connect` 后
+    插件 `ACTIVE`、`CONNECT` 引擎 `SUPPORT=YES`；CSV 表写入后查询为
+    `2\t1:alpha,2:beta` 且数据目录生成 `csv_t.csv` 含 `alpha`；XML 表用
+    `OPTION_LIST='rownode=row,xmlsup=libxml2'` 读取 `data.xml` 得到 `2\t1:alpha,2:beta`；
+    JSON 表写入/读取同样得到 `2\t1:alpha,2:beta`；核心 `smoke-test.sh` 通过。
+  - 构建警告：两个版本均出现 13 条来自上游 `storage/connect` 的 GCC 警告（`ha_connect.cc`
+    dangling-else、`csort.h` array-bounds、`filter.cpp` stringop-truncation、`json.cpp`
+    return-local-addr/uninitialized、`bson.cpp` return-local-addr、`tabxml.cpp`
+    maybe-uninitialized）；未导致构建失败，本次未修改上游源码，原因未查，CSV/XML/JSON
+    功能测试通过，其他代码路径影响未验证；完整列表见 `share/NOTES.md`。
+  - 边界：ODBC / Mongo / JDBC 在 feature 中显式关闭，未测试外部数据库连接；ZIP /
+    REST / XMAP / BSON / VCT 虽按上游默认编译，但未单独测试。
+
 ## 5. 风险与待确认事项
 
 1. **spec 版本差异**：本地 Fedora spec 是 10.11.18；11.4/12.3 的实际选项和默认值
@@ -742,8 +785,8 @@ docs/manual/MARIADB.md
 ## 6. 下一步
 
 Phase 0 / Phase 1 / Phase 2 核心产品与 Phase 3 的 `systemd`、`jemalloc`、
-`mariabackup`、四个压缩 provider feature、`client-zstd` feature 和 `rocksdb` feature
-已完成，下一步：
-1. 其他存储引擎（CONNECT 等）按同样顺序：先依赖 runtime-lib，再 feature 配置、构建
-   验证、更新 `share/` 与手册；
+`mariabackup`、四个压缩 provider feature、`client-zstd` feature、`rocksdb` feature
+和 `connect` feature 已完成，下一步：
+1. 其他存储引擎/插件（Mroonga、OQGraph、Spider、Sphinx、Galera/WSREP、ColumnStore
+   等）按同样顺序：先依赖 runtime-lib，再 feature 配置、构建验证、更新 `share/` 与手册；
 2. 可选继续考虑其他可选插件等独立 feature。
