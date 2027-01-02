@@ -27,9 +27,9 @@ phprt install pgsql@19
 依赖按“兼容优先，其次该线最新补丁”选择；当前使用已验证兼容线，没有直接切到未验证的
 OpenSSL 4.0 / ICU 77+ 线。
 
-当前不默认启用：LDAP、GSSAPI/Kerberos、PAM、systemd、SELinux、PL/Perl、
-PL/Python、PL/Tcl、NLS。LLVM JIT、liburing、libcurl 作为默认关闭的可选 feature
-提供，见第 8、9、10 节。
+当前不默认启用：LDAP、GSSAPI/Kerberos、PAM、PL/Perl、PL/Python、PL/Tcl、NLS。
+LLVM JIT、liburing、libcurl、libnuma、SELinux、systemd 作为默认关闭的可选 feature
+提供，见第 8～11 节。
 
 可核对 configure 参数和扩展开发材料：
 
@@ -178,6 +178,7 @@ SELECT postgis_version();
 - LLVM JIT（宿主 LLVM）：`tests/ci/history/20270102-1230-pgsql-llvm-jit/`
 - liburing（io_uring 异步 I/O）：`tests/ci/history/20270102-1300-pgsql-liburing/`
 - libcurl（libpq OAuth 2.0 客户端流程）：`tests/ci/history/20270102-1437-pgsql-libcurl/`
+- libnuma / SELinux / systemd：`tests/ci/history/20270102-1905-pgsql-system-features/`
 
 ## 7. PHP 关联测试
 
@@ -341,3 +342,68 @@ TREE=.phprt/pgsql-19.0 PORT=55452 RUN=/tmp/opencode/pgsql-libcurl-19 \
 脚本检查 `--with-libcurl`、`libpq-oauth*.so` / `libpq-oauth.a`、模块到树内
 `libcurl.so.4` 的解析、`libpq.so` 不直接链接 libcurl，并启动临时实例执行基本查询，
 通过时输出 `LIBCURL_OK`。默认关闭时没有 `--with-libcurl`，不生成 libpq OAuth 模块。
+
+## 11. 系统集成 feature（libnuma / SELinux / systemd）
+
+三个 feature 都默认关闭，可分别或一起开启：
+
+```bash
+phprt install pgsql@18 --feature libnuma --reinstall
+phprt install pgsql@18 --feature selinux --reinstall
+phprt install pgsql@18 --feature systemd --reinstall
+# 或组合：
+phprt install pgsql@18 --feature libnuma,selinux,systemd --reinstall
+```
+
+### 11.1 libnuma
+
+- 追加 `--with-libnuma`，依赖 managed `libnuma` 2.0.19（numactl 源码，提供
+  `numa.h` / `numaif.h` / `libnuma.so` / `numa.pc`）。
+- 安装树内 `lib/phprt/libnuma.so.1`；`pg_config.h` 定义 `USE_LIBNUMA 1`、
+  `HAVE_LIBNUMA 1`。
+- 运行时 `SELECT pg_numa_available();` 返回布尔值；宿主或容器不支持 NUMA 时返回
+  `false`，不影响启动。
+- share 脚本：
+
+```bash
+TREE=.phprt/pgsql-18.7 bash packages/product/pgsql/share/numa-test.sh
+```
+
+检查 configure 参数、`USE_LIBNUMA`、`postgres` 的树内 `libnuma.so.1` 解析和
+`pg_numa_available()` 查询，通过时输出 `NUMA_OK`。
+
+### 11.2 SELinux（sepgsql）
+
+- 追加 `--with-selinux`，需要宿主 libselinux-devel（feature 通过 pkg-config 模块
+  `libselinux` 检查）。
+- 构建并安装 contrib/sepgsql：`lib/sepgsql.so`、`share/contrib/sepgsql.sql`。
+- `sepgsql.so` 链接宿主 `libselinux.so.1`（不复制到产品树）。
+- 实际启用 sepgsql 需要 SELinux 策略、在 `postgresql.conf` 设置
+  `shared_preload_libraries = '$libdir/sepgsql'` 并加载 `sepgsql.sql`；烟测只验证
+  构建产物、链接和普通连接，不启用 SELinux 策略。
+
+```bash
+TREE=.phprt/pgsql-18.7 bash packages/product/pgsql/share/selinux-test.sh
+```
+
+通过时输出 `SELINUX_OK`。
+
+### 11.3 systemd
+
+- 追加 `--with-systemd`，需要宿主 systemd-devel / libsystemd（feature 通过 pkg-config
+  模块 `libsystemd` 检查）。
+- `pg_config.h` 定义 `USE_SYSTEMD 1`，`postgres` 链接 `libsystemd`（运行时解析宿主
+  `libsystemd.so.0`）。
+- postmaster 在启动完成和关闭时通过 `sd_notify()` 发送 `READY=1` / `STOPPING=1`；
+  `NOTIFY_SOCKET` 由 systemd 服务或测试监听器提供。
+
+```bash
+TREE=.phprt/pgsql-18.7 bash packages/product/pgsql/share/systemd-test.sh
+```
+
+脚本用 python3 建立临时 Unix datagram socket 作为 `NOTIFY_SOCKET`，启动实例后检查
+收到 `READY=1` 和 `STOPPING=1`，通过时输出 `SYSTEMD_OK`。
+
+三个 feature 默认关闭时都不追加对应 configure 参数；`libnuma` 不生成，`selinux`
+不生成 `sepgsql.so` / `sepgsql.sql`，`systemd` 不链接 libsystemd、不定义
+`USE_SYSTEMD`。

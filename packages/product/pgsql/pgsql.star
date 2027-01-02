@@ -66,6 +66,29 @@ def target(ctx):
                 verify = ["{tree}/bin/pg_config --configure | grep -q -- --with-libcurl"],
                 desc = "libpq OAuth 2.0 客户端流程（PG 18+，依赖 libcurl）",
             ),
+            # 以下三项系统集成能力默认关闭。
+            "libnuma": feature(
+                needs = ["libnuma"],
+                configure = ["--with-libnuma"],
+                verify = ["grep -q '#define USE_LIBNUMA 1' {tree}/include/server/pg_config.h"],
+                desc = "NUMA 支持（使用 managed libnuma）",
+            ),
+            "selinux": feature(
+                configure = ["--with-selinux"],
+                tools = [tool("pkg-config", min = "0.29", feature_checks = ["libselinux"])],
+                verify = [
+                    "{tree}/bin/pg_config --configure | grep -q -- --with-selinux && test -f {tree}/lib/sepgsql.so && test -f {tree}/share/contrib/sepgsql.sql",
+                ],
+                desc = "SELinux / sepgsql 集成（需要宿主 libselinux-devel）",
+            ),
+            "systemd": feature(
+                configure = ["--with-systemd"],
+                tools = [tool("pkg-config", min = "0.29", feature_checks = ["libsystemd"])],
+                verify = [
+                    "{tree}/bin/pg_config --configure | grep -q -- --with-systemd && grep -q '#define USE_SYSTEMD 1' {tree}/include/server/pg_config.h",
+                ],
+                desc = "systemd sd_notify 支持（需要宿主 systemd-devel / libsystemd）",
+            ),
         },
         build = autoconf(
             configure = [

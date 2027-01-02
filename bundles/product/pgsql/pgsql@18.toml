@@ -33,6 +33,7 @@ ncurses = "6.5"
 libuuid = "1.0"
 liburing = "2.15"
 libcurl = "8.24"
+libnuma = "2.0"
 
 [dep_sources]
 openssl = "managed"
@@ -47,3 +48,4 @@ ncurses = "managed"
 libuuid = "managed"
 liburing = "managed"
 libcurl = "managed"
+libnuma = "managed"

@@ -184,6 +184,9 @@ PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版
 | libuuid | 1.0 | `--with-uuid=e2fs` |
 | libcurl | 可选 feature，默认关 | PG 18+ 的 `--with-libcurl`；libpq OAuth 2.0 Device Authorization 流程，使用 managed libcurl 8.24 |
 | liburing | 可选 feature，默认关 | PG 18+ 的 `--with-liburing`；依赖内核能力，不默认启用 |
+| libnuma | 可选 feature，默认关 | `--with-libnuma`；NUMA 共享内存 / `pg_numa_available()`，使用 managed libnuma（numactl） |
+| selinux | 可选 feature，默认关 | `--with-selinux`；构建 contrib/sepgsql，需要宿主 libselinux-devel |
+| systemd | 可选 feature，默认关 | `--with-systemd`；postmaster `sd_notify` 支持，需要宿主 systemd-devel / libsystemd |
 
 ### 默认开启 / 默认关闭
 
@@ -192,8 +195,10 @@ PostgreSQL 18.6 和 17.11，后者用于 `postgresql-upgrade` 子包的跨大版
 - 默认关闭，但作为可选 feature：LLVM JIT（`--with-llvm`，使用宿主 LLVM，默认关）、
   liburing（PG 18+ 的 `--with-liburing`，使用 managed liburing，默认关）、
   libcurl（PG 18+ 的 `--with-libcurl`，libpq OAuth 客户端流程，使用 managed
-  libcurl，默认关）；
-  LDAP、GSSAPI/Kerberos、PAM、systemd、SELinux、Bonjour、PL/Perl、PL/Python、PL/Tcl
+  libcurl，默认关）、libnuma（`--with-libnuma`，使用 managed libnuma，默认关）、
+  selinux（`--with-selinux`，contrib/sepgsql，使用宿主 libselinux，默认关）、
+  systemd（`--with-systemd`，使用宿主 libsystemd，默认关）；
+  LDAP、GSSAPI/Kerberos、PAM、Bonjour、PL/Perl、PL/Python、PL/Tcl
   继续作为后续 feature 或 ignored。
 - 按 `docs/design/FEATURES.md` 盘点 `configure --help` 的每个选项，分别落到
   `configure` / `features` / `ignored`；不允许留下未处置选项。
@@ -285,6 +290,41 @@ Authorization 流程，PG 18 安装 `lib/libpq-oauth-18.so`，PG 19 安装
   `USE_LIBCURL 1`、`HAVE_LIBCURL 1`；`lib/libpq-oauth-18.so`（PG 18）或
   `lib/libpq-oauth.so`（PG 19）和 `libpq-oauth.a` 存在，`ldd` 显示 `libcurl.so.4`
   解析到产品树且无 `not found`；`psql` 基本连接/查询正常。
+
+### libnuma / SELinux / systemd（系统集成，可选 feature）
+
+三项都默认关闭，分别对应 PG configure 的 `--with-libnuma`、`--with-selinux`、
+`--with-systemd`：
+
+- **libnuma**（`--with-libnuma`）
+  - 新增 managed dep `libnuma`（numactl 2.0.19，提供 `numa.h` / `numaif.h` /
+    `libnuma.so` / `numa.pc`），产品 feature `libnuma` 通过 `needs = ["libnuma"]`
+    引入，追加 `--with-libnuma`。
+  - configure 通过 `AC_CHECK_LIB(numa, numa_available)` 和
+    `PKG_CHECK_MODULES(LIBNUMA, numa)` 检查，定义 `USE_LIBNUMA` / `HAVE_LIBNUMA`；
+    运行时 `postgres` 链接产品树内 `libnuma.so.1`。
+  - 验证：`pg_config.h` 定义 `USE_LIBNUMA 1`；`ldd postgres` 的 `libnuma` 解析到
+    产品树；`SELECT pg_numa_available();` 可执行（返回 true/false 取决于宿主 NUMA
+    环境和容器策略）。
+- **SELinux**（`--with-selinux`）
+  - 使用宿主 libselinux-devel（feature 通过 `pkg-config` 的 `libselinux` 检查），
+    configure 检查 `libselinux >= 2.1.10`（`security_compute_create_name`），并把
+    `contrib/sepgsql` 加入构建 / 安装。
+  - 验证：`pg_config --configure` 含 `--with-selinux`；`lib/sepgsql.so` 和
+    `share/contrib/sepgsql.sql` 存在；`sepgsql.so` 的 `libselinux.so.1` 可解析。
+    实际启用 sepgsql 还要求宿主 SELinux 启用、配置 `shared_preload_libraries =
+    '$libdir/sepgsql'` 并加载 `sepgsql.sql`；默认烟测不加载 SELinux 策略，只验证
+    构建和安装产物。
+- **systemd**（`--with-systemd`）
+  - 使用宿主 systemd-devel（feature 通过 `pkg-config` 的 `libsystemd` 检查），
+    configure 检查 `<systemd/sd-daemon.h>`，定义 `USE_SYSTEMD`，backend 链接
+    `-lsystemd`。
+  - postmaster 通过 `sd_notify()` 上报 `READY=1` / `STOPPING=1`；验证
+    `pg_config.h` 定义 `USE_SYSTEMD 1`、`postgres` 链接 libsystemd，并在设置
+    `NOTIFY_SOCKET` 时能启动并收到 `READY=1`（无 systemd 环境时也可用临时
+    Unix datagram socket 接收）。
+- 三项默认关闭时不追加对应 configure 参数、不生成对应产物；开启 systemd/selinux
+  依赖宿主开发包，开启 libnuma 依赖 managed libnuma。
 
 ## 4. 分阶段实施
 
