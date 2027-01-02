@@ -1,11 +1,11 @@
 # MariaDB 产品（mariadb）接入方案
 
-状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc`、`mariabackup`、四个压缩 provider feature（`provider-lz4` / `provider-bzip2` / `provider-lzma` / `provider-snappy`）和客户端 zstd 压缩插件 `client-zstd` 已实现（2027-01-02），其余 feature 未实现。
+状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc`、`mariabackup`、四个压缩 provider feature（`provider-lz4` / `provider-bzip2` / `provider-lzma` / `provider-snappy`）、客户端 zstd 压缩插件 `client-zstd` 和 RocksDB 存储引擎 `rocksdb` 已实现（2027-01-02），其余 feature 未实现。
 
 本文计划给 phprtv3 增加 MariaDB 服务端产品，支持 `11.4` / `12.3` 两个 LTS 版本线。
 开发顺序按当前决定：**先补全/确认依赖库并逐个验收，再添加 MariaDB 产品本体**。
 当前核心产品已落地在 `packages/product/mariadb/` 与 `bundles/product/mariadb/`；
-systemd、jemalloc、mariabackup、压缩 provider、客户端 zstd 及可选插件按本文 Phase 3 逐个接入。
+systemd、jemalloc、mariabackup、压缩 provider、客户端 zstd、RocksDB 及可选插件按本文 Phase 3 逐个接入。
 配置先参考 `source/get_and_extract.sh mariadb` 下载并解压的 Fedora 43 spec，但 target
 版本是 11.4 / 12.3，落地前必须按对应版本源码复核差异。
 
@@ -534,7 +534,11 @@ docs/manual/MARIADB.md
 - 客户端 zstd 压缩插件（已完成，2027-01-02）：`zstd` 1.6 已有 managed 依赖，按默认
   关闭的 `client-zstd` feature 接入（`CLIENT_PLUGIN_ZSTD=DYNAMIC/OFF`），产物
   `lib/plugin/zstd.so`；详见下方 Phase 3 进度记录；
-- 其他可选插件（RocksDB、CONNECT、Galera 等）：每个都先补依赖并验证，
+- RocksDB（已完成，2027-01-02）：复用现有 managed `lz4` / `bzip2` / `snappy` / `zstd`
+  和核心 zlib，以默认关闭的 `rocksdb` feature 接入（`PLUGIN_ROCKSDB=DYNAMIC`，
+  `WITH_ROCKSDB_*=ON`），产物 `lib/plugin/ha_rocksdb.so` 和 MyRocks 工具；详见下方
+  Phase 3 进度记录；
+- 其他可选插件（CONNECT、Galera 等）：每个都先补依赖并验证，
   再单独配置 feature，不一次性全部打开；
 - 若后续需要 `libevent` / `libzmq` / `msgpack-c` / `Boost`，同样按“先依赖
   runtime-lib，再 feature 配置”的步骤处理。
@@ -610,11 +614,13 @@ docs/manual/MARIADB.md
     Bundle 的 `[deps]` 和 `[dep_sources]` 均写对应版本和 `managed`。
   - recipe：基础 configure 移除四个 provider 的固定关闭项（只保留 `PLUGIN_PROVIDER_LZO=NO`
     和 `CMAKE_DISABLE_FIND_PACKAGE_LZO=ON`），新增四个独立 feature；启用时写
-    `PLUGIN_PROVIDER_*=DYNAMIC`、`CMAKE_DISABLE_FIND_PACKAGE_*=OFF` 和显式查找变量
+    `PLUGIN_PROVIDER_*=DYNAMIC` 和显式查找变量
     （`LZ4_INCLUDE_DIRS` / `LZ4_LIBRARIES`、`BZIP2_INCLUDE_DIR` / `BZIP2_LIBRARIES`、
     `LIBLZMA_INCLUDE_DIR` / `LIBLZMA_LIBRARY`、`SNAPPY_INCLUDE_DIRS` / `SNAPPY_LIBRARIES`），
-    未选中时在 `disable` 里写回 `PLUGIN_PROVIDER_*=NO` 和
-    `CMAKE_DISABLE_FIND_PACKAGE_*=ON`。产物分别为 `lib/plugin/provider_*.so`。
+    未选中时在 `disable` 里写回 `PLUGIN_PROVIDER_*=NO`。后来接入 `rocksdb` 时发现
+    `rocksdb` 也要通过 `FIND_PACKAGE` 查 LZ4/BZip2/Snappy，已移除这三个 provider 的
+    `CMAKE_DISABLE_FIND_PACKAGE_*=ON/OFF`（`provider-lzma` 仍保留 LibLZMA 的禁用）。
+    产物分别为 `lib/plugin/provider_*.so`。
   - 头文件冲突处理：phprt 编译器 wrapper 把依赖 `-I` 放在命令最前，会用 managed
     依赖里的真实 `lz4.h` / `bzlib.h` / `lzma.h` / `snappy-c.h` 覆盖 MariaDB
     `include/providers/` 的 provider 包装头（首次构建 `buf0flu.cc` 因此报
@@ -632,8 +638,8 @@ docs/manual/MARIADB.md
     为 `ACTIVE`，`SHOW GLOBAL STATUS LIKE 'Innodb_have_*'` 为 `ON`，对应
     `innodb_compression_algorithm` 可设置，创建 `PAGE_COMPRESSED=1` 的 InnoDB 表并
     读写成功；核心 `smoke-test.sh` 仍通过。
-  - 默认安装未选四个 feature 时 plan 仍出现对应
-    `PLUGIN_PROVIDER_*=NO` 与 `CMAKE_DISABLE_FIND_PACKAGE_*=ON`；单独启用任一
+  - 默认安装未选四个 feature 时 plan 仍出现对应 `PLUGIN_PROVIDER_*=NO`
+    （`provider-lzma` 另有 `CMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON`）；单独启用任一
     feature 时依赖闭包只引入它自己的依赖（lz4 / bzip2 / xz / snappy）。
 
 - **`client-zstd`（2027-01-02 已完成，11.4 / 12.3 均验证）**
@@ -665,6 +671,42 @@ docs/manual/MARIADB.md
   - 边界：MariaDB 服务端不宣告 `CLIENT_ZSTD_COMPRESSION`，本次未做与 MySQL 8 服务端
     的真实协议协商，功能验证通过 libmariadb 客户端插件 API 完成。默认未启用时 plan
     仍只有 `CLIENT_PLUGIN_ZSTD=OFF`，启用后依赖闭包只新增 `dep:zstd`。
+
+- **`rocksdb`（2027-01-02 已完成，11.4 / 12.3 均验证）**
+  - 依赖：复用已有 managed `lz4` 1.10、`bzip2` 1.0、`snappy` 1.3、`zstd` 1.6 以及核心
+    `zlib`，没有新增依赖或 Bundle 版本线。
+  - 源码核对：11.4.14 / 12.3.4 的 `storage/rocksdb/{CMakeLists.txt,build_rocksdb.cmake}`
+    无差异；`MYSQL_ADD_PLUGIN(rocksdb ... MODULE_ONLY STORAGE_ENGINE)` 输出
+    `lib/plugin/ha_rocksdb.so`，插件声明名 `ROCKSDB`；`build_rocksdb.cmake` 的
+    `check_lib(LZ4/BZip2/Snappy/ZSTD)` 用 `FIND_PACKAGE` 查找并通过
+    `${*_LIBRARIES}` 链接，ZSTD 还要检查 `ZDICT_trainFromBuffer`；`storage/rocksdb`
+    目录自身显式移除 `include/providers`，所以不会误用 provider 包装头。
+  - 冲突处理：未启用的 provider feature 原来会传
+    `CMAKE_DISABLE_FIND_PACKAGE_{LZ4,BZip2,Snappy}=ON`，首次 RocksDB 构建因此只找到
+    ZSTD/zlib，插件缺少 lz4/bz2/snappy。已从这三个 provider 的 `configure`/`disable`
+    移除该开关，只保留 `PLUGIN_PROVIDER_*=DYNAMIC/NO`；未选中时不会生成 provider 目标。
+  - recipe：基础 configure 移除 `-DPLUGIN_ROCKSDB=NO`，新增 feature `rocksdb`，
+    `needs = ["lz4", "bzip2", "snappy", "zstd"]`；启用时写 `-DPLUGIN_ROCKSDB=DYNAMIC`、
+    `-DWITH_ROCKSDB_{LZ4,BZip2,Snappy,ZSTD}=ON` 和对应 `LZ4_*` / `BZIP2_*` /
+    `SNAPPY_*` / `ZSTD_*` 查找变量；未选中时写 `-DPLUGIN_ROCKSDB=NO` 和四个
+    `WITH_ROCKSDB_*=OFF`。产物 `lib/plugin/ha_rocksdb.so`，同时安装
+    `bin/sst_dump`、`bin/mariadb-ldb`、`bin/myrocks_hotbackup` 和 man 页。
+  - 构建/产物验证：11.4.14 / 12.3.4 独立临时项目根 `phprt install ... --feature
+    rocksdb` 和 `phprt audit` 通过；配置日志确认 Found LZ4/BZip2/Snappy/ZSTD 都来自
+    managed opt 前缀，`ZDICT_trainFromBuffer` found；`ha_rocksdb.so` 的 `DT_NEEDED`
+    包含 `liblz4.so.1`、`libbz2.so.1.0`、`libsnappy.so.1`、`libzstd.so.1`、`libz.so.1`，
+    rpath 为 `$ORIGIN:$ORIGIN/..:$ORIGIN/../phprt`，全部解析到安装树 `lib/phprt/`；
+    `mariadbd` 和 `lib/libmariadb.so.3` 不直接链接这些压缩库。
+  - 功能测试：`share/rocksdb-test.sh` 在 11.4.14 / 12.3.4 均通过——启动临时服务，
+    `INSTALL SONAME 'ha_rocksdb'` 后 `ROCKSDB` 插件 `ACTIVE`、`information_schema.ENGINES`
+    的 `SUPPORT=YES`；创建 `ENGINE=ROCKSDB` 表，插入 3 行、更新 1 行、删除 1 行后查询
+    得到 `2\t1:one,2:updated`；数据目录出现 `#rocksdb`；停止并重启服务后数据仍为
+    `2\t1:one,2:updated`；核心 `smoke-test.sh` 通过。`sst_dump --help` 和
+    `mariadb-ldb --help` 返回 0，`bin/myrocks_hotbackup` 存在可执行。
+  - 边界：本次没有逐一验证六种压缩算法切换写入，也没有用 `sst_dump` / `mariadb-ldb`
+    / `myrocks_hotbackup` 对真实 RocksDB 数据做操作（只验证工具存在、前两个 `--help`）。
+    默认未启用 feature 的 plan 仍为 `PLUGIN_ROCKSDB=NO`、`WITH_ROCKSDB_*=OFF`；启用后
+    依赖闭包只新增 lz4/bzip2/snappy/zstd。
 
 ## 5. 风险与待确认事项
 
@@ -700,7 +742,8 @@ docs/manual/MARIADB.md
 ## 6. 下一步
 
 Phase 0 / Phase 1 / Phase 2 核心产品与 Phase 3 的 `systemd`、`jemalloc`、
-`mariabackup`、四个压缩 provider feature 和 `client-zstd` feature 已完成，下一步：
-1. 其他存储引擎（RocksDB、CONNECT 等）按同样顺序：先依赖 runtime-lib，再 feature
-   配置、构建验证、更新 `share/` 与手册；
+`mariabackup`、四个压缩 provider feature、`client-zstd` feature 和 `rocksdb` feature
+已完成，下一步：
+1. 其他存储引擎（CONNECT 等）按同样顺序：先依赖 runtime-lib，再 feature 配置、构建
+   验证、更新 `share/` 与手册；
 2. 可选继续考虑其他可选插件等独立 feature。

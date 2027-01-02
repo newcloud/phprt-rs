@@ -134,7 +134,6 @@ def target(ctx):
     # 的引擎/插件全部显式关掉。12.3 额外有的 videx 单独处理。
     plugins_off = [
         "-DPLUGIN_COLUMNSTORE=NO",
-        "-DPLUGIN_ROCKSDB=NO",
         "-DPLUGIN_MROONGA=NO",
         "-DPLUGIN_CONNECT=NO",
         "-DPLUGIN_OQGRAPH=NO",
@@ -252,16 +251,41 @@ def target(ctx):
                 artifacts = ["lib/plugin/zstd.so"],
                 desc = "libmariadb 客户端 zstd 压缩插件（需要 managed zstd）",
             ),
+            "rocksdb": feature(
+                needs = ["lz4", "bzip2", "snappy", "zstd"],
+                configure = [
+                    "-DPLUGIN_ROCKSDB=DYNAMIC",
+                    "-DWITH_ROCKSDB_LZ4=ON",
+                    "-DWITH_ROCKSDB_BZip2=ON",
+                    "-DWITH_ROCKSDB_Snappy=ON",
+                    "-DWITH_ROCKSDB_ZSTD=ON",
+                    "-DLZ4_INCLUDE_DIRS={dep:lz4}/include",
+                    "-DLZ4_LIBRARIES={dep:lz4}/lib/liblz4.so",
+                    "-DBZIP2_INCLUDE_DIR={dep:bzip2}/include",
+                    "-DBZIP2_LIBRARIES={dep:bzip2}/lib/libbz2.so",
+                    "-DSNAPPY_INCLUDE_DIRS={dep:snappy}/include",
+                    "-DSNAPPY_LIBRARIES={dep:snappy}/lib/libsnappy.so",
+                    "-DZSTD_INCLUDE_DIRS={dep:zstd}/include",
+                    "-DZSTD_LIBRARIES={dep:zstd}/lib/libzstd.so",
+                ],
+                disable = [
+                    "-DPLUGIN_ROCKSDB=NO",
+                    "-DWITH_ROCKSDB_LZ4=OFF",
+                    "-DWITH_ROCKSDB_BZip2=OFF",
+                    "-DWITH_ROCKSDB_Snappy=OFF",
+                    "-DWITH_ROCKSDB_ZSTD=OFF",
+                ],
+                artifacts = ["lib/plugin/ha_rocksdb.so"],
+                desc = "MyRocks/RocksDB 存储引擎（需要 managed lz4/bzip2/snappy/zstd）",
+            ),
             "provider-lz4": feature(
                 needs = ["lz4"],
                 configure = [
-                    "-DCMAKE_DISABLE_FIND_PACKAGE_LZ4=OFF",
                     "-DPLUGIN_PROVIDER_LZ4=DYNAMIC",
                     "-DLZ4_INCLUDE_DIRS={dep:lz4}/include",
                     "-DLZ4_LIBRARIES={dep:lz4}/lib/liblz4.so",
                 ],
                 disable = [
-                    "-DCMAKE_DISABLE_FIND_PACKAGE_LZ4=ON",
                     "-DPLUGIN_PROVIDER_LZ4=NO",
                 ],
                 artifacts = ["lib/plugin/provider_lz4.so"],
@@ -270,13 +294,11 @@ def target(ctx):
             "provider-bzip2": feature(
                 needs = ["bzip2"],
                 configure = [
-                    "-DCMAKE_DISABLE_FIND_PACKAGE_BZip2=OFF",
                     "-DPLUGIN_PROVIDER_BZIP2=DYNAMIC",
                     "-DBZIP2_INCLUDE_DIR={dep:bzip2}/include",
                     "-DBZIP2_LIBRARIES={dep:bzip2}/lib/libbz2.so",
                 ],
                 disable = [
-                    "-DCMAKE_DISABLE_FIND_PACKAGE_BZip2=ON",
                     "-DPLUGIN_PROVIDER_BZIP2=NO",
                 ],
                 artifacts = ["lib/plugin/provider_bzip2.so"],
@@ -300,13 +322,11 @@ def target(ctx):
             "provider-snappy": feature(
                 needs = ["snappy"],
                 configure = [
-                    "-DCMAKE_DISABLE_FIND_PACKAGE_Snappy=OFF",
                     "-DPLUGIN_PROVIDER_SNAPPY=DYNAMIC",
                     "-DSNAPPY_INCLUDE_DIRS={dep:snappy}/include",
                     "-DSNAPPY_LIBRARIES={dep:snappy}/lib/libsnappy.so",
                 ],
                 disable = [
-                    "-DCMAKE_DISABLE_FIND_PACKAGE_Snappy=ON",
                     "-DPLUGIN_PROVIDER_SNAPPY=NO",
                 ],
                 artifacts = ["lib/plugin/provider_snappy.so"],

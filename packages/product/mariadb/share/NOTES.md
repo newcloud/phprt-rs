@@ -3,8 +3,8 @@
 本目录是 `packages/product/mariadb/` 的使用与验证记录，不会自动复制进安装树。
 当前已实现核心产品（默认安装）以及默认关闭的 `systemd`、`jemalloc`、
 `mariabackup`、四个压缩 provider feature（`provider-lz4`、`provider-bzip2`、
-`provider-lzma`、`provider-snappy`）和客户端 zstd 压缩插件 `client-zstd`；其他可选
-插件尚未作为 feature 接入。
+`provider-lzma`、`provider-snappy`）、客户端 zstd 压缩插件 `client-zstd` 和 RocksDB
+存储引擎 `rocksdb`；其他可选插件尚未作为 feature 接入。
 
 ## 安装和版本
 
@@ -16,8 +16,8 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
 - 依赖全部为 managed：`fmt` 11（11.2.0）、`openssl` 3.5、`pcre2` 10.49、
   `zlib`（`zlib-ng-compat` 2.3）、`libaio` 0.3、`liburing` 2.15、`libxcrypt` 4.5、
   `libedit` 3.1、`ncurses` 6.5；启用压缩 provider feature 时另有
-  `lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3；启用 `client-zstd` 时另有
-  `zstd` 1.6（1.6.0）。
+  `lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3；启用 `client-zstd` 或 `rocksdb`
+  时另有 `zstd` 1.6（1.6.0），`rocksdb` 还复用这四个库和核心 zlib。
 - 依赖库复制到安装树 `lib/phprt/`；`bin/*`、`lib/*.so*`、`lib/plugin/*.so*` 通过
   `$ORIGIN` rpath 定位。
 - 安装布局 `INSTALL_LAYOUT=STANDALONE`：`bin/`（`mariadbd`、`mariadb` 等）、
@@ -42,6 +42,7 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
 | xz（liblzma） | `-DPLUGIN_PROVIDER_LZMA=DYNAMIC` + `-DLIBLZMA_INCLUDE_DIR={dep:xz}/include -DLIBLZMA_LIBRARY={dep:xz}/lib/liblzma.so` | managed xz 5.8.5；插件 `provider_lzma.so` |
 | snappy | `-DPLUGIN_PROVIDER_SNAPPY=DYNAMIC` + `-DSNAPPY_INCLUDE_DIRS={dep:snappy}/include -DSNAPPY_LIBRARIES={dep:snappy}/lib/libsnappy.so` | managed snappy 1.3.1；插件 `provider_snappy.so` |
 | zstd（客户端压缩） | `-DCLIENT_PLUGIN_ZSTD=DYNAMIC` + `-DZSTD_INCLUDE_DIRS={dep:zstd}/include -DZSTD_LIBRARIES={dep:zstd}/lib/libzstd.so` | `libmariadb/cmake/FindZStd.cmake`；managed zstd 1.6.0；插件 `zstd.so` |
+| rocksdb（存储引擎） | `-DPLUGIN_ROCKSDB=DYNAMIC -DWITH_ROCKSDB_{LZ4,BZip2,Snappy,ZSTD}=ON` + 四组 `LZ4_*` / `BZIP2_*` / `SNAPPY_*` / `ZSTD_*` 查找变量 | `storage/rocksdb/build_rocksdb.cmake` 的 `check_lib()`；`MYSQL_ADD_PLUGIN` 输出 `ha_rocksdb.so` |
 | providers 包装头 | `CMAKE_C_FLAGS` / `CMAKE_CXX_FLAGS` 加 `-iquote{build}/include/providers` | phprt wrapper 把依赖 `-I` 放在最前，会覆盖 `include/providers/{lz4.h,bzlib.h,lzma.h,snappy-c.h}`；`-iquote` 让服务端的带引号 include 优先命中包装头，插件用尖括号取真实依赖头 |
 
 ## 核心构建关闭项
@@ -50,8 +51,9 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
   `WITH_MARIABACKUP=NO`、`WITH_SYSTEMD=no`、`WITH_NUMA=OFF`、`WITH_SAFEMALLOC=OFF`、
   `ENABLE_DTRACE=OFF`。
 - `CLIENT_PLUGIN_ZSTD=OFF`：未启用 `client-zstd` feature 时由 feature `disable` 写入。
-- 大插件/引擎关闭：ColumnStore、RocksDB、Mroonga、CONNECT、OQGraph、Sphinx、
-  Spider、DuckDB、S3、Videx（仅 12.3）。
+- 大插件/引擎关闭：ColumnStore、Mroonga、CONNECT、OQGraph、Sphinx、Spider、
+  DuckDB、S3、Videx（仅 12.3）。
+- RocksDB 未启用 feature 时：`PLUGIN_ROCKSDB=NO`、`WITH_ROCKSDB_{LZ4,BZip2,Snappy,ZSTD}=OFF`。
 - 认证/密钥关闭：`PLUGIN_AUTH_PAM`、`PLUGIN_AUTH_PAM_V1`、`PLUGIN_AUTH_GSSAPI`、
   `PLUGIN_CRACKLIB_PASSWORD_CHECK`、`PLUGIN_AWS_KEY_MANAGEMENT`、
   `PLUGIN_HASHICORP_KEY_MANAGEMENT`；libmariadb 侧显式
@@ -59,11 +61,13 @@ phprt install mariadb@12.3    # 12.3.4，安装树 .phprt/mariadb-12.3.4
   `auth_gssapi_client.so` 链接宿主 `libgssapi_krb5`；`CLIENT_PLUGIN_CLIENT_ED25519=OFF`。
 - LZO 始终关闭：`PLUGIN_PROVIDER_LZO=NO` 且 `CMAKE_DISABLE_FIND_PACKAGE_LZO=ON`。
 - `LZ4` / `BZIP2` / `LZMA` / `SNAPPY` provider 未启用对应 feature 时在 feature
-  `disable` 里写 `PLUGIN_PROVIDER_*=NO` 和 `CMAKE_DISABLE_FIND_PACKAGE_*=ON`，不探测宿主库。
+  `disable` 里写 `PLUGIN_PROVIDER_*=NO`，不生成插件目标；`provider-lzma` 另外写
+  `CMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON`。LZ4/BZip2/Snappy 不设置
+  `CMAKE_DISABLE_FIND_PACKAGE_*`，因为 `rocksdb` feature 也要用 `FIND_PACKAGE` 查找它们。
 - 测试/示例插件关闭：auth_examples、daemon_example、example/debug key management、
   func_test、fulltext、type_test、test_versioning、test_sql_service；
-  `CMAKE_DISABLE_FIND_PACKAGE_{CURL,LibXml2,Boost,Judy,GSSAPI,LZO}=ON`（加上未选中
-  feature 的四个 provider）防止宿主库被 `find_package` 拾取。
+  `CMAKE_DISABLE_FIND_PACKAGE_{CURL,LibXml2,Boost,Judy,GSSAPI,LZO}=ON`（LibLZMA 由未选中
+  的 `provider-lzma` 关闭）防止宿主库被 `find_package` 拾取。
 - `libarchive` 不是 mariabackup 的依赖（11.4/12.3 `extra/mariabackup` 不引用它），
   核心关闭 mariabackup 只是范围选择；后续 feature 打开 `WITH_MARIABACKUP=ON` 时不需要
   新增 libarchive。
@@ -205,8 +209,8 @@ phprt install mariadb@12.3 --feature provider-lz4,provider-bzip2,provider-lzma,p
   （1.3.1）已用 `phprt install --type=runtime-lib` 逐个验收（0 违规），并加入
   `package.toml` 两系列和两个 Bundle 的 `[deps]` / `[dep_sources]`（`managed`）。
 - 配置：四个 feature 分别声明 `needs` 为 `lz4` / `bzip2` / `xz` / `snappy`，启用时写
-  `PLUGIN_PROVIDER_*=DYNAMIC`、`CMAKE_DISABLE_FIND_PACKAGE_*=OFF` 和上面的显式查找变量；
-  未选中时 `disable` 写 `PLUGIN_PROVIDER_*=NO` 和 `CMAKE_DISABLE_FIND_PACKAGE_*=ON`。
+  启用时 `PLUGIN_PROVIDER_*=DYNAMIC` 和上面的显式查找变量；未选中时 `disable` 写
+  `PLUGIN_PROVIDER_*=NO`（`provider-lzma` 另写 `CMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON`）。
   `PLUGIN_PROVIDER_LZO` 始终 `NO`。
 - 产物：`lib/plugin/provider_{lz4,bzip2,lzma,snappy}.so`；每个插件只 `DT_NEEDED`
   它自己的压缩库（`liblz4.so.1`、`libbz2.so.1.0`、`liblzma.so.5`、`libsnappy.so.1`），
@@ -229,7 +233,8 @@ phprt install mariadb@12.3 --feature provider-lz4,provider-bzip2,provider-lzma,p
     和 `audit` 通过；`compression-providers-test.sh` 四个 provider 全部通过，核心
     `smoke-test.sh` 通过。
 - 边界：LZO 没有 managed 依赖，未提供 `provider-lzo`，保持关闭；未启用 feature 时
-  provider 插件不安装，默认 plan 仍关闭四个 `PLUGIN_PROVIDER_*` 并禁止探测宿主库。
+  provider 插件不安装，默认 plan 仍关闭四个 `PLUGIN_PROVIDER_*`（`provider-lzma` 还
+  禁止探测宿主 LibLZMA）。
 
 ## client-zstd feature
 
@@ -267,6 +272,48 @@ phprt install mariadb@12.3 --feature client-zstd
 - 未验证：具体 MySQL 8 服务端的 zstd 协议协商（当前环境只有 MariaDB 服务端）；本次只
   验证了插件加载、安装树依赖隔离和实际 zstd 压缩/解压往返。
 
+## rocksdb feature
+
+`rocksdb` 是默认关闭的产品 feature：
+
+```bash
+phprt install mariadb@11.4 --feature rocksdb
+phprt install mariadb@12.3 --feature rocksdb
+```
+
+- 依赖：复用 `lz4` 1.10、`bzip2` 1.0、`snappy` 1.3、`zstd` 1.6（均 managed）和核心
+  zlib，没有新增依赖线。
+- 配置：启用时写 `PLUGIN_ROCKSDB=DYNAMIC`、`WITH_ROCKSDB_{LZ4,BZip2,Snappy,ZSTD}=ON`
+  及四组 managed 查找变量；未选中时写 `PLUGIN_ROCKSDB=NO` 和四个 `WITH_ROCKSDB_*=OFF`。
+  源码中 `storage/rocksdb` 显式移除 `include/providers`，直接使用真实压缩库。
+- 产物：`lib/plugin/ha_rocksdb.so`、`bin/sst_dump`、`bin/mariadb-ldb`、
+  `bin/myrocks_hotbackup` 和 man 页。`ha_rocksdb.so` 的 `DT_NEEDED` 包含
+  `liblz4.so.1`、`libbz2.so.1.0`、`libsnappy.so.1`、`libzstd.so.1`、`libz.so.1`，
+  rpath 为 `$ORIGIN:$ORIGIN/..:$ORIGIN/../phprt`，全部解析到安装树 `lib/phprt/`；
+  `mariadbd` 和 `lib/libmariadb.so.3` 不直接链接这些库。
+- 用法：`INSTALL SONAME 'ha_rocksdb';` 后
+  `SELECT SUPPORT FROM information_schema.ENGINES WHERE ENGINE='ROCKSDB';` 为 `YES`，
+  建表用 `ENGINE=ROCKSDB`，数据目录下有 `#rocksdb/`。
+- 独立验证脚本 `share/rocksdb-test.sh <tree>`：
+  1. 检查插件与三个工具产物存在、插件链接的五个库都解析到安装树 `lib/phprt/`、
+     `mariadbd`/`libmariadb.so.3` 不直接链接 lz4/bz2/snappy/zstd；
+  2. 启动临时 `mariadbd`，`INSTALL SONAME 'ha_rocksdb'`，断言插件 `ACTIVE`、引擎
+     `SUPPORT=YES`；
+  3. 创建 `ENGINE=ROCKSDB` 表，插入 3 行、更新 1 行、删除 1 行，查询为
+     `2\t1:one,2:updated`，并检查数据目录存在 `#rocksdb`；
+  4. 停止并重启服务，确认表数据仍为 `2\t1:one,2:updated`。
+- 实测结果：
+  - 11.4.14 / 12.3.4：独立临时项目根 `install mariadb@... --feature rocksdb` 和
+    `audit` 通过；`rocksdb-test.sh` 通过（`rocksdb OK: plugin=ACTIVE, engine=YES,
+    restart persistence=OK`）；核心 `smoke-test.sh` 通过；`sst_dump --help`、
+    `mariadb-ldb --help` 返回 0，`myrocks_hotbackup` 存在可执行。
+- 未验证：六种压缩算法的切换写入，以及 `sst_dump` / `mariadb-ldb` /
+  `myrocks_hotbackup` 对真实 RocksDB 数据的操作（当前只验证可执行、前两个 `--help`）。
+- 参数调整：接入 `rocksdb` 时发现未启用的 provider feature 的
+  `CMAKE_DISABLE_FIND_PACKAGE_{LZ4,BZip2,Snappy}=ON` 会让 RocksDB 的 `check_lib()`
+  找不到这三个 managed 库；已从这三个 provider 移除该开关，只保留
+  `PLUGIN_PROVIDER_*=NO`，未选中时不会生成 provider 插件。
+
 ## 实测记录
 
 - 2027-01-01：11.4.14 核心产品 `phprt install mariadb@11.4 --no-refresh` 成功，写入
@@ -286,6 +333,10 @@ phprt install mariadb@12.3 --feature client-zstd
   `phprt install`、`phprt audit`、`share/client-zstd-test.sh` 和核心 `share/smoke-test.sh`
   均通过；`lib/plugin/zstd.so` 只链接安装树 `lib/phprt/libzstd.so.1`，8192 字节压缩到
   25 字节并还原一致，`mariadbd`/`libmariadb.so.3` 不直接链接 zstd。
+- 2027-01-02：11.4.14 / 12.3.4 带 `rocksdb` feature 在独立临时项目根构建，
+  `phprt install`、`phprt audit`、`share/rocksdb-test.sh` 和核心 `share/smoke-test.sh`
+  均通过；`ha_rocksdb.so` 链接安装树 `lib/phprt/` 内 lz4/bzip2/snappy/zstd/zlib，
+  RocksDB 插件 `ACTIVE`、引擎 `YES`，表 CRUD 与重启持久化通过，工具产物存在。
 - 两个系列的安装树都只保留核心文件：没有 `mariadb-test/` 和 `sql-bench/`；依赖库在
   `lib/phprt/`，`mariadbd` 和 `lib/libmariadb.so.3` 的 rpath 为安装树内相对路径。
   核心 `SHOW ENGINES` 实测：11.4 为 InnoDB(默认)/MyISAM/Aria/SEQUENCE/ARCHIVE/

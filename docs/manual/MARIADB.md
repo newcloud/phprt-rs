@@ -23,8 +23,9 @@ $TREE/bin/mariadb --version
 核心构建把依赖全部交给 phprt 的 managed 依赖：`fmt` 11（11.2.0）、`openssl` 3.5、
 `pcre2` 10.49、zlib（`zlib-ng-compat` 2.3）、`libaio` 0.3、`liburing` 2.15、
 `libxcrypt` 4.5、`libedit` 3.1、`ncurses` 6.5；启用压缩 provider feature 时再引入
-`lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3；启用 `client-zstd` 时再引入
-`zstd` 1.6（1.6.0）。依赖库会复制到安装树的
+`lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3；启用 `client-zstd` 或 `rocksdb`
+时再引入 `zstd` 1.6（1.6.0），`rocksdb` 同时复用同一套 lz4/bzip2/snappy 和核心 zlib。
+依赖库会复制到安装树的
 `lib/phprt/`，二进制和插件通过 `$ORIGIN` rpath 查找；不需要设置
 `LD_LIBRARY_PATH`。默认 Bundle 的 `[dep_sources]` 全部是 `managed`，目前没有
 `bundled` / `system` 分支。
@@ -34,10 +35,11 @@ recipe 用 `-DWITH_LIBFMT=system` 加 `LIBFMT_INCLUDE_DIR` 指向 managed fmt，
 CMake 的 `ExternalProject` 在线下载。`pcre2` 用 `WITH_PCRE=system`，`zlib` 用
 `WITH_ZLIB=system` 并让 libmariadb 共用同一份外部 zlib（`WITH_EXTERNAL_ZLIB=ON`）。
 
-默认安装是**核心产品**，只构建服务端和基础客户端；目前提供八个默认关闭的产品
+默认安装是**核心产品**，只构建服务端和基础客户端；目前提供九个默认关闭的产品
 feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）、`mariabackup`（见第 9 节）、
 四个压缩 provider `provider-lz4` / `provider-bzip2` / `provider-lzma` /
-`provider-snappy`（见第 10 节）和客户端 zstd 压缩插件 `client-zstd`（见第 11 节）。
+`provider-snappy`（见第 10 节）、客户端 zstd 压缩插件 `client-zstd`（见第 11 节）
+和 RocksDB 存储引擎 `rocksdb`（见第 12 节）。
 为了避免宿主开发包和大体积源码进入构建，以下能力默认关闭：
 
 | 关闭项 | 说明 |
@@ -49,9 +51,10 @@ feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）、`mariabac
 | `WITH_SYSTEMD=no` | 未启用 `systemd` feature 时固定关闭，不探测宿主 libsystemd（启用方式见第 7 节） |
 | `WITH_NUMA=OFF`、`WITH_SAFEMALLOC=OFF`、`ENABLE_DTRACE=OFF` | 去掉宿主 NUMA、调试和 DTrace 依赖 |
 | `CLIENT_PLUGIN_ZSTD=OFF` | 未启用 `client-zstd` feature 时关闭客户端 zstd 压缩插件（启用方式见第 11 节） |
-| `PLUGIN_COLUMNSTORE`、`PLUGIN_ROCKSDB`、`PLUGIN_MROONGA`、`PLUGIN_CONNECT`、`PLUGIN_OQGRAPH`、`PLUGIN_SPHINX`、`PLUGIN_SPIDER`、`PLUGIN_DUCKDB`、`PLUGIN_S3`、`PLUGIN_VIDEX`（仅 12.3） | 可选存储引擎/插件 |
+| `PLUGIN_COLUMNSTORE`、`PLUGIN_MROONGA`、`PLUGIN_CONNECT`、`PLUGIN_OQGRAPH`、`PLUGIN_SPHINX`、`PLUGIN_SPIDER`、`PLUGIN_DUCKDB`、`PLUGIN_S3`、`PLUGIN_VIDEX`（仅 12.3） | 可选存储引擎/插件 |
+| `PLUGIN_ROCKSDB=NO`、`WITH_ROCKSDB_{LZ4,BZip2,Snappy,ZSTD}=OFF` | 未启用 `rocksdb` feature 时关闭 RocksDB 存储引擎（启用方式见第 12 节） |
 | `PLUGIN_AUTH_PAM`、`PLUGIN_AUTH_PAM_V1`、`PLUGIN_AUTH_GSSAPI`、`PLUGIN_CRACKLIB_PASSWORD_CHECK`、`PLUGIN_AWS_KEY_MANAGEMENT`、`PLUGIN_HASHICORP_KEY_MANAGEMENT` | 需要 PAM / krb5 / cracklib / curl 等额外依赖的认证或密钥插件 |
-| `PLUGIN_PROVIDER_LZ4`、`PLUGIN_PROVIDER_BZIP2`、`PLUGIN_PROVIDER_LZMA`、`PLUGIN_PROVIDER_SNAPPY` | 未启用对应压缩 provider feature 时关闭，并设置 `CMAKE_DISABLE_FIND_PACKAGE_*` 禁止宿主探测；见第 10 节 |
+| `PLUGIN_PROVIDER_LZ4`、`PLUGIN_PROVIDER_BZIP2`、`PLUGIN_PROVIDER_LZMA`、`PLUGIN_PROVIDER_SNAPPY` | 未启用对应压缩 provider feature 时关闭；`provider-lzma` 未选中时还设置 `CMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON`；见第 10 节 |
 | `PLUGIN_PROVIDER_LZO` | 始终关闭（没有 managed lzo 依赖，也没有对应 feature） |
 
 `libaio` 和 `liburing` 都编进 tpool，运行时 InnoDB 的 `linux_aio` 默认自动优先
@@ -302,10 +305,12 @@ phprt install mariadb@11.4 --feature provider-lz4,provider-bzip2,provider-lzma,p
 phprt install mariadb@12.3 --feature provider-lz4,provider-bzip2,provider-lzma,provider-snappy
 ```
 
-未选中某个 provider feature 时，构建传 `-DPLUGIN_PROVIDER_*=NO` 和
-`-DCMAKE_DISABLE_FIND_PACKAGE_*=ON`，不会探测宿主库；选中的 provider 插件动态链接
-安装树 `lib/phprt/` 里自己的那份压缩库，`mariadbd` 本身不链接这四个库。LZO 始终
-关闭，未提供 `provider-lzo` feature。
+未选中某个 provider feature 时，构建传 `-DPLUGIN_PROVIDER_*=NO`，不生成该插件；
+`provider-lzma` 未选中时还传 `-DCMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON`。LZ4/BZip2/Snappy
+不设置 `CMAKE_DISABLE_FIND_PACKAGE_*`，因为 `rocksdb` feature 也需要在 CMake 里查找
+这三个包；未选中 provider 时仍由 `PLUGIN_PROVIDER_*=NO` 禁止构建。选中的 provider
+插件动态链接安装树 `lib/phprt/` 里自己的那份压缩库，`mariadbd` 本身不链接这四个库。
+LZO 始终关闭，未提供 `provider-lzo` feature。
 
 安装树只包含 `lib/plugin/provider_*.so`，不会自动加载，需要启动后手工加载（示例为
 LZ4，其他三个把插件名、SONAME 和算法名换成上表中的值）：
@@ -361,5 +366,49 @@ phprt install mariadb@12.3 --feature client-zstd
   字节重复数据压缩到 25 字节并完整还原）。未验证与真实 MySQL 8 服务器的协议协商，
   当前环境只有 MariaDB 服务端。
 
-其他 feature（其他存储引擎等）仍未实现，后续按 plan 逐个添加。设计依据和验证顺序见
-[../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。
+## 12. RocksDB（MyRocks）存储引擎 feature
+
+`rocksdb` 是默认关闭的产品 feature，启用后安装 `lib/plugin/ha_rocksdb.so` 和
+MyRocks 附带工具：
+
+```bash
+phprt install mariadb@11.4 --feature rocksdb
+phprt install mariadb@12.3 --feature rocksdb
+```
+
+- 依赖：managed `lz4` 1.10、`bzip2` 1.0、`snappy` 1.3、`zstd` 1.6，加核心已有的
+  zlib。启用时写 `-DPLUGIN_ROCKSDB=DYNAMIC`、`WITH_ROCKSDB_{LZ4,BZip2,Snappy,ZSTD}=ON`
+  并通过 `LZ4_*` / `BZIP2_*` / `SNAPPY_*` / `ZSTD_*` 缓存变量指到 managed 前缀；未启用时
+  写 `-DPLUGIN_ROCKSDB=NO` 和四个 `WITH_ROCKSDB_*=OFF`。
+- 产物：`lib/plugin/ha_rocksdb.so`、`bin/sst_dump`、`bin/mariadb-ldb`、
+  `bin/myrocks_hotbackup`，以及对应 man 页。插件动态链接 `liblz4.so.1`、
+  `libbz2.so.1.0`、`libsnappy.so.1`、`libzstd.so.1`、`libz.so.1`，全部来自安装树
+  `lib/phprt/`；`mariadbd` 和 `lib/libmariadb.so.3` 本身不链接这些库。
+- 加载和建表：
+
+  ```sql
+  INSTALL SONAME 'ha_rocksdb';
+  SELECT SUPPORT FROM information_schema.ENGINES WHERE ENGINE='ROCKSDB';  -- YES
+  CREATE DATABASE rocksdb_test;
+  CREATE TABLE rocksdb_test.t (id INT PRIMARY KEY, v VARCHAR(64)) ENGINE=ROCKSDB;
+  INSERT INTO rocksdb_test.t VALUES (1, 'one'), (2, 'two');
+  SELECT * FROM rocksdb_test.t;
+  ```
+
+  数据文件落在数据目录下的 `#rocksdb/`。
+- 独立验证脚本：
+
+  ```bash
+  ./packages/product/mariadb/share/rocksdb-test.sh "$TREE"
+  ```
+
+  脚本检查插件和工具存在、压缩库来自 `lib/phprt/`、`mariadbd`/`libmariadb.so.3` 不直接
+  链接压缩库；启动临时服务后加载 `ha_rocksdb`，确认 `ROCKSDB` 引擎可用，创建
+  `ENGINE=ROCKSDB` 表并做插入/更新/删除/查询，再重启服务确认数据仍然可读。
+- 11.4.14 和 12.3.4 均已通过该脚本和核心 `smoke-test.sh`；`sst_dump --help` 和
+  `mariadb-ldb --help` 正常。未逐一验证六种压缩算法的切换写入，也未用
+  `mariadb-ldb` / `sst_dump` / `myrocks_hotbackup` 对真实数据做操作（脚本只检查工具
+  可执行和前两个 `--help`）。
+
+其他 feature（CONNECT 等其他存储引擎等）仍未实现，后续按 plan 逐个添加。设计依据
+和验证顺序见 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。
