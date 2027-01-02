@@ -179,6 +179,7 @@ SELECT postgis_version();
 - liburing（io_uring 异步 I/O）：`tests/ci/history/20270102-1300-pgsql-liburing/`
 - libcurl（libpq OAuth 2.0 客户端流程）：`tests/ci/history/20270102-1437-pgsql-libcurl/`
 - libnuma / SELinux / systemd：`tests/ci/history/20270102-1905-pgsql-system-features/`
+- systemd --user 启动测试：`tests/ci/history/20270102-2010-pgsql-systemd-user/`
 
 ## 7. PHP 关联测试
 
@@ -403,6 +404,19 @@ TREE=.phprt/pgsql-18.7 bash packages/product/pgsql/share/systemd-test.sh
 
 脚本用 python3 建立临时 Unix datagram socket 作为 `NOTIFY_SOCKET`，启动实例后检查
 收到 `READY=1` 和 `STOPPING=1`，通过时输出 `SYSTEMD_OK`。
+
+systemd --user 启动测试：
+
+```bash
+TREE=.phprt/pgsql-18.7 bash packages/product/pgsql/share/systemd-user-test.sh
+```
+
+脚本用 `systemd-run --user --unit=... --collect --property=Type=notify` 启动临时
+user service（`postgres -D ... -c unix_socket_directories=... -c port=...`），检查
+unit `ActiveState=active`、`Type=notify`、`MainPID` 是 postgres，并用 `psql`
+建表查询；随后 `systemctl --user stop` 确认 postgres 退出，通过时输出
+`SYSTEMD_USER_OK`。需要可用的 `systemd --user` manager 和 `XDG_RUNTIME_DIR`；
+可用 `UNIT` / `PORT` / `RUN` 覆盖测试单元名、端口和运行目录。
 
 三个 feature 默认关闭时都不追加对应 configure 参数；`libnuma` 不生成，`selinux`
 不生成 `sepgsql.so` / `sepgsql.sql`，`systemd` 不链接 libsystemd、不定义

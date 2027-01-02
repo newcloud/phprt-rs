@@ -322,7 +322,9 @@ Authorization 流程，PG 18 安装 `lib/libpq-oauth-18.so`，PG 19 安装
   - postmaster 通过 `sd_notify()` 上报 `READY=1` / `STOPPING=1`；验证
     `pg_config.h` 定义 `USE_SYSTEMD 1`、`postgres` 链接 libsystemd，并在设置
     `NOTIFY_SOCKET` 时能启动并收到 `READY=1`（无 systemd 环境时也可用临时
-    Unix datagram socket 接收）。
+    Unix datagram socket 接收）；另用 `systemd-run --user` 以 `Type=notify`
+    启动临时 user service，确认 unit 进入 active、`MainPID` 是 postgres、psql
+    可连接，并可通过 `systemctl --user stop` 停止。
 - 三项默认关闭时不追加对应 configure 参数、不生成对应产物；开启 systemd/selinux
   依赖宿主开发包，开启 libnuma 依赖 managed libnuma。
 
