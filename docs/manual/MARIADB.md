@@ -25,8 +25,8 @@ $TREE/bin/mariadb --version
 `libxcrypt` 4.5、`libedit` 3.1、`ncurses` 6.5；启用压缩 provider feature 时再引入
 `lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3；启用 `client-zstd` 或 `rocksdb`
 时再引入 `zstd` 1.6（1.6.0），`rocksdb` 同时复用同一套 lz4/bzip2/snappy 和核心 zlib；
-启用 `connect` 时再引入 managed `libxml2` 2.15（2.15.4）；`spider` 不新增依赖库。
-依赖库会复制到安装树的
+启用 `connect` 时再引入 managed `libxml2` 2.15（2.15.4）；`spider` 和 `mroonga`
+不新增依赖库（Mroonga 使用源码内置的 Groonga）。依赖库会复制到安装树的
 `lib/phprt/`，二进制和插件通过 `$ORIGIN` rpath 查找；不需要设置
 `LD_LIBRARY_PATH`。默认 Bundle 的 `[dep_sources]` 全部是 `managed`，目前没有
 `bundled` / `system` 分支。
@@ -36,12 +36,13 @@ recipe 用 `-DWITH_LIBFMT=system` 加 `LIBFMT_INCLUDE_DIR` 指向 managed fmt，
 CMake 的 `ExternalProject` 在线下载。`pcre2` 用 `WITH_PCRE=system`，`zlib` 用
 `WITH_ZLIB=system` 并让 libmariadb 共用同一份外部 zlib（`WITH_EXTERNAL_ZLIB=ON`）。
 
-默认安装是**核心产品**，只构建服务端和基础客户端；目前提供十一个默认关闭的产品
+默认安装是**核心产品**，只构建服务端和基础客户端；目前提供十二个默认关闭的产品
 feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）、`mariabackup`（见第 9 节）、
 四个压缩 provider `provider-lz4` / `provider-bzip2` / `provider-lzma` /
 `provider-snappy`（见第 10 节）、客户端 zstd 压缩插件 `client-zstd`（见第 11 节）、
-RocksDB 存储引擎 `rocksdb`（见第 12 节）、CONNECT 存储引擎 `connect`（见第 13 节）
-和 Spider 存储引擎 `spider`（见第 14 节）。
+RocksDB 存储引擎 `rocksdb`（见第 12 节）、CONNECT 存储引擎 `connect`（见第 13 节）、
+Spider 存储引擎 `spider`（见第 14 节）和 Mroonga 全文检索存储引擎 `mroonga`
+（见第 15 节）。
 为了避免宿主开发包和大体积源码进入构建，以下能力默认关闭：
 
 | 关闭项 | 说明 |
@@ -53,10 +54,11 @@ RocksDB 存储引擎 `rocksdb`（见第 12 节）、CONNECT 存储引擎 `connec
 | `WITH_SYSTEMD=no` | 未启用 `systemd` feature 时固定关闭，不探测宿主 libsystemd（启用方式见第 7 节） |
 | `WITH_NUMA=OFF`、`WITH_SAFEMALLOC=OFF`、`ENABLE_DTRACE=OFF` | 去掉宿主 NUMA、调试和 DTrace 依赖 |
 | `CLIENT_PLUGIN_ZSTD=OFF` | 未启用 `client-zstd` feature 时关闭客户端 zstd 压缩插件（启用方式见第 11 节） |
-| `PLUGIN_COLUMNSTORE`、`PLUGIN_MROONGA`、`PLUGIN_OQGRAPH`、`PLUGIN_SPHINX`、`PLUGIN_DUCKDB`、`PLUGIN_S3`、`PLUGIN_VIDEX`（仅 12.3） | 可选存储引擎/插件 |
+| `PLUGIN_COLUMNSTORE`、`PLUGIN_OQGRAPH`、`PLUGIN_SPHINX`、`PLUGIN_DUCKDB`、`PLUGIN_S3`、`PLUGIN_VIDEX`（仅 12.3） | 可选存储引擎/插件 |
 | `PLUGIN_ROCKSDB=NO`、`WITH_ROCKSDB_{LZ4,BZip2,Snappy,ZSTD}=OFF` | 未启用 `rocksdb` feature 时关闭 RocksDB 存储引擎（启用方式见第 12 节） |
 | `PLUGIN_CONNECT=NO`、`CONNECT_WITH_{LIBXML2,ODBC,MONGO,JDBC}=OFF` | 未启用 `connect` feature 时关闭 CONNECT 存储引擎（启用方式见第 13 节） |
 | `PLUGIN_SPIDER=NO` | 未启用 `spider` feature 时关闭 Spider 存储引擎（启用方式见第 14 节） |
+| `PLUGIN_MROONGA=NO` | 未启用 `mroonga` feature 时关闭 Mroonga 存储引擎（启用方式见第 15 节） |
 | `PLUGIN_AUTH_PAM`、`PLUGIN_AUTH_PAM_V1`、`PLUGIN_AUTH_GSSAPI`、`PLUGIN_CRACKLIB_PASSWORD_CHECK`、`PLUGIN_AWS_KEY_MANAGEMENT`、`PLUGIN_HASHICORP_KEY_MANAGEMENT` | 需要 PAM / krb5 / cracklib / curl 等额外依赖的认证或密钥插件 |
 | `PLUGIN_PROVIDER_LZ4`、`PLUGIN_PROVIDER_BZIP2`、`PLUGIN_PROVIDER_LZMA`、`PLUGIN_PROVIDER_SNAPPY` | 未启用对应压缩 provider feature 时关闭；`provider-lzma` 未选中时还设置 `CMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON`；见第 10 节 |
 | `PLUGIN_PROVIDER_LZO` | 始终关闭（没有 managed lzo 依赖，也没有对应 feature） |
@@ -515,5 +517,59 @@ phprt install mariadb@12.3 --feature spider
 - 边界：当前只验证单个本地 MariaDB 后端（Unix socket、`spider_same_server_link=1`）；
   未测试远程 TCP 后端、多后端/分片、Spider 分区表、UDF 和 Spider 内部系统表操作。
 
-其他 feature（Mroonga、OQGraph、Sphinx、Galera 等）仍未实现，后续按 plan 逐个添加。
-设计依据和验证顺序见 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。
+## 15. Mroonga 全文检索存储引擎 feature
+
+`mroonga` 是默认关闭的产品 feature，使用 MariaDB 源码内置的 Groonga，不新增依赖库：
+
+```bash
+phprt install mariadb@11.4 --feature mroonga
+phprt install mariadb@12.3 --feature mroonga
+```
+
+- 启用时写 `-DPLUGIN_MROONGA=DYNAMIC`，未启用时写 `-DPLUGIN_MROONGA=NO`。构建时显式
+  关闭 Groonga 会探测宿主的可选组件：`GRN_WITH_ZLIB/LZ4/MECAB/KYTEA/LIBSTEMMER/ZEROMQ/LIBEVENT/MESSAGE_PACK=no`、
+  `GRN_WITH_MRUBY=OFF`；Groonga 本体和 `groonga-normalizer-mysql` 嵌入 `ha_mroonga.so`。
+- 产物：`lib/plugin/ha_mroonga.so`（约 6 MB，仅依赖系统库 `libstdc++.so.6`、`libm.so.6`、
+  `libgcc_s.so.1`、`libc.so.6`）以及 `share/mroonga/` 下的 `install.sql`、`uninstall.sql`、
+  `AUTHORS`、`COPYING`。
+- 加载和用法：
+
+  ```sql
+  INSTALL PLUGIN mroonga SONAME 'ha_mroonga.so';
+  SELECT SUPPORT FROM information_schema.ENGINES WHERE LOWER(ENGINE)='mroonga';  -- YES
+  CREATE DATABASE mroonga_test;
+  CREATE TABLE mroonga_test.articles (
+    id INT PRIMARY KEY,
+    title VARCHAR(255) NOT NULL,
+    body TEXT NOT NULL,
+    FULLTEXT INDEX ft_body (body) COMMENT 'tokenizer "TokenBigramSplitSymbolAlphaDigit"'
+  ) ENGINE=Mroonga DEFAULT CHARSET=utf8mb4;
+  INSERT INTO mroonga_test.articles VALUES
+    (1, 'Mroonga intro', 'MariaDB fulltext search with Mroonga'),
+    (2, 'Spider intro', 'Spider is another storage engine'),
+    (3, '天気', '明日の天気について');
+  SELECT id FROM mroonga_test.articles
+    WHERE MATCH(body) AGAINST('Mroonga' IN BOOLEAN MODE);
+  ```
+
+  `share/mroonga/install.sql` 还会注册 `mroonga_snippet`、`mroonga_command` 等 UDF，
+  并安装 `mroonga` 插件；`uninstall.sql` 反向清理。
+- 独立验证脚本：
+
+  ```bash
+  ./packages/product/mariadb/share/mroonga-test.sh "$TREE"
+  ```
+
+  脚本检查 `ha_mroonga.so` 和 `share/mroonga/{install,uninstall}.sql` 存在、插件未链接
+  宿主可选库；启动临时服务后加载 `mroonga` 插件，确认 `MROONGA` 引擎可用；创建
+  `ENGINE=Mroonga` 表并测试英文和日文全文检索（布尔模式），更新/删除记录后核对旧词
+  不再命中、新词命中且表行数正确。
+- 11.4.14 和 12.3.4 均已通过该脚本、`phprt audit` 和核心 `smoke-test.sh`；两个版本
+  构建过程 `storage/mroonga` 和内嵌 Groonga 均无编译警告。
+- 边界：本次只验证默认 Mroonga 存储模式、`TokenBigramSplitSymbolAlphaDigit` 分词器的
+  英文/日文全文检索；未测试 wrapper 模式（`COMMENT='ENGINE "InnoDB"'`）、其他分词器、
+  `install.sql` 中 UDF、`mroonga_stats` 插件，以及被关闭的 MeCab/stemmer/ZMQ/libevent/
+  msgpack/zlib/LZ4 扩展功能。
+
+其他 feature（OQGraph、Sphinx、Galera 等）仍未实现，后续按 plan 逐个添加。设计依据
+和验证顺序见 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。

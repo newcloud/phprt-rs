@@ -134,7 +134,6 @@ def target(ctx):
     # 的引擎/插件全部显式关掉。12.3 额外有的 videx 单独处理。
     plugins_off = [
         "-DPLUGIN_COLUMNSTORE=NO",
-        "-DPLUGIN_MROONGA=NO",
         "-DPLUGIN_OQGRAPH=NO",
         "-DPLUGIN_SPHINX=NO",
         "-DPLUGIN_DUCKDB=NO",
@@ -302,6 +301,27 @@ def target(ctx):
                 disable = ["-DPLUGIN_SPIDER=NO"],
                 artifacts = ["lib/plugin/ha_spider.so"],
                 desc = "Spider 分片/联邦存储引擎（无额外外部依赖）",
+            ),
+            "mroonga": feature(
+                configure = [
+                    "-DPLUGIN_MROONGA=DYNAMIC",
+                    "-DGRN_WITH_ZLIB=no",
+                    "-DGRN_WITH_LZ4=no",
+                    "-DGRN_WITH_MECAB=no",
+                    "-DGRN_WITH_KYTEA=no",
+                    "-DGRN_WITH_LIBSTEMMER=no",
+                    "-DGRN_WITH_ZEROMQ=no",
+                    "-DGRN_WITH_LIBEVENT=no",
+                    "-DGRN_WITH_MESSAGE_PACK=no",
+                    "-DGRN_WITH_MRUBY=OFF",
+                ],
+                disable = ["-DPLUGIN_MROONGA=NO"],
+                artifacts = [
+                    "lib/plugin/ha_mroonga.so",
+                    "share/mroonga/install.sql",
+                    "share/mroonga/uninstall.sql",
+                ],
+                desc = "Mroonga 全文检索存储引擎（内置 Groonga，关闭宿主可选库探测）",
             ),
             "provider-lz4": feature(
                 needs = ["lz4"],
