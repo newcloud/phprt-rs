@@ -28,11 +28,27 @@ tests/ci/
   php-ext-matrix.sh     # 可选：多 PHP 版本扩展 plan/编译矩阵脚本
   php-reset-install.sh  # 可复用：PHP 7.4～8.6 并发 --reset 安装 + 可选 --static
   sched-check.py        # 可复用：按实际时间线核对调度顺序
+  dep-audit.py          # 可复用：全部 dep × 版本线 × shared/static × wrapper/环境变量 两条路径审核
   history/
     20261129-1238-ffi/
       note.md       # 一句话描述 + 未测项 + 可能问题
       test.sh       # 这次实际跑的脚本，可以硬编码、可以很脏
 ```
+
+## dep 全量审核脚本
+
+`tests/ci/dep-audit.py` 对每个 dep 的每条版本线、shared / static，wrapper 和环境变量两条路径各编一次
+（`install --type=runtime-lib`），检查：能否编过；产物 `ldd` 缺库或落到系统非基础库；RPATH 含构建目录；
+wrapper 路径的 `ccwrap-leak.log` 里本包的宿主 `-I` / `-L`；`Ignoring jobserver`；`sched-check.py`；两条路径
+build_id 是否相同（meson 包预期不同）。两条路径各用一个根目录，同一路径里闭包依赖只编一次。
+
+```bash
+tests/ci/dep-audit.py --out /path/dep-audit                      # 全部
+tests/ci/dep-audit.py --out /path/t --only zstd,openssl --variants shared --paths wrapper
+```
+
+结果写 `<out>/results.tsv`（一次一行）和 `<out>/summary.md`；重跑同一命令从断点继续；磁盘剩余低于
+`--min-free-gb`（默认 5）时停下。
 
 ## 调度顺序核对脚本
 
