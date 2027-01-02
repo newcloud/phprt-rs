@@ -1,0 +1,18 @@
+# ClamAV freshclam 签名更新配置模板（本机 / systemd --user）。
+#
+# 使用前替换占位符，渲染到安装树外（建议 chmod 600）；@DB_DIR@ 必须与 clamd.conf 的
+# DatabaseDirectory 相同，并且对运行 freshclam 的用户可写。
+#   @DB_DIR@        签名库目录
+#   @TREE@          安装树绝对路径，使用其中 etc/certs/clamav.crt
+#   @LOG_DIR@       更新日志目录
+#   @CLAMD_CONF@    渲染后的 clamd.conf 路径；更新成功后通知 clamd（需要 clamd 在运行）
+#
+# 更新需要访问 https://database.clamav.net（或自建镜像）；离线环境使用本地 .ndb/.cvd
+# 文件或内网镜像。不要把新鲜签名库放在安装树内。
+
+DatabaseDirectory @DB_DIR@
+CVDCertsDirectory @TREE@/etc/certs
+UpdateLogFile @LOG_DIR@/freshclam.log
+LogTime yes
+DatabaseMirror database.clamav.net
+NotifyClamd @CLAMD_CONF@

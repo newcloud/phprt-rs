@@ -1,0 +1,14 @@
+# ClamAV 1.5 系列；使用官方 Linux x86_64 .deb 中的预编译运行时，不构建源码。
+
+[versions."1.5"]
+artifacts = [
+  { version = "1.5.5", url = "https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5/clamav-1.5.5.linux.x86_64.deb", sha256 = "fff17fb1f8917d1ea1308c9736dabe376077458aba000a5dadcce7193a8c538c" },
+]
+
+# GitHub Releases Atom feed：只取 clamav-1.5.x 的 tag（不用 api.github.com，避免匿名 API 限流），
+# 再拼出官方 Linux x86_64 .deb 地址；1.4 LTS、其他架构和预发布不匹配。
+[upstream]
+url = "https://github.com/Cisco-Talos/clamav/releases.atom"
+link = 'href="https://github.com/Cisco-Talos/clamav/releases/tag/clamav-(?P<link>1\.5\.[0-9]+)"'
+version = '^(?P<version>1\.5\.[0-9]+)$'
+join = "https://github.com/Cisco-Talos/clamav/releases/download/clamav-{link}/clamav-{link}.linux.x86_64.deb"

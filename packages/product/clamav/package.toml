@@ -1,0 +1,7 @@
+schema = 1
+
+kind = "product"
+name = "clamav"
+series = "1.5"
+
+recipe = "clamav.star"

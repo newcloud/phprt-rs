@@ -1888,7 +1888,7 @@ Sim { root, tree, dependency_layout, <段名>: {条目名: 配置}, toolchain, l
 | `.so`（nginx dynamic） | `modules/*.so` |
 
 源码目录名取 URL 最后一段（去掉查询串）并去掉 `.tar.gz` / `.tgz` / `.tar.xz` / `.txz` /
-`.tar.bz2` / `.zip`。
+`.tar.bz2` / `.zip` / `.deb`。
 
 `plan` 是只读预览，不复现构建环境，所以依赖前缀/工作区里的 `<build_id>` 显示成占位；
 真实短 id 在 `install` 时算。
@@ -2759,8 +2759,9 @@ opt 提交都在同一把 dep 锁生命周期内。
 | `.tar.xz` / `.txz` | xz + tar |
 | `.tar.bz2` | bzip2 + tar |
 | `.zip` | zip |
+| `.deb` | ar 里取 `data.tar.gz` / `data.tar.xz` / `data.tar.bz2`，再按 tar 解包 |
 
-都是纯 Rust 解码，不依赖系统的 `tar` / `xz` / `unzip`。未知后缀直接报错并列出支持列表。
+都是纯 Rust 解码，不依赖系统的 `tar` / `xz` / `unzip` / `dpkg-deb` / `ar`。未知后缀直接报错并列出支持列表。
 
 1. 产品、组件和工具：目标目录已有内容 → 跳过，输出 `✓ 已解压`；目标目录存在但为空 → 删掉重解。
 2. 依赖：看工作区根部的 `build-session` 和源码根是否完整，不以“源码目录非空”判断。
@@ -2776,6 +2777,8 @@ opt 提交都在同一把 dep 锁生命周期内。
 这样中断或失败都不会让“目录存在但源码不完整”被误判为已完成。
 
 - tar：逐条 `Entry::unpack_in`；包含 `..` 的条目直接失败，父目录越界也会被拒绝。
+- deb：校验 ar 头魔数/成员大小，只解 `data.tar.*` 成员，不执行包内脚本、不解 control；
+  内层 tar 走同样的安全解包。
 - zip：只用 `enclosed_name()`，拒绝绝对路径和 `..`；zip 内的符号链接直接报错。
 - 保留 tar 里的权限位（`configure` 等脚本仍可执行）。
 - 压缩包本身不重复校验；下载阶段已经做过 sha256 / 大小校验。

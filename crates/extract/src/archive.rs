@@ -25,7 +25,7 @@ pub fn expected_total(path: &Path) -> Result<u64> {
             }
         }
         Ok(total)
-    } else if is_tar(&lower) {
+    } else if is_tar(&lower) || lower.ends_with(".deb") {
         Ok(fs::metadata(path)
             .with_context(|| format!("读不到 {}", path.display()))?
             .len())
@@ -50,10 +50,65 @@ pub fn extract<F: FnMut(u64)>(archive: &Path, dest: &Path, progress: &mut F) -> 
     } else if lower.ends_with(".tar.bz2") {
         let file = counted(open(archive)?, progress);
         untar(BzDecoder::new(file), dest)
+    } else if lower.ends_with(".deb") {
+        extract_deb(archive, dest, progress)
     } else if lower.ends_with(".zip") {
         unzip(archive, dest, progress)
     } else {
-        bail!("不认识的压缩格式: {name}（支持 .tar.gz/.tgz/.tar.xz/.txz/.tar.bz2/.zip）")
+        bail!("不认识的压缩格式: {name}（支持 .tar.gz/.tgz/.tar.xz/.txz/.tar.bz2/.zip/.deb）")
+    }
+}
+
+/// 解 `.deb`：ar 归档里只取 `data.tar.*`，复用 tar 解包器；不依赖 `dpkg-deb`。
+fn extract_deb<F: FnMut(u64)>(archive: &Path, dest: &Path, progress: &mut F) -> Result<()> {
+    let mut reader = open(archive)?;
+    let mut magic = [0u8; 8];
+    reader.read_exact(&mut magic).context("读取 deb 头失败")?;
+    if &magic != b"!<arch>\n" {
+        bail!("不是有效的 deb（ar）归档");
+    }
+    loop {
+        let mut header = [0u8; 60];
+        match reader.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+                bail!("deb 包里没有 data.tar.gz / data.tar.xz / data.tar.bz2");
+            }
+            Err(err) => return Err(err).context("读取 deb ar 头失败"),
+        }
+        let name_field = std::str::from_utf8(&header[0..16]).context("deb ar 成员名不是 UTF-8")?;
+        let name = name_field.trim().trim_end_matches('/');
+        let size_field =
+            std::str::from_utf8(&header[48..58]).context("deb ar 成员大小不是 UTF-8")?;
+        let size: u64 = size_field
+            .trim()
+            .parse()
+            .with_context(|| format!("deb ar 成员 {name} 大小不合法: {size_field:?}"))?;
+        if &header[58..60] != b"`\n" {
+            bail!("deb ar 成员 {name} 头尾部不合法");
+        }
+        let kind = match name {
+            "data.tar.gz" => Some("gz"),
+            "data.tar.xz" => Some("xz"),
+            "data.tar.bz2" => Some("bz2"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            let limited = reader.by_ref().take(size);
+            let counted = CountingReader {
+                inner: limited,
+                progress: &mut *progress,
+            };
+            return match kind {
+                "gz" => untar(GzDecoder::new(counted), dest),
+                "xz" => untar(XzReader::new(counted, true), dest),
+                "bz2" => untar(BzDecoder::new(counted), dest),
+                _ => unreachable!(),
+            };
+        }
+        let skip = size + (size % 2);
+        std::io::copy(&mut reader.by_ref().take(skip), &mut std::io::sink())
+            .context("跳过 deb ar 成员失败")?;
     }
 }
 

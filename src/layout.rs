@@ -171,7 +171,9 @@ pub fn archive_path(cache: &Path, name: &str, url: &str) -> Option<PathBuf> {
 
 /// 去掉压缩后缀，得到解压目录名。
 pub fn archive_stem(name: &str) -> String {
-    for suffix in [".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".txz", ".zip"] {
+    for suffix in [
+        ".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".txz", ".zip", ".deb",
+    ] {
         if let Some(stem) = name.strip_suffix(suffix) {
             return stem.to_owned();
         }
@@ -421,6 +423,10 @@ mod tests {
         assert_eq!(archive_stem("php-8.5.12.tar.xz"), "php-8.5.12");
         assert_eq!(archive_stem("curl-8.11.1.tar.bz2"), "curl-8.11.1");
         assert_eq!(archive_stem("curl-8.11.1.zip"), "curl-8.11.1");
+        assert_eq!(
+            archive_stem("clamav-1.5.5.linux.x86_64.deb"),
+            "clamav-1.5.5.linux.x86_64"
+        );
         assert_eq!(archive_stem("plain"), "plain");
     }
 

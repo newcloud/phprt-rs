@@ -246,7 +246,9 @@ Content-Type 校验；**不做文件内容安全判断**。真实业务应在 `c
 - 按业务限制格式白名单；检查真实 magic/MIME 与扩展名一致；
 - 图片完整解码并重编码，拒绝 SVG；
 - PDF/Office 的脚本、宏、嵌入对象、外部链接、压缩炸弹等由专用工具/沙箱处理；
-- 需要恶意文件检测时接 ClamAV 或商业扫描/CDR 网关；
+- 需要恶意文件检测时可用 `phprt install clamav@1.5`，把 staging 对象经 presigned GET
+  流式送入 ClamAV `clamd` 的 `zINSTREAM` socket API（`packages/product/clamav/share/clamd-scan.php`），
+  或接商业扫描/CDR 网关；
 - 校验失败的对象立即 `DeleteObject` 并记录拒绝原因，未通过校验不得转正；
 - 不要把上传目录放进可执行路径，不要用用户文件名拼 shell 命令，下载使用安全响应头。
 

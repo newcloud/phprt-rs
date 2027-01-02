@@ -1,0 +1,27 @@
+# ClamAV clamd systemd --user 服务模板。
+#
+# 占位符：
+#   @TREE@       安装树绝对路径，例如 /home/z/testphp/phprtv3/.phprt/clamav-1.5.5
+#   @CLAMD_CONF@ 渲染后的 clamd.conf 绝对路径（安装树外，建议 chmod 600）
+#
+# 复制到 ~/.config/systemd/user/clamd.service，替换占位符后执行：
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now clamd.service
+#   systemctl --user status clamd.service
+#
+# clamd.conf 必须包含 Foreground yes、DatabaseDirectory、LocalSocket/TCPSocket 等；
+# 数据目录、日志、pid、socket 均在安装树外，不修改安装树。
+
+[Unit]
+Description=ClamAV virus scanner daemon (phprt)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=@TREE@/sbin/clamd --config-file=@CLAMD_CONF@
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

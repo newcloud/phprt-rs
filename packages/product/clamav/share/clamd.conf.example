@@ -1,0 +1,38 @@
+# ClamAV clamd 配置模板（本机 / systemd --user）。
+#
+# systemd 和手工运行都会直接读这个文件，路径必须是绝对路径；所有运行期目录放在安装树外。
+# 使用前替换占位符，并把渲染结果复制到安装树外（建议 chmod 600）：
+#   @DB_DIR@         签名库目录（freshclam 写入、clamd 读取），需存在且可写
+#   @TREE@           安装树绝对路径，例如 /home/z/testphp/phprtv3/.phprt/clamav-1.5.5
+#   @TMP_DIR@        clamd 临时目录
+#   @LOG_DIR@        日志目录
+#   @RUN_DIR@        pid/socket 目录
+#   @LOCAL_SOCKET@   Unix socket 路径（推荐，例如 @RUN_DIR@/clamd.sock）
+#   @TCP_PORT@       回环 TCP 端口，例如 3310；不需要 TCP 时注释 TCPSocket/TCPAddr
+#
+# 安全提示：clamd 协议无认证/无加密，TCPSocket 只能绑定 127.0.0.1（或受控内网），
+# 优先使用 Unix socket 并限制权限；不要暴露到公网。StreamMaxLength 应与业务文件
+# 大小上限对齐，超过上限会返回 ERROR/断开连接。
+
+DatabaseDirectory @DB_DIR@
+CVDCertsDirectory @TREE@/etc/certs
+TemporaryDirectory @TMP_DIR@
+LogFile @LOG_DIR@/clamd.log
+LogTime yes
+PidFile @RUN_DIR@/clamd.pid
+
+LocalSocket @LOCAL_SOCKET@
+LocalSocketMode 660
+
+TCPSocket @TCP_PORT@
+TCPAddr 127.0.0.1
+
+Foreground yes
+StreamMaxLength 50M
+MaxThreads 4
+ReadTimeout 120
+CommandReadTimeout 10
+
+# 不通过协议关闭 daemon（由 systemd 停止）；保留 RELOAD 给 freshclam 更新签名后通知 clamd。
+EnableShutdownCommand no
+EnableReloadCommand yes

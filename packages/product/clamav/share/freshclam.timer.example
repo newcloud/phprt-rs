@@ -1,0 +1,18 @@
+# ClamAV freshclam 定时更新模板，配合 freshclam.service.example 使用。
+#
+# 复制到 ~/.config/systemd/user/freshclam.timer，替换服务名后执行：
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now freshclam.timer
+
+[Unit]
+Description=Run ClamAV freshclam signature updates (phprt)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+RandomizedDelaySec=10min
+Persistent=true
+Unit=freshclam.service
+
+[Install]
+WantedBy=timers.target

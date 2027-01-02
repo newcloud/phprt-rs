@@ -1,0 +1,10 @@
+# ClamAV 1.5 系列默认 Product Bundle。
+
+[product]
+product = "clamav"
+series = "1.5"
+package_name = "clamav"
+tag = "default"
+
+[product_build.lto]
+enabled = false

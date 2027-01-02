@@ -1,0 +1,18 @@
+# ClamAV freshclam 一次性更新服务模板，配合 freshclam.timer.example 使用。
+#
+# 占位符：
+#   @TREE@           安装树绝对路径
+#   @FRESHCLAM_CONF@ 渲染后的 freshclam.conf 绝对路径（安装树外，建议 chmod 600）
+#
+# 复制到 ~/.config/systemd/user/freshclam.service；freshclam 需要网络访问
+# database.clamav.net，离线环境请改用本地签名库或内网镜像。
+
+[Unit]
+Description=ClamAV signature updater (phprt)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@TREE@/bin/freshclam --config-file=@FRESHCLAM_CONF@ --stdout
+TimeoutStartSec=600

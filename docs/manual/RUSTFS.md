@@ -190,7 +190,10 @@ Web 来源（逗号分隔显式来源，见 env 模板的 `@WEB_ORIGIN@`）。�
 Content-Type 校验，**不判断文件内容是否安全**。真实业务应在 `complete` 与 `commit`
 之间接入隔离 worker：格式白名单和真实 MIME/magic 检查、图片重编码并拒绝 SVG、
 PDF/Office 主动内容检查、ClamAV/CDR、低权限无网络沙箱和资源限制；未通过不得转正，
-失败对象立即删除。不要用 PHP 简易扩展名/魔数判断冒充 PDF/Office 安全净化，也不要
+失败对象立即删除。ClamAV 产品可用 `phprt install clamav@1.5` 安装，并按
+[CLAMAV.md](CLAMAV.md) 用 `clamd` 的 `zINSTREAM` API 流式扫描 staging 对象
+（`packages/product/clamav/share/clamd-scan.php`），`FOUND`/扫描错误都不能放行。
+不要用 PHP 简易扩展名/魔数判断冒充 PDF/Office 安全净化，也不要
 把上传目录放进可执行路径或用用户文件名拼接命令。
 
 ## 5. systemd --user 模板

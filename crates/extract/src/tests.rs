@@ -55,6 +55,27 @@ fn bzip2(data: &[u8]) -> Vec<u8> {
     writer.finish().expect("bzip2 finish")
 }
 
+fn ar_bytes(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = b"!<arch>\n".to_vec();
+    for (name, data) in members {
+        let header = format!(
+            "{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+            0,
+            0,
+            0,
+            "100644",
+            data.len()
+        );
+        assert_eq!(header.len(), 60);
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
 fn zip_bytes(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (path, data, mode) in entries {
@@ -181,6 +202,44 @@ fn extracts_zip() {
     )
     .unwrap();
     check_tree(&dir.join("build/pkg/pkg-1.0"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extracts_deb_data_tar_gz() {
+    let dir = temp_dir("deb");
+    let data_tar = tar_bytes(&[
+        ("usr/local/bin/clamscan", b"#!/bin/sh\n", 0o755),
+        ("usr/local/lib/private/libclamav.so.12", b"lib", 0o644),
+    ]);
+    let control_tar = tar_bytes(&[("control", b"Package: clamav\n", 0o644)]);
+    let deb = ar_bytes(&[
+        ("debian-binary", b"2.0\n"),
+        ("control.tar.gz", &gzip(&control_tar)),
+        ("data.tar.gz", &gzip(&data_tar)),
+    ]);
+    fs::write(dir.join("pkg.deb"), deb).unwrap();
+
+    run(
+        &[source(&dir, "pkg.deb", "pkg")],
+        &Default::default(),
+        Mode::Plain,
+    )
+    .unwrap();
+    let unpack = dir.join("build/pkg/pkg");
+    assert_eq!(
+        fs::read_to_string(unpack.join("local/bin/clamscan")).unwrap(),
+        "#!/bin/sh\n"
+    );
+    assert_eq!(
+        fs::read_to_string(unpack.join("local/lib/private/libclamav.so.12")).unwrap(),
+        "lib"
+    );
+    #[cfg(unix)]
+    assert_executable(&unpack.join("local/bin/clamscan"));
+    assert!(!unpack.join("usr").exists(), "usr 顶层目录应该被提平");
+    assert!(!unpack.join("control").exists(), "control.tar 不应被解出");
 
     let _ = fs::remove_dir_all(&dir);
 }
