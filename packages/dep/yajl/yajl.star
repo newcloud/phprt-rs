@@ -22,7 +22,7 @@ def target(ctx):
                 gen_header,
                 "CC=\"$CC\"; [ -n \"$CC\" ] || CC=cc; $CC -O2 -fPIC -DYAJL_BUILD -Igen -Isrc -c src/yajl.c src/yajl_lex.c src/yajl_parser.c src/yajl_buf.c src/yajl_encode.c src/yajl_gen.c src/yajl_alloc.c src/yajl_tree.c src/yajl_version.c",
                 "AR=\"$AR\"; [ -n \"$AR\" ] || AR=ar; $AR rcs libyajl.a yajl.o yajl_lex.o yajl_parser.o yajl_buf.o yajl_encode.o yajl_gen.o yajl_alloc.o yajl_tree.o yajl_version.o",
-                "CC=\"$CC\"; [ -n \"$CC\" ] || CC=cc; $CC -O2 -fPIC -shared -Wl,-soname," + soname + " -o " + libname + " yajl.o yajl_lex.o yajl_parser.o yajl_buf.o yajl_encode.o yajl_gen.o yajl_alloc.o yajl_tree.o yajl_version.o",
+                "CC=\"$CC\"; [ -n \"$CC\" ] || CC=cc; $CC -O2 -fPIC -shared $LDFLAGS -Wl,-soname," + soname + " -o " + libname + " yajl.o yajl_lex.o yajl_parser.o yajl_buf.o yajl_encode.o yajl_gen.o yajl_alloc.o yajl_tree.o yajl_version.o",
                 "install -d {prefix}/lib {prefix}/include/yajl {prefix}/lib/pkgconfig",
                 "install -m 0644 libyajl.a {prefix}/lib/libyajl.a",
                 "install -m 0755 " + libname + " {prefix}/lib/" + libname,

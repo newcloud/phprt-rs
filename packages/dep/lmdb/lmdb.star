@@ -10,7 +10,9 @@ def target(ctx):
     line = self["line"]
     version = self["version"]
     cd = "cd libraries/liblmdb && "
-    flags = "XCFLAGS=-fPIC OPT=-O2 prefix={prefix}"
+    # 1.0 的 Makefile 第 27 行 LDFLAGS = $(THREADS) 覆盖环境值；命令行传 LDFLAGS，让 phprt 的
+    # 构建期 rpath 进 .so（环境变量路径）；wrapper 路径由 wrapper 追加。
+    flags = "XCFLAGS=-fPIC OPT=-O2 prefix={prefix} LDFLAGS=\"$LDFLAGS\""
 
     if line == "0.9":
         make = [

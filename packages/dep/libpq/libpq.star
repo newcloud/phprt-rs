@@ -48,6 +48,9 @@ def target(ctx):
                 "--without-readline",
                 "--without-zlib",
                 "--without-icu",
+                # PostgreSQL 自己给 libpq 追加 -Wl,-rpath,...,--enable-new-dtags，会把 phprt 的
+                # --disable-new-dtags 覆盖成 DT_RUNPATH；关掉上游 rpath，只用 phprt 的 LDFLAGS。
+                "--disable-rpath",
                 "--disable-nls",
                 "CFLAGS=-O2 -fPIC",
             ],

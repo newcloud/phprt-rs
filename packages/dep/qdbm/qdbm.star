@@ -11,7 +11,12 @@ def target(ctx):
         build = autoconf(
             configure = ["--prefix={prefix}"],
             make = [
-                "make LIBLDFLAGS=-lc LDENV= libqdbm.a libqdbm.so.14.14.0 libqdbm.so.14 libqdbm.so",
+                # 上游 Makefile 第 54～56 行把 -I$(HOME)/include -I/usr/local/include 写进 CPPFLAGS，
+                # 从生成的 Makefile 删掉，避免编译器搜索宿主目录。
+                "sed -i 's|-I[$](HOME)/include -I/usr/local/include||g' Makefile",
+                # 原先 LIBLDFLAGS=-lc 把 phprt 的 LDFLAGS（-L / rpath）整个覆盖了；保留 LDFLAGS，
+                # 只替换掉上游的宿主库目录。
+                "make LIBLDFLAGS=\"$LDFLAGS -lc\" LDENV= libqdbm.a libqdbm.so.14.14.0 libqdbm.so.14 libqdbm.so",
                 "install -d {prefix}/include {prefix}/lib/pkgconfig",
                 "install -m 644 depot.h curia.h relic.h hovel.h cabin.h villa.h vista.h odeum.h {prefix}/include/",
                 "install -m 644 libqdbm.a {prefix}/lib/libqdbm.a",

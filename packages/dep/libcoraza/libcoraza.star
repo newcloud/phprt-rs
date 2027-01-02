@@ -13,6 +13,7 @@ def target(ctx):
     # 与产品 profile 的 go_env() 默认位置一致。GOROOT 由 prebuilt Go 自己按可执行
     # 文件位置推导；GOPROXY 由 phprt 的 goproxy 配置注入环境。
     goenv = ("CGO_ENABLED=1 GOTOOLCHAIN=local "
+             + "CGO_LDFLAGS=\"$LDFLAGS\" "
              + "GOFLAGS=-tags=coraza.rule.no_regex_multiline "
              + "GOCACHE={build_root}/goruntime/gocache "
              + "GOMODCACHE={build_root}/goruntime/gomodcache "
