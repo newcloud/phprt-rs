@@ -137,7 +137,6 @@ def target(ctx):
         "-DPLUGIN_MROONGA=NO",
         "-DPLUGIN_OQGRAPH=NO",
         "-DPLUGIN_SPHINX=NO",
-        "-DPLUGIN_SPIDER=NO",
         "-DPLUGIN_DUCKDB=NO",
         "-DPLUGIN_S3=NO",
         "-DPLUGIN_AUTH_PAM=NO",
@@ -297,6 +296,12 @@ def target(ctx):
                 ],
                 artifacts = ["lib/plugin/ha_connect.so"],
                 desc = "CONNECT 存储引擎（managed libxml2 XML 支持，ODBC/Mongo/JDBC 关闭）",
+            ),
+            "spider": feature(
+                configure = ["-DPLUGIN_SPIDER=DYNAMIC"],
+                disable = ["-DPLUGIN_SPIDER=NO"],
+                artifacts = ["lib/plugin/ha_spider.so"],
+                desc = "Spider 分片/联邦存储引擎（无额外外部依赖）",
             ),
             "provider-lz4": feature(
                 needs = ["lz4"],

@@ -25,7 +25,8 @@ $TREE/bin/mariadb --version
 `libxcrypt` 4.5、`libedit` 3.1、`ncurses` 6.5；启用压缩 provider feature 时再引入
 `lz4` 1.10、`bzip2` 1.0、`xz` 5.8、`snappy` 1.3；启用 `client-zstd` 或 `rocksdb`
 时再引入 `zstd` 1.6（1.6.0），`rocksdb` 同时复用同一套 lz4/bzip2/snappy 和核心 zlib；
-启用 `connect` 时再引入 managed `libxml2` 2.15（2.15.4）。依赖库会复制到安装树的
+启用 `connect` 时再引入 managed `libxml2` 2.15（2.15.4）；`spider` 不新增依赖库。
+依赖库会复制到安装树的
 `lib/phprt/`，二进制和插件通过 `$ORIGIN` rpath 查找；不需要设置
 `LD_LIBRARY_PATH`。默认 Bundle 的 `[dep_sources]` 全部是 `managed`，目前没有
 `bundled` / `system` 分支。
@@ -35,11 +36,12 @@ recipe 用 `-DWITH_LIBFMT=system` 加 `LIBFMT_INCLUDE_DIR` 指向 managed fmt，
 CMake 的 `ExternalProject` 在线下载。`pcre2` 用 `WITH_PCRE=system`，`zlib` 用
 `WITH_ZLIB=system` 并让 libmariadb 共用同一份外部 zlib（`WITH_EXTERNAL_ZLIB=ON`）。
 
-默认安装是**核心产品**，只构建服务端和基础客户端；目前提供十个默认关闭的产品
+默认安装是**核心产品**，只构建服务端和基础客户端；目前提供十一个默认关闭的产品
 feature：`systemd`（见第 7 节）、`jemalloc`（见第 8 节）、`mariabackup`（见第 9 节）、
 四个压缩 provider `provider-lz4` / `provider-bzip2` / `provider-lzma` /
 `provider-snappy`（见第 10 节）、客户端 zstd 压缩插件 `client-zstd`（见第 11 节）、
-RocksDB 存储引擎 `rocksdb`（见第 12 节）和 CONNECT 存储引擎 `connect`（见第 13 节）。
+RocksDB 存储引擎 `rocksdb`（见第 12 节）、CONNECT 存储引擎 `connect`（见第 13 节）
+和 Spider 存储引擎 `spider`（见第 14 节）。
 为了避免宿主开发包和大体积源码进入构建，以下能力默认关闭：
 
 | 关闭项 | 说明 |
@@ -51,9 +53,10 @@ RocksDB 存储引擎 `rocksdb`（见第 12 节）和 CONNECT 存储引擎 `conne
 | `WITH_SYSTEMD=no` | 未启用 `systemd` feature 时固定关闭，不探测宿主 libsystemd（启用方式见第 7 节） |
 | `WITH_NUMA=OFF`、`WITH_SAFEMALLOC=OFF`、`ENABLE_DTRACE=OFF` | 去掉宿主 NUMA、调试和 DTrace 依赖 |
 | `CLIENT_PLUGIN_ZSTD=OFF` | 未启用 `client-zstd` feature 时关闭客户端 zstd 压缩插件（启用方式见第 11 节） |
-| `PLUGIN_COLUMNSTORE`、`PLUGIN_MROONGA`、`PLUGIN_OQGRAPH`、`PLUGIN_SPHINX`、`PLUGIN_SPIDER`、`PLUGIN_DUCKDB`、`PLUGIN_S3`、`PLUGIN_VIDEX`（仅 12.3） | 可选存储引擎/插件 |
+| `PLUGIN_COLUMNSTORE`、`PLUGIN_MROONGA`、`PLUGIN_OQGRAPH`、`PLUGIN_SPHINX`、`PLUGIN_DUCKDB`、`PLUGIN_S3`、`PLUGIN_VIDEX`（仅 12.3） | 可选存储引擎/插件 |
 | `PLUGIN_ROCKSDB=NO`、`WITH_ROCKSDB_{LZ4,BZip2,Snappy,ZSTD}=OFF` | 未启用 `rocksdb` feature 时关闭 RocksDB 存储引擎（启用方式见第 12 节） |
 | `PLUGIN_CONNECT=NO`、`CONNECT_WITH_{LIBXML2,ODBC,MONGO,JDBC}=OFF` | 未启用 `connect` feature 时关闭 CONNECT 存储引擎（启用方式见第 13 节） |
+| `PLUGIN_SPIDER=NO` | 未启用 `spider` feature 时关闭 Spider 存储引擎（启用方式见第 14 节） |
 | `PLUGIN_AUTH_PAM`、`PLUGIN_AUTH_PAM_V1`、`PLUGIN_AUTH_GSSAPI`、`PLUGIN_CRACKLIB_PASSWORD_CHECK`、`PLUGIN_AWS_KEY_MANAGEMENT`、`PLUGIN_HASHICORP_KEY_MANAGEMENT` | 需要 PAM / krb5 / cracklib / curl 等额外依赖的认证或密钥插件 |
 | `PLUGIN_PROVIDER_LZ4`、`PLUGIN_PROVIDER_BZIP2`、`PLUGIN_PROVIDER_LZMA`、`PLUGIN_PROVIDER_SNAPPY` | 未启用对应压缩 provider feature 时关闭；`provider-lzma` 未选中时还设置 `CMAKE_DISABLE_FIND_PACKAGE_LibLZMA=ON`；见第 10 节 |
 | `PLUGIN_PROVIDER_LZO` | 始终关闭（没有 managed lzo 依赖，也没有对应 feature） |
@@ -465,5 +468,52 @@ phprt install mariadb@12.3 --feature connect
 - 边界：ODBC / Mongo / JDBC 在 feature 中显式关闭，未测试外部数据库连接；ZIP / REST /
   XMAP / BSON / VCT 未单独做功能测试。
 
-其他 feature（Mroonga、OQGraph、Spider、Sphinx、Galera 等）仍未实现，后续按 plan
-逐个添加。设计依据和验证顺序见 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。
+## 14. Spider 存储引擎 feature
+
+`spider` 是默认关闭的产品 feature，不新增依赖库：
+
+```bash
+phprt install mariadb@11.4 --feature spider
+phprt install mariadb@12.3 --feature spider
+```
+
+- 启用时写 `-DPLUGIN_SPIDER=DYNAMIC`，未启用时写 `-DPLUGIN_SPIDER=NO`。源码
+  `storage/spider/CMakeLists.txt` 只注册 `MYSQL_ADD_PLUGIN(spider ... STORAGE_ENGINE
+  MODULE_ONLY)`，要求未禁用 partition（核心的 `PLUGIN_PARTITION` 保持静态启用）。
+- 产物：`lib/plugin/ha_spider.so`。插件只依赖系统库（`libstdc++.so.6`、`libm.so.6`、
+  `libgcc_s.so.1`、`libc.so.6`），rpath 为 `$ORIGIN:$ORIGIN/..:$ORIGIN/../phprt`；
+  不直接链接 `libmariadb`，安装树也不包含 `spider.cnf`（该文件只是注释示例）。
+- 加载和用法（示例用本地 socket 和同实例后端表）：
+
+  ```sql
+  INSTALL SONAME 'ha_spider';
+  SET GLOBAL spider_same_server_link=1;
+  SELECT SUPPORT FROM information_schema.ENGINES WHERE ENGINE='SPIDER';  -- YES
+  CREATE DATABASE spider_test;
+  CREATE TABLE spider_test.backend (id INT PRIMARY KEY, v VARCHAR(32)) ENGINE=InnoDB;
+  INSERT INTO spider_test.backend VALUES (1, 'one'), (2, 'two');
+  CREATE SERVER spider_srv FOREIGN DATA WRAPPER mysql
+    OPTIONS (host 'localhost', user 'root', socket '/path/to/mariadb.sock');
+  CREATE TABLE spider_test.spider_t (
+    id INT PRIMARY KEY, v VARCHAR(32)
+  ) ENGINE=SPIDER COMMENT='wrapper "mysql", srv "spider_srv", database "spider_test", table "backend"';
+  SELECT * FROM spider_test.spider_t;
+  ```
+
+- 独立验证脚本：
+
+  ```bash
+  ./packages/product/mariadb/share/spider-test.sh "$TREE"
+  ```
+
+  脚本检查 `ha_spider.so` 存在、无缺失动态库、不直接链接 libmariadb；启动临时服务，
+  加载 `ha_spider`，确认 `SPIDER` 引擎可用；通过本地 socket 建立 `CREATE SERVER` 和
+  后端 InnoDB 表，再创建 `ENGINE=SPIDER` 表，验证读取、插入、更新、删除均同步到后端表
+  （最终结果为 `2	2:updated,3:three`）。
+- 11.4.14 和 12.3.4 均已通过该脚本、`phprt audit` 和核心 `smoke-test.sh`；两个版本
+  构建过程均无 `storage/spider` 编译警告。
+- 边界：当前只验证单个本地 MariaDB 后端（Unix socket、`spider_same_server_link=1`）；
+  未测试远程 TCP 后端、多后端/分片、Spider 分区表、UDF 和 Spider 内部系统表操作。
+
+其他 feature（Mroonga、OQGraph、Sphinx、Galera 等）仍未实现，后续按 plan 逐个添加。
+设计依据和验证顺序见 [../plan/MARIADB-PRODUCT.md](../plan/MARIADB-PRODUCT.md)。

@@ -1,11 +1,11 @@
 # MariaDB 产品（mariadb）接入方案
 
-状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc`、`mariabackup`、四个压缩 provider feature（`provider-lz4` / `provider-bzip2` / `provider-lzma` / `provider-snappy`）、客户端 zstd 压缩插件 `client-zstd`、RocksDB 存储引擎 `rocksdb` 和 CONNECT 存储引擎 `connect` 已实现（2027-01-02），其余 feature 未实现。
+状态：Phase 0 / Phase 1 / Phase 2 核心产品已实现（2027-01-01）；Phase 3 的 `systemd`、`jemalloc`、`mariabackup`、四个压缩 provider feature（`provider-lz4` / `provider-bzip2` / `provider-lzma` / `provider-snappy`）、客户端 zstd 压缩插件 `client-zstd`、RocksDB 存储引擎 `rocksdb`、CONNECT 存储引擎 `connect` 和 Spider 存储引擎 `spider` 已实现（2027-01-02），其余 feature 未实现。
 
 本文计划给 phprtv3 增加 MariaDB 服务端产品，支持 `11.4` / `12.3` 两个 LTS 版本线。
 开发顺序按当前决定：**先补全/确认依赖库并逐个验收，再添加 MariaDB 产品本体**。
 当前核心产品已落地在 `packages/product/mariadb/` 与 `bundles/product/mariadb/`；
-systemd、jemalloc、mariabackup、压缩 provider、客户端 zstd、RocksDB、CONNECT 及可选插件按本文 Phase 3 逐个接入。
+systemd、jemalloc、mariabackup、压缩 provider、客户端 zstd、RocksDB、CONNECT、Spider 及可选插件按本文 Phase 3 逐个接入。
 配置先参考 `source/get_and_extract.sh mariadb` 下载并解压的 Fedora 43 spec，但 target
 版本是 11.4 / 12.3，落地前必须按对应版本源码复核差异。
 
@@ -541,6 +541,9 @@ docs/manual/MARIADB.md
 - CONNECT（已完成，2027-01-02）：`libxml2` 2.15 先以 runtime-lib 验收，再按默认关闭的
   `connect` feature 接入，启用 managed libxml2 XML 支持并关闭 ODBC/Mongo/JDBC；产物
   `lib/plugin/ha_connect.so`；详见下方 Phase 3 进度记录；
+- Spider（已完成，2027-01-02）：源码 `storage/spider/CMakeLists.txt` 无外部依赖，按
+  默认关闭的 `spider` feature 接入（`PLUGIN_SPIDER=DYNAMIC/NO`），产物
+  `lib/plugin/ha_spider.so`；详见下方 Phase 3 进度记录；
 - 其他可选插件（Galera 等）：每个都先补依赖并验证，
   再单独配置 feature，不一次性全部打开；
 - 若后续需要 `libevent` / `libzmq` / `msgpack-c` / `Boost`，同样按“先依赖
@@ -751,6 +754,33 @@ docs/manual/MARIADB.md
   - 边界：ODBC / Mongo / JDBC 在 feature 中显式关闭，未测试外部数据库连接；ZIP /
     REST / XMAP / BSON / VCT 虽按上游默认编译，但未单独测试。
 
+- **`spider`（2027-01-02 已完成，11.4 / 12.3 均验证）**
+  - 依赖：无新增依赖；`storage/spider/CMakeLists.txt` 只定义 `SPIDER_SOURCES` 并调用
+    `MYSQL_ADD_PLUGIN(spider ... STORAGE_ENGINE MODULE_ONLY)`，源码无 `FIND_PACKAGE`
+    或额外 `LINK_LIBRARIES`，仅在 `PLUGIN_PARTITION=NO` 时跳过构建（核心
+    `PLUGIN_PARTITION=STATIC`，未禁用）。
+  - 源码核对：11.4 / 12.3 的 `storage/spider/CMakeLists.txt` 无差异；插件声明名
+    `SPIDER`（`spd_param.cc:2547` / `:2549`），输出 `lib/plugin/ha_spider.so`；插件使用
+    `mysql.h` 客户端 API（`spd_db_mysql.cc`），CMake 不链接 `libmariadb`；仓库自带的
+    `spider.cnf` 只是注释示例，STANDALONE 安装树未安装它。
+  - recipe：基础 configure 移除 `-DPLUGIN_SPIDER=NO`；新增 feature `spider`，启用时写
+    `-DPLUGIN_SPIDER=DYNAMIC`，未启用时写 `-DPLUGIN_SPIDER=NO`，产物
+    `lib/plugin/ha_spider.so`。
+  - 构建/产物验证：11.4.14 / 12.3.4 独立临时项目根 `phprt install ... --feature spider`
+    和 `phprt audit` 通过；`ha_spider.so` 的 `DT_NEEDED` 只有系统库
+    `libstdc++.so.6` / `libm.so.6` / `libgcc_s.so.1` / `libc.so.6`，无缺失动态库，
+    不直接链接 `libmariadb`；两个版本构建过程 `storage/spider` 均无编译警告。
+  - 功能测试：`share/spider-test.sh` 在 11.4.14 / 12.3.4 均通过——启动临时服务，
+    `INSTALL SONAME 'ha_spider'` 后插件 `ACTIVE`、`SPIDER` 引擎 `SUPPORT=YES`；
+    `SET GLOBAL spider_same_server_link=1`，通过 `CREATE SERVER ... FOREIGN DATA
+    WRAPPER mysql OPTIONS (host 'localhost', user 'root', socket '<tmp socket>')` 和
+    `CREATE TABLE ... ENGINE=SPIDER COMMENT='wrapper "mysql", srv "spider_srv", database
+    "spider_test", table "backend"'` 连接同实例后端 InnoDB 表；通过 Spider 表读取
+    `2	1:one,2:two`，执行插入/更新/删除后 Spider 表和后端表均为
+    `2	2:updated,3:three`；核心 `smoke-test.sh` 通过。
+  - 边界：只验证单个本地 MariaDB 后端和 Unix socket；未测试远程 TCP 后端、多后端/
+    分片、Spider 分区表、UDF 和 Spider 内部系统表操作；`spider.cnf` 未安装。
+
 ## 5. 风险与待确认事项
 
 1. **spec 版本差异**：本地 Fedora spec 是 10.11.18；11.4/12.3 的实际选项和默认值
@@ -785,8 +815,8 @@ docs/manual/MARIADB.md
 ## 6. 下一步
 
 Phase 0 / Phase 1 / Phase 2 核心产品与 Phase 3 的 `systemd`、`jemalloc`、
-`mariabackup`、四个压缩 provider feature、`client-zstd` feature、`rocksdb` feature
-和 `connect` feature 已完成，下一步：
-1. 其他存储引擎/插件（Mroonga、OQGraph、Spider、Sphinx、Galera/WSREP、ColumnStore
-   等）按同样顺序：先依赖 runtime-lib，再 feature 配置、构建验证、更新 `share/` 与手册；
+`mariabackup`、四个压缩 provider feature、`client-zstd` feature、`rocksdb` feature、
+`connect` feature 和 `spider` feature 已完成，下一步：
+1. 其他存储引擎/插件（Mroonga、OQGraph、Sphinx、Galera/WSREP、ColumnStore 等）按同样
+   顺序：先依赖 runtime-lib，再 feature 配置、构建验证、更新 `share/` 与手册；
 2. 可选继续考虑其他可选插件等独立 feature。
