@@ -1,0 +1,30 @@
+# RustFS systemd --user service 模板。
+#
+# 占位符：
+#   @TREE@      RustFS 安装树绝对路径，例如 /home/z/testphp/phprtv3/.phprt/rustfs-1.1.0
+#   @ENV_FILE@  渲染后的 rustfs.env 绝对路径（安装树外，建议 chmod 600）
+#   @DATA_DIR@  数据目录（作为工作目录，已由 env 的 RUSTFS_VOLUMES 指定；需事先存在）
+#
+# 使用前替换占位符，复制到 ~/.config/systemd/user/rustfs.service，再执行：
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now rustfs.service
+#   systemctl --user status rustfs.service
+#
+# RustFS 默认前台运行；运行期数据、日志、Console 端口和凭证全部由 env 文件指向树外。
+# 停止用 systemctl --user stop rustfs.service；不要在运行时删除数据目录。
+
+[Unit]
+Description=RustFS S3 compatible object storage (phprt)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=@DATA_DIR@
+EnvironmentFile=@ENV_FILE@
+ExecStart=@TREE@/bin/rustfs server
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

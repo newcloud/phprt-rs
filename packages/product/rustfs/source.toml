@@ -1,0 +1,14 @@
+# RustFS 1.1 系列；使用官方 Linux x86_64 gnu 预编译二进制包，不构建源码。
+
+[versions."1.1"]
+artifacts = [
+  { version = "1.1.0", url = "https://github.com/rustfs/rustfs/releases/download/1.1.0/rustfs-linux-x86_64-gnu-v1.1.0.zip", sha256 = "09ff3c593fea638645f071605716335203fc10c4fa6ee7b3855dc3be14819068" },
+]
+
+# GitHub Releases Atom feed：只取版本号 tag（不用 api.github.com，避免匿名 API 限流），
+# 再拼出 Linux x86_64 gnu 的版本化 zip 地址；preview/rc 和 latest 不匹配。
+[upstream]
+url = "https://github.com/rustfs/rustfs/releases.atom"
+link = 'href="https://github.com/rustfs/rustfs/releases/tag/(?P<link>[0-9]+\.[0-9]+\.[0-9]+)"'
+version = '^(?P<version>[0-9]+\.[0-9]+\.[0-9]+)$'
+join = "https://github.com/rustfs/rustfs/releases/download/{link}/rustfs-linux-x86_64-gnu-v{link}.zip"

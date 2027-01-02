@@ -1,0 +1,10 @@
+# rustfs 1.1 系列默认 Product Bundle。
+
+[product]
+product = "rustfs"
+series = "1.1"
+package_name = "rustfs"
+tag = "default"
+
+[product_build.lto]
+enabled = false
