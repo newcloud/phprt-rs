@@ -120,10 +120,12 @@ def run_one(args, path, res, root, dep, line, variant):
     for name in sorted(opt_dirs(root) - before) or sorted(opt_dirs(root)):
         if name.startswith(f"{dep}-") or re.match(rf"[a-z0-9_-]+-", name) and dep in name:
             prefix = root / ".phprt/opt" / name
-    m = re.findall(rf"\[deps\] {re.escape(dep)}\b[^\n]*?(/\S+/opt/(\S+?)-([0-9a-f]{{8}}))", text)
+    # 按输出里真正给的前缀和 build_id 取，不靠名字正则：版本号（如 abseil 的 20230802）也由十六进制数字组成
+    # 时，会被误当成哈希后缀。
+    m = re.findall(rf"\[deps\] {re.escape(dep)}[^\n]*?编译 → (\S+/opt/\S+)  build_id=([0-9a-f]+)", text)
     if m:
         prefix = Path(m[-1][0])
-        row["build_id"] = m[-1][2]
+        row["build_id"] = m[-1][1][:8]
     issues = check_prefix(prefix, root) if prefix and prefix.is_dir() else ["找不到 opt 前缀"]
     if path == "wrapper":
         issues += [f"泄漏 {x}" for x in leaks_of(batch, dep)]
